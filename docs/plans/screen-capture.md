@@ -8,10 +8,10 @@ The idea comes from [Scrawl](https://github.com/kitlangton/scrawl) (MIT): press 
 
 ```mermaid
 flowchart LR
-  K["⌥⇧C in any app"] --> P{"Permissions on?"}
+  K["Both ⌘ keys, in any app"] --> P{"Permissions on?"}
   P -- no --> G["Capture 1: what it needs"]
   P -- yes --> R["Capture 2–3: recording<br/>talk · click · ⇧-drag ink · ⇧-click pin"]
-  R -->|"⌥⇧C or ■"| V["Capture 4: review<br/>frames · words · note · thread"]
+  R -->|"shortcut or Finish"| V["Capture 4: review<br/>frames · words · note · thread"]
   R -->|esc / ×| X["Discarded"]
   V -->|"↩ Add to draft"| D["Capture 6: waits in that thread's composer"]
   V -->|"⌘↩ Send now"| S["Capture 7: sent, queued if the agent is busy"]
@@ -21,7 +21,7 @@ flowchart LR
 
 | Board | What it shows |
 | --- | --- |
-| `CapturePermissions` | The first ⌥⇧C before the grants are on. Nothing records. Screen Recording is often already on for Computer use. |
+| `CapturePermissions` | The first press of the shortcut before the grants are on. Nothing records. Screen Recording is often already on for Computer use. |
 | `CaptureStart` | Recording starts on the screen under the pointer when the key is released. For about 3.5 s the capsule shows Area · Window · Screen, plus a row of hints. |
 | `CaptureRecording` | Ink, a numbered pin, and a click ripple over another app. The capsule shows time, mic level, the last words heard, and buttons for undo, cancel and finish. |
 | `CaptureReview` | The capsule opens into a panel: contact sheet, one line per frame, an optional note, and the suggested thread. Add to draft is the default button. |
