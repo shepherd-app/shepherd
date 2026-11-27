@@ -610,6 +610,7 @@ struct ThreadTranscript: View {
                 PadMarkupReadLine(counts: counts).equatable()
             } else {
                 UserTurnView(turn: row.turn, host: ref.host).equatable()
+                    .environment(\.threadImages, store.supportedActions.contains("images") ? store.images : nil)
             }
         } else if let presentation = row.presentation {
             // The card stands in for its call only where a canvas can apply it (iPadDesign).

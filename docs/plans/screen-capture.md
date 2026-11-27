@@ -1,6 +1,6 @@
 # Screen capture: show a thread what you see
 
-Plan only. Nothing here is implemented. The boards are on the **macOS · Screen capture** page of the Shepherd chat UI design, exported to `docs/design/boards/Capture*.png` and `MobileCapture*.png`.
+P1 (§5) is implemented: Settings › Experiments › Screen capture, one annotated screenshot per capture. The rest is plan. The boards are on the **macOS · Screen capture** page of the Shepherd chat UI design, exported to `docs/design/boards/Capture*.png` and `MobileCapture*.png`.
 
 The idea comes from [Scrawl](https://github.com/kitlangton/scrawl) (MIT): press a key in any app, talk, click and draw, press it again, and the agent gets the frames that matter with your words attached. Shepherd builds its own version so the capture goes straight to a thread, without the clipboard or another app. Where we reuse Scrawl's keyframe or crop rules, we credit it in the code.
 

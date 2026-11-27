@@ -45,6 +45,17 @@ struct ComposerAttachments: Equatable {
         }
     }
 
+    /// A capture's contact sheet goes first: its text leads the draft, and the card reads the
+    /// message's first image as the sheet.
+    mutating func insertFirst(_ attachment: ImageAttachment) {
+        rejection = nil
+        guard !isFull else {
+            rejection = "At most \(NativeImage.maxPerSend) images per message."
+            return
+        }
+        items.insert(attachment, at: 0)
+    }
+
     /// Files already resized by `AppImageDrop.resolve` and read by `ImageFile.read`.
     mutating func add(files: [(URL, ImageFile?)]) {
         add(files.map { ($0.0.lastPathComponent, $0.1.map(ImageAttachment.init)) })

@@ -281,6 +281,9 @@ public struct NativeUserBubble: Equatable, Identifiable, Sendable {
     /// The store captured this send and the host has not answered it yet (`NativeThreadMessage.sendingStatus`):
     /// a client says so under it (`NativeThreadSubmission.sendingNote`). Also `pending`.
     public var sending = false
+    /// A screen capture's message (its text starts with `[capture `), read once here: clients draw
+    /// it as a capture card with the note under it instead of the block.
+    public var capture: NativeCaptureCard?
 }
 
 extension NativeThreadMessage {
@@ -387,14 +390,16 @@ public func nativeUserBubbles(_ message: NativeThreadMessage) -> [NativeUserBubb
             if everyOneNamed { refs.removeFirst(min(part.images, refs.count)) }
             return NativeUserBubble(id: "\(message.entryID)/\(index)", text: part.text, sentAt: part.sentAt,
                                     images: part.images, pending: pending, references: index == carrier ? references : [],
-                                    elements: last ? elements : [], imageRefs: mine, sending: sending)
+                                    elements: last ? elements : [], imageRefs: mine, sending: sending,
+                                    capture: NativeCaptureCard.parse(part.text))
         }
     }
     let images = message.blocks.count { $0.kind == .unsupportedImage }
     let refs = message.blocks.compactMap(\.image)
     return [NativeUserBubble(id: message.entryID, text: command?.words ?? text, sentAt: message.origin?.parts?.first?.sentAt ?? message.timestamp,
                              images: images, pending: pending, references: references,
-                             elements: elements, imageRefs: refs.count == images ? refs : [], command: command, sending: sending)]
+                             elements: elements, imageRefs: refs.count == images ? refs : [], command: command, sending: sending,
+                             capture: command == nil ? NativeCaptureCard.parse(text) : nil)]
 }
 
 /// Turns keep their identity while pi persists them: a user turn is its first message (or the

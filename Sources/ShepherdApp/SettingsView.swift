@@ -447,7 +447,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .keyboard: ["Shortcuts", "Reset all shortcuts"]
         case .advanced: ["Share diagnostics", "Workspace state", "Extension socket", "Confirmations you skipped", "All settings"]
         case .experiments: ["Suggested instructions", "Waiting", "Learn from", "Can suggest for", "Where lines go",
-                            "Design tool", "Goals", "Projects", "Computer use", "Allowed apps"]
+                            "Design tool", "Goals", "Projects", "Computer use", "Allowed apps", "Screen capture"]
         }
     }
 
@@ -534,7 +534,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                             "Suggested instructions": ["lessons", "learned"], "Learn from": ["threads", "automations"],
                             "Design tool": ["designs", "boards", "mockups"],
                             "Computer use": ["apps", "click", "type", "control", "desktop", "permissions"],
-                            "Allowed apps": ["accessibility", "screen recording", "permissions"]]
+                            "Allowed apps": ["accessibility", "screen recording", "permissions"],
+                            "Screen capture": ["screenshot", "record", "annotate", "draw", "mark up", "capture"]]
         }
     }
 
