@@ -212,12 +212,12 @@ final class ThreadInteractionFlows: FlowCase {
     func testSubagents() {
         launch("flow-subagents", settle: 6)
         let watched = [title, composer, send]
-        let header = FlowElement(name: "tray-header") { $0.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Subagents'")).firstMatch }
+        let header = FlowElement(name: "tray-header") { $0.buttons.matching(NSPredicate(format: "label ENDSWITH 'the subagents'")).firstMatch }
         if has(header) {
             step("tray-collapse", settle: 1.5, watching: watched) { press(header) }
             step("tray-expand", settle: 1.5, watching: watched) { press(header) }
         }
-        let worker = anyElement("worker-row", containing: "worker: restyle")
+        let worker = anyElement("worker-row", beginning: "Restyle the desktop native thread view")
         step("open-run", settle: 2.5, watching: []) { press(worker) }
         let steerField = FlowElement(name: "steer") { $0.textFields.matching(NSPredicate(format: "label BEGINSWITH 'Steer'")).firstMatch }
         step("steer-focus", settle: 1.5, watching: []) { press(steerField) }
