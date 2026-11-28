@@ -122,7 +122,7 @@ device_for() { # platform → udid, created on first use
 pose_watch() { # run directory, device
     while :; do
         if [[ -f "$1/pose-request" ]]; then
-            read -r position seconds <"$1/pose-request"; rm -f "$1/pose-request"
+            read -r position seconds <"$1/pose-request" || true; rm -f "$1/pose-request"
             began=$(python3 -c "import time; print(time.time())")
             xcrun simctl spawn "$2" "$work/duopose" -position="$position" -deviceOrientation=portrait -duration="${seconds:-1}" -wait >"$1/pose.log" 2>&1
             finished=$(python3 -c "import time; print(time.time())")
@@ -191,7 +191,7 @@ for config in "${configs[@]}"; do
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" 2>/dev/null || true
         recorder=""
-        [[ -n "$poser" ]] && { kill "$poser" 2>/dev/null; wait "$poser" 2>/dev/null; poser=""; }
+        [[ -n "$poser" ]] && { kill "$poser" 2>/dev/null || true; wait "$poser" 2>/dev/null || true; poser=""; }
         grep -E "Test Case .* (passed|failed|skipped)" "$run/xcodebuild.log" | sed -E 's/.*Test Case .-\[ShepherdUIFlows\.([A-Za-z]+) ([A-Za-z]+)\]. (passed|failed|skipped).*/  \2 \3/' || true
         if [[ ! -s "$run/events.json" ]]; then
             echo "FAIL: no flow ran on $config"; status=1; summary+=("$config $scheme: no flow ran"); continue
