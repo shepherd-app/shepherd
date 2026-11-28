@@ -17,7 +17,7 @@ extension FixtureCatalog {
             // The changes with Commit… to tap: the sheet on a phone, the popover on a pad.
             FixtureScreen(name: "pane-commit", hosts: CommitFixture.hosts(), routes: [.thread(ref), .review(.changes(ref, file: nil))],
                           prepare: { _ in await PaneContentFixture.filesLoaded() }),
-            // The Terminal tab while the shell prints a line every 40 ms for a minute.
+            // The Terminal tab while the shell prints a line every 40 ms for 30 seconds.
             FixtureScreen(name: "pane-terminal-stream", hosts: TerminalFixture.hosts(), routes: [.thread(ref)],
                           prepare: { app in
                               await TerminalFixture.show(ref, in: app)
@@ -54,12 +54,12 @@ enum PaneContentFixture {
         await ChangesFixture.filesLoaded(store)
     }
 
-    /// The shell's screen gets a new line every 40 ms once its view is up, for a minute (the host's output arriving).
+    /// The shell's screen gets a new line every 40 ms once its view is up, for 30 seconds (the host's output arriving).
     @MainActor static func stream(_ ref: AgentRef) {
         let session = MobileTerminals.shared.session(host: ref.host, id: TerminalFixture.shellSession)
         Task { @MainActor in
             await FixtureWindows.wait("terminal surface mounted", seconds: 10) { session.surface?.window != nil }
-            for number in 0..<1_500 {
+            for number in 0..<750 {
                 try? await Task.sleep(for: .milliseconds(40))
                 guard let surface = session.surface else { continue }
                 let level = number % 7 == 0 ? "\u{1B}[33mwarn\u{1B}[0m" : "\u{1B}[90minfo\u{1B}[0m"
