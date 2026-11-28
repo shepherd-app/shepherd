@@ -135,7 +135,7 @@ class FlowCase: XCTestCase {
         record("launch", settle: settle, watching: watching ?? [title, composer, send, paneButton], before: false) {
             app.launch()
         }
-        windowFrame = screen
+        windowFrame = screenFrame
     }
 
     /// Runs `action`, waits `settle` seconds, and logs the step with the watched elements' frames either side of it.
@@ -169,12 +169,12 @@ class FlowCase: XCTestCase {
         let end = Date().timeIntervalSince1970
         let ended = measure(watching)
         let watches = zip(started, ended).map { FlowWatch(name: $0.name, before: $0.before, after: $1.before, tapped: tappedNames.contains($0.name)) }
-        let window = screen
+        let window = screenFrame
         append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, firstLaunch: name == "launch" && isFirstLaunch, scrolls: name.hasPrefix("scroll"), touched: true, watches: watches, window: window), window: window)
     }
 
     /// The screen: the app's largest window (a window the fixture frames at Split View's width is narrower than the screen).
-    var screen: FlowRect {
+    var screenFrame: FlowRect {
         FlowRect(app.windows.allElementsBoundByIndex.map(\.frame).max { $0.width * $0.height < $1.width * $1.height } ?? app.windows.firstMatch.frame)
     }
 
@@ -192,8 +192,8 @@ class FlowCase: XCTestCase {
     /// Logs a step the app made itself (`FIXTURE_AUTOPILOT`), which the test never touched: nothing of the test's own (taps,
     /// accessibility snapshots) is running while it moves.
     func logUntouched(_ name: String, start: Double, end: Double) {
-        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: end - start, firstLaunch: false, scrolls: false, touched: false, watches: [], window: screen),
-               window: screen)
+        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: end - start, firstLaunch: false, scrolls: false, touched: false, watches: [], window: screenFrame),
+               window: screenFrame)
     }
 
     private func append(_ step: FlowStep, window: FlowRect) {
