@@ -9,8 +9,8 @@ final class NavigationFlows: FlowCase {
 
     // MARK: Layout
 
-    /// The phone layout (iPhone, the Duo's outer display) has a tab bar; the pad layout has the sidebar's card.
-    var phoneLayout: Bool { app.tabBars.firstMatch.exists }
+    /// The phone layout (iPhone, the Duo's outer display) has tabs; the pad layout has the sidebar's card and its Show/Hide sidebar.
+    var phoneLayout: Bool { !hideSidebar.find(app).exists && !showSidebar.find(app).exists }
 
     // MARK: Elements
 
@@ -32,7 +32,14 @@ final class NavigationFlows: FlowCase {
     }
 
     func tab(_ title: String) -> FlowElement {
-        FlowElement(name: "tab-\(title)") { $0.tabBars.buttons[title].firstMatch }
+        // A tab bar along the bottom, or on the Duo's outer display the column at the side, whose buttons are not in a tab bar: the
+        // rightmost button of that name (the footer has a Settings of its own, at the left).
+        FlowElement(name: "tab-\(title)") { app in
+            let bar = app.tabBars.buttons[title].firstMatch
+            if bar.exists { return bar }
+            return app.buttons.matching(NSPredicate(format: "label == %@", title)).allElementsBoundByIndex.filter { $0.exists }.max { $0.frame.minX < $1.frame.minX }
+                ?? app.buttons[title].firstMatch
+        }
     }
 
     func threadRow(_ title: String) -> FlowElement {
