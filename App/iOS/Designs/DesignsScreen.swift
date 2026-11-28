@@ -28,7 +28,7 @@ struct DesignsScreen: View {
                     SHEmptyState(Text("No designs here"), message: RemoteHostClient.designsRefusal, showsMark: false)
                         .frame(maxWidth: .infinity)
                         .padding(.top, SH.Space.xxxl)
-                } else if model.tiles.isEmpty && model.systems.isEmpty {
+                } else if model.listed && model.tiles.isEmpty && model.systems.isEmpty {
                     SHEmptyState(Text("No designs yet"), message: "Start one with New design; its boards show here.", showsMark: false)
                         .frame(maxWidth: .infinity)
                         .padding(.top, SH.Space.xxxl)

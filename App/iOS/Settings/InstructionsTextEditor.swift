@@ -120,7 +120,7 @@ struct InstructionsEditorMetrics: Equatable {
     static let phone = InstructionsEditorMetrics(
         textSize: MobileLayout.instructionsPhoneTextSize, lineHeight: MobileLayout.instructionsPhoneLineHeight,
         numberSize: MobileLayout.instructionsNumberSize, gutterWidth: MobileLayout.instructionsPhoneGutter,
-        gutterGap: MobileLayout.instructionsGutterGap, inset: MobileLayout.instructionsEditorInset)
+        gutterGap: MobileLayout.instructionsPhoneGutterGap, inset: MobileLayout.instructionsEditorInset)
     static let pad = InstructionsEditorMetrics(
         textSize: MobileLayout.instructionsPadTextSize, lineHeight: MobileLayout.instructionsPadLineHeight,
         numberSize: MobileLayout.instructionsNumberSize, gutterWidth: MobileLayout.instructionsPadGutter,

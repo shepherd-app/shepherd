@@ -147,6 +147,14 @@ struct RemoteDesignPresentationTests {
         #expect(model.tiles.first?.firstBoard?.path == Self.wide)
     }
 
+    @Test func aHostThatHasNotListedYetIsNotNoDesigns() {
+        let waiting = RemoteDesignsModel.Host(id: Self.studio, name: "Studio", listing: nil, state: ShepherdState())
+        let before = RemoteDesignsModel(hosts: [waiting], now: Self.now)
+        #expect(before.available && !before.listed && before.tiles.isEmpty)
+        let empty = RemoteDesignsModel.Host(id: Self.studio, name: "Studio", listing: RemoteDesignListing(designs: [], systems: []), state: ShepherdState())
+        #expect(RemoteDesignsModel(hosts: [empty], now: Self.now).listed)
+    }
+
     @Test func noHostServingDesignsIsNoDesigns() {
         let model = RemoteDesignsModel(hosts: [], now: Self.now)
         #expect(!model.available)

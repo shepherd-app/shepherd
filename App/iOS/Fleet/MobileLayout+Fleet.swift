@@ -10,6 +10,11 @@ extension MobileLayout {
     static let fleetCardMinWidth: CGFloat = 220
     /// Room's gauge is 6pt tall, a CPU gauge 4pt.
     static let fleetRoomBarHeight: CGFloat = SH.Space.s
+    /// A Mac's row on iPhone Duo (DuoClosedFleet): 14 above and below, 18 in, the gauge 6 tall over a readings line 18 tall.
+    static let fleetRowPaddingVertical: CGFloat = 14
+    static let fleetRowPaddingHorizontal: CGFloat = 18
+    static let fleetRowBarHeight: CGFloat = 6
+    static let fleetRowFactsLineHeight: CGFloat = 18
     static let fleetMetricBarHeight: CGFloat = SH.Space.xs
     /// A Mac that isn't answering fades (the boards' 0.6).
     static let fleetAsleepOpacity: Double = 0.6

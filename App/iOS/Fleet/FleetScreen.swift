@@ -255,11 +255,12 @@ struct FleetMacRow: View, Equatable {
                 Spacer(minLength: SH.Space.m)
                 Text(card.rowRoom).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(card.roomColor)
             }
-            FleetGauge(fraction: card.status == .asleep ? 0 : card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRoomBarHeight)
+            FleetGauge(fraction: card.status == .asleep ? 0 : card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRowBarHeight)
             Text(card.facts(style)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textTertiary)
+                .frame(minHeight: MobileLayout.fleetRowFactsLineHeight, alignment: .leading)
         }
-        .padding(.vertical, SH.Space.l)
-        .padding(.horizontal, MobileLayout.settingsRowInset)
+        .padding(.vertical, MobileLayout.fleetRowPaddingVertical)
+        .padding(.horizontal, MobileLayout.fleetRowPaddingHorizontal)
         .frame(maxWidth: .infinity, minHeight: SH.Height.touch, alignment: .leading)
         .opacity(card.status == .asleep ? MobileLayout.fleetAsleepOpacity : 1)
         .accessibilityElement(children: .ignore)
