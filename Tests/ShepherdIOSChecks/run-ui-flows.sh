@@ -107,7 +107,7 @@ device_for() { # platform → udid, created on first use
         duo) type=com.apple.CoreSimulator.SimDeviceType.iPhone-Duo; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-1 ;;
     esac
     local device
-    device=$(xcrun simctl create "Shepherd UI Flows $platform" "$type" "$runtime" 2>"$work/create.log") || return 1
+    device=$(xcrun simctl create "Shepherd UI Flows $platform $$" "$type" "$runtime" 2>"$work/create.log") || return 1
     created+=("$device"); devices_for+=("$platform=$device")
     echo "$device"
 }
@@ -125,7 +125,12 @@ for config in "${configs[@]}"; do
     state=$(xcrun simctl list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next((x.get('state','') for v in d.values() for x in v if x['udid']=='$device'), ''))")
     booted=false
     for attempt in 1 2 3; do
-        if { [[ "$state" == Booted ]] || xcrun simctl boot "$device"; } && xcrun simctl bootstatus "$device" -b >/dev/null 2>&1; then booted=true; break; fi
+        # A busy machine can take minutes to boot a simulator: wait up to 10, then try again.
+        if [[ "$state" != Booted ]]; then xcrun simctl boot "$device" >/dev/null 2>&1 || true; fi
+        xcrun simctl bootstatus "$device" -b >/dev/null 2>&1 &
+        waiting=$!
+        for _ in $(seq 1 120); do kill -0 "$waiting" 2>/dev/null || break; sleep 5; done
+        if kill -0 "$waiting" 2>/dev/null; then kill "$waiting" 2>/dev/null; else wait "$waiting" && { booted=true; break; }; fi
         echo "boot of $config failed (attempt $attempt)"; xcrun simctl shutdown "$device" >/dev/null 2>&1; state=""; sleep 20
     done
     if [[ "$booted" != true ]]; then echo "not run: $config (the simulator would not boot)"; summary+=("$config: not run (would not boot)"); status=1; continue; fi
