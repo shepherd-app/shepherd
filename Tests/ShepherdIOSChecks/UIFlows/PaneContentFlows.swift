@@ -65,10 +65,11 @@ final class PaneContentFlows: FlowCase {
         }
     }
 
-    /// A swipe in the middle of the pane's column (the docked pane is the window's right side), or of the screen.
+    /// A swipe in the middle of the pane, or of the screen when the content is pushed.
     func scroll(_ name: String, _ direction: Direction, velocity: XCUIGestureVelocity = .default, in element: FlowElement? = nil, watching: [FlowElement]? = nil) {
         step(name, settle: 1, watching: watching ?? chrome) {
-            let target = element.map { $0.find(app) } ?? app.windows.firstMatch
+            // Docked, the swipe lands inside the pane (the middle of the window is the seam, and the thread would scroll too).
+            let target = element.map { $0.find(app) } ?? (pushed ? app.windows.firstMatch : self.pane.find(app))
             let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction == .up ? 0.7 : 0.3))
             let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction == .up ? 0.3 : 0.7))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
