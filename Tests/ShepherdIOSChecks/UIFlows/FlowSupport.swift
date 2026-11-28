@@ -21,6 +21,8 @@ struct FlowWatch: Codable {
     var name: String
     var before: FlowRect?
     var after: FlowRect?
+    /// The step tapped this element: its press highlight is the system's, so it may change look while it is pressed.
+    var tapped: Bool = false
 }
 
 struct FlowStep: Codable {
@@ -87,6 +89,7 @@ class FlowCase: XCTestCase {
     private var isFirstLaunch = false
     /// When the last tap was sent: the step's start, as nearly as the log can say (the element lookup before it is not motion).
     private var actionMark: Double?
+    private var tappedNames: Set<String> = []
 
     var threadTitle: String { environment["FLOW_THREAD"] ?? "Investigate SwiftUI live preview" }
     var scheme: String { environment["FLOW_SCHEME"] ?? "dark" }
@@ -141,6 +144,7 @@ class FlowCase: XCTestCase {
         let found = element.find(app)
         XCTAssertTrue(found.waitForExistence(timeout: 10), "\(element.name) is not on screen")
         actionMark = Date().timeIntervalSince1970
+        tappedNames.insert(element.name)
         found.tap()
     }
 
@@ -150,13 +154,14 @@ class FlowCase: XCTestCase {
     private func record(_ name: String, settle: TimeInterval, watching: [FlowElement], before: Bool, _ action: () -> Void) {
         let started = before ? measure(watching) : watching.map { FlowWatch(name: $0.name, before: nil, after: nil) }
         actionMark = nil
+        tappedNames = []
         let began = Date().timeIntervalSince1970
         action()
         let start = actionMark ?? began
         Thread.sleep(forTimeInterval: settle)
         let end = Date().timeIntervalSince1970
         let ended = measure(watching)
-        let watches = zip(started, ended).map { FlowWatch(name: $0.name, before: $0.before, after: $1.before) }
+        let watches = zip(started, ended).map { FlowWatch(name: $0.name, before: $0.before, after: $1.before, tapped: tappedNames.contains($0.name)) }
         let window = FlowRect(app.windows.firstMatch.frame)
         append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, firstLaunch: name == "launch" && isFirstLaunch, scrolls: name.hasPrefix("scroll"), touched: true, watches: watches), window: window)
     }

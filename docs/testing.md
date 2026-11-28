@@ -88,10 +88,9 @@ SwiftUI 8.0.85+). A platform whose device cannot be created prints `not run` and
 ## UI flows (motion)
 
 `bash Tests/ShepherdIOSChecks/run-ui-flows.sh [-c duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait] [-s light|dark] [-f SidePaneToggle,…]`
-drives the fixture app with real XCUITest taps and swipes (`Tests/ShepherdIOSChecks/UIFlows`; Xcode 27.1) while `simctl io recordVideo`
-records the screen, then `FlowAnalysis/analyze-flow.swift` (AVFoundation, nothing to install) finds layout shift, blinks, blank frames and
-stalls frame by frame, and exits 1 on any. Reports, recordings and contact sheets land under the `-o` folder. The still renders above
-cannot see motion; a change to anything that moves on open, on the side pane or on the sidebar runs this. Everything takes about 45 minutes; one config and flow about 3.
+drives the fixture app with real XCUITest taps (`Tests/ShepherdIOSChecks/UIFlows`, Xcode 27.1) while `simctl io recordVideo` records the screen;
+`FlowAnalysis/analyze-flow.swift` (AVFoundation) then finds layout shift, blinks, blank frames and stalls frame by frame, and exits 1 on any.
+The still renders above cannot see motion. All configs take about 1 hour; one config and scheme about 5 minutes.
 
 ## Helpers
 

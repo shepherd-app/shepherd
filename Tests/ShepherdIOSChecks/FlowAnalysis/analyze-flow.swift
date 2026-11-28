@@ -19,7 +19,7 @@ import UniformTypeIdentifiers
 // MARK: Events
 
 struct Rect: Codable { var x, y, w, h: Double }
-struct Watch: Codable { var name: String; var before: Rect?; var after: Rect? }
+struct Watch: Codable { var name: String; var before: Rect?; var after: Rect?; var tapped: Bool? }
 struct Step: Codable { var flow, name: String; var start, end, settle: Double; var firstLaunch: Bool?; var scrolls: Bool?; var touched: Bool?; var watches: [Watch] }
 struct Log: Codable { var device, pose, scheme: String; var window: Rect?; var steps: [Step] }
 
@@ -55,8 +55,8 @@ let searchRadius = 28
 let templateWidth = 160.0, templateHeight = 40.0
 /// A mover found this far (points) behind or beyond its path is a real step backwards, not a template matching a pixel off.
 let moverTolerance = 6.0
-/// A shift smaller than this (points) is rendering noise.
-let shiftThreshold = 0.6
+/// A shift smaller than this (points) is rendering noise (a menu opening nudges the composer's text by a point).
+let shiftThreshold = 1.5
 /// A gap in the motion longer than this is a visible hitch (two 60 Hz frames), and a finding.
 let hitchGap = 0.033
 /// Changes further apart than this are separate events.
@@ -275,17 +275,30 @@ enum Seen { case matched, shifted(dx: Double, dy: Double), absent }
 func locate(_ crop: [UInt8], spec: CropSpec, template: [UInt8]) -> Seen {
     let t = spec.template, a = spec.area
     let ox = t.x - a.x, oy = t.y - a.y
+    // Brightness is taken out of both patches (a button's press highlight lights its whole face): what is compared is the pattern.
     func sad(_ dx: Int, _ dy: Int, step: Int, limit: Double) -> Double {
         let sx = ox + dx, sy = oy + dy
         if sx < 0 || sy < 0 || sx + t.w > a.w || sy + t.h > a.h { return .infinity }
-        var total = 0, n = 0
-        let budget = Int(limit * Double((t.w / step + 1) * (t.h / step + 1)))
+        var candidate = 0, reference = 0, n = 0
         var y = 0
         while y < t.h {
             var x = 0
             while x < t.w {
-                total += abs(Int(crop[(sy + y) * a.w + sx + x]) - Int(template[y * t.w + x]))
+                candidate += Int(crop[(sy + y) * a.w + sx + x])
+                reference += Int(template[y * t.w + x])
                 n += 1
+                x += step
+            }
+            y += step
+        }
+        let shift = (candidate - reference) / n
+        var total = 0
+        let budget = Int(limit * Double(n))
+        y = 0
+        while y < t.h {
+            var x = 0
+            while x < t.w {
+                total += abs(Int(crop[(sy + y) * a.w + sx + x]) - Int(template[y * t.w + x]) - shift)
                 x += step
             }
             if total > budget { return .infinity }
@@ -453,6 +466,15 @@ for window in windows {
         if let trace = option("--trace"), trace == "\(window.step.flow)/\(window.step.name)/\(watch.name)" {
             for item in distance { print("  trace +\(fmt(item.pts - t0)) ms: " + (item.d.map { "\(pt($0)) pt (dx \(pt(item.dx)), dy \(pt(item.dy)))" } ?? "not found")) }
         }
+        // --strip <flow/step/watch>: the element's search area in the first frames of the step, as a sheet.
+        if let strip = option("--strip"), strip == "\(window.step.flow)/\(window.step.name)/\(watch.name)", let dir = sheetsDir {
+            let wanted = min(16, inside.count)
+            let sampled = (0..<wanted).map { inside[onset + $0 * max(1, (end - onset)) / max(1, wanted - 1)] }
+            let cropFrames: [(UInt8Crop, Double)] = sampled.compactMap { frame in frame.crops[spec.key].map { (UInt8Crop(pixels: $0, width: a.w, height: a.h), frame.pts) } }
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            writeCropSheet(cropFrames.map(\.0), path: "\(dir)/strip.jpg")
+            print("  strip frames at +" + cropFrames.map { fmt($0.1 - t0) }.joined(separator: ", ") + " ms")
+        }
         var notes: [String] = []
         var issues = 0
         var one: [String: Any] = ["name": watch.name, "stayed": stayed, "settledMs": settledBy * 1000]
@@ -485,11 +507,11 @@ for window in windows {
                 notes.append("SHIFT \(pt(r.max)) pt (dx \(pt(r.dx)), dy \(pt(r.dy))) for \(fmt(r.to - r.from + frameInterval)) ms, from +\(fmt(r.from - t0)) ms")
                 flagged.append(r.from)
             }
-            for g in blinks {
+            for g in blinks where watch.tapped != true {
                 notes.append("BLINK gone for \(fmt(g.to - g.from + frameInterval)) ms at +\(fmt(g.from - t0)) ms")
                 flagged.append(g.from)
             }
-            issues = shifts.count + blinks.count
+            issues = shifts.count + (watch.tapped == true ? 0 : blinks.count)
             one["shifts"] = shifts.count
             one["blinks"] = blinks.count
             if let m = shifts.map(\.max).max() { one["maxShiftPt"] = m }
@@ -558,6 +580,27 @@ for window in windows {
         let path = "\(dir)/\(window.step.flow)-\(window.step.name)-\(log.device)-\(log.pose)-\(log.scheme).jpg"
         writeSheet(frames: pick.map { inside[$0] }, marks: pick.map { i in flagged.contains { abs($0 - inside[i].pts) < 0.0001 } }, origin: t0, path: path)
     }
+}
+
+struct UInt8Crop { var pixels: [UInt8]; var width: Int; var height: Int }
+
+func writeCropSheet(_ crops: [UInt8Crop], path: String) {
+    guard let first = crops.first else { return }
+    let columns = 4, rows = (crops.count + columns - 1) / columns
+    let cellW = first.width + 4, cellH = first.height + 4
+    let width = columns * cellW, height = rows * cellH
+    var sheet = [UInt8](repeating: 128, count: width * height)
+    for (index, crop) in crops.enumerated() {
+        let cx = (index % columns) * cellW, cy = (index / columns) * cellH
+        for y in 0..<crop.height { for x in 0..<crop.width { sheet[(cy + y) * width + cx + x] = crop.pixels[y * crop.width + x] } }
+    }
+    let space = CGColorSpaceCreateDeviceGray()
+    guard let provider = CGDataProvider(data: Data(sheet) as CFData),
+          let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width, space: space,
+                              bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+          let destination = CGImageDestinationCreateWithURL(URL(fileURLWithPath: path) as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else { return }
+    CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+    CGImageDestinationFinalize(destination)
 }
 
 func writeSheet(frames: [Frame], marks: [Bool], origin: Double, path: String, columns: Int = 4, cellW: Int = 250) {
