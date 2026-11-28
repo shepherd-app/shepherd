@@ -15,6 +15,7 @@ import ShepherdUI
 //   FIXTURE_SIDEBAR      "shown" opens the iPad sidebar over a portrait thread
 //   FIXTURE_FRAME_WIDTH  the app's window width in points, as Split View and Slide Over give it (compact below 600)
 //   FIXTURE_FRAME_EDGE   leading or trailing: the side of the scene that window takes (default: centred)
+//   FIXTURE_HINGE_MEMORY "forget": the app starts as on a first launch, not knowing the hinge (UI flows; Support/Fold.swift)
 // A screen may open more windows (`FixtureWindows.open`); windows left from an earlier run close.
 // It prints "FIXTURE READY <screen>" once the screen has settled, and
 // "FIXTURE REQUESTS <host> <kinds>" for every host.
@@ -254,6 +255,8 @@ final class FixtureRunner {
         } catch {
             FixtureCheck.fail("Starting fixture hosts: \(error)")
         }
+        // The hinge the app saw last time on this device: kept across launches as a returning user has it; "forget" is a first launch.
+        if ProcessInfo.processInfo.environment["FIXTURE_HINGE_MEMORY"] == "forget" { HingeMemory.forget() }
         // A fresh preferences domain per launch, removed first so nothing carries over.
         let suite = "shepherd.ios.fixture"
         let defaults = UserDefaults(suiteName: suite)!

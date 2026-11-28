@@ -9,6 +9,11 @@ final class ThreadFlows: FlowCase {
         launch("thread", settle: 6)
     }
 
+    /// The very first launch on this device, before the app has learned whether it has a hinge: reported, never counted.
+    func testLaunchThreadFirstTime() {
+        launch("thread", settle: 6, firstLaunch: true)
+    }
+
     /// The app starts on the home screen and a thread is opened with a tap.
     func testTapOpenThread() throws {
         launch("home", settle: 4, watching: [])

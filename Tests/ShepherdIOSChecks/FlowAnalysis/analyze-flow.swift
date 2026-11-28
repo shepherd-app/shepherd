@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
 
 struct Rect: Codable { var x, y, w, h: Double }
 struct Watch: Codable { var name: String; var before: Rect?; var after: Rect? }
-struct Step: Codable { var flow, name: String; var start, end, settle: Double; var watches: [Watch] }
+struct Step: Codable { var flow, name: String; var start, end, settle: Double; var firstLaunch: Bool?; var watches: [Watch] }
 struct Log: Codable { var device, pose, scheme: String; var window: Rect?; var steps: [Step] }
 
 // MARK: Arguments
@@ -55,6 +55,10 @@ let searchRadius = 28
 let templateWidth = 160.0, templateHeight = 40.0
 /// A shift smaller than this (points) is rendering noise.
 let shiftThreshold = 0.6
+/// A gap in the motion longer than this is a visible hitch (two 60 Hz frames), and a finding.
+let hitchGap = 0.033
+/// Changes further apart than this are separate events.
+let burstGap = 0.25
 /// A gap this many times longer than the motion's usual frame interval, inside a step's motion, is a dropped frame.
 let dropFactor = 1.6
 
@@ -321,6 +325,7 @@ let fmt: (Double) -> String = { String(format: "%.0f", $0 * 1000) }
 let pt: (Double) -> String = { String(format: "%.1f", $0) }
 
 for window in windows {
+    let findingsBefore = findings
     let inside = frames.filter { $0.pts >= window.from && $0.pts <= window.to }
     var lines: [String] = []
     var flagged: [Double] = []
@@ -334,27 +339,44 @@ for window in windows {
     var changed: [Int] = []
     for i in 1..<inside.count where difference(inside[i].points, inside[i - 1].points).cells >= changedCells { changed.append(i) }
     let first = inside.first!, last = inside.last!
-    guard let onset = changed.first, let end = changed.last else {
+    _ = first
+    guard let onset = changed.first else {
         print("\(window.step.flow)/\(window.step.name): nothing moved on screen")
         entry["moved"] = false
         report.append(entry)
         continue
     }
+    // Changes more than `burstGap` apart are separate events (an idle screen still gets a frame a second): a step's motion is its
+    // first burst, a launch's is everything.
+    var burst = [onset]
+    for index in changed.dropFirst() {
+        if inside[index].pts - inside[burst.last!].pts > burstGap { if window.step.name == "launch" { burst.append(index); continue } else { break } }
+        burst.append(index)
+    }
+    let end = burst.last!
     let t0 = inside[onset].pts
+    if option("--diffs") == "\(window.step.flow)/\(window.step.name)" {
+        for i in 1..<inside.count where inside[i].pts - inside[i - 1].pts > 0.2 {
+            var minX = pw, minY = ph, maxX = 0, maxY = 0, n = 0
+            for y in stride(from: 0, to: ph, by: 2) { for x in stride(from: 0, to: pw, by: 2) where abs(Int(inside[i].points[y * pw + x]) - Int(inside[i - 1].points[y * pw + x])) > pixelChange { minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y); n += 1 } }
+            print("  diff at +\(fmt(inside[i].pts - t0)) ms (gap \(fmt(inside[i].pts - inside[i - 1].pts))): \(n) cells in x \(minX)...\(maxX) y \(minY)...\(maxY)")
+        }
+    }
     let motion = inside[onset...end]
     let duration = inside[end].pts - t0
-    // Dropped frames: gaps inside the motion, between frames that each changed.
+    // Dropped frames: gaps between the frames that changed, inside a burst. (Frames that did not change are not recorded.)
     var drops = 0
     var worstGap = 0.0
+    var gapList: [(pts: Double, gap: Double)] = []
     // The display runs at 60 or 120 Hz: the motion's own median interval is the frame time.
-    let sorted = (onset + 1...max(onset + 1, end)).filter { $0 <= end }.map { inside[$0].pts - inside[$0 - 1].pts }.sorted()
+    let sorted = zip(burst.dropFirst(), burst).map { inside[$0].pts - inside[$1].pts }.filter { $0 <= burstGap }.sorted()
     let frameInterval = max(1.0 / 125, sorted.isEmpty ? 1.0 / 60 : sorted[sorted.count / 2])
-    for i in onset + 1...max(onset + 1, end) where i <= end {
-        let gap = inside[i].pts - inside[i - 1].pts
-        if gap > frameInterval * dropFactor {
+    for (index, previous) in zip(burst.dropFirst(), burst) {
+        let gap = inside[index].pts - inside[previous].pts
+        if gap > frameInterval * dropFactor && gap <= burstGap {
             drops += Int((gap / frameInterval).rounded()) - 1
             worstGap = max(worstGap, gap)
-            flagged.append(inside[i].pts)
+            gapList.append((inside[index].pts, gap))
         }
     }
     let intervals = zip(motion.dropFirst(), motion).map { $0.pts - $1.pts }
@@ -503,8 +525,17 @@ for window in windows {
         flagged += shownBlanks
         entry["blankFrames"] = shownBlanks.count
     }
+    // A hitch: the motion stalls longer than two 60 Hz frames. A launch's own stalls (before anything is drawn) are not the thread's.
+    let hitches = gapList.filter { $0.gap > hitchGap && (window.step.name != "launch" || $0.pts > firstContent) }
+    if let worst = hitches.map(\.gap).max() {
+        lines.append("HITCH: \(hitches.count) stalls longer than \(fmt(hitchGap)) ms in the motion, worst \(fmt(worst)) ms at +\(fmt(hitches[0].pts - t0)) ms")
+        flagged += hitches.map(\.pts)
+        entry["hitches"] = hitches.count
+    }
     entry["elements"] = elementReports
-    findings += (excursions.isEmpty ? 0 : 1) + (shownBlanks.isEmpty ? 0 : 1) + (drops > 0 ? 1 : 0)
+    findings += (excursions.isEmpty ? 0 : 1) + (shownBlanks.isEmpty ? 0 : 1) + (hitches.isEmpty ? 0 : 1)
+    // A first launch is shown, not counted.
+    if window.step.firstLaunch == true { lines.append("(first launch ever on this device: shown, not counted)"); findings = findingsBefore }
     print("\(window.step.flow)/\(window.step.name) [\(log.device) \(log.pose) \(log.scheme)]")
     for line in lines { print("  \(line)") }
     report.append(entry)

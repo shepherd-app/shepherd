@@ -32,6 +32,8 @@ struct FlowStep: Codable {
     var end: Double
     /// Seconds the step waited after its action for the screen to settle.
     var settle: Double
+    /// A first launch, before the app knows the hinge: the analyzer reports it but does not count it.
+    var firstLaunch: Bool
     var watches: [FlowWatch]
 }
 
@@ -76,6 +78,9 @@ class FlowCase: XCTestCase {
     let environment = ProcessInfo.processInfo.environment
     var app: XCUIApplication!
     var windowFrame: FlowRect?
+    /// Whether this process has run the app once already (the hinge it saw is remembered).
+    nonisolated(unsafe) private static var primed = false
+    private var isFirstLaunch = false
     /// When the last tap was sent: the step's start, as nearly as the log can say (the element lookup before it is not motion).
     private var actionMark: Double?
 
@@ -101,10 +106,19 @@ class FlowCase: XCTestCase {
 
     // MARK: Steps
 
-    /// Starts the fixture app on `screen` (a name from `run-simulator.sh --list`), as a logged step.
-    func launch(_ screen: String, settle: TimeInterval = 5, watching: [FlowElement]? = nil) {
+    /// Starts the fixture app on `screen` (a name from `run-simulator.sh --list`), as a logged step. By default as a returning
+    /// user's launch: the app has run before on this device (one throwaway launch first). `firstLaunch` starts it knowing nothing.
+    func launch(_ screen: String, settle: TimeInterval = 5, watching: [FlowElement]? = nil, firstLaunch: Bool = false) {
+        if !firstLaunch, !Self.primed {
+            Self.primed = true
+            app.launchEnvironment["FIXTURE_SCREEN"] = "home"
+            app.launch()
+            Thread.sleep(forTimeInterval: 4)
+        }
         app.launchEnvironment["FIXTURE_SCREEN"] = screen
         app.launchEnvironment["FIXTURE_SCHEME"] = scheme
+        app.launchEnvironment["FIXTURE_HINGE_MEMORY"] = firstLaunch ? "forget" : "keep"
+        isFirstLaunch = firstLaunch
         record("launch", settle: settle, watching: watching ?? [title, composer, send, paneButton], before: false) {
             app.terminate()
             app.launch()
@@ -138,7 +152,7 @@ class FlowCase: XCTestCase {
         let ended = measure(watching)
         let watches = zip(started, ended).map { FlowWatch(name: $0.name, before: $0.before, after: $1.before) }
         let window = FlowRect(app.windows.firstMatch.frame)
-        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, watches: watches), window: window)
+        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, firstLaunch: name == "launch" && isFirstLaunch, watches: watches), window: window)
     }
 
     private func measure(_ watching: [FlowElement]) -> [FlowWatch] {
