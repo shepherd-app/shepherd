@@ -15,7 +15,8 @@ import ShepherdUI
 //   FIXTURE_SIDEBAR      "shown" opens the iPad sidebar over a portrait thread
 //   FIXTURE_FRAME_WIDTH  the app's window width in points, as Split View and Slide Over give it (compact below 600)
 //   FIXTURE_FRAME_EDGE   leading or trailing: the side of the scene that window takes (default: centred)
-//   FIXTURE_AUTOPILOT    pane:<count>:<interval>:<first delay>: the app toggles its thread's side pane itself (UI flows), logging to FIXTURE_AUTOPILOT_LOG
+//   FIXTURE_AUTOPILOT    pane:<count>:<interval>:<first delay>: the app toggles its thread's side pane itself (UI flows), logging to FIXTURE_AUTOPILOT_LOG;
+//                        attach:<count>:<interval>:<first delay> attaches an image to the open thread's composer, as the picker's result does
 //   FIXTURE_HINGE_MEMORY "forget": the app starts as on a first launch, not knowing the hinge (UI flows; Support/Fold.swift)
 // A screen may open more windows (`FixtureWindows.open`); windows left from an earlier run close.
 // It prints "FIXTURE READY <screen>" once the screen has settled, and
@@ -322,6 +323,7 @@ final class FixtureRunner {
     /// FIXTURE_AUTOPILOT_LOG: motion with nothing else touching the app (run-ui-flows.sh).
     ///   pane:<count>:<interval>:<first delay>   opens and closes the pane
     ///   tabs:<count>:<interval>:<first delay>   opens it, then shows each tab in turn
+    ///   attach:<count>:<interval>:<first delay> attaches an image to the open thread's composer (the system's picker is another process)
     private func autopilot(_ app: MobileApp) async {
         let plan = (environment["FIXTURE_AUTOPILOT"] ?? "").split(separator: ":").map(String.init)
         guard plan.count == 4, let count = Int(plan[1]), let interval = Double(plan[2]), let first = Double(plan[3]),
@@ -353,6 +355,13 @@ final class FixtureRunner {
                 let tab = tabs[(index + 1) % tabs.count]
                 pane.show(tab)
                 log(tab.rawValue)
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        case "attach":
+            guard let ref = app.navigator.selectedThread else { return }
+            for index in 0..<count {
+                log("attach")
+                await ComposerStates.shared.state(for: ref).attach([(ThreadFixtures.image(), "flow-\(index + 1).png")])
                 try? await Task.sleep(for: .seconds(interval))
             }
         default: return

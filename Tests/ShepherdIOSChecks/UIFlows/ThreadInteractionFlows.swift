@@ -1,0 +1,259 @@
+import XCTest
+
+/// What a person does inside a thread, each a real tap, swipe or key on the fixture app. The hosts of the `flow-*` screens
+/// (Fixtures/ThreadFlowFixtures.swift) take a send, a queue change, an answer, a model and a steer, and stream a reply, so the
+/// thread moves as it does against pi. Like ThreadFlows these check nothing themselves: the recording is analyzed afterwards.
+///
+/// A step an element is missing for fails the test and saves the screen's accessibility tree beside the run's events (`dump-*.txt`).
+final class ThreadInteractionFlows: FlowCase {
+    // MARK: Elements
+
+    private func button(_ name: String, _ label: String) -> FlowElement {
+        FlowElement(name: name) { $0.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch }
+    }
+
+    private func anyElement(_ name: String, beginning label: String) -> FlowElement {
+        FlowElement(name: name) { $0.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch }
+    }
+
+    private func anyElement(_ name: String, containing label: String) -> FlowElement {
+        FlowElement(name: name) { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch }
+    }
+
+    private var attach: FlowElement { .label("attach", "Attach and commands") }
+    private var model: FlowElement { FlowElement(name: "model") { $0.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Model,'")).firstMatch } }
+    private var jump: FlowElement { .label("jump", "Jump to latest") }
+    /// The first thinking or tool row that is folded, then the first that is open.
+    private var folded: FlowElement {
+        FlowElement(name: "folded-row") { $0.descendants(matching: .any).matching(NSPredicate(format: "value == 'Collapsed'")).firstMatch }
+    }
+    private var unfolded: FlowElement {
+        FlowElement(name: "open-row") { $0.descendants(matching: .any).matching(NSPredicate(format: "value == 'Expanded'")).firstMatch }
+    }
+
+    /// Where a tap or a swipe that should reach the thread's own content goes.
+    private func transcriptPoint(_ y: CGFloat = 0.4) -> XCUICoordinate {
+        app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: y))
+    }
+
+    private func dump(_ name: String) {
+        let url = out.appendingPathComponent("dump-\(name).txt")
+        try? app.debugDescription.write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// Taps `element`, or saves the tree and fails when it is not there.
+    private func press(_ element: FlowElement) {
+        let found = element.find(app)
+        guard found.waitForExistence(timeout: 8) else {
+            dump(element.name)
+            return XCTFail("\(element.name) is not on screen")
+        }
+        tap(element)
+    }
+
+    private func type(_ text: String) {
+        let field = composer.find(app)
+        guard field.waitForExistence(timeout: 8) else { dump("composer"); return XCTFail("no composer") }
+        field.typeText(text)
+    }
+
+    private func focusComposer() { press(composer) }
+
+    private let sentence = "Please also add a test for the lease renewal, and check that a row is never sent twice when the broker restarts in the middle of a batch."
+
+    // MARK: Sending
+
+    /// The composer takes focus, grows as a long message is typed, the message is sent and appears, and the reply streams in
+    /// (thinking, then words) while the transcript stays on its tail.
+    func testSendMessage() {
+        launch("flow-send", settle: 6)
+        let sent = anyElement("sent-message", beginning: "Please also add a test")
+        step("focus", watching: [title, composer, send]) { focusComposer() }
+        step("type", settle: 1.5, watching: [title, composer, send]) { type(sentence) }
+        step("send", settle: 2, watching: [title, composer, send, sent]) { press(button("send-button", "Send")) }
+        step("reply-streams", settle: 9, watching: [title, composer, sent]) {}
+    }
+
+    /// Return on the hardware keyboard sends as the Send button does; the composer shrinks back as the field empties.
+    func testComposerGrowAndShrink() {
+        launch("flow-send", settle: 6)
+        step("focus", watching: [title, composer, send]) { focusComposer() }
+        step("grow", settle: 1.5, watching: [title, composer, send]) { type(sentence + " " + sentence) }
+        step("shrink", settle: 1.5, watching: [title, composer, send]) {
+            let field = composer.find(app)
+            field.press(forDuration: 1.0)
+            if app.menuItems["Select All"].waitForExistence(timeout: 3) { app.menuItems["Select All"].tap() }
+            app.typeText(XCUIKeyboardKey.delete.rawValue)
+        }
+    }
+
+    // MARK: Rows
+
+    func testExpandRows() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer, send]
+        for index in 1...2 {
+            step("expand-\(index)", settle: 1.5, watching: watched) { press(folded) }
+            step("collapse-\(index)", settle: 1.5, watching: watched) { press(unfolded) }
+        }
+    }
+
+    // MARK: Menus
+
+    func testModelMenu() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer, send, model]
+        guard has(model) else { return XCTFail("no model chip") }
+        step("model-open", settle: 2, watching: watched) { press(model) }
+        let sonnet = FlowElement(name: "model-row") { $0.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'anthropic/claude-sonnet'")).firstMatch }
+        step("model-pick", settle: 2.5, watching: watched) { press(sonnet) }
+        if has(model) {
+            // A picker that stays up closes with its own button or a tap above it.
+            step("model-close", settle: 2, watching: watched) {
+                let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close"])).firstMatch
+                if done.exists { done.tap() }
+            }
+        }
+    }
+
+    func testSlashAndSkillsMenus() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer, send]
+        step("commands-open", settle: 1.5, watching: watched) { press(attach) }
+        step("commands-pick", settle: 2, watching: watched) { press(button("commands", "Commands")) }
+        step("commands-type", settle: 1.5, watching: watched) { type("re") }
+        step("commands-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
+        step("skills-open", settle: 1.5, watching: watched) { type("$de") }
+        step("skills-clear", settle: 1.5, watching: watched) { type(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3)) }
+    }
+
+    // MARK: Images
+
+    /// An image attached the way the picker's result is (the system's picker is another process); the composer grows by the
+    /// chip row and shrinks again when the message goes.
+    func testAttachImage() throws {
+        let log = out.appendingPathComponent("autopilot-attach.log")
+        try? FileManager.default.removeItem(at: log)
+        app.launchEnvironment["FIXTURE_AUTOPILOT"] = "attach:1:1:8"
+        app.launchEnvironment["FIXTURE_AUTOPILOT_LOG"] = log.path
+        launch("flow-send", settle: 3)
+        Thread.sleep(forTimeInterval: 8 + 4)
+        let stamps = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Double($0.split(separator: " ")[0]) }
+        XCTAssertEqual(stamps.count, 1, "the app attached \(stamps.count) images")
+        for stamp in stamps { logUntouched("untouched-attach", start: stamp, end: stamp + 2) }
+        step("type", settle: 1.5, watching: [title, composer, send]) { focusComposer(); type("Match the spacing in this screenshot") }
+        step("send-with-image", settle: 4, watching: [title, composer, send]) { press(button("send-button", "Send")) }
+    }
+
+    /// A card's picture opened full size in the image viewer, then closed.
+    func testImageViewer() {
+        launch("thread-boards", settle: 6)
+        let card = FlowElement(name: "card-picture") { $0.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Open A'")).firstMatch }
+        step("viewer-open", settle: 2, watching: []) { press(card) }
+        step("viewer-close", settle: 2, watching: [title, composer, send]) {
+            let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Close viewer"])).firstMatch
+            guard close.waitForExistence(timeout: 5) else { dump("viewer"); return XCTFail("no close button") }
+            actionStamp(close)
+        }
+    }
+
+    private func actionStamp(_ element: XCUIElement) { element.tap() }
+
+    // MARK: Up next
+
+    /// A message sent while the agent works waits in Up next; a queued message is edited and another deleted.
+    func testQueue() {
+        launch("flow-queue", settle: 6)
+        let watched = [title, composer, send]
+        let row = anyElement("queued-row", containing: "Also cover partial refunds")
+        step("focus", watching: watched) { focusComposer() }
+        step("type", settle: 1.5, watching: watched) { type("Keep the PR title short") }
+        step("queue-add", settle: 2.5, watching: watched) { press(anyElementButton("queue-button", labels: ["Queue", "Queue a follow-up", "Send"])) }
+        step("edit-swipe", settle: 1.5, watching: watched) {
+            guard row.find(app).waitForExistence(timeout: 8) else { dump("queue"); return XCTFail("no queued row") }
+            row.find(app).swipeLeft()
+        }
+        step("edit-open", settle: 2, watching: watched) { press(button("edit", "Edit")) }
+        step("edit-save", settle: 2.5, watching: watched) {
+            let field = app.textFields["Message"].firstMatch.exists ? app.textFields["Message"].firstMatch : app.textViews["Message"].firstMatch
+            if field.waitForExistence(timeout: 5) { field.tap(); field.typeText(" and cover refunds") }
+            press(button("save", "Save"))
+        }
+        step("delete-swipe", settle: 1.5, watching: watched) {
+            guard row.find(app).waitForExistence(timeout: 8) else { dump("queue-2"); return XCTFail("no queued row") }
+            row.find(app).swipeLeft()
+        }
+        step("delete", settle: 2.5, watching: watched) { press(button("delete", "Delete")) }
+    }
+
+    private func anyElementButton(_ name: String, labels: [String]) -> FlowElement {
+        FlowElement(name: name) { $0.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch }
+    }
+
+    // MARK: Question
+
+    func testQuestion() {
+        launch("flow-question", settle: 6)
+        let watched = [title, composer]
+        let option = anyElement("answer-option", beginning: "Compare, keep")
+        step("choose", settle: 1.5, watching: watched) { press(option) }
+        if has(button("answer", "Answer")) { step("answer", settle: 6, watching: watched) { press(button("answer", "Answer")) } }
+        else { step("reply", settle: 6, watching: watched) {} }
+    }
+
+    // MARK: Subagents
+
+    func testSubagents() {
+        launch("flow-subagents", settle: 6)
+        let watched = [title, composer, send]
+        let header = FlowElement(name: "tray-header") { $0.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Subagents'")).firstMatch }
+        if has(header) {
+            step("tray-collapse", settle: 1.5, watching: watched) { press(header) }
+            step("tray-expand", settle: 1.5, watching: watched) { press(header) }
+        }
+        let worker = anyElement("worker-row", containing: "worker: restyle")
+        step("open-run", settle: 2.5, watching: []) { press(worker) }
+        let steerField = FlowElement(name: "steer") { $0.textFields.matching(NSPredicate(format: "label BEGINSWITH 'Steer'")).firstMatch }
+        step("steer-focus", settle: 1.5, watching: []) { press(steerField) }
+        step("steer-type", settle: 1.5, watching: []) { steerField.find(app).typeText("Keep the sidebar at 232pt") }
+        step("steer-send", settle: 2.5, watching: []) { steerField.find(app).typeText("\n") }
+        let back = FlowElement(name: "back") { $0.navigationBars.buttons.firstMatch }
+        if has(back) { step("run-back", settle: 2.5, watching: [title, composer, send]) { press(back) } }
+    }
+
+    // MARK: Long threads
+
+    /// Away up a long thread by flings, then back with Jump to latest.
+    func testLongScroll() {
+        launch("flow-long", settle: 8)
+        let watched = [title, composer, send]
+        for index in 1...3 { step("scroll-up-\(index)", settle: 1.2, watching: watched) { swipe(.down, velocity: .fast) } }
+        step("jump-to-latest", settle: 2.5, watching: watched) { press(jump) }
+    }
+
+    /// A reply streaming in while the reader is up the thread; Jump to latest follows it to its tail.
+    func testStreamWhileAway() {
+        launch("flow-long", settle: 8)
+        let watched = [title, composer, send]
+        step("focus", watching: watched) { focusComposer() }
+        step("type", settle: 1.5, watching: watched) { type("Now tighten that up.") }
+        step("send", settle: 3, watching: watched) { press(button("send-button", "Send")) }
+        step("scroll-away", settle: 1.2, watching: watched) { swipe(.down, velocity: .fast); swipe(.down, velocity: .fast) }
+        step("jump-while-streaming", settle: 4, watching: watched) { press(jump) }
+    }
+
+    // MARK: Keyboard
+
+    /// The keyboard comes up under the field and goes away again; the thread follows it and the title stays put.
+    func testKeyboard() {
+        launch("flow-send", settle: 6)
+        let watched = [title, composer, send]
+        step("keyboard-show", settle: 2, watching: watched) { focusComposer() }
+        step("keyboard-hide", settle: 2, watching: watched) {
+            // A drag down the thread dismisses it as a person's does.
+            let from = transcriptPoint(0.3), to = transcriptPoint(0.6)
+            from.press(forDuration: 0.05, thenDragTo: to, withVelocity: .default, thenHoldForDuration: 0)
+        }
+        step("keyboard-show-again", settle: 2, watching: watched) { focusComposer() }
+    }
+}
