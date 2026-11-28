@@ -17,7 +17,8 @@ extension FixtureCatalog {
             FixtureScreen(name: "flow-send", hosts: ThreadFlowHost.hosts(agent: FixtureData.preview, base: ThreadFixtures.skills(), streams: true),
                           routes: [.thread(preview)]),
             // The same thread with a long history: the reader scrolls up, comes back, and a reply streams while they are away.
-            FixtureScreen(name: "flow-long", hosts: ThreadFlowHost.hosts(agent: FixtureData.preview, base: NewTurnFixture.thread(), streams: true),
+            FixtureScreen(name: "flow-long", hosts: ThreadFlowHost.hosts(agent: FixtureData.preview, base: NewTurnFixture.thread(), streams: true,
+                                                   replyText: String(TailFixture.longReply(cycles: 24).prefix(4_800)), pace: 18),
                           routes: [.thread(preview)]),
             // A working agent with Up next holding three messages: queue, edit and delete.
             FixtureScreen(name: "flow-queue", hosts: ThreadFlowHost.hosts(agent: FixtureData.extensions, base: ThreadFixtures.queued(), streams: false),
@@ -37,23 +38,29 @@ extension FixtureCatalog {
 final class ThreadFlowHost: @unchecked Sendable {
     private let agent: AgentID
     private let streams: Bool
+    /// What streams in as the reply, and how many characters it gains every 50 ms.
+    private let replyText: String
+    private let pace: Int
     private let lock = NSLock()
     private var snapshot: NativeThreadSnapshot
     private var generation = 0
     /// What a delete took out, kept for its Undo (`restore`).
     private var deleted: [UUID: (message: NativeQueuedMessage, index: Int)] = [:]
 
-    private static let replyText = "Done. The outbox keeps each row until the broker acknowledges it, so a restart never sends one twice.\n\n- Rows are leased for thirty seconds and renewed every ten.\n- A parked row is retried by the nightly sweep.\n- The ceiling for the backoff is thirty seconds.\n\nI also added a test for the lease and ran the suite: everything passes."
+    static let shortReply = "Done. The outbox keeps each row until the broker acknowledges it, so a restart never sends one twice.\n\n- Rows are leased for thirty seconds and renewed every ten.\n- A parked row is retried by the nightly sweep.\n- The ceiling for the backoff is thirty seconds.\n\nI also added a test for the lease and ran the suite: everything passes."
 
-    init(agent: AgentID, base: NativeThreadSnapshot, streams: Bool) {
+    init(agent: AgentID, base: NativeThreadSnapshot, streams: Bool, replyText: String = ThreadFlowHost.shortReply, pace: Int = 14) {
         self.agent = agent
         self.streams = streams
+        self.replyText = replyText
+        self.pace = pace
         snapshot = base
         snapshot.supportedActions = Array(Set(base.supportedActions + ["send", "abort", "answer", "queue", "setModel", "setThinking", "sendImages"]))
     }
 
-    static func hosts(agent: AgentID, base: NativeThreadSnapshot, streams: Bool, extra: [FixtureHostData]? = nil) -> [FixtureHostData] {
-        let host = ThreadFlowHost(agent: agent, base: base, streams: streams)
+    static func hosts(agent: AgentID, base: NativeThreadSnapshot, streams: Bool, extra: [FixtureHostData]? = nil, replyText: String = shortReply,
+                      pace: Int = 14) -> [FixtureHostData] {
+        let host = ThreadFlowHost(agent: agent, base: base, streams: streams, replyText: replyText, pace: pace)
         var hosts = extra ?? ThreadFixtures.hosts()
         let earlier = hosts[0].reply
         hosts[0].threads[agent] = host.current()
@@ -73,7 +80,7 @@ final class ThreadFlowHost: @unchecked Sendable {
 
     func current() -> NativeThreadSnapshot { lock.withLock { snapshot } }
 
-    private func accepted(_ id: UUID, _ operation: UUID) -> RemoteReply { .nativeThread(id: id, result: .accepted(operationID: operation)) }
+    private func accepted(_ id: Int, _ operation: UUID) -> RemoteReply { .nativeThread(id: id, result: .accepted(operationID: operation)) }
 
     func accept(_ request: RemoteRequest) -> RemoteReply? {
         guard case .nativeThread(let id, let target, let command) = request, target == agent else { return nil }
@@ -142,7 +149,7 @@ final class ThreadFlowHost: @unchecked Sendable {
         }
         Thread.detachNewThread { [self] in
             Thread.sleep(forTimeInterval: delay)
-            let text = Self.replyText
+            let text = replyText
             change { snapshot in
                 snapshot.running = true
                 snapshot.provisional = [FixtureData.assistant("p-reply", "", thinking: "Looking at how the outbox leases a row before it sends.", at: now(), status: "streaming")]
@@ -152,7 +159,7 @@ final class ThreadFlowHost: @unchecked Sendable {
             while shown < text.count {
                 Thread.sleep(forTimeInterval: 1 / 20)
                 guard lock.withLock({ generation == mine && snapshot.running }) else { return }
-                shown = min(text.count, shown + 14)
+                shown = min(text.count, shown + pace)
                 let part = String(text.prefix(shown))
                 change { $0.provisional = [FixtureData.assistant("p-reply", part, thinking: "Looking at how the outbox leases a row before it sends.", seconds: 1, at: now(), status: "streaming")] }
             }

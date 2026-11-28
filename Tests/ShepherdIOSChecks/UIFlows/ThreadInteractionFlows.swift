@@ -100,17 +100,23 @@ final class ThreadInteractionFlows: FlowCase {
 
     // MARK: Menus
 
+    /// The picker sheet opens half height with the thinking levels first; a level is picked, then the list is scrolled to a model.
     func testModelMenu() {
         launch("flow-send", settle: 6)
         let watched = [title, composer, send, model]
         guard has(model) else { return XCTFail("no model chip") }
         step("model-open", settle: 2, watching: watched) { press(model) }
-        let sonnet = FlowElement(name: "model-row") { $0.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'anthropic/claude-sonnet'")).firstMatch }
+        let high = anyElement("thinking-row", beginning: "High")
+        step("thinking-pick", settle: 2, watching: watched) { press(high) }
+        step("model-scroll", settle: 1.5, watching: watched) {
+            app.collectionViews.firstMatch.swipeUp()
+        }
+        let sonnet = anyElement("model-row", beginning: "anthropic/claude-sonnet")
         step("model-pick", settle: 2.5, watching: watched) { press(sonnet) }
         if has(model) {
-            // A picker that stays up closes with its own button or a tap above it.
+            // A picker that stays up closes with its own button.
             step("model-close", settle: 2, watching: watched) {
-                let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close"])).firstMatch
+                let done = app.buttons.matching(NSPredicate(format: "label IN %@", ["Done", "Close", "Cancel"])).firstMatch
                 if done.exists { done.tap() }
             }
         }
@@ -168,7 +174,7 @@ final class ThreadInteractionFlows: FlowCase {
         let row = anyElement("queued-row", containing: "Also cover partial refunds")
         step("focus", watching: watched) { focusComposer() }
         step("type", settle: 1.5, watching: watched) { type("Keep the PR title short") }
-        step("queue-add", settle: 2.5, watching: watched) { press(anyElementButton("queue-button", labels: ["Queue", "Queue a follow-up", "Send"])) }
+        step("queue-add", settle: 2.5, watching: watched) { press(anyElementButton("queue-button", labels: ["Wait for the turn to end", "Queue", "Send"])) }
         step("edit-swipe", settle: 1.5, watching: watched) {
             guard row.find(app).waitForExistence(timeout: 8) else { dump("queue"); return XCTFail("no queued row") }
             row.find(app).swipeLeft()
@@ -223,12 +229,12 @@ final class ThreadInteractionFlows: FlowCase {
 
     // MARK: Long threads
 
-    /// Away up a long thread by flings, then back with Jump to latest.
+    /// Away up a long thread by flings, then back down to its tail.
     func testLongScroll() {
         launch("flow-long", settle: 8)
         let watched = [title, composer, send]
         for index in 1...3 { step("scroll-up-\(index)", settle: 1.2, watching: watched) { swipe(.down, velocity: .fast) } }
-        step("jump-to-latest", settle: 2.5, watching: watched) { press(jump) }
+        for index in 1...3 { step("scroll-down-\(index)", settle: 1.2, watching: watched) { swipe(.up, velocity: .fast) } }
     }
 
     /// A reply streaming in while the reader is up the thread; Jump to latest follows it to its tail.
