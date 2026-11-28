@@ -9,7 +9,7 @@ final class ThreadInteractionFlows: FlowCase {
     // MARK: Elements
 
     private func button(_ name: String, _ label: String) -> FlowElement {
-        FlowElement(name: name) { $0.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch }
+        FlowElement(name: name) { $0.buttons.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", label, label + ",")).firstMatch }
     }
 
     private func anyElement(_ name: String, beginning label: String) -> FlowElement {
