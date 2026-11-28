@@ -272,8 +272,14 @@ for screen in "${screens[@]}"; do
         if grep -q "^FIXTURE MUTATION" "$log" 2>/dev/null; then
             echo "FAIL: $screen ($scheme) asked a host to change something:"; grep "^FIXTURE MUTATION" "$log"; status=1
         fi
-        "${simctl[@]}" terminate "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
-        wait "$console" 2>/dev/null || true
+        if [[ -n "${FIXTURE_LEAN:-}" ]]; then
+            # The next launch replaces the running app; one simctl call less per screen.
+            kill $(jobs -p) 2>/dev/null || true
+            disown -a 2>/dev/null || true
+        else
+            "${simctl[@]}" terminate "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
+            wait "$console" 2>/dev/null || true
+        fi
     done
 done
 [[ -n "$text_size" ]] && "${simctl[@]}" ui "$device" content_size large

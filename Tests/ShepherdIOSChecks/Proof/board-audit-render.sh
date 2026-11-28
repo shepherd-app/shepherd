@@ -30,6 +30,10 @@ for b,(p,c,_) in m.items():
         for x in c.split():
             if x not in s: s.append(x)
 print(' '.join(s))")
+    # Screens already rendered stay (delete the PNG to render it again).
+    todo=""
+    for screen in $screens; do compgen -G "$out/$pose/$screen-audit-light*.png" >/dev/null || todo+="$screen "; done
+    screens=${todo% }
     [[ -n "$screens" ]] || continue
     case "$pose" in
         iphone) type=iPhone-17e; rt=iOS-27-0; args=() ;;

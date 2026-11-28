@@ -13,7 +13,7 @@ point and reports, in points:
   * text: every string Vision reads in the board and in the render (same reader, so no ink-vs-line-box error), matched by
     content: offset, left padding, type size (width of an identical string), strings missing from the render;
   * row pitch: the largest difference in spacing between neighbouring lines.
-Boards rank worst first by score = 1.5 * diff% + mean of the five largest mismatches (pt, capped at 40) + 15 * share of board strings missing.
+Boards rank worst first by score = 2 x overall diff % + mean of the eight largest mismatches (pt, each capped at 30) + 20 x share of board strings missing from the render.
 """
 import argparse, glob, json, math, os, re, sys
 import numpy as np
@@ -70,17 +70,18 @@ def edge_profile(L, side, box, margin):
     return c0c, prof
 
 
-def find_edge(L, side, box, near, margin, thr, sign=None):
-    """Position (px) of the strongest edge nearest `near` along the box side, or None."""
+def find_edge(L, side, box, near, margin, thr, sign=None, strength=None):
+    """Position (px) of the edge along the box side nearest `near` (and, with `strength`, closest in strength: a glyph
+    inside the box is far stronger than its fill edge), or None."""
     ep = edge_profile(L, side, box, margin)
     if ep is None: return None
     start, prof = ep
     best = None
-    for pos, strength, sg in _peaks(prof, thr):
+    for pos, strength_, sg in _peaks(prof, thr):
         if sign is not None and sg != sign: continue
         p = start + pos
-        score = abs(p - near) - 0.15 * strength
-        if best is None or score < best[0]: best = (score, p, strength, sg)
+        score = abs(p - near) + (15 * abs(math.log(strength_ / strength)) if strength else -0.15 * strength_)
+        if best is None or score < best[0]: best = (score, p, strength_, sg)
     return None if best is None else (best[1], best[2], best[3])
 
 
@@ -175,7 +176,9 @@ def match_lines(bl, rl):
             else:
                 score = difflib.SequenceMatcher(None, nb, nr).ratio()
                 if score < 0.85: continue
-            cost = abs(b[2] - r[2]) - 100 * score
+            dist = math.hypot(b[1] - r[1], b[2] - r[2])
+            if dist > 150 * PX: continue  # a copy of the string elsewhere (a sidebar row, say) is not the same element
+            cost = dist - 100 * score  # the nearest copy of a repeated string
             if best is None or cost < best[0]: best = (cost, j, exact)
         if best: used.add(best[1]); pairs.append((b, rl[best[1]], best[2]))
         else: missing.append(b)
@@ -233,7 +236,8 @@ def audit_board(name, board_png, dom, render_png, geom):
             exp = {"top": px[1], "bottom": px[1] + px[3], "left": px[0], "right": px[0] + px[2]}[side]
             eb = find_edge(Lb, side, px, exp, 6, 3.0)
             if eb is None or abs(eb[0] - exp) > 4: continue
-            er = find_edge(Lr, side, px, eb[0], 40 * PX // 2 * 2, max(3.0, eb[1] * 0.4), sign=eb[2])
+            # the same kind of edge (same direction, at least a third as strong) within 18 pt: anything farther is another element
+            er = find_edge(Lr, side, px, eb[0], 18 * PX, max(3.0, eb[1] * 0.3), sign=eb[2], strength=eb[1])
             sides[side] = {"board": eb[0] / PX, "render": None if er is None else er[0] / PX,
                            "d": None if er is None else (er[0] - eb[0]) / PX, "strength": float(eb[1])}
         if not sides: continue
@@ -251,7 +255,7 @@ def audit_board(name, board_png, dom, render_png, geom):
         known = {k: v for k, v in dv.items() if v is not None}
         label = f"{row['cls']} {row['css'][2]:.0f}x{row['css'][3]:.0f} at ({row['css'][0]:.0f},{row['css'][1]:.0f})"
         if len(missing) >= 3:
-            mism.append((30.0, f"{label}: not in the render ({'/'.join(missing)} edge not found)")); continue
+            mism.append((18.0, f"{label}: no matching edge within 18pt of its CSS position in the render (moved, restyled or absent)")); continue
         parts = []
         mag = 0.0
         t, bt, l, r = known.get("top"), known.get("bottom"), known.get("left"), known.get("right")
@@ -271,7 +275,7 @@ def audit_board(name, board_png, dom, render_png, geom):
             for k, v in known.items():
                 if k in ("left", "right") and abs(v) >= 2: parts.append(f"{k} edge {abs(v):.0f}pt {'right' if v > 0 else 'left'}"); mag = max(mag, abs(v))
         rb_, rr_ = row.get("radius_board"), row.get("radius_render")
-        if rb_ is not None and rr_ is not None and abs(rb_ - rr_) >= 3:
+        if rb_ is not None and rr_ is not None and rb_ >= 1.5 and rr_ >= 1.5 and abs(rb_ - rr_) >= 3:  # a fit of ~0 is a failed fit
             parts.append(f"corner radius {rr_:.0f} vs {rb_:.0f}"); mag = max(mag, abs(rb_ - rr_))
         if parts and mag >= 2: mism.append((mag, f"{label}: " + ", ".join(parts)))
 
@@ -304,8 +308,10 @@ def audit_board(name, board_png, dom, render_png, geom):
     res["text_missing"] = [l[0] for l in missing_lines if len(norm(l[0])) >= 4]
     res["text_total"] = len([l for l in bl if len(norm(l[0])) >= 3])
     ys = sorted(text_rows, key=lambda t: t["board_y"])
+    if ys and ys[0]["board_y"] < top_pt / PX + 110:
+        res["header"] = {"name": ys[0]["name"], "dy": ys[0]["dy"], "dx": ys[0]["dx"], "scale": ys[0]["scale"]}
     for idx, tr in enumerate(ys):
-        role = "header title" if tr["board_y"] < top_pt / PX + 110 and idx == 0 else ("footer/composer text" if tr["board_y"] > pth - 130 and idx == len(ys) - 1 else "text")
+        role = "header title" if tr["board_y"] < top_pt / PX + 110 and idx == 0 else ("last text line" if tr["board_y"] > pth - 130 and idx == len(ys) - 1 else "text")
         if abs(tr["dy"]) >= 2 and (role != "text" or abs(tr["dy"]) >= 4):
             # a far-moved ordinary line is the design differing, not an offset: it sorts below the layout measurements
             mism.append((abs(tr["dy"]) if role != "text" else min(abs(tr["dy"]), 30) * 0.6, f"{role} {tr['name']} sits {abs(tr['dy']):.0f}pt {'lower' if tr['dy'] > 0 else 'higher'}"))
@@ -319,6 +325,7 @@ def audit_board(name, board_png, dom, render_png, geom):
         pb = b_["board_y"] - a_["board_y"]
         if pb < 12 or pb > 70 or abs(a_["board_x"] - b_["board_x"]) > 40: continue
         diff = (b_["board_y"] + b_["dy"]) - (a_["board_y"] + a_["dy"]) - pb
+        if abs(diff) > 25: continue  # not the same two lines any more: the content differs
         if worst is None or abs(diff) > abs(worst[0]): worst = (diff, pb, a_["name"], b_["name"])
     if worst and abs(worst[0]) >= 2:
         mism.append((abs(worst[0]), f"line pitch {worst[2]} -> {worst[3]} is {worst[1] + worst[0]:.0f}pt in the render vs {worst[1]:.0f}pt"))
@@ -329,7 +336,7 @@ def audit_board(name, board_png, dom, render_png, geom):
             mism.append((abs(med), f"{sum(abs(v - med) < 2 for v in dys)} of {len(dys)} matched text lines sit {abs(med):.0f}pt {'lower' if med > 0 else 'higher'}"))
     miss_frac = len(res["text_missing"]) / max(res["text_total"], 1)
     if res["text_total"] >= 4 and miss_frac >= 0.3:
-        mism.append((miss_frac * 40, f"{len(res['text_missing'])} of {res['text_total']} board strings are not in the render (different content or design): "
+        mism.append((miss_frac * 40, f"{len(res['text_missing'])} of {res['text_total']} board strings are not in the render within 150pt of where the board has them (different content or design): "
                      + ", ".join(f"\"{t[:20]}\"" for t in res["text_missing"][:4])))
     mism.sort(key=lambda t: -t[0])
     # drop near duplicates (same sentence head)
@@ -347,8 +354,8 @@ def audit_board(name, board_png, dom, render_png, geom):
         plain += is_plain; top3.append({"mag": round(m, 1), "text": t})
         if len(top3) == 3: break
     res["worst3"] = top3
-    top5 = [min(m, 40) for m, _ in uniq[:5]]
-    res["score"] = 1.5 * res["diff_pct"] + (sum(top5) / 5 if top5 else 0) + 15 * (len(res.get("text_missing", [])) / max(res.get("text_total", 1), 1))
+    top8 = [min(m, 30) for m, _ in uniq[:8]]
+    res["score"] = 2 * res["diff_pct"] + (sum(top8) / 8 if top8 else 0) + 20 * (len(res.get("text_missing", [])) / max(res.get("text_total", 1), 1))
     return res
 
 
@@ -406,9 +413,45 @@ def main():
     write_report(a.out, results, missing, m)
 
 
+KINDS = {"gt-cmp": "composer", "gt-tb": "tab bar", "gpad-side": "iPad sidebar", "gduo-sb": "Duo sidebar", "gt-gl": "round glass buttons (header)",
+         "gt-card": "cards", "gt-cf": "card rows", "gpad-tr": "sidebar thread rows", "gduo-pill": "Duo dock pills", "gt-you": "your message bubble",
+         "gt-search": "search field", "gpad-pane": "side panes", "gt-btn": "buttons", "gt-seg": "segmented controls", "gt-sheet": "sheets"}
+
+
+def aggregate(results):
+    """Median measured offsets per element kind and device family, over every board that draws it."""
+    fam = lambda r: "iPhone" if r["pose"] == "iphone" else ("iPad" if r["pose"].startswith("ipad") else "Duo")
+    acc = {}
+    for r in results:
+        for b in r.get("boxes", []):
+            kind = KINDS.get(b["cls"].split(".")[0])
+            if not kind: continue
+            d = {k: v["d"] for k, v in b["sides"].items() if v["d"] is not None}
+            row = acc.setdefault((fam(r), kind), {"n": 0, "top": [], "h": [], "w": [], "left": [], "rad": [], "css_h": [], "css_w": [], "css_rad": []})
+            row["n"] += 1
+            if "top" in d: row["top"].append(d["top"])
+            if "top" in d and "bottom" in d: row["h"].append(d["bottom"] - d["top"]); row["css_h"].append(b["css"][3])
+            if "left" in d and "right" in d: row["w"].append(d["right"] - d["left"]); row["css_w"].append(b["css"][2])
+            if "left" in d: row["left"].append(d["left"])
+            if b.get("radius_board") and b.get("radius_render") and b["radius_board"] >= 1.5 and b["radius_render"] >= 1.5:
+                row["rad"].append(b["radius_render"] - b["radius_board"]); row["css_rad"].append(b["css_radius"])
+        h = r.get("header")
+        if h:
+            row = acc.setdefault((fam(r), "header title (first text line)"), {"n": 0, "top": [], "h": [], "w": [], "left": [], "rad": [], "css_h": [], "css_w": [], "css_rad": []})
+            row["n"] += 1; row["top"].append(h["dy"]); row["left"].append(h["dx"])
+    med = lambda v: f"{float(np.median(v)):+.1f}" if v else "-"
+    css = lambda v: f" (css {float(np.median(v)):.0f})" if v else ""
+    out = ["| device | element | boards | top / y | height | width | left / x | radius |", "|---|---|---|---|---|---|---|---|"]
+    for (f, kind), row in sorted(acc.items(), key=lambda kv: (kv[0][0], -kv[1]["n"])):
+        if row["n"] < 3: continue
+        out.append(f"| {f} | {kind} | {row['n']} | {med(row['top'])} | {med(row['h'])}{css(row['css_h'])} | {med(row['w'])}{css(row['css_w'])} | "
+                   f"{med(row['left'])} | {med(row['rad'])}{css(row['css_rad'])} |")
+    return out
+
+
 def write_report(path, results, missing, m):
     L = ["# Mobile board audit (light)", "",
-         "Boards ranked worst first. Score = 1.5 x overall diff % + mean of the five largest mismatches (pt, each capped at 40). All offsets are points; "
+         "Boards ranked worst first. Score = 2 x overall diff % + mean of the eight largest mismatches (pt, each capped at 30) + 20 x share of board strings missing from the render. All offsets are points; "
          "`+`/lower/right/taller means the **app is larger/lower** than the board. Truth is the board HTML's CSS box and text rects (headless Chrome); "
          "the render is the fixture screen at the board's device size, measured at its strongest luma edge / ink band near the CSS position. "
          "Caveat: fixtures can hold different content than the board's mock, so a lone large offset on a line may be content, not layout; "
@@ -423,6 +466,8 @@ def write_report(path, results, missing, m):
     L += ["## Per lane (mean score, boards)", ""]
     for lane, rs in sorted(byl.items(), key=lambda kv: -sum(x["score"] for x in kv[1]) / len(kv[1])):
         L.append(f"- **{lane}**: {sum(x['score'] for x in rs) / len(rs):.1f} mean over {len(rs)} boards; worst {max(rs, key=lambda x: x['score'])['board']}")
+    L += ["", "## Systematic differences (median across boards; render minus board, points; + = lower / larger / further right)", ""]
+    L += aggregate(results)
     L += ["", "## Boards, worst first", ""]
     for i, r in enumerate(results, 1):
         L.append(f"### {i}. {r['board']} — lane **{r['lane']}** — score {r['score']:.1f}, diff {r['diff_pct']:.1f}%")
@@ -431,7 +476,7 @@ def write_report(path, results, missing, m):
                  + ("; tried " + r["tried"] if len(r["tried"].split()) > 1 else ""))
         for mm in r["worst3"]: L.append(f"- {mm['text']}")
         if not r["mismatches"]: L.append("- no layout offset of 2pt or more found")
-        if r.get("text_missing"): L.append(f"- {len(r['text_missing'])} of {r['text_total']} board strings not in the render: " + ", ".join(f'"{t[:24]}"' for t in r["text_missing"][:6]))
+        if r.get("text_missing"): L.append(f"- {len(r['text_missing'])} of {r['text_total']} board strings not in the render (or more than 150pt from the board's position): " + ", ".join(f'"{t[:24]}"' for t in r["text_missing"][:6]))
         L.append("- most different areas (pt rect x,y,w,h): " + "; ".join(f"{g['pct']}% at {tuple(int(v) for v in g['rect_pt'])}" for g in r["regions"]))
         L.append("")
     open(path, "w").write("\n".join(L))
