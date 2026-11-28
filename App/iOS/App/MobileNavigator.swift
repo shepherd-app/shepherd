@@ -88,7 +88,8 @@ final class MobileNavigator {
     /// The side pane beside the thread on regular width, and the laptop arrangement.
     let sidePane = SidePaneState()
     /// iPhone Duo's hinge: true folded shut (the outer display), false open or half open (the
-    /// inner one), nil on a device without a hinge (`onHingeClosedChange`).
+    /// inner one), nil on a device without a hinge (`onHingeClosedChange`). Starts as the last launch saw it (`HingeMemory`): the system
+    /// reports it a moment after the first frame.
     var hingeClosed: Bool? = HingeMemory.last
     /// The thread whose composer has the focus in this window (`ThreadComposer`).
     @ObservationIgnored var focusedComposer: AgentRef?
