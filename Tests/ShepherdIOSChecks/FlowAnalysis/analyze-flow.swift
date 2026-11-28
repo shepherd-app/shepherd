@@ -54,7 +54,7 @@ let searchRadius = 28
 /// Template region: the top-left of an element's frame, at most this size (points).
 let templateWidth = 160.0, templateHeight = 40.0
 /// A mover found this far (points) behind or beyond its path is a real step backwards, not a template matching a pixel off.
-let moverTolerance = 6.0
+let moverTolerance = 3.0
 /// A displaced element that stays displaced this long (seconds) with the same offset is a layout that was wrong, not an arrival.
 let stuckSpan = 0.12
 /// An element gone for less than this is a single frame of a cross-fade or a text swap, not a blink.

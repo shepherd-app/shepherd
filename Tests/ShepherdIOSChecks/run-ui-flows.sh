@@ -128,8 +128,12 @@ for config in "${configs[@]}"; do
         continue
     fi
     state=$(xcrun simctl list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next((x.get('state','') for v in d.values() for x in v if x['udid']=='$device'), ''))")
-    [[ "$state" == Booted ]] || xcrun simctl boot "$device"
-    xcrun simctl bootstatus "$device" -b >/dev/null
+    booted=false
+    for attempt in 1 2 3; do
+        if { [[ "$state" == Booted ]] || xcrun simctl boot "$device"; } && xcrun simctl bootstatus "$device" -b >/dev/null 2>&1; then booted=true; break; fi
+        echo "boot of $config failed (attempt $attempt)"; xcrun simctl shutdown "$device" >/dev/null 2>&1; state=""; sleep 20
+    done
+    if [[ "$booted" != true ]]; then echo "not run: $config (the simulator would not boot)"; summary+=("$config: not run (would not boot)"); status=1; continue; fi
     xcrun simctl install "$device" "$work/ShepherdFixture.app"
     display=""
     orientation=portrait
