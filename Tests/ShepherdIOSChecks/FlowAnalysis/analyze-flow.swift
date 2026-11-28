@@ -55,6 +55,10 @@ let searchRadius = 28
 let templateWidth = 160.0, templateHeight = 40.0
 /// A mover found this far (points) behind or beyond its path is a real step backwards, not a template matching a pixel off.
 let moverTolerance = 6.0
+/// A displaced element that stays displaced this long (seconds) with the same offset is a layout that was wrong, not an arrival.
+let stuckSpan = 0.12
+/// An element gone for less than this is a single frame of a cross-fade or a text swap, not a blink.
+let minBlink = 0.03
 /// A shift smaller than this (points) is rendering noise (a menu opening nudges the composer's text by a point).
 let shiftThreshold = 1.5
 /// A gap in the motion longer than this is a visible hitch (two 60 Hz frames), and a finding.
@@ -481,8 +485,8 @@ for window in windows {
         let firstFound = distance.first { $0.d != nil }
         if stayed {
             // Anything found away from its place is a shift; gone after having been drawn is a blink.
-            var run: (from: Double, to: Double, max: Double, dx: Double, dy: Double)?
-            var shifts: [(from: Double, to: Double, max: Double, dx: Double, dy: Double)] = []
+            var run: (from: Double, to: Double, max: Double, dx: Double, dy: Double, sizes: [Double])?
+            var shifts: [(from: Double, to: Double, max: Double, dx: Double, dy: Double, sizes: [Double])] = []
             var gone: (from: Double, to: Double)?
             var blinks: [(from: Double, to: Double)] = []
             var drawn = false
@@ -493,9 +497,10 @@ for window in windows {
                         if let r = run { shifts.append(r); run = nil }
                     } else if var r = run {
                         r.to = item.pts
+                        r.sizes.append(d)
                         if d > r.max { r.max = d; r.dx = item.dx; r.dy = item.dy }
                         run = r
-                    } else { run = (item.pts, item.pts, d, item.dx, item.dy) }
+                    } else { run = (item.pts, item.pts, d, item.dx, item.dy, [d]) }
                     if let g = gone { blinks.append(g); gone = nil }
                 } else {
                     if let r = run { shifts.append(r); run = nil }
@@ -503,18 +508,29 @@ for window in windows {
                 }
             }
             if let r = run { shifts.append(r) }
-            for r in shifts {
-                notes.append("SHIFT \(pt(r.max)) pt (dx \(pt(r.dx)), dy \(pt(r.dy))) for \(fmt(r.to - r.from + frameInterval)) ms, from +\(fmt(r.from - t0)) ms")
-                flagged.append(r.from)
+            // An element arriving in its place with the screen's own animation (a pushed thread, a sliding card) closes the distance
+            // frame by frame; a layout that was wrong and then corrected stays off by the same amount until it jumps.
+            func arrives(_ sizes: [Double], span: Double) -> Bool {
+                var distinct: [Double] = []
+                for size in sizes where !distinct.contains(where: { abs($0 - size) < 1.0 }) { distinct.append(size) }
+                let closing = zip(sizes.dropFirst(), sizes).allSatisfy { $0 <= $1 + 1.5 }
+                return closing && (distinct.count >= 3 || span < stuckSpan)
             }
-            for g in blinks where watch.tapped != true {
+            let jumps = shifts.filter { !arrives($0.sizes, span: $0.to - $0.from + frameInterval) }
+            for r in shifts {
+                let span = r.to - r.from + frameInterval
+                let comes = arrives(r.sizes, span: span)
+                notes.append("\(comes ? "arrives in place over" : "SHIFT, off by that amount for") \(fmt(span)) ms: \(pt(r.max)) pt (dx \(pt(r.dx)), dy \(pt(r.dy))) from +\(fmt(r.from - t0)) ms")
+                if !comes { flagged.append(r.from) }
+            }
+            for g in blinks where watch.tapped != true && g.to - g.from + frameInterval >= minBlink {
                 notes.append("BLINK gone for \(fmt(g.to - g.from + frameInterval)) ms at +\(fmt(g.from - t0)) ms")
                 flagged.append(g.from)
             }
-            issues = shifts.count + (watch.tapped == true ? 0 : blinks.count)
-            one["shifts"] = shifts.count
+            issues = jumps.count + (watch.tapped == true ? 0 : blinks.filter { $0.to - $0.from + frameInterval >= minBlink }.count)
+            one["shifts"] = jumps.count
             one["blinks"] = blinks.count
-            if let m = shifts.map(\.max).max() { one["maxShiftPt"] = m }
+            if let m = jumps.map(\.max).max() { one["maxShiftPt"] = m }
         } else {
             // A mover: its distance to its place should only shrink, and it should stay in view.
             var reversals = 0, lost = 0, overshoot = 0.0

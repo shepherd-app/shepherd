@@ -45,10 +45,12 @@ final class ThreadFlows: FlowCase {
     func testSidebar() throws {
         launch("thread", settle: 5)
         let hide = FlowElement.label("hide-sidebar", "Hide sidebar"), show = FlowElement.label("show-sidebar", "Show sidebar")
-        try XCTSkipUnless(has(hide), "this pose has no sidebar card")
         let watched = [title, composer, send]
-        step("sidebar-hide", watching: watched) { tap(hide) }
-        if has(show) { step("sidebar-show", watching: watched) { tap(show) } }
+        // The card is up (landscape, the Duo's inner display): hide it, then show it. Away (portrait): show it, then hide it.
+        let (first, second) = has(hide) ? (hide, show) : (show, hide)
+        try XCTSkipUnless(has(first), "this pose has no sidebar")
+        step("sidebar-\(first.name == "hide-sidebar" ? "hide" : "show")", watching: watched) { tap(first) }
+        if has(second) { step("sidebar-\(second.name == "hide-sidebar" ? "hide" : "show")-again", watching: watched) { tap(second) } }
     }
 
     /// The side pane toggled by the app itself, the test touching nothing while it moves: what a person's tap does without

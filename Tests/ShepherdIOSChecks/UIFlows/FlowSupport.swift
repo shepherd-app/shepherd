@@ -148,8 +148,12 @@ class FlowCase: XCTestCase {
         found.tap()
     }
 
-    /// Whether the element is on screen, for flows that only some poses have (the side pane needs regular width).
-    func has(_ element: FlowElement) -> Bool { element.find(app).waitForExistence(timeout: 3) }
+    /// Whether the element is on screen and can be tapped, for flows that only some poses have (the side pane needs regular width;
+    /// a sidebar that is away still has its buttons in the accessibility tree, off to the side).
+    func has(_ element: FlowElement) -> Bool {
+        let found = element.find(app)
+        return found.waitForExistence(timeout: 3) && found.isHittable
+    }
 
     private func record(_ name: String, settle: TimeInterval, watching: [FlowElement], before: Bool, _ action: () -> Void) {
         let started = before ? measure(watching) : watching.map { FlowWatch(name: $0.name, before: nil, after: nil) }

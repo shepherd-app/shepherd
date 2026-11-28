@@ -8,8 +8,9 @@
 #   -c <config>      one or more of duo-open, duo-book, duo-closed, ipad-landscape, ipad-portrait, iphone
 #                    (comma separated; default: all but iphone)
 #   -s <scheme>      light, dark or both (default both)
-#   -f <flows>       comma separated test names from UIFlows/ThreadFlows.swift, without "test"
-#                    (LaunchThread, TapOpenThread, SidePaneToggle, PaneTabs, Sidebar, Scroll, ComposerMenus; default all)
+#   -f <flows>       comma separated test names from UIFlows/ThreadFlows.swift, without "test": LaunchThread, LaunchThreadFirstTime,
+#                    TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, PaneTabsUntouched, Sidebar, Scroll, ComposerMenus,
+#                    or "all" (default: LaunchThread, TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, Sidebar)
 #   -p <products>    Debug-iphonesimulator products of the 'Shepherd iOS' scheme; built here when absent
 #   -o <dir>         where recordings, event logs, reports and contact sheets go (default: a fresh folder under $TMPDIR)
 #   -d <udid>        use this simulator (only with one -c config); it is left booted. Default: devices created for the run and
@@ -31,8 +32,8 @@ while [[ $# -gt 0 ]]; do
         -o) out=$2; shift 2 ;;
         -d) udid=$2; shift 2 ;;
         --report) report=true; shift ;;
-        -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
-        *) sed -n '2,22p' "$0"; exit 64 ;;
+        -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+        *) sed -n '2,25p' "$0"; exit 64 ;;
     esac
 done
 case "$schemes" in both) schemes=(light dark) ;; light|dark) schemes=("$schemes") ;; *) echo "bad scheme $schemes"; exit 64 ;; esac
@@ -87,7 +88,8 @@ xcrun --sdk iphonesimulator clang -fobjc-arc -target arm64-apple-ios27.0-simulat
 codesign --force --sign - "$work/duopose" >/dev/null 2>&1
 
 only=()
-if [[ -n "$flows" ]]; then
+[[ -n "$flows" ]] || flows=LaunchThread,TapOpenThread,SidePaneToggle,PaneToggleUntouched,PaneTabs,Sidebar
+if [[ "$flows" != all ]]; then
     IFS=, read -r -a names <<<"$flows"
     for name in "${names[@]}"; do only+=("-only-testing:ShepherdUIFlows/ThreadFlows/test$name"); done
 fi
