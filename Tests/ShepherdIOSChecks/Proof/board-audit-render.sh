@@ -41,9 +41,9 @@ print(' '.join(s))")
         ipad-portrait) type=iPad-Air-11-inch-M4; rt=iOS-27-0; args=() ;;
         ipad-portrait-sidebar) type=iPad-Air-11-inch-M4; rt=iOS-27-0; args=(--sidebar) ;;
         duo-closed) type=iPhone-Duo; rt=iOS-27-1; args=(-f closed) ;;
-        duo-open) type=iPhone-Duo; rt=iOS-27-1; args=(-f open -r landscape) ;;
-        duo-book) type=iPhone-Duo; rt=iOS-27-1; args=(-f book -r landscape) ;;
-        duo-laptop) type=iPhone-Duo; rt=iOS-27-1; args=(-f book) ;;
+        duo-open) type=iPhone-Duo; rt=iOS-27-1; args=(-f open) ;;
+        duo-book) type=iPhone-Duo; rt=iOS-27-1; args=(-f book) ;;
+        duo-laptop) type=iPhone-Duo; rt=iOS-27-1; args=(-f book -r landscape) ;;
     esac
     udid=$("${sim[@]}" create "audit-$pose" "com.apple.CoreSimulator.SimDeviceType.$type" "com.apple.CoreSimulator.SimRuntime.$rt")
     echo "== $pose ($udid): $screens"
