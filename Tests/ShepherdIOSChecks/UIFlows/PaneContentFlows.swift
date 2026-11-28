@@ -24,9 +24,10 @@ final class PaneContentFlows: FlowCase {
     }
 
     /// The pane's tab strip (docked) or the navigation bar (pushed): what must not move while the content under it does.
-    var paneTabs: FlowElement { FlowElement(name: "pane-tabs") { $0.descendants(matching: .any).matching(identifier: "Side pane").firstMatch } }
+    /// The pane's ⋯ stays where it is whichever tab is open (the tab strip itself reflows as the selected tab widens).
+    var paneOptions: FlowElement { button("pane-options", "Pane options") }
     var navBar: FlowElement { FlowElement(name: "nav-bar") { $0.navigationBars.firstMatch } }
-    var chrome: [FlowElement] { pushed ? [navBar] : [title, paneButton, paneTabs] }
+    var chrome: [FlowElement] { pushed ? [navBar] : [title, paneButton, paneOptions] }
 
     // MARK: Helpers
 
@@ -80,29 +81,31 @@ final class PaneContentFlows: FlowCase {
     func testChanges() throws {
         launch("pane-changes-long", settle: 6, watching: [])
         dump("launched")
+        // The file strip's arrows and Commit… hold their places whatever file is shown.
+        let anchors = chrome + [button("previous", "Previous file"), button("next", "Next file"), button("commit", "Commit\u{2026}")]
         if pushed {
             // The list of files, then a file's diff.
             let row = prefix("file-row", "Ledger.swift", type: .button)
             tapStep("open-file", row, settle: 2)
         }
-        scrollDiff()
+        scrollDiff(anchors)
         let picker = prefix("file-menu", "File:", type: .button)
         if has(picker) {
-            tapStep("file-menu-open", picker)
+            tapStep("file-menu-open", picker, watching: anchors)
             let second = FlowElement(name: "second-file") { $0.buttons.matching(NSPredicate(format: "label CONTAINS 'FleetView'")).firstMatch }
-            tapStep("file-menu-pick", second)
+            tapStep("file-menu-pick", second, watching: anchors)
         }
-        for _ in 0..<2 { tapStep("next-file", button("next", "Next file")) }
-        tapStep("previous-file", button("previous", "Previous file"))
+        for _ in 0..<2 { tapStep("next-file", button("next", "Next file"), watching: anchors) }
+        tapStep("previous-file", button("previous", "Previous file"), watching: anchors)
         let unchanged = FlowElement(name: "fold") { $0.buttons.matching(NSPredicate(format: "label CONTAINS 'more unchanged lines' OR label BEGINSWITH 'Show ' AND label ENDSWITH 'unchanged lines'")).firstMatch }
-        tapStep("expand-unchanged", unchanged, settle: 1.5)
+        tapStep("expand-unchanged", unchanged, settle: 1.5, watching: anchors)
     }
 
-    private func scrollDiff() {
-        scroll("scroll-up-slow", .up)
-        scroll("scroll-up-fast", .up, velocity: .fast)
-        scroll("scroll-down-fast", .down, velocity: .fast)
-        scroll("scroll-down-slow", .down)
+    private func scrollDiff(_ watching: [FlowElement]) {
+        scroll("scroll-up-slow", .up, watching: watching)
+        scroll("scroll-up-fast", .up, velocity: .fast, watching: watching)
+        scroll("scroll-down-fast", .down, velocity: .fast, watching: watching)
+        scroll("scroll-down-slow", .down, watching: watching)
     }
 
     // MARK: Terminal
@@ -144,7 +147,8 @@ final class PaneContentFlows: FlowCase {
         launch(pushed ? "files-tree" : "duo-files", settle: 6, watching: [])
         dump("launched")
         let folder = prefix("folder", "Widgets, folder", type: .button)
-        tapStep("folder-open", folder)
+        let filter = FlowElement(name: "filter") { $0.textFields["Filter files"].firstMatch }
+        tapStep("folder-open", folder, watching: chrome + [filter])
         tapStep("folder-close", folder)
         tapStep("folder-open-again", folder)
         tapStep("file-open", prefix("file", "NeedsYouWidget.swift", type: .button), settle: 2)
@@ -157,8 +161,9 @@ final class PaneContentFlows: FlowCase {
     func testBrowser() throws {
         launch(pushed ? "browser-page" : "browser-tabs", settle: 8, watching: [])
         dump("launched")
-        tapStep("tab-switch", button("checkout-tab", "Checkout"), settle: 2)
-        tapStep("tab-switch-back", button("overview-tab", "Refund overview"), settle: 2)
+        let anchors = chrome + [button("back", "Back"), button("reload", "Reload", "Stop loading"), button("select", "Select an element")]
+        tapStep("tab-switch", button("checkout-tab", "Checkout"), settle: 2, watching: anchors)
+        tapStep("tab-switch-back", button("overview-tab", "Refund overview"), settle: 2, watching: anchors)
         // The URL: a tap on the address shows its field, then a typed port, then back out.
         if tapStep("address-focus", prefix("address", "Address,", type: .button), settle: 1.5, watching: []) {
             let field = FlowElement(name: "address-field") { $0.textFields.matching(NSPredicate(format: "placeholderValue == 'Port or URL'")).firstMatch }
@@ -170,8 +175,8 @@ final class PaneContentFlows: FlowCase {
             dump("address-cancel")
         }
         let console = button("console", "Hide console", "Show console")
-        tapStep("console-toggle", console, settle: 1.5)
-        tapStep("console-toggle-again", console, settle: 1.5)
+        tapStep("console-toggle", console, settle: 1.5, watching: anchors)
+        tapStep("console-toggle-again", console, settle: 1.5, watching: anchors)
     }
 
     // MARK: Subagents
