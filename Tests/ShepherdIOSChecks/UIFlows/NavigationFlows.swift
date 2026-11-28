@@ -64,6 +64,8 @@ final class NavigationFlows: FlowCase {
     /// The leading bar button that pops the screen on top (Back), when there is one.
     var backButton: FlowElement {
         FlowElement(name: "back") { app in
+            let back = app.buttons["BackButton"].firstMatch
+            if back.exists { return back }
             let bar = app.navigationBars.firstMatch
             return bar.buttons.allElementsBoundByIndex.first { $0.isHittable && $0.frame.minX < 120 } ?? bar.buttons.firstMatch
         }
