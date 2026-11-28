@@ -179,7 +179,15 @@ for config in "${configs[@]}"; do
         recorder=$!
         for _ in $(seq 1 100); do grep -q "Recording started" "$run/recorder.log" && break; sleep 0.1; done
         python3 -c "import time; print(time.time())" >"$run/recording-start"
-        [[ "$platform" == duo ]] && { pose_watch "$run" "$device" & poser=$!; }
+        if [[ "$platform" == duo ]]; then
+            # A flow may change the pose, which moves the app to the other display: that one is recorded too (recording-other.mov).
+            other=$([[ "$display" == 1 ]] && echo 3 || echo 1)
+            xcrun simctl io "$device" recordVideo --codec=h264 --force --display="$other" "$run/recording-other.mov" >"$run/recorder-other.log" 2>&1 &
+            recorder2=$!
+            for _ in $(seq 1 100); do grep -q "Recording started" "$run/recorder-other.log" && break; sleep 0.1; done
+            python3 -c "import time; print(time.time())" >"$run/recording-other-start"
+            pose_watch "$run" "$device" & poser=$!
+        fi
         env TEST_RUNNER_FLOW_OUT="$run" TEST_RUNNER_FLOW_DEVICE="$platform" TEST_RUNNER_FLOW_POSE="${variant:-default}" \
             TEST_RUNNER_FLOW_SCHEME="$scheme" TEST_RUNNER_FLOW_ORIENTATION="$orientation" \
             xcodebuild test-without-building -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
@@ -191,6 +199,7 @@ for config in "${configs[@]}"; do
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" 2>/dev/null || true
         recorder=""
+        [[ -n "$recorder2" ]] && { kill -INT "$recorder2" 2>/dev/null || true; wait "$recorder2" 2>/dev/null || true; recorder2=""; }
         [[ -n "$poser" ]] && { kill "$poser" 2>/dev/null || true; wait "$poser" 2>/dev/null || true; poser=""; }
         grep -E "Test Case .* (passed|failed|skipped)" "$run/xcodebuild.log" | sed -E 's/.*Test Case .-\[ShepherdUIFlows\.([A-Za-z]+) ([A-Za-z]+)\]. (passed|failed|skipped).*/  \2 \3/' || true
         if [[ ! -s "$run/events.json" ]]; then
@@ -211,17 +220,22 @@ for index, (shape, steps) in enumerate(groups.items()):
     if len(groups) > 1:
         sub = dict(log); sub["steps"] = steps; sub["window"] = steps[-1].get("window") or log["window"]
         json.dump(sub, open(name, "w"), indent=1)
-    print(name)
+    print(name, round(shape[0]))
 PY
 )
         : >"$run/report.txt"
         n=0
-        for events in $shapes; do
+        while read -r events width; do
             suffix=""; [[ "$events" == "$run/events.json" ]] || suffix="-$n"
-            "$analyzer" "$run/recording.mov" "$events" --start "$(cat "$run/recording-start")" \
-                --sheets "$run/sheets$suffix" --json "$run/report$suffix.json" | tee -a "$run/report.txt" || true
+            # The Duo's outer display is 466pt wide, the inner one wider: a step is analyzed on the display its window ends on.
+            movie="$run/recording.mov" started="$run/recording-start"
+            if [[ "$platform" == duo ]] && [[ ( "$width" -lt 600 && "$display" != 1 ) || ( "$width" -ge 600 && "$display" == 1 ) ]]; then
+                movie="$run/recording-other.mov" started="$run/recording-other-start"
+            fi
+            "$analyzer" "$movie" "$events" --start "$(cat "$started")" \
+                --sheets "$run/sheets$suffix" --json "$run/report$suffix.json" </dev/null | tee -a "$run/report.txt" || true
             n=$((n + 1))
-        done
+        done <<<"$shapes"
         if grep -q "^FINDINGS" "$run/report.txt"; then status=1; summary+=("$config $scheme: $(grep '^FINDINGS' "$run/report.txt")"); else summary+=("$config $scheme: ok"); fi
     done
 done

@@ -100,7 +100,7 @@ class FlowCase: XCTestCase {
 
     // The watched elements.
     var title: FlowElement { .topmost("title", type: .staticText, label: threadTitle) }
-    var composer: FlowElement { FlowElement(name: "composer") { $0.textViews["Message to agent"] } }
+    var composer: FlowElement { FlowElement(name: "composer") { $0.textViews["Message to agent"].firstMatch } }
     var send: FlowElement { FlowElement(name: "send") { $0.buttons["Send"].firstMatch } }
     var paneButton: FlowElement { .label("pane-button", "Show side pane", "Hide side pane") }
     var sidebarButton: FlowElement { .label("sidebar-button", "Show sidebar", "Hide sidebar") }
