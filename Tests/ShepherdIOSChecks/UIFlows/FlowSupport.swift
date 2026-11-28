@@ -41,6 +41,9 @@ struct FlowStep: Codable {
     /// False for a step the app ran itself (`logUntouched`): its frame timing has nothing of XCUITest's in it.
     var touched: Bool
     var watches: [FlowWatch]
+    /// The screen's window when the step ended. A step that turns the screen or changes the Duo's pose ends in another shape than
+    /// it began in; run-ui-flows.sh analyzes each shape of window on its own.
+    var window: FlowRect?
 }
 
 struct FlowLog: Codable {
@@ -132,7 +135,7 @@ class FlowCase: XCTestCase {
         record("launch", settle: settle, watching: watching ?? [title, composer, send, paneButton], before: false) {
             app.launch()
         }
-        windowFrame = FlowRect(app.windows.firstMatch.frame)
+        windowFrame = screen
     }
 
     /// Runs `action`, waits `settle` seconds, and logs the step with the watched elements' frames either side of it.
@@ -166,8 +169,13 @@ class FlowCase: XCTestCase {
         let end = Date().timeIntervalSince1970
         let ended = measure(watching)
         let watches = zip(started, ended).map { FlowWatch(name: $0.name, before: $0.before, after: $1.before, tapped: tappedNames.contains($0.name)) }
-        let window = FlowRect(app.windows.firstMatch.frame)
-        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, firstLaunch: name == "launch" && isFirstLaunch, scrolls: name.hasPrefix("scroll"), touched: true, watches: watches), window: window)
+        let window = screen
+        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, firstLaunch: name == "launch" && isFirstLaunch, scrolls: name.hasPrefix("scroll"), touched: true, watches: watches, window: window), window: window)
+    }
+
+    /// The screen: the app's largest window (a window the fixture frames at Split View's width is narrower than the screen).
+    var screen: FlowRect {
+        FlowRect(app.windows.allElementsBoundByIndex.map(\.frame).max { $0.width * $0.height < $1.width * $1.height } ?? app.windows.firstMatch.frame)
     }
 
     private func measure(_ watching: [FlowElement]) -> [FlowWatch] {
@@ -184,8 +192,8 @@ class FlowCase: XCTestCase {
     /// Logs a step the app made itself (`FIXTURE_AUTOPILOT`), which the test never touched: nothing of the test's own (taps,
     /// accessibility snapshots) is running while it moves.
     func logUntouched(_ name: String, start: Double, end: Double) {
-        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: end - start, firstLaunch: false, scrolls: false, touched: false, watches: []),
-               window: FlowRect(app.windows.firstMatch.frame))
+        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: end - start, firstLaunch: false, scrolls: false, touched: false, watches: [], window: screen),
+               window: screen)
     }
 
     private func append(_ step: FlowStep, window: FlowRect) {

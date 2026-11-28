@@ -196,8 +196,32 @@ for config in "${configs[@]}"; do
         if [[ ! -s "$run/events.json" ]]; then
             echo "FAIL: no flow ran on $config"; status=1; summary+=("$config $scheme: no flow ran"); continue
         fi
-        "$analyzer" "$run/recording.mov" "$run/events.json" --start "$(cat "$run/recording-start")" \
-            --sheets "$run/sheets" --json "$run/report.json" | tee "$run/report.txt" || true
+        # A step that turns the screen or changes the Duo's pose ends in a window of another shape: each shape is analyzed on its own
+        # (events-<n>.json holds its steps), the usual one alone writing report.json and sheets/.
+        shapes=$(python3 - "$run/events.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+log = json.load(open(path))
+groups = {}
+for step in log["steps"]:
+    w = step.get("window") or log["window"]
+    groups.setdefault((round(w["w"]), round(w["h"])), []).append(step)
+for index, (shape, steps) in enumerate(groups.items()):
+    name = path if len(groups) == 1 else path.replace("events.json", f"events-{index}.json")
+    if len(groups) > 1:
+        sub = dict(log); sub["steps"] = steps; sub["window"] = steps[-1].get("window") or log["window"]
+        json.dump(sub, open(name, "w"), indent=1)
+    print(name)
+PY
+)
+        : >"$run/report.txt"
+        n=0
+        for events in $shapes; do
+            suffix=""; [[ "$events" == "$run/events.json" ]] || suffix="-$n"
+            "$analyzer" "$run/recording.mov" "$events" --start "$(cat "$run/recording-start")" \
+                --sheets "$run/sheets$suffix" --json "$run/report$suffix.json" | tee -a "$run/report.txt" || true
+            n=$((n + 1))
+        done
         if grep -q "^FINDINGS" "$run/report.txt"; then status=1; summary+=("$config $scheme: $(grep '^FINDINGS' "$run/report.txt")"); else summary+=("$config $scheme: ok"); fi
     done
 done
