@@ -16,6 +16,9 @@ poses=("$@"); [[ ${#poses[@]} -gt 0 ]] || poses=(iphone ipad ipad-portrait ipad-
 set_dir=${SHEPHERD_SIMULATOR_SET:-/tmp/shp-audit-sims}
 mkdir -p "$set_dir" "$out"
 sim=(xcrun simctl --set "$set_dir")
+# The fixture app is compiled once (it is the slow part) and installed by every run.
+export SHEPHERD_FIXTURE_APP=${SHEPHERD_FIXTURE_APP:-/tmp/shp-audit-fixture.app}
+[[ -d "$SHEPHERD_FIXTURE_APP" ]] || bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$SHEPHERD_FIXTURE_APP" false
 
 for pose in "${poses[@]}"; do
     screens=$(python3 -c "
@@ -40,7 +43,13 @@ print(' '.join(s))")
     esac
     udid=$("${sim[@]}" create "audit-$pose" "com.apple.CoreSimulator.SimDeviceType.$type" "com.apple.CoreSimulator.SimRuntime.$rt")
     echo "== $pose ($udid): $screens"
-    "${sim[@]}" boot "$udid"; "${sim[@]}" bootstatus "$udid" -b >/dev/null
+    # A loaded machine often fails the first boots (launchd_sim could not bind): try again.
+    booted=false
+    for try in 1 2 3 4 5 6; do
+        if "${sim[@]}" boot "$udid" 2>/dev/null && "${sim[@]}" bootstatus "$udid" -b >/dev/null 2>&1; then booted=true; break; fi
+        "${sim[@]}" shutdown "$udid" >/dev/null 2>&1 || true; sleep 20
+    done
+    $booted || { echo "not run: $pose (the simulator would not boot)"; "${sim[@]}" delete "$udid" >/dev/null 2>&1 || true; continue; }
     "${sim[@]}" status_bar "$udid" override --time "9:41" --batteryState charged --batteryLevel 100 --cellularMode active --cellularBars 4 >/dev/null 2>&1 || true
     # shellcheck disable=SC2086
     SHEPHERD_SIMULATOR_SET="$set_dir" FIXTURE_WAIT_STEPS=${FIXTURE_WAIT_STEPS:-600} \

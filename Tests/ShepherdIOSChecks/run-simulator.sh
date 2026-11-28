@@ -23,6 +23,8 @@
 #   -w               an app that supports multiple windows, as the shipped app does (the windows-* screens)
 #   --list           print the screen names and exit
 #
+# FIXTURE_LEAN=1 installs the app once per scheme instead of for every screen (fast, but screens share the app's container).
+# SHEPHERD_FIXTURE_APP=<dir> installs a fixture app built earlier by build-fixture-app.sh instead of building one.
 # FIXTURE_WAIT_STEPS=<n> gives each screen n waits of 0.2 s to become ready (default 300, one minute); raise it on a loaded machine.
 #
 # iPhone and iPad render on the iOS 27.0 runtime, iPhone Duo on iOS 27.1 (see SIMULATORS.md).
@@ -156,7 +158,12 @@ fi
 
 # The fixture app: the production views and stores, with the fixture entry point and hosts.
 app="$work/ShepherdFixture.app"
-bash "$root/Tests/ShepherdIOSChecks/build-fixture-app.sh" "$products" "$app" "$windows"
+if [[ -n "${SHEPHERD_FIXTURE_APP:-}" ]]; then
+    # A fixture app built earlier (build-fixture-app.sh), reused so many runs compile it once.
+    cp -R "$SHEPHERD_FIXTURE_APP" "$app"
+else
+    bash "$root/Tests/ShepherdIOSChecks/build-fixture-app.sh" "$products" "$app" "$windows"
+fi
 
 # iPhone Duo's poses: SpringBoard's display tool sweeps the hinge as Device Hub does (DuoPose/).
 # Closed shows the outer display (screen 1), book and open the inner one (screen 3).
@@ -183,6 +190,7 @@ fi
 [[ -n "$text_size" ]] && "${simctl[@]}" ui "$device" content_size "$text_size"
 
 status=0
+lean_scheme=
 # Under the Xcode 27 beta `simctl launch --console` captured nothing here (and neither did
 # `--stdout=<file>`), while a pty console delivers each marker as printed. A pty ends lines
 # with CRLF, so the carriage returns are stripped before the log is matched.
@@ -201,11 +209,15 @@ for screen in "${screens[@]}"; do
         log="$work/$screen-$scheme.log"
         # Every case starts with fresh fixture scenes. Duo rejects UIKit's iPad-only scene
         # destruction request, so a window from the previous case must not be restored.
-        "${simctl[@]}" terminate "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
-        # FIXTURE_KEEP_DATA=1 keeps the app's container (its caches) from the last run, to measure a second open.
-        [[ -n "${FIXTURE_KEEP_DATA:-}" ]] || "${simctl[@]}" uninstall "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
-        "${simctl[@]}" install "$device" "$app"
-        "${simctl[@]}" ui "$device" appearance "$scheme"
+        # FIXTURE_LEAN=1 (many stills, e.g. the board audit) installs once per scheme and relaunches the app for the rest.
+        if [[ -z "${FIXTURE_LEAN:-}" || "$lean_scheme" != "$scheme" ]]; then
+            "${simctl[@]}" terminate "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
+            # FIXTURE_KEEP_DATA=1 keeps the app's container (its caches) from the last run, to measure a second open.
+            [[ -n "${FIXTURE_KEEP_DATA:-}" ]] || "${simctl[@]}" uninstall "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
+            "${simctl[@]}" install "$device" "$app"
+            "${simctl[@]}" ui "$device" appearance "$scheme"
+            lean_scheme=$scheme
+        fi
         SIMCTL_CHILD_FIXTURE_SCREEN="$screen" SIMCTL_CHILD_FIXTURE_SCHEME="$scheme" \
         SIMCTL_CHILD_FIXTURE_ORIENTATION="$fixture_orientation" SIMCTL_CHILD_FIXTURE_SIDEBAR="$sidebar" \
         SIMCTL_CHILD_FIXTURE_FRAME_WIDTH="${FIXTURE_FRAME_WIDTH:-}" SIMCTL_CHILD_FIXTURE_FRAME_EDGE="${FIXTURE_FRAME_EDGE:-}" \

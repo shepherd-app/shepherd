@@ -10,9 +10,10 @@ point and reports, in points:
   * every box the board's CSS draws (fill, border or radius: composer, sidebar, cards, rows, pills): where its four edges
     are in the board (the CSS rect) against where the render's are (strongest luma edge near it, median across the box),
     and its corner radius (fitted on both);
-  * text lines: the board's ink bands against the render's, matched by position within each pane (title, rows, composer);
+  * text: every string Vision reads in the board and in the render (same reader, so no ink-vs-line-box error), matched by
+    content: offset, left padding, type size (width of an identical string), strings missing from the render;
   * row pitch: the largest difference in spacing between neighbouring lines.
-Boards rank worst first by score = 1.5 * diff% + mean of the five largest mismatches (pt, capped at 40).
+Boards rank worst first by score = 1.5 * diff% + mean of the five largest mismatches (pt, capped at 40) + 15 * share of board strings missing.
 """
 import argparse, glob, json, math, os, re, sys
 import numpy as np
@@ -130,50 +131,55 @@ def fit_radius(L, box, max_r_px=80):
     return best[1]
 
 
-# ---------------------------------------------------------------- text bands
-def text_bands(L, x0, x1, y0, y1):
-    """Ink bands (y0, y1, x0, x1) in px inside a strip, ignoring rule-like rows."""
-    sub = L[y0:y1, x0:x1]
-    if sub.size == 0: return []
-    bg = np.median(sub, axis=1, keepdims=True)
-    ink = np.abs(sub - bg) > 40
-    counts = ink.sum(axis=1)
-    width = x1 - x0
-    rows = (counts >= 3) & (counts < 0.6 * width)
-    bands, i, n = [], 0, len(rows)
-    while i < n:
-        if rows[i]:
-            j = i
-            while j + 1 < n and (rows[j + 1] or (j + 2 < n and rows[j + 2])): j += 1
-            cols = np.where(ink[i:j + 1].any(axis=0))[0]
-            if j - i + 1 >= 6 and len(cols): bands.append((y0 + i, y0 + j + 1, x0 + int(cols[0]), x0 + int(cols[-1]) + 1))
-            i = j + 1
-        else:
-            i += 1
-    return bands
+# ---------------------------------------------------------------- text (Vision OCR, board and render read the same way)
+OCR_BIN = os.environ.get("BOARD_AUDIT_OCR", os.path.join(os.environ.get("TMPDIR", "/tmp"), "board-audit-ocr"))
+OCR_CACHE = {}
 
 
-def match_bands(bb, rb, limit=40.0):
-    """DP alignment of band lists by vertical centre; returns [(bi, ri)] matched pairs."""
-    n, m = len(bb), len(rb)
-    skip = 14.0
-    cost = np.zeros((n + 1, m + 1)); back = np.zeros((n + 1, m + 1), dtype=int)
-    for i in range(1, n + 1): cost[i, 0] = i * skip; back[i, 0] = 1
-    for j in range(1, m + 1): cost[0, j] = j * skip; back[0, j] = 2
-    cy = lambda b: (b[0] + b[1]) / 2 / PX
-    for i in range(1, n + 1):
-        for j in range(1, m + 1):
-            d = abs(cy(bb[i - 1]) - cy(rb[j - 1]))
-            opts = [(cost[i - 1, j] + skip, 1), (cost[i, j - 1] + skip, 2)]
-            if d <= limit: opts.append((cost[i - 1, j - 1] + d + 0.5 * abs((bb[i - 1][1] - bb[i - 1][0]) - (rb[j - 1][1] - rb[j - 1][0])) / PX, 0))
-            c, b = min(opts); cost[i, j] = c; back[i, j] = b
-    i, j, pairs = n, m, []
-    while i > 0 or j > 0:
-        b = back[i, j]
-        if b == 0: pairs.append((i - 1, j - 1)); i -= 1; j -= 1
-        elif b == 1: i -= 1
-        else: j -= 1
-    return pairs[::-1]
+def ocr_lines(path):
+    """[(text, x, y, w, h)] in px of every text line Vision reads in the image (cached on disk next to OCR_BIN)."""
+    import subprocess
+    if not os.path.exists(OCR_BIN) or os.path.getmtime(OCR_BIN) < os.path.getmtime(os.path.join(HERE, "board-audit-ocr.swift")):
+        subprocess.run(["swiftc", "-O", os.path.join(HERE, "board-audit-ocr.swift"), "-o", OCR_BIN], check=True, capture_output=True)
+    key = f"{path}:{os.path.getmtime(path)}:{os.path.getsize(path)}"
+    cache_file = OCR_BIN + ".cache.json"
+    if not OCR_CACHE and os.path.exists(cache_file):
+        try: OCR_CACHE.update(json.load(open(cache_file)))
+        except ValueError: pass
+    if key not in OCR_CACHE:
+        out = subprocess.run([OCR_BIN, path], check=True, capture_output=True, text=True).stdout
+        OCR_CACHE[key] = [(l["t"], l["x"], l["y"], l["w"], l["h"]) for l in json.loads(out)[path]]
+        json.dump(OCR_CACHE, open(cache_file, "w"))
+    return OCR_CACHE[key]
+
+
+def norm(t):
+    return re.sub(r"[^a-z0-9]", "", t.lower())
+
+
+def match_lines(bl, rl):
+    """Match board lines to render lines by their text; returns [(board line, render line, exact)] and unmatched board lines."""
+    import difflib
+    used, pairs, missing = set(), [], []
+    for b in sorted(bl, key=lambda l: l[2]):
+        nb = norm(b[0])
+        if len(nb) < 3: continue
+        best = None
+        for j, r in enumerate(rl):
+            if j in used: continue
+            nr = norm(r[0])
+            if len(nr) < 3: continue
+            exact = nb == nr
+            if exact: score = 1.0
+            elif min(len(nb), len(nr)) >= 6 and (nb in nr or nr in nb): score = 0.9
+            else:
+                score = difflib.SequenceMatcher(None, nb, nr).ratio()
+                if score < 0.85: continue
+            cost = abs(b[2] - r[2]) - 100 * score
+            if best is None or cost < best[0]: best = (cost, j, exact)
+        if best: used.add(best[1]); pairs.append((b, rl[best[1]], best[2]))
+        else: missing.append(b)
+    return pairs, missing
 
 
 # ---------------------------------------------------------------- one board
@@ -269,70 +275,62 @@ def audit_board(name, board_png, dom, render_png, geom):
             parts.append(f"corner radius {rr_:.0f} vs {rb_:.0f}"); mag = max(mag, abs(rb_ - rr_))
         if parts and mag >= 2: mism.append((mag, f"{label}: " + ", ".join(parts)))
 
-    # ---- text bands per pane
-    pane_edges = {0.0, ptw}
-    for b in boxes:
-        x, y, w, h = b["r"]
-        if h >= pth * 0.7 and w < ptw * 0.9 and w >= 60:
-            pane_edges.update([round(x), round(x + w)])
-    edges = sorted(pane_edges)
-    merged = [edges[0]]
-    for e in edges[1:]:
-        if e - merged[-1] >= 80: merged.append(e)
-    if merged[-1] != ptw: merged[-1] = ptw
-    strips = list(zip(merged[:-1], merged[1:]))
+    # ---- text: the same strings in the board and in the render
+    bl = ocr_lines(board_png)
+    rscale = ri.size[0] / ptw
+    rl = [(t, x * PX / rscale, y * PX / rscale, w * PX / rscale, h * PX / rscale) for t, x, y, w, h in ocr_lines(render_png)]
+    top_pt, bot_pt = geom.get("mask_top", 0) * PX, (Hb - geom.get("mask_bottom", 0) * PX)
+    bl = [l for l in bl if l[2] >= top_pt and l[2] + l[4] <= bot_pt]
+    rl = [l for l in rl if l[2] >= top_pt and l[2] + l[4] <= bot_pt]
+    pairs, missing_lines = match_lines(bl, rl)
+
+    def dom_name(l):
+        cy = (l[2] + l[4] / 2) / PX; cx = l[1] / PX
+        best = None
+        for t in texts:
+            tx, ty, tw, th = t["r"]
+            if ty - 4 <= cy <= ty + th + 4 and tx - 8 <= cx <= tx + tw + 8:
+                dist = abs(ty + th / 2 - cy)
+                if best is None or dist < best[0]: best = (dist, t)
+        c = f" [{short(best[1]['cls'], best[1]['tag'])} {best[1]['fs']:.0f}px]" if best else ""
+        return f"\"{l[0][:26]}\"{c}"
+
     text_rows = []
-    y_top, y_bot = int(geom.get("mask_top", 0) * PX), Hb - int(geom.get("mask_bottom", 0) * PX)
-    for (sx0, sx1) in strips:
-        xa, xb = int((sx0 + 6) * PX), int((sx1 - 6) * PX)
-        bb = text_bands(Lb, xa, xb, y_top, y_bot)
-        rb = text_bands(Lr, xa, xb, y_top, y_bot)
-        pairs = match_bands(bb, rb)
-        pane = f"x{sx0:.0f}-{sx1:.0f}"
-        res.setdefault("unmatched", []).append({"pane": pane, "board_bands": len(bb), "render_bands": len(rb), "matched": len(pairs)})
-        def name_of(b):
-            cy = (b[0] + b[1]) / 2 / PX; cx0 = b[2] / PX
-            best = None
-            for t in texts:
-                tx, ty, tw, th = t["r"]
-                if ty - 3 <= cy <= ty + th + 3 and tx - 6 <= cx0 <= tx + tw + 6:
-                    dist = abs(ty + th / 2 - cy)
-                    if best is None or dist < best[0]: best = (dist, t)
-            if not best: return "text"
-            t = best[1]
-            return f"\"{t['t'][:22]}\" ({short(t['cls'], t['tag'])}, {t['fs']:.0f}px)"
-        for k, (bi, ri_) in enumerate(pairs):
-            b, r = bb[bi], rb[ri_]
-            text_rows.append({"pane": pane, "name": name_of(b), "board_y": (b[0] + b[1]) / 2 / PX, "dy": ((r[0] + r[1]) - (b[0] + b[1])) / 2 / PX,
-                              "dx0": (r[2] - b[2]) / PX, "h_board": (b[1] - b[0]) / PX, "h_render": (r[1] - r[0]) / PX,
-                              "first": k == 0 and b[0] / PX < y_top / PX + 120, "last": k == len(pairs) - 1 and b[1] / PX > pth - 140})
-        # row pitch
-        worst = None
-        for (b1, r1), (b2, r2) in zip(pairs, pairs[1:]):
-            pb = (bb[b2][0] + bb[b2][1] - bb[b1][0] - bb[b1][1]) / 2 / PX
-            pr = (rb[r2][0] + rb[r2][1] - rb[r1][0] - rb[r1][1]) / 2 / PX
-            if pb < 12: continue
-            diff = pr - pb
-            if worst is None or abs(diff) > abs(worst[0]): worst = (diff, pb, pr, name_of(bb[b1]), name_of(bb[b2]))
-        if worst and abs(worst[0]) >= 2:
-            mism.append((abs(worst[0]), f"line pitch in {pane}: {worst[3]} -> {worst[4]} is {worst[2]:.0f}pt in the render vs {worst[1]:.0f}pt"))
+    for b, r, exact in pairs:
+        text_rows.append({"name": dom_name(b), "text": b[0], "board_y": (b[2] + b[4] / 2) / PX, "board_x": b[1] / PX,
+                          "dy": ((r[2] + r[4] / 2) - (b[2] + b[4] / 2)) / PX, "dx": (r[1] - b[1]) / PX,
+                          "scale": (r[3] / b[3]) if exact and b[3] > 20 else None, "exact": exact})
     res["text"] = text_rows
-    for tr in text_rows:
-        role = "header title" if tr["first"] else ("composer/footer text" if tr["last"] else "text")
-        if (tr["first"] or tr["last"]) and abs(tr["dy"]) >= 2:
-            mism.append((abs(tr["dy"]), f"{role} {tr['name']} {abs(tr['dy']):.0f}pt {'lower' if tr['dy'] > 0 else 'higher'}"))
-        if abs(tr["dx0"]) >= 3 and (tr["first"] or tr["last"] or abs(tr["dx0"]) >= 6):
-            mism.append((abs(tr["dx0"]), f"{role} {tr['name']} starts {abs(tr['dx0']):.0f}pt {'right' if tr['dx0'] > 0 else 'left'} (padding)"))
-        if abs(tr["h_render"] - tr["h_board"]) >= 3 and tr["h_board"] > 5:
-            mism.append((abs(tr["h_render"] - tr["h_board"]) * 1.5, f"{role} {tr['name']} ink {tr['h_render']:.0f}pt tall vs {tr['h_board']:.0f}pt (type size)"))
-    # whole-content offset per pane (median dy of matched lines)
-    for (sx0, sx1) in strips:
-        pane = f"x{sx0:.0f}-{sx1:.0f}"
-        dys = [t["dy"] for t in text_rows if t["pane"] == pane]
-        if len(dys) >= 4:
-            med = float(np.median(dys))
-            if abs(med) >= 3 and sum(abs(v - med) < 2 for v in dys) >= 0.6 * len(dys):
-                mism.append((abs(med), f"all text in {pane} sits {abs(med):.0f}pt {'lower' if med > 0 else 'higher'} ({len(dys)} lines)"))
+    res["text_missing"] = [l[0] for l in missing_lines if len(norm(l[0])) >= 4]
+    res["text_total"] = len([l for l in bl if len(norm(l[0])) >= 3])
+    ys = sorted(text_rows, key=lambda t: t["board_y"])
+    for idx, tr in enumerate(ys):
+        role = "header title" if tr["board_y"] < top_pt / PX + 110 and idx == 0 else ("footer/composer text" if tr["board_y"] > pth - 130 and idx == len(ys) - 1 else "text")
+        if abs(tr["dy"]) >= 2 and (role != "text" or abs(tr["dy"]) >= 4):
+            # a far-moved ordinary line is the design differing, not an offset: it sorts below the layout measurements
+            mism.append((abs(tr["dy"]) if role != "text" else min(abs(tr["dy"]), 30) * 0.6, f"{role} {tr['name']} sits {abs(tr['dy']):.0f}pt {'lower' if tr['dy'] > 0 else 'higher'}"))
+        if abs(tr["dx"]) >= 3:
+            mism.append((abs(tr["dx"]) if role != "text" else min(abs(tr["dx"]), 30) * 0.6, f"{role} {tr['name']} starts {abs(tr['dx']):.0f}pt {'right' if tr['dx'] > 0 else 'left'} (padding)"))
+        if tr["scale"] and abs(tr["scale"] - 1) >= 0.08:
+            mism.append((abs(tr["scale"] - 1) * 40, f"{role} {tr['name']} renders {abs(tr['scale'] - 1) * 100:.0f}% {'larger' if tr['scale'] > 1 else 'smaller'} (type size)"))
+    # line pitch: neighbouring matched lines in one column
+    worst = None
+    for a_, b_ in zip(ys, ys[1:]):
+        pb = b_["board_y"] - a_["board_y"]
+        if pb < 12 or pb > 70 or abs(a_["board_x"] - b_["board_x"]) > 40: continue
+        diff = (b_["board_y"] + b_["dy"]) - (a_["board_y"] + a_["dy"]) - pb
+        if worst is None or abs(diff) > abs(worst[0]): worst = (diff, pb, a_["name"], b_["name"])
+    if worst and abs(worst[0]) >= 2:
+        mism.append((abs(worst[0]), f"line pitch {worst[2]} -> {worst[3]} is {worst[1] + worst[0]:.0f}pt in the render vs {worst[1]:.0f}pt"))
+    dys = [t["dy"] for t in text_rows]
+    if len(dys) >= 4:
+        med = float(np.median(dys))
+        if abs(med) >= 3 and sum(abs(v - med) < 2 for v in dys) >= 0.5 * len(dys):
+            mism.append((abs(med), f"{sum(abs(v - med) < 2 for v in dys)} of {len(dys)} matched text lines sit {abs(med):.0f}pt {'lower' if med > 0 else 'higher'}"))
+    miss_frac = len(res["text_missing"]) / max(res["text_total"], 1)
+    if res["text_total"] >= 4 and miss_frac >= 0.3:
+        mism.append((miss_frac * 40, f"{len(res['text_missing'])} of {res['text_total']} board strings are not in the render (different content or design): "
+                     + ", ".join(f"\"{t[:20]}\"" for t in res["text_missing"][:4])))
     mism.sort(key=lambda t: -t[0])
     # drop near duplicates (same sentence head)
     seen, uniq = set(), []
@@ -341,8 +339,16 @@ def audit_board(name, board_png, dom, render_png, geom):
         if key in seen: continue
         seen.add(key); uniq.append(m)
     res["mismatches"] = [{"mag": round(m, 1), "text": t} for m, t in uniq]
+    # the worst three, with at most one ordinary-text line offset among them
+    top3, plain = [], 0
+    for m, t in uniq:
+        is_plain = t.startswith("text ") and ("sits" in t or "starts" in t)
+        if is_plain and plain >= 1: continue
+        plain += is_plain; top3.append({"mag": round(m, 1), "text": t})
+        if len(top3) == 3: break
+    res["worst3"] = top3
     top5 = [min(m, 40) for m, _ in uniq[:5]]
-    res["score"] = 1.5 * res["diff_pct"] + (sum(top5) / 5 if top5 else 0)
+    res["score"] = 1.5 * res["diff_pct"] + (sum(top5) / 5 if top5 else 0) + 15 * (len(res.get("text_missing", [])) / max(res.get("text_total", 1), 1))
     return res
 
 
@@ -423,8 +429,9 @@ def write_report(path, results, missing, m):
         L.append(f"render `{r['pose']}/{r['screen']}` {r['render_px'][0]}x{r['render_px'][1]}px"
                  + (f" (aspect off {r['aspect_off'] * 100:.1f}%)" if r["aspect_off"] > 0.01 else "")
                  + ("; tried " + r["tried"] if len(r["tried"].split()) > 1 else ""))
-        for mm in r["mismatches"][:3]: L.append(f"- {mm['mag']:.0f}pt: {mm['text']}")
+        for mm in r["worst3"]: L.append(f"- {mm['text']}")
         if not r["mismatches"]: L.append("- no layout offset of 2pt or more found")
+        if r.get("text_missing"): L.append(f"- {len(r['text_missing'])} of {r['text_total']} board strings not in the render: " + ", ".join(f'"{t[:24]}"' for t in r["text_missing"][:6]))
         L.append("- most different areas (pt rect x,y,w,h): " + "; ".join(f"{g['pct']}% at {tuple(int(v) for v in g['rect_pt'])}" for g in r["regions"]))
         L.append("")
     open(path, "w").write("\n".join(L))
