@@ -185,8 +185,16 @@ final class PaneContentFlows: FlowCase {
     func testSubagents() throws {
         launch(pushed ? "subagents" : "duo-subagents", settle: 6, watching: [])
         dump("launched")
-        tapStep("run-open", prefix("run", "Restyle", type: .any), settle: 2)
+        // The run's row in the list (the thread's tray has one of the same name, further left).
+        let run = FlowElement(name: "run") { app in
+            let rows = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'worker'")).allElementsBoundByIndex.filter { $0.exists && $0.isHittable }
+            return rows.max { $0.frame.minX < $1.frame.minX } ?? app.buttons["worker"]
+        }
+        tapStep("run-open", run, settle: 2)
         scroll("scroll-run", .up)
+        tapStep("run-next", button("next", "Next subagent"), settle: 1.5)
+        tapStep("run-previous", button("previous", "Previous subagent"), settle: 1.5)
+        tapStep("run-list", button("all", "All subagents"), settle: 1.5)
     }
 
     // MARK: Issues & PRs
