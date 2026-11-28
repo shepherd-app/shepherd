@@ -285,8 +285,11 @@ struct ThreadComposer: View {
             if !designChat { contextMeter(store: store, state: state) }
         }
         let actionView = sendButton(store: store, state: state, live: live)
+        // Until the thread's first snapshot says what the agent takes, the + holds its place (dimmed): the field's text starts where it
+        // will stay, instead of moving over when the + arrives.
+        let awaitingSnapshot = store.snapshot == nil && !designChat
         Group {
-            if offersImages || offersCommands {
+            if offersImages || offersCommands || awaitingSnapshot {
                 SHCapsuleComposer {
                     AttachButton(state: state, enabled: live, offersImages: offersImages, commands: offersCommands ? {
                         if store.draft.isEmpty { store.draft = "/" }
