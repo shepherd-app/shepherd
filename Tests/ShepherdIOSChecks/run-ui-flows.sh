@@ -8,7 +8,8 @@
 #   -c <config>      one or more of duo-open, duo-book, duo-closed, ipad-landscape, ipad-portrait, iphone
 #                    (comma separated; default: all but iphone)
 #   -s <scheme>      light, dark or both (default both)
-#   -f <flows>       comma separated test names from UIFlows/ThreadFlows.swift, without "test": LaunchThread, LaunchThreadFirstTime,
+#   -f <flows>       comma separated test names from UIFlows/ThreadFlows.swift, without "test" (or Class/Name for another flows file,
+#                    e.g. SettingsDesignFlows/DesignsList): LaunchThread, LaunchThreadFirstTime,
 #                    TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, PaneTabsUntouched, Sidebar, Scroll, ComposerMenus,
 #                    or "all" (default: LaunchThread, TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, Sidebar)
 #   -p <products>    Debug-iphonesimulator products of the 'Shepherd iOS' scheme; built here when absent
@@ -91,7 +92,10 @@ only=()
 [[ -n "$flows" ]] || flows=LaunchThread,TapOpenThread,SidePaneToggle,PaneToggleUntouched,PaneTabs,Sidebar
 if [[ "$flows" != all ]]; then
     IFS=, read -r -a names <<<"$flows"
-    for name in "${names[@]}"; do only+=("-only-testing:ShepherdUIFlows/ThreadFlows/test$name"); done
+    for name in "${names[@]}"; do
+        # A bare name is a ThreadFlows test; "Class/Name" is a test of another flows file (UIFlows/SettingsDesignFlows.swift).
+        if [[ "$name" == */* ]]; then only+=("-only-testing:ShepherdUIFlows/${name%%/*}/test${name#*/}"); else only+=("-only-testing:ShepherdUIFlows/ThreadFlows/test$name"); fi
+    done
 fi
 
 declare -a devices_for=() # platform=udid
