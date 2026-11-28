@@ -94,7 +94,7 @@ final class PaneContentFlows: FlowCase {
         }
         for _ in 0..<2 { tapStep("next-file", button("next", "Next file")) }
         tapStep("previous-file", button("previous", "Previous file"))
-        let unchanged = FlowElement(name: "fold") { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'unchanged'")).firstMatch }
+        let unchanged = FlowElement(name: "fold") { $0.buttons.matching(NSPredicate(format: "label CONTAINS 'more unchanged lines' OR label BEGINSWITH 'Show ' AND label ENDSWITH 'unchanged lines'")).firstMatch }
         tapStep("expand-unchanged", unchanged, settle: 1.5)
     }
 
@@ -128,7 +128,13 @@ final class PaneContentFlows: FlowCase {
             step("commit-edit-summary", settle: 1.5, watching: []) { tap(summary); app.typeText(" now") }
             dump("commit-edit-summary")
         }
-        tapStep("commit-close", button("close", "Cancel", "Close"), settle: 2)
+        // The popover closes with its Cancel, or a tap outside it when the keyboard has pushed Cancel out of reach.
+        if !tapStep("commit-close", button("close", "Cancel", "Close"), settle: 2) {
+            step("commit-dismiss", settle: 2, watching: chrome) {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.9)).tap()
+            }
+            dump("commit-dismiss")
+        }
     }
 
     // MARK: Files
@@ -137,11 +143,11 @@ final class PaneContentFlows: FlowCase {
     func testFiles() throws {
         launch(pushed ? "files-tree" : "duo-files", settle: 6, watching: [])
         dump("launched")
-        let folder = prefix("folder", "Widgets", type: .button)
+        let folder = prefix("folder", "Widgets, folder", type: .button)
         tapStep("folder-open", folder)
         tapStep("folder-close", folder)
         tapStep("folder-open-again", folder)
-        tapStep("file-open", prefix("file", "NeedsYouWidget", type: .button), settle: 2)
+        tapStep("file-open", prefix("file", "NeedsYouWidget.swift", type: .button), settle: 2)
         scroll("scroll-file", .up)
     }
 
@@ -151,18 +157,21 @@ final class PaneContentFlows: FlowCase {
     func testBrowser() throws {
         launch(pushed ? "browser-page" : "browser-tabs", settle: 8, watching: [])
         dump("launched")
-        let tabs = FlowElement(name: "second-tab") { $0.buttons.matching(NSPredicate(format: "label CONTAINS 'Refund overview'")).firstMatch }
-        tapStep("tab-switch", tabs, settle: 2)
-        let address = FlowElement(name: "address") { $0.textFields["Address"].firstMatch }
-        if has(address) {
-            step("address-focus", settle: 1.5, watching: []) { tap(address) }
-            dump("address-focus")
-            step("address-type", settle: 1, watching: []) { app.typeText("3000") }
-            step("address-cancel", settle: 1.5, watching: []) { app.typeKey(XCUIKeyboardKey.escape, modifierFlags: []) }
+        tapStep("tab-switch", button("checkout-tab", "Checkout"), settle: 2)
+        tapStep("tab-switch-back", button("overview-tab", "Refund overview"), settle: 2)
+        // The URL: a tap on the address shows its field, then a typed port, then back out.
+        if tapStep("address-focus", prefix("address", "Address,", type: .button), settle: 1.5, watching: []) {
+            let field = FlowElement(name: "address-field") { $0.textFields.matching(NSPredicate(format: "placeholderValue == 'Port or URL'")).firstMatch }
+            if has(field) { step("address-type", settle: 1, watching: []) { app.typeText("3000") } }
+            dump("address-type")
+            step("address-cancel", settle: 1.5, watching: []) {
+                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.5)).tap()
+            }
+            dump("address-cancel")
         }
-        let console = FlowElement(name: "console") { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'console'")).firstMatch }
-        tapStep("console-open", console, settle: 1.5)
-        tapStep("console-close", console, settle: 1.5)
+        let console = button("console", "Hide console", "Show console")
+        tapStep("console-toggle", console, settle: 1.5)
+        tapStep("console-toggle-again", console, settle: 1.5)
     }
 
     // MARK: Subagents
@@ -181,11 +190,11 @@ final class PaneContentFlows: FlowCase {
     func testPullRequest() throws {
         launch("forge-pulls", settle: 6, watching: [])
         dump("launched")
-        guard tapStep("open-pr", prefix("pr-row", "Add refund events", type: .button), settle: 2.5) else { return }
-        for tab in ["Changes", "Checks", "Summary"] { tapStep("tab-\(tab.lowercased())", button("tab-\(tab)", tab), settle: 1.5) }
+        guard tapStep("open-pr", prefix("pr-row", "Add refund events to the ledger outbox, Changes requested", type: .button), settle: 2.5) else { return }
+        for tab in ["Changes", "Checks", "Summary"] { tapStep("tab-\(tab.lowercased())", prefix("tab-\(tab)", "\(tab)", type: .button), settle: 1.5) }
         tapStep("review-open", button("review", "Review\u{2026}"), settle: 2)
         tapStep("review-close", button("cancel", "Cancel", "Close"), settle: 2)
-        tapStep("merge-open", prefix("merge", "Merge", type: .button), settle: 2)
+        tapStep("merge-open", button("merge", "Merge\u{2026}"), settle: 2)
         tapStep("merge-close", button("cancel", "Cancel", "Close"), settle: 2)
     }
 
@@ -193,8 +202,8 @@ final class PaneContentFlows: FlowCase {
     func testIssue() throws {
         launch("forge-issues", settle: 6, watching: [])
         dump("launched")
-        tapStep("open-issue", prefix("issue-row", "Refund", type: .button), settle: 2.5)
-        tapStep("back", button("back", "Back"), settle: 2)
+        tapStep("open-issue", prefix("issue-row", "Payout CSV has no currency column", type: .button), settle: 2.5)
+        tapStep("back", FlowElement(name: "back") { $0.buttons["BackButton"].firstMatch }, settle: 2)
     }
 
     // MARK: Line comments
