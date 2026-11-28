@@ -14,6 +14,9 @@ extension FixtureCatalog {
             FixtureScreen(name: "pane-changes-long", hosts: ReviewFixture.hosts(files: PaneContentFixture.longDiff + ReviewFixture.files),
                           routes: [.thread(ref), .review(.changes(ref, file: nil))],
                           prepare: { _ in await PaneContentFixture.filesLoaded() }),
+            // The changes with Commit… to tap: the sheet on a phone, the popover on a pad.
+            FixtureScreen(name: "pane-commit", hosts: CommitFixture.hosts(), routes: [.thread(ref), .review(.changes(ref, file: nil))],
+                          prepare: { _ in await PaneContentFixture.filesLoaded() }),
             // The Terminal tab while the shell prints a line every 40 ms for a minute.
             FixtureScreen(name: "pane-terminal-stream", hosts: TerminalFixture.hosts(), routes: [.thread(ref)],
                           prepare: { app in

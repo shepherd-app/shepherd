@@ -115,4 +115,95 @@ final class PaneContentFlows: FlowCase {
         scroll("scroll-back", .down, velocity: .fast)
         scroll("scroll-forward", .up, velocity: .fast)
     }
+
+    // MARK: Commit
+
+    /// Commit… opened over the changes, the message edited, the sheet closed.
+    func testCommit() throws {
+        launch("pane-commit", settle: 6, watching: [])
+        dump("launched")
+        guard tapStep("commit-open", button("commit", "Commit\u{2026}"), settle: 2.5) else { return }
+        let summary = FlowElement(name: "summary") { $0.textFields["Commit summary"].firstMatch }
+        if has(summary) {
+            step("commit-edit-summary", settle: 1.5, watching: []) { tap(summary); app.typeText(" now") }
+            dump("commit-edit-summary")
+        }
+        tapStep("commit-close", button("close", "Cancel", "Close"), settle: 2)
+    }
+
+    // MARK: Files
+
+    /// A folder opened and closed, then a file opened.
+    func testFiles() throws {
+        launch(pushed ? "files-tree" : "duo-files", settle: 6, watching: [])
+        dump("launched")
+        let folder = prefix("folder", "Widgets", type: .button)
+        tapStep("folder-open", folder)
+        tapStep("folder-close", folder)
+        tapStep("folder-open-again", folder)
+        tapStep("file-open", prefix("file", "NeedsYouWidget", type: .button), settle: 2)
+        scroll("scroll-file", .up)
+    }
+
+    // MARK: Browser
+
+    /// The pane's tabs, the address field typed into, the console opened and closed.
+    func testBrowser() throws {
+        launch(pushed ? "browser-page" : "browser-tabs", settle: 8, watching: [])
+        dump("launched")
+        let tabs = FlowElement(name: "second-tab") { $0.buttons.matching(NSPredicate(format: "label CONTAINS 'Refund overview'")).firstMatch }
+        tapStep("tab-switch", tabs, settle: 2)
+        let address = FlowElement(name: "address") { $0.textFields["Address"].firstMatch }
+        if has(address) {
+            step("address-focus", settle: 1.5, watching: []) { tap(address) }
+            dump("address-focus")
+            step("address-type", settle: 1, watching: []) { app.typeText("3000") }
+            step("address-cancel", settle: 1.5, watching: []) { app.typeKey(XCUIKeyboardKey.escape, modifierFlags: []) }
+        }
+        let console = FlowElement(name: "console") { $0.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] 'console'")).firstMatch }
+        tapStep("console-open", console, settle: 1.5)
+        tapStep("console-close", console, settle: 1.5)
+    }
+
+    // MARK: Subagents
+
+    /// The run list, then a run opened.
+    func testSubagents() throws {
+        launch(pushed ? "subagents" : "duo-subagents", settle: 6, watching: [])
+        dump("launched")
+        tapStep("run-open", prefix("run", "Restyle", type: .any), settle: 2)
+        scroll("scroll-run", .up)
+    }
+
+    // MARK: Issues & PRs
+
+    /// The list of pull requests into one's detail, its tabs, its sheets.
+    func testPullRequest() throws {
+        launch("forge-pulls", settle: 6, watching: [])
+        dump("launched")
+        guard tapStep("open-pr", prefix("pr-row", "Add refund events", type: .button), settle: 2.5) else { return }
+        for tab in ["Changes", "Checks", "Summary"] { tapStep("tab-\(tab.lowercased())", button("tab-\(tab)", tab), settle: 1.5) }
+        tapStep("review-open", button("review", "Review\u{2026}"), settle: 2)
+        tapStep("review-close", button("cancel", "Cancel", "Close"), settle: 2)
+        tapStep("merge-open", prefix("merge", "Merge", type: .button), settle: 2)
+        tapStep("merge-close", button("cancel", "Cancel", "Close"), settle: 2)
+    }
+
+    /// The issues list into an issue.
+    func testIssue() throws {
+        launch("forge-issues", settle: 6, watching: [])
+        dump("launched")
+        tapStep("open-issue", prefix("issue-row", "Refund", type: .button), settle: 2.5)
+        tapStep("back", button("back", "Back"), settle: 2)
+    }
+
+    // MARK: Line comments
+
+    /// A pull request's file with two line comments under it, scrolled.
+    func testLineComments() throws {
+        launch("forge-pr-line-comments", settle: 8, watching: [])
+        dump("launched")
+        scroll("scroll-up", .up)
+        scroll("scroll-down", .down)
+    }
 }
