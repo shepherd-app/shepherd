@@ -46,9 +46,11 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/shepherd-ui-flows-work.XXXXXX")
 derived=${SHEPHERD_UI_FLOWS_DERIVED_DATA:-${TMPDIR:-/tmp}/shepherd-ui-flows-dd}
 
 declare -a created=()
-recorder=""
+recorder="" recorder2="" poser=""
 cleanup() {
     set +e
+    [[ -n "$poser" ]] && kill "$poser" 2>/dev/null
+    [[ -n "$recorder2" ]] && kill -INT "$recorder2" 2>/dev/null
     [[ -n "$recorder" ]] && kill -INT "$recorder" 2>/dev/null
     for device in ${created[@]+"${created[@]}"}; do
         xcrun simctl shutdown "$device" >/dev/null 2>&1
@@ -91,7 +93,10 @@ only=()
 [[ -n "$flows" ]] || flows=LaunchThread,TapOpenThread,SidePaneToggle,PaneToggleUntouched,PaneTabs,Sidebar
 if [[ "$flows" != all ]]; then
     IFS=, read -r -a names <<<"$flows"
-    for name in "${names[@]}"; do only+=("-only-testing:ShepherdUIFlows/ThreadFlows/test$name"); done
+    # "Class/Name" picks a test of another class (NavigationFlows/Sidebar); a bare name is ThreadFlows'.
+    for name in "${names[@]}"; do
+        if [[ "$name" == */* ]]; then only+=("-only-testing:ShepherdUIFlows/${name%%/*}/test${name#*/}"); else only+=("-only-testing:ShepherdUIFlows/ThreadFlows/test$name"); fi
+    done
 fi
 
 declare -a devices_for=() # platform=udid
@@ -110,6 +115,21 @@ device_for() { # platform → udid, created on first use
     device=$(xcrun simctl create "Shepherd UI Flows $platform $$" "$type" "$runtime" 2>"$work/create.log") || return 1
     created+=("$device"); devices_for+=("$platform=$device")
     echo "$device"
+}
+
+# A flow changes the Duo's pose mid-run by writing "<closed|book|open> <seconds>" to <run>/pose-request (it cannot spawn duopose from
+# inside the simulator); this loop sweeps the hinge and answers with "<start> <end>" (wall clock) in <run>/pose-done.
+pose_watch() { # run directory, device
+    while :; do
+        if [[ -f "$1/pose-request" ]]; then
+            read -r position seconds <"$1/pose-request"; rm -f "$1/pose-request"
+            began=$(python3 -c "import time; print(time.time())")
+            xcrun simctl spawn "$2" "$work/duopose" -position="$position" -deviceOrientation=portrait -duration="${seconds:-1}" -wait >"$1/pose.log" 2>&1
+            finished=$(python3 -c "import time; print(time.time())")
+            echo "$began $finished" >"$1/pose-done.tmp"; mv "$1/pose-done.tmp" "$1/pose-done"
+        fi
+        sleep 0.05
+    done
 }
 
 status=0
@@ -159,6 +179,7 @@ for config in "${configs[@]}"; do
         recorder=$!
         for _ in $(seq 1 100); do grep -q "Recording started" "$run/recorder.log" && break; sleep 0.1; done
         python3 -c "import time; print(time.time())" >"$run/recording-start"
+        [[ "$platform" == duo ]] && { pose_watch "$run" "$device" & poser=$!; }
         env TEST_RUNNER_FLOW_OUT="$run" TEST_RUNNER_FLOW_DEVICE="$platform" TEST_RUNNER_FLOW_POSE="${variant:-default}" \
             TEST_RUNNER_FLOW_SCHEME="$scheme" TEST_RUNNER_FLOW_ORIENTATION="$orientation" \
             xcodebuild test-without-building -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
@@ -170,6 +191,7 @@ for config in "${configs[@]}"; do
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" 2>/dev/null || true
         recorder=""
+        [[ -n "$poser" ]] && { kill "$poser" 2>/dev/null; wait "$poser" 2>/dev/null; poser=""; }
         grep -E "Test Case .* (passed|failed|skipped)" "$run/xcodebuild.log" | sed -E 's/.*Test Case .-\[ShepherdUIFlows\.([A-Za-z]+) ([A-Za-z]+)\]. (passed|failed|skipped).*/  \2 \3/' || true
         if [[ ! -s "$run/events.json" ]]; then
             echo "FAIL: no flow ran on $config"; status=1; summary+=("$config $scheme: no flow ran"); continue
