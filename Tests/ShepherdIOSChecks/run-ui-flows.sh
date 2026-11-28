@@ -136,7 +136,7 @@ for config in "${configs[@]}"; do
         waiting=$!
         for _ in $(seq 1 120); do kill -0 "$waiting" 2>/dev/null || break; sleep 5; done
         if kill -0 "$waiting" 2>/dev/null; then kill "$waiting" 2>/dev/null; else wait "$waiting" && { booted=true; break; }; fi
-        echo "boot of $config failed (attempt $attempt)"; xcrun simctl shutdown "$device" >/dev/null 2>&1; state=""; sleep 20
+        echo "boot of $config failed (attempt $attempt)"; xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; state=""; sleep 20
     done
     if [[ "$booted" != true ]]; then echo "not run: $config (the simulator would not boot)"; summary+=("$config: not run (would not boot)"); status=1; continue; fi
     xcrun simctl install "$device" "$work/ShepherdFixture.app"
