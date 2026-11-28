@@ -44,19 +44,52 @@ final class ThreadFlows: FlowCase {
 
     func testSidebar() throws {
         launch("thread", settle: 5)
-        try XCTSkipUnless(has(sidebarButton), "this pose has no sidebar button")
-        let watched = [title, composer, send, sidebarButton]
-        step("sidebar-toggle", watching: watched) { tap(sidebarButton) }
-        if has(sidebarButton) { step("sidebar-toggle-back", watching: watched) { tap(sidebarButton) } }
+        let hide = FlowElement.label("hide-sidebar", "Hide sidebar"), show = FlowElement.label("show-sidebar", "Show sidebar")
+        try XCTSkipUnless(has(hide), "this pose has no sidebar card")
+        let watched = [title, composer, send]
+        step("sidebar-hide", watching: watched) { tap(hide) }
+        if has(show) { step("sidebar-show", watching: watched) { tap(show) } }
+    }
+
+    /// The side pane toggled by the app itself, the test touching nothing while it moves: what a person's tap does without
+    /// XCUITest's accessibility round trips on the app's main thread. The stalls here are the app's own.
+    func testPaneToggleUntouched() throws {
+        let log = out.appendingPathComponent("autopilot.log")
+        try? FileManager.default.removeItem(at: log)
+        app.launchEnvironment["FIXTURE_AUTOPILOT"] = "pane:6:3:9"
+        app.launchEnvironment["FIXTURE_AUTOPILOT_LOG"] = log.path
+        launch("thread", settle: 3)
+        try XCTSkipUnless(has(paneButton), "this pose has no side pane")
+        Thread.sleep(forTimeInterval: 9 + 6 * 3 + 2)
+        let stamps = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").compactMap { Double($0.split(separator: " ")[0]) }
+        XCTAssertEqual(stamps.count, 6, "the app toggled the pane \(stamps.count) times")
+        for (index, stamp) in stamps.enumerated() { logUntouched("untouched-pane-\(index % 2 == 0 ? "open" : "close")-\(index / 2 + 1)", start: stamp, end: stamp + 2.5) }
     }
 
     func testScroll() {
-        launch("thread", settle: 5)
+        launch("thread-long-reply", settle: 6)
         let watched = [title, composer, send]
         step("scroll-up-slow", settle: 1, watching: watched) { swipe(.up) }
         step("scroll-down-fast", settle: 1, watching: watched) { swipe(.down, velocity: .fast) }
         step("scroll-up-fast", settle: 1, watching: watched) { swipe(.up, velocity: .fast) }
         step("scroll-down-slow", settle: 1, watching: watched) { swipe(.down) }
+    }
+
+    /// The pane's tabs switched by the app itself (see `testPaneToggleUntouched`).
+    func testPaneTabsUntouched() throws {
+        let log = out.appendingPathComponent("autopilot-tabs.log")
+        try? FileManager.default.removeItem(at: log)
+        app.launchEnvironment["FIXTURE_AUTOPILOT"] = "tabs:5:2:9"
+        app.launchEnvironment["FIXTURE_AUTOPILOT_LOG"] = log.path
+        launch("thread", settle: 3)
+        try XCTSkipUnless(has(paneButton), "this pose has no side pane")
+        Thread.sleep(forTimeInterval: 9 + 6 * 2 + 2)
+        let rows = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").map { $0.split(separator: " ").map(String.init) }
+        for row in rows where row.count == 2 {
+            guard let stamp = Double(row[0]) else { continue }
+            logUntouched("untouched-tab-\(row[1])", start: stamp, end: stamp + 1.8)
+        }
+        XCTAssertGreaterThanOrEqual(rows.count, 5, "the app switched \(rows.count) tabs")
     }
 
     func testComposerMenus() {

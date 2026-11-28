@@ -34,6 +34,10 @@ struct FlowStep: Codable {
     var settle: Double
     /// A first launch, before the app knows the hinge: the analyzer reports it but does not count it.
     var firstLaunch: Bool
+    /// The step scrolls: the screen is meant to pass through states between its first and last frame.
+    var scrolls: Bool
+    /// False for a step the app ran itself (`logUntouched`): its frame timing has nothing of XCUITest's in it.
+    var touched: Bool
     var watches: [FlowWatch]
 }
 
@@ -119,8 +123,10 @@ class FlowCase: XCTestCase {
         app.launchEnvironment["FIXTURE_SCHEME"] = scheme
         app.launchEnvironment["FIXTURE_HINGE_MEMORY"] = firstLaunch ? "forget" : "keep"
         isFirstLaunch = firstLaunch
+        // The previous run's screen is gone before the step starts, so the recording shows the launch alone.
+        app.terminate()
+        Thread.sleep(forTimeInterval: 1.5)
         record("launch", settle: settle, watching: watching ?? [title, composer, send, paneButton], before: false) {
-            app.terminate()
             app.launch()
         }
         windowFrame = FlowRect(app.windows.firstMatch.frame)
@@ -152,7 +158,7 @@ class FlowCase: XCTestCase {
         let ended = measure(watching)
         let watches = zip(started, ended).map { FlowWatch(name: $0.name, before: $0.before, after: $1.before) }
         let window = FlowRect(app.windows.firstMatch.frame)
-        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, firstLaunch: name == "launch" && isFirstLaunch, watches: watches), window: window)
+        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: settle, firstLaunch: name == "launch" && isFirstLaunch, scrolls: name.hasPrefix("scroll"), touched: true, watches: watches), window: window)
     }
 
     private func measure(_ watching: [FlowElement]) -> [FlowWatch] {
@@ -164,6 +170,13 @@ class FlowCase: XCTestCase {
 
     private var flowName: String {
         name.replacingOccurrences(of: "-[", with: "").replacingOccurrences(of: "]", with: "").split(separator: " ").last.map(String.init) ?? name
+    }
+
+    /// Logs a step the app made itself (`FIXTURE_AUTOPILOT`), which the test never touched: nothing of the test's own (taps,
+    /// accessibility snapshots) is running while it moves.
+    func logUntouched(_ name: String, start: Double, end: Double) {
+        append(FlowStep(flow: flowName, name: name, start: start, end: end, settle: end - start, firstLaunch: false, scrolls: false, touched: false, watches: []),
+               window: FlowRect(app.windows.firstMatch.frame))
     }
 
     private func append(_ step: FlowStep, window: FlowRect) {

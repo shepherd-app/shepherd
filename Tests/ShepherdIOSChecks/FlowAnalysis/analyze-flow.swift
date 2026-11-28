@@ -20,7 +20,7 @@ import UniformTypeIdentifiers
 
 struct Rect: Codable { var x, y, w, h: Double }
 struct Watch: Codable { var name: String; var before: Rect?; var after: Rect? }
-struct Step: Codable { var flow, name: String; var start, end, settle: Double; var firstLaunch: Bool?; var watches: [Watch] }
+struct Step: Codable { var flow, name: String; var start, end, settle: Double; var firstLaunch: Bool?; var scrolls: Bool?; var touched: Bool?; var watches: [Watch] }
 struct Log: Codable { var device, pose, scheme: String; var window: Rect?; var steps: [Step] }
 
 // MARK: Arguments
@@ -53,6 +53,8 @@ let matchTolerance = 7.0
 let searchRadius = 28
 /// Template region: the top-left of an element's frame, at most this size (points).
 let templateWidth = 160.0, templateHeight = 40.0
+/// A mover found this far (points) behind or beyond its path is a real step backwards, not a template matching a pixel off.
+let moverTolerance = 6.0
 /// A shift smaller than this (points) is rendering noise.
 let shiftThreshold = 0.6
 /// A gap in the motion longer than this is a visible hitch (two 60 Hz frames), and a finding.
@@ -405,7 +407,7 @@ for window in windows {
     let endShare = flatShare(after.points)
     for frame in motion {
         let toBefore = difference(frame.points, before.points).mean, toAfter = difference(frame.points, after.points).mean
-        if window.step.name != "launch" && toBefore > spread * 1.3 + 1.5 && toAfter > spread * 1.3 + 1.5 { excursions.append((frame.pts, max(toBefore, toAfter))) }
+        if window.step.name != "launch" && window.step.scrolls != true && toBefore > spread * 1.3 + 1.5 && toAfter > spread * 1.3 + 1.5 { excursions.append((frame.pts, max(toBefore, toAfter))) }
         if flatShare(frame.points) > 0.985 && endShare < 0.9 { blanks.append(frame.pts) }
     }
     if !excursions.isEmpty {
@@ -498,15 +500,15 @@ for window in windows {
             var started = false
             for item in distance {
                 guard let d = item.d else { if started { lost += 1 }; continue }
-                if d > travel + 2 { overshoot = max(overshoot, d - travel) }
-                if let p = previous, d > p + 1.5 { reversals += 1 }
+                if d > travel + moverTolerance { overshoot = max(overshoot, d - travel) }
+                if let p = previous, d > p + moverTolerance { reversals += 1 }
                 previous = d
                 started = true
             }
             let inMotion = distance.filter { $0.d == nil || $0.d! >= shiftThreshold }
             notes.append("travels \(pt(travel)) pt, in view in \(distance.count - inMotion.filter { $0.d == nil }.count) of \(distance.count) frames, there by +\(fmt(settledBy)) ms")
             if reversals > 0 { notes.append("BACKWARDS \(reversals) frames move away from the final place"); issues += 1 }
-            if overshoot > 2 { notes.append("OVERSHOOT \(pt(overshoot)) pt past where it started"); issues += 1 }
+            if overshoot > moverTolerance { notes.append("OVERSHOOT \(pt(overshoot)) pt past where it started"); issues += 1 }
             if lost > 0 && !(window.step.name == "launch") { notes.append("LOST not found in \(lost) frames mid-motion") }
             one["reversals"] = reversals
             one["overshootPt"] = overshoot
@@ -527,13 +529,17 @@ for window in windows {
     }
     // A hitch: the motion stalls longer than two 60 Hz frames. A launch's own stalls (before anything is drawn) are not the thread's.
     let hitches = gapList.filter { $0.gap > hitchGap && (window.step.name != "launch" || $0.pts > firstContent) }
+    // Under XCUITest the app's main thread also answers the test's accessibility queries right after each tap, which stalls the
+    // frames: those stalls are shown ("stalls") and not counted. The steps the app runs itself (untouched) are the real cadence.
+    let counted = window.step.touched != false ? false : true
     if let worst = hitches.map(\.gap).max() {
-        lines.append("HITCH: \(hitches.count) stalls longer than \(fmt(hitchGap)) ms in the motion, worst \(fmt(worst)) ms at +\(fmt(hitches[0].pts - t0)) ms")
-        flagged += hitches.map(\.pts)
+        lines.append("\(counted ? "HITCH" : "stalls (XCUITest attached, not counted)"): \(hitches.count) longer than \(fmt(hitchGap)) ms in the motion, worst \(fmt(worst)) ms at +\(fmt(hitches[0].pts - t0)) ms")
+        if counted { flagged += hitches.map(\.pts) }
         entry["hitches"] = hitches.count
+        entry["worstStallMs"] = worst * 1000
     }
     entry["elements"] = elementReports
-    findings += (excursions.isEmpty ? 0 : 1) + (shownBlanks.isEmpty ? 0 : 1) + (hitches.isEmpty ? 0 : 1)
+    findings += (excursions.isEmpty ? 0 : 1) + (shownBlanks.isEmpty ? 0 : 1) + (hitches.isEmpty || !counted ? 0 : 1)
     // A first launch is shown, not counted.
     if window.step.firstLaunch == true { lines.append("(first launch ever on this device: shown, not counted)"); findings = findingsBefore }
     print("\(window.step.flow)/\(window.step.name) [\(log.device) \(log.pose) \(log.scheme)]")

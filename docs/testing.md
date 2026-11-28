@@ -85,6 +85,14 @@ and deleted afterwards; `-d <udid>` reuses a device you own instead. iPhone and 
 the iOS 27.0 runtime, Duo on iOS 27.1, and Duo poses (`-f`) need Xcode 27.1 (`DEVELOPER_DIR=…`,
 SwiftUI 8.0.85+). A platform whose device cannot be created prints `not run` and is skipped.
 
+## UI flows (motion)
+
+`bash Tests/ShepherdIOSChecks/run-ui-flows.sh [-c duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait] [-s light|dark] [-f SidePaneToggle,…]`
+drives the fixture app with real XCUITest taps and swipes (`Tests/ShepherdIOSChecks/UIFlows`; Xcode 27.1) while `simctl io recordVideo`
+records the screen, then `FlowAnalysis/analyze-flow.swift` (AVFoundation, nothing to install) finds layout shift, blinks, blank frames and
+stalls frame by frame, and exits 1 on any. Reports, recordings and contact sheets land under the `-o` folder. The still renders above
+cannot see motion; a change to anything that moves on open, on the side pane or on the sidebar runs this. Everything takes about 45 minutes; one config and flow about 3.
+
 ## Helpers
 
 Unit targets may use `Tests/ShepherdTestKit` (no Shepherd dependency): `ScratchDefaults`,
