@@ -78,6 +78,30 @@ private struct HingeWatch: ViewModifier {
     }
 }
 
+/// The hinge state this hardware last reported. The system delivers it a moment after the first frame, and what is laid out by
+/// whether there is a hinge (the sidebar's width, the thread's bubbles, the bar's glyphs) was drawn for a device without one, then
+/// redrawn: the thread shifted as it opened. Starting from what the last launch saw keeps the first frame the final one. Keyed by
+/// the hardware, so a backup restored onto another device cannot make it a Duo.
+enum HingeMemory {
+    static var last: Bool? {
+        get { UserDefaults.standard.object(forKey: key) as? Bool }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    /// FIXTURE_HINGE_MEMORY=forget (the screenshot and UI-flow harnesses) starts as a first launch does.
+    static func forget() { UserDefaults.standard.removeObject(forKey: key) }
+
+    private static var key: String {
+        var machine = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? ""
+        if machine.isEmpty {
+            var info = utsname()
+            uname(&info)
+            machine = withUnsafeBytes(of: &info.machine) { String(cString: $0.bindMemory(to: CChar.self).baseAddress!) }
+        }
+        return "shepherd.hinge.\(machine)"
+    }
+}
+
 /// Whether the system draws this view's bars as a column at its side (iPhone Duo's outer display, and
 /// its inner one in landscape; `toolbarVerticalEdge`). Always false before the iOS 27.1 SDK and system.
 struct VerticalBars<Content: View>: View {

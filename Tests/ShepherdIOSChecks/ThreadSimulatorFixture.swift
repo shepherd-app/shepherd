@@ -15,6 +15,8 @@ import ShepherdUI
 //   FIXTURE_SIDEBAR      "shown" opens the iPad sidebar over a portrait thread
 //   FIXTURE_FRAME_WIDTH  the app's window width in points, as Split View and Slide Over give it (compact below 600)
 //   FIXTURE_FRAME_EDGE   leading or trailing: the side of the scene that window takes (default: centred)
+//   FIXTURE_AUTOPILOT    pane:<count>:<interval>:<first delay>: the app toggles its thread's side pane itself (UI flows), logging to FIXTURE_AUTOPILOT_LOG
+//   FIXTURE_HINGE_MEMORY "forget": the app starts as on a first launch, not knowing the hinge (UI flows; Support/Fold.swift)
 // A screen may open more windows (`FixtureWindows.open`); windows left from an earlier run close.
 // It prints "FIXTURE READY <screen>" once the screen has settled, and
 // "FIXTURE REQUESTS <host> <kinds>" for every host.
@@ -254,6 +256,8 @@ final class FixtureRunner {
         } catch {
             FixtureCheck.fail("Starting fixture hosts: \(error)")
         }
+        // The hinge the app saw last time on this device: kept across launches as a returning user has it; "forget" is a first launch.
+        if ProcessInfo.processInfo.environment["FIXTURE_HINGE_MEMORY"] == "forget" { HingeMemory.forget() }
         // A fresh preferences domain per launch, removed first so nothing carries over.
         let suite = "shepherd.ios.fixture"
         let defaults = UserDefaults(suiteName: suite)!
@@ -311,6 +315,47 @@ final class FixtureRunner {
         }
         print("FIXTURE READY \(screen.name)")
         fflush(stdout)
+        await autopilot(app)
     }
 
+    /// FIXTURE_AUTOPILOT drives the thread's side pane itself, as taps on its buttons do, logging each change's wall-clock time to
+    /// FIXTURE_AUTOPILOT_LOG: motion with nothing else touching the app (run-ui-flows.sh).
+    ///   pane:<count>:<interval>:<first delay>   opens and closes the pane
+    ///   tabs:<count>:<interval>:<first delay>   opens it, then shows each tab in turn
+    private func autopilot(_ app: MobileApp) async {
+        let plan = (environment["FIXTURE_AUTOPILOT"] ?? "").split(separator: ":").map(String.init)
+        guard plan.count == 4, let count = Int(plan[1]), let interval = Double(plan[2]), let first = Double(plan[3]),
+              let path = environment["FIXTURE_AUTOPILOT_LOG"] else { return }
+        func log(_ what: String) {
+            let line = "\(Date().timeIntervalSince1970) \(what)\n"
+            if let handle = FileHandle(forWritingAtPath: path) {
+                handle.seekToEndOfFile()
+                handle.write(Data(line.utf8))
+                try? handle.close()
+            } else {
+                try? line.write(toFile: path, atomically: false, encoding: .utf8)
+            }
+        }
+        let pane = app.navigator.sidePane
+        try? await Task.sleep(for: .seconds(first))
+        switch plan[0] {
+        case "pane":
+            for _ in 0..<count {
+                withSHAnimation(.pane) { pane.isOpen.toggle() }
+                log(pane.isOpen ? "open" : "closed")
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        case "tabs":
+            withSHAnimation(.pane) { pane.isOpen = true }
+            try? await Task.sleep(for: .seconds(interval))
+            let tabs = PadSidePaneTab.allCases
+            for index in 0..<count {
+                let tab = tabs[(index + 1) % tabs.count]
+                pane.show(tab)
+                log(tab.rawValue)
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        default: return
+        }
+    }
 }
