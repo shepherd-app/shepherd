@@ -111,7 +111,7 @@ device_for() { # platform → udid, created on first use
         duo) type=com.apple.CoreSimulator.SimDeviceType.iPhone-Duo; runtime=com.apple.CoreSimulator.SimRuntime.iOS-27-1 ;;
     esac
     local device
-    device=$(xcrun simctl create "Shepherd UI Flows $platform" "$type" "$runtime" 2>"$work/create.log") || return 1
+    device=$(xcrun simctl create "Shepherd UI Flows $platform $$" "$type" "$runtime" 2>"$work/create.log") || return 1
     created+=("$device"); devices_for+=("$platform=$device")
     echo "$device"
 }
