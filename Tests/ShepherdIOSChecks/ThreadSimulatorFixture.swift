@@ -303,7 +303,7 @@ final class FixtureRunner {
         var stateCache = HostStateCache.none
         if environment["FIXTURE_RESTORED"] == "1", environment["FIXTURE_HINGE_MEMORY"] != "forget" {
             stateCache = HostStateCache(directory: FileManager.default.temporaryDirectory.appending(path: "fixture-host-state", directoryHint: .isDirectory))
-            for host in hosts { stateCache.save(host.data.state, for: host.data.id) }
+            for host in hosts { stateCache.save(host.data.state, for: host.data.id, facts: Self.facts(of: host.data)) }
         }
         let app = MobileApp(hosts: MobileHosts(defaults: defaults, tokens: tokens, clientName: "Shepherd fixture", stateCache: stateCache), appearance: appearance,
                             push: PushManager(defaults: defaults, keychain: .memory(), isFixture: true))
@@ -314,6 +314,15 @@ final class FixtureRunner {
             restored = true
             apply(screen, to: app)
         }
+    }
+
+    /// What a returning launch knows of a Mac besides its state (`HostFacts`): that it was unreachable, and whether its live agents took images.
+    private static func facts(of host: FixtureHostData) -> HostFacts {
+        let live = host.threads.values.filter { $0.supportedActions.contains("send") }
+        let takesImages = live.isEmpty ? nil : live.contains { $0.supportedActions.contains("sendImages") }
+        let failure = host.refusesToken ? RemoteHostFailure(kind: .tokenRefused, detail: "fixture")
+            : host.online ? nil : RemoteHostFailure(kind: .unreachable, detail: "fixture")
+        return HostFacts(unreachable: failure, takesImages: takesImages)
     }
 
     /// Where the screen's routes put the navigator.

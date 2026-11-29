@@ -66,7 +66,8 @@ final class PadDesignRendering {
     private var forgottenHosts: Set<UUID> = []
 
     init() {
-        rasterizer.liveViews = { [weak self] in self?.hosts.values.reduce(0) { $0 + $1.liveCount } ?? 0 }
+        // The iPhone's live board and its export (`DesignRendering`) take a web view from the budget as the canvases' live boards do.
+        rasterizer.liveViews = { [weak self] in (self?.hosts.values.reduce(0) { $0 + $1.liveCount } ?? 0) + DesignRendering.shared.liveViews }
     }
 
     /// A design's renderer, over `source` (its files, fetched by hash and cached here).

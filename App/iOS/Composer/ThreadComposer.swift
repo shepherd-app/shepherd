@@ -208,6 +208,10 @@ struct ThreadComposer: View {
         .onChange(of: MobileDesigns.of(hosts).library(ref.host)?.mentionsRevision) { _, _ in updateMentions(store: store) }
         .onChange(of: MobileDesigns.of(hosts).mentionPicturesVersion) { _, _ in if mentions.isOpen { updateMentions(store: store) } }
         .onChange(of: store.commands) { _, commands in state.update(draft: store.draft, commands: commands) }
+        // What a live agent of this host offers is kept for the next launch's first frame (`ComposerAttachPlan`).
+        .onChange(of: store.ready && store.supportedActions.contains("send") ? acceptsImages(store) : nil, initial: true) { _, takes in
+            if let takes { hosts.noteTakesImages(takes, host: ref.host) }
+        }
         // Whether the thread's model takes a thinking level: the host's catalog, once per connection.
         .task(id: ModelsAsk(session: host?.session, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
             if store.thinking != nil && store.supportedActions.contains("setThinking") { await state.loadModels(host: host) }
@@ -266,7 +270,10 @@ struct ThreadComposer: View {
             : store.commands.contains(where: { $0.source == "skill" }) ? "Follow up, / for commands, $ for skills…"
             : "Follow up, or / for commands…"
         let offersCommands = !store.commands.isEmpty && !designChat
-        let offersImages = acceptsImages(store)
+        // The + comes from what the host is known to offer until the thread's agent has said (`ComposerAttachPlan`), so it does not
+        // change once drawn: a thread opened while its agent starts, or on a host that takes no images, shows what it will end with.
+        let plus = ComposerAttachPlan.decide(settled: store.ready && store.snapshot != nil, agentTakesImages: acceptsImages(store),
+                                             hostTakesImages: host?.takesImages, offersCommands: offersCommands, decidedByThread: designChat)
         // A narrow column (iPhone Duo's, beside its rail, or beside its side pane) keeps the model's name whole and drops the thinking level
         // (DuoOpenSidePane's "claude-opus"), and gives a typed draft the chip's room.
         let showsModel = !(narrow && store.hasDraft)
@@ -286,13 +293,10 @@ struct ThreadComposer: View {
             if !designChat { contextMeter(store: store, state: state) }
         }
         let actionView = sendButton(store: store, state: state, live: live)
-        // Until the thread's first snapshot says what the agent takes, the + holds its place (dimmed): the field's text starts where it
-        // will stay, instead of moving over when the + arrives.
-        let awaitingSnapshot = store.snapshot == nil && !designChat
         Group {
-            if offersImages || offersCommands || awaitingSnapshot {
+            if plus.drawn {
                 SHCapsuleComposer {
-                    AttachButton(state: state, enabled: live, offersImages: offersImages, commands: offersCommands ? {
+                    AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
                         if store.draft.isEmpty { store.draft = "/" }
                         focused = true
                     } : nil)
