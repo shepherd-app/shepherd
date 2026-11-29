@@ -1890,6 +1890,12 @@ public final class SessionServer: @unchecked Sendable {
         queue.async { [self] in runPendingFleetStartOnQueue() }
     }
 
+    /// Does, off every queue, what the first thread start would wait for (`PiSetup.warmUp`).
+    public func warmThreadStart() {
+        let pi = pi
+        Task.detached(priority: .utility) { pi.warmUp() }
+    }
+
     /// Tests: whether a fleet start is waiting for the local socket.
     var fleetStartIsHeld: Bool { queue.sync { pendingFleetStart != nil } }
 

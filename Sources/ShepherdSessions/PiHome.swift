@@ -237,15 +237,8 @@ public struct PiHome: Equatable, Sendable {
         try Self.write(Data(Self.markerText.utf8), to: marker, mode: 0o644)
         try Self.write(Data(restoreEnvScript.utf8), to: restoreEnv, mode: 0o644)
         try Self.write(Data(launcherScript.utf8), to: launcher, mode: 0o755)
-        Self.trustedRoots.refresh(for: keychainCertificatesFile, interval: Self.trustedRootsInterval) { [keychainCertificatesFile] in
-            let pem = Self.keychainCertificatesPEM(from: Self.readKeychainCertificates())
-            if pem.isEmpty {
-                try? FileManager.default.removeItem(at: keychainCertificatesFile)
-            } else {
-                try? Self.write(pem, to: keychainCertificatesFile, mode: 0o644)
-            }
-        }
-        return try PiSettingsFile(url: settings).update { settings in
+        refreshKeychainCertificates()
+        return try PiSettingsFile(url: settings).updateTakingTheLockOnlyToWrite { settings in
             var notes: [String] = []
             settings["shellCommandPrefix"] = shellCommandPrefix
             // pi reads skills from `$HOME/.agents/skills` besides its own home; Shepherd's pi reads
@@ -376,35 +369,64 @@ public struct PiHome: Equatable, Sendable {
     /// certificate, which a busy Mac answers slowly, and every thread's start did it.
     static let trustedRootsInterval: Duration = .seconds(5 * 60)
     static let trustedRoots = TrustedRoots()
-    /// Where `keychainCertificates` is read from; tests count the reads.
-    nonisolated(unsafe) static var readKeychainCertificates: () -> [(der: Data, denied: Bool)] = { keychainCertificates() }
+    /// Where the certificates of the home whose file is `file` are read from; tests count the reads.
+    nonisolated(unsafe) static var readKeychainCertificates: (_ file: URL) -> [(der: Data, denied: Bool)] = { _ in keychainCertificates() }
 
-    /// When a home's `keychainCertificatesFile` was last made from the system's trust settings, in this process. The first
-    /// start waits for it, as the launcher reads the file; later starts use the file as it is and, once it is older than
-    /// `interval`, ask for a fresh one off their path (the next launch has it).
+    /// Makes `keychainCertificatesFile` from the system's trust settings when this process hasn't, or not for `trustedRootsInterval`.
+    /// The first call waits for the file (the launcher reads it); later ones use the file as it is and, once it is old, make a
+    /// fresh one off their path, which the next launch has.
+    func refreshKeychainCertificates() {
+        let file = keychainCertificatesFile
+        Self.trustedRoots.refresh(for: file, interval: Self.trustedRootsInterval) {
+            let pem = Self.keychainCertificatesPEM(from: Self.readKeychainCertificates(file))
+            if pem.isEmpty {
+                try? FileManager.default.removeItem(at: file)
+            } else {
+                try? Self.write(pem, to: file, mode: 0o644)
+            }
+        }
+    }
+
+    /// When each home's `keychainCertificatesFile` was last made from the system's trust settings, in this process.
     final class TrustedRoots: @unchecked Sendable {
+        private final class Home {
+            let firstRead = NSLock()
+            var last: ContinuousClock.Instant?
+            var refreshing = false
+        }
+
         private let lock = NSLock()
-        private var read: [String: ContinuousClock.Instant] = [:]
-        private var reading: Set<String> = []
+        private var homes: [String: Home] = [:]
 
         func refresh(for file: URL, interval: Duration, now: ContinuousClock.Instant = .now,
                      later: (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) },
                      _ make: @escaping @Sendable () -> Void) {
-            let key = file.path
-            let (due, first) = lock.withLock { () -> (Bool, Bool) in
-                guard !reading.contains(key) else { return (false, false) }
-                let last = read[key]
-                guard last == nil || last!.duration(to: now) >= interval else { return (false, false) }
-                reading.insert(key)
-                read[key] = now
-                return (true, last == nil)
+            let home = lock.withLock { () -> Home in
+                if let known = homes[file.path] { return known }
+                let made = Home()
+                homes[file.path] = made
+                return made
+            }
+            if lock.withLock({ home.last }) == nil {
+                // Whoever is first makes it, and a start that comes meanwhile waits for it.
+                home.firstRead.lock()
+                defer { home.firstRead.unlock() }
+                guard lock.withLock({ home.last }) == nil else { return }
+                make()
+                lock.withLock { home.last = now }
+                return
+            }
+            let due = lock.withLock { () -> Bool in
+                guard !home.refreshing, let last = home.last, last.duration(to: now) >= interval else { return false }
+                home.refreshing = true
+                home.last = now
+                return true
             }
             guard due else { return }
-            let finish = { [self] in
+            later { [lock] in
                 make()
-                lock.withLock { _ = reading.remove(key) }
+                lock.withLock { home.refreshing = false }
             }
-            if first { finish() } else { later(finish) }
         }
     }
 
@@ -487,6 +509,19 @@ struct PiSettingsFile {
     var mode: mode_t = 0o600
     /// proper-lockfile's default: a lock this old is abandoned.
     static let stale: TimeInterval = 10
+
+    /// `update` for a `change` that is a pure function of the settings and usually finds nothing to change (every thread's start
+    /// checks Shepherd's keys): when it finds none in the file as it is, the lock is never taken. Taking it makes and removes a
+    /// folder in pi's home, which the fleet's watcher of that home reads as a change and answers with a scan of everything it syncs.
+    func updateTakingTheLockOnlyToWrite(_ change: (inout [String: Any]) throws -> [String]) throws -> [String] {
+        if let data = try? Data(contentsOf: url), !data.isEmpty,
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var settings = object
+            let notes = try change(&settings)
+            if NSDictionary(dictionary: object).isEqual(to: settings) { return notes }
+        }
+        return try update(change)
+    }
 
     /// Applies `change`, and writes the file only when that changed it. A file that isn't a JSON
     /// object is left as it is. Returns `change`'s notes.

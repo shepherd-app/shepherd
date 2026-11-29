@@ -138,6 +138,8 @@ public enum SessionHost {
             let support = server.supportDirectory
             // The app's first launch copies the user's pi (and its sign-ins) in: no pi starts before.
             server.holdStartsForFirstCopy()
+            // The host itself (not a test's in-process one) does what its first thread would wait for, beside its start-up.
+            server.warmThreadStart()
             await serve(server, socket: support.appendingPathComponent("host.sock").path,
                         respawn: respawn, configure: configure,
                         threads: threads, automations: automations, pullRequests: pullRequests, banners: banners)

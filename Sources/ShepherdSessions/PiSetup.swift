@@ -91,6 +91,14 @@ public struct PiSetup: Sendable {
         Self.prepare(files, yourPi: yourPi)
     }
 
+    /// What a host's first thread would otherwise wait for, on top of pi itself: finding "your pi" (a login shell that runs the
+    /// person's startup files) and reading the system's trusted roots. Both are kept for the life of the process (the roots,
+    /// five minutes), so a host that has done them at start gives its first thread what its hundredth gets. Blocking.
+    public func warmUp() {
+        _ = yourPi.resolve()
+        files.refreshKeychainCertificates()
+    }
+
     static func prepare(_ files: PiHome, yourPi: YourPiLocator) -> PiHomeProblem? {
         if let problem = check(files, yourPi: yourPi.resolve(), refused: yourPi.refusedDirectory()) { return problem }
         do {
