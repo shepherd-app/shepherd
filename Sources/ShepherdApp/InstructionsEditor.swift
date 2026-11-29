@@ -302,30 +302,82 @@ final class InstructionsTextView: NSTextView {
         }
     }
 
+    /// Where each numbered line starts, rebuilt only after the text changes.
+    private var lineStarts: [Int] = []
+    private var lineStartsStale = true
+    private(set) var lineIndexBuilds = 0
+    private var editObserver: NSObjectProtocol?
+    private weak var observedStorage: NSTextStorage?
+
+    private func currentLineStarts() -> [Int] {
+        if observedStorage !== textStorage {
+            editObserver.map(NotificationCenter.default.removeObserver)
+            observedStorage = textStorage
+            lineStartsStale = true
+            editObserver = textStorage.map {
+                NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: $0, queue: nil) { [weak self] note in
+                    // Styling passes change attributes only; the lines move only with characters.
+                    guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+                    MainActor.assumeIsolated { self?.lineStartsStale = true }
+                }
+            }
+        }
+        if lineStartsStale {
+            let text = string as NSString
+            var starts: [Int] = []
+            var location = 0
+            while location < text.length {
+                starts.append(location)
+                location = NSMaxRange(text.lineRange(for: NSRange(location: location, length: 0)))
+            }
+            lineStarts = starts
+            lineStartsStale = false
+            lineIndexBuilds += 1
+        }
+        return lineStarts
+    }
+
+    deinit { editObserver.map(NotificationCenter.default.removeObserver) }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard let layoutManager else { return }
+        // Plain editors have no gutter or tint to draw.
+        guard !plain, let layoutManager else { return }
         let styles = InstructionsEditorStyles(scale: ThemeStore.shared.textScale, project: project, plain: plain)
-        if project, !plain {
+        if project {
             NSColor(Color.sh.bgRaised).setFill()
             NSRect(x: 0, y: rect.minY, width: gutter, height: rect.height).fill()
         }
         let origin = textContainerOrigin
         let text = string as NSString
+        let starts = currentLineStarts()
+        // Start at the line holding the rect's first row (a wrapped line may begin above it),
+        // not at the top of the document.
         var index = 0
-        var location = 0
-        while location < text.length {
-            let lineRange = text.lineRange(for: NSRange(location: location, length: 0))
-            let lineRect = paragraphRect(lineRange, layoutManager: layoutManager).offsetBy(dx: origin.x, dy: origin.y)
+        if let container = textContainer, !starts.isEmpty {
+            let visible = NSRect(x: 0, y: max(0, rect.minY - origin.y), width: container.containerSize.width, height: max(1, rect.height))
+            let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: container)
+            let character = min(layoutManager.characterIndexForGlyph(at: min(glyphs.location, max(0, layoutManager.numberOfGlyphs - 1))), text.length)
+            var low = 0, high = starts.count
+            while low < high {
+                let mid = (low + high) / 2
+                if starts[mid] <= character { low = mid + 1 } else { high = mid }
+            }
+            index = max(0, low - 1)
+        }
+        while index < starts.count {
+            let start = starts[index]
+            let end = index + 1 < starts.count ? starts[index + 1] : text.length
+            let lineRect = paragraphRect(NSRange(location: start, length: end - start), layoutManager: layoutManager).offsetBy(dx: origin.x, dy: origin.y)
             if lineRect.minY > rect.maxY { return }
             if lineRect.maxY >= rect.minY { drawLine(index, in: lineRect, styles: styles) }
             index += 1
-            location = NSMaxRange(lineRange)
         }
         // The empty line of an empty file, or after a final newline, is numbered too.
         let extra = layoutManager.extraLineFragmentRect
         if !extra.isEmpty, text.length == 0 || text.hasSuffix("\n") {
-            drawLine(index, in: extra.offsetBy(dx: origin.x, dy: origin.y), styles: styles)
+            let lineRect = extra.offsetBy(dx: origin.x, dy: origin.y)
+            if lineRect.maxY >= rect.minY, lineRect.minY <= rect.maxY { drawLine(starts.count, in: lineRect, styles: styles) }
         }
     }
 
