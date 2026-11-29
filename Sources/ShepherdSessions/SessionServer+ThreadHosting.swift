@@ -74,6 +74,7 @@ extension SessionServer {
             }
         }
         onRemoteCreateAgent = { [weak self] request, completion in
+            StartTimeline.mark("thread.request")
             Task { @MainActor in
                 guard let self else { return completion(.failure(RemoteCreateAgentError("host is shutting down"))) }
                 do { completion(.success(try await self.startRequestedAgent(request, hosting: hosting))) }

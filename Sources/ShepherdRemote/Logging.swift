@@ -80,3 +80,24 @@ public enum ShepherdLog {
         }
     }
 }
+
+/// When each step of a host's start and of a thread's start happened, for measuring them (`HostStartTimingTests`). Off unless
+/// `SHEPHERD_START_TIMELINE` names a file: a mark is then one `uptime-ns<TAB>name<TAB>detail` line appended to it, and otherwise
+/// one signpost event (category "Start" of "com.shepherd.sessions"), which costs nothing with no Instruments attached.
+public enum StartTimeline {
+    private static let signposter = OSSignposter(subsystem: "com.shepherd.sessions", category: "Start")
+    private static let descriptor: Int32 = {
+        guard let path = getenv("SHEPHERD_START_TIMELINE").map({ String(cString: $0) }), !path.isEmpty else { return -1 }
+        return open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+    }()
+
+    public static var isOn: Bool { descriptor >= 0 }
+
+    /// `detail` (an agent's id, a count) is only read when the timeline is on.
+    public static func mark(_ name: StaticString, _ detail: @autoclosure () -> String = "") {
+        signposter.emitEvent(name)
+        guard descriptor >= 0 else { return }
+        let line = "\(DispatchTime.now().uptimeNanoseconds)\t\(name)\t\(detail())\n"
+        _ = line.withCString { write(descriptor, $0, strlen($0)) }
+    }
+}
