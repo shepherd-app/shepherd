@@ -65,9 +65,11 @@ enum ReviewFixture {
     static let fleet = "App/iOS/FleetView.swift"
     static let branch = "feat/live-preview"
 
-    /// The boards' change: the thread view's labels, FleetView's host rows, the iOS thread view,
-    /// and a new test file.
-    static let diff = """
+    /// The boards' change (MobileDiff, DuoBookChanges): three files, the counts the boards print: DesktopNativeThreadView +58 −41,
+    /// FleetView +9 −7 (its hunks are the board's, line for line), NativePresentationTests +30 −0. The runs past the boards' hunks are filler.
+    static let diff = desktopDiff + fleetDiff + testsDiff
+
+    private static let desktopDiff = """
     diff --git a/Sources/ShepherdApp/DesktopNativeThreadView.swift b/Sources/ShepherdApp/DesktopNativeThreadView.swift
     --- a/Sources/ShepherdApp/DesktopNativeThreadView.swift
     +++ b/Sources/ShepherdApp/DesktopNativeThreadView.swift
@@ -91,55 +93,46 @@ enum ReviewFixture {
     +                .lineLimit(1)
              }
          }
+    """ + filler(from: 160, added: 54, removed: 37)
+
+    private static let fleetDiff = """
     diff --git a/App/iOS/FleetView.swift b/App/iOS/FleetView.swift
     --- a/App/iOS/FleetView.swift
     +++ b/App/iOS/FleetView.swift
-    @@ -12,23 +12,9 @@ struct FleetView: View {
-       let connected = connection.phase == .connected
-       NavigationStack(path: $path) {
-         List {
-    -      Section {
-    -        if let configuration = connection.configuration {
-    -          HStack(spacing: 12) {
-    -            Image(systemName: "desktopcomputer")
-    -              .font(.title2)
-    -            VStack(alignment: .leading) {
-    -              Text(configuration.name)
-    -              Text(configuration.host)
-    -                .font(.caption)
-    -                .foregroundStyle(.secondary)
-    -            }
-    -            Spacer()
-    -          }
-    -        }
-    -      }
-    -      if !connected {
-    -        Button("Reconnect", systemImage: "arrow.clockwise") { connection.reconnect() }
-    +      Section {
-    +        HostCard(connection: connection) { showingSettings = true }
-    +          .listRowBackground(tokens.sidebar)
-    +      } header: {
-    +        Text("HOST").font(MobileTokens.caption)
-    +      }
-           Section {
-             if connection.state.agents.isEmpty {
-               Text("No agents yet")
-    diff --git a/App/iOS/ThreadView.swift b/App/iOS/ThreadView.swift
-    --- a/App/iOS/ThreadView.swift
-    +++ b/App/iOS/ThreadView.swift
-    @@ -40,7 +40,3 @@ struct ThreadView: View {
-       ForEach(turns) { turn in
-         TurnView(turn: turn)
-    -      .overlay(alignment: .leading) {
-    -        Rectangle().fill(.quaternary).frame(width: 2)
-    -      }
-    -      .padding(.leading, 8)
+    @@ -27,7 +27,10 @@ struct FleetView: View
+       var body: some View {
+         ScrollView {
+           VStack(spacing: 16) {
+             ForEach(hosts.all) { host in
+    -          HostRow(host: host)
+    -            .padding(.horizontal, 12)
+    +          HostCard(host: host)
+    +            .padding(.horizontal, 16)
+    +            .onReconnect {
+    +              hosts.reconnect(host.id)
+    +            }
+             }
+    @@ -52,8 +55,7 @@ struct FleetView: View
+         .navigationTitle("Fleet")
+    -    .toolbar { AddHostButton() }
+    +    .toolbar { AddMacButton() }
+         .refreshable { await reload() }
+    -    .onAppear { prefetch() }
+    -    .onDisappear { cancel() }
+    -    .task { await warm() }
+    -    .id(refreshToken)
+    +    .onAppear { prefetch(hosts.all) }
+    +    .onDisappear { cancel(hosts.all) }
+    +    .task { await warm(hosts) }
        }
+    """ + "\n"
+
+    private static let testsDiff = """
     diff --git a/Tests/ShepherdAppTests/NativePresentationTests.swift b/Tests/ShepherdAppTests/NativePresentationTests.swift
     new file mode 100644
     --- /dev/null
     +++ b/Tests/ShepherdAppTests/NativePresentationTests.swift
-    @@ -0,0 +1,12 @@
+    @@ -0,0 +1,30 @@
     +import Testing
     +@testable import ShepherdApp
     +
@@ -151,8 +144,36 @@ enum ReviewFixture {
     +        #expect(row.preview == "swift test")
     +        #expect(row.symbol == "terminal")
     +    }
+    +
+    +    @Test func aReadRowShowsItsPath() {
+    +        let row = ToolCall(name: "read", preview: "App/iOS/FleetView.swift")
+    +        #expect(row.preview == "App/iOS/FleetView.swift")
+    +        #expect(row.symbol == "doc.text")
+    +    }
+    +
+    +    @Test func anEditRowShowsItsPath() {
+    +        let row = ToolCall(name: "edit", preview: "App/iOS/ThreadView.swift")
+    +        #expect(row.preview == "App/iOS/ThreadView.swift")
+    +        #expect(row.symbol == "pencil")
+    +    }
+    +
+    +    @Test func aRowWithoutAPreviewShowsItsName() {
+    +        let row = ToolCall(name: "grep", preview: nil)
+    +        #expect(row.preview ?? row.name == "grep")
+    +        #expect(row.symbol == "magnifyingglass")
+    +    }
     +}
-    """
+    """ + "\n"
+
+    /// A hunk of `added` and `removed` lines of made-up code, starting at line `from`, for a file's counts to reach a board's.
+    private static func filler(from line: Int, added: Int, removed: Int) -> String {
+        let context = 2
+        var lines = (0..<context).map { "     let anchor\($0) = layout.anchor(\($0))" }
+        lines += (0..<removed).map { "-    case .old\($0): return legacyPadding(\($0))" }
+        lines += (0..<added).map { "+    case .new\($0): return padding(for: .row\($0))" }
+        let header = "@@ -\(line),\(context + removed) +\(line),\(context + added) @@ func padding(for row: Row) -> CGFloat {"
+        return "\n" + ([header] + lines).joined(separator: "\n") + "\n"
+    }
 
     static let files = DiffFile.parse(diff)
     /// The PR's diff: the branch against its base, one more file than the working tree.
@@ -214,7 +235,7 @@ enum ReviewFixture {
         await ChangesFixture.filesLoaded(store)
         store.toggleViewed("Sources/ShepherdApp/DesktopNativeThreadView.swift")
         guard let file = store.diff(fleet),
-              let line = file.hunks.first?.lines.first(where: { $0.text.contains("Button(\"Reconnect\"") }) else { return }
+              let line = file.hunks.first?.lines.first(where: { $0.text.contains(".onReconnect {") }) else { return }
         store.select(fileID: file.id, lineID: line.id)
         store.draft = "Keep reconnect reachable from the row. HostCard drops it and flaky Wi-Fi users lose the one-tap retry."
         store.saveDraft()
