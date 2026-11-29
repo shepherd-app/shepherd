@@ -37,10 +37,10 @@ extension FixtureCatalog {
             // The same, after Save found the file changed on the host: the conflict banner.
             FixtureScreen(name: "files-pad-conflict", hosts: FilesPadFixture.hosts(), routes: [.thread(FilesPadFixture.ref), .sidePane(.files(FilesPadFixture.ref))],
                           prepare: { app in await FilesPadFixture.edit(app, conflict: true) }),
-            // The editor styles its text after a pause in typing, never on each key: counts the whole-text restyles while the
-            // check types, then the ones an external update, a saved base and a type size change each cost at once.
-            FixtureScreen(name: "files-typing", hosts: FilesPadFixture.hosts(saves: true), routes: [.thread(FilesPadFixture.ref), .sidePane(.files(FilesPadFixture.ref))],
-                          prepare: { app in await FilesTypingCheck.run(app) }),
+            // The editor styles its text after a pause in typing, never on each key: mounts the real editor over a real
+            // ThreadFilesModel and counts the whole-text restyles typing costs, then those an external update, a save, a type size
+            // and a marked (IME) text cost.
+            FixtureScreen(name: "files-typing", prepare: { app in await FilesTypingCheck.run(app) }),
             FixtureScreen(name: "files-old-host", hosts: FilesFixture.hosts(capable: false), routes: [thread], prepare: { app in
                 _ = FilesFixture.present(app)
             }),
@@ -203,7 +203,7 @@ enum FilesPadFixture {
         func next() -> Int { lock.lock(); defer { lock.unlock() }; count += 1; return count }
     }
 
-    static func hosts(saves: Bool = false) -> [FixtureHostData] {
+    static func hosts() -> [FixtureHostData] {
         let started = Date().timeIntervalSince1970 * 1000 - FixtureData.start - 12_000
         let thread = FixtureData.snapshot([
             FixtureData.user("p1", "The promo list isn’t keyboard friendly. Can you fix that? I’ll add the loading state myself.", at: started - 60_000),
@@ -226,7 +226,7 @@ enum FilesPadFixture {
                 let text = path == checkout ? (reads.next() == 1 ? before : agentText) : "export function \((path as NSString).lastPathComponent)() {}\n"
                 return .agentResult(id: id, result: .fileData(Data(text.utf8)))
             case .agentQuery(let id, _, .fileWrite):
-                return .agentResult(id: id, result: .fileWrite(saves ? .saved : .changed(theirs)))
+                return .agentResult(id: id, result: .fileWrite.changed(theirs))
             default: return nil
             }
         }
@@ -258,8 +258,30 @@ enum FilesPadFixture {
 }
 
 /// `FileCodeEditor`'s restyle counts on the simulator: typing waits for the pause, everything else restyles at once.
+/// The editor is the shipped one in its own window over a `ThreadFilesModel`, so every key goes through the text view's
+/// delegate, the model and SwiftUI's update, as it does in the Files pane on any layout.
 @MainActor
 enum FilesTypingCheck {
+    static let path = "src/components/Checkout.tsx"
+
+    /// What "the host" holds for the file.
+    final class Disk: @unchecked Sendable {
+        let lock = NSLock()
+        var text = FilesPadFixture.before
+        func get() -> String { lock.lock(); defer { lock.unlock() }; return text }
+        func set(_ value: String) { lock.lock(); text = value; lock.unlock() }
+    }
+
+    struct Harness: View {
+        let model: ThreadFilesModel
+        var body: some View {
+            if let edit = model.edits[FilesTypingCheck.path] {
+                FileCodeEditor(path: FilesTypingCheck.path, text: edit.text, saved: edit.saved, before: edit.before, revision: model.textRevision,
+                               editable: true, onEdit: { [model] in model.setText($0, for: FilesTypingCheck.path) }, onCursor: { _ in })
+            }
+        }
+    }
+
     static func editorView(in view: UIView?) -> InstructionsTextView? {
         guard let view else { return nil }
         if let editor = view as? InstructionsTextView { return editor }
@@ -268,16 +290,23 @@ enum FilesTypingCheck {
     }
 
     static func run(_ app: MobileApp) async {
-        await FilesPadFixture.edit(app, conflict: false)
-        let model = ThreadFilesStores.shared.model(for: FilesPadFixture.ref, hosts: app.hosts)
-        let window = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first?.keyWindow
+        let disk = Disk()
+        let model = ThreadFilesModel(list: { _, _ in ThreadFileListing(entries: []) }, read: { _ in Data(disk.get().utf8) },
+                                     write: { _, text, _ in disk.set(text); return .saved })
+        await model.open(path)
+        guard model.edits[path] != nil else { FixtureCheck.fail("the file didn't open") }
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first else { FixtureCheck.fail("no window scene") }
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 60, width: min(scene.screen.bounds.width, 600), height: 600)
+        let host = UIHostingController(rootView: Harness(model: model))
+        window.rootViewController = host
+        window.windowLevel = .alert + 1
+        window.isHidden = false
         await FixtureCheck.wait("the Files editor", seconds: 10) { editorView(in: window) != nil }
         guard let view = editorView(in: window), let coordinator = view.delegate as? FileCodeEditor.Coordinator else {
             FixtureCheck.fail("the Files editor's coordinator")
         }
-        let path = FilesPadFixture.checkout
         func settle() async {
-            // Quiet: no restyle pending and the count steady for twice the pause.
             var last = -1
             await FixtureCheck.wait("the editor's restyles to settle", seconds: 10) {
                 defer { last = coordinator.restyleCount }
@@ -286,10 +315,23 @@ enum FilesTypingCheck {
             try? await Task.sleep(for: MobileLayout.fileRestyleDelay * 2)
         }
         func pause(_ milliseconds: Int = 40) async { try? await Task.sleep(for: .milliseconds(milliseconds)) }
+        func agentLines() -> Set<Int> { (view.layoutManager as? InstructionsLayoutManager)?.agentLines ?? [] }
         await settle()
         var failures: [String] = []
+        func expect(_ ok: Bool, _ message: @autoclosure () -> String) { if !ok { failures.append(message()) } }
 
-        // Local typing: a burst of keys, each shorter than the pause, restyles nothing until the pause ends.
+        // The agent changes the file on disk under a clean editor: the text is replaced and styled at once, its lines marked.
+        let initial = coordinator.restyleCount
+        disk.set(FilesPadFixture.agentText)
+        await model.checkDisk()
+        await pause(100)
+        let external = coordinator.restyleCount - initial
+        print("FIXTURE CHECK external update: restyles \(external), agent lines \(agentLines().count)")
+        expect(view.text == FilesPadFixture.agentText, "the disk's text didn't reach the editor")
+        expect(external == 1 && coordinator.styled?.text == view.text, "the external update restyled \(external) times, wanted 1")
+        expect(!agentLines().isEmpty, "the agent's lines weren't marked")
+
+        // Local typing: a burst of keys, each inside the pause, restyles nothing until the pause ends.
         _ = view.becomeFirstResponder()
         view.selectedRange = NSRange(location: 0, length: 0)
         let base = coordinator.restyleCount
@@ -299,46 +341,46 @@ enum FilesTypingCheck {
             await pause()
         }
         let during = coordinator.restyleCount - base
-        let typed = model.edits[path]?.text == view.text
+        expect(model.edits[path]?.text == view.text, "the model didn't take the typing")
         await settle()
         let after = coordinator.restyleCount - base
-        print("FIXTURE CHECK typing: \(keys) keys, restyles during \(during), after the pause \(after - during)")
-        if !typed { failures.append("the model didn't take the typing") }
-        if during != 0 { failures.append("typing restyled \(during) times before the pause") }
-        if after != 1 { failures.append("the pause restyled \(after) times, wanted 1 in all") }
-        if coordinator.styled?.text != view.text { failures.append("the text wasn't styled after the pause") }
+        print("FIXTURE CHECK typing: \(keys) keys, restyles while typing \(during), in all \(after)")
+        expect(during == 0, "typing restyled \(during) times before the pause")
+        expect(after == 1, "the pause restyled \(after) times in all, wanted 1")
+        expect(coordinator.styled?.text == view.text, "the typed text wasn't styled after the pause")
 
-        // The agent's base and what's on disk change: restyled at once, no pause. Save makes the typed text the disk's.
+        // Marked text (an IME composing): the model follows, nothing is restyled or replaced until it is committed.
+        let beforeMarked = coordinator.restyleCount
+        view.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0))
+        await pause(400)
+        let marked = coordinator.restyleCount - beforeMarked
+        print("FIXTURE CHECK marked text: restyles \(marked)")
+        expect(view.markedTextRange != nil, "no marked text to test")
+        expect(marked == 0, "marked text restyled \(marked) times")
+        view.unmarkText()
+        view.insertText("x")
+        await settle()
+        expect(coordinator.styled?.text == view.text && model.edits[path]?.text == view.text, "the committed text wasn't styled")
+
+        // A save moves the disk's text and drops the agent's base: restyled at once, the marks gone.
         let beforeSave = coordinator.restyleCount
         await model.save()
         await pause(100)
         let saved = coordinator.restyleCount - beforeSave
-        print("FIXTURE CHECK save: restyles \(saved)")
-        if model.edits[path]?.isDirty != false { failures.append("the save didn't land") }
-        if saved != 1 || coordinator.styled?.saved != view.text { failures.append("the saved text restyled \(saved) times, wanted 1") }
-
-        // The text replaced from outside: another file's text then back, as a read would.
-        let beforeRevert = coordinator.restyleCount
-        view.insertText("y")
-        await pause()
-        model.revert()
-        await pause(100)
-        let reverted = coordinator.restyleCount - beforeRevert
-        let revertedText = view.text == model.edits[path]?.text
-        print("FIXTURE CHECK external: restyles \(reverted)")
-        if !revertedText { failures.append("the external text didn't reach the editor") }
-        if reverted != 1 || coordinator.styled?.text != view.text { failures.append("the external text restyled \(reverted) times, wanted 1") }
+        print("FIXTURE CHECK save: restyles \(saved), agent lines \(agentLines().count)")
+        expect(model.edits[path]?.isDirty == false, "the save didn't land")
+        expect(saved == 1 && coordinator.styled?.saved == view.text && agentLines().isEmpty, "the save restyled \(saved) times, wanted 1, the marks gone")
 
         // A larger type size: restyled at once, to the new size.
         await settle()
         let beforeSize = coordinator.restyleCount
         let oldSize = coordinator.styled?.size
-        window?.rootViewController?.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
+        window.traitOverrides.preferredContentSizeCategory = .accessibilityExtraLarge
         await pause(300)
         let resized = coordinator.restyleCount - beforeSize
         print("FIXTURE CHECK type size: restyles \(resized), \(oldSize ?? 0) -> \(coordinator.styled?.size ?? 0)")
-        if resized < 1 || coordinator.styled?.size == oldSize { failures.append("the type size didn't restyle") }
-        window?.rootViewController?.traitOverrides.preferredContentSizeCategory = .large
+        expect(resized >= 1 && coordinator.styled?.size != oldSize, "the type size didn't restyle")
+        window.traitOverrides.preferredContentSizeCategory = .large
         await settle()
 
         FixtureCheck.report("FIXTURE CHECK \(failures.isEmpty ? "ok" : "FAILED"): Files editor restyles\(failures.isEmpty ? "" : " " + failures.joined(separator: "; "))")
