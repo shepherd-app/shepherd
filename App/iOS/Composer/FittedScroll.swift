@@ -4,6 +4,9 @@ extension EnvironmentValues {
     /// The most height the composer may take (a share of the thread's), so a long question or
     /// a tall queue at a large text size scrolls inside it instead of pushing the thread off.
     @Entry var composerMaxHeight: CGFloat = .infinity
+    /// What the composer's padding under the pill is, where the thread sets it so the pill sits where its board draws it from the screen's
+    /// bottom edge (the home indicator's inset is part of that distance); nil keeps `MobileLayout.composerBottom` above the safe area.
+    @Entry var composerBottomPadding: CGFloat?
 }
 
 extension View {

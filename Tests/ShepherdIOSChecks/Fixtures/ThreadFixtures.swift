@@ -68,11 +68,11 @@ extension FixtureCatalog {
             FixtureScreen(name: "thinking-unshared", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.unsharedThinking()),
                           routes: [.thread(preview)]),
             // MobileApproval: a running command's live output, Stop, "Queue a follow-up…".
-            FixtureScreen(name: "running", hosts: ThreadFixtures.hosts(), routes: [.thread(running)]),
+            FixtureScreen(name: "running", hosts: ThreadFixtures.refunds(ThreadFixtures.hosts()), routes: [.thread(running)]),
             // MobileGoal: the goal card above the composer while the agent works toward it.
-            FixtureScreen(name: "goal", hosts: ThreadFixtures.hosts(running: ThreadFixtures.goalWorking()), routes: [.thread(running)]),
+            FixtureScreen(name: "goal", hosts: ThreadFixtures.refunds(ThreadFixtures.hosts(running: ThreadFixtures.goalWorking())), routes: [.thread(running)]),
             // iPadGoal: the goal, its subagents and Up next in one dock.
-            FixtureScreen(name: "goal-dock", hosts: ThreadFixtures.hosts(running: ThreadFixtures.goalDock()), routes: [.thread(running)]),
+            FixtureScreen(name: "goal-dock", hosts: ThreadFixtures.refunds(ThreadFixtures.hosts(running: ThreadFixtures.goalDock())), routes: [.thread(running)]),
             // MobileQuestion, iPadQuestion: numbered answers, Recommended, one chosen on iPad.
             FixtureScreen(name: "question", hosts: ThreadFixtures.hosts(), routes: [.thread(dock)]),
             FixtureScreen(name: "question-confirm", hosts: ThreadFixtures.hosts(dock: ThreadFixtures.confirm()), routes: [.thread(dock)]),
@@ -94,7 +94,7 @@ extension FixtureCatalog {
             // MobileSteer: one message steering.
             FixtureScreen(name: "steer", hosts: ThreadFixtures.hosts(running: ThreadFixtures.steering()), routes: [.thread(running)]),
             // A paused queue with a deleted message's Undo row.
-            FixtureScreen(name: "queue-paused", hosts: ThreadFixtures.idle(ThreadFixtures.hosts(running: ThreadFixtures.paused())),
+            FixtureScreen(name: "queue-paused", hosts: ThreadFixtures.refunds(ThreadFixtures.idle(ThreadFixtures.hosts(running: ThreadFixtures.paused()))),
                           routes: [.thread(running)],
                           prepare: { _ in
                               ComposerStates.shared.state(for: running).deleted(
@@ -214,6 +214,18 @@ enum ThreadFixtures {
         var hosts = hosts
         hosts[0].withoutThinking = ["anthropic/claude-haiku"]
         hosts[0].thinkingLevels = ["anthropic/claude-sonnet": ["off", "minimal", "low", "medium", "high", "xhigh", "max"]]
+        return hosts
+    }
+
+    /// The working agent named as the refund boards name it (MobileApproval, MobileGoal, MobileQueueMenu): "Add refund events" on
+    /// pi/refund-events, where the thread's own content is the refund work.
+    static func refunds(_ hosts: [FixtureHostData]) -> [FixtureHostData] {
+        var hosts = hosts
+        if let index = hosts[0].state.agents.firstIndex(where: { $0.id == FixtureData.extensions }) {
+            hosts[0].state.agents[index].name = "Add refund events"
+            hosts[0].state.agents[index].worktreeBranch = "pi/refund-events"
+            hosts[0].state.agents[index].checkout = AgentCheckout(branch: "pi/refund-events", changedFiles: 1)
+        }
         return hosts
     }
 

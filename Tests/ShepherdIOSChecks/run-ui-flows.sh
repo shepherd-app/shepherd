@@ -8,7 +8,7 @@
 #   -c <config>      one or more of duo-open, duo-book, duo-closed, ipad-landscape, ipad-portrait, iphone
 #                    (comma separated; default: all but iphone)
 #   -s <scheme>      light, dark or both (default both)
-#   -f <flows>       comma separated test names from UIFlows/ThreadFlows.swift, without "test": LaunchThread, LaunchThreadFirstTime,
+#   -f <flows>       comma separated test names from UIFlows/*Flows.swift, without "test": LaunchThread, LaunchThreadFirstTime,
 #                    TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, PaneTabsUntouched, Sidebar, Scroll, ComposerMenus,
 #                    or "all" (default: LaunchThread, TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, Sidebar). Another class:
 #                    Class/Name, as NavigationFlows/PoseThread (UIFlows/NavigationFlows.swift: SidebarRepeat, SidebarRepeatHome, Destinations,
@@ -75,8 +75,13 @@ if [[ -z "$products" ]]; then
 fi
 
 echo "Building the fixture app and the UI flows"
-bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$work/ShepherdFixture.app" >"$work/fixture-build.log" 2>&1 \
-    || { tail -30 "$work/fixture-build.log"; exit 1; }
+# The fixture app is kept in the derived data folder and rebuilt only when the app's or the fixtures' sources are newer than it.
+fixture_app="$derived/ShepherdFixture.app"
+if [[ ! -d "$fixture_app" || -n "$(find App/iOS Sources Packages/ShepherdUI Tests/ShepherdIOSChecks -name '*.swift' -not -path '*/UIFlows/*' -newer "$fixture_app/ShepherdFixture" 2>/dev/null | head -1)" ]]; then
+    bash Tests/ShepherdIOSChecks/build-fixture-app.sh "$products" "$work/ShepherdFixture.app" >"$work/fixture-build.log" 2>&1 \
+        || { tail -30 "$work/fixture-build.log"; exit 1; }
+    rm -rf "$fixture_app"; mkdir -p "$derived"; cp -R "$work/ShepherdFixture.app" "$fixture_app"
+fi
 xcodebuild build-for-testing -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" -destination 'generic/platform=iOS Simulator' \
     -derivedDataPath "$derived" CODE_SIGNING_ALLOWED=NO >"$work/flows-build.log" 2>&1 \
     || { grep -E "error:" "$work/flows-build.log" | head -20; exit 1; }
@@ -98,9 +103,11 @@ only=()
 [[ -n "$flows" ]] || flows=LaunchThread,TapOpenThread,SidePaneToggle,PaneToggleUntouched,PaneTabs,Sidebar
 if [[ "$flows" != all ]]; then
     IFS=, read -r -a names <<<"$flows"
-    # "Class/Name" picks a test of another class (NavigationFlows/Sidebar); a bare name is ThreadFlows'.
+    # "Class/Name" picks a test of a named class (NavigationFlows/Sidebar); a bare name is found in the UIFlows file that declares it.
     for name in "${names[@]}"; do
-        if [[ "$name" == */* ]]; then only+=("-only-testing:ShepherdUIFlows/${name%%/*}/test${name#*/}"); else only+=("-only-testing:ShepherdUIFlows/ThreadFlows/test$name"); fi
+        if [[ "$name" == */* ]]; then only+=("-only-testing:ShepherdUIFlows/${name%%/*}/test${name#*/}"); continue; fi
+        class=$(grep -l "func test$name(" Tests/ShepherdIOSChecks/UIFlows/*Flows.swift | head -1 | xargs -n1 basename | sed 's/\.swift$//' || true)
+        only+=("-only-testing:ShepherdUIFlows/${class:-ThreadFlows}/test$name")
     done
 fi
 
@@ -152,6 +159,8 @@ for config in "${configs[@]}"; do
         continue
     fi
     state=$(xcrun simctl list devices -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next((x.get('state','') for v in d.values() for x in v if x['udid']=='$device'), ''))")
+    # One simulator at a time: the run's other devices are shut down before this one boots.
+    for other in ${created[@]+"${created[@]}"}; do [[ "$other" == "$device" ]] || xcrun simctl shutdown "$other" >/dev/null 2>&1 || true; done
     booted=false
     for attempt in 1 2 3; do
         # A busy machine can take minutes to boot a simulator: wait up to 10, then try again.
@@ -163,7 +172,7 @@ for config in "${configs[@]}"; do
         echo "boot of $config failed (attempt $attempt)"; xcrun simctl shutdown "$device" >/dev/null 2>&1 || true; state=""; sleep 20
     done
     if [[ "$booted" != true ]]; then echo "not run: $config (the simulator would not boot)"; summary+=("$config: not run (would not boot)"); status=1; continue; fi
-    xcrun simctl install "$device" "$work/ShepherdFixture.app"
+    xcrun simctl install "$device" "$fixture_app"
     display=""
     orientation=portrait
     if [[ "$platform" == duo ]]; then
