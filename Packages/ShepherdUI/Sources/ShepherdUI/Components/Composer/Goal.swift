@@ -20,11 +20,7 @@ public enum SHGoalState: CaseIterable, Equatable, Sendable {
     var offersResume: Bool { self == .paused || self == .needsYou }
     var offersEdit: Bool { self != .met }
 
-    func pillText(time: String) -> String {
-        self == .needsYou || time.isEmpty ? label : "\(label) · \(time)"
-    }
-
-    /// Touch says it in a line (the boards' "Working, 6m 40s"), with no pill round it.
+    /// The status line the boards write ("Working, 6m 40s"), with no pill round it.
     func spokenText(time: String) -> String {
         self == .needsYou || time.isEmpty ? label : "\(label), \(time)"
     }
@@ -39,8 +35,6 @@ public enum SHGoalState: CaseIterable, Equatable, Sendable {
     }
 
     @MainActor var color: Color { agentState.textColor }
-    @MainActor var markColor: Color { agentState.color }
-    @MainActor var tint: Color { agentState.tint ?? Color.sh.bgSelected }
 }
 
 public enum SHGoalSize: Equatable, Sendable {
@@ -58,11 +52,10 @@ public enum SHGoalSize: Equatable, Sendable {
         self == .desktop ? actionSize : SH.Height.touch
         #endif
     }
-    public var textLines: Int { self == .desktop ? 1 : 2 }
+    public var textLines: Int { self == .desktop ? 3 : 2 }
 
     var labelFont: CGFloat { self == .desktop ? SHGoalMetrics.desktopLabelFont : SHGoalMetrics.touchLabelFont }
     var textFont: CGFloat { self == .desktop ? SHGoalMetrics.desktopTextFont : SHGoalMetrics.touchTextFont }
-    var pillFont: CGFloat { self == .desktop ? SHGoalMetrics.desktopPillFont : SHGoalMetrics.touchPillFont }
     var actionGlyph: CGFloat { self == .desktop ? SHGoalMetrics.desktopActionGlyph : SHGoalMetrics.touchActionGlyph }
     var resumeFont: CGFloat { self == .desktop ? SHGoalMetrics.desktopResumeFont : SHGoalMetrics.touchResumeFont }
     var resumePadding: CGFloat { self == .desktop ? SHGoalMetrics.desktopResumePadding : SHGoalMetrics.touchResumePadding }
@@ -77,7 +70,7 @@ public enum SHGoalSize: Equatable, Sendable {
 public enum SHGoalMetrics {
     /// The most the card's header height follows the text size.
     public static let headerScaleLimit: CGFloat = 1.6
-    public static let desktopHeight: CGFloat = 70
+    public static let desktopHeight: CGFloat = 60
     public static let touchHeight: CGFloat = 92
     public static let desktopHeaderHeight: CGFloat = 32
     public static let touchHeaderHeight: CGFloat = 40
@@ -89,9 +82,6 @@ public enum SHGoalMetrics {
     public static let touchActionSize: CGFloat = 34
     public static let glyph: CGFloat = 13
     public static let glyphStroke: CGFloat = glyph * 1.5 / 16
-    public static let dot: CGFloat = 6
-    public static let statusGlyph: CGFloat = 11
-    public static let pauseGlyph: CGFloat = 10
     public static let desktopActionGlyph: CGFloat = 14
     public static let touchActionGlyph: CGFloat = 16
     public static let textInset: CGFloat = 14
@@ -100,7 +90,6 @@ public enum SHGoalMetrics {
     public static let desktopTextFont: CGFloat = 13
     public static let touchTextFont: CGFloat = 14
     public static let desktopPillFont: CGFloat = 10.5
-    public static let touchPillFont: CGFloat = 11.5
     public static let metaFont: CGFloat = 11
     public static let desktopResumeFont: CGFloat = 12
     public static let touchResumeFont: CGFloat = 13.5
@@ -167,7 +156,7 @@ public struct SHGoalCard: View {
                     .foregroundStyle(Color.sh.textPrimary)
                     .lineLimit(typeSize.isAccessibilitySize ? 6 : size.textLines)
                     .truncationMode(.tail)
-                    .padding(.top, max(SH.Space.m * scale, size.hitTarget - size.headerHeight * scale))
+                    .padding(.top, max((size == .desktop ? SH.Space.xs : SH.Space.m) * scale, size.hitTarget - size.headerHeight * scale))
                     .padding(.bottom, SH.Space.m * scale)
                     .frame(maxWidth: .infinity, minHeight: (size.cardHeight - size.headerHeight) * scale, alignment: .leading)
                 let touchConfirmation = size == .touch && state == .needsYou && confirmationRequired
@@ -188,9 +177,6 @@ public struct SHGoalCard: View {
                 }
             }
             .padding(.horizontal, SHGoalMetrics.textInset)
-            #if !os(iOS)
-            .overlay(alignment: .top) { SHHairline() }
-            #endif
         }
         .shBorder(framed ? Color.sh.lineSubtle : .clear, radius: size.radius)
         .shLift(RoundedRectangle(cornerRadius: size.radius), fill: framed ? Color.sh.bgRaised : .clear)
@@ -232,22 +218,33 @@ private struct SHGoalCardHeader: View {
     let clear: () -> Void
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: SH.Space.m) {
-                heading
-                if size == .desktop { metadata }
-                else if state.offersResume { Spacer(minLength: 0) }
-                actions
-            }
-            .frame(height: size.headerHeight * scale, alignment: .top)
-            VStack(alignment: .leading, spacing: 0) {
-                heading
+        Group {
+            if size == .desktop {
+                // The boards' goal row: one line, its status text giving way before the actions do.
                 HStack(alignment: .top, spacing: SH.Space.m) {
-                    if size == .desktop { metadata } else { Spacer(minLength: 0) }
+                    heading
+                    Spacer(minLength: 0)
                     actions
                 }
-                // The heading above has already grown with the text size: the actions' row is one touch target, not another header.
-                .frame(minHeight: size == .desktop ? size.headerHeight * scale : size.hitTarget, alignment: .top)
+                .frame(minHeight: size.headerHeight * scale, alignment: .top)
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: SH.Space.m) {
+                        heading
+                        if state.offersResume { Spacer(minLength: 0) }
+                        actions
+                    }
+                    .frame(height: size.headerHeight * scale, alignment: .top)
+                    VStack(alignment: .leading, spacing: 0) {
+                        heading
+                        HStack(alignment: .top, spacing: SH.Space.m) {
+                            Spacer(minLength: 0)
+                            actions
+                        }
+                        // The heading above has already grown with the text size: the actions' row is one touch target, not another header.
+                        .frame(minHeight: size.hitTarget, alignment: .top)
+                    }
+                }
             }
         }
         .padding(.leading, size.leadingInset)
@@ -258,27 +255,13 @@ private struct SHGoalCardHeader: View {
     private var heading: some View {
         HStack(spacing: SH.Space.m) {
             SHGoalGlyph().foregroundStyle(Color.sh.textSecondary)
-            #if os(iOS)
-            Text("Goal").font(.shSans(size.labelFont, .semibold)).foregroundStyle(Color.sh.textPrimary)
-            #else
-            Text("Goal").font(.shSans(size.labelFont, .semibold)).foregroundStyle(Color.sh.textSecondary)
-            #endif
-            SHGoalPill(state: state, time: time, size: size, clockStart: clockStart)
+            Text("Goal").font(.shSans(size.labelFont, .semibold)).foregroundStyle(Color.sh.textPrimary).fixedSize()
+            SHGoalPill(state: state, time: time, size: size, clockStart: clockStart, meta: size == .desktop ? meta : "")
         }
-        .fixedSize(horizontal: true, vertical: false)
         .frame(minHeight: size.headerHeight * scale)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
         .accessibilityHint(size == .touch ? meta : "")
-    }
-
-    private var metadata: some View {
-        Text(meta).font(.shMono(SHGoalMetrics.metaFont)).foregroundStyle(Color.sh.textTertiary)
-            .lineLimit(1).truncationMode(.tail)
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .padding(.trailing, SH.Space.s)
-            .help(meta)
-            .frame(minHeight: size.headerHeight * scale)
     }
 
     @ViewBuilder private var actions: some View {
@@ -306,15 +289,18 @@ public struct SHGoalPill: View {
     let state: SHGoalState
     let time: String
     let size: SHGoalSize
-    @ScaledMetric(relativeTo: .body) private var dynamicScale = 1
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     let clockStart: Date?
+    /// The note after the state ("71k tokens"), on the same line and the same words.
+    let meta: String
 
-    public init(state: SHGoalState, time: String, size: SHGoalSize = .desktop, clockStart: Date? = nil) {
+    public init(state: SHGoalState, time: String, size: SHGoalSize = .desktop, clockStart: Date? = nil, meta: String = "") {
         self.state = state
         self.time = time
         self.size = size
         self.clockStart = clockStart
+        self.meta = meta
     }
 
     public var body: some View {
@@ -328,39 +314,23 @@ public struct SHGoalPill: View {
         }
     }
 
-    @ViewBuilder private func pill(time: String) -> some View {
-        #if os(iOS)
-        // The boards' `.gh`: the state and its clock as words, "Working, 6m 40s", no pill.
-        Text(state.offersPause ? SHGoalState.checking.spokenText(time: time) : state.spokenText(time: time))
-            .hidden()
-            .overlay(alignment: .leading) { Text(state.spokenText(time: time)).shShimmer(active: state == .checking) }
+    /// The boards' `.gh`: the state, its clock and its note as plain words, "Working, 6m 40s · 71k tokens",
+    /// with no pill round them. Only a state that waits on the person takes the attention color.
+    private func pill(time: String) -> some View {
+        let line = state.spokenText(time: time) + (meta.isEmpty ? "" : " · " + meta)
+        // Working reserves Checking's width, so the actions that follow the line on touch stay put when a check starts.
+        let longest = (state.offersPause ? SHGoalState.checking.spokenText(time: time) : state.spokenText(time: time))
+            + (meta.isEmpty ? "" : " · " + meta)
+        return Text(longest).hidden()
+            .overlay(alignment: .leading) { Text(line).shShimmer(active: state == .checking) }
             .font(.shSans(size.labelFont)).monospacedDigit()
-            .foregroundStyle(Color.sh.textSecondary)
-            .lineLimit(1)
-            .fixedSize()
+            .foregroundStyle(state == .needsYou ? state.color : Color.sh.textSecondary)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+            .truncationMode(.tail)
+            .fixedSize(horizontal: meta.isEmpty, vertical: typeSize.isAccessibilitySize)
+            .help(meta.isEmpty ? "" : line)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(state.pillText(time: time))
-        #else
-        macPill(time: time)
-        #endif
-    }
-
-    private func macPill(time: String) -> some View {
-        HStack(spacing: SH.Space.s) {
-            SHGoalStatusMark(state: state)
-                .frame(width: state.offersPause ? SHGoalMetrics.statusGlyph : nil)
-            Text(state.offersPause ? SHGoalState.checking.pillText(time: time) : state.pillText(time: time))
-                .hidden()
-                .overlay(alignment: .leading) { Text(state.pillText(time: time)).shShimmer(active: state == .checking) }
-                .font(.shMono(size.pillFont)).monospacedDigit()
-        }
-        .foregroundStyle(state.color)
-        .padding(.horizontal, SH.Space.m)
-        .frame(height: size.pillHeight * max(1, ThemeStore.shared.textScale * dynamicScale))
-        .background(state.tint, in: Capsule())
-        .fixedSize()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(state.pillText(time: time))
+            .accessibilityLabel(line)
     }
 }
 
@@ -417,31 +387,6 @@ enum SHGoalTime {
         let seconds = Int(min(max(elapsed, 0), Double(Int.max / 2)))
         if seconds >= 3600 { return "\(seconds / 3600)h \(seconds % 3600 / 60)m" }
         return "\(seconds / 60)m \(seconds % 60)s"
-    }
-}
-
-private struct SHGoalStatusMark: View {
-    let state: SHGoalState
-
-    var body: some View {
-        Group {
-            switch state {
-            case .working:
-                SHLayerGlowDot(color: state.markColor).frame(width: SHGoalMetrics.dot, height: SHGoalMetrics.dot)
-            case .checking:
-                // Nothing spins: the pill's words shimmer instead.
-                Circle().fill(state.markColor).frame(width: SHGoalMetrics.dot, height: SHGoalMetrics.dot)
-            case .met:
-                Image(systemName: "checkmark").font(.system(size: SHGoalMetrics.statusGlyph, weight: .semibold))
-            case .paused:
-                Image(systemName: "pause").font(.system(size: SHGoalMetrics.pauseGlyph, weight: .semibold))
-            case .needsYou:
-                SHLayerGlowDot(color: state.markColor).frame(width: SHGoalMetrics.dot, height: SHGoalMetrics.dot)
-            }
-        }
-        .foregroundStyle(state.markColor)
-        .symbolRenderingMode(.monochrome)
-        .accessibilityHidden(true)
     }
 }
 

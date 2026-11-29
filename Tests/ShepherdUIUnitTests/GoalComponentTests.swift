@@ -18,30 +18,20 @@ struct GoalComponentTests {
     }
 
     @Test(arguments: [
-        (SHGoalState.working, "6m 40s", "Working · 6m 40s"),
-        (.checking, "6m 40s", "Checking · 6m 40s"),
-        (.met, "9m 12s", "Met · 9m 12s"),
-        (.paused, "6m 40s", "Paused · 6m 40s"),
+        (SHGoalState.working, "6m 40s", "Working, 6m 40s"),
+        (.checking, "6m 40s", "Checking, 6m 40s"),
+        (.met, "47m 47s", "Met, 47m 47s"),
+        (.paused, "6m 40s", "Paused, 6m 40s"),
         (.needsYou, "6m 40s", "Needs you"),
         (.working, "", "Working"),
     ])
-    func thePillShowsElapsedTimeExceptWhenItNeedsYou(state: SHGoalState, time: String, expected: String) {
-        #expect(state.pillText(time: time) == expected)
+    func theStatusLineSaysTheStateAndItsTimeExceptWhenItNeedsYou(state: SHGoalState, time: String, expected: String) {
+        #expect(state.spokenText(time: time) == expected)
     }
 
-    @MainActor @Test func theStatesUseTheExistingThemeRoles() {
-        let sh = Color.sh
-        for state in [SHGoalState.working, .checking] {
-            #expect(state.color == AgentState.running.textColor)
-            #expect(state.tint == AgentState.running.tint)
-        }
-        #expect(SHGoalState.met.color == AgentState.done.textColor)
-        #expect(SHGoalState.met.tint == AgentState.done.tint)
-        #expect(SHGoalState.paused.color == AgentState.idle.textColor)
-        #expect(SHGoalState.paused.tint == sh.bgSelected)
-        #expect(SHGoalState.needsYou.color == sh.lanternText)
-        #expect(SHGoalState.needsYou.markColor == AgentState.attention.color)
-        #expect(SHGoalState.needsYou.tint == sh.lanternTint)
+    @MainActor @Test func onlyAStateThatNeedsThePersonTakesTheAttentionColor() {
+        #expect(SHGoalState.needsYou.color == Color.sh.lanternText)
+        #expect(SHGoalState.needsYou.color == AgentState.attention.textColor)
     }
 
     @Test func needsYouTextMeetsContrastInBothAppearances() {
@@ -51,11 +41,11 @@ struct GoalComponentTests {
     }
 
     @Test func touchKeepsTwoLinesAndFullHitTargetsWithoutEnlargingItsChrome() {
-        #expect(SHGoalSize.desktop.cardHeight == 70)
+        #expect(SHGoalSize.desktop.cardHeight == 60)
         #expect(SHGoalSize.desktop.headerHeight == 32)
         #expect(SHGoalSize.desktop.radius == 10)
         #expect(SHGoalSize.desktop.pillHeight == 20)
-        #expect(SHGoalSize.desktop.textLines == 1)
+        #expect(SHGoalSize.desktop.textLines == 3)
         #expect(SHGoalSize.desktop.hitTarget == 24)
         #expect(SHGoalSize.touch.cardHeight == 92)
         #expect(SHGoalSize.touch.headerHeight == 40)

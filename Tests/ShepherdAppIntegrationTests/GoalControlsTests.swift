@@ -650,10 +650,7 @@ struct GoalControlsTests {
             let pairs: [(SHGoalState, SHGoalState)] = [(.working, .checking), (.paused, .needsYou)]
             for (first, second) in pairs {
                 let a = try #require(measurements[first]), b = try #require(measurements[second])
-                #expect(abs(a.status.minX - b.status.minX) <= 0.5, "the status pill's leading edge stays put")
-                if first == .working {
-                    #expect(abs(a.status.width - b.status.width) <= 0.5, "Working reserves Checking's pill width")
-                }
+                #expect(abs(a.status.minX - b.status.minX) <= 0.5, "the status line's leading edge stays put")
                 #expect(Set(a.actions.keys) == Set(b.actions.keys))
                 for label in a.actions.keys {
                     let af = try #require(a.actions[label]), bf = try #require(b.actions[label])
@@ -677,7 +674,7 @@ struct GoalControlsTests {
             defer { large.close() }
             let scaled = try await measure(large, state: .paused, size: size)
             #expect(scaled.card.height > base.card.height, "the card grows rather than clipping larger text")
-            #expect(scaled.status.width > base.status.width && scaled.status.height > base.status.height, "the pill grows with text size")
+            #expect(scaled.status.width > base.status.width && scaled.status.height > base.status.height, "the status line grows with text size")
             let resume = try #require(scaled.actions["Resume goal"]), baseResume = try #require(base.actions["Resume goal"])
             #expect(resume.width > baseResume.width, "Resume grows to fit its larger label")
         }
