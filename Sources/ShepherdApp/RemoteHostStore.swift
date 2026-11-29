@@ -272,8 +272,11 @@ final class RemoteHostStore {
                                 self?.children[agent.id] = rows
                             }
                         } catch {
+                            // A failed query (a timeout on a busy host) is not an answer: keep the last rows.
+                            // Clearing them finished a parent with live children until the next poll put
+                            // them back, so the thread bounced between Working and Done. A deleted agent's
+                            // rows go with `state` (the prune above).
                             guard !Task.isCancelled, self?.client === client else { return }
-                            if self?.children[agent.id] != nil { self?.children.removeValue(forKey: agent.id) }
                         }
                     }
                     try? await Task.sleep(for: interval)

@@ -1,9 +1,11 @@
 import AppKit
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdSessions
 import ShepherdTestSupport
 import ShepherdUI
 import SwiftUI
+import Synchronization
 import Testing
 @testable import ShepherdApp
 @testable import ShepherdSidebar
@@ -232,6 +234,37 @@ struct SidebarActivityFlowTests {
         try await eventuallyOnMain("the host to disconnect") { connection.phase != .connected }
         #expect(vm.sidebarLists.working.isEmpty && vm.sidebarLists.done.isEmpty)
         #expect(vm.sidebarLists.recents.first?.id == id && vm.sidebarLists.recents.first?.offline == true)
+    }
+
+    /// A children query that fails (a busy host timing out) is not an answer: the parent stays Working,
+    /// instead of finishing until the next poll brings its live children back.
+    @Test func aFailedChildrenQueryKeepsLiveChildWorkInWorking() async throws {
+        let app = try AppHarness(), remote = try RemoteHostHarness()
+        defer { app.stop(); remote.stop() }
+        let space = Fixture.space("remote", path: remote.host.dir.path)
+        let parent = Fixture.agent("remote parent", in: space, status: .done)
+        _ = try await remote.host.start(with: Fixture.state(spaces: [space], agents: [parent]))
+        let vm = try await app.start()
+        let connection = try await remote.connect(app.remoteHosts)
+        let id = SidebarRowID.remote(.init(hostID: connection.id, agentID: parent.agent.id))
+        let child = ChildRun(runID: "child", label: "worker", state: "running")
+        remote.host.publishChildren(parent.agent.id, [child])
+        try await eventuallyOnMain("live remote child work") { vm.sidebarLists.working.map(\.id) == [id] }
+
+        let answer = try #require(remote.host.server.onRemoteAgentQuery)
+        let failures = Mutex(0)
+        remote.host.server.onRemoteAgentQuery = { agentID, query, local, completion in
+            guard case .children = query else { return answer(agentID, query, local, completion) }
+            failures.withLock { $0 += 1 }
+            completion(.failure(RemoteCreateAgentError("timed out")))
+        }
+        try await eventuallyOnMain("several children polls to fail") { failures.withLock { $0 } >= 3 }
+        #expect(connection.children[parent.agent.id] == [child], "a failed query keeps the last answer")
+        #expect(vm.sidebarLists.working.map(\.id) == [id] && vm.sidebarLists.done.isEmpty)
+
+        remote.host.server.onRemoteAgentQuery = answer
+        remote.host.publishChildren(parent.agent.id, [ChildRun(runID: "child", label: "worker", state: "complete")])
+        try await eventuallyOnMain("the real completion") { vm.sidebarLists.done.map(\.id) == [id] }
     }
 
     @Test(arguments: [(false, "running"), (true, "running"), (true, "complete"), (true, "removed"), (true, "deleted")])
