@@ -55,5 +55,7 @@ struct PhoneShell: View {
                 }
             }
         }
+        // The Duo's outer display: the boards' column ends where their 100pt strip begins, 15pt before the system's does.
+        .safeAreaPadding(.trailing, navigator.hingeClosed == true ? MobileLayout.duoClosedStripExtra : 0)
     }
 }

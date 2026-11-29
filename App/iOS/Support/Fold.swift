@@ -83,9 +83,19 @@ private struct HingeWatch: ViewModifier {
 /// redrawn: the thread shifted as it opened. Starting from what the last launch saw keeps the first frame the final one. Keyed by
 /// the hardware, so a backup restored onto another device cannot make it a Duo.
 enum HingeMemory {
+    /// What the last launch saw, else, on the very first launch, what the display's shape says: the Duo's two displays are 466x678pt (shut)
+    /// and 951x669pt (open), shapes no other device has, so the hinge is known in the first frame rather than a moment after it.
     static var last: Bool? {
-        get { UserDefaults.standard.object(forKey: key) as? Bool }
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? shapeGuess }
         set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    private static var shapeGuess: Bool? {
+        let size = UIScreen.main.bounds.size
+        let (short, long) = (min(size.width, size.height).rounded(), max(size.width, size.height).rounded())
+        if (short, long) == (466, 678) { return true }
+        if (short, long) == (669, 951) { return false }
+        return nil
     }
 
     /// FIXTURE_HINGE_MEMORY=forget (the screenshot and UI-flow harnesses) starts as a first launch does.

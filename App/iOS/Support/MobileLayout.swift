@@ -42,6 +42,9 @@ enum MobileLayout {
     /// thread in portrait (iPadSidebar: the same card).
     static let sidebarWidth: CGFloat = 320
     static let sidebarOverlayWidth: CGFloat = 320
+    /// iPhone Duo folded shut: the system's bars run down the display's side in a strip 85pt wide, where the DuoClosed boards leave 100
+    /// (their column is 366pt of the 466); the screens keep to the boards' column. Open, the boards' strip (96) and the system's agree.
+    static let duoClosedStripExtra: CGFloat = 15
     /// iPhone Duo's sidebar column when the inner display is flat (DuoOpenThread: the card 284 wide); half open it ends at the fold.
     static let duoSidebarWidth: CGFloat = 300
     /// The narrowest detail an iPad list keeps beside it (`PadListDetail`); narrower, the screen
