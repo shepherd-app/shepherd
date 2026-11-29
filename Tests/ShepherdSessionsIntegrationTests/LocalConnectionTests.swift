@@ -27,11 +27,12 @@ struct LocalConnectionTests {
         }
 
         /// A connected client and the reasons it was told it lost the connection.
-        func client(local: Bool) async throws -> (RemoteHostClient, Locked<[String]>) {
+        func client(local: Bool, capabilities: [String] = RemoteProtocol.clientCapabilities) async throws -> (RemoteHostClient, Locked<[String]>) {
             let client = local ? RemoteHostClient(localSocket: path) : RemoteHostClient()
             let drops = Locked<[String]>([])
             client.onDisconnected = { reason in drops.withValue { $0.append(reason) } }
-            _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: local ? "Shepherd" : "iPhone")
+            _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: local ? "Shepherd" : "iPhone",
+                                         capabilities: capabilities)
             return (client, drops)
         }
 
@@ -151,13 +152,17 @@ struct LocalConnectionTests {
 
     // MARK: Slow reader
 
-    @Test func aLocalAppThatStopsReadingHoldsItsTerminalInsteadOfDropping() async throws {
+    /// A local app from before terminal pacing (it lists no `terminal.flow.v1`) leaves its socket
+    /// unread while its parser is behind, so the host's own backlog hold keeps the terminal.
+    @Test func aLocalAppWithoutPacingThatStopsReadingHoldsItsTerminalInsteadOfDropping() async throws {
         let host = try Host()
         defer { host.scratch.stop() }
         // About 16 MB of output, far past every queue between the PTY and the app.
         let shell = try await host.scratch.shell("yes acme-output | head -c 16000000; echo; echo FLOOD_DONE; cat")
-        let (client, drops) = try await host.client(local: true)
+        let unpaced = RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.terminalFlowCapability }
+        let (client, drops) = try await host.client(local: true, capabilities: unpaced)
         defer { client.disconnect() }
+        #expect(!client.supports(.terminalFlow))
 
         // The app's main thread is busy: nothing it was handed is finished.
         let held = Locked<[@Sendable () -> Void]>([])
@@ -185,25 +190,41 @@ struct LocalConnectionTests {
             String(decoding: tail.current, as: UTF8.self).contains("FLOOD_DONE")
         }
         #expect(host.scratch.server.localAppBacklog.heldTerminals == 0)
+        #expect(host.scratch.server.localAppPausedTerminals == 0, "an app that never asked for pacing never pauses a terminal")
         #expect(drops.current.isEmpty)
     }
 
-    /// Numbered lines in order, from output that may begin with a screen replay.
+    /// Numbered lines in order, from output that may begin with a screen replay. A line ends at a
+    /// line feed; the carriage returns before it are dropped: macOS's tty driver writes `\r\r\n`
+    /// where its output queue filled mid-translation (a few hundred times in this flood, with no
+    /// reader on the PTY), which a terminal treats as the same line break. Every digit must still
+    /// arrive, once and in order.
     private struct NumberedLines {
-        private var partial = Data()
+        private var partial: [UInt8] = []
         private(set) var next = 1
         private(set) var outOfOrder = 0
         private(set) var finished = false
+        private(set) var inputReached = false
 
         mutating func feed(_ data: Data) {
-            partial.append(data)
-            while let end = partial.firstRange(of: Data([13, 10])) {
-                let line = String(decoding: partial[partial.startIndex..<end.lowerBound], as: UTF8.self)
-                partial.removeSubrange(partial.startIndex..<end.upperBound)
-                if line.hasSuffix("FLOOD_DONE") { finished = true; continue }
-                guard let number = Int(String(line.reversed().prefix { $0.isNumber }.reversed())) else { continue }
-                if number == next { next += 1 } else if next > 1 { outOfOrder += 1 }
+            partial.append(contentsOf: data)
+            var lineStart = 0
+            for index in partial.indices where partial[index] == 10 {
+                var end = index
+                while end > lineStart, partial[end - 1] == 13 { end -= 1 }
+                take(partial[lineStart..<end])
+                lineStart = index + 1
             }
+            partial.removeSubrange(0..<lineStart)
+        }
+
+        private mutating func take(_ line: ArraySlice<UInt8>) {
+            if line.suffix(10).elementsEqual("FLOOD_DONE".utf8) { finished = true; return }
+            if line.suffix(5).elementsEqual("GOT:x".utf8) { inputReached = true; return }
+            var digits = line.endIndex
+            while digits > line.startIndex, (48...57).contains(line[digits - 1]) { digits -= 1 }
+            guard digits < line.endIndex, let number = Int(String(decoding: line[digits...], as: UTF8.self)) else { return }
+            if number == next { next += 1 } else if next > 1 { outOfOrder += 1 }
         }
     }
 
@@ -211,9 +232,11 @@ struct LocalConnectionTests {
         let host = try Host()
         defer { host.scratch.stop() }
         // About 11 MB of numbered lines, far past the app's backlog limit; nothing starts until the
-        // app has attached, so every line is live output rather than part of a replay.
+        // app has attached, so every line is live output rather than part of a replay. The tty does
+        // not echo, so the input sent mid-flood is not part of the output stream; the shell reads
+        // it after the flood and reports it.
         let lines = 1_500_000
-        let shell = try await host.scratch.shell("read go; seq 1 \(lines); echo FLOOD_DONE; cat")
+        let shell = try await host.scratch.shell("stty -echo; read go; seq 1 \(lines); echo FLOOD_DONE; read got; echo GOT:$got")
         let (client, drops) = try await host.client(local: true)
         defer { client.disconnect() }
         #expect(client.supports(.terminalFlow), "this Mac's host paces the terminals of its own app")
@@ -250,14 +273,14 @@ struct LocalConnectionTests {
         let state = try await Self.fetchState(client)
         #expect(state != nil)
         #expect(started.duration(to: .now) < .seconds(5), "the reply did not wait for the terminal")
-        // Input reaches the terminal's PTY while its output is held; it is not echoed or lost.
-        client.write(sessionID: shell.id, data: Data("x".utf8))
+        // Input reaches the terminal's PTY while its output is held.
+        client.write(sessionID: shell.id, data: Data("x\n".utf8))
         #expect(host.scratch.server.localAppBacklog.bytes < SessionServer.maxQueuedLocalReplyBytes)
 
         // The parser catches up: the host reads the terminal again and every line arrives in order.
         reading.withValue { $0 = true }
         for done in held.current { done() }
-        try await eventually("the flood to finish", timeout: .seconds(120)) { seen.current.finished }
+        try await eventually("the flood to finish", timeout: .seconds(120)) { seen.current.finished && seen.current.inputReached }
         #expect(seen.current.next == lines + 1, "no line is lost or repeated (next: \(seen.current.next))")
         #expect(seen.current.outOfOrder == 0)
         #expect(host.scratch.server.localAppPausedTerminals == 0)
