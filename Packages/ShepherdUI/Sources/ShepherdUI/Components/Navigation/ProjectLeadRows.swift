@@ -19,6 +19,7 @@ public struct SHLeadProjectRow: View, Equatable {
     let summary: String?
     let needsYou: Bool
     @Environment(\.shDensity) private var density
+    @Environment(\.shSidebarCard) private var card
     @State private var hovering = false
 
     public init(_ name: String, selected: Bool, summary: String? = nil, needsYou: Bool = false) {
@@ -50,7 +51,7 @@ public struct SHLeadProjectRow: View, Equatable {
                     .fixedSize()
             }
         }
-        .padding(.horizontal, density.sidebarRowPadding)
+        .padding(.horizontal, density.sidebarRowPadding(card: card))
         .frame(maxWidth: .infinity, minHeight: SHSidebarMetrics.rowHeight(density), alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))

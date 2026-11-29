@@ -292,6 +292,7 @@ public struct SHSidebarAutomationRow: View, Equatable {
     let expanded: Bool?
     let toggle: () -> Void
     @Environment(\.shDensity) private var density
+    @Environment(\.shSidebarCard) private var card
     @State private var hovering = false
 
     public init(_ name: String, word: String, tone: AgentState? = nil, unread: Int = 0, attention: Bool = false,
@@ -353,8 +354,8 @@ public struct SHSidebarAutomationRow: View, Equatable {
             // The name truncates, never the word or the count.
             .fixedSize()
         }
-        .padding(.leading, density.sidebarRowPadding)
-        .padding(.trailing, expanded == nil || !(hovering || expanded == true) ? density.sidebarRowPadding : 0)
+        .padding(.leading, density.sidebarRowPadding(card: card))
+        .padding(.trailing, expanded == nil || !(hovering || expanded == true) ? density.sidebarRowPadding(card: card) : 0)
         .frame(maxWidth: .infinity, minHeight: SHSidebarMetrics.rowHeight(density), alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
