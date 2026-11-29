@@ -41,7 +41,7 @@ struct SearchEntrySection: Identifiable, Equatable {
 
     let kind: Kind
     let title: String
-    let entries: [SearchEntry]
+    var entries: [SearchEntry]
 
     var id: Kind { kind }
 }
