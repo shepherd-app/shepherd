@@ -226,7 +226,7 @@ enum FilesPadFixture {
                 let text = path == checkout ? (reads.next() == 1 ? before : agentText) : "export function \((path as NSString).lastPathComponent)() {}\n"
                 return .agentResult(id: id, result: .fileData(Data(text.utf8)))
             case .agentQuery(let id, _, .fileWrite):
-                return .agentResult(id: id, result: .fileWrite.changed(theirs))
+                return .agentResult(id: id, result: .fileWrite(.changed(theirs)))
             default: return nil
             }
         }
