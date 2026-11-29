@@ -25,14 +25,12 @@ struct ForgeSheetPresenter<Sheet: View>: ViewModifier {
     let onDismiss: () -> Void
     @ViewBuilder let sheet: (ForgeSheet) -> Sheet
 
+    // One structure whichever way it presents, so the page keeps its identity as the hinge is read.
     func body(content: Content) -> some View {
-        if inColumn {
-            content
-                .overlay { column }
-                .shAnimation(.sheet, value: item?.id)
-        } else {
-            content.sheet(item: $item, onDismiss: onDismiss, content: sheet)
-        }
+        content
+            .overlay { if inColumn { column } }
+            .shAnimation(.sheet, value: item?.id)
+            .sheet(item: Binding(get: { inColumn ? nil : item }, set: { item = $0 }), onDismiss: onDismiss, content: sheet)
     }
 
     @ViewBuilder private var column: some View {
