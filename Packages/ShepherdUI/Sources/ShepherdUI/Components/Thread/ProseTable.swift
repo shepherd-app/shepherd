@@ -294,13 +294,10 @@ struct SHTableLayout: Layout {
     /// heights and measures only the new ones; any other change in widths measures every row.
     private func heights(for widths: [CGFloat], subviews: Subviews, cache: inout Cache) -> [CGFloat] {
         let rows = columns == 0 ? 0 : subviews.count / columns
-        var heights = Array(repeating: CGFloat.zero, count: rows)
-        var first = 0
-        if let measured = cache.measured, measured.widths == widths, measured.heights.count <= rows {
-            if measured.heights.count == rows { return measured.heights }
-            heights.replaceSubrange(0..<measured.heights.count, with: measured.heights)
-            first = measured.heights.count
-        }
+        var heights = cache.measured.flatMap { $0.widths == widths && $0.heights.count <= rows ? $0.heights : nil } ?? []
+        let first = heights.count
+        if first == rows { return heights }
+        heights.append(contentsOf: repeatElement(.zero, count: rows - first))
         for index in (first * columns)..<subviews.count where index / columns < rows {
             SHRenderProbe.tick("prose.tableHeight")
             let height = subviews[index].sizeThatFits(ProposedViewSize(width: widths[index % columns], height: nil)).height
