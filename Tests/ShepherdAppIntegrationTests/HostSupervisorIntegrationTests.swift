@@ -11,7 +11,7 @@ import Testing
 @Suite("Host supervisor", .integrationTimeLimit)
 struct HostSupervisorIntegrationTests {
     static let standIn = """
-    import fcntl, os, signal, socket, sys, threading
+    import fcntl, os, signal, socket, sys, threading, time
     mode, path, folder = sys.argv[1:4]
     if mode == "crash":
         sys.exit(1)
@@ -22,6 +22,13 @@ struct HostSupervisorIntegrationTests {
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         sys.exit(\(SessionHost.ownedExitStatus))
+    if mode == "mute":
+        # Holds the workspace and never listens: alive, not serving.
+        while True:
+            signal.pause()
+    if mode == "slow":
+        while not os.path.exists(os.path.join(folder, "go")):
+            time.sleep(0.02)
     try:
         os.unlink(path)
     except FileNotFoundError:
@@ -33,7 +40,7 @@ struct HostSupervisorIntegrationTests {
         while True:
             listener.accept()[0].close()
     threading.Thread(target=accept, daemon=True).start()
-    if mode == "owner":
+    if mode in ("owner", "slow"):
         while True:
             signal.pause()
     while os.read(0, 256):
@@ -65,6 +72,16 @@ struct HostSupervisorIntegrationTests {
     }
 
     static func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
+
+    /// Whether another process holds the lock file (taken for an instant, as the supervisor asks).
+    static func lockHeld(_ path: String) -> Bool {
+        let fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { return true }
+        flock(fd, LOCK_UN)
+        return false
+    }
 
     @Test func aKilledHostStartsAgainAndOneWhoseStdinClosesStops() async throws {
         let fixture = try Fixture()
@@ -152,6 +169,67 @@ struct HostSupervisorIntegrationTests {
         try await Self.start(supervisor)
         #expect(supervisor.childPID == nil, "an owner's workspace is followed, not contested")
         #expect(!supervisor.ownsAgents, "Quit leaves the owner's agents running")
+
+        kill(owner.processIdentifier, SIGKILL)
+        try await eventually("the app's own host once the owner went") {
+            supervisor.ownsAgents && RemoteHostClient.localSocketAnswers(fixture.socket)
+        }
+    }
+
+    @Test func aChildThatStaysAliveWithoutASocketIsStoppedAndThreeSuchStartsAreShown() async throws {
+        let fixture = try Fixture()
+        var configuration = fixture.configuration("mute", grace: .seconds(2))
+        configuration.startTimeout = .milliseconds(300)
+        configuration.sleep = { _ in Thread.sleep(forTimeInterval: 0.02) }
+        let supervisor = HostSupervisor(configuration)
+        defer { supervisor.stop() }
+        let clock = ContinuousClock()
+        let began = clock.now
+        let error = await #expect(throws: HostSupervisor.StartFailed.self) { try await Self.start(supervisor) }
+        let failure = try #require(error)
+        guard case .childFailed(let lastExit) = failure.reason else {
+            Issue.record("expected a child failure, got \(failure.reason)")
+            return
+        }
+        #expect(lastExit.contains("no answer"), "the failure says the host never answered: \(lastExit)")
+        #expect(began.duration(to: clock.now) >= .milliseconds(900), "each of the three starts had its timeout")
+        #expect(supervisor.childPID == nil, "the silent child was stopped, not left holding the workspace")
+        #expect(failure.recovery(canRetry: true).contains("Try Again"))
+    }
+
+    @Test func aSlowOwnerIsShownAfterTheTimeoutNeverStoppedAndFollowedOnceItListens() async throws {
+        let fixture = try Fixture()
+        let owner = Process()
+        owner.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        owner.arguments = [fixture.script, "slow", fixture.socket, fixture.folder.path]
+        try owner.run()
+        defer { if owner.isRunning { kill(owner.processIdentifier, SIGKILL) } }
+        let lockPath = fixture.folder.appendingPathComponent("server.lock").path
+        try await eventually("the owner holds the lock") { Self.lockHeld(lockPath) }
+        #expect(!RemoteHostClient.localSocketAnswers(fixture.socket))
+
+        var configuration = fixture.configuration("serve")
+        configuration.ownerTimeout = .milliseconds(400)
+        let supervisor = HostSupervisor(configuration)
+        defer { supervisor.stop() }
+        let error = await #expect(throws: HostSupervisor.StartFailed.self) { try await Self.start(supervisor) }
+        let failure = try #require(error)
+        guard case .ownerSilent(let after) = failure.reason else {
+            Issue.record("expected a silent owner, got \(failure.reason)")
+            return
+        }
+        #expect(after >= .milliseconds(400))
+        #expect(failure.recovery(canRetry: false).contains("won't stop it"))
+        #expect(owner.isRunning && Self.alive(owner.processIdentifier), "an owner that isn't ours is left alone")
+        #expect(supervisor.childPID == nil, "and its workspace isn't contested")
+
+        // Try Again, with the owner now listening: it is followed.
+        FileManager.default.createFile(atPath: fixture.folder.appendingPathComponent("go").path, contents: nil)
+        supervisor.retry()
+        try await eventually("the slow owner is followed") {
+            supervisor.followsOwner && RemoteHostClient.localSocketAnswers(fixture.socket)
+        }
+        #expect(supervisor.childPID == nil)
 
         kill(owner.processIdentifier, SIGKILL)
         try await eventually("the app's own host once the owner went") {

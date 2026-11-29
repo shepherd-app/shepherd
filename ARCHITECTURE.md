@@ -28,11 +28,13 @@ otherwise. Who starts the host:
   replaces the bundle (`HostDrain`).
 - **The app's own child** (Dev, Prod, the service off, a failed registration): `HostSupervisor`
   runs `Shepherd --host --supervised`, restarts it after a crash with backoff (shown after three
-  failed starts in a row, with Try Again or Quit), and stops it when the app quits (SIGTERM, then
+  failed starts in a row, with Try Again or Quit; a child alive but silent on `host.sock` for 10 s is
+  stopped and counts as failed), and stops it when the app quits (SIGTERM, then
   SIGKILL), so agents end with the app as they always have. The child also stops when its stdin
   pipe from the app closes, so an app crash takes it down. Quit asks first while agents are
   mid-turn. The child has no bundle watch and no drain. A host that finds the workspace owned
-  exits with `SessionHost.ownedExitStatus`, and the app follows the owner until it lets go.
+  exits with `SessionHost.ownedExitStatus`, and the app follows the owner until it lets go. An owner
+  holding the lock 15 s with no socket is shown as a failure (Try Again, Quit) and never stopped.
   Relaunching restores the workspace and respawns each agent in its pi session.
 
 The app never runs a `SessionServer`. App tests serve one in process over a scratch `host.sock`
