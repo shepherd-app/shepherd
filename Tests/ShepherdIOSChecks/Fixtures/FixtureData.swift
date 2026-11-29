@@ -126,7 +126,7 @@ enum FixtureData {
                 agent(dock, "Dock review pane", .blocked, checkout: "chore/remove-homarr", changed: 11),
                 agent(deletion, "Fix remote subagent deletion", .done, space: orbitSpace),
             ], automations: [Automation(name: "Merge PR #24 after CI", prompt: "watch CI", cwd: "/Users/dev/acme-web", enabled: false)]),
-            threads: [preview: thread(), extensions: runningThread(), dock: questionThread()]),
+            threads: [preview: ThreadFixtures.rpc(thread()), extensions: runningThread(), dock: questionThread()]),
             FixtureHostData(id: buildBox, name: "build-01", state: ShepherdState(spaces: [shepherdSpace], agents: [
                 agent(buffer, "Fix terminal output buffer", .idle, worktree: "pi/refund-events"),
             ]), threads: [buffer: thread()]),
