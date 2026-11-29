@@ -14,6 +14,73 @@ type Status = "working" | "blocked" | "idle" | "done";
 // Retired synthetic retry command. Old hosts get a visible refusal, never invented input.
 export const RETRY_COMMAND = "shepherd-retry";
 
+// pi expands only a leading "/skill:name"; the rest of the message is that skill's arguments. Shepherd's composer lets a
+// message carry several skills, so every later "/skill:name" (at the start of a word, up to whitespace, like the composer's
+// chips) becomes the block pi builds for the leading one. An unknown skill or an unreadable file stays text, as in pi, and a
+// skill already expanded (the leading one, or an earlier repeat) is dropped rather than sent twice. `skills` maps a skill's
+// name to { path, baseDir } (pi.getCommands() sourceInfo); `read` returns a file's text.
+export function expandExtraSkills(text: string, skills: Map<string, { path: string; baseDir?: string }>, read: (file: string) => string): string {
+  const prefix = "/skill:";
+  const block = (name: string): string | undefined => {
+    const skill = skills.get(name);
+    if (!skill?.path) return undefined;
+    try {
+      const content = read(skill.path).replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+      const end = content.startsWith("---") ? content.indexOf("\n---", 3) : -1;
+      const body = (end === -1 ? content : content.slice(end + 4)).trim();
+      return `<skill name="${name}" location="${skill.path}">\nReferences are relative to ${skill.baseDir}.\n\n${body}\n</skill>`;
+    } catch {
+      return undefined;
+    }
+  };
+  const done = new Set<string>();
+  let out = "";
+  let from = 0;
+  // An expanded skill is followed by a blank line, once something else follows it.
+  let gap = false;
+  const take = (to: number) => {
+    let chunk = text.slice(from, to);
+    if (gap) {
+      chunk = chunk.replace(/^[ \t]+/, "");
+      if (!chunk.trim()) chunk = "";
+      else {
+        if (!chunk.startsWith("\n")) chunk = "\n\n" + chunk;
+        gap = false;
+      }
+    }
+    out += chunk;
+  };
+  let at = text.indexOf(prefix);
+  while (at !== -1) {
+    const stop = text.slice(at).search(/\s/);
+    const end = stop === -1 ? text.length : at + stop;
+    const name = text.slice(at + prefix.length, end);
+    if (name && (at === 0 || /\s/.test(text[at - 1]))) {
+      if (at === 0) {
+        if (skills.has(name)) done.add(name);
+      } else if (done.has(name)) {
+        take(at);
+        out = out.replace(/[ \t]+$/, "");
+        from = end;
+      } else {
+        const expanded = block(name);
+        if (expanded) {
+          take(at);
+          done.add(name);
+          // pi reads the leading skill's name up to the first space, so a bare leading token keeps one.
+          const bare = out.startsWith(prefix) && /^\S+$/.test(out.trim());
+          out = out.replace(/\s+$/, "") + (bare ? " " : "\n\n") + expanded;
+          gap = true;
+          from = end;
+        }
+      }
+    }
+    at = text.indexOf(prefix, Math.max(end, at + prefix.length));
+  }
+  take(text.length);
+  return out;
+}
+
 // Tools that wait on the user (e.g. ask_user from the human extension,
 // question-style tools). While one is executing the agent is blocked.
 const USER_WAIT_TOOL = /(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)/i;
@@ -64,6 +131,22 @@ export default function shepherdStatus(pi: ExtensionAPI) {
         promptPaths: directories.map(base => path.join(base, "prompts")) };
     } catch {
       // A missing/revoked Space contributes no resources and never prevents a thread starting.
+    }
+  });
+  // Every skill after the leading one, expanded the way pi expands the first (see expandExtraSkills).
+  pi.on("input", (event) => {
+    try {
+      if (event?.source === "extension" || typeof event?.text !== "string" || !/\s\/skill:/.test(event.text)) return undefined;
+      const skills = new Map<string, { path: string; baseDir?: string }>();
+      for (const command of pi.getCommands()) {
+        if (command?.source === "skill" && command.name.startsWith("skill:") && command.sourceInfo?.path) {
+          skills.set(command.name.slice("skill:".length), { path: command.sourceInfo.path, baseDir: command.sourceInfo.baseDir });
+        }
+      }
+      const text = expandExtraSkills(event.text, skills, (file) => fs.readFileSync(file, "utf-8"));
+      return text === event.text ? undefined : { action: "transform", text };
+    } catch {
+      return undefined;
     }
   });
   const deferTools = process.env.SHEPHERD_DEFER_TOOLS === "1";

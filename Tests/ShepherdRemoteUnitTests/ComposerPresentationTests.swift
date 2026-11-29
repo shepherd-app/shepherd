@@ -114,17 +114,22 @@ struct ComposerPresentationTests {
         ("  /skill:debug", "/skill:debug"),
         ("one\n/skill:debug two", "/skill:debug one\ntwo"),
         ("see /tmp and a/skill:x", "see /tmp and a/skill:x"),
+        ("fix it /skill:debug then /skill:review the diff", "/skill:debug fix it then /skill:review the diff"),
+        ("/skill:debug fix it /skill:review", "/skill:debug fix it /skill:review"),
+        ("/skill:review /skill:debug", "/skill:review /skill:debug"),
     ])
     func anInlineSkillLeadsTheMessagePiGets(draft: String, message: String) {
         #expect(ComposerSkillToken.message(draft) == message)
     }
 
-    @Test func pickingASkillPutsItWhereTheDollarWasAndReplacesAnyOther() throws {
+    @Test func pickingASkillPutsItWhereTheDollarWasAndKeepsTheOthers() throws {
         let commands = [NativeCommand(name: "skill:debug", source: "skill"), NativeCommand(name: "skill:deploy", source: "skill")]
         let token = try #require(ComposerCommandToken.token(in: "fix the login bug $deb"))
         #expect(ComposerSkillToken.draft(picking: "skill:debug", for: token) == "fix the login bug /skill:debug ")
         let again = try #require(ComposerCommandToken.token(in: "fix /skill:debug the bug $dep"))
-        #expect(ComposerSkillToken.draft(picking: "skill:deploy", for: again) == "fix the bug /skill:deploy ")
+        #expect(ComposerSkillToken.draft(picking: "skill:deploy", for: again) == "fix /skill:debug the bug /skill:deploy ")
+        let slash = try #require(ComposerCommandToken.token(in: "/skill:debug fix /skill:dep"))
+        #expect(ComposerSkillToken.draft(picking: "skill:deploy", for: slash) == "/skill:debug fix /skill:deploy ")
         #expect(ComposerSkillToken.name("/skill:debug") == "debug")
         // A whole skill in the draft is a chip, not a command still being typed: no menu.
         #expect(NativeSlashMatches(draft: "fix /skill:debug", commands: commands) == nil)
