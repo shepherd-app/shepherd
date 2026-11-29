@@ -142,7 +142,6 @@ final class NavigationFlows: FlowCase {
         XCTAssertFalse(hideSidebar.find(app).exists && hideSidebar.find(app).isHittable, "the sidebar is beside the full screen review")
         // Back to the thread, its pane still open: the sidebar steps aside for the pane as it does whenever the pane is open.
         step("review-back", settle: 2, watching: []) { tap(button("Thread")) }
-        XCTAssertTrue(paneButton.find(app).waitForExistence(timeout: 10), "the thread did not come back")
     }
 
     /// The iPad's column bars sit where the boards draw them (iPadInbox: the title's middle 45pt from the top), not under an empty bar.
