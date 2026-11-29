@@ -6,7 +6,15 @@ extension GeometryProxy {
     /// display held upright, half open): its span across the view, in the view's coordinates.
     /// Nil fully open, closed, held sideways (the fold runs across, and scrolling content may pass
     /// under it), and on every other device.
+    ///
+    /// The system reports it a moment after the first frame (`HingeMemory`): until it has, the span the last launch saw stands in for
+    /// it (`FoldMemory`), so the card is drawn at the fold from the first frame, not at its docked width and then grown to it.
     var verticalFold: ClosedRange<CGFloat>? {
+        FoldMemory.shared.fold(system: systemVerticalFold, width: size.width)
+    }
+
+    /// What the system reports of the fold now: nil until it has said, and while there is none.
+    var systemVerticalFold: ClosedRange<CGFloat>? {
         // Reserved regions arrive with the iOS 27.1 SDK (SwiftUI 8.0.85); an older SDK still builds,
         // and has no fold to report.
         #if canImport(SwiftUI, _version: 8.0.85)
@@ -19,6 +27,57 @@ extension GeometryProxy {
         return nil
         #endif
     }
+}
+
+/// Where the fold lay across the window the last launch saw, and whether the hinge has reported this launch. The system delivers both a
+/// moment after the first frame, and half open (the book pose) the sidebar card takes the display on the fold's left and the thread
+/// starts on its right: drawn without the fold, the first frame had the card at its docked width and the thread beside it, and both then
+/// slid to the fold. Remembered like `HingeMemory`, keyed by the hardware; a launch in another pose draws one corrected frame, as there.
+@Observable
+final class FoldMemory {
+    static let shared = FoldMemory()
+
+    private(set) var span: ClosedRange<CGFloat>?
+    private var width: CGFloat = 0
+    /// Whether the hinge is half open, once it has reported this launch; nil before.
+    private(set) var partiallyOpen: Bool?
+
+    init(defaults: UserDefaults = .standard) {
+        if let saved = defaults.array(forKey: Self.key) as? [Double], saved.count == 3 {
+            span = CGFloat(saved[0])...CGFloat(saved[1])
+            width = CGFloat(saved[2])
+        }
+    }
+
+    /// The fold as drawn: the system's when it has one, else what the last launch saw while this window is as wide as that one was and the
+    /// hinge has not said it is no longer half open.
+    func fold(system: ClosedRange<CGFloat>?, width current: CGFloat) -> ClosedRange<CGFloat>? {
+        if let system { return system }
+        guard partiallyOpen != false, let span, abs(width - current) < 1 else { return nil }
+        return span
+    }
+
+    /// The system's fold, as it changes: kept for the next launch, and forgotten once the hinge says it is not half open.
+    func remember(_ system: ClosedRange<CGFloat>?, width current: CGFloat, defaults: UserDefaults = .standard) {
+        if let system {
+            guard span != system || abs(width - current) >= 1 else { return }
+            span = system
+            width = current
+            defaults.set([Double(system.lowerBound), Double(system.upperBound), Double(current)], forKey: Self.key)
+        } else if partiallyOpen == false, span != nil {
+            span = nil
+            defaults.removeObject(forKey: Self.key)
+        }
+    }
+
+    /// The hinge reported (`HingeWatch`).
+    func hingeReported(partiallyOpen open: Bool) {
+        if partiallyOpen != open { partiallyOpen = open }
+    }
+
+    static func forget(defaults: UserDefaults = .standard) { defaults.removeObject(forKey: key) }
+
+    private static var key: String { HingeMemory.key + ".fold" }
 }
 
 extension GeometryProxy {
@@ -67,7 +126,10 @@ private struct HingeWatch: ViewModifier {
         #if canImport(SwiftUI, _version: 8.0.85)
         if #available(iOS 27.1, *) {
             content.onHingeChange { _, new in
-                if let hinge = new.hinge { action(hinge.status == .closed) }
+                if let hinge = new.hinge {
+                    FoldMemory.shared.hingeReported(partiallyOpen: hinge.status == .partiallyOpen)
+                    action(hinge.status == .closed)
+                }
             }
         } else {
             content
@@ -99,9 +161,12 @@ enum HingeMemory {
     }
 
     /// FIXTURE_HINGE_MEMORY=forget (the screenshot and UI-flow harnesses) starts as a first launch does.
-    static func forget() { UserDefaults.standard.removeObject(forKey: key) }
+    static func forget() {
+        UserDefaults.standard.removeObject(forKey: key)
+        FoldMemory.forget()
+    }
 
-    private static var key: String {
+    fileprivate static var key: String {
         var machine = ProcessInfo.processInfo.environment["SIMULATOR_MODEL_IDENTIFIER"] ?? ""
         if machine.isEmpty {
             var info = utsname()

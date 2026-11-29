@@ -78,6 +78,9 @@ struct PadShell: View {
                 navigator.sidePane.arranged = thread
             }
             .onChange(of: proxy.size) { _, size in navigator.padWindow = size }
+            // Kept for the next launch's first frame (`FoldMemory`).
+            .onChange(of: proxy.systemVerticalFold, initial: true) { _, fold in FoldMemory.shared.remember(fold, width: proxy.size.width) }
+            .onChange(of: FoldMemory.shared.partiallyOpen) { _, _ in FoldMemory.shared.remember(proxy.systemVerticalFold, width: proxy.size.width) }
             .onChange(of: navigator.padPath.isEmpty) { _, _ in navigator.syncPadColumns() }
             .onChange(of: navigator.padShowsDesign) { _, _ in navigator.syncPadColumns() }
             .onChange(of: proxy.verticalFold != nil, initial: true) { _, folded in
