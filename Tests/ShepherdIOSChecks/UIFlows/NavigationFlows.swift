@@ -264,19 +264,30 @@ final class NavigationFlows: FlowCase {
         for pose in poseSequence {
             step("pose-\(pose)", settle: 3.5, watching: []) { setPose(pose) }
             if let text = anchor {
-                let found = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", text)).allElementsBoundByIndex.first { $0.isHittable }
-                XCTAssertNotNil(found, "the text being read (\(text)) left the screen at the \(pose) pose")
+                let found = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+                let screen = CGRect(x: screenFrame.x, y: screenFrame.y, width: screenFrame.w, height: screenFrame.h)
+                XCTAssertTrue(found.exists && screen.intersects(found.frame), "the text being read (\(text)) left the screen at the \(pose) pose")
             }
             anchor = readingAnchor() ?? anchor
         }
     }
 
-    /// The first words of the text nearest the middle of the screen.
+    /// The first words of the text nearest the middle of the screen. One snapshot of the tree: a long reply has hundreds of texts,
+    /// and a lookup each is minutes.
     func readingAnchor() -> String? {
-        let window = app.windows.firstMatch.frame
-        let candidates = app.staticTexts.allElementsBoundByIndex.filter { $0.isHittable && $0.label.count > 30 }
-        let middle = candidates.min { abs($0.frame.midY - window.midY) < abs($1.frame.midY - window.midY) }
-        return middle.map { String($0.label.prefix(30)) }
+        guard let tree = try? app.snapshot() else { return nil }
+        let window = screenFrame
+        let screen = CGRect(x: window.x, y: window.y, width: window.w, height: window.h)
+        var best: (label: String, distance: CGFloat)?
+        func walk(_ node: XCUIElementSnapshot) {
+            if node.elementType == .staticText, node.label.count > 30, screen.contains(node.frame) {
+                let distance = abs(node.frame.midY - screen.midY)
+                if best == nil || distance < best!.distance { best = (node.label, distance) }
+            }
+            node.children.forEach(walk)
+        }
+        walk(tree)
+        return best.map { String($0.label.prefix(30)) }
     }
 
     /// The pose changes on the home screen: the phone's list, the pad's overview.
