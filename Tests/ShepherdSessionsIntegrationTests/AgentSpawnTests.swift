@@ -100,6 +100,26 @@ struct AgentSpawnTests {
         #expect(await h.server.listSessions().count == 1)
     }
 
+    /// The startup recovery's respawn and a client's first poll of the same thread both read the
+    /// pane as unbound before either spawned, and each started a pi: two pis for one agent.
+    @Test func twoRespawnsOfOneAgentStartOnePi() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let agent = try await agent(on: h)
+        let spawn = AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings())
+        async let first = h.server.respawnAgent(spawn)
+        async let second = h.server.respawnAgent(spawn)
+        let started = try await [first, second].compactMap { $0 }
+        #expect(started.count == 1, "the second respawn finds the first starting")
+        try await eventuallyOnMain("the stub to record the launch") {
+            StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == agent.id.rawValue }
+        }
+        let live = await h.server.listSessions().filter(\.isAlive)
+        #expect(live.count == 1, "one live pi for the agent")
+        #expect(paneSession(agent, on: h) == started.first?.id)
+    }
+
     @Test nonisolated func theHostRespawnsOnlyAgentsWithWorkToRecover() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()
