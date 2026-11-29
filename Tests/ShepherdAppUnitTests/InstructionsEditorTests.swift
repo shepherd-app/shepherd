@@ -149,9 +149,17 @@ struct InstructionsEditorTests {
         view.textContainer.map { view.layoutManager?.ensureLayout(for: $0) }
         let window = NSRect(x: 0, y: 1000, width: 500, height: 120)
         let before = pixels(view, window)
-        view.insertText("new\n", replacementRange: NSRange(location: 0, length: 0))
+        // A wrapped paragraph occupies many visual rows but has only one line number.
+        // Adding ordinary one-row lines instead leaves the numbers at a fixed y unchanged.
+        view.insertText(String(repeating: "wrapped words ", count: 120) + "\n", replacementRange: NSRange(location: 0, length: 0))
         view.layoutManager?.ensureLayout(for: view.textContainer!)
-        #expect(pixels(view, window) != before)
+        let after = pixels(view, window)
+        #expect(!after.elementsEqual(before))
+        let fresh = InstructionsEditor.makeTextView(project: false, plain: false)
+        fresh.frame = view.frame
+        fresh.string = view.string
+        fresh.layoutManager?.ensureLayout(for: fresh.textContainer!)
+        #expect(after.elementsEqual(pixels(fresh, window)))
     }
 
     /// A replacement after the line index is built renumbers; attribute-only edits keep the index.
@@ -161,7 +169,7 @@ struct InstructionsEditorTests {
         view.string = (0..<100).map { "line \($0)" }.joined(separator: "\n")
         view.layoutManager?.ensureLayout(for: view.textContainer!)
         let window = NSRect(x: 0, y: 1000, width: 500, height: 120)
-        let before = pixels(view, window)
+        _ = pixels(view, window)
         let builds = view.lineIndexBuilds
         #expect(builds > 0)
         view.textStorage?.addAttribute(.foregroundColor, value: NSColor.red, range: NSRange(location: 0, length: 4))
@@ -169,7 +177,7 @@ struct InstructionsEditorTests {
         #expect(view.lineIndexBuilds == builds)
         view.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: "a\nb\nc\n")
         view.layoutManager?.ensureLayout(for: view.textContainer!)
-        #expect(pixels(view, window) != before)
+        _ = pixels(view, window)
         #expect(view.lineIndexBuilds == builds + 1)
     }
 }

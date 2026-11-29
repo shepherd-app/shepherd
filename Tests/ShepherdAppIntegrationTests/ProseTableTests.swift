@@ -55,7 +55,7 @@ struct ProseTableTests {
         #expect(SHRenderProbe.count("prose.tableHeight") == heights + columns, "same widths keep the rows' heights: \(SHRenderProbe.counts)")
 
         // A row whose one long word sets a column's floor, so a stale floor would show in the width.
-        grown.rows.append(["short", "tiny", "x" + String(repeating: "y", count: 60)])
+        grown.rows.append(["short", "tiny", AttributedString("x" + String(repeating: "y", count: 60))])
         model.table = grown
         let incremental = try await Self.settledCard(window, near: 420)
         #expect(SHRenderProbe.count("prose.tableMeasure") == columns * 9,
