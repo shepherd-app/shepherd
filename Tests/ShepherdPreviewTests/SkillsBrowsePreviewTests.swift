@@ -3,6 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
+import ShepherdUI
 import SwiftUI
 import Testing
 @testable import ShepherdApp
@@ -71,10 +72,15 @@ struct SkillsBrowsePreviewTests {
         try await workspace.seed(ShepherdState())
         let vm = workspace.vm
         let size = CGSize(width: AppLayout.skillsSheetWidth, height: AppLayout.skillsSheetHeight)
+        SHRenderProbe.start()
+        defer { SHRenderProbe.stop() }
         try await Preview.render("skills-add-repo", size: size, ready: { vm.skills.row("pdf", in: vm.skillsHosts) != nil }, untilGone: "Look up a repository", showing: "Files") {
             AddSkillsSheet(vm: vm, model: vm.skills, initialRepo: root.path, close: {})
                 .frame(width: size.width, height: size.height)
         }
+        #if DEBUG
+        #expect(SHRenderProbe.count("skills.previewFormat") == 2, "Only the displayed skill is formatted in each appearance")
+        #endif
     }
 }
 

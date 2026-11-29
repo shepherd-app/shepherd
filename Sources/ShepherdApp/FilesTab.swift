@@ -18,6 +18,9 @@ struct FilesTab: View {
     let agentPath: String?
     /// The thread's changed files (the Changes pane's list), for the tree's status letters, the line under the path and the green lines; nil outside a thread.
     let changes: FileChanges?
+    /// The pane is on screen. A hidden one (another thread's layout, a background window) keeps its
+    /// state but stops reading the disk; showing it again checks once at once.
+    let active: Bool
     @State private var showTree = true
     @State private var treeWidth: CGFloat = AppLayout.Files.treeWidth
     @State private var liveTreeWidth: CGFloat?
@@ -26,8 +29,9 @@ struct FilesTab: View {
     private let coordSpace = "files-panel-resize"
 
     /// `agentPath` as the agent's edit call names it: relative to the thread's folder, or absolute.
-    init(model: FileTreeModel, agentPath: String? = nil, changes: FileChanges? = nil, treeVisible: Bool = true) {
+    init(model: FileTreeModel, agentPath: String? = nil, changes: FileChanges? = nil, treeVisible: Bool = true, active: Bool = true) {
         self.model = model
+        self.active = active
         self.changes = changes
         self.agentPath = agentPath.map {
             ($0.hasPrefix("/") ? $0 : (model.rootPath as NSString).appendingPathComponent($0) as String)
@@ -71,15 +75,16 @@ struct FilesTab: View {
         }
         .task(id: model.rootPath) { await model.loadRoot() }
         // Changes on disk reach an open editor: a clean one takes them, a dirty one holds them as a conflict.
-        .task(id: model.selectedPath) {
-            guard model.canEdit else { return }
+        .task(id: DiskWatch(path: model.selectedPath, active: active)) {
+            guard active, model.canEdit else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: AppLayout.Files.diskCheckInterval)
                 guard !Task.isCancelled else { return }
                 await model.checkDisk()
             }
         }
-        .onChange(of: agentPath) { Task { await model.checkDisk() } }
+        .onChange(of: agentPath) { if active { Task { await model.checkDisk() } } }
+        .onChange(of: active) { if active { Task { await model.checkDisk() } } }
         .confirmationDialog("Close \(closing?.name ?? "") without saving?",
                             isPresented: Binding(get: { closing != nil }, set: { if !$0 { closing = nil } }),
                             presenting: closing) { tab in
@@ -88,6 +93,12 @@ struct FilesTab: View {
         } message: { _ in
             Text("Your unsaved edits will be lost.")
         }
+    }
+
+    /// What the disk poll belongs to: the open file, while the pane is shown.
+    private struct DiskWatch: Equatable {
+        let path: String?
+        let active: Bool
     }
 
     private func treeResizeHandle(maxTree: CGFloat) -> some View {

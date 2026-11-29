@@ -461,8 +461,7 @@ struct AddSkillsSheet: View {
     @State private var lookingUp = false
     @State private var problem: String?
     @State private var picked: Set<String> = []
-    @State private var selected: String?
-    @State private var previews: [String: [SkillPreviewLine]] = [:]
+    @State private var preview: (skill: RepoSkill, lines: [SkillPreviewLine], tokens: Int)?
     @State private var invocation: SkillInvocation = .automatic
     @State private var installKey: String?
 
@@ -562,8 +561,8 @@ struct AddSkillsSheet: View {
                             let installed = model.row(skill.name, in: hosts)
                             SkillPickRow(skill: skill, picked: installed != nil || picked.contains(skill.path),
                                          installed: installed.map { $0.skill.update == nil ? "Installed" : "Installed · update" },
-                                         selected: selected == skill.path, first: index == 0) {
-                                selected = skill.path
+                                         selected: preview?.skill.path == skill.path, first: index == 0) {
+                                if preview?.skill.path != skill.path { select(skill) }
                             } toggle: {
                                 guard installed == nil else { return }
                                 if picked.contains(skill.path) { picked.remove(skill.path) } else { picked.insert(skill.path) }
@@ -589,8 +588,13 @@ struct AddSkillsSheet: View {
 
     // MARK: The preview
 
+    private func select(_ skill: RepoSkill) {
+        preview = (skill, SkillPreviewLine.lines(skill.instructions), SkillsText.tokens(skill.instructions))
+    }
+
     @ViewBuilder private var detail: some View {
-        if let found, let skill = found.skills.first(where: { $0.path == selected }) {
+        if let found, let preview {
+            let skill = preview.skill
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: AppLayout.skillsDetailGap) {
                     SkillPreviewTitle(name: skill.name, source: skill.path.isEmpty ? found.repo : "\(found.repo) › \(skill.path)",
@@ -601,7 +605,7 @@ struct AddSkillsSheet: View {
                             .foregroundStyle(Color.sh.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
-                    SkillPreviewCard(lines: previews[skill.path] ?? [], tokens: SkillsText.tokens(skill.instructions),
+                    SkillPreviewCard(lines: preview.lines, tokens: preview.tokens,
                                      height: AppLayout.skillsPreviewRepoHeight)
                     SkillFilesBlock(entries: skill.files, note: SkillsPresentation.scriptsNote(entries: skill.files))
                 }
@@ -649,7 +653,7 @@ struct AddSkillsSheet: View {
         problem = nil
         found = nil
         picked = []
-        selected = nil
+        preview = nil
         installKey = nil
         defer { lookingUp = false }
         let result: RepoSkills
@@ -667,12 +671,11 @@ struct AddSkillsSheet: View {
             return
         }
         found = result
-        previews = Dictionary(uniqueKeysWithValues: result.skills.map { ($0.path, SkillPreviewLine.lines($0.instructions)) })
         let reference = SkillsText.reference(text)
         let hosts = vm.skillsHosts
         let fresh = result.skills.filter { model.row($0.name, in: hosts) == nil }
         let pointed = result.skills.first { $0.path == reference?.path || $0.name == reference?.skill }
-        selected = (pointed ?? fresh.first ?? result.skills.first)?.path
+        if let first = pointed ?? fresh.first ?? result.skills.first { select(first) }
         if let pointed, model.row(pointed.name, in: hosts) == nil { picked = [pointed.path] }
         // One new skill: nothing to pick from.
         if result.skills.count == 1, let only = fresh.first {
@@ -1015,6 +1018,7 @@ struct SkillPreviewLine: Identifiable, Equatable {
     /// The file's lines, at most `limit` of them, with the instructions editor's highlighting.
     @MainActor
     static func lines(_ text: String, limit: Int = 400) -> [SkillPreviewLine] {
+        SHRenderProbe.tick("skills.previewFormat")
         let sh = Color.sh
         return InstructionsText.lines(text).prefix(limit).enumerated().map { index, line in
             var styled = AttributedString(line)
