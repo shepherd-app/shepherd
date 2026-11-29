@@ -408,6 +408,9 @@ struct ThreadTranscript: View {
                 .environment(\.compactionExpansion, store.compactions)
                 .environment(\.turnErrorExpansion, store.errors)
             }
+            // The bar is a hard edge: the soft fade left the turns' words legible through the title and its status line as they scrolled
+            // under it (the boards' thread starts below its header).
+            .scrollEdgeEffectStyle(.hard, for: .top)
             // Open at the tail and stay pinned while it grows; only the reader's own drag
             // detaches, and sending re-attaches.
             .scrollPosition(id: Binding(get: {
