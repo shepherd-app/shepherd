@@ -45,4 +45,22 @@ struct HostLastSeenTests {
         let model = FleetModel(hosts: [online, offline], digests: [:])
         #expect(model.hosts.map(\.lastSeen) == [nil, seen])
     }
+
+    /// A relaunch draws the Mac's last state before it answers (`HostStateCache`): its threads sit in the groups they were in, not
+    /// moved out of them and dimmed until the Mac connects, which was a second layout of the sidebar.
+    @Test func aHostThatHasNotAnsweredYetShowsItsLastStateAsLiveAndADroppedOneAsOffline() {
+        let agents = [FleetTests.agent("busy", .working), FleetTests.agent("quiet", .done)]
+        func model(awaiting: Bool, phase: RemoteHostPhase) -> FleetModel {
+            var host = FleetTests.host(FleetTests.studio, "Studio", phase, agents: agents)
+            host.awaiting = awaiting
+            return FleetModel(hosts: [host], digests: [:])
+        }
+        let waiting = model(awaiting: true, phase: .disconnected)
+        #expect(waiting.running.map(\.ref) == [FleetTests.ref("busy")] && waiting.running.allSatisfy { !$0.offline })
+        #expect(waiting.finished.map(\.ref) == [FleetTests.ref("quiet")])
+        let dropped = model(awaiting: false, phase: .disconnected)
+        #expect(dropped.running.isEmpty && dropped.recents.allSatisfy(\.offline))
+        // The host's own card still says what the connection is.
+        #expect(waiting.offlineHosts.count == 1)
+    }
 }

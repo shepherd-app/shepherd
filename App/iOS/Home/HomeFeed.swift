@@ -93,7 +93,7 @@ final class HomeFeed {
         let (next, connections, sidebarState) = withObservationTracking {
             (hosts.hosts.map { host in
                 FleetHost(id: host.id, name: host.name, address: host.record.address, port: host.record.port,
-                          phase: host.phase, state: host.threadState, lastSeen: host.lastSeen, designs: designs.serving.contains(host.id))
+                          phase: host.phase, state: host.threadState, awaiting: !host.answered, lastSeen: host.lastSeen, designs: designs.serving.contains(host.id))
             }, Dictionary(hosts.hosts.compactMap { host in host.session.map { (host.id, $0) } }, uniquingKeysWith: { a, _ in a }),
               sidebar.state)
         } onChange: { [weak self] in

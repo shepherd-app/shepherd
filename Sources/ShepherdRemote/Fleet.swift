@@ -29,6 +29,9 @@ public struct FleetHost: Equatable, Sendable {
     public var port: UInt16
     public var phase: RemoteHostPhase
     public var state: ShepherdState
+    /// The host has not answered since the app started: `state` is what it said last time (`HostStateCache`), not a connection that
+    /// dropped, so its threads read as they last were, in their groups and undimmed, instead of offline until it answers.
+    public var awaiting: Bool
     /// When this device's connection to it last ended (`HostLastSeen`).
     public var lastSeen: Date?
     /// It serves its designs (`designs.v1`, its Design tool on): a design is its Recents row, and
@@ -40,7 +43,7 @@ public struct FleetHost: Equatable, Sendable {
     public var pressure: FleetPressureSample?
     public var readiness: FleetReadinessReport?
 
-    public init(id: UUID, name: String, address: String, port: UInt16, phase: RemoteHostPhase, state: ShepherdState,
+    public init(id: UUID, name: String, address: String, port: UInt16, phase: RemoteHostPhase, state: ShepherdState, awaiting: Bool = false,
                 lastSeen: Date? = nil, designs: Bool = false, pressure: FleetPressureSample? = nil, readiness: FleetReadinessReport? = nil) {
         self.id = id
         self.name = name
@@ -48,6 +51,7 @@ public struct FleetHost: Equatable, Sendable {
         self.port = port
         self.phase = phase
         self.state = state
+        self.awaiting = awaiting
         self.lastSeen = lastSeen
         self.designs = designs
         self.pressure = pressure
@@ -458,7 +462,7 @@ public struct FleetModel: Equatable, Sendable {
         var recents: [(row: FleetThreadRow, order: Int, key: Double)] = []
         var order = 0
         for host in hosts {
-            let connected = host.phase.isConnected
+            let connected = host.phase.isConnected || host.awaiting
             let tag = tagsHosts ? host.name : nil
             let spaces = Dictionary(host.state.spaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let automationByAgent = Dictionary(host.state.automations.compactMap { automation in
