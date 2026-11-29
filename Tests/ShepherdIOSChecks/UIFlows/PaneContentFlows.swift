@@ -69,7 +69,8 @@ final class PaneContentFlows: FlowCase {
     func scroll(_ name: String, _ direction: Direction, velocity: XCUIGestureVelocity = .default, in element: FlowElement? = nil, watching: [FlowElement]? = nil) {
         step(name, settle: 1, watching: watching ?? chrome) {
             // Docked, the swipe lands inside the pane (the middle of the window is the seam, and the thread would scroll too).
-            let target = element.map { $0.find(app) } ?? (pushed ? app.windows.firstMatch : self.pane.find(app))
+            let sidePane = self.pane.find(app)
+            let target = element.map { $0.find(app) } ?? (pushed || !sidePane.exists ? app.windows.firstMatch : sidePane)
             let start = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction == .up ? 0.7 : 0.3))
             let end = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: direction == .up ? 0.3 : 0.7))
             start.press(forDuration: 0.05, thenDragTo: end, withVelocity: velocity, thenHoldForDuration: 0)
@@ -153,7 +154,7 @@ final class PaneContentFlows: FlowCase {
         dump("commit-type")
         let frame = popover.frame
         for label in ["Cancel", "Commit"] {
-            let found = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+            let found = popover.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
             XCTAssertTrue(found.exists && found.isHittable, "\(label) is not tappable after typing (popover \(frame))")
             XCTAssertTrue(frame.insetBy(dx: -1, dy: -1).contains(found.frame), "\(label) \(found.frame) is outside the popover \(frame)")
         }
