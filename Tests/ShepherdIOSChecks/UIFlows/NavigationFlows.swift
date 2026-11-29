@@ -159,6 +159,18 @@ final class NavigationFlows: FlowCase {
         XCTAssertLessThan(y, 62, "the column's title is \(y)pt from the top; the board draws it at 45")
     }
 
+    /// The iPad sidebar's rows are the board's 282pt of the card's 304 (iPadSidebar), 11pt in from the card's edge.
+    func testSidebarRowInset() throws {
+        launch("thread", settle: 5, watching: [])
+        try XCTSkipUnless(environment["FLOW_DEVICE"] == "ipad", "the Duo's card keeps its own measures")
+        ensureSidebar()
+        let row = threadRow("Plan shepherd extensions").find(app)
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        try? "row \(row.frame)".write(to: out.appendingPathComponent("sidebar-row.txt"), atomically: true, encoding: .utf8)
+        XCTAssertEqual(row.frame.width, 282, accuracy: 2, "the sidebar's rows are \(row.frame.width)pt wide; the board's are 282")
+        XCTAssertEqual(row.frame.minX, 19, accuracy: 2, "the sidebar's rows start \(row.frame.minX)pt in; the board's start at 19")
+    }
+
     // MARK: Destinations
 
     /// Each destination of the sidebar (the phone's Home list) in turn, and out of it again: New thread and Search are sheets on the
