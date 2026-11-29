@@ -220,12 +220,16 @@ struct RootView: View {
                     .pointerStyle(.columnResize)
                     .gesture(
                         DragGesture(minimumDistance: 1, coordinateSpace: .named("root-layout"))
-                            .onChanged { liveSidebarWidth = fittedSidebarWidth(Double($0.location.x - AppLayout.sidebarGutter)) }
+                            .onChanged {
+                                vm.beginSidebarDrag()
+                                liveSidebarWidth = fittedSidebarWidth(Double($0.location.x - AppLayout.sidebarGutter))
+                            }
                             .onEnded { _ in
                                 if let width = liveSidebarWidth {
                                     appearance.sidebarWidth = width
                                 }
                                 liveSidebarWidth = nil
+                                vm.endSidebarDrag()
                             }
                     )
             }

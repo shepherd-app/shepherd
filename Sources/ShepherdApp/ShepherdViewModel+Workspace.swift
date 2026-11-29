@@ -24,6 +24,18 @@ extension ShepherdViewModel {
         )
     }
 
+    /// The sidebar's edge is being dragged: the column changes width on every step, and a hidden layout holding a terminal
+    /// follows the column's size (a layout pass and a new grid for its shell each), so each keeps the size the column had when
+    /// the drag began and takes the final one when it ends, as in a window's live resize (`AgentLayoutDeck.Container`).
+    /// Called on every step; only the first one counts.
+    func beginSidebarDrag() {
+        if sidebarDragFrozenSize == nil { sidebarDragFrozenSize = workspaceColumn.size }
+    }
+
+    func endSidebarDrag() {
+        if sidebarDragFrozenSize != nil { sidebarDragFrozenSize = nil }
+    }
+
     /// `mountedTabs` for the current inputs, built once per change: the workspace body and the
     /// parking sweep each ask on every render.
     private var resolvedMountedTabs: [Tab] {

@@ -41,8 +41,8 @@ struct WorkspaceView: View {
                 // Each layout's values, resolved here once: a layout reruns only when its own
                 // change, so a status report or another agent's review reruns none of them.
                 let models = AgentLayoutModel.Resolver(vm: vm, visibleTabID: visibleTabID)
-                // While the side pane covers the window, hidden layouts keep the size they had.
-                let frozen = frozenSize ?? (vm.isSidePaneWide ? vm.wideFrozenSize : nil)
+                // While the side pane covers the window, or the sidebar's edge is dragged, hidden layouts keep the size they had.
+                let frozen = frozenSize ?? vm.sidebarDragFrozenSize ?? (vm.isSidePaneWide ? vm.wideFrozenSize : nil)
                 AgentLayoutDeck(vm: vm, models: mounted.map { models.model(for: $0) }, frozenSize: frozen)
                     .equatable()
                     // Bounded on both sides, it always takes the column's size, so a frozen
