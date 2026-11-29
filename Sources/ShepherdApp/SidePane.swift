@@ -31,10 +31,14 @@ struct SidePaneView: View {
                 switch tab {
                 case .changes:
                     if let review {
-                        ReviewPaneHost(session: review, actions: vm.reviewActions(for: review, remote: isRemote), store: store,
-                                       maximized: maximized)
-                            .id(review.id)
-                            .shTransition(.content)
+                        VStack(spacing: 0) {
+                            // The branch card sits at the top of Changes, inside the pane (GXSidePane), never over the transcript.
+                            if !maximized { branchCard }
+                            ReviewPaneHost(session: review, actions: vm.reviewActions(for: review, remote: isRemote), store: store,
+                                           maximized: maximized, compact: !maximized)
+                                .id(review.id)
+                        }
+                        .shTransition(.content)
                     }
                 case .browser:
                     switch owner {
@@ -70,6 +74,17 @@ struct SidePaneView: View {
     }
 
     @ViewBuilder
+    private var branchCard: some View {
+        switch owner {
+        case .local(let agentID):
+            BranchCardPaneHost(store: vm.branchCardStore(for: agentID))
+        case .remote(let ref):
+            BranchCardPaneHost(store: vm.remoteBranchCardStore(for: ref),
+                               runsOn: vm.remoteHosts.allConnections.first { $0.id == ref.hostID }?.config.name)
+        }
+    }
+
+    @ViewBuilder
     private var pullRequestContent: some View {
         if case .local(let agentID) = owner, let pullRequest = vm.branchPullRequests[agentID] {
             PullRequestTab(vm: vm, store: pullRequest, agentID: agentID)
@@ -84,7 +99,7 @@ struct SidePaneView: View {
         switch owner {
         case .local(let agentID):
             if let model = vm.fileTree(for: agentID) {
-                FilesTab(model: model, agentPath: vm.threadStores.existing(for: agentID)?.editingPath)
+                FilesTab(model: model, agentPath: vm.threadStores.existing(for: agentID)?.editingPath, changes: review?.fileChanges(), active: active)
                     .id(model.rootPath)
             } else {
                 Text("Loading files…")
@@ -95,7 +110,9 @@ struct SidePaneView: View {
             }
         case .remote(let ref):
             if let model = vm.fileTree(for: ref) {
-                FilesTab(model: model, agentPath: vm.remoteThreadStores.existing(for: ref)?.editingPath)
+                FilesTab(model: model, agentPath: vm.remoteThreadStores.existing(for: ref)?.editingPath,
+                         changes: review?.fileChanges(host: vm.remoteHosts.allConnections.first { $0.id == ref.hostID }?.config.name ?? "the host"),
+                         active: active)
                     .id(model.rootPath)
                     .task { vm.ensureFileTree(owner) }
             } else {
@@ -133,7 +150,7 @@ private struct SidePaneTabBar: View {
             // The pane's ⋯ menu: what the tab on screen offers, then the pane's own. Split below,
             // Open in its own window and Show tabs wait for the tabs that need them.
             if tab == .changes, let review {
-                ReviewOptionItems(session: review, maximized: maximized, toggleMaximized: { vm.toggleSidePaneMaximized(owner) })
+                ReviewOptionItems(session: review, maximized: maximized, compact: !maximized, toggleMaximized: { vm.toggleSidePaneMaximized(owner) })
                 Divider()
             }
             if tab == .pullRequest, let ref = pullRequest?.selection {

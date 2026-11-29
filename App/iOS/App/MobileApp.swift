@@ -83,7 +83,7 @@ final class MobileApp {
 
     /// The shipped app: preferences and the Keychain.
     static func live() -> MobileApp {
-        let app = MobileApp(hosts: MobileHosts(device: .current), appearance: MobileAppearance())
+        let app = MobileApp(hosts: MobileHosts(device: .current, stateCache: .standard), appearance: MobileAppearance())
         app.filesLocation = FilesLocationBridge(hosts: app.hosts)
         return app
     }

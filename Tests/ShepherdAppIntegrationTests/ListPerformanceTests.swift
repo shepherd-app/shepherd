@@ -9,6 +9,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 @testable import ShepherdUI
+@testable import ShepherdSidebar
 
 /// Budgets for the long lists, over realistic large fixtures in
 /// off-screen windows. The budgets count row bodies (`SHRenderProbe`), which a slower machine
@@ -369,11 +370,11 @@ struct ListPerformanceTests {
 
     private static let designsSize = CGSize(width: 1200, height: 800)
     /// A card's height: its thumbnail and its three lines, with the gap under it.
-    private static let designRowHeight = SHDesignMetrics.cardThumbnailHeight + 80 + SHPageMetrics.columnGap
+    private static let designRowHeight = SHDesignsHomeMetrics.thumbnailHeight + 70 + SHDesignsHomeMetrics.gap
 
     /// Rows of cards that fit the page under its header.
     private static var designRowsOnScreen: Int {
-        Int((designsSize.height - SHPageMetrics.headerHeight) / designRowHeight) + 1
+        Int((designsSize.height - SHToolbarMetrics.height) / designRowHeight) + 1
     }
 
     /// The Designs page over 120 designs (no boards, so no thumbnails to render), and what opens
@@ -497,7 +498,7 @@ struct ListPerformanceTests {
     // MARK: Design systems
 
     /// A system card's height (its 12pt padding and two lines) with the gap under it.
-    private static let systemRowHeight: CGFloat = 2 * SHDesignMetrics.cardPaddingVertical + 32 + SHPageMetrics.columnGap
+    private static let systemRowHeight: CGFloat = SHDesignsHomeMetrics.systemHeight + SHDesignsHomeMetrics.gap
 
     /// `count` systems in the server's store, as folders it lists (the store's cap is 100), each
     /// with `colors` colors.
@@ -534,7 +535,7 @@ struct ListPerformanceTests {
             ListPerf.settle(window)
         }
         defer { window.close() }
-        let onScreen = (Int((Self.designsSize.height - SHPageMetrics.headerHeight) / Self.systemRowHeight) + 1) * DesignsPageModel.systemColumns
+        let onScreen = (Int((Self.designsSize.height - SHToolbarMetrics.height) / Self.systemRowHeight) + 1) * DesignsPageModel.systemColumns
         #expect(counts["design.systemCard", default: 0] > 0)
         #expect(counts["design.systemCard", default: 0] <= 2 * (onScreen + DesignsPageModel.systemColumns), "\(counts)")
         #expect(counts["design.systemCard", default: 0] < DesignSystemStore.maxSystems)
@@ -2429,10 +2430,10 @@ struct ListPerformanceTests {
             ListPerf.settle(window)
         }
         defer { window.close() }
-        // The file rows show the first few; the rest wait behind "Show 297 more".
-        #expect(rows["review.fileRow", default: 0] > 0, "\(rows)")
+        // The strip's chips are lazy: only those in the pane's width, and a few ahead, are built.
+        #expect(rows["review.fileChip", default: 0] > 0, "\(rows)")
         #expect(rows["diff.line", default: 0] > 0, "\(rows)")
-        #expect(rows["review.fileRow", default: 0] <= 2 * SHFileRows.Metrics.collapsed, "\(rows)")
+        #expect(rows["review.fileChip", default: 0] <= 40, "\(rows)")
         #expect(rows["diff.line", default: 0] <= 2 * Int(800 / SHDiffMetrics.lineHeight), "\(rows)")
     }
 
@@ -2610,8 +2611,9 @@ struct ListPerformanceTests {
         // from its fill too.
         let headers = all.filter { $0.layer.bounds.height == SHFileHeader.height }
         let shadows = all.filter { $0.layer.bounds.height != SHFileHeader.height }
-        // The card's lift is two shadows (near and far) on its fill, besides the floating one.
-        #expect(shadows.count == (floating ? 1 : 0) + (card ? 2 : 0), "\(shadows.map(\.layer))")
+        // The card's lift is two shadows (near and far) on its fill, floating or not: the boards' `.pane` lifts and never
+        // floats on the popover's shadow. A floating pane that isn't a card casts the float shadow from its fill.
+        #expect(shadows.count == (floating && !card ? 1 : 0) + (card ? 2 : 0), "\(shadows.map(\.layer))")
         #expect(headers.count == 1, "\(headers.map(\.layer))")
         #expect(all.allSatisfy { $0.subtree == 1 }, "a shadow over the pane's content: \(all.map(\.subtree))")
     }
@@ -2640,8 +2642,10 @@ struct ListPerformanceTests {
         }
 
         let shadows = ListPerf.shadowedLayers(in: window)
-        // The overlaid sidebar's float is two shadows (near and far), each from a fill of its own.
-        #expect(shadows.count == cards.count + 2, "\(shadows.map(\.layer))")
+        // Showing the sidebar adds two drawn shadows: the panel's lift (in dark the far one is clear and its layer hidden, so
+        // only the near one draws) and one card inside the sidebar. Each comes from a fill of its own.
+        let drawn = { (layers: [(layer: CALayer, subtree: Int)]) in layers.filter { !$0.layer.isHidden }.count }
+        #expect(drawn(shadows) == drawn(cards) + 2, "\(drawn(shadows)) vs \(drawn(cards))")
         #expect(shadows.allSatisfy { $0.subtree == 1 }, "a shadow over the sidebar's list: \(shadows.map(\.subtree))")
     }
 

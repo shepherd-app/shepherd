@@ -126,7 +126,7 @@ enum FixtureData {
                 agent(dock, "Dock review pane", .blocked, checkout: "chore/remove-homarr", changed: 11),
                 agent(deletion, "Fix remote subagent deletion", .done, space: orbitSpace),
             ], automations: [Automation(name: "Merge PR #24 after CI", prompt: "watch CI", cwd: "/Users/dev/acme-web", enabled: false)]),
-            threads: [preview: thread(), extensions: runningThread(), dock: questionThread()]),
+            threads: [preview: ThreadFixtures.rpc(thread()), extensions: runningThread(), dock: questionThread()]),
             FixtureHostData(id: buildBox, name: "build-01", state: ShepherdState(spaces: [shepherdSpace], agents: [
                 agent(buffer, "Fix terminal output buffer", .idle, worktree: "pi/refund-events"),
             ]), threads: [buffer: thread()]),
@@ -226,8 +226,8 @@ enum FixtureData {
 /// Every screen, by track. A track edits only its own file's list.
 @MainActor enum FixtureCatalog {
     static var all: [FixtureScreen] {
-        home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + windows + terminal + clientState + duo + fleetScreens + checkoutNotice
-            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + capture
+        home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice
+            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture
     }
 
     static func screen(named name: String) -> FixtureScreen? {

@@ -41,7 +41,7 @@ struct SearchEntrySection: Identifiable, Equatable {
 
     let kind: Kind
     let title: String
-    let entries: [SearchEntry]
+    var entries: [SearchEntry]
 
     var id: Kind { kind }
 }
@@ -91,13 +91,17 @@ final class MobileSearchStore {
     @ObservationIgnored private var pauseTask: Task<Void, Never>?
     @ObservationIgnored private let pause: Duration
     @ObservationIgnored private var prepared = CrossHostSearch.Prepared("", targets: [], hosts: [])
-    @ObservationIgnored private var results = SearchResults.empty
+    @ObservationIgnored private var progress = SearchProgress()
+    @ObservationIgnored private var notices: [String] = []
+    @ObservationIgnored private var targetRanks: [SearchTarget.ID: Int] = [:]
+    /// Same order as the conversation section, regardless of reply order.
+    @ObservationIgnored private var hitRanks: [Int] = []
 
     #if DEBUG
     @ObservationIgnored private(set) var preparationCount = 0
     @ObservationIgnored private(set) var sectionDerivationCount = 0
     @ObservationIgnored var searchForTesting: (@Sendable (RemoteHostClient, AgentID, String) async throws -> String?)?
-    var progressForTesting: SearchProgress { results.progress }
+    var progressForTesting: SearchProgress { progress }
     var activeSearchesForTesting: Int { tasks.count }
 
     /// Captures the same fences as an in-flight delivery, including deliberately late/duplicate replies.
@@ -257,13 +261,40 @@ final class MobileSearchStore {
         let previous = outcomes[id]
         guard previous != outcome else { return }
         outcomes[id] = outcome
-        if previous == nil, outcome == .none {
-            guard prepared.contentIDs.contains(id) else { return }
-            results.progress.searched += 1
+        guard let rank = targetRanks[id] else { return }
+        if previous == nil {
+            switch outcome {
+            case .none: break
+            case .found(let snippet): insertHit(at: rank, snippet: snippet)
+            case .failed: derive(); return
+            }
+            progress.searched += 1
             deriveStatus()
         } else {
             derive()
         }
+    }
+
+    private func insertHit(at rank: Int, snippet: String) {
+        let row = Self.entry(prepared.conversation(prepared.contentTargets[rank], snippet: snippet))
+        var lower = 0, upper = hitRanks.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if hitRanks[middle] < rank { lower = middle + 1 } else { upper = middle }
+        }
+        let offset = lower
+        hitRanks.insert(rank, at: offset)
+        let section: Int
+        if let current = sections.firstIndex(where: { $0.kind == .conversations }) {
+            section = current
+        } else {
+            section = sections.firstIndex { $0.kind == .actions } ?? sections.count
+            sections.insert(SearchEntrySection(kind: .conversations, title: SearchSection.Kind.conversations.title, entries: []), at: section)
+        }
+        let prefix = sections[..<section].reduce(0) { $0 + $1.entries.count }
+        sections[section].entries.insert(row, at: offset)
+        entries.insert(row, at: prefix + offset)
+        if selectionID == nil { reconcileSelection() }
     }
 
     /// One agent's answer. An agent the host no longer has, or any refusal about that agent
@@ -284,6 +315,7 @@ final class MobileSearchStore {
 
     private func prepare() {
         prepared = CrossHostSearch.Prepared(query, targets: inputs.targets, hosts: inputs.hosts)
+        targetRanks = Dictionary(uniqueKeysWithValues: prepared.contentTargets.enumerated().map { ($1.id, $0) })
         #if DEBUG
         preparationCount += 1
         #endif
@@ -293,7 +325,10 @@ final class MobileSearchStore {
         #if DEBUG
         sectionDerivationCount += 1
         #endif
-        results = prepared.results(outcomes: outcomes)
+        let results = prepared.results(outcomes: outcomes)
+        progress = results.progress
+        notices = results.notices
+        hitRanks = prepared.contentTargets.indices.filter { if case .found = outcomes[prepared.contentTargets[$0].id] { true } else { false } }
         var next: [SearchEntrySection] = results.sections.map { section in
             SearchEntrySection(kind: section.kind == .threads ? .threads : .conversations, title: section.title,
                                entries: section.rows.map(Self.entry))
@@ -320,10 +355,10 @@ final class MobileSearchStore {
     }
 
     private func deriveStatus() {
-        let searching: String? = results.progress.isSearching || pauseTask != nil && results.searchesConversations
-            ? "Searching conversations" + (results.progress.total > 0 ? " · \(results.progress.searched) of \(results.progress.total)" : "…")
+        let searching: String? = progress.isSearching || pauseTask != nil && CrossHostSearch.searchesConversations(prepared.query)
+            ? "Searching conversations" + (progress.total > 0 ? " · \(progress.searched) of \(progress.total)" : "…")
             : nil
-        let line = SearchStatusLine(searching: searching, notices: results.notices)
+        let line = SearchStatusLine(searching: searching, notices: notices)
         if line != status { status = line }
     }
 
@@ -352,9 +387,13 @@ final class MobileSearchStore {
     private static func entry(_ row: SearchResultRow) -> SearchEntry {
         let ref = AgentRef(host: row.target.host, agent: row.target.agent)
         let snippet = row.kind == .conversation ? row.detail.map(\.text).joined() : nil
+        // A thread's host reads inside its detail ("Needs you · Shepherd · Studio"); a conversation's at the right.
+        let thread = row.kind == .thread
         return SearchEntry(id: row.id, action: .open(ref),
-                           leading: row.kind == .thread ? .status(AgentState(row.status)) : .symbol("text.bubble"),
-                           title: row.title.map(Self.run), detail: row.detail.map(Self.run), host: row.hostName,
+                           leading: thread ? .status(AgentState(row.status)) : .none,
+                           title: row.title.map(Self.run),
+                           detail: row.detail.map(Self.run) + (thread ? [SHHighlightRun(" · " + row.hostName)] : []),
+                           host: thread ? nil : row.hostName,
                            dimmed: !row.online, spoken: row.spokenText, thread: ref, snippet: snippet)
     }
 

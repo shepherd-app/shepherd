@@ -17,21 +17,30 @@ struct DesignsScreen: View {
         let model = designs.model
         ScrollView {
             VStack(alignment: .leading, spacing: MobileDesignLayout.sectionSpacing) {
+                // The board's own title (MobileDesigns: 28 bold), not the native large title.
+                Text("Designs")
+                    .font(.shSans(MobileDesignLayout.titleSize, .bold))
+                    .foregroundStyle(Color.sh.textPrimary)
+                    .padding(.horizontal, SH.Space.xs)
+                    .accessibilityAddTraits(.isHeader)
                 DesignActionBanners()
                 if !model.available {
-                    SHEmptyState(Text("No designs here"), message: RemoteHostClient.designsRefusal, showsMark: false)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, SH.Space.xxxl)
-                } else if model.tiles.isEmpty && model.systems.isEmpty {
+                    // While a host is still connecting the screen has nothing to say yet: its refusal would flash by.
+                    if !hosts.hosts.contains(where: { $0.phase == .connecting }) {
+                        SHEmptyState(Text("No designs here"), message: RemoteHostClient.designsRefusal, showsMark: false)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, SH.Space.xxxl)
+                    }
+                } else if model.listed && model.tiles.isEmpty && model.systems.isEmpty {
                     SHEmptyState(Text("No designs yet"), message: "Start one with New design; its boards show here.", showsMark: false)
                         .frame(maxWidth: .infinity)
                         .padding(.top, SH.Space.xxxl)
                 }
                 if !model.tiles.isEmpty {
                     VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                        SHListHeader("Recent", count: nil)
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: SHPhoneDesignMetrics.gridColumnSpacing,
-                                                                     alignment: .top), count: 2),
+                        SHListHeader("Recent", style: .quiet)
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: SHPhoneDesignMetrics.gridColumnMinimum),
+                                                      spacing: SHPhoneDesignMetrics.gridColumnSpacing, alignment: .top)],
                                   spacing: SHPhoneDesignMetrics.gridRowSpacing) {
                             ForEach(model.tiles) { tile in
                                 DesignTileView(tile: tile, source: designs.source(tile.ref)) {
@@ -45,7 +54,7 @@ struct DesignsScreen: View {
                 }
                 if !model.systems.isEmpty {
                     VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                        SHListHeader("Design systems", count: nil)
+                        SHListHeader("Design systems", style: .quiet)
                         DesignSystemsCard(rows: model.systems, swatches: designs.swatches)
                     }
                 }
@@ -60,16 +69,17 @@ struct DesignsScreen: View {
         .refreshable { await designs.refresh() }
         .task { await designs.refresh() }
         .navigationTitle("Designs")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Search", systemImage: "magnifyingglass") { SearchHooks.open(navigator: navigator) }
+                Button { SearchHooks.open(navigator: navigator) } label: { DuoStripLabel("Search", systemImage: "magnifyingglass") }
             }
             ToolbarSpacer(.fixed, placement: .topBarTrailing)
-            // New design is the lantern circle (MobileDesigns).
+            // New design is the ink circle (MobileDesigns).
             ToolbarItem(placement: .topBarTrailing) {
-                Button("New design", systemImage: "plus") { DesignsHooks.create(navigator: navigator) }
+                Button { DesignsHooks.create(navigator: navigator) } label: { DuoStripLabel("New design", systemImage: "plus") }
                     .buttonStyle(.glassProminent)
-                    .tint(Color.sh.lantern)
                     .disabled(designs.serving.isEmpty)
             }
         }
@@ -94,28 +104,34 @@ struct DesignTileView: View, Equatable {
                     let phone = size.height > size.width
                     DesignBoardImage(ref: tile.ref, source: source, path: first.path, sha256: first.sha256, size: size,
                                      shown: CGSize(width: size.width * scale, height: size.height * scale),
-                                     alignment: phone ? .top : .topLeading)
+                                     alignment: phone ? .top : .topLeading, revision: tile.revision)
                 }
             }
         }
     }
 }
 
-/// The hosts' design systems as a list card, each opening its page.
+/// The hosts' design systems as a card at radius 16 on the board's lift, each opening its page,
+/// a hairline between them from the text's left edge.
 struct DesignSystemsCard: View {
     let rows: [RemoteDesignSystemRow]
     let swatches: [String: [String]]
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        SHListCard {
+        let first = rows.first?.id
+        VStack(spacing: 0) {
             ForEach(rows) { row in
                 Button { navigator.open(.designs(.system(host: row.host, namespace: row.namespace))) } label: {
                     SHDesignSystemRow(name: row.name, source: [row.source, row.hostTag].compactMap { $0 }.joined(separator: " · "),
                                       colors: (swatches[row.id] ?? []).map { Color(light: $0, dark: $0) })
                 }
                 .buttonStyle(.shRow(radius: 0))
+                .overlay(alignment: .top) {
+                    SHHairline().padding(.leading, SH.Space.xl).opacity(row.id == first ? 0 : 1)
+                }
             }
         }
+        .shCard(radius: SHPhoneDesignMetrics.tileRadius, line: Color.sh.lineSubtle, lift: true)
     }
 }

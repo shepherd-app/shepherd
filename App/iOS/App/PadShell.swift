@@ -2,79 +2,80 @@ import SwiftUI
 import ShepherdUI
 import ShepherdRemote
 
-/// iPad (iPadThread, iPadSidebar, iPadPortrait boards) and iPhone Duo's inner display (DuoOpenThread, DuoBook): the sidebar beside
-/// the selected thread in landscape; in portrait the thread takes the width and the sidebar slides over it. The sidebar is the home
-/// track's `PadSidebar`; with no thread selected the detail shows its `PadOverview`. Other screens are pushed over the detail. The
-/// thread's side pane docks beside it (`ThreadWithSidePane`), by the Mac's rule: where it leaves the thread too little beside the
-/// sidebar, the sidebar slides over the thread instead (`PadSplitLayout.sidebarFitsBesidePane`). In the laptop pose the thread
-/// takes the window as an arrangement (DuoLaptop, `PadArrangedThread`).
+/// iPad (iPadThread, iPadSidebar, iPadPortrait boards) and iPhone Duo's inner display (DuoOpenThread, DuoBook): the Mac's sidebar as the
+/// boards' floating glass card beside the selected thread in landscape; in portrait the thread takes the width and the card slides over
+/// it. The sidebar is the home track's `PadSidebar`; with no thread selected the detail shows its `PadOverview`. Other screens are pushed
+/// over the detail. The thread's side pane docks beside it (`ThreadWithSidePane`), by the Mac's rule: where it leaves the thread too
+/// little beside the sidebar, the sidebar slides over the thread instead (`PadSplitLayout.sidebarFitsBesidePane`). Half open (the book
+/// pose) the card takes the display on the fold's left and the thread the right. In the laptop pose the thread takes the window as an
+/// arrangement (DuoLaptop, `PadArrangedThread`).
+///
+/// The card is ours, not a split view's system sidebar (which left an empty blurred column behind the card when its own Show sidebar
+/// was pressed): the detail is one stack, its root offers Show sidebar (`PadSidebarButton`), and `navigator.padColumns` says whether
+/// the card shows (`.detailOnly` hides it).
 struct PadShell: View {
     @Environment(MobileNavigator.self) private var navigator
-    /// Until when the columns the layout calls for are held against the split view's own.
-    @State private var settling: ContinuousClock.Instant?
 
-    /// How long the split view may still write its own idea of the columns after a change of
-    /// style or its first layout (a new window opened on a thread).
-    private static let settleTime: Duration = .milliseconds(600)
-
-    /// The columns the layout calls for: where the sidebar overlays, the thread alone, but with no
-    /// thread chosen the sidebar stays out (the overview alone offers no way to one); else both.
-    /// A design takes the whole window either way (iPadDesign; DesignPad/).
-    private static func columns(_ navigator: MobileNavigator) -> NavigationSplitViewVisibility {
-        if navigator.padShowsDesign || navigator.padShowsForgeWide { return .detailOnly }
-        return navigator.padSidebarOverlays && (navigator.padSelection != nil || !navigator.padPath.isEmpty) ? .detailOnly : .all
-    }
+    /// False until the first pass has measured the window: the columns are then worked out from the window's shape here, in the
+    /// first frame, instead of read from the navigator, which was told nothing yet. The sidebar is never drawn in the wrong place
+    /// and slid to the right one.
+    @State private var measured = false
 
     var body: some View {
         @Bindable var navigator = navigator
         GeometryReader { proxy in
             // The sidebar slides over the thread in portrait, and beside an open pane that leaves
             // the thread too little (iPhone Duo's inner display).
-            let crowded = navigator.sidePane.isOpen && navigator.padSelection != nil
-                && !PadSplitLayout.sidebarFitsBesidePane(window: proxy.size.width, sidebar: MobileLayout.sidebarWidth)
-            let overlays = PadSplitLayout.sidebarOverlays(window: proxy.size) || crowded
+            // A device with a hinge is an iPhone Duo, whose flat display has a narrower column than an iPad's.
+            let docked = navigator.hingeClosed == nil ? MobileLayout.sidebarWidth : MobileLayout.duoSidebarWidth
+            let overlays = navigator.padOverlays(window: proxy.size)
             let laptop = proxy.horizontalFold != nil
+            let fold = proxy.verticalFold
+            // Half open (iPhone Duo): the card fills the display on the fold's left and the thread starts on its right.
+            let column = fold?.lowerBound ?? (overlays ? MobileLayout.sidebarOverlayWidth : docked)
+            let detailLeading = fold?.upperBound ?? column
+            let shown = (measured ? navigator.padColumns : navigator.desiredPadColumns(overlays: overlays)) != .detailOnly
+            let beside = shown && !overlays
+            // The sidebar beside a screen it opened (iPadAutomations, iPadFleet, iPadHooks): no Back; the sidebar is the way out.
+            let hidesBack = navigator.hingeClosed == nil && beside && navigator.padSelection == nil && navigator.padPath.count <= 1
             Group {
                 if let arranged = navigator.sidePane.arranged, arranged == navigator.padSelection {
                     PadArrangedThread(ref: arranged)
                 } else {
-                    NavigationSplitView(columnVisibility: $navigator.padColumns) {
-                        // Half open (iPhone Duo), no width: the split view meets the fold itself, a column
-                        // on each side. Any width of ours, even a range, would hold it off the fold.
-                        PadSidebar()
-                            .columnWidth(proxy.verticalFold == nil ? (overlays ? MobileLayout.sidebarOverlayWidth : MobileLayout.sidebarWidth) : nil)
-                            // Beside an open pane the thread's own Show sidebar brings it back
-                            // (`ThreadSidebarButton`), by its title where the bars run down the side.
-                            .toolbar(removing: overlays && navigator.sidePane.isOpen && navigator.padSelection != nil ? .sidebarToggle : nil)
-                    } detail: {
+                    ZStack(alignment: .leading) {
                         NavigationStack(path: $navigator.padPath) {
-                            PadDetailRoot().mobileDestinations()
+                            PadDetailRoot().modifier(DuoTopEdge()).mobileDestinations(hidesBack: hidesBack)
                         }
+                        // The detail is laid out at the width it will have, at once, and slides to its place: its text wraps once, not on
+                        // every frame of the slide as a padding that animated would make it (the side pane opening or closing).
+                        .frame(width: proxy.size.width - (beside ? detailLeading : 0), alignment: .leading)
+                        .animation(nil, value: beside)
+                        .offset(x: beside ? detailLeading : 0)
+                        if overlays, shown {
+                            Color.sh.scrim
+                                .ignoresSafeArea()
+                                .onTapGesture { withSHAnimation(.pane) { navigator.padColumns = .detailOnly } }
+                                .accessibilityHidden(true)
+                                .transition(.opacity)
+                        }
+                        PadSidebar(overlays: overlays, topInset: navigator.hingeClosed == nil ? max(proxy.safeAreaInsets.top, MobileLayout.padSidebarBarTop) : proxy.safeAreaInsets.top)
+                            .frame(width: column)
+                            .offset(x: shown ? 0 : -(column + SHSidebarMetrics.panelInset * 2))
+                            .allowsHitTesting(shown)
+                            .accessibilityHidden(!shown)
                     }
-                    // Side by side in landscape; in portrait the thread keeps the width and the sidebar
-                    // slides over it. One split view either way, so rotating keeps the selection and the
-                    // pushed screens, but a change of style builds the columns anew (hence the composer's
-                    // refocus below, and the pane and drafts kept in the navigator).
-                    .navigationSplitViewStyle(PadSplitStyle(portrait: overlays))
+                    // The detail is narrower than the window now (its offset takes the rest): the base still fills all of it.
+                    .frame(width: proxy.size.width, alignment: .leading)
+                    .background(Color.sh.bgBase)
+                    .shAnimation(.pane, value: shown)
                 }
             }
             .onChange(of: overlays, initial: true) { _, overlays in
+                navigator.padWindow = proxy.size
                 navigator.padSidebarOverlays = overlays
-                // The new style builds the columns anew: the composer that had the focus takes
-                // it back as it mounts, and only then.
-                navigator.refocusComposer = navigator.focusedComposer
-                Task { @MainActor in
-                    try? await Task.sleep(for: Self.settleTime)
-                    navigator.refocusComposer = nil
-                }
-                // While the split view takes its new style, or lays out for the first time (a new
-                // window opened on a thread), it writes its own idea of the columns back through
-                // the binding, before or after this: set them now, again once it has changed,
-                // and put them back over any write-back for a moment.
-                settling = .now + Self.settleTime
-                let columns = Self.columns(navigator)
+                let columns = navigator.desiredPadColumns(overlays: overlays)
                 if navigator.padColumns != columns { navigator.padColumns = columns }
-                Task { @MainActor in navigator.padColumns = Self.columns(navigator) }
+                measured = true
             }
             // Folding into the laptop pose with a thread open, or opening one in it, arranges it
             // (DuoLaptop); laid flat it stays so, its composer a card (DuoLaptopOpen), until Back.
@@ -82,29 +83,19 @@ struct PadShell: View {
                 guard let thread, navigator.padPath.isEmpty else { return }
                 navigator.sidePane.arranged = thread
             }
-            .onChange(of: navigator.padPath.isEmpty) { _, _ in
-                let columns = Self.columns(navigator)
-                if navigator.padColumns != columns { navigator.padColumns = columns }
+            .onChange(of: proxy.size) { _, size in navigator.padWindow = size }
+            // Kept for the next launch's first frame (`FoldMemory`).
+            .onChange(of: proxy.systemVerticalFold, initial: true) { _, fold in FoldMemory.shared.remember(fold, width: proxy.size.width) }
+            .onChange(of: FoldMemory.shared.partiallyOpen) { _, _ in FoldMemory.shared.remember(proxy.systemVerticalFold, width: proxy.size.width) }
+            .onChange(of: navigator.padPath.isEmpty) { _, _ in navigator.syncPadColumns() }
+            .onChange(of: navigator.padShowsDesign) { _, _ in navigator.syncPadColumns() }
+            .onChange(of: proxy.verticalFold != nil, initial: true) { _, folded in
+                navigator.padFolded = folded
+                // Laid flat, what half open pushed over the thread is the pane's tab again.
+                if !folded { navigator.takePaneScreens() }
             }
-            .onChange(of: navigator.padShowsDesign) { _, _ in
-                let columns = Self.columns(navigator)
-                if navigator.padColumns != columns { navigator.padColumns = columns }
-            }
-            .onChange(of: proxy.verticalFold != nil, initial: true) { _, folded in navigator.padFolded = folded }
-            .onChange(of: navigator.padShowsForgeWide) { _, _ in
-                let columns = Self.columns(navigator)
-                if navigator.padColumns != columns { navigator.padColumns = columns }
-            }
-            .onChange(of: navigator.padColumns) { _, current in
-                guard let settling else { return }
-                guard ContinuousClock.now < settling else {
-                    self.settling = nil
-                    return
-                }
-                if current != Self.columns(navigator) {
-                    Task { @MainActor in navigator.padColumns = Self.columns(navigator) }
-                }
-            }
+            .onChange(of: navigator.padShowsForgeWide) { _, _ in navigator.syncPadColumns() }
+            .onChange(of: navigator.padShowsFullReview) { _, _ in navigator.syncPadColumns() }
         }
         // The window's shape, not what the keyboard leaves of it (`PadSplitLayout`).
         .ignoresSafeArea(.keyboard)
@@ -128,12 +119,6 @@ private struct PadArrangedThread: View {
                 }
                 .mobileDestinations()
         }
-    }
-}
-
-private extension View {
-    @ViewBuilder func columnWidth(_ width: CGFloat?) -> some View {
-        if let width { navigationSplitViewColumnWidth(width) } else { self }
     }
 }
 
@@ -176,19 +161,6 @@ private struct PadDetailRoot: View {
             mounted.removeAll { $0 == ref }
             mounted.append(ref)
             if mounted.count > Self.retainedDetails { mounted.removeFirst(mounted.count - Self.retainedDetails) }
-        }
-    }
-}
-
-/// `.balanced` in landscape, `.prominentDetail` in portrait, as one style type.
-private struct PadSplitStyle: NavigationSplitViewStyle {
-    let portrait: Bool
-
-    @ViewBuilder func makeBody(configuration: Configuration) -> some View {
-        if portrait {
-            ProminentDetailNavigationSplitViewStyle().makeBody(configuration: configuration)
-        } else {
-            BalancedNavigationSplitViewStyle().makeBody(configuration: configuration)
         }
     }
 }

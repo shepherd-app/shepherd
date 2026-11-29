@@ -230,6 +230,8 @@ final class DesignHost {
     @ObservationIgnored private var stamp: UInt64 = 0
     @ObservationIgnored private(set) var isActive = false
     @ObservationIgnored private var zoom: CGFloat = 1
+    /// Device pixels per point the canvas is drawn at: what a snapshot's width is sized by.
+    @ObservationIgnored var pixelScale: CGFloat = NSScreen.main?.backingScaleFactor ?? 2
     @ObservationIgnored private var visible: [DesignPath] = []
     @ObservationIgnored private var selected: DesignPath?
     /// The board under the pointer with Select.
@@ -306,15 +308,23 @@ final class DesignHost {
         if let presented, let slot = slots[presented], slot.view.zoom != zoom { slot.view.zoom = zoom }
     }
 
-    /// The board's last snapshot, which may be of an older version while a new one renders.
+    /// The board's last snapshot, which may be of an older version (or narrower than it is shown
+    /// now) while a new one renders: a board with a picture never goes blank for a sharper one.
     func image(_ path: DesignPath) -> CGImage? { images.image(path, in: imageNamespace) }
 
-    /// Whether each board draws something current: a ready live view, or a snapshot of its hash.
+    /// Tests: the pixel width the board's snapshot was drawn at, nil when it has none (or a live view's own).
+    func imageWidth(_ path: DesignPath) -> Int? { images.width(path, in: imageNamespace) }
+
+    /// Tests: the pixel width a rasterized snapshot of `path` needs at the zoom the canvas rests at.
+    func neededWidth(_ path: DesignPath) -> Int? { boards[path].map(neededPixels) }
+
+    /// Whether each board draws something current: a ready live view, or a snapshot of its hash
+    /// that is as sharp as the board is shown.
     func isDrawn(_ paths: [DesignPath]) -> Bool {
         paths.allSatisfy { path in
             guard let board = boards[path] else { return true }
             if let slot = slots[path], slot.ready, slot.sha == board.drawing { return true }
-            return images.sha(path, in: imageNamespace) == board.drawing
+            return isSharp(path, board)
         }
     }
 
@@ -494,8 +504,9 @@ final class DesignHost {
                 slot.ready = true
                 self.reload(path, slot: slot)
             } else {
-                // Its snapshot first, so the board never swaps to an older picture later.
-                await self.snapshot(path, slot: slot)
+                // Its snapshot first, so the board never swaps to an older picture later; a
+                // current one that is sharp enough for where the board rests stays.
+                if self.liveNeed(path) == nil || self.boards[path].map({ !self.isSharp(path, $0) }) ?? true { await self.snapshot(path, slot: slot) }
                 guard self.slots[path] === slot else { return }
                 slot.ready = true
                 self.redrawn?(path)
@@ -552,29 +563,60 @@ final class DesignHost {
         }
     }
 
+    /// A live board's snapshot, sized to what the canvas shows it at while it rests zoomed out
+    /// (`liveNeed`), else the board as the view draws it.
     private func snapshot(_ path: DesignPath, slot: Slot) async {
-        guard let image = try? await slot.view.snapshot() else { return }
-        guard slots[path] === slot else { return }
+        let pixels = liveNeed(path)
+        let taken: CGImage?
+        if let pixels, slot.view.boardSize.width > 0 {
+            taken = try? await slot.view.image(scale: CGFloat(pixels) / slot.view.boardSize.width)
+        } else {
+            taken = try? await slot.view.snapshot()
+        }
+        guard let image = taken, slots[path] === slot else { return }
         snapshotsTaken += 1
-        images.store(image, sha: slot.sha, for: path, in: imageNamespace)
+        images.store(image, sha: slot.sha, width: pixels ?? image.width, for: path, in: imageNamespace)
         bump(path)
     }
 
+    /// The pixel width a rasterized snapshot of the board needs where it is shown now
+    /// (`BoardPictureTier`): a board at a twentieth of a page is drawn small, and drawn again
+    /// wider once the canvas rests nearer.
+    private func neededPixels(_ board: Board) -> Int {
+        BoardPictureTier.pixelWidth(boardWidth: board.size.width, zoom: zoom, scale: pixelScale)
+    }
+
+    /// The pixel width a live board's snapshot is sized to; nil draws the board as the view does.
+    /// Only a board kept live below the live zoom (the selected one, or one under the pointer) is
+    /// small: from the live zoom up, its snapshot is what the canvas shows while zooming.
+    private func liveNeed(_ path: DesignPath) -> Int? {
+        guard path != presented, zoom < DesignLivePlan.threshold, let board = boards[path] else { return nil }
+        return neededPixels(board)
+    }
+
+    /// Whether the board's snapshot is of its current drawing and at least as wide as it is shown.
+    private func isSharp(_ path: DesignPath, _ board: Board) -> Bool {
+        images.sha(path, in: imageNamespace) == board.drawing && (images.width(path, in: imageNamespace) ?? .max) >= neededPixels(board)
+    }
+
+    /// Draws a board without a live view that has no snapshot of its current drawing, or one
+    /// narrower than it is shown now. The picture it has stays up until the wider one lands.
     private func rasterizeIfStale(_ path: DesignPath) {
-        let drawing = boards[path]?.drawing
-        guard let board = boards[path], let drawing, images.sha(path, in: imageNamespace) != drawing, failed[path] != drawing else { return }
+        guard let board = boards[path], !isSharp(path, board), failed[path] != board.drawing else { return }
+        let drawing = board.drawing
+        let pixels = neededPixels(board)
         rasterizer.enqueue(DesignRasterizer.Job(key: "\(designID.rawValue)/\(path.rawValue)", surface: surface, path: path,
-                                                size: board.size, sha: drawing, priority: .canvas,
+                                                size: board.size, sha: drawing, priority: .canvas, pixels: pixels,
                                                 wanted: { [weak self] in
                                                     guard let self, self.isActive, self.slots[path] == nil,
-                                                          self.visible.contains(path) else { return false }
-                                                    return self.boards[path]?.drawing == drawing && self.images.sha(path, in: self.imageNamespace) != drawing
+                                                          self.visible.contains(path), let board = self.boards[path] else { return false }
+                                                    return board.drawing == drawing && !self.isSharp(path, board)
                                                 }) { [weak self] image in
             guard let self else { return }
             guard let image else { self.failed[path] = drawing; return }
             guard self.boards[path]?.drawing == drawing else { return }
             self.snapshotsTaken += 1
-            self.images.store(image, sha: drawing, for: path, in: self.imageNamespace)
+            self.images.store(image, sha: drawing, width: pixels, for: path, in: self.imageNamespace)
             self.bump(path)
         })
     }
@@ -595,7 +637,7 @@ final class DesignImageCache {
     nonisolated static let budget = 160 * 1024 * 1024
     private struct Key: Hashable { let owner: UUID; let path: DesignPath }
     private let limit: Int
-    private var entries: [Key: (sha: String, image: CGImage)] = [:]
+    private var entries: [Key: (sha: String, image: CGImage, width: Int?)] = [:]
     private var order: [Key] = []
     private var protected: [UUID: Set<DesignPath>] = [:]
     var onEvict: [UUID: (DesignPath) -> Void] = [:]
@@ -604,6 +646,9 @@ final class DesignImageCache {
     init(limit: Int = DesignImageCache.budget) { self.limit = limit }
     func image(_ path: DesignPath, in owner: UUID) -> CGImage? { entries[Key(owner: owner, path: path)]?.image }
     func sha(_ path: DesignPath, in owner: UUID) -> String? { entries[Key(owner: owner, path: path)]?.sha }
+    /// The pixel width the picture was asked at (`BoardPictureTier.pixelWidth`); nil for a picture
+    /// not sized to a canvas's need (a thumbnail, or a live board's own snapshot).
+    func width(_ path: DesignPath, in owner: UUID) -> Int? { entries[Key(owner: owner, path: path)]?.width }
     var count: Int { entries.count }
 
     func protect(_ paths: Set<DesignPath>, in owner: UUID) {
@@ -611,10 +656,10 @@ final class DesignImageCache {
         trim()
     }
 
-    func store(_ image: CGImage, sha: String, for path: DesignPath, in owner: UUID) {
+    func store(_ image: CGImage, sha: String, width: Int? = nil, for path: DesignPath, in owner: UUID) {
         remove(path, in: owner)
         let key = Key(owner: owner, path: path)
-        entries[key] = (sha, image)
+        entries[key] = (sha, image, width)
         order.append(key)
         bytes += Self.cost(image)
         trim(keeping: key)
@@ -666,6 +711,8 @@ final class DesignRasterizer {
         let size: CGSize
         let sha: String
         let priority: Priority
+        /// The snapshot's width in pixels (the board scaled to it); nil takes the board as its view draws it.
+        let pixels: Int?
         let maxEdge: Int?
         /// Asked as the job starts: false skips it.
         let wanted: () -> Bool
@@ -676,7 +723,7 @@ final class DesignRasterizer {
         let locate: [Int]
         let located: ([Int: CGRect]) -> Void
 
-        init(key: String, surface: DesignSurface, path: DesignPath, size: CGSize, sha: String, priority: Priority,
+        init(key: String, surface: DesignSurface, path: DesignPath, size: CGSize, sha: String, priority: Priority, pixels: Int? = nil,
              wanted: @escaping () -> Bool, maxEdge: Int? = nil, locate: [Int] = [], located: @escaping ([Int: CGRect]) -> Void = { _ in },
              done: @escaping (CGImage?) -> Void) {
             self.key = key
@@ -685,6 +732,7 @@ final class DesignRasterizer {
             self.size = size
             self.sha = sha
             self.priority = priority
+            self.pixels = pixels
             self.maxEdge = maxEdge
             self.wanted = wanted
             self.locate = locate
@@ -734,7 +782,11 @@ final class DesignRasterizer {
             var rects: [Int: CGRect] = [:]
             do {
                 try await view.load()
-                image = try await view.snapshot()
+                if let pixels = job.pixels, job.size.width > 0 {
+                    image = try await view.image(scale: CGFloat(pixels) / job.size.width)
+                } else {
+                    image = try await view.snapshot()
+                }
                 if !job.locate.isEmpty { rects = await view.elements(tids: job.locate).mapValues(\.rect) }
                 if let captured = image, let edge = job.maxEdge {
                     image = await Task.detached(priority: .utility) {
@@ -1395,11 +1447,10 @@ extension DesignRendering {
 extension DesignRendering {
     func capture(_ request: DesignReferenceCaptureRequest, files: DesignExportFiles) async throws -> DesignReferenceCaptured {
         let surface = DesignSurface(designID: request.reference.designID, source: files, network: network)
+        let drawn = try await drawBoards(of: request, files: files, surface: surface)
         var outputs: [String: Data] = [:]
         var captured = DesignReferenceCaptured(boards: [])
-        for (index, board) in request.boards.enumerated() {
-            let element = index == 0 ? request.reference.element : nil
-            let drawn = try await DesignExporter.reference(board, element: element, files: files, surface: surface)
+        for (board, drawn) in zip(request.boards, drawn) {
             outputs[board.picture] = drawn.image.data
             outputs[board.html] = Data(drawn.page.utf8)
             captured.boards.append(.init(
@@ -1415,6 +1466,36 @@ extension DesignRendering {
         }
         try await DesignExporter.write(outputs, into: request.folder)
         return captured
+    }
+
+    /// How many boards of one capture are drawn at once, each by a view of its own (a page can hold
+    /// dozens: drawn one after another the send waits for all of them).
+    static let captureLanes = 4
+
+    /// The request's boards drawn, in the request's order; the first board alone carries the
+    /// element. The views load and read concurrently, a few at a time, on the main actor; the first
+    /// failure cancels the rest.
+    private func drawBoards(of request: DesignReferenceCaptureRequest, files: DesignExportFiles, surface: DesignSurface) async throws
+        -> [DesignExporter.ReferenceDrawing] {
+        let boards = request.boards, element = request.reference.element
+        var drawn: [Int: DesignExporter.ReferenceDrawing] = [:]
+        try await withThrowingTaskGroup(of: (Int, DesignExporter.ReferenceDrawing).self) { group in
+            var next = 0
+            func startNext() {
+                guard next < boards.count else { return }
+                let index = next
+                next += 1
+                group.addTask { @MainActor in
+                    (index, try await DesignExporter.reference(boards[index], element: index == 0 ? element : nil, files: files, surface: surface))
+                }
+            }
+            for _ in 0..<Self.captureLanes { startNext() }
+            while let (index, board) = try await group.next() {
+                drawn[index] = board
+                startNext()
+            }
+        }
+        return boards.indices.compactMap { drawn[$0] }
     }
 
     /// The element's own computed styles: the first entry of its detail's styles.
@@ -1605,13 +1686,14 @@ enum DesignExporter {
         return DesignBundle.rewritingBoardLinks(withFonts, page: path, exported: Set(files.boards))
     }
 
+    typealias ReferenceDrawing = (image: (data: Data, width: Int, height: Int), page: String, element: DesignElementDetail?)
+
     /// What a reference's copy holds of one board, from one view of it showing `board.source`
     /// (loaded from immutable pinned inputs, never the current design folder): the PNG
     /// (the element cut from the board where it names one), the standalone page, and the
     /// element's detail.
     static func reference(_ board: DesignReferenceCaptureRequest.Board, element: DesignElementID?, files: DesignExportFiles,
-                          surface: DesignSurface) async throws -> (image: (data: Data, width: Int, height: Int), page: String,
-                                                                  element: DesignElementDetail?) {
+                          surface: DesignSurface) async throws -> ReferenceDrawing {
         let path = board.path
         return try await render(path, files: files, surface: surface) { view in
             try await view.replaceSource(board.source, props: DesignTweakModel.json(.object(files.index.tweaks(for: path))) ?? "{}")

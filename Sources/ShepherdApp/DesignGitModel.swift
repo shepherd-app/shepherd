@@ -363,9 +363,9 @@ struct DesignGitSheetsOverlay: View {
     var vm: ShepherdViewModel
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .top) {
             if vm.designGitShare != nil || vm.designGitOpen != nil {
-                Color.sh.sheetScrim
+                Color.sh.modalScrim
                     .contentShape(Rectangle())
                     .onTapGesture {}
                     .accessibilityHidden(true)
@@ -375,17 +375,18 @@ struct DesignGitSheetsOverlay: View {
                 DesignGitShareSheetHost(model: model, close: { if !model.working { vm.designGitShare = nil } },
                                         share: { vm.runDesignGitShare(model) })
                     // Never taller than the window: its middle scrolls instead.
-                    .padding(.vertical, SH.Space.xl)
                     .accessibilityAddTraits(.isModal)
-                    .shTransition(.overlay, anchor: .center)
+                    .designSheetPlaced()
+                    .shTransition(.overlay, anchor: .top)
             } else if let model = vm.designGitOpen {
                 DesignGitOpenSheetHost(model: model, close: { if !model.working { vm.designGitOpen = nil } },
                                        clone: { vm.runDesignGitOpen(model) })
                     .accessibilityAddTraits(.isModal)
-                    .shTransition(.overlay, anchor: .center)
+                    .designSheetPlaced()
+                    .shTransition(.overlay, anchor: .top)
             } else if let id = vm.designGitMergeDialog, let merge = vm.designGitStates[id]?.state?.merge,
                       let status = vm.designGitStates[id]?.state?.status {
-                Color.sh.sheetScrim
+                Color.sh.modalScrim
                     .contentShape(Rectangle())
                     .onTapGesture {}
                     .accessibilityHidden(true)
@@ -396,7 +397,8 @@ struct DesignGitSheetsOverlay: View {
                                  keepLocal: { vm.keepDesignGitLocal(id) }, resolve: { vm.resolveDesignGitMerge(id) },
                                  drop: { vm.dropDesignGitMerge(id) })
                     .accessibilityAddTraits(.isModal)
-                    .shTransition(.overlay, anchor: .center)
+                    .designSheetPlaced()
+                    .shTransition(.overlay, anchor: .top)
                     .onExitCommand { vm.designGitMergeDialog = nil }
             }
         }
@@ -460,24 +462,21 @@ struct DesignGitCanvasLayer: View {
             .allowsHitTesting(git.panelOpen)
             .shAnimation(.overlay, value: git.panelOpen)
         case .notices:
-            // As the boards place them: Pull paused at the canvas's bottom leading corner (16pt
-            // in, 80pt up, over the canvas toolbar); the Opened from Git toast at its bottom
-            // center, 24pt up. Pull paused stays while the merge waits; the toast until dismissed.
-            ZStack {
+            // As the boards place them (GitDesignConflict, GitDesignCoworker): at the canvas's top
+            // center, 14pt down. Pull paused stays while the merge waits; the Opened from Git
+            // notice until it is dismissed.
+            VStack(spacing: SH.Space.m) {
                 if [.conflict, .stopped, .failed].contains(git.state?.merge?.phase) {
                     SHGitCanvasNotice(.paused, title: "Pull paused",
                                       detail: "Your work is safe. Resolve overlapping changes before updating the canvas.")
-                        .padding(.leading, SH.Space.xl)
-                        .padding(.bottom, SHGitMetrics.pausedBottom)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                 }
                 if let detail = git.openedNotice {
                     SHGitCanvasNotice(.opened, title: "Opened from Git", detail: detail, dismiss: { git.openedNotice = nil })
-                        .padding(.bottom, SHGitMetrics.toastBottom)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                        .shTransition(.sheet, edge: .bottom)
+                        .shTransition(.sheet, edge: .top)
                 }
             }
+            .padding(.top, SHGitMetrics.noticeTop)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .shAnimation(.sheet, value: git.openedNotice)
         }
     }

@@ -34,12 +34,22 @@ public struct SHActivityLine: View {
     let action: (() -> Void)?
     /// A call the model is still writing: "18 KB received" of its arguments, before its clock.
     var received: String?
+    /// A finished stretch in the boards' words (GXThread): the chevron first, "Worked for 2m 12s" and, after it in `textTertiary`, what the
+    /// stretch did. Nil keeps the glyph and meta of every other line.
+    var worked: Worked?
+
+    public struct Worked: Equatable, Sendable {
+        public var duration: String?
+        public var summary: String
+        public init(duration: String?, summary: String) { self.duration = duration; self.summary = summary }
+        var title: String { duration.map { "Worked for \($0)" } ?? "Worked" }
+    }
     /// At the accessibility text sizes (iOS) the label wraps rather than widening the thread.
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// `action` toggles the calls; nil for a line with nothing behind it.
     public init(kind: Kind, label: String, meta: String, status: Status = .done, isExpanded: Bool = false,
-                accessibilityLabel: String? = nil, action: (() -> Void)? = nil, received: String? = nil) {
+                accessibilityLabel: String? = nil, action: (() -> Void)? = nil, received: String? = nil, worked: Worked? = nil) {
         self.kind = kind
         self.label = label
         self.meta = meta
@@ -49,6 +59,7 @@ public struct SHActivityLine: View {
         self.accessibilityText = received.map { text + ", " + $0 } ?? text
         self.action = action
         self.received = received
+        self.worked = worked
     }
 
     /// What "18 KB received" means, on hover.
@@ -112,7 +123,36 @@ public struct SHActivityLine: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var finishedLabel: some View {
+    /// The boards' finished line: a thinking row's twin, its chevron at the left, "Worked for 2m 12s" in `textSecondary` and the summary after it.
+    private func workedLabel(_ worked: Worked) -> some View {
+        let sh = Color.sh
+        return HStack(spacing: SH.Space.s) {
+            SHThreadChevron(isExpanded: isExpanded, shown: action != nil).foregroundStyle(sh.textTertiary)
+            SHActivityWords(metaMinimum: SHThreadMetrics.activityMetaMinimum * ThemeStore.shared.textScale) {
+                Text(worked.title)
+                    .font(.sh(.ui, weight: .regular))
+                    .foregroundStyle(sh.textSecondary)
+                    .lineLimit(1)
+                    .shContentTransition(.numeric())
+                Text(worked.summary)
+                    .font(.sh(.ui, weight: .regular))
+                    .foregroundStyle(sh.textTertiary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .shContentTransition(.numeric())
+            }
+        }
+        .shAnimation(.content, value: [worked.title, worked.summary])
+        .padding(.leading, SH.Space.xs)
+        .padding(.trailing, SH.Space.m)
+        .frame(minHeight: SHThreadMetrics.activityHeight)
+    }
+
+    @ViewBuilder private var finishedLabel: some View {
+        if status == .done, let worked { workedLabel(worked) } else { plainFinishedLabel }
+    }
+
+    private var plainFinishedLabel: some View {
         let sh = Color.sh
         let failed = status == .failed
         return HStack(spacing: SH.Space.m) {
@@ -178,6 +218,26 @@ public struct SHActivityLine: View {
         .accessibilityLabel(accessibilityText)
     }
 
+    #if os(macOS)
+    /// The running call's last output lines (GXRunning `.out`): a `bgHover` well the column's width, 12pt mono in `textSecondary`.
+    private func liveTail(_ tail: [String]) -> some View {
+        let sh = Color.sh
+        return VStack(alignment: .leading, spacing: SHThreadMetrics.tailLineSpacing) {
+            ForEach(Array(tail.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.shMono(12))
+                    .foregroundStyle(sh.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+        }
+        .padding(.horizontal, SH.Space.l)
+        .padding(.vertical, SH.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(sh.bgHover, in: RoundedRectangle(cornerRadius: SH.Radius.m))
+        .accessibilityHidden(true)
+    }
+    #else
     private func liveTail(_ tail: [String]) -> some View {
         let sh = Color.sh
         return VStack(alignment: .leading, spacing: SHThreadMetrics.tailLineSpacing) {
@@ -192,6 +252,7 @@ public struct SHActivityLine: View {
         .padding(.leading, SHThreadMetrics.liveTailIndent)
         .accessibilityHidden(true)
     }
+    #endif
 }
 
 /// An activity line's words: the label, then the meta (when there is one) 8pt after it. The label
@@ -266,7 +327,7 @@ struct SHThreadChevron: View {
 }
 
 /// What a "Looked at…" line opens to (SHActivityLine(.lookedAtDesign) · expanded): on the calls'
-/// rail, one 22pt mono row per part the agent got — `pic` the picture and its size, `html` the
+/// rail, one 18pt row per part the agent got — `pic` the picture and its size, `html` the
 /// page and its weight, `css` the styles, `tok` the tokens with the file and lines they live in.
 public struct SHLookedAtDetails: View {
     public struct Row: Identifiable, Equatable, Sendable {
@@ -291,25 +352,25 @@ public struct SHLookedAtDetails: View {
     public var body: some View {
         let sh = Color.sh
         let M = SHReferenceMetrics.self
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: M.detailRowGap) {
             ForEach(rows) { row in
-                HStack(spacing: SH.Space.m + 2) {
-                    Text(row.label).foregroundStyle(sh.textTertiary).frame(width: M.detailLabelWidth, alignment: .leading)
-                    Text(row.detail).foregroundStyle(sh.textSecondary).lineLimit(1).truncationMode(.tail)
+                HStack(spacing: M.detailColumnGap) {
+                    Text(row.label).font(.shMono(M.detailSize)).foregroundStyle(sh.textTertiary)
+                        .frame(width: M.detailLabelWidth, alignment: .leading)
+                    Text(row.detail).font(.shMono(M.detailSize)).foregroundStyle(sh.textPrimary).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: SH.Space.m)
-                    if let trailing = row.trailing { Text(trailing).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize() }
+                    if let trailing = row.trailing {
+                        Text(trailing).font(.shSans(M.detailSize)).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize()
+                    }
                 }
-                .font(.shMono(11))
                 .frame(height: M.detailRowHeight)
                 .accessibilityElement(children: .combine)
             }
         }
-        .padding(.vertical, SH.Space.xxs)
         .padding(.leading, M.detailRail)
-        .overlay(alignment: .leading) { SHHairline(.vertical, color: sh.lineStrong) }
+        .overlay(alignment: .leading) { SHHairline(.vertical, color: sh.lineSubtle) }
         .padding(.leading, M.detailIndent)
-        .padding(.top, -SH.Space.xs)
-        .padding(.bottom, SH.Space.xxs)
+        .padding(.top, SH.Space.xs)
     }
 }
 
@@ -449,7 +510,12 @@ private struct SHActivityCallRowView<Menu: View>: View {
                 #if os(macOS)
                 // The board's `.tl` (GXExpanded): the verb in words, the path or command in mono, then what came of it.
                 HStack(spacing: SH.Space.s) {
-                    Text(row.label).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary).lineLimit(1).fixedSize()
+                    // A tool's own name can be long: a verb keeps its words; a name past the cap truncates there, and reads before the detail.
+                    let longName = row.label.count > SHThreadMetrics.callLabelMaxCharacters
+                    Text(row.label).font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textSecondary).lineLimit(1)
+                        .fixedSize(horizontal: !longName, vertical: false)
+                        .frame(maxWidth: longName ? SHThreadMetrics.callVerbMaxWidth * ThemeStore.shared.textScale : nil, alignment: .leading)
+                        .layoutPriority(1)
                     Text(row.detail).font(.sh(.mono)).foregroundStyle(sh.textSecondary).lineLimit(1)
                         .truncationMode(row.isPath ? .head : .tail)
                         .padding(.trailing, openInWidth > 0 ? openInWidth + SH.Space.m : 0)
@@ -499,14 +565,20 @@ private struct SHActivityCallRowView<Menu: View>: View {
                         Button { onShowAll(row.id) } label: {
                             Text("… \(row.moreLines) more line\(row.moreLines == 1 ? "" : "s")")
                                 .frame(minHeight: SHThreadMetrics.callRowHeight, alignment: .leading)
+                                .padding(.vertical, SHThreadMetrics.callRowPress)
                         }
                         .buttonStyle(.shLink(font: .shMono(11)))
+                        // Pressed over the call rows' 24pt, drawn and laid out at the board's 20.
+                        .padding(.vertical, -SHThreadMetrics.callRowPress)
                     } else if row.truncated {
                         Button { onShowAll(row.id) } label: {
                             Text("Output truncated · open")
                                 .frame(minHeight: SHThreadMetrics.callRowHeight, alignment: .leading)
+                                .padding(.vertical, SHThreadMetrics.callRowPress)
                         }
                         .buttonStyle(.shLink(font: .shMono(11)))
+                        // Pressed over the call rows' 24pt, drawn and laid out at the board's 20.
+                        .padding(.vertical, -SHThreadMetrics.callRowPress)
                     }
                 }
                 .padding(.vertical, SH.Space.m)

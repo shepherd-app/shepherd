@@ -566,7 +566,7 @@ struct RemoteRequestTests {
     /// `samplesCoverEveryCase` fails until it has a sample.
     static func caseName(_ request: RemoteRequest) -> String {
         switch request {
-        case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .input, .resize, .paste, .openPane,
+        case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
              .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
              .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
              .logicalProjectRuntime, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
@@ -577,7 +577,7 @@ struct RemoteRequestTests {
             return Wire.caseName(request)
         }
     }
-    static let caseCount = 77
+    static let caseCount = 78
 
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
@@ -699,6 +699,8 @@ struct RemoteRequestTests {
         .stateFetch(id: 3),
         .attach(id: 4, sessionID: S.session, cols: 120, rows: 40, viewportGeneration: 2),
         .detach(sessionID: S.session),
+        .terminalFlow(sessionID: S.session, paused: true),
+        .terminalFlow(sessionID: S.session, paused: false),
         .input(sessionID: S.session, data: Data([0x1B, 0x5B, 0x41])),
         .resize(sessionID: S.session, cols: 80, rows: 24, viewportGeneration: 3),
         .paste(id: 12, sessionID: S.session, text: "multi\nline \"prompt\"", submit: false),

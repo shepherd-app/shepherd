@@ -54,6 +54,9 @@ struct DesignTweakPane: View {
                 SHTweakFooter(canReset: shown.canReset, reset: { model.reset() }, ask: ask)
             }
         }
+        .padding(.horizontal, SHDesignChrome.tweakPaneInset)
+        .padding(.top, SH.Space.l + SH.Space.xxs)
+        .padding(.bottom, SH.Space.m)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .onAppear { model.undoManager = undoManager }
         .onChange(of: undoManager) { _, manager in model.undoManager = manager }
@@ -74,17 +77,19 @@ private struct DesignTweakRowView: View {
                               in: 0...Double(max(1, values.count - 1)), step: 1,
                               format: { DesignTweakControls.format(values[min(max(0, Int($0)), values.count - 1)]) },
                               onEditingChanged: { editing in if !editing { step(nil, .ended) } })
+                    .shControlScale(.tweak)
             }
         case .slider(let value, let min, let max, let step):
             SHTweakRow(row.label, layout: .slider) {
                 SHValueSlider(row.label, value: Binding(get: { value }, set: { set(.number($0), .changed) }),
                               in: min...max, step: step, format: { DesignTweakControls.format($0) },
                               onEditingChanged: { editing in if !editing { set(.number(latest ?? value), .ended) } })
+                    .shControlScale(.tweak)
             }
         case .choice(let options, let selected):
             SHTweakRow(row.label) {
-                SHSegmentedPicker(row.label, selection: Binding(get: { selected ?? "" }, set: choose),
-                                  options: options.map { ($0.value, $0.title) }, size: .s)
+                SHTweakSegmented(row.label, selection: Binding(get: { selected ?? "" }, set: choose),
+                                 options: options.map { .init($0.value, $0.title) })
             }
         case .menu(let options, let selected):
             SHTweakRow(row.label) {
@@ -96,10 +101,16 @@ private struct DesignTweakRowView: View {
             }
         case .colors(let colors, let selected):
             SHTweakRow(row.label) {
-                SHTokenChipFlow {
-                    ForEach(colors) { color in
-                        SHTokenChip(color.title, swatch: Color(light: color.hex, dark: color.hex), isSelected: color.id == selected) {
-                            pick(color)
+                // A few colors sit in one track (DZTweak); more wrap as chips.
+                ViewThatFits(in: .horizontal) {
+                    SHTweakSegmented(row.label, selection: Binding(get: { selected ?? "" }, set: { id in
+                        if let color = colors.first(where: { $0.id == id }) { pick(color) }
+                    }), options: colors.map { .init($0.id, $0.title, swatch: Color(light: $0.hex, dark: $0.hex)) })
+                    SHTokenChipFlow {
+                        ForEach(colors) { color in
+                            SHTokenChip(color.title, swatch: Color(light: color.hex, dark: color.hex), isSelected: color.id == selected) {
+                                pick(color)
+                            }
                         }
                     }
                 }
@@ -108,6 +119,7 @@ private struct DesignTweakRowView: View {
             SHTweakRow(row.label) {
                 Toggle(row.label, isOn: Binding(get: { on }, set: { set(.bool($0), .ended) }))
                     .toggleStyle(.shSwitch)
+                    .shControlScale(.tweak)
                     .labelsHidden()
             }
         case .stepper(let value):

@@ -48,10 +48,15 @@ public struct SHSidebarSectionHeader: View {
     let markAllSeen: (() -> Void)?
     /// A trailing action ("New project"), drawn as a plus with the title as its tip.
     let chip: (title: String, action: () -> Void)?
+    /// A trailing text button that opens somewhere else ("Answer in Needs you" on the iPhone), set like Mark all seen.
+    let textAction: (title: String, action: () -> Void)?
     @Environment(\.shDensity) private var density
+    @Environment(\.shSidebarRoomy) private var roomy
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ title: String, count: Int, isExpanded: Bool, attention: Bool = false, pulse: Bool = false,
-                toggle: @escaping () -> Void, markAllSeen: (() -> Void)? = nil, chip: (title: String, action: () -> Void)? = nil) {
+                toggle: @escaping () -> Void, markAllSeen: (() -> Void)? = nil, chip: (title: String, action: () -> Void)? = nil,
+                textAction: (title: String, action: () -> Void)? = nil) {
         self.title = title
         self.count = count
         self.isExpanded = isExpanded
@@ -60,21 +65,42 @@ public struct SHSidebarSectionHeader: View {
         self.toggle = toggle
         self.markAllSeen = markAllSeen
         self.chip = chip
+        self.textAction = textAction
+    }
+
+    /// The touch boards' header: Needs you in `lanternText`, the others' titles in `textSecondary` over their counts in `textTertiary`
+    /// (DuoOpenOverview); the Mac's are `textTertiary`.
+    private var titleColor: Color {
+        #if os(iOS)
+        attention ? Color.sh.lanternText : Color.sh.textSecondary
+        #else
+        Color.sh.textTertiary
+        #endif
+    }
+
+    private var countColor: Color {
+        #if os(iOS)
+        attention ? Color.sh.lanternText : Color.sh.textTertiary
+        #else
+        Color.sh.textTertiary
+        #endif
     }
 
     public var body: some View {
         let _ = SHRenderProbe.tick("sidebar.header")
-        HStack(spacing: SH.Space.s) {
+        // From the accessibility sizes the header's actions go under its title instead of off the edge.
+        let adaptive = typeSize.shAdaptiveLayout(spacing: SH.Space.s)
+        adaptive {
             Button(action: toggle) {
                 HStack(spacing: SH.Space.s) {
                     Text(title)
                         .font(.sh(.caption, weight: .medium))
-                        .foregroundStyle(Color.sh.textTertiary)
+                        .foregroundStyle(titleColor)
                         .lineLimit(1)
                         .fixedSize()
                     Text("\(count)")
                         .font(.sh(.caption))
-                        .foregroundStyle(Color.sh.textTertiary)
+                        .foregroundStyle(countColor)
                         .monospacedDigit()
                         .shContentTransition(.numeric())
                         .shAnimation(.content, value: count)
@@ -93,7 +119,11 @@ public struct SHSidebarSectionHeader: View {
                             .accessibilityHidden(true)
                     }
                 }
-                .frame(maxWidth: .infinity, minHeight: max(density.rowHeight, SH.Height.controlS))
+                #if os(iOS)
+                .frame(maxWidth: .infinity, minHeight: SHSidebarMetrics.touchHeaderText)
+                #else
+                .frame(maxWidth: .infinity, minHeight: max(SHSidebarMetrics.rowHeight(density), SH.Height.controlS))
+                #endif
                 .contentShape(Rectangle())
             }
             .buttonStyle(SHPlainPressStyle())
@@ -101,7 +131,7 @@ public struct SHSidebarSectionHeader: View {
             .accessibilityAddTraits(.isHeader)
             if let chip {
                 Button(action: chip.action) { Image(systemName: "plus") }
-                    .buttonStyle(.shIcon(size: SHSidebarMetrics.sectionAction))
+                    .buttonStyle(.shIcon(size: SHSidebarMetrics.sectionAction, pressSize: SH.Height.controlS))
                     .shHelp(chip.title)
                     .accessibilityLabel(chip.title)
             }
@@ -118,8 +148,21 @@ public struct SHSidebarSectionHeader: View {
                 .accessibilityLabel("Mark all seen")
                 .help("Move finished threads to Recents")
             }
+            if let textAction {
+                Button(action: textAction.action) {
+                    Text(textAction.title)
+                        .font(.sh(.caption))
+                        .foregroundStyle(.sh.textTertiary)
+                        .fixedSize()
+                        .frame(minHeight: SH.Height.controlS)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SHPlainPressStyle())
+                .accessibilityLabel(textAction.title)
+            }
         }
         .padding(.horizontal, density.sidebarRowPadding)
-        .padding(.top, density.sidebarHeaderTop)
+        .padding(.top, roomy ? SHSidebarMetrics.padHeaderTop : density.sidebarHeaderTop)
+        .padding(.bottom, roomy ? SH.Space.xs : 0)
     }
 }

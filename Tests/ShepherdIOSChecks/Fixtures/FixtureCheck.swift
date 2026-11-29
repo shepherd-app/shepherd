@@ -16,9 +16,14 @@ enum FixtureCheck {
     @MainActor
     static func wait(_ name: String, seconds: Double, until condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(seconds)
+        // UI flows (run-ui-flows.sh) watch the app on a busy machine: a wait that runs out is printed, not fatal, so the app stays up.
+        let lenient = ProcessInfo.processInfo.environment["FIXTURE_FLOWS"] == "1"
         while !condition() {
             if Task.isCancelled { fail("Cancelled waiting for \(name)") }
-            if Date() >= deadline { fail("Timed out after \(seconds)s waiting for \(name)") }
+            if Date() >= deadline {
+                if lenient { print("FIXTURE TIMEOUT after \(seconds)s waiting for \(name)"); fflush(stdout); return }
+                fail("Timed out after \(seconds)s waiting for \(name)")
+            }
             do { try await Task.sleep(for: .milliseconds(50)) }
             catch { fail("Cancelled waiting for \(name): \(error)") }
         }

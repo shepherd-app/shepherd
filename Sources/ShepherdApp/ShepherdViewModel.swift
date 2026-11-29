@@ -6,6 +6,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
 import ShepherdRemote
+import ShepherdSidebar
 
 /// Disambiguates from SwiftUI.Tab for every file in this module.
 typealias Tab = ShepherdCore.Tab
@@ -99,6 +100,10 @@ final class ShepherdViewModel {
     @ObservationIgnored var automationsPageCache: (inputs: AutomationsPageInputs, model: AutomationsPageModel)?
     /// The New thread page's draft: what to do, where, and how. Kept while the page is away.
     let newThread = NewThreadState()
+    /// First-run setup (the Onboarding boards), over the window until it ends.
+    let onboarding = OnboardingModel()
+    /// This is the app, not a fixture: its first launch runs setup.
+    @ObservationIgnored private(set) var runsOnboarding = false
     /// The New design page's brief, images and project. Kept while the page is away.
     let newDesign = NewDesignState()
     /// The Export sheet over a design (DZExport), while it is up.
@@ -808,7 +813,16 @@ final class ShepherdViewModel {
         hosts.onHostConnected = { [weak self] hostID in
             self?.skillsHostConnected(hostID)
         }
-        threadStores.configure = { [weak self] agent, store in store.offline = self?.coordinatorHeldOff(agent) ?? false }
+        threadStores.configure = { [weak self] agent, store in
+            store.offline = self?.coordinatorHeldOff(agent) ?? false
+            store.reconnectHost = { [weak self] in
+                guard let hosts = self?.remoteHosts, let host = hosts.localHost else { return }
+                await hosts.retryNow(id: host.id)
+            }
+        }
+        remoteThreadStores.configure = { [weak hosts] ref, store in
+            store.reconnectHost = { [weak hosts] in await hosts?.retryNow(id: ref.hostID) }
+        }
         threadStores.drafts = ComposerDrafts(defaults: sidebarDefaults)
         threadStores.onLiveChange = { [weak self] live in
             guard let self else { return }
@@ -933,6 +947,7 @@ final class ShepherdViewModel {
         // The first launch of a build with Shepherd's own pi: restored agents (and automations)
         // wait until the copy from the user's pi is over, and, when no provider can start them,
         // until the welcome step closes.
+        runsOnboarding = welcomesYourPi
         if welcomesYourPi {
             holdsForWelcome = true
             Task { [weak self] in

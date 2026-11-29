@@ -51,6 +51,9 @@ struct FileCodeEditor: UIViewRepresentable {
             coordinator.styled = nil
         }
         coordinator.category = UIContentSizeCategory(dynamicTypeSize)
+        // The person's own typing comes back here as `text`: its colors wait for the pause (`textViewDidChange`)
+        // unless something else they depend on (the disk's text, the agent's base, the type size) changed too.
+        if coordinator.isAwaitingRestyle, !coordinator.stylingInputsChanged(view) { return }
         coordinator.restyle(view)
     }
 
@@ -68,6 +71,10 @@ struct FileCodeEditor: UIViewRepresentable {
         var styled: (text: String, saved: String, before: String?, size: CGFloat)?
         /// Colors after a pause in typing: re-lexing every line on each key would lag a long file.
         var pending: Task<Void, Never>?
+        /// The pause's restyle hasn't run yet: the text on screen is the person's own, styled for what it was.
+        private(set) var isAwaitingRestyle = false
+        /// Times the whole text was restyled (the simulator check counts them).
+        private(set) var restyleCount = 0
 
         init(_ parent: FileCodeEditor) { self.parent = parent }
 
@@ -75,11 +82,20 @@ struct FileCodeEditor: UIViewRepresentable {
             parent.onEdit(textView.text)
             guard let view = textView as? InstructionsTextView else { return }
             pending?.cancel()
+            isAwaitingRestyle = true
             pending = Task { [weak self, weak view] in
                 try? await Task.sleep(for: MobileLayout.fileRestyleDelay)
-                guard !Task.isCancelled, let self, let view else { return }
-                self.restyle(view)
+                guard !Task.isCancelled, let self else { return }
+                self.isAwaitingRestyle = false
+                if let view { self.restyle(view) }
             }
+        }
+
+        /// Whether the disk's text, the agent's base or the type size differ from what the view was styled for.
+        func stylingInputsChanged(_ view: InstructionsTextView) -> Bool {
+            guard let styled else { return true }
+            let size = InstructionsEditorStyles(metrics: view.metrics, traits: UITraitCollection(preferredContentSizeCategory: category)).size
+            return styled.saved != parent.saved || styled.before != parent.before || styled.size != size
         }
 
         func textViewDidChangeSelection(_ textView: UITextView) {
@@ -100,6 +116,7 @@ struct FileCodeEditor: UIViewRepresentable {
             let styles = InstructionsEditorStyles(metrics: view.metrics, traits: UITraitCollection(preferredContentSizeCategory: category))
             if let styled, styled.text == text, styled.saved == saved, styled.before == before, styled.size == styles.size { return }
             styled = (text, saved, before, styles.size)
+            restyleCount += 1
             let storage = view.textStorage
             storage.beginEditing()
             storage.setAttributes(styles.base, range: NSRange(location: 0, length: storage.length))
@@ -161,14 +178,14 @@ extension InstructionsEditorMetrics {
 }
 
 extension InstructionsTextView {
-    /// The Files editor's marks: `changed` lines tinted with a `lantern` bar, `agent` lines with a `running` bar.
+    /// The Files editor's marks: `changed` lines tinted with a `lantern` bar, `agent` lines with a `done` (green) bar.
     func decorate(changed: Set<Int>, agent: Set<Int>, styles: InstructionsEditorStyles) {
         let layout = layoutManager as? InstructionsLayoutManager
         layout?.agentLines = agent
         layout?.markX = metrics.gutterWidth + MobileLayout.fileCodeMarkGap
         layout?.markWidth = MobileLayout.fileMarkWidth
         layout?.mark = UIColor(Color.sh.lantern)
-        layout?.agentMark = UIColor(Color.sh.running)
+        layout?.agentMark = UIColor(Color.sh.done)
         decorate(changed: changed, styles: styles)
     }
 }

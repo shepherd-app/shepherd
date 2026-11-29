@@ -5,6 +5,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 import ShepherdSessions
+import ShepherdSidebar
 
 /// The New thread page (NavNewThread; ⌘N or the first destination): "What should the agent work
 /// on?", the composer with attach, the workplace chip (project · host, with the worktree option
@@ -95,7 +96,10 @@ struct NewThreadPage: View {
         let query = commandQuery
         let _ = slash.update(query: query, commands: menuCommands)
         VStack(spacing: 0) {
+            // The boards' toolbar row: 44pt under the window's 8pt padding, its title 28pt in (the page header is 52pt and 24 in).
             DestinationPageHeader(title: "New thread", chrome: chrome, rule: false)
+                .frame(height: SHToolbarMetrics.height)
+                .padding(.leading, chrome.showSidebar == nil ? SHToolbarMetrics.leadingPadding - SHPageMetrics.headerLeading : 0)
             // The boards' `.hero`: the composer and the suggestions under it, centred a little above the middle.
             VStack(spacing: AppLayout.newThreadGap) {
                 VStack(spacing: SH.Space.l) {
@@ -205,6 +209,7 @@ struct NewThreadPage: View {
                               caret: caret, placeholder: "What should the agent work on?",
                               label: "What should the agent work on?", focus: $composing, attach: draft.attach,
                               size: AppLayout.newThreadFieldSize)
+            .onReferencePaste(references == nil ? nil : { pasted in for reference in pasted { attach(reference) } })
             .onComposerKey(.return) { press in
                 if let result = press.lineBreak() { return result }
                 // ↩ over the slash menu runs its row: the thread starts with it.
@@ -310,7 +315,8 @@ struct NewThreadPage: View {
         let fleet = draft.fleetPicker(vm)
         let withMac = !fleet.options.isEmpty
         let host = withMac ? fleet.chip : chip.host
-        return HStack(spacing: SH.Space.xxs) {
+        // The boards' `.line`: the attach button's 30pt, 10pt, then the chip's own 8pt inset.
+        return HStack(spacing: SH.Space.m) {
             Button { picking = true } label: { Image(systemName: "plus").font(.system(size: SHComposerMetrics.sendGlyph + 2)) }
                 .buttonStyle(.shIcon(size: SHComposerMetrics.actionSize, round: true))
                 .disabled(draft.attachments.isFull)
@@ -491,7 +497,17 @@ struct NewThreadPage: View {
         case .bad: .bad
         default: .quiet
         }
-        return SHFleetPlaceRow(id: option.id, title: option.name, detail: option.detail, room: option.room, roomWord: option.roomWord,
+        // The boards' words: commas between the facts, Auto's pick in the room column, and the room as words ("Most room").
+        let detail = option.pick == .auto ? "The Mac with the most room when you send." : option.detail.replacingOccurrences(of: " · ", with: ", ")
+        let room = switch option.roomWord {
+        case "most": "Most room"
+        case "some": "Some room"
+        case "little": "Little room"
+        case "full": "No room"
+        case "asleep": "Asleep"
+        default: option.roomWord
+        }
+        return SHFleetPlaceRow(id: option.id, title: option.name, detail: detail, room: option.room, roomWord: room,
                                tone: tone, isCurrent: option.chosen, isEnabled: option.selectable)
     }
 
@@ -571,16 +587,11 @@ struct NewThreadPage: View {
         mentions.close()
     }
 
-    /// The prompt changed: a reference it gained by a paste becomes a chip (the text around it
-    /// stays), and the picker follows the mention it ends in.
+    /// The prompt changed: the picker follows the mention it ends in. (A pasted reference
+    /// becomes a chip as it is pasted, in the field.)
     private func promptChanged(from old: String, to new: String) {
         guard references != nil else {
             if mentions.isOpen { mentions.close() }
-            return
-        }
-        if let pasted = ComposerReferencePaste.extract(new, previous: old) {
-            draft.prompt = pasted.draft
-            for reference in pasted.references { attach(reference) }
             return
         }
         updateMentions()
@@ -643,7 +654,8 @@ struct NewThreadPage: View {
     private func openModels() {
         guard menu != .models else { menu = nil; return }
         picker = ModelPickerState(catalog: draft.catalog, recent: RecentModels.load().map(\.id),
-                                  current: draft.model.isEmpty ? nil : draft.model)
+                                  current: draft.model.isEmpty ? nil : draft.model,
+                                  currentLevel: draft.thinkingLevel(vm).rawValue)
         menu = .models
         Task {
             await draft.refreshModels(vm)

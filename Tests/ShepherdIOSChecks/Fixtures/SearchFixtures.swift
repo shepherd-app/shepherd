@@ -118,7 +118,7 @@ extension FixtureCatalog {
         check(store.selectionID == selection.id && store.selected == selection, "late matches preserve selection")
         let sections = store.sections
         let derived = store.sectionDerivationCount
-        check(derived == initialDerivations + 2, "only found replies derive sections")
+        check(derived == initialDerivations, "new hits insert their rows without rebuilding previous sections")
         store.replyForTesting(to: id(first))(.found(snippet: "needle first"))
         check(store.sectionDerivationCount == derived, "duplicate match does no work")
 

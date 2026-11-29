@@ -4,10 +4,15 @@ import ShepherdUI
 /// The Design tool's screens (NavDesigns, DZStart, DZCanvas). The canvas's, the cards' and the
 /// header's own measures are `SHDesignMetrics`.
 extension AppLayout {
-    // The Designs page
-    /// Between the page's sections.
-    static let designsSectionSpacing: CGFloat = 26
-    /// A card's thumbnail is kept this many pixels wide (its board draws at most 256pt).
+    /// The design tool's sheets (Export, Implement, Git) sit with their middle a third of the way down the window: the boards'
+    /// `.gdz-sheet` tops (72 for Export and Implement, 64 for Git's Share, 110 for the merge dialog) put their middles at 316 to
+    /// 349 in a 1000pt window. Never nearer the top than 24pt, nor lower than 16pt above the foot.
+    static let designSheetMiddle: CGFloat = 1.0 / 3
+    static let designSheetMinTop: CGFloat = 24
+    static let designSheetBottom: CGFloat = 16
+
+    // The Designs page: its measures are `SHDesignsHomeMetrics`
+    /// A card's thumbnail is kept this many pixels wide (its board draws at most 200pt).
     static let designThumbnailPixelWidth: CGFloat = 512
 
     // Design references (DesignRefStates)
@@ -19,24 +24,27 @@ extension AppLayout {
     /// A picker row's board picture is kept this many pixels wide (drawn 40pt).
     static let referenceRowPicturePixels: CGFloat = 160
     /// An element's picture in a picker row: its thumbnail's size, in pixels at 2x.
-    static let referenceCropPixels = CGSize(width: SHReferenceMetrics.thumbnail.width * 2, height: SHReferenceMetrics.thumbnail.height * 2)
+    static let referenceCropPixels = CGSize(width: SHReferenceMetrics.boardThumbnail.width * 2, height: SHReferenceMetrics.boardThumbnail.height * 2)
     /// A board an element's picture is cut from is kept at most this many pixels wide.
     static let referenceCropSourcePixels: CGFloat = 1280
 
-    // New design
-    /// Between the page's parts, and under the headline.
-    static let newDesignGap: CGFloat = 26
-    static let newDesignSubtitleSpacing: CGFloat = SH.Space.l
-    static let newDesignSubtitleWidth: CGFloat = 560
-    static let newDesignComposerWidth: CGFloat = 720
-    static let newDesignFieldMinHeight: CGFloat = 72
-    /// The column sits a little above center: this much more room below it than above.
-    static let newDesignBottomExtra: CGFloat = 60
-    /// The starting points: 10pt under their label, 10pt apart, three to a row.
+    // New design (DZStart): the column starts 96pt under the bar
+    static let newDesignTop: CGFloat = 96
+    /// The headline over its line, the line (a 520pt column) under it, and the composer 28pt on.
+    static let newDesignSubtitleSpacing: CGFloat = SH.Space.m
+    static let newDesignSubtitleWidth: CGFloat = 520
+    static let newDesignHeadingLine: CGFloat = 32
+    static let newDesignComposerGap: CGFloat = 28
+    static let newDesignComposerWidth: CGFloat = 860
+    /// The board's field is 72pt with its padding; the composer pads it 16pt above, so the words get the rest.
+    static let newDesignFieldMinHeight: CGFloat = 56
+    /// The starting points: 26pt under the composer, their label 10pt over them, 10pt apart, three
+    /// to a row.
+    static let newDesignCardsTop: CGFloat = 26
     static let newDesignCardsLabelGap: CGFloat = 10
     static let newDesignCardsGap: CGFloat = 10
     /// Capture a page's address popover.
-    static let newDesignCapturePopoverWidth: CGFloat = 320
+    static let newDesignCapturePopoverWidth: CGFloat = 340
 
     // A design system's page (DZSystem); the section list and the swatches are `SHDesignMetrics`
     /// The content's padding, and between its sections.

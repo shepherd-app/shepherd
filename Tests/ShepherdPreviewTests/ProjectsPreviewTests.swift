@@ -44,7 +44,8 @@ struct ProjectsPreviewTests {
 
     /// The board's tree (SettingsProjects, parents and subprojects): acme with the three projects
     /// added inside its folder (frontend, backend, admin), which share its two MCP servers (frontend
-    /// adds its own), then payments, and the daemon on Build-01. Collapsed, acme folds them away.
+    /// adds its own), then payments. Spaces are the fleet's, the same on every Mac, so another host's spaces
+    /// are not listed. Collapsed, acme folds them away.
     @Test(arguments: ["tree", "tree-collapsed", "tree-filtered"])
     func subprojects(state: String) async throws {
         let world = try await ProjectsPreviewWorld(empty: true)
@@ -71,13 +72,9 @@ struct ProjectsPreviewTests {
                       Space(name: "payments", path: payments.path)]
         try await world.local.server.putState(ShepherdState(spaces: spaces))
         try await world.synced()
-        let daemon = URL(fileURLWithPath: world.remote.server.pi.userHome).appendingPathComponent("srv/daemon")
-        try write(daemon, ".shepherd/settings.json", #"{"extensions":["./a.ts","./b.ts"]}"#)
-        try await world.remote.server.putState(ShepherdState(spaces: [Space(name: "daemon", path: daemon.path)]))
-        try await eventuallyOnMain("the host's project") { world.vm.remoteHosts.connections.first?.state.spaces.count == 1 }
         await world.vm.projects.load(world.vm.projectsSources, force: true)
         let model = world.vm.projects
-        #expect(model.visible.map(\.project.name) == ["acme", "frontend", "backend", "admin", "payments", "daemon"])
+        #expect(model.visible.map(\.project.name) == ["acme", "frontend", "backend", "admin", "payments"])
         #expect(model.visible[1].configuration == "2 inherited · 1 local MCP")
         if state == "tree-collapsed" { model.collapsed = [model.visible[0].id] }
         if state == "tree-filtered" { model.filter = "front" }
@@ -98,10 +95,10 @@ struct ProjectsPreviewTests {
         ]
         try await model.saveMCP(entries, replacing: ["docs", "ledger"])
         let size = CGSize(width: 1440, height: 900)
-        try await Preview.renderMatrix("projects-mcp", size: size) { SettingsView(vm: fixture.vm) }
-        try await Preview.renderMatrix("projects-mcp-narrow", size: CGSize(width: 1024, height: 800)) { SettingsView(vm: fixture.vm) }
+        try await Preview.renderMatrix("projects-mcp", size: size) { RootView(vm: fixture.vm) }
+        try await Preview.renderMatrix("projects-mcp-narrow", size: CGSize(width: 1024, height: 800)) { RootView(vm: fixture.vm) }
         model.selected?.host.unavailable = "Host offline"
-        try await Preview.renderMatrix("projects-mcp-offline", size: size) { SettingsView(vm: fixture.vm) }
+        try await Preview.renderMatrix("projects-mcp-offline", size: size) { RootView(vm: fixture.vm) }
         model.selected?.host.unavailable = nil
         try await Preview.renderMatrix("projects-mcp-detail", size: CGSize(width: 1040, height: 720)) {
             ProjectMCPSettings(model: model, initiallyExpanded: "docs").padding(SH.Space.xxl)
@@ -144,7 +141,7 @@ struct ProjectsPreviewTests {
             to: URL(fileURLWithPath: project.project.directory).appendingPathComponent(native.path), atomically: true, encoding: .utf8)
         await model.setMCPEnabled("docs", false)
         #expect(model.fileError != nil && model.dirty)
-        try await Preview.renderMatrix("projects-mcp-conflict", size: size) { SettingsView(vm: fixture.vm) }
+        try await Preview.renderMatrix("projects-mcp-conflict", size: size) { RootView(vm: fixture.vm) }
         await model.navigate(.file(native)); await model.discard()
         let shared = try #require(model.selectedFiles.first { $0.path == ".mcp.json" })
         await model.navigate(.file(shared))
@@ -155,9 +152,9 @@ struct ProjectsPreviewTests {
         }
         await model.navigate(.file(native))
         for name in model.mcp.entries.map(\.name) { try await model.removeMCP(name) }
-        try await Preview.renderMatrix("projects-mcp-empty", size: size) { SettingsView(vm: fixture.vm) }
+        try await Preview.renderMatrix("projects-mcp-empty", size: size) { RootView(vm: fixture.vm) }
         model.draft = "{ invalid JSON"
-        try await Preview.renderMatrix("projects-mcp-invalid", size: size) { SettingsView(vm: fixture.vm) }
+        try await Preview.renderMatrix("projects-mcp-invalid", size: size) { RootView(vm: fixture.vm) }
     }
 
     @Test(arguments: ProjectFile.Category.allCases)
@@ -171,7 +168,7 @@ struct ProjectsPreviewTests {
             await world.vm.projects.navigate(.file(file))
         }
         try await Preview.renderMatrix("projects-detail-\(category.rawValue)", size: CGSize(width: 1440, height: 900)) {
-            SettingsView(vm: world.vm)
+            RootView(vm: world.vm)
         }
     }
 
@@ -263,7 +260,7 @@ struct ProjectsPreviewTests {
             if state == "discard" { await model.navigate(.close) }
             if state == "saved" { await model.save() }
         }
-        try await Preview.renderMatrix("projects-\(state)", size: CGSize(width: 1440, height: 1000)) { SettingsView(vm: world.vm) }
+        try await Preview.renderMatrix("projects-\(state)", size: CGSize(width: 1440, height: 900)) { RootView(vm: world.vm) }
     }
 }
 

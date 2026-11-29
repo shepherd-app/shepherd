@@ -156,41 +156,7 @@ fi
 
 # The fixture app: the production views and stores, with the fixture entry point and hosts.
 app="$work/ShepherdFixture.app"
-mkdir "$app"
-cat > "$app/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.shepherd.ios-fixture</string>
-<key>CFBundleExecutable</key><string>ShepherdFixture</string>
-<key>CFBundleName</key><string>Shepherd Fixture</string>
-<key>CFBundleShortVersionString</key><string>0.0.0</string>
-<key>CFBundleVersion</key><string>1</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>MinimumOSVersion</key><string>27.0</string>
-<key>UILaunchScreen</key><dict/>
-<key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
-<key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
-<key>UIRequiresFullScreen</key><FULL_SCREEN/>
-<key>UIApplicationSceneManifest</key><dict><key>UIApplicationSupportsMultipleScenes</key><MULTIPLE_WINDOWS/></dict>
-<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
-<key>UISupportedInterfaceOrientations~ipad</key><array><string>UIInterfaceOrientationPortrait</string><string>UIInterfaceOrientationPortraitUpsideDown</string><string>UIInterfaceOrientationLandscapeLeft</string><string>UIInterfaceOrientationLandscapeRight</string></array>
-</dict></plist>
-PLIST
-full_screen=true; if [[ "$windows" == true ]]; then full_screen=false; fi
-sed -i '' -e "s|<MULTIPLE_WINDOWS/>|<$windows/>|" -e "s|<FULL_SCREEN/>|<$full_screen/>|" "$app/Info.plist"
-sources=()
-while IFS= read -r file; do sources+=("$file"); done < <(find App/iOS App/Glance App/NotificationContent App/FilesShared -name '*.swift' ! -path 'App/NotificationContent/NotificationViewController.swift' ! -path 'App/iOS/App/ShepherdIOSApp.swift' | sort)
-xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios27.0-simulator -swift-version 5 \
-    -j 4 -Onone -D DEBUG -I "$products" \
-    "$products/ShepherdCore.o" "$products/ShepherdProtocol.o" "$products/ShepherdRemote.o" "$products/ShepherdUI.o" \
-    "$products/SwiftTerm.o" "$products/DesignSurfaceKit.o" \
-    "${sources[@]}" Sources/ShepherdApp/Thread/ComposerMentions.swift Tests/ShepherdIOSChecks/ThreadSimulatorFixture.swift Tests/ShepherdIOSChecks/FixtureHost.swift \
-    Tests/ShepherdIOSChecks/Fixtures/*.swift Tests/ShepherdTestSupport/MarkdownFixtures.swift \
-    -o "$app/ShepherdFixture"
-cp -R "$products/ShepherdUI_ShepherdUI.bundle" "$app/"
-if [[ -d "$products/SwiftTerm_SwiftTerm.bundle" ]]; then cp -R "$products/SwiftTerm_SwiftTerm.bundle" "$app/"; fi
-# The board renderer's runtime (Bundle.module), for the Design tool's screens.
-for bundle in "$products"/*_DesignSurfaceKit.bundle; do [[ -d "$bundle" ]] && cp -R "$bundle" "$app/"; done
-codesign --force --sign - "$app" >/dev/null 2>&1
+bash "$root/Tests/ShepherdIOSChecks/build-fixture-app.sh" "$products" "$app" "$windows"
 
 # iPhone Duo's poses: SpringBoard's display tool sweeps the hinge as Device Hub does (DuoPose/).
 # Closed shows the outer display (screen 1), book and open the inner one (screen 3).
@@ -236,11 +202,13 @@ for screen in "${screens[@]}"; do
         # Every case starts with fresh fixture scenes. Duo rejects UIKit's iPad-only scene
         # destruction request, so a window from the previous case must not be restored.
         "${simctl[@]}" terminate "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
-        "${simctl[@]}" uninstall "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
+        # FIXTURE_KEEP_DATA=1 keeps the app's container (its caches) from the last run, to measure a second open.
+        [[ -n "${FIXTURE_KEEP_DATA:-}" ]] || "${simctl[@]}" uninstall "$device" com.shepherd.ios-fixture >/dev/null 2>&1 || true
         "${simctl[@]}" install "$device" "$app"
         "${simctl[@]}" ui "$device" appearance "$scheme"
         SIMCTL_CHILD_FIXTURE_SCREEN="$screen" SIMCTL_CHILD_FIXTURE_SCHEME="$scheme" \
         SIMCTL_CHILD_FIXTURE_ORIENTATION="$fixture_orientation" SIMCTL_CHILD_FIXTURE_SIDEBAR="$sidebar" \
+        SIMCTL_CHILD_FIXTURE_FRAME_WIDTH="${FIXTURE_FRAME_WIDTH:-}" SIMCTL_CHILD_FIXTURE_FRAME_EDGE="${FIXTURE_FRAME_EDGE:-}" \
         SIMCTL_CHILD_FIXTURE_SCROLL_LEDGER="${FIXTURE_SCROLL_LEDGER:-}" \
         SIMCTL_CHILD_FIXTURE_SCROLL_PAGING="${FIXTURE_SCROLL_PAGING:-}" \
         SIMCTL_CHILD_FIXTURE_SCROLL_ANCHOR_OFF="${FIXTURE_SCROLL_ANCHOR_OFF:-}" \

@@ -4,6 +4,7 @@ import DesignSurfaceKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 // The one file of the iOS app that imports DesignSurfaceKit (as DesignHost.swift is on the Mac):
 // boards render here, on the phone, from the files each host served by hash; never on the host.
@@ -62,6 +63,8 @@ final class DesignRendering {
     private var images: [String: UIImage] = [:]
     private var imageOrder: [String] = []
     private var busy = false
+    private var idle: DesignBoardView?
+    private var idleTimer: Task<Void, Never>?
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private lazy var stage = RenderStage()
 
@@ -88,34 +91,58 @@ final class DesignRendering {
 
     func forget(host: UUID) {
         forgottenHosts.insert(host)
+        dismissIdle()
         surfaces = surfaces.filter { $0.key.host != host }
         images = images.filter { !$0.key.hasPrefix(host.uuidString + "/") }
         imageOrder.removeAll { $0.hasPrefix(host.uuidString + "/") }
+        DesignPictures.cache.removeAll()
     }
 
     /// Forgets the sandboxes and images of designs no host lists any more.
     func prune(keeping live: Set<HostDesignRef>) {
         for ref in surfaces.keys where !live.contains(ref) { surfaces[ref] = nil }
+        if let view = idle, !surfaces.values.contains(where: { $0 === view.surface }) { dismissIdle() }
     }
 
     fileprivate func opened() { liveViews += 1 }
     fileprivate func closed() { liveViews -= 1 }
 
-    /// The board drawn as an image `width` points wide, from the cache while its hash holds.
+    /// The board drawn as an image `width` points wide, from the cache while what it reads holds: its own hash
+    /// and its design-system files and imported pieces (`BoardDependencies`). A design this phone has not
+    /// synced (a Designs tile) names `revision`, its files' revision, instead, which moves with any file.
     func image(_ ref: HostDesignRef, source: RemoteDesignSource, path: DesignPath, sha256: String, size: CGSize,
-               width: CGFloat) async -> UIImage? {
+               width: CGFloat, revision: UInt64? = nil) async -> UIImage? {
         guard !forgottenHosts.contains(ref.host) else { return nil }
-        let key = "\(ref.host.uuidString)/\(ref.design.rawValue)/\(path.rawValue)/\(sha256)/\(Int(width))"
+        let synced = source.index?.snapshot.revision
+        let digests = await Task.detached(priority: .userInitiated) { source.dependencyDigests() }.value
+        // The digests are of the files as last synced: right unless the caller knows a newer revision.
+        let current = revision == nil || revision == synced
+        let dependencies = (current ? digests?[path] : nil) ?? revision.map { "r\($0)" }
+        let key = "\(ref.host.uuidString)/\(ref.design.rawValue)/\(path.rawValue)/\(sha256)/\(Int(width))/\(dependencies ?? "-")"
         if let image = images[key] { return image }
+        // Drawn before (and not changed since): read back from disk, without waiting for the renderer's turn.
+        let shown = min(width, size.width)
+        let picture = dependencies.map { DesignPictures.key(content: sha256, dependencies: $0, board: size, width: shown) }
+        if let picture, DesignPictures.cache.contains(picture), let cg = await DesignPictures.load(picture) {
+            guard !Task.isCancelled, !forgottenHosts.contains(ref.host) else { return nil }
+            let image = UIImage(cgImage: cg, scale: max(1, shown > 0 ? CGFloat(cg.width) / shown : 1), orientation: .up)
+            remember(image, key)
+            return image
+        }
         let rendered: UIImage? = await exclusively {
             // A tile scrolled away while it waited its turn draws nothing: no web view for it.
             guard !Task.isCancelled, !self.forgottenHosts.contains(ref.host) else { return nil }
             #if DEBUG
             if let drawForTesting = self.drawForTesting { return await drawForTesting(ref, path, sha256) }
             #endif
-            let view = self.makeView(ref, source: source, path: path, size: size)
-            defer { self.release(view) }
+            let view = self.takeView(ref, source: source, path: path, size: size)
+            var drew = false
+            defer { drew ? self.park(view) : self.release(view) }
             guard (try? await Self.load(view)) != nil, let image = try? await view.snapshot(width: min(width, size.width)) else { return nil }
+            drew = true
+            // Kept only if the files it read are the ones its key names (a design that changed meanwhile draws again). A tile's key
+            // names the revision it was asked at; drawing it synced the design, so the files are at that revision now, not at `synced`.
+            if let picture, source.index?.snapshot.revision == (revision ?? synced) { DesignPictures.save(image, as: picture) }
             return UIImage(cgImage: image, scale: max(1, image.width > 0 ? CGFloat(image.width) / min(width, size.width) : 1),
                            orientation: .up)
         }
@@ -129,6 +156,7 @@ final class DesignRendering {
                 format: DesignExportFormat) async throws -> URL {
         let size = CGSize(width: board.w, height: board.h)
         let data: Data = try await exclusivelyThrowing {
+            self.dismissIdle()
             let view = self.makeView(ref, source: source, path: path, size: size)
             defer { self.release(view) }
             try await Self.load(view)
@@ -159,6 +187,37 @@ final class DesignRendering {
     private func release(_ view: DesignBoardView) {
         view.removeFromSuperview()
         closed()
+    }
+
+    /// The web view the last render left, if it is of this design (it draws the next board without a new web view
+    /// to boot: about ten times as fast), else a new one.
+    private func takeView(_ ref: HostDesignRef, source: RemoteDesignSource, path: DesignPath, size: CGSize) -> DesignBoardView {
+        let surface = surface(ref, source: source)
+        if let view = idle, view.surface === surface {
+            idle = nil
+            view.retarget(to: path, size: size)
+            return view
+        }
+        dismissIdle()
+        return makeView(ref, source: source, path: path, size: size)
+    }
+
+    /// Keeps a web view that drew for the next board; a moment after the last it is let go.
+    private func park(_ view: DesignBoardView) {
+        if let old = idle, old !== view { release(old) }
+        idle = view
+        idleTimer?.cancel()
+        idleTimer = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, !self.busy else { return }
+            self.dismissIdle()
+        }
+    }
+
+    private func dismissIdle() {
+        idleTimer?.cancel()
+        idleTimer = nil
+        if let view = idle { idle = nil; release(view) }
     }
 
     /// Loads a board, giving up after a while: a board that never draws leaves its tile blank.
@@ -420,24 +479,47 @@ struct DesignBoardImage: View {
     let size: CGSize
     let shown: CGSize
     var alignment: Alignment = .topLeading
+    /// The design's files' revision: a board's picture is drawn again when a design-system file it reads changes.
+    var revision: UInt64?
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack(alignment: alignment) {
-            if let image {
-                Color(uiColor: DesignRendering.edgeColor(image))
-                Image(uiImage: image).resizable().interpolation(.high)
-                    .frame(width: shown.width, height: shown.height)
+        // The tile's own size, whatever the board's: a phone board taller than its tile keeps its top, the rest cut off.
+        Color.clear
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: alignment) {
+                ZStack(alignment: alignment) {
+                    if let image {
+                        // The picture fades in over the tile's grey: a white board popping in at once reads as a flash.
+                        ZStack(alignment: alignment) {
+                            Color(uiColor: DesignRendering.edgeColor(image))
+                            Image(uiImage: image).resizable().interpolation(.high)
+                                .frame(width: shown.width, height: shown.height)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .shAnimation(.content, value: image != nil)
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-        .task(id: sha256 + "/\(Int(shown.width))") {
-            guard let source, size.width > 0, size.height > 0 else { return }
-            image = await DesignRendering.shared.image(ref, source: source, path: path, sha256: sha256, size: size,
-                                                       width: shown.width)
-        }
-        .accessibilityHidden(true)
+            .clipped()
+            // The source is part of the id: a tile that had none when it first appeared draws once it has one.
+            .task(id: sha256 + "/\(Int(shown.width))/\(revision ?? 0)/\(source != nil)") {
+                guard let source, size.width > 0, size.height > 0 else { return }
+                // A draw that fails (the web view's process ended, the board didn't boot in time) is tried again a moment later:
+                // the tile would otherwise stay empty until the board changed. A cancelled draw leaves the picture as it was.
+                for attempt in 0..<Self.attempts {
+                    let drawn = await DesignRendering.shared.image(ref, source: source, path: path, sha256: sha256, size: size,
+                                                                   width: shown.width, revision: revision)
+                    if Task.isCancelled { return }
+                    if let drawn { image = drawn; return }
+                    guard attempt + 1 < Self.attempts, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+                }
+            }
+            .accessibilityHidden(true)
     }
+
+    /// Draws tried for a tile before it is left empty.
+    private static let attempts = 3
 }
 
 extension DesignRendering {

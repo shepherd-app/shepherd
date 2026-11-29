@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import DesignSurfaceKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -89,6 +90,31 @@ extension FixtureCatalog {
             FixtureScreen(name: "design-pad-pan", hosts: DesignPadFixtures.hosts(large: true),
                           routes: [.padDesign(.list), .padDesign(.design(DesignPadFixtures.largeRef))],
                           prepare: { app in await DesignPadFixtures.pan(app) }),
+            // One web view drawing board after board (the renderer's pool) draws each as a new web view does.
+            FixtureScreen(name: "design-pad-pooled-pictures", hosts: DesignPadFixtures.hosts(),
+                          routes: [.padDesign(.list), .padDesign(.design(design))],
+                          prepare: { app in await DesignPadFixtures.checkPooledPictures(app) }),
+            // A design with hundreds of boards, as it opens: fitted, every board a few percent wide.
+            FixtureScreen(name: "design-pad-wall", hosts: DesignPadFixtures.hosts(wall: true),
+                          routes: [.padDesign(.list), .padDesign(.design(DesignPadFixtures.largeRef))],
+                          prepare: { app in
+                              let canvas = PadDesigns.of(app.hosts).canvas(DesignPadFixtures.largeRef)
+                              await FixtureWindows.wait("wall canvas snapshot", seconds: 15) { canvas.snapshot != nil }
+                              // The boards nearest the middle draw first; the rest of the 537 follow.
+                              await FixtureWindows.wait("the middle boards drawn", seconds: 60) {
+                                  !canvas.visibleBoards.isEmpty && canvas.host.isDrawn(Array(canvas.visibleBoards.prefix(12)))
+                              }
+                          }),
+            // The wall, timed: how long until every board on screen at the fitted view has a picture, and
+            // what the app weighs then. Run it twice on one device (FIXTURE_KEEP_DATA=1) for the second open.
+            FixtureScreen(name: "design-pad-wall-timed", hosts: DesignPadFixtures.hosts(wall: true),
+                          routes: [.padDesign(.list), .padDesign(.design(DesignPadFixtures.largeRef))],
+                          prepare: { app in await DesignPadFixtures.timeWall(app) }),
+            // The same design on the iPhone: its boards as tiles, timed until the first screenful has pictures.
+            FixtureScreen(name: "design-wall-tiles", hosts: DesignPadFixtures.hosts(wall: true),
+                          routes: [.designs(.list), .designs(.design(HostDesignRef(host: DesignPadFixtures.largeRef.host,
+                                                                                    design: DesignPadFixtures.largeRef.design)))],
+                          prepare: { _ in await DesignPadFixtures.timeTiles() }),
             // The Designs list the sidebar's row opens.
             FixtureScreen(name: "designs-pad", hosts: DesignPadFixtures.hosts(), routes: [.padDesign(.list)],
                           prepare: { _ in
@@ -108,7 +134,7 @@ enum DesignPadFixtures {
     /// The fixture hosts with Studio serving the design: its Design tool on, the design and its
     /// agent in its state, the agent's chat among its threads. `split` gives the agent the reply
     /// iPadSplitView draws.
-    static func hosts(split: Bool = false, large: Bool = false, damagedOrigins: Bool = false, damagedNotes: Bool = false) -> [FixtureHostData] {
+    static func hosts(split: Bool = false, large: Bool = false, wall: Bool = false, damagedOrigins: Bool = false, damagedNotes: Bool = false) -> [FixtureHostData] {
         var hosts = FixtureData.hosts()
         guard let index = hosts.firstIndex(where: { $0.id == FixtureData.studio }) else { return hosts }
         let design = Design(id: designID, name: "Checkout funnel dashboard", agentID: agentID,
@@ -125,11 +151,12 @@ enum DesignPadFixtures {
         var item = checkout(design)
         if damagedNotes { item.threadNotesWarning = FixtureDesigns.notesWarning }
         hosts[index].designs = FixtureDesigns(designs: [item, empty(settings)], systems: [acmeWeb])
-        if large {
-            let wall = Design(id: largeID, name: "Every checkout screen", systemNamespace: "acme-web", createdAt: FixtureData.start,
-                              lastActiveAt: FixtureData.start, boardCount: largeColumns * largeRows)
-            hosts[index].state.designs.append(wall)
-            hosts[index].designs?.designs.append(largeCanvas(wall))
+        if large || wall {
+            let count = wall ? wallBoards : largeColumns * largeRows
+            let design = Design(id: largeID, name: "Every checkout screen", systemNamespace: "acme-web", createdAt: FixtureData.start,
+                                lastActiveAt: FixtureData.start, boardCount: count)
+            hosts[index].state.designs.append(design)
+            hosts[index].designs?.designs.append(largeCanvas(design, count: count, columns: wall ? wallColumns : largeColumns, unique: wall))
         }
         return hosts
     }
@@ -140,24 +167,28 @@ enum DesignPadFixtures {
     static let largeRef = PadDesignRef(host: FixtureData.studio, design: largeID)
     static let largeColumns = 8
     static let largeRows = 8
+    /// A design as large as a real one (a design system's 537 boards): its canvas opens fitted, at a few percent.
+    static let wallBoards = 537
+    static let wallColumns = 24
 
     /// 64 boards on an 8 × 8 grid, the four checkout boards over and over, each its own file.
-    static func largeCanvas(_ design: Design) -> FixtureDesigns.Item {
+    static func largeCanvas(_ design: Design, count: Int = largeColumns * largeRows, columns: Int = largeColumns,
+                            unique: Bool = false) -> FixtureDesigns.Item {
         let sources = [DesignPadBoards.funnel, DesignPadBoards.steps, DesignPadBoards.trend, DesignPadBoards.phone]
         var files: [String: Data] = [:]
         var boards: [DesignPath: DesignIndex.Board] = [:]
         var order: [DesignPath] = []
-        for row in 0..<largeRows {
-            for column in 0..<largeColumns {
-                let number = row * largeColumns + column
-                let raw = "Screen\(number).dc.html"
-                let path = DesignPath(raw)!
-                let phone = number % sources.count == 3
-                files[raw] = Data(sources[number % sources.count].utf8)
-                boards[path] = .init(x: Double(column) * 1400, y: Double(row) * 1000, w: phone ? 390 : 1280, h: phone ? 844 : 800,
-                                     title: "Screen \(number + 1)")
-                order.append(path)
-            }
+        for number in 0..<count {
+            let row = number / columns, column = number % columns
+            let raw = "Screen\(number).dc.html"
+            let path = DesignPath(raw)!
+            let phone = number % sources.count == 3
+            // Each board its own content (its title carries its number), as a real design's boards are.
+            let source = sources[number % sources.count]
+            files[raw] = Data((unique ? source.replacingOccurrences(of: "</title>", with: " \(number + 1)</title>") : source).utf8)
+            boards[path] = .init(x: Double(column) * 1400, y: Double(row) * 1000, w: phone ? 390 : 1280, h: phone ? 844 : 800,
+                                 title: "Screen \(number + 1)")
+            order.append(path)
         }
         return FixtureDesigns.Item(design: design, revision: 1, index: DesignIndex(title: design.name, boards: boards, order: order),
                                    files: files, comments: DesignComments())
@@ -197,7 +228,7 @@ enum DesignPadFixtures {
         await FixtureWindows.wait("ending pan boards drawn", seconds: 30) { !canvas.visibleBoards.isEmpty && canvas.isDrawn }
         most.sampling = false
         await sampler.value
-        let cap = 2 // Documented iOS budget: one live board and one rasterizer.
+        let cap = PadDesignRasterizer.webViewCap // The device's budget (`DesignRenderBudget`): live board and renders together.
         let live = PadDesignRendering.shared.webViews
         let ok = most.renderer <= cap && most.window <= cap && live >= 1
             && !canvas.visibleBoards.isEmpty && canvas.isDrawn
@@ -234,6 +265,105 @@ enum DesignPadFixtures {
         await FixtureWindows.wait("design agent snapshot", seconds: 10) { app.threads.store(for: agent).snapshot != nil }
         FixtureCheck.report("FIXTURE CHECK \(canvas.isDrawn ? "ok" : "FAILED: the boards on screen never drew") design")
         return canvas
+    }
+
+    /// Times the wall's pictures: until the first 12, half and all of the boards on screen have one (the
+    /// view holding still: the same boards on screen for a third of a second).
+    @MainActor static func timeWall(_ app: MobileApp) async {
+        let canvas = PadDesigns.of(app.hosts).canvas(largeRef)
+        await FixtureWindows.wait("wall canvas snapshot", seconds: 30) { canvas.snapshot != nil }
+        await FixtureWindows.wait("wall boards on screen", seconds: 30) { !canvas.visibleBoards.isEmpty }
+        let start = Date()
+        var marks: [String: Double] = [:]
+        var steady = 0
+        var total = 0
+        while true {
+            let visible = canvas.visibleBoards
+            let drawn = visible.filter { canvas.host.hasCurrentSnapshot($0) }.count
+            let seconds = Date().timeIntervalSince(start)
+            if marks["12"] == nil, drawn >= 12 { marks["12"] = seconds }
+            if marks["half"] == nil, drawn >= visible.count / 2 { marks["half"] = seconds }
+            if drawn == visible.count, visible.count == total { steady += 1 } else { steady = 0 }
+            total = visible.count
+            if steady == 1 { marks["all"] = seconds }
+            if steady >= 3 { break }
+            if seconds > 1_500 { FixtureCheck.fail("wall pictures: \(drawn)/\(visible.count) after 1500 s") }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let times = ["12", "half", "all"].map { "\($0)=\(String(format: "%.1f", marks[$0] ?? 0))s" }.joined(separator: " ")
+        let rasterizer = PadDesignRendering.shared.rasterizer
+        FixtureCheck.report("FIXTURE CHECK ok wall \(total) boards: \(times) footprint=\(String(format: "%.0f", TailFixture.footprintMB()))MB pictures=\(canvas.host.imageBytes / 1_048_576)MB drawn=\(rasterizer.rendered) read=\(rasterizer.restored) disk=\(DesignPictures.cache.count)/\(DesignPictures.cache.bytes / 1024)KB")
+    }
+
+    /// Draws the checkout boards each in a web view of its own, then one after another in a single web view (as the
+    /// renderer's pool does), and compares the pictures pixel by pixel.
+    @MainActor static func checkPooledPictures(_ app: MobileApp) async {
+        let canvas = await settle(app)
+        let surface = canvas.host.surface
+        let boards: [(String, CGSize)] = [("A.dc.html", CGSize(width: 1280, height: 800)), ("A-phone.dc.html", CGSize(width: 390, height: 844)),
+                                          ("B.dc.html", CGSize(width: 1280, height: 800)), ("C.dc.html", CGSize(width: 1280, height: 800))]
+        func draw(_ view: DesignBoardView, _ size: CGSize) async -> CGImage? {
+            guard (try? await view.load()) != nil else { return nil }
+            return try? await view.snapshot(width: min(size.width, 320))
+        }
+        var fresh: [String: CGImage] = [:]
+        for (raw, size) in boards {
+            let view = DesignBoardView(surface: surface, board: DesignPath(raw)!, size: size)
+            PadDesignStage.shared.hold(view)
+            if let image = await draw(view, size) { fresh[raw] = image }
+            view.removeFromSuperview()
+        }
+        let order = [0, 1, 2, 3, 0, 1, 3, 2]
+        let view = DesignBoardView(surface: surface, board: DesignPath(boards[0].0)!, size: boards[0].1)
+        PadDesignStage.shared.hold(view)
+        var worst = 0
+        var failures = 0
+        for index in order {
+            let (raw, size) = boards[index]
+            view.retarget(to: DesignPath(raw)!, size: size)
+            guard let image = await draw(view, size), let expected = fresh[raw] else { failures += 1; continue }
+            let difference = pixelDifference(image, expected)
+            worst = max(worst, difference ?? Int.max)
+            if difference == nil || difference! > 2 { failures += 1 }
+        }
+        view.removeFromSuperview()
+        FixtureCheck.report("FIXTURE CHECK \(failures == 0 && fresh.count == boards.count ? "ok" : "FAILED:") pooled pictures: \(order.count) boards drawn one after another in one web view, \(failures) differ from a new web view's (largest pixel difference \(worst))")
+    }
+
+    /// The largest difference of any channel of any pixel; nil when the sizes differ.
+    static func pixelDifference(_ a: CGImage, _ b: CGImage) -> Int? {
+        guard a.width == b.width, a.height == b.height else { return nil }
+        func bytes(_ image: CGImage) -> [UInt8] {
+            var data = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            data.withUnsafeMutableBytes { buffer in
+                let context = CGContext(data: buffer.baseAddress, width: image.width, height: image.height, bitsPerComponent: 8,
+                                        bytesPerRow: image.width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                context?.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            }
+            return data
+        }
+        let left = bytes(a), right = bytes(b)
+        var worst = 0
+        for index in 0..<left.count { worst = max(worst, abs(Int(left[index]) - Int(right[index]))) }
+        return worst
+    }
+
+    /// Times the iPhone's tiles: until 1, 4 and 8 boards have pictures (a screenful), then what the app weighs.
+    @MainActor static func timeTiles() async {
+        let rendering = DesignRendering.shared
+        let start = Date()
+        var marks: [Int: Double] = [:]
+        while marks[8] == nil {
+            for count in [1, 4, 8] where marks[count] == nil && rendering.renderedImages >= count {
+                marks[count] = Date().timeIntervalSince(start)
+            }
+            if Date().timeIntervalSince(start) > 300 { FixtureCheck.fail("tile pictures: \(rendering.renderedImages) after 300 s") }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .seconds(1))
+        let times = [1, 4, 8].map { "\($0)=\(String(format: "%.1f", marks[$0] ?? 0))s" }.joined(separator: " ")
+        FixtureCheck.report("FIXTURE CHECK ok tiles: \(times) pictures=\(rendering.renderedImages) footprint=\(String(format: "%.0f", TailFixture.footprintMB()))MB disk=\(DesignPictures.cache.count)/\(DesignPictures.cache.bytes / 1024)KB")
     }
 
     /// Taps a board as a finger would with Select, and waits for its element's ring.
@@ -375,12 +505,15 @@ struct FixtureDesigns: Sendable {
         case .boards(let id, let paths, let known):
             return item(id).map { item in
                 var changed: [RemoteDesignFile] = [], unchanged: [String] = [], missing: [String] = []
+                // A reply carries at most a chunk of files inline, as a host's does; the rest are read in pieces.
+                var budget = RemoteProtocol.designChunkBytes
                 for path in paths ?? item.files.keys.sorted() {
                     guard let data = item.files[path] else { missing.append(path); continue }
                     let sha = Self.sha256(data)
                     if known[path] == sha { unchanged.append(path); continue }
-                    changed.append(RemoteDesignFile(path: path, sha256: sha, size: data.count,
-                                                    data: data.count <= RemoteProtocol.designChunkBytes ? data : nil))
+                    let inline = data.count <= budget
+                    if inline { budget -= data.count }
+                    changed.append(RemoteDesignFile(path: path, sha256: sha, size: data.count, data: inline ? data : nil))
                 }
                 return .files(RemoteDesignFiles(designID: id, revision: item.revision, changed: changed, unchanged: unchanged, missing: missing))
             }

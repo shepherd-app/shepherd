@@ -18,6 +18,8 @@ public struct SHButtonStyle: ButtonStyle {
         case danger
         /// Failed fill: a confirmed destructive action (Delete).
         case dangerFill
+        /// A row's main word (Settings): 600 text with no box; outside Settings it is a secondary button.
+        case bold
         /// Text-colored fill on the window's color: a page header's state action beside its
         /// secondary buttons (PRReview's Merge, IssueReview's Start a thread).
         case strong
@@ -60,18 +62,65 @@ private struct SHStyledButton: View {
 
     var body: some View {
         let sh = Color.sh
-        let settings = scale == .settings
+        let settings = scale.isSettings
         let M = SHSettingsControlMetrics.self
         // A Settings page draws every size as its one button: 26pt at radius `s`, `caption`.
+        #if os(iOS)
+        // The phone and iPad boards' pills: 30, 36 and 44pt capsules at 13, 14 and 15.
+        let standard: (CGFloat, CGFloat, CGFloat) = switch size {
+        case .s: (30, SH.Space.l, 13)
+        case .m: (36, 14, 14)
+        case .l: (SH.Height.touch, SH.Space.xl, 15)
+        }
+        #else
         let standard: (CGFloat, CGFloat, CGFloat) = switch size {
         case .s: (SH.Height.controlS, SH.Space.m, 12)
         case .m: (SH.Height.controlM, 10, 12.5)
         case .l: (SH.Height.controlL, 14, 13)
         }
-        let (height, padding, fontSize) = settings ? (M.controlHeight, M.buttonPadding, M.textSize) : standard
-        let radius = settings ? M.radius : SH.Radius.s
+        #endif
+        // A Settings sheet's one action is an ink pill: 28pt, radius 14, 12.5.
+        let pill = settings && kind == .primary
+        let (height, padding, fontSize) = pill ? (M.pillHeight, M.pillPadding, M.segmentTextSize)
+            : settings ? (M.controlHeight, M.buttonPadding, M.textSize) : standard
+        #if os(iOS)
+        let radius = settings ? M.radius : height / 2
+        #else
+        let radius = pill ? M.pillRadius : settings ? M.radius : SH.Radius.s
+        #endif
         let filled = kind == .primary || kind == .dangerFill || kind == .strong
         let shape = RoundedRectangle(cornerRadius: radius)
+        #if os(macOS)
+        if settings && !filled {
+            // The Settings boards write a row's action as plain words (500, 400 for a quiet one) with no box;
+            // the hit area overhangs them so a 26pt target keeps the words flush with the row's padding.
+            let overhang = M.buttonOverhang
+            configuration.label
+                .font(.shSans(M.textSize, kind == .ghost ? .regular : kind == .bold ? .semibold : .medium))
+                .labelStyle(SHButtonLabelStyle())
+                .lineLimit(1)
+                .foregroundStyle(foreground(sh))
+                .padding(.horizontal, overhang)
+                .frame(minHeight: height)
+                .background(active ? sh.bgHover : Color.clear, in: shape)
+                .contentShape(shape)
+                .padding(.horizontal, -overhang)
+                .offset(y: configuration.isPressed ? 0.5 : 0)
+                .shEnabledOpacity(enabled)
+                .onHover { hovering = $0 }
+                .shAnimation(.hover, value: hovering)
+                .shFocusRing(radius: radius)
+                .shTouchTarget(height: height)
+        } else {
+            styled(configuration, sh: sh, height: height, padding: padding, fontSize: fontSize, radius: radius, filled: filled, shape: shape)
+        }
+        #else
+        styled(configuration, sh: sh, height: height, padding: padding, fontSize: fontSize, radius: radius, filled: filled, shape: shape)
+        #endif
+    }
+
+    private func styled(_ configuration: ButtonStyleConfiguration, sh: SHPalette, height: CGFloat, padding: CGFloat, fontSize: CGFloat,
+                        radius: CGFloat, filled: Bool, shape: RoundedRectangle) -> some View {
         configuration.label
             .font(.shSans(fontSize, filled ? .semibold : .medium))
             .labelStyle(SHButtonLabelStyle())
@@ -80,7 +129,7 @@ private struct SHStyledButton: View {
             .padding(.horizontal, padding)
             .frame(minHeight: height)
             .background(background(sh), in: shape)
-            .shBorder(kind == .secondary || kind == .raised || kind == .danger ? sh.lineStrong : .clear, radius: radius)
+            .shBorder(bordered ? sh.lineStrong : .clear, radius: radius)
             .offset(y: configuration.isPressed ? 0.5 : 0)
             .shEnabledOpacity(enabled)
             .contentShape(shape)
@@ -92,10 +141,19 @@ private struct SHStyledButton: View {
 
     private var active: Bool { enabled && (hovering || configuration.isPressed) }
 
+    /// The Mac's secondary buttons carry a line; the phone boards' pills are a plain `bgSelected` fill.
+    private var bordered: Bool {
+        #if os(iOS)
+        kind == .raised || kind == .danger || (kind == .secondary && scale.isSettings)
+        #else
+        kind == .secondary || kind == .raised || kind == .danger || kind == .bold
+        #endif
+    }
+
     private func foreground(_ sh: SHPalette) -> Color {
         switch kind {
         case .primary: sh.textOnPrimary
-        case .secondary, .raised: tint ?? sh.textPrimary
+        case .secondary, .raised, .bold: tint ?? sh.textPrimary
         case .ghost: tint ?? (hovering && enabled && !configuration.isPressed ? sh.textPrimary : sh.textSecondary)
         case .danger: sh.failed
         case .dangerFill: sh.textOnFailed
@@ -114,16 +172,20 @@ private struct SHStyledButton: View {
             return AnyShapeStyle(enabled && configuration.isPressed ? sh.failedPressed : sh.failed)
         case .strong:
             return AnyShapeStyle(enabled && configuration.isPressed ? sh.textSecondary : sh.textPrimary)
-        case .secondary:
+        case .secondary, .bold:
             // The Settings buttons are unfilled.
-            return AnyShapeStyle(active ? sh.bgSelected : scale == .settings ? Color.clear : sh.bgRaised)
+            #if os(iOS)
+            return AnyShapeStyle(scale.isSettings && !active ? Color.clear : sh.bgSelected)
+            #else
+            return AnyShapeStyle(active ? sh.bgSelected : scale.isSettings ? Color.clear : sh.bgRaised)
+            #endif
         case .raised:
             return AnyShapeStyle(active ? sh.bgSelected : sh.bgRaised)
         case .ghost:
             return AnyShapeStyle(enabled && configuration.isPressed ? sh.bgSelected : hovering && enabled ? sh.bgHover : Color.clear)
         case .danger:
             return AnyShapeStyle(enabled && configuration.isPressed ? sh.bgSelected : hovering && enabled ? sh.failedTint
-                : scale == .settings ? Color.clear : sh.bgRaised)
+                : scale.isSettings ? Color.clear : sh.bgRaised)
         }
     }
 }
@@ -173,9 +235,12 @@ public struct SHIconButtonStyle: ButtonStyle {
     let hoverFill: Color?
     /// A circle rather than the rounded square (the composer's attach plus).
     let round: Bool
+    /// The least the button is pressed over, when its drawing is smaller: the press grows, the drawing and the room it takes do not.
+    let pressSize: CGFloat
 
     public init(bordered: Bool = false, isOn: Bool = false, size: CGFloat = SH.Height.controlM, tint: Color? = nil, hoverFill: Color? = nil,
-                round: Bool = false) {
+                round: Bool = false, pressSize: CGFloat = 0) {
+        self.pressSize = pressSize
         self.round = round
         self.bordered = bordered
         self.isOn = isOn
@@ -194,8 +259,8 @@ extension ButtonStyle where Self == SHIconButtonStyle {
     public static var shIcon: SHIconButtonStyle { SHIconButtonStyle() }
 
     public static func shIcon(bordered: Bool = false, isOn: Bool = false, size: CGFloat = SH.Height.controlM, tint: Color? = nil,
-                              hoverFill: Color? = nil, round: Bool = false) -> SHIconButtonStyle {
-        SHIconButtonStyle(bordered: bordered, isOn: isOn, size: size, tint: tint, hoverFill: hoverFill, round: round)
+                              hoverFill: Color? = nil, round: Bool = false, pressSize: CGFloat = 0) -> SHIconButtonStyle {
+        SHIconButtonStyle(bordered: bordered, isOn: isOn, size: size, tint: tint, hoverFill: hoverFill, round: round, pressSize: pressSize)
     }
 }
 
@@ -225,6 +290,7 @@ private struct SHIconButton: View {
         // The boards' icon button: a rounded square (radius 7), not a circle, but in the toolbar's capsule.
         let round = style.round || roundHere
         let shape = RoundedRectangle(cornerRadius: round ? side / 2 : SH.Radius.s)
+        let slop = max(0, (style.pressSize - side) / 2)
         configuration.label
             .font(.system(size: 14, weight: .regular))
             .symbolRenderingMode(.monochrome)
@@ -239,6 +305,9 @@ private struct SHIconButton: View {
             // A pane toggle lights up however its pane opened (a menu, a shortcut, an agent).
             .shComponentAnimation(.hover, value: style.isOn)
             .shFocusRing(radius: round ? side / 2 : SH.Radius.s)
+            .padding(slop)
+            .contentShape(shape)
+            .padding(-slop)
     }
 }
 

@@ -42,4 +42,17 @@ struct HostSupervisorTests {
         #expect(policy == Policy(), "following an owner is no failure: the next start begins afresh")
         #expect(SessionHost.ownedExitStatus != 1, "no ordinary failure reads as owned")
     }
+
+    @Test func eachShownFailureSaysWhatToDo() {
+        let child = HostSupervisor.StartFailed(lastExit: "status 1")
+        #expect(child.description.contains("status 1"))
+        #expect(child.recovery(canRetry: true).contains("Try Again"))
+        #expect(!child.recovery(canRetry: false).contains("Try Again"), "no button, no Try Again in the text")
+
+        let owner = HostSupervisor.StartFailed(reason: .ownerSilent(after: .seconds(20)))
+        #expect(owner.description.contains("20 seconds"))
+        #expect(owner.recovery(canRetry: true).contains("Try Again"))
+        #expect(owner.recovery(canRetry: false).contains("open Shepherd again"))
+        #expect(owner.recovery(canRetry: true).contains("won't stop it"), "an owner that isn't Shepherd's child is the person's to stop")
+    }
 }

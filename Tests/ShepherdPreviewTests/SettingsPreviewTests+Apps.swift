@@ -75,7 +75,7 @@ extension SettingsPreviewTests {
         try await fixture.run("Postgres", scope: .mac)
         try await fixture.run("Web app", scope: .space(fixture.space.id))
         fixture.vm.settingsSection = .apps
-        try await Preview.render("settings-apps", size: CGSize(width: 1440, height: 900)) { SettingsView(vm: fixture.vm) }
+        try await Preview.render("settings-apps-list", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) { SettingsView(vm: fixture.vm) }
 
         // Add app, as the board fills it in.
         fixture.vm.apps.add(scope: .space(fixture.space.id))
@@ -107,7 +107,9 @@ extension SettingsPreviewTests {
         let key = AppKey(scope: .space(fixture.space.id), name: "Web app")
         let vm = fixture.vm
         try await eventuallyAsync("its output") { await vm.appOutput(key, tail: 20).count >= 8 }
-        try await Preview.render("apps-running", size: CGSize(width: 1600, height: 900), ready: { store.ready }) {
+        // The AppsRunning board's window: 1440 by 900. The panel's height persists in the test process's defaults: start from the default.
+        vm.terminalPanels.height = AppLayout.terminalPanelHeight
+        try await Preview.render("apps-running", size: CGSize(width: 1440, height: 900), ready: { store.ready }) {
             RootView(vm: fixture.vm)
         }
     }
@@ -126,7 +128,7 @@ extension SettingsPreviewTests {
             RootView(vm: fixture.vm)
         }
         fixture.vm.settingsSection = .apps
-        try await Preview.render("settings-apps-exited", size: CGSize(width: 1440, height: 900)) { SettingsView(vm: fixture.vm) }
+        try await Preview.render("settings-apps-exited", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) { SettingsView(vm: fixture.vm) }
     }
 
     @Test func newThreadApps() async throws {

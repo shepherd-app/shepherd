@@ -18,6 +18,8 @@ struct InstructionsEditor: NSViewRepresentable {
     /// A project editor without the gutter: text in the primary color on the board's 1.65 line
     /// (the subagent form's Instructions pane).
     var plain = false
+    /// The text in `textSecondary` rather than primary ink (the subagent profile's prompt).
+    var quiet = false
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -56,7 +58,7 @@ struct InstructionsEditor: NSViewRepresentable {
         textView.drawsBackground = true
         textView.project = project
         textView.plain = plain
-        textView.backgroundColor = NSColor(project ? Color.sh.projectEditorBackground : Color.sh.bgRaised)
+        textView.backgroundColor = NSColor(Color.sh.bgRaised)
         textView.insertionPointColor = NSColor(Color.sh.lantern)
         textView.textContainerInset = NSSize(width: 0, height: project ? AppLayout.projectEditorInset : AppLayout.instructionsEditorInset)
         textView.textContainer?.lineFragmentPadding = 0
@@ -135,7 +137,7 @@ struct InstructionsEditor: NSViewRepresentable {
             let scale = ThemeStore.shared.textScale
             let markdown = parent.markdown
             if !textView.hasMarkedText(), styled.map({ $0.text != text || $0.scale != scale || $0.markdown != markdown }) ?? true {
-                let styles = InstructionsEditorStyles(scale: scale, project: parent.project, plain: parent.plain)
+                let styles = InstructionsEditorStyles(scale: scale, project: parent.project, plain: parent.plain, quiet: parent.quiet)
                 let full = NSRange(location: 0, length: storage.length)
                 // Only typing restyles part of the text; anything else (first styling, text size) restyles it all.
                 let sameStyles = styled.map { $0.scale == scale && $0.markdown == markdown } ?? false
@@ -233,7 +235,7 @@ struct InstructionsEditorStyles {
 
     static var current: InstructionsEditorStyles { InstructionsEditorStyles(scale: ThemeStore.shared.textScale) }
 
-    init(scale: CGFloat, project: Bool = false, plain: Bool = false) {
+    init(scale: CGFloat, project: Bool = false, plain: Bool = false, quiet: Bool = false) {
         let size = (project ? AppLayout.projectsHostSize : AppLayout.instructionsEditorTextSize) * scale
         let font = SHFonts.platform(mono: true, weight: .regular, size: size)
         let bold = SHFonts.platform(mono: true, weight: .semibold, size: size)
@@ -245,7 +247,7 @@ struct InstructionsEditorStyles {
         let offset = max(0, (lineHeight - (font.ascender - font.descender)) / 2)
         base = [
             .font: font,
-            .foregroundColor: NSColor(plain ? Color.sh.textPrimary : project ? Color.sh.projectInstructionText : Color.sh.textSecondary),
+            .foregroundColor: NSColor(plain ? Color.sh.textPrimary : project ? Color.sh.projectInstructionText : quiet ? Color.sh.textSecondary : Color.sh.textPrimary),
             .paragraphStyle: paragraph,
             .baselineOffset: offset,
         ]
@@ -300,30 +302,82 @@ final class InstructionsTextView: NSTextView {
         }
     }
 
+    /// Where each numbered line starts, rebuilt only after the text changes.
+    private var lineStarts: [Int] = []
+    private var lineStartsStale = true
+    private(set) var lineIndexBuilds = 0
+    private var editObserver: NSObjectProtocol?
+    private weak var observedStorage: NSTextStorage?
+
+    private func currentLineStarts() -> [Int] {
+        if observedStorage !== textStorage {
+            editObserver.map(NotificationCenter.default.removeObserver)
+            observedStorage = textStorage
+            lineStartsStale = true
+            editObserver = textStorage.map {
+                NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: $0, queue: nil) { [weak self] note in
+                    // Styling passes change attributes only; the lines move only with characters.
+                    guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
+                    MainActor.assumeIsolated { self?.lineStartsStale = true }
+                }
+            }
+        }
+        if lineStartsStale {
+            let text = string as NSString
+            var starts: [Int] = []
+            var location = 0
+            while location < text.length {
+                starts.append(location)
+                location = NSMaxRange(text.lineRange(for: NSRange(location: location, length: 0)))
+            }
+            lineStarts = starts
+            lineStartsStale = false
+            lineIndexBuilds += 1
+        }
+        return lineStarts
+    }
+
+    deinit { editObserver.map(NotificationCenter.default.removeObserver) }
+
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        guard let layoutManager else { return }
+        // Plain editors have no gutter or tint to draw.
+        guard !plain, let layoutManager else { return }
         let styles = InstructionsEditorStyles(scale: ThemeStore.shared.textScale, project: project, plain: plain)
-        if project, !plain {
-            NSColor(Color.sh.projectEditorBackground).setFill()
+        if project {
+            NSColor(Color.sh.bgRaised).setFill()
             NSRect(x: 0, y: rect.minY, width: gutter, height: rect.height).fill()
         }
         let origin = textContainerOrigin
         let text = string as NSString
+        let starts = currentLineStarts()
+        // Start at the line holding the rect's first row (a wrapped line may begin above it),
+        // not at the top of the document.
         var index = 0
-        var location = 0
-        while location < text.length {
-            let lineRange = text.lineRange(for: NSRange(location: location, length: 0))
-            let lineRect = paragraphRect(lineRange, layoutManager: layoutManager).offsetBy(dx: origin.x, dy: origin.y)
+        if let container = textContainer, !starts.isEmpty {
+            let visible = NSRect(x: 0, y: max(0, rect.minY - origin.y), width: container.containerSize.width, height: max(1, rect.height))
+            let glyphs = layoutManager.glyphRange(forBoundingRect: visible, in: container)
+            let character = min(layoutManager.characterIndexForGlyph(at: min(glyphs.location, max(0, layoutManager.numberOfGlyphs - 1))), text.length)
+            var low = 0, high = starts.count
+            while low < high {
+                let mid = (low + high) / 2
+                if starts[mid] <= character { low = mid + 1 } else { high = mid }
+            }
+            index = max(0, low - 1)
+        }
+        while index < starts.count {
+            let start = starts[index]
+            let end = index + 1 < starts.count ? starts[index + 1] : text.length
+            let lineRect = paragraphRect(NSRange(location: start, length: end - start), layoutManager: layoutManager).offsetBy(dx: origin.x, dy: origin.y)
             if lineRect.minY > rect.maxY { return }
             if lineRect.maxY >= rect.minY { drawLine(index, in: lineRect, styles: styles) }
             index += 1
-            location = NSMaxRange(lineRange)
         }
         // The empty line of an empty file, or after a final newline, is numbered too.
         let extra = layoutManager.extraLineFragmentRect
         if !extra.isEmpty, text.length == 0 || text.hasSuffix("\n") {
-            drawLine(index, in: extra.offsetBy(dx: origin.x, dy: origin.y), styles: styles)
+            let lineRect = extra.offsetBy(dx: origin.x, dy: origin.y)
+            if lineRect.maxY >= rect.minY, lineRect.minY <= rect.maxY { drawLine(starts.count, in: lineRect, styles: styles) }
         }
     }
 

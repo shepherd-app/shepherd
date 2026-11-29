@@ -7,8 +7,19 @@ extension MobileLayout {
     static let attachmentThumbnailPixels = CGSize(width: 60, height: 60)
     /// Space between the composer's parts: the queue, the command list, the chips, the field.
     static let composerSpacing: CGFloat = SH.Space.m
+    /// A pill narrower than this (iPhone Duo's column beside its rail: about 349pt; an iPhone's is 358) lets a typed draft have the model
+    /// chip's room (DuoClosedQueue).
+    static let narrowPillWidth: CGFloat = 352
+    /// A pill narrower than this keeps the model's name and leaves the thinking level out of its chip: the thread column beside an open side
+    /// pane is "claude-opus", the one with room "claude-opus Medium" (DuoOpenSidePane, DuoOpenThread).
+    static let thinkingPillWidth: CGFloat = 480
     /// The composer's padding under the field.
     static let composerBottom: CGFloat = SH.Space.m
+    /// How far the pill's bottom edge sits above the screen's bottom edge (the boards' `.gt-dock` padding, the home indicator's inset
+    /// included): an iPhone's 30 (MobileThread), an iPad's 22 (iPadThread). iPhone Duo's boards agree with `composerBottom` above its inset.
+    static func composerBottomEdge(compact: Bool) -> CGFloat { compact ? 30 : 22 }
+    /// The largest bottom inset that is a home indicator's; a bigger one is the keyboard, which keeps `composerBottom` above it.
+    static let homeIndicatorInsetMax: CGFloat = 40
     /// The Up next rows' most height before they scroll: three rows (a steering one included)
     /// with half of a fourth peeking, at the default text size (scaled with Dynamic Type), and
     /// never more than `queueShare` of the composer's room.

@@ -15,8 +15,8 @@ enum SHMessageDetails {
     }
 }
 
-/// A user bubble's measure and inset: the Mac's (and the phone's) at most 560pt with 9×15
-/// inside, or the iPad boards' 520pt with 12×16 (iPadThread).
+/// A user bubble's measure and inset: the Mac's at most 560pt with 9×15 inside; the phone's 300pt and the iPad's 480pt, 10×14
+/// inside (MobileThread, iPadThread).
 public struct SHUserBubbleMetrics: Equatable, Sendable {
     public var maxWidth: CGFloat
     public var vertical: CGFloat
@@ -31,11 +31,12 @@ public struct SHUserBubbleMetrics: Equatable, Sendable {
     #if os(macOS)
     public static let standard = SHUserBubbleMetrics(maxWidth: SHThreadMetrics.bubbleMaxWidth, vertical: 9, horizontal: 15)
     #else
-    public static let standard = SHUserBubbleMetrics(maxWidth: SHThreadMetrics.bubbleMaxWidth, vertical: 10, horizontal: 14)
+    /// The boards' `.gt-you`: 300pt at most, 10×14 inside (MobileThread, DuoOpenThread).
+    public static let standard = SHUserBubbleMetrics(maxWidth: 300, vertical: 10, horizontal: 14)
     #endif
     /// The Project conversation's bubble (ProjectLead-Started): a 520pt measure inside 12 / 16 padding and a 1pt border (554pt), caption overlaid. The 2.25pt is the half-leading CSS puts above and below a 20.25pt line that SwiftUI's first and last lines lack.
     public static let lead = SHUserBubbleMetrics(maxWidth: 554, vertical: SH.Space.l + 2.25, horizontal: SH.Space.xl, overlaysCaption: true, leadingAdjustment: -2)
-    public static let pad = SHUserBubbleMetrics(maxWidth: 520, vertical: SH.Space.l, horizontal: SH.Space.xl)
+    public static let pad = SHUserBubbleMetrics(maxWidth: 480, vertical: 10, horizontal: 14)
 }
 
 extension SHUserBubbleMetrics {
@@ -44,8 +45,8 @@ extension SHUserBubbleMetrics {
     static let radius = SH.Radius.bubble
     @MainActor static var line: Color { .clear }
     #else
-    static let radius = SH.Radius.m
-    @MainActor static var line: Color { .sh.lineStrong }
+    static let radius = SH.Radius.touchBubble
+    @MainActor static var line: Color { .clear }
     #endif
 }
 
@@ -155,6 +156,7 @@ public struct SHUserBubble<Leading: View>: View {
                     }
                 }
             }
+            .modifier(SHFitContentWidthModifier())
             .padding(.vertical, metrics.vertical)
             .padding(.horizontal, metrics.horizontal)
             // The border is drawn under the content, so a chip's preview that opens over the
@@ -398,13 +400,9 @@ struct SHCopyGlyph: View {
 // MARK: Thinking
 
 extension View {
-    /// A thinking row's words: the boards' `.meta` on the Mac (`ui`, upright), italic 12 on the iPhone and iPad.
+    /// A thinking row's words: the boards' `.meta` (`ui`, upright) on every platform.
     @MainActor func shThinkingTitle() -> some View {
-        #if os(macOS)
-        font(.sh(.ui))
-        #else
-        font(.shSans(12)).italic()
-        #endif
+        font(.sh(.ui, weight: .regular))
     }
 }
 
@@ -467,20 +465,11 @@ public struct SHThinking: View {
         SHThinking(since: since, blocks: blocks, isExpanded: isExpanded)
     }
 
-    /// Expanded thinking's text: Geist 12.5 (italic where it is drawn) at 1.55, headings
-    /// semibold.
-    /// The Mac's (GXExpanded): the `ui` size upright in `textSecondary` on 20pt lines.
-    #if os(macOS)
+    /// Expanded thinking's text (GXExpanded): the `ui` size upright in `textSecondary` on 20pt lines, headings semibold.
     @MainActor static var font: Font { .sh(.ui, weight: .regular) }
     @MainActor static var headingFont: Font { .sh(.ui, weight: .semibold) }
     @MainActor static var lineSpacing: CGFloat { SH.Space.xs }
     static let italic = false
-    #else
-    @MainActor static var font: Font { .shSans(12.5) }
-    @MainActor static var headingFont: Font { .shSans(12.5, .semibold) }
-    @MainActor static var lineSpacing: CGFloat { SHTextStyle.caption.lineSpacing + 2 }
-    static let italic = true
-    #endif
 
     /// What the row is: only a disclosure has something to open, so only it wears a chevron
     /// and takes a press.
@@ -731,12 +720,13 @@ public struct SHTurnFooter: View {
             VStack(alignment: .leading, spacing: SH.Space.xs) {
                 Text(meta).monospacedDigit().fixedSize(horizontal: false, vertical: true)
                 if let link, let onLink {
-                    Button(link, action: onLink).buttonStyle(.shLink(font: .sh(.micro)))
+                    Button(link, action: onLink).buttonStyle(.shLink(font: .sh(.caption)))
                         .focused($focus, equals: .link)
                         .frame(minHeight: SH.Height.touch)
                 }
             }
-            .font(.sh(.micro))
+            // Touch sets the time and counts in the thread's sans (the boards' `.gt-tf`).
+            .font(.sh(.caption))
             .foregroundStyle(Color.sh.textTertiary)
             .padding(.leading, SH.Space.xs)
             #else
@@ -760,3 +750,32 @@ public struct SHTurnFooter: View {
     }
 }
 
+
+/// The bubble's words as CSS `width: fit-content` sets them (touch only): a message that wraps takes the whole measure it was given, not the
+/// widest of its wrapped lines, which can fall short of the boards' 300pt (phone, Duo) or 480pt (iPad) bubble.
+private struct SHFitContentWidthModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+        #else
+        SHFitContentWidth() { content }
+        #endif
+    }
+}
+
+#if !os(macOS)
+/// Its one child at its natural width when that fits the proposal, and at the proposal's whole width when it does not.
+private struct SHFitContentWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let natural = child.sizeThatFits(.unspecified)
+        guard let available = proposal.width, available.isFinite else { return natural }
+        let width = min(natural.width, available)
+        return CGSize(width: width, height: child.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+#endif

@@ -102,12 +102,13 @@ struct ControlMotionTests {
         let model = Model()
         let window = OffscreenWindow(size: CGSize(width: 80, height: 40), dark: true, Switch(model: model))
         defer { window.close() }
-        // Through the knob's middle. In dark, the knob is the only light thing on the strip.
-        let strip = CGRect(x: 0, y: 19, width: 80, height: 1)
+        // Through the knob's middle: the switch is padded 10pt in, and its track sits in the middle of the control's height.
+        let strip = CGRect(x: 0, y: 10 + (SH.Height.controlS / 2).rounded(.down), width: 80, height: 1)
+        let track = 10..<40
         let recording = await MotionProbe.record(window, region: strip) { model.on = true }
 
-        let start = recording.before.knobCenter, end = recording.settled.knobCenter
-        let centers = recording.inBetween.compactMap(\.knobCenter)
+        let start = recording.before.knobCenter(track: track), end = recording.settled.knobCenter(track: track)
+        let centers = recording.inBetween.compactMap { $0.knobCenter(track: track) }
         #expect(start != nil && end != nil && end! > start! + 8, "the knob moved from \(String(describing: start)) to \(String(describing: end))")
         #expect(centers.contains { $0 > start! + 2 && $0 < end! - 2 }, "caught mid-slide: \(centers)")
         #expect(centers == centers.sorted(), "it only moves toward rest: \(centers)")
@@ -209,6 +210,11 @@ struct ControlMotionTests {
         let centroids = recording.inBetween.compactMap { $0.centroid(differingFrom: recording.before, minimumMass: 0.5) }
         #expect(!centroids.isEmpty, "caught arriving in \(recording.frames.count) frames")
         if reduceMotion {
+            // The toast's own fill, not the haze of its lift shadow around it.
+            let fill = recording.settled.fill(over: recording.before)
+            let rest = try #require(recording.settled.centroid(differingFrom: recording.before, within: fill))
+            let centroids = recording.inBetween.compactMap { $0.centroid(differingFrom: recording.before, minimumMass: 0.3, within: fill) }
+            #expect(!centroids.isEmpty, "caught fading in \(recording.frames.count) frames")
             #expect(centroids.allSatisfy { abs($0 - rest) < 5 }, "it fades where it rests (\(rest)): \(centroids)")
         } else {
             #expect(centroids.contains { $0 > rest + 15 }, "it rises from below \(rest): \(centroids)")
@@ -422,10 +428,11 @@ fileprivate extension MotionRecording.Frame {
 
     /// Along the strip, the middle of what differs from `other`, weighted by how much: a view
     /// fading in place keeps it still, one moving carries it along. Nil for too faint a change.
-    func centroid(differingFrom other: Self, minimumMass: Double = 0.05) -> Double? {
+    /// `within` limits it to those pixels of the strip.
+    func centroid(differingFrom other: Self, minimumMass: Double = 0.05, within: Range<Int>? = nil) -> Double? {
         let a = profile, b = other.profile
         var mass = 0.0, moment = 0.0
-        for index in a.indices {
+        for index in a.indices where within?.contains(index) ?? true {
             let difference = abs(a[index] - b[index])
             mass += difference
             moment += difference * Double(index)
@@ -433,11 +440,28 @@ fileprivate extension MotionRecording.Frame {
         return mass >= minimumMass ? moment / mass : nil
     }
 
-    /// The middle of the light pixels on the strip: a switch's knob on a dark window.
-    var knobCenter: Double? {
+    /// The pixels of the strip a card's own fill covers, once it has settled over `other`: the longest stretch where
+    /// what differs is one level. A lift shadow's haze is a ramp beside it, higher at the card's edge, that drags the
+    /// whole column's `centroid` toward it.
+    func fill(over other: Self) -> Range<Int> {
+        let difference = zip(profile, other.profile).map { abs($0 - $1) }
+        var best = 0..<0, start = 0
+        for index in 1...difference.count {
+            if index < difference.count, abs(difference[index] - difference[index - 1]) < 0.002 { continue }
+            if index - start > best.count, difference[start] > 0.002 { best = start..<index }
+            start = index
+        }
+        return best
+    }
+
+    /// The middle of what stands out from a switch's track on the strip: its knob. The redesign's track is light when on
+    /// and gray when off, so the knob is whatever differs from the track's own value (its median over `track`).
+    func knobCenter(track: Range<Int>) -> Double? {
         let values = profile
-        let light = values.indices.filter { values[$0] > 0.7 }
-        return light.isEmpty ? nil : Double(light.reduce(0, +)) / Double(light.count)
+        guard values.indices.contains(track.lowerBound), values.indices.contains(track.upperBound - 1) else { return nil }
+        let rest = values[track].sorted()[track.count / 2]
+        let marks = track.filter { abs(values[$0] - rest) > 0.3 }
+        return marks.isEmpty ? nil : Double(marks.reduce(0, +)) / Double(marks.count)
     }
 
     /// The last pixel of a filled button on a light window.

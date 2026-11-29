@@ -24,6 +24,7 @@
 		15000000000000000000B203 /* ShepherdRemote in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C003 /* ShepherdRemote */; };
 		15000000000000000000B204 /* ShepherdUI in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C004 /* ShepherdUI */; };
 		15000000000000000000B205 /* SwiftTerm in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C005 /* SwiftTerm */; };
+		15000000000000000000B208 /* ShepherdSidebar in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C008 /* ShepherdSidebar */; };
 		15000000000000000000B207 /* Sentry-Dynamic in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C007 /* Sentry-Dynamic */; };
 		15000000000000000000B206 /* DesignSurfaceKit in Frameworks */ = {isa = PBXBuildFile; productRef = 15000000000000000000C006 /* DesignSurfaceKit */; };
 		5E000000000000000000B001 /* ShepherdLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E000000000000000000A001 /* ShepherdLauncher.swift */; };
@@ -89,6 +90,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		19000000000000000000A201 /* ShepherdUIFlows.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ShepherdUIFlows.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		18000000000000000000A201 /* Shepherd Files.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Shepherd Files.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 		17000000000000000000A201 /* Shepherd Notification Content.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Shepherd Notification Content.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
 		16000000000000000000A201 /* Shepherd Widgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = "Shepherd Widgets.appex"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -146,6 +148,11 @@
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
+		19000000000000000000D100 /* UIFlows */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Tests/ShepherdIOSChecks/UIFlows;
+			sourceTree = "<group>";
+		};
 		18000000000000000000D100 /* FilesProvider */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			exceptions = (
@@ -192,6 +199,13 @@
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
+		19000000000000000000E002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		18000000000000000000E002 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
@@ -227,6 +241,7 @@
 				15000000000000000000B202 /* ShepherdProtocol in Frameworks */,
 				15000000000000000000B203 /* ShepherdRemote in Frameworks */,
 				15000000000000000000B204 /* ShepherdUI in Frameworks */,
+				15000000000000000000B208 /* ShepherdSidebar in Frameworks */,
 				15000000000000000000B205 /* SwiftTerm in Frameworks */,
 				15000000000000000000B206 /* DesignSurfaceKit in Frameworks */,
 				15000000000000000000B207 /* Sentry-Dynamic in Frameworks */,
@@ -253,6 +268,7 @@
 			children = (
 				5E000000000000000000D002 /* App */,
 				15000000000000000000A301 /* ComposerMentions.swift */,
+				19000000000000000000D100 /* UIFlows */,
 				5E000000000000000000D005 /* Products */,
 				5E000000000000000000A007 /* pi-engine */,
 			);
@@ -286,6 +302,7 @@
 				16000000000000000000A201 /* Shepherd Widgets.appex */,
 				17000000000000000000A201 /* Shepherd Notification Content.appex */,
 				18000000000000000000A201 /* Shepherd Files.appex */,
+				19000000000000000000A201 /* ShepherdUIFlows.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -293,6 +310,28 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		19000000000000000000F001 /* ShepherdUIFlows */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 19000000000000000000F101 /* Build configuration list for PBXNativeTarget "ShepherdUIFlows" */;
+			buildPhases = (
+				19000000000000000000E001 /* Sources */,
+				19000000000000000000E002 /* Frameworks */,
+				19000000000000000000E003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				19000000000000000000D100 /* UIFlows */,
+			);
+			name = ShepherdUIFlows;
+			packageProductDependencies = (
+			);
+			productName = ShepherdUIFlows;
+			productReference = 19000000000000000000A201 /* ShepherdUIFlows.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		18000000000000000000F001 /* Shepherd Files */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 18000000000000000000F101 /* Build configuration list for PBXNativeTarget "Shepherd Files" */;
@@ -395,6 +434,7 @@
 				15000000000000000000C002 /* ShepherdProtocol */,
 				15000000000000000000C003 /* ShepherdRemote */,
 				15000000000000000000C004 /* ShepherdUI */,
+				15000000000000000000C008 /* ShepherdSidebar */,
 				15000000000000000000C005 /* SwiftTerm */,
 				15000000000000000000C006 /* DesignSurfaceKit */,
 				15000000000000000000C007 /* Sentry-Dynamic */,
@@ -473,11 +513,19 @@
 				16000000000000000000F001 /* Shepherd Widgets */,
 				17000000000000000000F001 /* Shepherd Notification Content */,
 				18000000000000000000F001 /* Shepherd Files */,
+				19000000000000000000F001 /* ShepherdUIFlows */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
+		19000000000000000000E003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		18000000000000000000E003 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -567,6 +615,13 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		19000000000000000000E001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		18000000000000000000E001 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -625,6 +680,57 @@
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		19000000000000000000F311 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shepherd.ios-flows;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		19000000000000000000F312 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shepherd.ios-flows;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		19000000000000000000F313 /* Nightly */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.shepherd.ios-flows;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Nightly;
+		};
 		18000000000000000000F311 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -890,7 +996,6 @@
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Shepherd Mac on a trusted LAN or VPN to browse and supervise its agents.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
@@ -927,7 +1032,6 @@
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Shepherd Mac on a trusted LAN or VPN to browse and supervise its agents.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
@@ -964,7 +1068,6 @@
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "Connect to your Shepherd Mac on a trusted LAN or VPN to browse and supervise its agents.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
 				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
@@ -1196,6 +1299,16 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
+		19000000000000000000F101 /* Build configuration list for PBXNativeTarget "ShepherdUIFlows" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				19000000000000000000F311 /* Debug */,
+				19000000000000000000F312 /* Release */,
+				19000000000000000000F313 /* Nightly */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
 		18000000000000000000F101 /* Build configuration list for PBXNativeTarget "Shepherd Files" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
@@ -1324,6 +1437,10 @@
 		15000000000000000000C004 /* ShepherdUI */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = ShepherdUI;
+		};
+		15000000000000000000C008 /* ShepherdSidebar */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = ShepherdSidebar;
 		};
 		15000000000000000000C005 /* SwiftTerm */ = {
 			isa = XCSwiftPackageProductDependency;

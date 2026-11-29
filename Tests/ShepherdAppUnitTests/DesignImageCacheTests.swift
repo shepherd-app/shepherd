@@ -2,6 +2,7 @@ import Foundation
 import Testing
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 @testable import ShepherdApp
 
 @MainActor
@@ -56,5 +57,60 @@ struct DesignImageCacheTests {
         #expect(cache.count == 1)
         cache.protect([], in: owner)
         #expect(cache.bytes == 0 && cache.count == 0)
+    }
+
+    @Test func aPictureRemembersTheWidthItWasDrawnAtAndAWiderOneReplacesItWithoutAGap() throws {
+        let narrow = DesignRenderImageTests.image(160, 100, noisy: false)
+        let wide = DesignRenderImageTests.image(640, 400, noisy: false)
+        let cache = DesignImageCache(limit: DesignImageCache.cost(wide) * 4)
+        let owner = UUID(), path = try #require(DesignPath("Main.dc.html"))
+        cache.protect([path], in: owner)
+        cache.store(narrow, sha: "drawing", width: 160, for: path, in: owner)
+        #expect(cache.width(path, in: owner) == 160 && cache.bytes == DesignImageCache.cost(narrow))
+        cache.store(wide, sha: "drawing", width: 640, for: path, in: owner)
+        #expect(cache.width(path, in: owner) == 640 && cache.image(path, in: owner)?.width == 640)
+        #expect(cache.count == 1 && cache.bytes == DesignImageCache.cost(wide), "the narrower picture is given up, not kept beside it")
+        cache.store(narrow, sha: "other", for: path, in: owner)
+        #expect(cache.width(path, in: owner) == nil, "a picture not sized to a canvas has no width")
+    }
+
+    /// The point of sizing overview pictures: a canvas of hundreds of boards, every one on screen
+    /// and so protected, fits its budget drawn for the zoom where whole boards would not.
+    @Test func overviewPicturesOfAHundredsOfBoardsFitTheBudgetThatWholeBoardsExceed() throws {
+        let boards = 400, boardWidth: CGFloat = 1280, boardHeight = 800, scale: CGFloat = 2
+        let zoom: CGFloat = 0.06
+        let pixels = BoardPictureTier.pixelWidth(boardWidth: boardWidth, zoom: zoom, scale: scale)
+        let small = DesignRenderImageTests.image(pixels, pixels * boardHeight / Int(boardWidth), noisy: false)
+        let whole = DesignRenderImageTests.image(Int(boardWidth * scale), Int(CGFloat(boardHeight) * scale), noisy: false)
+        #expect(pixels == 320 && DesignImageCache.cost(small) * boards < DesignImageCache.budget)
+        #expect(DesignImageCache.cost(whole) * boards > DesignImageCache.budget, "whole boards at 2x would not fit")
+
+        let cache = DesignImageCache()
+        let owner = UUID()
+        let paths = try (0..<boards).map { try #require(DesignPath("Board\($0).dc.html")) }
+        cache.protect(Set(paths), in: owner)
+        for path in paths { cache.store(small, sha: "drawing", width: pixels, for: path, in: owner) }
+        #expect(cache.count == boards, "every board on screen keeps its picture")
+        #expect(cache.bytes == DesignImageCache.cost(small) * boards && cache.bytes < DesignImageCache.budget)
+    }
+
+    @Test func overBudgetOnlyBoardsOffScreenGoAndNeverTheOneThatJustStoredNorOneShown() throws {
+        let image = DesignRenderImageTests.image(16, 16, noisy: false)
+        let cost = DesignImageCache.cost(image)
+        let cache = DesignImageCache(limit: cost * 3)
+        let owner = UUID()
+        let paths = try (0..<6).map { try #require(DesignPath("Board\($0).dc.html")) }
+        var evicted: [DesignPath] = []
+        cache.onEvict[owner] = { evicted.append($0) }
+        cache.protect([paths[0], paths[1]], in: owner)
+        for path in paths { cache.store(image, sha: "drawing", width: 16, for: path, in: owner) }
+        #expect(cache.image(paths[0], in: owner) != nil && cache.image(paths[1], in: owner) != nil, "boards on screen never go blank")
+        #expect(cache.image(paths[5], in: owner) != nil, "the picture that just landed stays")
+        #expect(cache.bytes <= cost * 3 && evicted == [paths[2], paths[3], paths[4]], "\(evicted)")
+        // A wider picture of a shown board lands over budget: it replaces its own, and takes only what is off screen.
+        let wide = DesignRenderImageTests.image(32, 32, noisy: false)
+        cache.store(wide, sha: "drawing", width: 32, for: paths[0], in: owner)
+        #expect(cache.width(paths[0], in: owner) == 32 && cache.image(paths[1], in: owner) != nil)
+        #expect(!evicted.contains(paths[0]) && !evicted.contains(paths[1]))
     }
 }

@@ -10,6 +10,7 @@ import ShepherdRemote
 struct ThreadWithSidePane: View {
     let ref: AgentRef
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.horizontalSizeClass) private var sizeClass
     /// False for a thread kept mounted behind the selected one (`PadDetailRoot`): the pane is the
     /// selected thread's alone, and its thread keeps its place in the view.
     @Environment(\.threadDetailActive) private var active
@@ -21,28 +22,56 @@ struct ThreadWithSidePane: View {
             PadChangesFull(ref: ref)
         } else {
             GeometryReader { proxy in
-                let fold = proxy.verticalFold
+                // iPhone Duo's inner display has two halves, the hinge between them: half open it reports the fold, flat it
+                // reports none, but the halves are there and the board splits at the middle either way (DuoOpenSidePane).
+                let seam = proxy.verticalFold ?? (navigator.hingeClosed == nil ? nil : proxy.seam)
                 let dock = PadSplitLayout.pane(column: proxy.size.width)
-                let alone = open && fold == nil && dock == .alone
-                let threadWidth = fold?.lowerBound ?? dock.width.map { proxy.size.width - $0 - PadSplitLayout.dividerWidth }
+                let alone = open && seam == nil && dock == .alone
+                let threadWidth = seam?.lowerBound ?? dock.width.map { proxy.size.width - $0 - PadSplitLayout.dividerWidth }
                 HStack(spacing: 0) {
                     ThreadScreen(ref: ref)
-                        .paneWidth(open ? (alone ? 0 : fold?.lowerBound) : nil)
-                        .padding(.trailing, open ? fold.map { $0.upperBound - $0.lowerBound } ?? 0 : 0)
+                        .paneWidth(open ? (alone ? 0 : seam?.lowerBound) : nil)
+                        .padding(.trailing, open ? seam.map { $0.upperBound - $0.lowerBound } ?? 0 : 0)
+                        // The thread takes its final width at once while the pane slides in or out over the freed room, as the Mac's
+                        // does (`RightPaneSplit`): its text wraps once, never on every frame of the slide. A pane that covers the
+                        // thread (`alone`) fades it instead.
+                        .transaction(value: open) { if !alone { $0.animation = nil } }
                         .opacity(alone ? 0 : 1)
                         .accessibilityHidden(alone)
                     if open {
-                        if !alone { SHHairline(.vertical, color: Color.sh.lineStrong) }
-                        ThreadSidePane(ref: ref)
-                            .paneWidth(fold != nil || alone ? nil : dock.width)
+                        // Across the hinge the pane is the screen's flat second half; otherwise a card.
+                        if !alone, seam != nil { SHHairline(.vertical, color: Color.sh.lineStrong).ignoresSafeArea(.container, edges: .vertical) }
+                        ThreadSidePane(ref: ref, floating: seam == nil)
+                            .modifier(FloatingPaneEdges(floating: seam == nil, containerTop: proxy.frame(in: .global).minY))
+                            .paneWidth(seam != nil || alone ? nil : dock.width)
                             .shTransition(.pane, edge: .trailing)
                     }
                 }
+                // The room the pane slides into is the thread's own colour: the navigation stack's backing is black there.
+                .background(Color.sh.bgWindow.ignoresSafeArea())
                 .environment(\.threadTitleMaxWidth, open && !alone ? threadWidth : nil)
-                // Beside the pane, the thread's title leads instead of centering across both.
-                .toolbarRole(open && !alone ? .editor : .automatic)
+                // The thread's title leads its bar instead of centering across it (iPadThread, DuoOpenSidePane).
+                .toolbarRole(sizeClass == .regular ? .editor : .automatic)
                 .shAnimation(.pane, value: open)
             }
+        }
+    }
+}
+
+/// The card pane runs the screen's full height as the boards draw it (iPadPaneFiles: 30pt from the top, 8pt from the bottom), beside
+/// the thread's bar rather than below it. The bar's room is the container's own top (`containerTop` below the screen's), not a safe area
+/// the pane can ignore, so the pane is pulled up by it; the home indicator's is ignored.
+private struct FloatingPaneEdges: ViewModifier {
+    let floating: Bool
+    let containerTop: CGFloat
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if floating {
+            content
+                .ignoresSafeArea(.container, edges: .bottom)
+                .padding(.top, MobileLayout.sidePaneTop - MobileLayout.sidePaneInset - containerTop)
+        } else {
+            content
         }
     }
 }
@@ -71,6 +100,9 @@ private extension PadSplitLayout.PaneDock {
 /// Files (`ThreadFilesPane`, files.v1) and Browser (`ThreadBrowserPane`, browser.tunnel.v1) are their own views.
 struct ThreadSidePane: View {
     let ref: AgentRef
+    /// A card on the lift, 8pt in from its edges (iPadPaneFiles); false is the flat half of a Duo
+    /// (DuoOpenSidePane).
+    var floating = false
     @Environment(MobileNavigator.self) private var navigator
     @Environment(ThreadStores.self) private var threads
 
@@ -82,7 +114,8 @@ struct ThreadSidePane: View {
         let tab = pane.tab
         VStack(spacing: 0) {
             SHPadPaneHead(SidePaneTabs.items(shown, review: review, thread: store, terminals: runningTerminals(ref)),
-                          selection: tab.rawValue, select: { id in PadSidePaneTab(rawValue: id).map(pane.show) }) {
+                          selection: tab.rawValue, select: { id in PadSidePaneTab(rawValue: id).map(pane.show) },
+                          height: floating ? SHPadPaneMetrics.headHeight : SHPadPaneMetrics.duoHeadHeight) {
                 SidePaneOptions(ref: ref, tab: tab)
             }
             Group {
@@ -96,9 +129,25 @@ struct ThreadSidePane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Color.sh.bgWindow)
+        .background(floating ? Color.sh.bgRaised : Color.sh.bgWindow)
+        .modifier(SidePaneCard(floating: floating))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Side pane")
+    }
+}
+
+/// The pane as a card at radius 20 on the lift with 8pt around it, or as it is.
+private struct SidePaneCard: ViewModifier {
+    let floating: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if floating {
+            content
+                .shCard(radius: MobileLayout.sidePaneRadius, fill: Color.sh.bgRaised, line: Color.sh.lineSubtle, lift: true)
+                .padding(MobileLayout.sidePaneInset)
+        } else {
+            content
+        }
     }
 }
 

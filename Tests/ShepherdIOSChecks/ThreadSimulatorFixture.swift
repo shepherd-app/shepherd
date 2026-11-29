@@ -13,6 +13,15 @@ import ShepherdUI
 //   FIXTURE_SCHEME       light or dark (default dark)
 //   FIXTURE_ORIENTATION  portrait (default) or landscape
 //   FIXTURE_SIDEBAR      "shown" opens the iPad sidebar over a portrait thread
+//   FIXTURE_FRAME_WIDTH  the app's window width in points, as Split View and Slide Over give it (compact below 600)
+//   FIXTURE_FRAME_EDGE   leading or trailing: the side of the scene that window takes (default: centred)
+//   FIXTURE_AUTOPILOT    pane:<count>:<interval>:<first delay>: the app toggles its thread's side pane itself (UI flows), logging to FIXTURE_AUTOPILOT_LOG;
+//                        attach:<count>:<interval>:<first delay> attaches an image to the open thread's composer, as the picker's result does
+//   FIXTURE_AUTOPILOT    width:<count>:<interval>:<first delay> with FIXTURE_AUTOPILOT_WIDTHS: the framed window (FIXTURE_FRAME_WIDTH) takes each width in turn
+//   FIXTURE_COLD_PICTURES "1": the board pictures kept on disk are removed first (UI flows)
+//   FIXTURE_RESTORED     "1": the screen's routes are open before the first frame, as a restored window has them (`MobileWindowRoot.start`),
+//                        not opened once the hosts have answered, and each Mac's state is what it last said (UI flows: a relaunch)
+//   FIXTURE_HINGE_MEMORY "forget": the app starts as on a first launch, not knowing the hinge (UI flows; Support/Fold.swift)
 // A screen may open more windows (`FixtureWindows.open`); windows left from an earlier run close.
 // It prints "FIXTURE READY <screen>" once the screen has settled, and
 // "FIXTURE REQUESTS <host> <kinds>" for every host.
@@ -96,23 +105,59 @@ private struct FramedWindow: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: Anchor, context: Context) {}
+    /// A new width is the window dragged to another size, as Split View and Slide Over do: UIKit turns the window's content to it
+    /// (`FIXTURE_AUTOPILOT=width:…`).
+    func updateUIView(_ view: Anchor, context: Context) { view.resize(to: width) }
 
     final class Anchor: UIView {
         var app: MobileApp?
         var width: CGFloat = 0
         private var window_: UIWindow?
+        private var host: UIHostingController<AnyView>?
+
+        func resize(to new: CGFloat) {
+            guard new != width, let framed = window_, let scene = framed.windowScene, let host else { width = new; return }
+            width = new
+            if Double(ProcessInfo.processInfo.environment["FIXTURE_FRAME_WIDTH"] ?? "") != nil {
+                host.traitOverrides.horizontalSizeClass = new < 600 ? .compact : .regular
+            }
+            let target = frame(in: scene)
+            UIView.animate(withDuration: 0.35, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+                framed.frame = target
+                framed.layoutIfNeeded()
+            }
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window_ == nil, let scene = window?.windowScene, let app else { return }
-            let bounds = scene.coordinateSpace.bounds
             let framed = UIWindow(windowScene: scene)
-            framed.frame = CGRect(x: (bounds.width - width) / 2, y: 0, width: width, height: bounds.height)
-            framed.rootViewController = UIHostingController(rootView: MobileRoot(app: app).environment(\.scenePhase, .active))
+            framed.frame = frame(in: scene)
+            let host = UIHostingController(rootView: AnyView(MobileRoot(app: app).environment(\.scenePhase, .active)))
+            self.host = host
+            // Split View and Slide Over's narrow windows are compact; a framed window keeps the scene's class unless told.
+            if Double(ProcessInfo.processInfo.environment["FIXTURE_FRAME_WIDTH"] ?? "") != nil {
+                host.traitOverrides.horizontalSizeClass = width < 600 ? .compact : .regular
+            }
+            framed.rootViewController = host
             framed.makeKeyAndVisible()
             window_ = framed
             FixtureWindows.shared.framed = framed
+        }
+
+        /// The window's frame in the scene as it is now: a turn of the device moves the window with it.
+        private func frame(in scene: UIWindowScene) -> CGRect {
+            let bounds = scene.coordinateSpace.bounds
+            let edge = ProcessInfo.processInfo.environment["FIXTURE_FRAME_EDGE"]
+            let x = edge == "leading" ? 0 : edge == "trailing" ? bounds.width - width : (bounds.width - width) / 2
+            return CGRect(x: x, y: 0, width: width, height: bounds.height)
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let framed = window_, let scene = framed.windowScene else { return }
+            let target = frame(in: scene)
+            if framed.frame != target { framed.frame = target }
         }
     }
 }
@@ -211,6 +256,7 @@ final class FixtureRunner {
     private(set) var app: MobileApp?
     private(set) var failure: String?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var restored = false
     @ObservationIgnored private var hosts: [FixtureHost] = []
     @ObservationIgnored private let screen: FixtureScreen?
     @ObservationIgnored private let environment = ProcessInfo.processInfo.environment
@@ -223,7 +269,7 @@ final class FixtureRunner {
             print("FIXTURE FAILED \(failure!)")
             return
         }
-        FixtureWindows.shared.frameWidth = screen.frameWidth
+        FixtureWindows.shared.frameWidth = ProcessInfo.processInfo.environment["FIXTURE_FRAME_WIDTH"].flatMap { Double($0) }.map { CGFloat($0) } ?? screen.frameWidth
         do {
             hosts = try screen.hosts.map { data in
                 let host = FixtureHost(data)
@@ -233,6 +279,10 @@ final class FixtureRunner {
         } catch {
             FixtureCheck.fail("Starting fixture hosts: \(error)")
         }
+        // The hinge the app saw last time on this device: kept across launches as a returning user has it; "forget" is a first launch.
+        if ProcessInfo.processInfo.environment["FIXTURE_HINGE_MEMORY"] == "forget" { HingeMemory.forget() }
+        // "1": no board picture is kept on disk, as on the app's first launch (UI flows: the Designs tiles draw from nothing).
+        if ProcessInfo.processInfo.environment["FIXTURE_COLD_PICTURES"] == "1" { DesignPictures.cache.removeAll() }
         // A fresh preferences domain per launch, removed first so nothing carries over.
         let suite = "shepherd.ios.fixture"
         let defaults = UserDefaults(suiteName: suite)!
@@ -249,8 +299,29 @@ final class FixtureRunner {
         let tokens = HostTokens.memory(Dictionary(uniqueKeysWithValues: records.map { ($0.id, FixtureHostData.token) }))
         let appearance = MobileAppearance(defaults: defaults)
         appearance.mode = environment["FIXTURE_SCHEME"] == "light" ? .light : .dark
-        app = MobileApp(hosts: MobileHosts(defaults: defaults, tokens: tokens, clientName: "Shepherd fixture"), appearance: appearance,
-                        push: PushManager(defaults: defaults, keychain: .memory(), isFixture: true))
+        // A returning launch has the state each Mac gave last time (`HostStateCache`), the very state it serves now; a first launch has none.
+        var stateCache = HostStateCache.none
+        if environment["FIXTURE_RESTORED"] == "1", environment["FIXTURE_HINGE_MEMORY"] != "forget" {
+            stateCache = HostStateCache(directory: FileManager.default.temporaryDirectory.appending(path: "fixture-host-state", directoryHint: .isDirectory))
+            for host in hosts { stateCache.save(host.data.state, for: host.data.id) }
+        }
+        let app = MobileApp(hosts: MobileHosts(defaults: defaults, tokens: tokens, clientName: "Shepherd fixture", stateCache: stateCache), appearance: appearance,
+                            push: PushManager(defaults: defaults, keychain: .memory(), isFixture: true))
+        self.app = app
+        if environment["FIXTURE_RESTORED"] == "1", FixtureWindows.shared.frameWidth == nil {
+            // A returning launch: the window is where the last one left it before anything is drawn, the hosts not yet asked.
+            app.navigator.layout = UIScreen.main.bounds.width >= 600 ? .pad : .phone
+            restored = true
+            apply(screen, to: app)
+        }
+    }
+
+    /// Where the screen's routes put the navigator.
+    private func apply(_ screen: FixtureScreen, to app: MobileApp) {
+        app.navigator.tab = screen.tab
+        screen.setup?()
+        for route in screen.routes { app.navigator.open(route) }
+        if let presented = screen.presented { app.navigator.present(presented) }
     }
 
     func run() async {
@@ -273,10 +344,7 @@ final class FixtureRunner {
         await FixtureWindows.wait("expected online hosts connected", seconds: 10) {
             online.allSatisfy { app.hosts.host($0)?.phase.isConnected == true }
         }
-        app.navigator.tab = screen.tab
-        screen.setup?()
-        for route in screen.routes { app.navigator.open(route) }
-        if let presented = screen.presented { app.navigator.present(presented) }
+        if !restored { apply(screen, to: app) }
         if environment["FIXTURE_SIDEBAR"] == "shown" { app.navigator.padColumns = .all }
         if let ref = app.navigator.selectedThread, online.contains(ref.host) {
             let store = app.threads.store(for: ref)
@@ -290,6 +358,65 @@ final class FixtureRunner {
         }
         print("FIXTURE READY \(screen.name)")
         fflush(stdout)
+        await autopilot(app)
     }
 
+    /// FIXTURE_AUTOPILOT drives the thread's side pane itself, as taps on its buttons do, logging each change's wall-clock time to
+    /// FIXTURE_AUTOPILOT_LOG: motion with nothing else touching the app (run-ui-flows.sh).
+    ///   pane:<count>:<interval>:<first delay>   opens and closes the pane
+    ///   tabs:<count>:<interval>:<first delay>   opens it, then shows each tab in turn
+    ///   attach:<count>:<interval>:<first delay> attaches an image to the open thread's composer (the system's picker is another process)
+    private func autopilot(_ app: MobileApp) async {
+        // width:<count>:<interval>:<first delay>, the widths cycling through FIXTURE_AUTOPILOT_WIDTHS (comma separated points)
+        let plan = (environment["FIXTURE_AUTOPILOT"] ?? "").split(separator: ":").map(String.init)
+        guard plan.count == 4, let count = Int(plan[1]), let interval = Double(plan[2]), let first = Double(plan[3]),
+              let path = environment["FIXTURE_AUTOPILOT_LOG"] else { return }
+        func log(_ what: String) {
+            let line = "\(Date().timeIntervalSince1970) \(what)\n"
+            if let handle = FileHandle(forWritingAtPath: path) {
+                handle.seekToEndOfFile()
+                handle.write(Data(line.utf8))
+                try? handle.close()
+            } else {
+                try? line.write(toFile: path, atomically: false, encoding: .utf8)
+            }
+        }
+        let pane = app.navigator.sidePane
+        try? await Task.sleep(for: .seconds(first))
+        switch plan[0] {
+        case "pane":
+            for _ in 0..<count {
+                withSHAnimation(.pane) { pane.isOpen.toggle() }
+                log(pane.isOpen ? "open" : "closed")
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        case "width":
+            let widths = (environment["FIXTURE_AUTOPILOT_WIDTHS"] ?? "").split(separator: ",").compactMap { Double($0) }
+            guard !widths.isEmpty else { return }
+            for index in 0..<count {
+                let width = widths[index % widths.count]
+                FixtureWindows.shared.frameWidth = CGFloat(width)
+                log("\(Int(width))")
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        case "tabs":
+            withSHAnimation(.pane) { pane.isOpen = true }
+            try? await Task.sleep(for: .seconds(interval))
+            let tabs = PadSidePaneTab.allCases
+            for index in 0..<count {
+                let tab = tabs[(index + 1) % tabs.count]
+                pane.show(tab)
+                log(tab.rawValue)
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        case "attach":
+            guard let ref = app.navigator.selectedThread else { return }
+            for index in 0..<count {
+                log("attach")
+                await ComposerStates.shared.state(for: ref).attach([(ThreadFixtures.image(), "flow-\(index + 1).png")])
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        default: return
+        }
+    }
 }

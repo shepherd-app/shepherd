@@ -275,6 +275,18 @@ struct DesignReferenceThreadTests {
                 "a reference already in the words is left as it was")
     }
 
+    @Test func pastedTextGivesUpItsReferencesAndReadsTheDraftOnlyForThem() throws {
+        let reference = try #require(DesignReference(designID: Self.checkout, board: Self.a, element: Self.card, revision: 23))
+        var reads = 0
+        func existing(_ words: String) -> () -> String { { reads += 1; return words } }
+        let pasted = try #require(ComposerReferencePaste.extract(pasting: "this \(reference.string)  please", into: existing("Build")))
+        #expect(pasted.references == [reference] && pasted.text == "this please" && reads == 1)
+        reads = 0
+        #expect(ComposerReferencePaste.extract(pasting: "Plain words pasted in", into: existing("x")) == nil && reads == 0, "plain text never reads the draft")
+        #expect(ComposerReferencePaste.extract(pasting: reference.string, into: existing("see " + reference.string)) == nil,
+                "a reference the words already hold is left as it was")
+    }
+
     /// A paste is told from a keystroke by the Characters it added, whatever their bytes: a
     /// reference over a selection of wide text is a paste, a flag and a space over a letter is not.
     @Test func aPasteIsTheCharactersItAdded() throws {
@@ -304,7 +316,7 @@ struct DesignReferenceThreadTests {
         #expect(DesignReferenceChips.crumbs(page) == ["Checkout", "Page · Checkout flow"])
         #expect(DesignReferenceChips.crumbs(label: "Checkout › A · Funnel first › button “Pay”") == ["Checkout", "A · Funnel first", "button “Pay”"])
         #expect(DesignReferenceChips.state(.current) == .current)
-        #expect(DesignReferenceChips.state(.updatedSince(latest: 26, changes: [])) == .updated("updated since · now v26"))
+        #expect(DesignReferenceChips.state(.updatedSince(latest: 26, changes: [])) == .updated("updated since, now v26"))
         #expect(DesignReferenceChips.state(.deleted) == .deleted("design deleted · the copy sent here is kept"))
         #expect(DesignReferenceChips.changes(.updatedSince(latest: 26, changes: ["padding 24px → 20px"]), version: 23)
             == SHReferenceChanges(title: "Changed since v23 · now v26", lines: ["padding 24px → 20px"]))

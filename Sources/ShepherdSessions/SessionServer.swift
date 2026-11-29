@@ -200,6 +200,9 @@ public final class SessionServer: @unchecked Sendable {
         var unauthenticatedFleetRequests = 0
         /// Terminals whose PTY is not read until this local app catches up (`localOutputHighWaterMark`).
         var heldOutput: Set<SessionID> = []
+        /// Terminals this local app's own parser cannot take more of (`RemoteRequest.terminalFlow`):
+        /// not read until it says it can, or detaches, or is gone.
+        var pausedByClient: Set<SessionID> = []
         /// What this local app is writing for the person and has not closed (`changesWriteBegan`);
         /// the Changes engine closes them when the app's connection does.
         var personWrites: Set<UUID> = []
@@ -1302,6 +1305,10 @@ public final class SessionServer: @unchecked Sendable {
             return (local.map(\.queuedReplyBytes).max() ?? 0, local.map(\.heldOutput.count).max() ?? 0)
         }
     }
+    /// Tests only: the terminals this Mac's app asked the host to stop reading (`terminalFlow`), the most of any.
+    var localAppPausedTerminals: Int {
+        queue.sync { clients.values.filter(\.isLocal).map(\.pausedByClient.count).max() ?? 0 }
+    }
     /// Tests only: the remote clients connected now, the local app's included.
     var remoteClientCount: Int { queue.sync { clients.values.filter(\.isRemote).count } }
     /// Tests only: the tunnel limits (per client and per host, idle and connect times, the backlog
@@ -1339,6 +1346,7 @@ public final class SessionServer: @unchecked Sendable {
             .filter { client.fleetDeviceID == nil || FleetAccess.device.isOffered($0) }
             .filter { $0 != RemoteProtocol.pushNotificationsCapability || client.isLocal || client.fleetDeviceID != nil }
             + (client.isLocal ? [RemoteProtocol.localCapability, RemoteProtocol.changesWritesCapability] : [])
+            + (client.isLocal && client.clientCapabilities.contains(RemoteProtocol.terminalFlowCapability) ? [RemoteProtocol.terminalFlowCapability] : [])
             + (client.isLocal && onDrainRequest != nil ? [RemoteProtocol.hostDrainCapability] : [])
     }
 
@@ -3399,6 +3407,11 @@ public final class SessionServer: @unchecked Sendable {
         queue.sync { for client in Array(clients.values) where client.isLocal { disconnect(client, reason: "dropped") } }
     }
 
+    /// Stops listening on `host.sock` and drops the app's connections, as a host that is going away does (tests).
+    func stopLocalListener() {
+        queue.sync { stopLocalListenerOnQueue() }
+    }
+
     private func stopLocalListenerOnQueue() {
         for client in Array(clients.values) where client.isLocal { disconnect(client, reason: "local listener stopped") }
         localAcceptSource?.cancel()
@@ -4243,6 +4256,19 @@ public final class SessionServer: @unchecked Sendable {
             remoteViewports[sessionID]?.removeValue(forKey: client.fd)
             // Remaining viewers get their space back immediately.
             applyMinViewport(sessionID: sessionID)
+            // A viewer that left no longer holds the terminal.
+            if client.pausedByClient.remove(sessionID) != nil { resumeTerminalIfUnheld(sessionID) }
+        case .terminalFlow(let sessionID, let paused):
+            // The spec refuses a client that is not this Mac's app, or did not list the capability.
+            if paused {
+                // Only a viewer holds a terminal; a pause that follows its detach is stale.
+                guard remoteAttachments[sessionID]?.contains(client.fd) == true,
+                      let pty = sessions[sessionID]?.pty else { return }
+                client.pausedByClient.insert(sessionID)
+                pty.suspendOutputReading()
+            } else if client.pausedByClient.remove(sessionID) != nil {
+                resumeTerminalIfUnheld(sessionID)
+            }
         case .input(let sessionID, let data):
             if let session = sessions[sessionID]?.pty, session.isAlive {
                 session.writeInput(data)
@@ -5579,15 +5605,24 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Reads the terminals `client` held again once it has caught up, or is gone.
-    private func releaseHeldOutput(of client: ExtensionConnection) {
-        for sessionID in client.heldOutput {
-            client.heldOutput.remove(sessionID)
-            // Another local app still behind, or the in-process renderer, keeps it paused.
-            let held = clients.values.contains { $0 !== client && $0.heldOutput.contains(sessionID) }
-            guard !held, outputStates[sessionID]?.readSuspended != true else { continue }
-            sessions[sessionID]?.pty?.resumeOutputReading()
+    /// Reads the terminals `client` held again once it has caught up, or is gone (`clientPauses`: the
+    /// ones it asked to pause too).
+    private func releaseHeldOutput(of client: ExtensionConnection, clientPauses: Bool = false) {
+        var released = client.heldOutput
+        client.heldOutput.removeAll()
+        if clientPauses {
+            released.formUnion(client.pausedByClient)
+            client.pausedByClient.removeAll()
         }
+        for sessionID in released { resumeTerminalIfUnheld(sessionID) }
+    }
+
+    /// Reads a terminal again unless a local app is behind on it or asked to pause it, or the
+    /// in-process renderer is.
+    private func resumeTerminalIfUnheld(_ sessionID: SessionID) {
+        let held = clients.values.contains { $0.heldOutput.contains(sessionID) || $0.pausedByClient.contains(sessionID) }
+        guard !held, outputStates[sessionID]?.readSuspended != true else { return }
+        sessions[sessionID]?.pty?.resumeOutputReading()
     }
 
     private func send(_ reply: RemoteReply, to client: ExtensionConnection) {
@@ -5908,7 +5943,7 @@ public final class SessionServer: @unchecked Sendable {
         client.pendingReplies.removeAll(keepingCapacity: false)
         client.pendingReplyOffset = 0
         client.queuedReplyBytes = 0
-        releaseHeldOutput(of: client)
+        releaseHeldOutput(of: client, clientPauses: true)
         if !client.isRemote { ShepherdLog.info("status extension disconnected (fd \(client.fd)): \(reason)") }
     }
 
@@ -8062,6 +8097,18 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     public func editProject(_ id: SpaceID, edit: ProjectEdit) async throws -> Space {
+        // An ordinary edit (no folder action) stages and writes off the server queue, guarded and
+        // revalidated against current state on every attempt.
+        if edit.folderAction == .none {
+            return try await commitStateOffQueue { state -> Space in
+                guard let index = state.spaces.firstIndex(where: { $0.id == id && !$0.hidden }) else {
+                    throw ProjectFileError("no_such_project", "No registered local project has that ID.")
+                }
+                let updated = try ProjectEditing.updated(state.spaces[index], edit: edit, spaces: state.spaces)
+                state.spaces[index] = updated
+                return updated
+            }
+        }
         let prepared = try await enqueue { () -> (Space, ShepherdState, [String]) in
             try self.requireStarted()
             guard !self.projectFolderOperation, edit.folderAction == .none || self.projectDirectoryRequests == 0 else {
@@ -8074,12 +8121,9 @@ public final class SessionServer: @unchecked Sendable {
             if edit.folderAction == .copy { editing.id = SpaceID(); editing.sidebarHidden = false }
             let candidates = edit.folderAction == .copy ? self.store.state.spaces + [editing] : self.store.state.spaces
             let updated = try ProjectEditing.updated(editing, edit: edit, spaces: candidates)
-            if edit.folderAction == .none {
-                if current != updated { try self.mutateState { state in state.spaces[state.spaces.firstIndex { $0.id == id }!] = updated } }
-            } else { self.projectFolderOperation = true }
+            self.projectFolderOperation = true
             return (updated, self.store.state, self.sessions.values.filter(\.isAlive).map { $0.info.cwd })
         }
-        guard edit.folderAction != .none else { return prepared.0 }
         let plan: ProjectFolderTransfer.Plan
         do {
             plan = try await Task.detached(priority: .userInitiated) {
@@ -8159,12 +8203,12 @@ public final class SessionServer: @unchecked Sendable {
     /// This Mac's own app's change to a space (`RemoteRequest.spaceAction`).
     func performSpaceAction(_ action: RemoteSpaceAction, on spaceID: SpaceID) async throws {
         // One queued step, so a change made meanwhile (a rename, Locate Folder…) is not written back over.
-        func updating(_ change: @escaping (inout Space) -> Void) async throws {
-            try await enqueue {
-                guard let index = self.store.state.spaces.firstIndex(where: { $0.id == spaceID }) else {
+        func updating(_ change: @escaping @Sendable (inout Space) -> Void) async throws {
+            try await mutateStateOffQueue { state in
+                guard let index = state.spaces.firstIndex(where: { $0.id == spaceID }) else {
                     throw SessionServerError.noSuchSpace(spaceID)
                 }
-                try self.mutateState { change(&$0.spaces[index]) }
+                change(&state.spaces[index])
             }
         }
         switch action {
@@ -8190,11 +8234,11 @@ public final class SessionServer: @unchecked Sendable {
         case .rename(let name): try await performSpaceAction(.rename(name: name), on: spaceID)
         case .setSidebarHidden(let hidden):
             // Eligibility and the write are one queued step that sets only `sidebarHidden`.
-            try await enqueue {
-                guard let index = self.store.state.spaces.firstIndex(where: { $0.id == spaceID && !$0.hidden }) else {
+            try await mutateStateOffQueue { state in
+                guard let index = state.spaces.firstIndex(where: { $0.id == spaceID && !$0.hidden }) else {
                     throw ProjectFileError("no_such_space", "That space isn't on this host.")
                 }
-                try self.mutateState { $0.spaces[index].sidebarHidden = hidden }
+                state.spaces[index].sidebarHidden = hidden
             }
         case .move(let before):
             if let before { try requireShown(before) }
@@ -8233,12 +8277,12 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     public func moveSpace(_ spaceID: SpaceID, before target: SpaceID?) async throws {
-        try await enqueue {
-            let spaces = self.store.state.spaces
+        try await mutateStateOffQueue { state in
+            let spaces = state.spaces
             guard spaces.contains(where: { $0.id == spaceID }) else { throw SessionServerError.noSuchSpace(spaceID) }
             if let target, !spaces.contains(where: { $0.id == target }) { throw SessionServerError.noSuchSpace(target) }
             guard let moved = spaces.moving(spaceID, before: target), moved != spaces else { return }
-            try self.mutateState { $0.spaces = moved }
+            state.spaces = moved
         }
     }
 
@@ -8332,26 +8376,26 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     public func updateSpace(_ space: Space) async throws {
-        try await enqueue {
-            guard let index = self.store.state.spaces.firstIndex(where: { $0.id == space.id }) else {
+        try await mutateStateOffQueue { state in
+            guard let index = state.spaces.firstIndex(where: { $0.id == space.id }) else {
                 throw SessionServerError.noSuchSpace(space.id)
             }
-            try self.mutateState { $0.spaces[index] = space }
+            state.spaces[index] = space
         }
     }
 
     public func addTab(_ tab: ShepherdCore.Tab) async throws {
-        try await enqueue {
-            guard !self.store.state.tabs.contains(where: { $0.id == tab.id }) else {
+        try await mutateStateOffQueue { state in
+            guard !state.tabs.contains(where: { $0.id == tab.id }) else {
                 throw SessionServerError.conflict("tab \(tab.id) already exists")
             }
             guard let spaceID = tab.spaceID else {
                 throw SessionServerError.conflict("tab \(tab.id) belongs to no space")
             }
-            guard self.store.state.spaces.contains(where: { $0.id == spaceID }) else {
+            guard state.spaces.contains(where: { $0.id == spaceID }) else {
                 throw SessionServerError.noSuchSpace(spaceID)
             }
-            try self.mutateState { $0.tabs.append(tab) }
+            state.tabs.append(tab)
         }
     }
 
@@ -8379,19 +8423,19 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     public func addAgent(_ agent: Agent) async throws {
-        try await enqueue {
+        try await mutateStateOffQueue { state in
             try self.validateProjectAgentCreation(agent)
             try self.validateExecutionAgentCreation(agent)
-            guard !self.store.state.agents.contains(where: { $0.id == agent.id }) else {
+            guard !state.agents.contains(where: { $0.id == agent.id }) else {
                 throw SessionServerError.conflict("agent \(agent.id) already exists")
             }
-            guard self.store.state.spaces.contains(where: { $0.id == agent.spaceID }) else {
+            guard state.spaces.contains(where: { $0.id == agent.spaceID }) else {
                 throw SessionServerError.noSuchSpace(agent.spaceID)
             }
-            guard self.store.state.tabs.contains(where: { $0.id == agent.tabID }) else {
+            guard state.tabs.contains(where: { $0.id == agent.tabID }) else {
                 throw SessionServerError.noSuchTab(agent.tabID)
             }
-            try self.mutateState { $0.agents.append(agent) }
+            state.agents.append(agent)
         }
     }
 
@@ -8399,16 +8443,16 @@ public final class SessionServer: @unchecked Sendable {
     /// observers from seeing an orphan tab and gives the GUI one canonical
     /// snapshot to adopt instead of racing two mutation broadcasts.
     public func addAgent(_ agent: Agent, withTab tab: ShepherdCore.Tab) async throws {
-        try await enqueue {
+        try await mutateStateOffQueue { state in
             try self.validateProjectAgentCreation(agent)
             try self.validateExecutionAgentCreation(agent, tab: tab)
-            guard !self.store.state.agents.contains(where: { $0.id == agent.id }) else {
+            guard !state.agents.contains(where: { $0.id == agent.id }) else {
                 throw SessionServerError.conflict("agent \(agent.id) already exists")
             }
-            guard !self.store.state.tabs.contains(where: { $0.id == tab.id }) else {
+            guard !state.tabs.contains(where: { $0.id == tab.id }) else {
                 throw SessionServerError.conflict("tab \(tab.id) already exists")
             }
-            guard self.store.state.spaces.contains(where: { $0.id == agent.spaceID }) else {
+            guard state.spaces.contains(where: { $0.id == agent.spaceID }) else {
                 throw SessionServerError.noSuchSpace(agent.spaceID)
             }
             guard agent.tabID == tab.id else {
@@ -8417,10 +8461,8 @@ public final class SessionServer: @unchecked Sendable {
             guard agent.spaceID == tab.spaceID else {
                 throw SessionServerError.conflict("agent and tab belong to different spaces")
             }
-            try self.mutateState {
-                $0.tabs.append(tab)
-                $0.agents.append(agent)
-            }
+            state.tabs.append(tab)
+            state.agents.append(agent)
         }
     }
 
@@ -9067,28 +9109,31 @@ public final class SessionServer: @unchecked Sendable {
     /// Internal storage and a private working folder for a thread with no user space.
     /// Keeping a backing space preserves existing state and remote-client layout contracts.
     public func standaloneThreadFolder(for agentID: AgentID) async throws -> (spaceID: SpaceID, directory: String) {
-        try await enqueue {
+        let (root, folder) = try await enqueue { () -> (URL, URL) in
             guard UUID(uuidString: agentID.rawValue) != nil else { throw CocoaError(.fileWriteInvalidFileName) }
             let root = self.store.url.deletingLastPathComponent().appendingPathComponent("threads", isDirectory: true)
             let folder = root.appendingPathComponent(agentID.rawValue, isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            if let space = self.store.state.spaces.first(where: \.holdsThreads) {
-                return (space.id, folder.path)
-            }
-            let space = Space(name: "No space", path: root.path, hidden: true, holdsThreads: true)
-            try self.mutateState { $0.spaces.append(space) }
-            return (space.id, folder.path)
+            return (root, folder)
         }
+        // Made once, so every retry of the staged write proposes the same space.
+        let fresh = Space(name: "No space", path: root.path, hidden: true, holdsThreads: true)
+        let id = try await commitStateOffQueue { state -> SpaceID in
+            if let space = state.spaces.first(where: \.holdsThreads) { return space.id }
+            state.spaces.append(fresh)
+            return fresh.id
+        }
+        return (id, folder.path)
     }
 
     /// The reserved hidden space design agents live in (`Space.designs()`), made on first use.
     /// Never listed as a project, and never touched by deleting or reordering a space.
     public func designsSpaceID() async throws -> SpaceID {
-        try await enqueue {
-            if let existing = self.store.state.designsSpace { return existing.id }
-            let space = Space.designs()
-            try self.mutateState { $0.spaces.append(space) }
-            return space.id
+        let fresh = Space.designs()
+        return try await commitStateOffQueue { state -> SpaceID in
+            if let existing = state.designsSpace { return existing.id }
+            state.spaces.append(fresh)
+            return fresh.id
         }
     }
 

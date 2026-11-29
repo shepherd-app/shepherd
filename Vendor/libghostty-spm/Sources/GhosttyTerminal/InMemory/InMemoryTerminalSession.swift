@@ -84,6 +84,14 @@ public final class InMemoryTerminalSession: @unchecked Sendable {
         TerminalDebugLog.log(.lifecycle, "in-memory session surface=nil matched")
     }
 
+    /// Frees a cleared or replaced surface through `release`, on the main thread, once no
+    /// operation of this session uses it; never waits. Returns whether `release` ran already.
+    @MainActor
+    @discardableResult
+    func retireSurface(_ surface: ghostty_surface_t, release: @escaping @MainActor () -> Void) -> Bool {
+        surfaceAccess.retire(surface, release: release)
+    }
+
     var currentSurface: ghostty_surface_t? {
         surfaceAccess.currentSurface
     }

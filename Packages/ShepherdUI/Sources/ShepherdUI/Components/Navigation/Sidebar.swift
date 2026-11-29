@@ -4,12 +4,13 @@ import SwiftUI
 /// a 1px shine along its top and a soft shadow, holding the 44pt top bar (room for the window
 /// controls, then Hide sidebar and Search; it drags the window), the destinations and lists, and
 /// the 44pt footer. The caller insets it from the window.
-public struct SHSidebar<Content: View, Footer: View>: View {
-    let topBar: SHSidebarTopBar
+public struct SHSidebar<TopBar: View, Content: View, Footer: View>: View {
+    let topBar: TopBar
     @ViewBuilder let content: () -> Content
     @ViewBuilder let footer: () -> Footer
 
-    public init(topBar: SHSidebarTopBar, @ViewBuilder content: @escaping () -> Content,
+    /// `topBar` is the Mac's `SHSidebarTopBar`, or the touch client's own bar of the same height.
+    public init(topBar: TopBar, @ViewBuilder content: @escaping () -> Content,
                 @ViewBuilder footer: @escaping () -> Footer) {
         self.topBar = topBar
         self.content = content
@@ -31,12 +32,18 @@ extension View {
     /// The boards' glass panel (`.side`): `bgGlass` in a 14pt rounded rectangle, a 1px `lineSubtle`
     /// border, a 1px shine inside its top edge, and the far `lift` shadow (light only). No live
     /// blur: nothing scrolls behind the sidebar, so the fill alone looks the same and costs nothing.
-    public func shGlassPanel(radius: CGFloat = SH.Radius.xl) -> some View {
+    public func shGlassPanel(radius: CGFloat = SHSidebarMetrics.panelRadius) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         return clipShape(shape)
             .background {
+                #if os(macOS)
+                // From a path set at layout, so dragging the sidebar's edge draws no shadow offscreen.
+                SHShadowFill(shape: shape, fill: .sh.bgGlass,
+                             shadows: [SHShadowSpec(color: .sh.liftFar, radius: SHSidebarMetrics.panelShadowRadius, y: SHSidebarMetrics.panelShadowOffset)])
+                #else
                 shape.fill(Color.sh.bgGlass)
                     .shadow(color: .sh.liftFar, radius: SHSidebarMetrics.panelShadowRadius, y: SHSidebarMetrics.panelShadowOffset)
+                #endif
             }
             .overlay {
                 shape.strokeBorder(Color.sh.glassShine, lineWidth: 1)
@@ -48,7 +55,7 @@ extension View {
 }
 
 extension SHSidebar where Footer == EmptyView {
-    public init(topBar: SHSidebarTopBar, @ViewBuilder content: @escaping () -> Content) {
+    public init(topBar: TopBar, @ViewBuilder content: @escaping () -> Content) {
         self.init(topBar: topBar, content: content, footer: { EmptyView() })
     }
 }
@@ -57,6 +64,12 @@ extension SHSidebar where Footer == EmptyView {
 public enum SHSidebarMetrics {
     /// The panel sits this far in from the window's leading, top and bottom edges.
     public static let panelInset: CGFloat = 8
+    /// The panel's corner: 14pt on the Mac, the touch boards' 20pt.
+    #if os(iOS)
+    public static let panelRadius: CGFloat = touchPanelRadius
+    #else
+    public static let panelRadius: CGFloat = SH.Radius.xl
+    #endif
     /// The panel's soft shadow (the boards' 0 6 20).
     public static let panelShadowRadius: CGFloat = 10
     public static let panelShadowOffset: CGFloat = 6
@@ -69,7 +82,13 @@ public enum SHSidebarMetrics {
     public static let topBarTrailing: CGFloat = 10
     /// The destinations and lists sit 8pt in from the column's sides, rows 1pt apart.
     public static let listInset: CGFloat = 8
-    public static let rowSpacing: CGFloat = 1
+    #if os(iOS)
+    /// The touch boards' rows follow one another (DuoOpenOverview, iPadSidebar).
+    public static let rowSpacing: CGFloat = 0
+    #else
+    /// The Mac's follow one another too: the boards' nav rows are 28pt apart.
+    public static let rowSpacing: CGFloat = 0
+    #endif
     /// The destinations' stack is padded 2pt above and below.
     public static let destinationsPadding: CGFloat = 2
     /// A destination is as tall as a list row.
@@ -83,7 +102,11 @@ public enum SHSidebarMetrics {
     /// The footer's buttons.
     public static let footerAvatar: CGFloat = 28
     /// The footer line: 44pt, padded 16 before and 10 after.
+    #if os(iOS)
+    public static let footerHeight: CGFloat = touchBarHeight
+    #else
     public static let footerHeight: CGFloat = 44
+    #endif
     public static let footerLeading: CGFloat = 16
     public static let footerGlyph: CGFloat = 16
     /// A row with a second line is padded this much above and below, at least 38pt tall.
@@ -93,6 +116,46 @@ public enum SHSidebarMetrics {
     public static let sentLeading: CGFloat = 26
     /// The trailing reason a Needs you row shows ("retention?") is cut to this many characters.
     public static let reasonLength = 14
+
+    /// The touch boards' measures (DuoOpenOverview, iPadSidebar): rows 40pt tall, a section's header 34pt with its text 22pt under a 12pt
+    /// margin, the top bar and the footer 52pt, the top bar's buttons 40pt, the card's corner 20pt.
+    public static let touchRowHeight: CGFloat = 40
+    public static let touchHeaderTop: CGFloat = 12
+    public static let touchHeaderText: CGFloat = 22
+    public static let touchBarHeight: CGFloat = 52
+    public static let touchBarButton: CGFloat = 40
+    public static let touchPanelRadius: CGFloat = 20
+    /// The touch footer's side inset and its gear's slot.
+    public static let touchFooterInset: CGFloat = 18
+    public static let touchFooterGlyph: CGFloat = 18
+
+    /// The iPad board's roomier list (iPadSidebar): destinations 42pt, thread rows 38pt, a section's header 18pt under the row above and
+    /// 4pt over the one below. Set by the iPad's sidebar (`shSidebarRoomy`); the Mac and the iPhone Duo keep the measures above.
+    public static let padDestinationHeight: CGFloat = 42
+    public static let padRowHeight: CGFloat = 38
+    public static let padHeaderTop: CGFloat = 18
+    /// The iPad board's rows sit 11pt in from the card's edge (iPadSidebar: the list's 10pt and the card's 1pt line), 282 wide in 304.
+    public static let padListInset: CGFloat = 11
+
+    /// A row's height: the density's; on a touch screen the boards' 40pt.
+    @MainActor public static func rowHeight(_ density: SHDensity) -> CGFloat {
+        #if os(iOS)
+        touchRowHeight
+        #else
+        density.rowHeight
+        #endif
+    }
+}
+
+private struct SHSidebarRoomyKey: EnvironmentKey { static let defaultValue = false }
+
+extension EnvironmentValues {
+    /// The sidebar takes the iPad board's row heights and header margin (`SHSidebarMetrics.padRowHeight`), and sets the open thread's name
+    /// as any other row's, as iPadSidebar does.
+    public var shSidebarRoomy: Bool {
+        get { self[SHSidebarRoomyKey.self] }
+        set { self[SHSidebarRoomyKey.self] = newValue }
+    }
 }
 
 /// The measures that change with the row density: Standard is the boards' value, Compact the
@@ -102,7 +165,13 @@ extension SHDensity {
     public var sidebarRowPadding: CGFloat { self == .compact ? SH.Space.s : SH.Space.m }
     public var sidebarRowGap: CGFloat { self == .compact ? SH.Space.s : SH.Space.m }
     /// A section header's top margin.
-    public var sidebarHeaderTop: CGFloat { self == .compact ? SH.Space.m : 10 }
+    public var sidebarHeaderTop: CGFloat {
+        #if os(iOS)
+        SHSidebarMetrics.touchHeaderTop
+        #else
+        self == .compact ? SH.Space.m : 10
+        #endif
+    }
     /// A destination's title and icon.
     @MainActor public var destinationFont: Font { self == .compact ? .shSans(12) : .sh(.ui) }
     @MainActor public func destinationFont(weight: Font.Weight) -> Font {
@@ -112,7 +181,7 @@ extension SHDensity {
     /// A list row's glyph (an automation's bolt).
     public var rowGlyph: CGFloat { self == .compact ? 11 : 13 }
     /// A destination's height at the current density scale.
-    @MainActor public var destinationHeight: CGFloat { rowHeight + SHSidebarMetrics.destinationExtra }
+    @MainActor public var destinationHeight: CGFloat { SHSidebarMetrics.rowHeight(self) + SHSidebarMetrics.destinationExtra }
 }
 
 // MARK: Top bar
@@ -188,6 +257,8 @@ public struct SHSidebarDestination: View, Equatable {
     let trailing: Trailing
     let action: () -> Void
     @Environment(\.shDensity) private var density
+    @Environment(\.shSidebarRoomy) private var roomy
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var hovering = false
 
     /// `child` indents one of More's rows.
@@ -214,13 +285,14 @@ public struct SHSidebarDestination: View, Equatable {
                 Text(title)
                     .font(density.destinationFont(weight: .regular))
                     .foregroundStyle(.sh.textPrimary)
-                    .lineLimit(1)
+                    // From the accessibility sizes the name wraps rather than losing its end to the chord beside it.
+                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 Spacer(minLength: SH.Space.xs)
                 trailingView
             }
             .padding(.leading, child ? SHSidebarMetrics.destinationChildLeading : density.sidebarRowPadding)
             .padding(.trailing, density.sidebarRowPadding)
-            .frame(maxWidth: .infinity, minHeight: density.destinationHeight, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: roomy ? SHSidebarMetrics.padDestinationHeight : density.destinationHeight, alignment: .leading)
             .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
             .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
         }
@@ -286,6 +358,7 @@ public struct SHSidebarSection: View, Equatable {
 
     let kind: Kind
     @Environment(\.shDensity) private var density
+    @Environment(\.shSidebarRoomy) private var roomy
 
     public init(_ kind: Kind) { self.kind = kind }
 
@@ -315,7 +388,7 @@ public struct SHSidebarSection: View, Equatable {
                 EmptyView()
             }
         }
-        .padding(EdgeInsets(top: density.sidebarHeaderTop, leading: density.sidebarRowPadding, bottom: SH.Space.xs,
+        .padding(EdgeInsets(top: roomy ? SHSidebarMetrics.padHeaderTop : density.sidebarHeaderTop, leading: density.sidebarRowPadding, bottom: SH.Space.xs,
                             trailing: density.sidebarRowPadding))
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
@@ -426,6 +499,8 @@ public struct SHSidebarRow: View, Equatable {
     let fold: Fold?
     let unseen: Bool
     @Environment(\.shDensity) private var density
+    @Environment(\.shSidebarRoomy) private var roomy
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var hovering = false
 
     /// `nested` is a thread inside a project of the project tree: its title sits under the
@@ -462,31 +537,48 @@ public struct SHSidebarRow: View, Equatable {
             && a.subtitle == b.subtitle && a.fold == b.fold && a.unseen == b.unseen
     }
 
+    /// The goal glyph, the badge and the accessory at a row's trailing end (under its title from the accessibility sizes).
+    @ViewBuilder private var accessories: some View {
+        if hasGoal { SHGoalGlyph().foregroundStyle(Color.sh.textTertiary) }
+        if let badge {
+            Text(badge.text).font(.sh(.caption)).foregroundStyle(badge.color).monospacedDigit().lineLimit(1).fixedSize()
+                .shAnimation(.content, value: badge)
+        }
+        SHSidebarAccessoryView(accessory: accessory)
+            .shAnimation(.content, value: accessory.motionKey)
+    }
+
+    /// The touch boards set the open thread's name in semibold (DuoOpenThread's `.sel .t`).
+    private var boldsWhenSelected: Bool {
+        #if os(iOS)
+        selected && !roomy
+        #else
+        false
+        #endif
+    }
+
     public var body: some View {
         let _ = SHRenderProbe.tick("sidebar.row")
         // A status report, a settled name, or ⌘ held changes one part in place (`.content`);
         // selection is not animated here, so it lands at once.
+        let stacked = typeSize.isAccessibilitySize
         HStack(spacing: density.sidebarRowGap) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
-                    .font(density.rowTitleFont(weight: unseen ? .semibold : .regular))
+                    .font(density.rowTitleFont(weight: unseen || boldsWhenSelected ? .semibold : .regular))
                     .foregroundStyle(.sh.textPrimary)
-                    .lineLimit(1)
+                    // From the accessibility sizes the title wraps and its accessory goes under it, so neither is cut.
+                    .lineLimit(stacked ? 3 : 1)
                     .truncationMode(.tail)
                     .shContentTransition(.crossFade)
                     .shAnimation(.content, value: title)
                 if let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
+                if stacked { HStack(spacing: density.sidebarRowGap) { accessories } }
             }
             Spacer(minLength: SH.Space.xs)
-            if hasGoal { SHGoalGlyph().foregroundStyle(Color.sh.textTertiary) }
-            if let badge {
-                Text(badge.text).font(.sh(.caption)).foregroundStyle(badge.color).monospacedDigit().lineLimit(1).fixedSize()
-                    .shAnimation(.content, value: badge)
-            }
-            SHSidebarAccessoryView(accessory: accessory)
-                .shAnimation(.content, value: accessory.motionKey)
+            if !stacked { accessories }
             // An open sender's chevron shows while the pointer is over it, so its title keeps its room.
-            if let fold, !fold.open || hovering {
+            if let fold, !fold.open || hovering || SHPlatform.showsHoverDetails {
                 Button(action: fold.toggle) {
                     SHTurningChevron(isOpen: fold.open)
                         .font(.sh(.micro, weight: .semibold))
@@ -501,7 +593,7 @@ public struct SHSidebarRow: View, Equatable {
         .padding(.leading, nested ? density.treeChildLeading : elbow ? SHSidebarMetrics.sentLeading : density.sidebarRowPadding)
         .padding(.trailing, density.sidebarRowPadding)
         .padding(.vertical, subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
-        .frame(maxWidth: .infinity, minHeight: subtitle == nil ? density.rowHeight : SHSidebarMetrics.subtitleRowHeight,
+        .frame(maxWidth: .infinity, minHeight: subtitle == nil ? (roomy ? SHSidebarMetrics.padRowHeight : SHSidebarMetrics.rowHeight(density)) : SHSidebarMetrics.subtitleRowHeight,
                alignment: subtitle == nil ? .leading : .topLeading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
@@ -587,7 +679,11 @@ private struct SHSidebarAccessoryView: View {
             // The boards draw nothing after a working thread: its section already says it works.
             EmptyView()
         case .reason(let text):
+            #if os(iOS)
+            word(text, color: .sh.lanternText)
+            #else
             word(text, color: .sh.textSecondary)
+            #endif
         case .elapsed(let since):
             TimelineView(SHElapsedSchedule(start: since, aligned: true, paused: motionPaused)) { context in
                 let _ = SHRenderProbe.tick("sidebar.clock")
@@ -599,7 +695,11 @@ private struct SHSidebarAccessoryView: View {
                 word(SHDuration.text(max(0, context.date.timeIntervalSince(since)))).monospacedDigit()
             }
         case .text(let text, let tone):
+            #if os(iOS)
+            word(text, color: tone == .attention ? .sh.lanternText : .sh.textTertiary)
+            #else
             word(text, color: tone == .attention ? .sh.textSecondary : .sh.textTertiary)
+            #endif
         case .tag(let name):
             word(name)
         case .shortcut(let text):
@@ -625,9 +725,13 @@ public struct SHSidebarFooter: View, Equatable {
     let updateVersion: String?
     let settings: () -> Void
     let update: () -> Void
+    /// The detail line as a button (the iPhone and iPad's Fleet line opens Fleet); the Mac's is plain text.
+    let openDetail: (() -> Void)?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(name: String, detail: String, settingsShortcut: String? = nil, updateVersion: String? = nil,
-                settings: @escaping () -> Void, update: @escaping () -> Void = {}) {
+                openDetail: (() -> Void)? = nil, settings: @escaping () -> Void, update: @escaping () -> Void = {}) {
+        self.openDetail = openDetail
         self.name = name
         self.detail = detail
         self.settingsShortcut = settingsShortcut
@@ -646,14 +750,23 @@ public struct SHSidebarFooter: View, Equatable {
     }
 
     public var body: some View {
+        #if os(iOS)
+        // The touch boards' footer (DuoOpenOverview, iPadSidebar): Settings leads, the Fleet line ends it. Where the two do not fit on one
+        // line (a large text size, the iPhone Duo's narrow card) the Fleet line goes under Settings, each whole.
+        ViewThatFits(in: .horizontal) {
+            touchFooter(stacked: false)
+            touchFooter(stacked: true)
+        }
+        #else
         HStack(spacing: SH.Space.m) {
-            Image(systemName: "desktopcomputer")
-                .font(.system(size: SHSidebarMetrics.footerGlyph - 2))
-                .foregroundStyle(.sh.textSecondary)
-                .frame(width: SHSidebarMetrics.footerGlyph)
-                .accessibilityHidden(true)
-            Text(detail).font(.sh(.caption)).foregroundStyle(.sh.textSecondary).lineLimit(1)
-                .accessibilityLabel("\(name), \(detail)")
+            if detail.isEmpty {
+                EmptyView()
+            } else if let openDetail {
+                Button(action: openDetail) { line }
+                    .buttonStyle(.plain)
+            } else {
+                line
+            }
             Spacer(minLength: 0)
             if let updateVersion {
                 SHUpdateButton(version: updateVersion, action: update)
@@ -667,11 +780,68 @@ public struct SHSidebarFooter: View, Equatable {
         .padding(.leading, SHSidebarMetrics.footerLeading)
         .padding(.trailing, SHSidebarMetrics.topBarTrailing)
         .frame(height: SHSidebarMetrics.footerHeight)
+        #endif
     }
 }
 
-/// An update is ready (UpdateFooterStates, UpdateButton): `square.and.arrow.down` in lantern text, on the
-/// lantern tint when hovered, in the footer gear's 26pt place. It stands in for the gear in `SHSidebarFooter`
+extension SHSidebarFooter {
+    @ViewBuilder fileprivate func touchFooter(stacked: Bool) -> some View {
+        #if os(iOS)
+        let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0)) : AnyLayout(HStackLayout(spacing: SH.Space.l))
+        layout {
+            if let updateVersion {
+                SHUpdateButton(version: updateVersion, action: update)
+            } else {
+                Button(action: settings) {
+                    HStack(spacing: SH.Space.l) {
+                        Image(systemName: "gearshape")
+                            .font(.system(size: SHSidebarMetrics.touchFooterGlyph))
+                            .foregroundStyle(.sh.textSecondary)
+                            .frame(width: SHSidebarMetrics.touchFooterGlyph)
+                        Text("Settings").font(.sh(.ui)).foregroundStyle(.sh.textPrimary).lineLimit(1)
+                    }
+                    .frame(minHeight: SHSidebarMetrics.footerHeight)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Settings")
+            }
+            if !stacked { Spacer(minLength: SH.Space.m) }
+            if detail.isEmpty {
+                EmptyView()
+            } else if let openDetail {
+                Button(action: openDetail) { line }
+                    .buttonStyle(.plain)
+            } else {
+                line
+            }
+        }
+        .padding(.horizontal, SHSidebarMetrics.touchFooterInset)
+        .frame(maxWidth: stacked ? .infinity : nil, minHeight: SHSidebarMetrics.footerHeight, alignment: .leading)
+        .frame(height: stacked ? nil : SHSidebarMetrics.footerHeight)
+        #endif
+    }
+}
+
+extension SHSidebarFooter {
+    /// The Mac glyph and the detail words.
+    @ViewBuilder fileprivate var line: some View {
+        HStack(spacing: SH.Space.m) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: SHSidebarMetrics.footerGlyph - 2))
+                .foregroundStyle(.sh.textSecondary)
+                .frame(width: SHSidebarMetrics.footerGlyph)
+                .accessibilityHidden(true)
+            Text(detail).font(.sh(.caption)).foregroundStyle(.sh.textSecondary).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                .accessibilityLabel(name.isEmpty ? detail : "\(name), \(detail)")
+        }
+        .frame(minHeight: SHSidebarMetrics.footerHeight)
+        .contentShape(Rectangle())
+    }
+}
+
+/// An update is ready (UpdateFooterStates, UpdateButton): `square.and.arrow.down` in the attention orange, on the
+/// hover fill when hovered, in the footer gear's 28pt place. It stands in for the gear in `SHSidebarFooter`
 /// and the Fleet corner; the action brings up the update.
 public struct SHUpdateButton: View {
     let version: String
@@ -684,7 +854,7 @@ public struct SHUpdateButton: View {
 
     public var body: some View {
         Button(action: action) { Image(systemName: "square.and.arrow.down") }
-            .buttonStyle(.shIcon(size: SHSidebarMetrics.footerAvatar, tint: .sh.lanternText, hoverFill: .sh.lanternTint))
+            .buttonStyle(.shIcon(size: SHSidebarMetrics.footerAvatar, tint: .sh.lantern))
             .shHelp("Update to \(version)…")
             .accessibilityLabel("Update Shepherd to \(version)")
     }

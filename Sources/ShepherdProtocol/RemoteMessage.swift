@@ -55,7 +55,7 @@ public enum RemoteProtocol {
     /// And it answers what a background host's agent asks of Shepherd's window (`AppRelayJob`),
     /// which a host asks only of a local client that lists it.
     public static let appRelayCapability = Capability.appRelay.rawValue
-    public static let clientCapabilities = [nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability]
+    public static let clientCapabilities = [nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability]
     public static let version = 1
     /// A host's final reply to a `hello` whose token it refused; it closes the connection after.
     public static let unauthorizedCode = "unauthorized"
@@ -211,6 +211,12 @@ public enum RemoteProtocol {
     /// Offered only on the local socket: the host takes `RemoteRequest.drain`, from an app newer
     /// than it. Older hosts leave it off and drain once they see the new bundle.
     public static let hostDrainCapability = Capability.hostDrain.rawValue
+    /// Offered only on the local socket, to a client that lists it in `hello`: the host takes
+    /// `RemoteRequest.terminalFlow`. This Mac's app keeps reading its socket while a terminal's
+    /// parser is behind and tells the host which terminals to stop reading instead, so a reply
+    /// never waits behind a terminal that cannot take more. Without it the client leaves its
+    /// socket unread at its backlog limit, as before.
+    public static let terminalFlowCapability = Capability.terminalFlow.rawValue
     /// A client capability, from this Mac's own app only: it shows its background host's threads
     /// as its own and posts their turns' and questions' banners itself, so the host doesn't.
     public static let localThreadsCapability = Capability.localThreads.rawValue
@@ -949,6 +955,12 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     case attach(id: Int, sessionID: SessionID, cols: Int, rows: Int, viewportGeneration: UInt64)
     /// Stop streaming a session's output to this client.
     case detach(sessionID: SessionID)
+    /// Local clients only (`terminalFlowCapability`): the app's terminal for `sessionID` cannot take
+    /// more output (`paused: true`) or can again. The host stops reading that terminal's PTY, or
+    /// reads it again once no client holds it; output already written still arrives, and nothing
+    /// is dropped. Nothing answers it. A paused terminal is released when the client detaches from
+    /// it or disconnects.
+    case terminalFlow(sessionID: SessionID, paused: Bool)
     /// Keystrokes for a session's PTY. Fire-and-forget, like the local path.
     case input(sessionID: SessionID, data: Data)
     /// The client's settled grid (debounced client-side, never per drag
@@ -1078,7 +1090,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case registration, registrationID, agentIDs, session, revision
         case request, frame
         case type, id, token, clientName, protocolVersion, capabilities
-        case sessionID, cols, rows, data, viewportGeneration
+        case sessionID, cols, rows, data, viewportGeneration, paused
         case path, spaceID, cwd, model, thinking, initialPrompt, worktreeBranch
         case text, submit, agentID, paneID, axis, relativeTo, split, ratio, action, query, fetchFirst, worktreeBase, worktreeFetchFirst
         case automationID, initialImages, serviceTier
@@ -1099,7 +1111,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case fleetSync
         case fleetPairDevice, fleetSyncDevices
         case nativeThread, nativeThreadSubscribe, fleetDigest, projectExecution
-        case hello, stateFetch, attach, detach, input, resize, paste
+        case hello, stateFetch, attach, detach, terminalFlow, input, resize, paste
         case openPane, closePane, resizePaneSplit
         case listDir, listModels, drain, hostUpdateGate, addSpace, spaceAction, spaceLifecycle, projectRequest, startThread, focusThread, projectExecutors, createAgent, agentAction, agentQuery, upload, creationOptions, creationBranches
         case automation, forge
@@ -1148,6 +1160,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case .stateFetch: .stateFetch
         case .attach: .attach
         case .detach: .detach
+        case .terminalFlow: .terminalFlow
         case .input: .input
         case .resize: .resize
         case .paste: .paste
@@ -1350,6 +1363,11 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             )
         case .detach:
             self = .detach(sessionID: try c.decode(SessionID.self, forKey: .sessionID))
+        case .terminalFlow:
+            self = .terminalFlow(
+                sessionID: try c.decode(SessionID.self, forKey: .sessionID),
+                paused: try c.decode(Bool.self, forKey: .paused)
+            )
         case .input:
             self = .input(
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
@@ -1696,6 +1714,10 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case .detach(let sessionID):
             try c.encode(Kind.detach, forKey: .type)
             try c.encode(sessionID, forKey: .sessionID)
+        case .terminalFlow(let sessionID, let paused):
+            try c.encode(Kind.terminalFlow, forKey: .type)
+            try c.encode(sessionID, forKey: .sessionID)
+            try c.encode(paused, forKey: .paused)
         case .input(let sessionID, let data):
             try c.encode(Kind.input, forKey: .type)
             try c.encode(sessionID, forKey: .sessionID)

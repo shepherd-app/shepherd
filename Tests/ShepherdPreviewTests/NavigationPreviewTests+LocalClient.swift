@@ -8,6 +8,7 @@ import ShepherdTestSupport
 import SwiftUI
 import Testing
 @testable import ShepherdApp
+@testable import ShepherdSidebar
 
 /// This Mac's window as the host's client matches the in-process app's, recorded before its
 /// server went (always-host 7b): `Baselines/<surface>-<light|dark>.png`, byte for byte.
@@ -107,8 +108,8 @@ extension PreviewTests {
             WorktreeDeleteDialog(agent: agent, path: shownPath, settings: vm.settings, probe: dialog.probe, cancel: {}, delete: { _ in })
         }
         try expectBaseline("this-mac-new-thread")
-        // The space's folder is a scratch repo, its name random each run.
-        try expectBaseline("this-mac-new-thread-places", masking: [CGRect(x: 220, y: 452, width: 200, height: 22)])
+        // The menu's search field draws its placeholder 3pt apart from one run to the other, as the field takes focus.
+        try expectBaseline("this-mac-new-thread-places", masking: [CGRect(x: 168, y: 384, width: 112, height: 22)])
         try expectBaseline("this-mac-delete-worktree")
     }
 }
@@ -180,8 +181,8 @@ extension PreviewTests {
         try await Preview.render("this-mac-automations-page", size: pageSize) { AutomationsDestination(vm: vm) }
         vm.automationsPageSelection = AutomationKey(host: PageHost.localID, automation: automations[0].id)
         try await Preview.render("this-mac-automation-runs", size: pageSize) { AutomationsDestination(vm: vm) }
-        // A run's row reads the date and time the host logged it, and its result moves with that text's width.
-        let runRow = CGRect(x: 875, y: 356, width: 190, height: 26)
+        // A run's row reads the date and time the host logged it; the redesigned page sets the row under its heading, with the result in its own column.
+        let runRow = CGRect(x: 800, y: 316, width: 112, height: 22)
         try expectBaseline("this-mac-automations-page", masking: [runRow])
         try expectBaseline("this-mac-automation-runs", masking: [runRow])
         try expectBaseline("this-mac-automations-sidebar")

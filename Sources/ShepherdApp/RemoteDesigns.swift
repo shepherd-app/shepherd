@@ -5,17 +5,12 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
+import ShepherdSidebar
 
 // A remote host's designs on this Mac (`designs.v1`, served while the host's Design tool is on):
 // the Designs page lists them under the host's name, and opening one shows its canvas beside its
 // agent's chat, the same screen as a local design's. The boards render here, from files fetched
 // by hash; every change goes to the host, through its own mutations and checks.
-
-/// A design on a remote host.
-struct RemoteDesignRef: Hashable {
-    var hostID: UUID
-    var designID: DesignID
-}
 
 extension ShepherdViewModel {
     // MARK: Lookups
@@ -311,14 +306,14 @@ extension ShepherdViewModel {
                 let target = DesignSystemTarget.remote(RemoteSystemRef(hostID: connection.id, namespace: summary.namespace))
                 return DesignsPageModel.System(id: target, name: summary.info.title, source: summary.info.sources.first,
                                                count: DeleteDesignWords.count(used, "design"), swatches: [],
-                                               tag: summary.builtIn ? "Built-in" : nil, menu: designSystemMenu(target))
+                                               menu: designSystemMenu(target))
             }
             // Builds still reading their space, before their agent wrote a system.
             let built = Set(listing.systems.compactMap(\.info.ownerDesignID))
             let builds = connection.state.designs.filter { $0.buildsSystem && !built.contains($0.id) }.map { build in
                 let space = build.sourceSpaceID.flatMap { id in connection.state.spaces.first { $0.id == id }?.name }
                 return DesignsPageModel.System(id: .remoteBuild(RemoteDesignRef(hostID: connection.id, designID: build.id)), name: build.name,
-                                               source: space.map { "\($0) · building" } ?? "building", count: "", swatches: [],
+                                               source: space.map { "Reading \($0)…" } ?? "Reading the repo…", count: "building", swatches: [],
                                                menu: designSystemMenu(.remoteBuild(RemoteDesignRef(hostID: connection.id, designID: build.id))))
             }
             let projects = connection.supportsDesignCapability(RemoteProtocol.designSystemsCapability)
@@ -356,9 +351,13 @@ struct RemoteDesignLayoutView: View {
             if let screen = vm.remoteDesignScreen(ref) {
                 DesignCanvasPane(screen: screen, vm: vm,
                                  designName: vm.remoteHosts.allConnections.first { $0.id == ref.hostID }?.state.designs
-                                     .first { $0.id == ref.designID }?.name ?? "")
+                                     .first { $0.id == ref.designID }?.name ?? "",
+                                 anotherDirection: { [vm, agent, pane = threadPaneID] in
+                                     screen.draftAnotherDirection(store: vm.remoteThreadStores.store(for: agent),
+                                                                  input: vm.remoteThreadStores.input(for: agent)) { vm.remoteFocusedPaneID = pane }
+                                 })
                 RemoteDesignChatPane(vm: vm, screen: screen, agent: agent, agentName: agentName, threadPaneID: threadPaneID)
-                    .frame(width: AppLayout.designChatWidth)
+                    .designChatCard()
             }
         }
         .onAppear { [vm] in
@@ -401,7 +400,6 @@ struct RemoteDesignChatPane: View {
                     .accessibilityHidden(!chat)
                 if tab == .comments {
                     DesignCommentsList(cards: screen.openCards, resolve: { screen.resolve($0) }, open: { screen.revealComment($0) })
-                        .background(Color.sh.bgWindow)
                 }
                 if let tweak = screen.tweak, tab == .tweak {
                     DesignTweakPane(model: tweak, target: screen.tweakTarget) { [vm] in
@@ -412,8 +410,6 @@ struct RemoteDesignChatPane: View {
             }
         }
         .frame(maxHeight: .infinity)
-        .background(Color.sh.bgWindow)
-        .overlay(alignment: .leading) { SHHairline(.vertical) }
         .simultaneousGesture(TapGesture().onEnded { [vm] in if screen.paneTab == .chat { vm.remoteFocusedPaneID = threadPaneID } })
     }
 }

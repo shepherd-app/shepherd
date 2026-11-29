@@ -8,9 +8,21 @@ public enum ComposerReferencePaste {
     /// `previous`), each a whole word, and the draft without them. Nil when it brought none.
     public static func extract(_ draft: String, previous: String) -> (draft: String, references: [DesignReference])? {
         guard draft.count > previous.count + 1, draft.localizedCaseInsensitiveContains(DesignReference.scheme + "://") else { return nil }
+        return split(draft, known: previous)
+    }
+
+    /// The references in `pasted`, the text being put into a draft, and what is left of it. Only `pasted` is read unless
+    /// it holds one: `existing` (the draft it goes into) is then read once, so a reference already in the words stays
+    /// as it was. Nil when it brought none. This is the native Paste path; typing never reaches it.
+    public static func extract(pasting pasted: String, into existing: () -> String) -> (text: String, references: [DesignReference])? {
+        guard pasted.localizedCaseInsensitiveContains(DesignReference.scheme + "://"),
+              let result = split(pasted, known: existing()) else { return nil }
+        return (result.draft, result.references)
+    }
+
+    private static func split(_ draft: String, known previous: String) -> (draft: String, references: [DesignReference])? {
         let known = Set(tokens(previous).compactMap { DesignReference(string: $0)?.string })
         var references: [DesignReference] = []
-        var kept: [Substring] = []
         var cleaned = ""
         // Split on whitespace but keep the draft's own spacing around what stays.
         var index = draft.startIndex
@@ -25,7 +37,6 @@ public enum ComposerReferencePaste {
             if let reference = DesignReference(string: String(word)), !known.contains(reference.string) {
                 references.append(reference)
             } else {
-                kept.append(word)
                 cleaned += word
             }
             index = end

@@ -137,6 +137,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let suggestions = Capability("suggestions.v1")
     public static let terminalActivity = Capability("terminal.activity.v1")
     public static let terminalControl = Capability("terminal.control.v1")
+    public static let terminalFlow = Capability("terminal.flow.v1")
     public static let terminalStart = Capability("terminal.start.v1")
     public static let thinkingLevels = Capability("thinking.levels.v1")
     public static let upload = Capability("session.upload.v1")

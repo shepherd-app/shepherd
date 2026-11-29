@@ -5,28 +5,32 @@ import SwiftUI
 public enum SHTerminalMetrics {
     #if os(iOS)
     public static let panelHeight: CGFloat = 340
-    public static let tabBarHeight: CGFloat = 46
-    public static let tabHeight: CGFloat = 32
+    public static let tabBarHeight: CGFloat = 52
+    public static let tabHeight: CGFloat = 36
     /// The tab bar's icon buttons are drawn this size and hit at 44.
     public static let buttonSize: CGFloat = 34
     public static let contentPadding = EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16)
     #else
-    /// The panel is a raised card (GXTerminal's `.term`): 300pt tall with 8pt above and below it.
-    public static let panelHeight: CGFloat = 316
+    /// The panel is a raised card (GXTerminal's `.term`): 300pt tall with 8pt above it. The room under the thread already
+    /// ends 8pt above the window's bottom, so the card has no inset below it.
+    public static let panelHeight: CGFloat = 308
     public static let tabBarHeight: CGFloat = 38
     public static let tabHeight: CGFloat = 26
     public static let buttonSize: CGFloat = SH.Height.controlM
     public static let contentPadding = EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
     #endif
     /// Where the card sits in the room under the thread: 28pt in from the thread's side, 16pt from the
-    /// other, 8pt from the thread and from the window's edge. Zero on iOS, where the panel fills its room.
+    /// other, 8pt from the thread. The room already ends 8pt above the window's bottom and left of its right edge (the boards' window
+    /// padding, `RightPaneSplit`). Zero on iOS, where the panel fills its room.
     #if os(macOS)
-    public static let cardInsets = EdgeInsets(top: 8, leading: 28, bottom: 8, trailing: 16)
+    public static let cardInsets = EdgeInsets(top: 8, leading: 28, bottom: 0, trailing: 16)
     public static let cardRadius: CGFloat = SH.Radius.xl
     #else
     public static let cardInsets = EdgeInsets()
     public static let cardRadius: CGFloat = 0
     #endif
+    /// A touch tab's words (iPadTerminal).
+    public static let touchTabText: CGFloat = 15
     /// A tab's side padding, and a running tab's dot (GXTerminal's `.ptab` and `.gd`).
     public static let tabPadding: CGFloat = 10
     public static let runningDot: CGFloat = 6
@@ -74,6 +78,10 @@ public struct SHTerminalTab: Equatable, Identifiable, Sendable {
         case unseen
         /// Its process exited; its output stays until the host closes it.
         case exited(failed: Bool)
+
+        public var isExited: Bool {
+            if case .exited = self { true } else { false }
+        }
     }
 
     public let id: String
@@ -308,17 +316,17 @@ public struct SHTerminalTabView: View {
         return HStack(spacing: 0) {
             Button(action: select) {
                 HStack(spacing: SH.Space.s) {
-                    glyph
+                    // The selected tab (iPadTerminal) and one that exited carry the terminal glyph.
+                    if isSelected || tab.activity.isExited { glyph }
                     Text(tab.title)
-                        .font(.sh(.mono))
+                        .font(.shSans(SHTerminalMetrics.touchTabText, isSelected ? .medium : .regular))
                         .shShimmer(active: tab.activity == .running || tab.activity == .starting)
                         .foregroundStyle(isSelected ? sh.textPrimary : sh.textSecondary)
                         .lineLimit(1)
                     // The selected tab names its host (TerminalTab · states); the rest share it.
                     if isSelected, let host = tab.host {
-                        Label(host, systemImage: "desktopcomputer")
-                            .labelStyle(SHTerminalHostLabelStyle())
-                            .font(.sh(.micro, weight: .regular))
+                        Text(host)
+                            .font(.shSans(SHTerminalMetrics.touchTabText))
                             .foregroundStyle(sh.textTertiary)
                             .lineLimit(1)
                     }
@@ -326,8 +334,8 @@ public struct SHTerminalTabView: View {
                         Circle().fill(sh.running).frame(width: 6, height: 6)
                     }
                 }
-                .padding(.leading, SH.Space.m)
-                .padding(.trailing, isSelected && close != nil ? SH.Space.xs : SH.Space.m)
+                .padding(.leading, SH.Space.l)
+                .padding(.trailing, isSelected && close != nil ? SH.Space.xs : SH.Space.l)
                 .frame(minHeight: SHTerminalMetrics.tabHeight)
                 .contentShape(Rectangle())
             }
@@ -353,7 +361,7 @@ public struct SHTerminalTabView: View {
             }
         }
         .background(isSelected ? sh.bgSelected : hovering ? sh.bgHover : .clear,
-                    in: RoundedRectangle(cornerRadius: SH.Radius.s))
+                    in: Capsule())
         .onHover { hovering = $0 }
         .shAnimation(.hover, value: hovering)
         .fixedSize()

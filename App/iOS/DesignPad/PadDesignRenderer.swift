@@ -4,6 +4,7 @@ import DesignSurfaceKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 // The iPad's board rendering, and the only iOS file that imports DesignSurfaceKit (as
 // DesignHost.swift is on the Mac), so the renderer's API drift breaks exactly one file.
@@ -11,10 +12,11 @@ import ShepherdRemote
 // Boards render on this device from the files the host serves, never
 // on the host. A design on screen keeps at most `DesignTouchLivePlan.liveCap` live web view (the
 // selected board, else the board nearest the middle of the canvas), and one off-screen view
-// (`PadDesignRasterizer`) draws every other board's snapshot, one at a time: two web views at
-// most, the plan's iOS cap, however large the canvas and however many designs are on screen (a
+// (`PadDesignRasterizer`) draws every other board's snapshot, one at a time (two while no board
+// is live, as a canvas zoomed far out has none): two web views at most, the plan's iOS cap, however large the canvas and however many designs are on screen (a
 // design taking its live view takes it from the others). A hidden design gives its live view up
-// and keeps its snapshots.
+// and keeps its snapshots. Every finished snapshot is also kept on disk by the board's content
+// (`DesignPictures`): a board that has not changed is read back, never drawn again.
 
 /// An element a board reported under a point: its id as a view record names it, where the board
 /// draws it (the board's own points), and what it is.
@@ -63,6 +65,10 @@ final class PadDesignRendering {
     private var hosts: [PadDesignRef: PadDesignHost] = [:]
     private var forgottenHosts: Set<UUID> = []
 
+    init() {
+        rasterizer.liveViews = { [weak self] in self?.hosts.values.reduce(0) { $0 + $1.liveCount } ?? 0 }
+    }
+
     /// A design's renderer, over `source` (its files, fetched by hash and cached here).
     func host(for ref: PadDesignRef, source: @autoclosure () -> any DesignFileSource) -> PadDesignHost {
         if let host = hosts[ref] { return host }
@@ -72,6 +78,7 @@ final class PadDesignRendering {
         // two designs at once) takes it from every other.
         host.claiming = { [weak self, weak host] in
             guard let self, let host else { return }
+            self.rasterizer.makeRoom()
             for other in self.hosts.values where other !== host { other.yieldLive() }
         }
         if !forgottenHosts.contains(ref.host) { hosts[ref] = host }
@@ -81,6 +88,8 @@ final class PadDesignRendering {
     func forget(host: UUID) {
         forgottenHosts.insert(host)
         for ref in Array(hosts.keys) where ref.host == host { hosts.removeValue(forKey: ref)?.release() }
+        // Pictures are kept by content, not by host: a host this device forgets takes them all.
+        DesignPictures.cache.removeAll()
     }
 
     /// Designs that are gone give up everything they held.
@@ -101,8 +110,10 @@ final class PadDesignHost {
         var sha: String
         /// Its tweaked props as JSON (canvas.json's `tweaks` for it); nil when it has none.
         var props: String?
+        /// A digest of the design-system files and imported pieces it draws from (`BoardDependencies`); "" for none.
+        var dependencies = ""
 
-        var drawing: String { props.map { sha + "+" + $0 } ?? sha }
+        var drawing: String { (dependencies.isEmpty ? sha : sha + "^" + dependencies) + (props.map { "+" + $0 } ?? "") }
     }
 
     let designID: DesignID
@@ -119,6 +130,11 @@ final class PadDesignHost {
     @ObservationIgnored private let liveCap: Int
     /// Reads a board's source (for a live reload in place).
     @ObservationIgnored var source: ((DesignPath) async throws -> String)?
+    /// The design's files' revision the boards were last planned at, and the newest the device has synced. A
+    /// picture drawn while they differ may have read files its key doesn't name, so it is shown, not kept on disk.
+    @ObservationIgnored var revision: UInt64 = 0
+    @ObservationIgnored var latestRevision: (() -> UInt64?)?
+    private var isCurrent: Bool { latestRevision?().map { $0 == revision } ?? true }
     /// A presented board's link asked for another board of the design (Play).
     @ObservationIgnored var linked: ((_ from: DesignPath, _ to: DesignPath) -> Void)?
     /// A live board drew new source: a selection on it is found again where it is now.
@@ -160,6 +176,9 @@ final class PadDesignHost {
         self.rasterizer = rasterizer
         self.liveCap = liveCap
     }
+
+    /// Bytes of pixels the snapshots hold (fixtures measure it).
+    var imageBytes: Int { images.bytes }
 
     var liveCount: Int { slots.count }
     var liveBoards: Set<DesignPath> { Set(slots.keys) }
@@ -208,7 +227,9 @@ final class PadDesignHost {
         }
         for (path, board) in next {
             guard let old = previous[path], old != board, let slot = slots[path] else { continue }
-            if old.size != board.size {
+            if old.size != board.size || old.dependencies != board.dependencies {
+                // A new size, or a file it reads changed: the page loads again, since a source swapped
+                // in place keeps the stylesheet and pieces it drew with.
                 releaseSlot(path)
             } else if slot.ready, slot.sha != board.drawing {
                 reload(path, slot: slot)
@@ -431,30 +452,52 @@ final class PadDesignHost {
                 return
             }
             guard self.slots[path] === slot, !Task.isCancelled else { return }
-            await self.snapshot(path, slot: slot)
+            await self.snapshot(path, slot: slot, keeping: false)
         }
     }
 
-    private func snapshot(_ path: DesignPath, slot: Slot) async {
+    /// Snapshots a live board. A page swapped in place (`reload`) may still draw with the head and pieces it
+    /// loaded, so its picture is shown but not kept on disk (`keeping`); a page just loaded is kept.
+    private func snapshot(_ path: DesignPath, slot: Slot, keeping: Bool = true) async {
         let width = min(slot.view.boardSize.width, PadDesignRasterizer.snapshotWidth)
         guard let image = try? await slot.view.snapshot(width: width), slots[path] === slot else { return }
-        images.store(image, sha: slot.sha, for: path, keeping: onScreen)
+        images.store(image, sha: slot.sha, width: PadDesignRasterizer.snapshotWidth, for: path, keeping: onScreen)
+        if keeping, isCurrent, let board = boards[path], board.drawing == slot.sha {
+            DesignPictures.save(image, as: DesignPictures.key(content: board.sha, props: board.props, dependencies: board.dependencies, board: board.size,
+                                                              width: PadDesignRasterizer.snapshotWidth))
+        }
         bump(path)
     }
 
+    /// The width a board's snapshot is drawn at where it is shown now (`BoardPictureTier`).
+    private func wantedWidth(_ board: Board) -> CGFloat {
+        BoardPictureTier.width(boardWidth: board.size.width, zoom: zoom)
+    }
+
+    /// Whether the board's snapshot is of its current version and at least as wide as it is shown.
+    private func isSharp(_ path: DesignPath, _ board: Board) -> Bool {
+        images.sha(path) == board.drawing && (images.width(path) ?? 0) >= wantedWidth(board)
+    }
+
     private func rasterizeIfStale(_ path: DesignPath) {
-        guard let board = boards[path], images.sha(path) != board.drawing, failed[path] != board.drawing else { return }
+        guard let board = boards[path], !isSharp(path, board), failed[path] != board.drawing else { return }
         let drawing = board.drawing
+        let width = wantedWidth(board)
+        let picture = DesignPictures.key(content: board.sha, props: board.props, dependencies: board.dependencies, board: board.size, width: width)
+        let planned = revision
         rasterizer.enqueue(PadDesignRasterizer.Job(key: "\(designID.rawValue)/\(path.rawValue)", surface: surface, path: path,
-                                                   size: board.size, wanted: { [weak self] in
+                                                   size: board.size, width: width, picture: picture,
+                                                   keep: { [weak self] in
+                                                       guard let self else { return false }
+                                                       return self.isCurrent && self.revision == planned && self.boards[path]?.drawing == drawing
+                                                   }, wanted: { [weak self] in
                                                        guard let self, self.isActive, self.slots[path] == nil,
-                                                             self.visible.contains(path) else { return false }
-                                                       return self.boards[path]?.drawing == drawing && self.images.sha(path) != drawing
+                                                             self.visible.contains(path), let board = self.boards[path] else { return false }
+                                                       return board.drawing == drawing && !self.isSharp(path, board)
                                                    }) { [weak self] image in
             guard let self, self.boards[path]?.drawing == drawing else { return }
             guard let image else { self.failed[path] = drawing; self.bump(path); return }
-            guard self.boards[path]?.drawing == drawing else { return }
-            self.images.store(image, sha: drawing, for: path, keeping: self.onScreen)
+            self.images.store(image, sha: drawing, width: width, for: path, keeping: self.onScreen)
             self.bump(path)
             self.rasterized?(path)
         })
@@ -483,15 +526,17 @@ final class PadDesignHost {
     private func currentImage(_ path: DesignPath) async -> CGImage? {
         guard let board = boards[path] else { return nil }
         let drawing = board.drawing
-        if images.sha(path) == drawing, let image = images.image(path) { return image }
+        if images.sha(path) == drawing, (images.width(path) ?? 0) >= PadDesignRasterizer.snapshotWidth, let image = images.image(path) { return image }
         // A key of its own: the rasterizer replaces a queued job with the same key, and this one
         // must answer.
         let image: CGImage? = await withCheckedContinuation { continuation in
+            let picture = DesignPictures.key(content: board.sha, props: board.props, dependencies: board.dependencies, board: board.size,
+                                             width: PadDesignRasterizer.snapshotWidth)
             rasterizer.enqueue(PadDesignRasterizer.Job(key: "render/\(UUID().uuidString)", surface: surface, path: path,
-                                                       size: board.size, wanted: { true }) { continuation.resume(returning: $0) })
+                                                       size: board.size, picture: picture, wanted: { true }) { continuation.resume(returning: $0) })
         }
         if let image, boards[path]?.drawing == drawing, images.sha(path) != drawing {
-            images.store(image, sha: drawing, for: path, keeping: onScreen)
+            images.store(image, sha: drawing, width: PadDesignRasterizer.snapshotWidth, for: path, keeping: onScreen)
             bump(path)
         }
         return image
@@ -503,16 +548,18 @@ final class PadDesignHost {
 struct PadDesignImageCache {
     /// Bytes of pixels kept per design: less than the Mac's, as an iPad has less memory to spare.
     static let budget = 64 * 1024 * 1024
-    private var entries: [DesignPath: (sha: String, image: CGImage)] = [:]
+    private var entries: [DesignPath: (sha: String, image: CGImage, width: CGFloat)] = [:]
     private var order: [DesignPath] = []
-    private var bytes = 0
+    private(set) var bytes = 0
 
     func image(_ path: DesignPath) -> CGImage? { entries[path]?.image }
     func sha(_ path: DesignPath) -> String? { entries[path]?.sha }
+    /// The width the snapshot was asked at, in points (`BoardPictureTier`).
+    func width(_ path: DesignPath) -> CGFloat? { entries[path]?.width }
 
-    mutating func store(_ image: CGImage, sha: String, for path: DesignPath, keeping protected: Set<DesignPath> = []) {
+    mutating func store(_ image: CGImage, sha: String, width: CGFloat, for path: DesignPath, keeping protected: Set<DesignPath> = []) {
         remove(path)
-        entries[path] = (sha, image)
+        entries[path] = (sha, image, width)
         order.append(path)
         bytes += image.bytesPerRow * image.height
         var index = 0
@@ -538,8 +585,10 @@ struct PadDesignImageCache {
 
 // MARK: Rasterizer
 
-/// Renders boards to snapshots one at a time, in a view of its own on the stage: every board on
-/// screen that has no live view.
+/// Renders boards to snapshots, nearest the middle first, each in a view of its own on the stage
+/// (one at a time, or two with no live board): every board on screen that has no live view. A board
+/// whose finished picture is on disk (`DesignPictures`) is read back instead, which takes no web
+/// view and no turn: only a board never drawn before, or changed since, is rendered.
 @MainActor
 final class PadDesignRasterizer {
     /// Snapshots are at most this many points wide (twice as many pixels): enough for a board at
@@ -551,52 +600,241 @@ final class PadDesignRasterizer {
         let surface: DesignSurface
         let path: DesignPath
         let size: CGSize
+        /// How wide to draw it, in points (at most the board's own width).
+        var width: CGFloat = PadDesignRasterizer.snapshotWidth
+        /// What its finished picture is kept as on disk; nil keeps none.
+        let picture: BoardPictureKey?
+        /// Asked when it is drawn: false shows the picture without keeping it (the files it read moved on).
+        var keep: () -> Bool = { true }
         let wanted: () -> Bool
         let done: (CGImage?) -> Void
+        /// Draws tried and lost to the web view's process ending (the system takes it under memory pressure): one more is made.
+        var lost = 0
+        /// Draws that failed outright (the board didn't boot, no picture came): tried again a moment later, twice at most.
+        var failed = 0
     }
 
     private var queue: [Job] = []
-    private var running = false
-    /// Its web view, while one renders.
+    private var active = 0
+    /// Pictures being read back from disk, at most `maxReads` at once so decoded pictures don't pile up.
+    private var reading = 0
+    static let maxReads = 8
+    /// Jobs reading or rendering now (by key and picture), so a plan that asks again doesn't draw twice.
+    private var inFlight: Set<String> = []
+    private var scheduled = false
+    /// The web views the device allows (`DesignRenderBudget`), live boards and renders together.
+    static var webViewCap: Int {
+        let info = ProcessInfo.processInfo
+        let heat = DesignRenderBudget.Heat(rawValue: info.thermalState.rawValue) ?? .critical
+        let strained = strainedUntil.map { $0 > Date() } ?? false
+        return DesignRenderBudget.webViews(memory: info.physicalMemory, heat: heat, lowPower: info.isLowPowerModeEnabled, strained: strained)
+    }
+    /// A memory warning holds the budget at its base for a while.
+    private static var strainedUntil: Date?
+    /// Web views alive besides this rasterizer's (the designs' live boards); set by `PadDesignRendering`.
+    var liveViews: () -> Int = { 0 }
+    /// Its web views, working or waiting for the next board.
     private(set) var webViews = 0
+    /// Boards drawn in a web view and boards read back from disk since launch (fixtures measure them).
+    private(set) var rendered = 0
+    private(set) var restored = 0
+
+    init() {
+        NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                Self.strainedUntil = Date().addingTimeInterval(120)
+                self?.dismissIdle()
+            }
+        }
+    }
 
     func discard(surface: DesignSurface) {
         let removed = queue.filter { $0.surface === surface }
         queue.removeAll { $0.surface === surface }
+        for view in idle where view.surface === surface { view.removeFromSuperview(); webViews -= 1 }
+        idle.removeAll { $0.surface === surface }
         for job in removed { job.done(nil) }
     }
 
+    private func flightKey(_ job: Job) -> String { job.key + "|" + (job.picture?.name ?? "") }
+
+    /// Queues a job behind the others (a plan's jobs come nearest the middle first); one already
+    /// queued moves to the back, one reading or drawing now is left to finish.
     func enqueue(_ job: Job) {
+        guard !inFlight.contains(flightKey(job)) else { return }
         queue.removeAll { $0.key == job.key }
         queue.append(job)
-        run()
+        // A plan queues every board on screen: look at the queue once, after all of them.
+        guard !scheduled else { return }
+        scheduled = true
+        Task { [weak self] in
+            self?.scheduled = false
+            self?.run()
+        }
     }
 
+    /// Takes jobs in order that are still wanted: a board kept on disk is read back (no web view, however
+    /// busy the renderers are), one not kept is drawn when a web view is free.
     private func run() {
-        guard !running else { return }
-        while let job = queue.first, !job.wanted() { queue.removeFirst() }
-        guard !queue.isEmpty else { return }
-        let job = queue.removeFirst()
-        running = true
+        let cap = DesignRenderBudget.renders(webViews: Self.webViewCap, live: liveViews())
+        trimIdle(to: cap)
+        var index = 0
+        while index < queue.count {
+            let job = queue[index]
+            if !job.wanted() {
+                queue.remove(at: index)
+            } else if let picture = job.picture, DesignPictures.cache.contains(picture) {
+                guard reading < Self.maxReads else { index += 1; continue }
+                queue.remove(at: index)
+                restore(job, picture)
+            } else if active >= cap {
+                index += 1
+            } else {
+                queue.remove(at: index)
+                start(job)
+            }
+        }
+    }
+
+    private func restore(_ job: Job, _ picture: BoardPictureKey) {
+        reading += 1
+        inFlight.insert(flightKey(job))
         Task { [weak self] in
-            let view = DesignBoardView(surface: job.surface, board: job.path, size: job.size)
-            view.isUserInteractionEnabled = false
-            PadDesignStage.shared.hold(view)
-            self?.webViews = 1
+            let image = await DesignPictures.load(picture)
+            guard let self else { return }
+            self.reading -= 1
+            if let image {
+                self.restored += 1
+                self.arrived.append((job, image))
+                self.flushSoon()
+                self.run()
+            } else {
+                // Not readable after all (cleared, or it did not decode): draw it.
+                self.inFlight.remove(self.flightKey(job))
+                self.enqueue(job)
+            }
+        }
+    }
+
+    /// Pictures read back, handed over together a few times a second: the canvas redraws once for
+    /// a batch, not once for each of hundreds.
+    private var arrived: [(Job, CGImage)] = []
+    private var flushing = false
+
+    private func flushSoon() {
+        guard !flushing else { return }
+        flushing = true
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(60))
+            guard let self else { return }
+            self.flushing = false
+            let batch = self.arrived
+            self.arrived = []
+            for (job, image) in batch {
+                self.inFlight.remove(self.flightKey(job))
+                job.done(image)
+            }
+        }
+    }
+
+    /// Web views a finished render left, drawn into again by the next job of the same design: a new web view
+    /// takes about ten times as long to boot a board as one that has drawn another (its process and the compiled runtime kept).
+    private var idle: [DesignBoardView] = []
+
+    private func start(_ job: Job) {
+        active += 1
+        inFlight.insert(flightKey(job))
+        let reused = idle.firstIndex { $0.surface === job.surface }.map { idle.remove(at: $0) }
+        if reused == nil, let other = idle.first {
+            // A view of another design's makes room: the views alive stay within the budget.
+            idle.removeFirst()
+            other.removeFromSuperview()
+            webViews -= 1
+        }
+        let view = reused ?? DesignBoardView(surface: job.surface, board: job.path, size: job.size)
+        if reused != nil { view.retarget(to: job.path, size: job.size) } else { webViews += 1 }
+        view.isUserInteractionEnabled = false
+        PadDesignStage.shared.hold(view)
+        Task { [weak self] in
             var image: CGImage?
+            var lost = false
             do {
                 try await view.load()
-                image = try await view.snapshot(width: min(job.size.width, Self.snapshotWidth))
+                image = try await view.snapshot(width: min(job.size.width, job.width))
+            } catch DesignBoardError.terminated {
+                lost = true
             } catch {
                 image = nil
             }
-            view.removeFromSuperview()
-            guard let self else { return }
-            self.webViews = 0
-            self.running = false
+            guard let self else { view.removeFromSuperview(); return }
+            self.active -= 1
+            self.inFlight.remove(self.flightKey(job))
+            if image != nil, self.webViews <= Self.webViewCap {
+                self.idle.append(view)
+            } else {
+                view.removeFromSuperview()
+                self.webViews -= 1
+            }
+            if lost, job.lost == 0 {
+                // The process ended under the render: once more, in a web view of its own.
+                var again = job
+                again.lost += 1
+                self.enqueue(again)
+                self.run()
+                return
+            }
+            if image == nil, !lost, job.failed < 2, job.wanted() {
+                // Not drawn: left alone its card or board would stay empty until the board changed.
+                var again = job
+                again.failed += 1
+                self.run()
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard let self, again.wanted() else { return }
+                    self.enqueue(again)
+                    self.run()
+                }
+                return
+            }
+            if let image, let picture = job.picture {
+                self.rendered += 1
+                if job.keep() { DesignPictures.save(image, as: picture) }
+            }
             job.done(image)
             self.run()
+            self.dismissIdleSoon()
         }
+    }
+
+    private var dismissing: Task<Void, Never>?
+
+    /// A moment after the last render, the web views left over are let go.
+    private func dismissIdleSoon() {
+        dismissing?.cancel()
+        guard !idle.isEmpty else { return }
+        dismissing = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, !Task.isCancelled, self.active == 0, self.queue.isEmpty else { return }
+            self.dismissIdle()
+        }
+    }
+
+    /// Web views left idle beyond what `renders` allow (the budget fell: a live board took a slot, or the device is under strain).
+    private func trimIdle(to renders: Int) {
+        while active + idle.count > renders, let view = idle.popLast() {
+            view.removeFromSuperview()
+            webViews -= 1
+        }
+    }
+
+    /// A live board is about to take a web view: the idle ones that would pass the budget go first.
+    func makeRoom() {
+        trimIdle(to: DesignRenderBudget.renders(webViews: Self.webViewCap, live: liveViews() + 1))
+    }
+
+    private func dismissIdle() {
+        for view in idle { view.removeFromSuperview(); webViews -= 1 }
+        idle.removeAll()
     }
 }
 
@@ -746,16 +984,23 @@ final class PadDesignThumbnails {
 
     func image(_ ref: PadDesignRef) -> CGImage? { images[ref]?.image }
 
-    /// Renders the design's first board unless it is drawn at `sha` already.
-    func update(_ ref: PadDesignRef, path: DesignPath, size: CGSize, sha: String, source: @autoclosure () -> any DesignFileSource) {
-        guard images[ref]?.sha != sha, asked[ref] != sha, size.width > 0, size.height > 0 else { return }
-        asked[ref] = sha
+    /// Renders the design's first board unless it is drawn at `sha` already, at the design's files' `revision`
+    /// (a design-system file the board reads may have changed; revisions only move forward, so a picture kept
+    /// for one is never shown for another).
+    func update(_ ref: PadDesignRef, path: DesignPath, size: CGSize, sha: String, revision: UInt64,
+                source: @autoclosure () -> any DesignFileSource) {
+        let version = "\(sha)@\(revision)"
+        guard images[ref]?.sha != version, asked[ref] != version, size.width > 0, size.height > 0 else { return }
+        asked[ref] = version
         let surface = PadDesignRendering.shared.host(for: ref, source: source()).surface
         PadDesignRendering.shared.rasterizer.enqueue(PadDesignRasterizer.Job(
             key: "thumbnail/\(ref.host.uuidString)/\(ref.design.rawValue)", surface: surface, path: path, size: size,
-            wanted: { [weak self] in self?.asked[ref] == sha }) { [weak self] image in
-                guard let self, self.asked[ref] == sha, let image else { return }
-                self.images[ref] = (sha, image)
+            picture: DesignPictures.key(content: sha, dependencies: "r\(revision)", board: size, width: PadDesignRasterizer.snapshotWidth),
+            wanted: { [weak self] in self?.asked[ref] == version }) { [weak self] image in
+                guard let self, self.asked[ref] == version else { return }
+                // Not drawn after its tries: asked again the next time its card is shown, not left grey until the board changes.
+                guard let image else { self.asked[ref] = nil; return }
+                self.images[ref] = (version, image)
                 self.versions[ref, default: 0] += 1
             })
     }
@@ -768,12 +1013,19 @@ struct PadDesignThumbnail: View {
     let version: Int
 
     var body: some View {
-        if let image {
-            Image(decorative: image, scale: 1)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fill)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        // Not drawn yet: the tile keeps its height, and the picture fades in over it.
+        ZStack {
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.opacity)
+            } else {
+                Color.clear
+            }
         }
+        .shAnimation(.content, value: image != nil)
     }
 }

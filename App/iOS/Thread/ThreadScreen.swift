@@ -29,6 +29,8 @@ struct ThreadScreen: View {
     @State private var visible = false
     /// The thread's height: the composer may take a share of it (`composerMaxHeight`).
     @State private var height: CGFloat = 0
+    /// The screen's bottom safe-area inset around the composer: the home indicator's, or the keyboard's while it is up.
+    @State private var bottomInset: CGFloat = 0
     /// The space's apps, for the header's Run (`ThreadAppsMenu`).
     @State private var apps = ThreadApps()
     /// The threads its links name, on its own host (`ThreadLinksSync`).
@@ -60,7 +62,8 @@ struct ThreadScreen: View {
         let status = ThreadTitle.Status(store: store, agent: agent)
         // Where the agent works (the branch chip); the host is named once there is more than one.
         let branch = agent.flatMap { AgentBranchLabel(agent: $0, host: hosts.hosts.count > 1 ? host?.name : nil) }
-        let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported))
+        let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported),
+                                          awaitsHistory: awaitsHistory(host: host, agent: agent, supported: supported))
         let arranged = navigator.sidePane.arranged == ref
         // The laptop arrangement's bar names the thread alone, beside its capsule (DuoLaptop).
         // A thread another thread started names it in its title, a link where a host of this device has it (SubThreadPhone, SubThreadPad).
@@ -76,10 +79,12 @@ struct ThreadScreen: View {
         // thread's column, level with the side pane's tabs (DuoOpenThread, DuoOpenSidePane); else
         // it is the bar's.
         let inlineTitle = verticalBars && sizeClass == .regular
-        // The pane open beside the thread has sent the sidebar away (iPhone Duo; `PadShell`), and
-        // the system's toggle with it: the thread offers it back.
-        let sidebarHidden = navigator.layout == .pad && navigator.sidePane.isOpen && navigator.padSidebarOverlays
-            && navigator.padColumns == .detailOnly && navigator.sidePane.arranged != ref
+        // The sidebar card away (the thread alone, or the pane open beside it on the Duo): the thread's own bar offers it back, as the
+        // thread is the detail's root. A thread pushed over another screen has Back there instead.
+        // The side pane open beside the thread on an iPad: the bar's right side belongs to the pane's card, so the thread's buttons move.
+        let besidePane = titleMaxWidth != nil && !verticalBars && sizeClass == .regular && !arranged
+        let sidebarHidden = navigator.layout == .pad && navigator.padColumns == .detailOnly && navigator.padPath.isEmpty
+            && navigator.sidePane.arranged != ref
         Group {
             if arranged {
                 // The laptop pose (DuoLaptop): the transcript, or the terminal, above the fold; the composer under it.
@@ -90,15 +95,15 @@ struct ThreadScreen: View {
                         transcript
                     }
                 } composer: {
-                    if agent != nil { composer }
+                    if agent != nil { composer(verticalBars: verticalBars) }
                 }
             } else {
                 transcript
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if agent != nil {
-                            composer
+                            composer(verticalBars: verticalBars)
                                 // iPad: as wide as the thread's column, a question's card too (iPadQuestion).
-                                .frame(maxWidth: sizeClass == .regular ? MobileLayout.threadMaxWidth + 2 * MobileLayout.padThreadGutter : .infinity)
+                                .frame(maxWidth: sizeClass == .regular ? MobileLayout.padThreadColumn + 2 * MobileLayout.padThreadGutter : .infinity)
                                 .frame(maxWidth: .infinity)
                                 .background(Color.sh.bgWindow)
                         }
@@ -108,21 +113,25 @@ struct ThreadScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if inlineTitle {
                 HStack(spacing: SH.Space.m) {
-                    if sidebarHidden { ThreadSidebarButton() }
+                    // It fades in as the sidebar leaves and is gone at once as it returns, so it does not ghost over the title that slides into its place.
+                            if sidebarHidden { PadSidebarButton().transition(.asymmetric(insertion: .opacity, removal: .identity)) }
                     title
                 }
                 .padding(.horizontal, MobileLayout.padThreadGutter)
-                .frame(maxWidth: .infinity, minHeight: SHPadPaneMetrics.headHeight, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: SHPadPaneMetrics.duoHeadHeight, alignment: .leading)
                 .background(Color.sh.bgWindow)
                 .accessibilityAddTraits(.isHeader)
             }
         }
+        // The bar has nothing at the top where it runs down the side: the head starts at the top edge (DuoOpenThread).
+        .ignoresSafeArea(.container, edges: inlineTitle ? .top : [])
         .background(Color.sh.bgWindow)
         // Thread links in its prose and its @ picker resolve on its own host (ThreadLinkA).
         .environment(\.shThreadLinks, threadLinks)
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
         // Measured around the composer's inset, which would otherwise shrink what it measures.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
         // The side pane's Terminal tab dot and the menu's "1 running".
         .watchesTerminals(ref)
         .turnUndoAlert()
@@ -135,57 +144,47 @@ struct ThreadScreen: View {
         .toolbar {
             // A thread kept mounted behind the selected one adds nothing to the bar.
             if detailActive {
-                if sidebarHidden, !inlineTitle {
-                    ToolbarItem(placement: .topBarLeading) { ThreadSidebarButton(inBar: true) }
-                }
                 if !inlineTitle {
-                    ToolbarItem(placement: .principal) {
-                        // Beside the side pane, the title keeps to the thread's column (`ThreadWithSidePane`).
-                        title.frame(maxWidth: titleMaxWidth, alignment: .leading)
+                    ToolbarItem(placement: .principal) { Group {
+                        // Beside the side pane, the title keeps to the thread's column (`ThreadWithSidePane`), and the column's own
+                        // buttons end its row (iPadReview, iPadThread) instead of sitting at the window's edge above the pane.
+                        HStack(spacing: SH.Space.m) {
+                            // Show sidebar leads the title in the one bar item, so the sidebar's coming and going moves the title with the
+                            // window's own animation; a bar item of its own was laid out by UIKit on its own timing, and the title
+                            // overshot its place by up to 10pt as the sidebar slid.
+                            // It fades in as the sidebar leaves and is gone at once as it returns, so it does not ghost over the title that slides into its place.
+                            if sidebarHidden { PadSidebarButton().transition(.asymmetric(insertion: .opacity, removal: .identity)) }
+                            title
+                            if besidePane, agent != nil {
+                                Spacer(minLength: SH.Space.m)
+                                HStack(spacing: SH.Space.xs) {
+                                    barButtons(agent: agent, store: store, host: host, key: key, arranged: arranged, verticalBars: verticalBars)
+                                    Menu("More", systemImage: "ellipsis") {
+                                        ThreadOptionsItems(ref: ref, store: store, branch: branch, enabled: key.session != nil) { navigator.present(.review(.branch(ref))) }
+                                    }
+                                }
+                                .labelStyle(.iconOnly)
+                                .tint(Color.sh.textPrimary)
+                                .padding(.horizontal, SH.Space.s)
+                                .glassEffect(.regular.interactive(), in: Capsule())
+                            }
+                        }
+                        // The bar sizes the title to what it holds, so the column's width is asked for to carry the buttons to its end.
+                        .frame(minWidth: besidePane ? titleMaxWidth.map { $0 - 2 * MobileLayout.padThreadGutter } : nil,
+                               maxWidth: titleMaxWidth ?? (sizeClass == .regular ? .infinity : nil), alignment: .leading)
+                    }.shBarTitleType() }
+                }
+                if !besidePane || inlineTitle {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        if agent != nil {
+                            barButtons(agent: agent, store: store, host: host, key: key, arranged: arranged, verticalBars: verticalBars)
+                        }
                     }
-                }
-                // Keep Next clear of the status bar in the wide iPad toolbar.
-                if agent != nil, sizeClass == .regular, !inlineTitle {
-                    ToolbarItem(placement: .topBarLeading) { NextNeedingYouButton() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
+                    // The system's ••• menu, so it overflows with the bar's items where the bar runs
+                    // down the side (iPhone Duo).
                     if agent != nil {
-                        if sizeClass != .regular || inlineTitle {
-                            NextNeedingYouButton(compact: sizeClass != .regular)
-                        }
-                        if arranged {
-                            // What sits above the composer in the laptop pose (DuoLaptop's capsule).
-                            ThreadArrangedPicker(showsTerminal: navigator.sidePane.arrangedTerminal) {
-                                navigator.sidePane.arrangedTerminal = $0
-                            }
-                        } else if sizeClass == .regular {
-                            // The side pane's one button, lit while it is open (DuoOpenSidePane).
-                            ThreadSidePaneButton(isOn: navigator.sidePane.isOpen) {
-                                withSHAnimation(.pane) { navigator.sidePane.isOpen.toggle() }
-                            }
-                        }
-                        if !arranged, let quick = apps.apps {
-                            ThreadAppsMenu(apps: quick, problem: apps.problem) { item in
-                                Task { await apps.act(on: item, client: host?.connectedClient, space: agent?.spaceID, agent: ref.agent) }
-                            }
-                        }
-                        ThreadStopButton(store: store, enabled: key.session != nil)
+                        ToolbarOverflowMenu { ThreadOptionsItems(ref: ref, store: store, branch: branch, enabled: key.session != nil) { navigator.present(.review(.branch(ref))) } }
                     }
-                }
-                // The system's ••• menu, so it overflows with the bar's items where the bar runs
-                // down the side (iPhone Duo).
-                if agent != nil {
-                    ToolbarOverflowMenu { ThreadOptionsItems(ref: ref, store: store, branch: branch, enabled: key.session != nil) { navigator.present(.review(.branch(ref))) } }
-                }
-                // New thread sits lowest in the side column and stays longest (DuoOpenThread); a
-                // horizontal bar leaves it to the sidebar's row.
-                if sizeClass == .regular, verticalBars {
-                    ToolbarItem(placement: .bottomBar) {
-                        Button("New thread", systemImage: "square.and.pencil") { NewThreadHooks.open(navigator: navigator) }
-                            .buttonStyle(.glassProminent)
-                            .disabled(hosts.hosts.isEmpty)
-                    }
-                    .visibilityPriority(.high)
                 }
             }
         }
@@ -209,16 +208,63 @@ struct ThreadScreen: View {
         }
     }
 
+    /// The bar's buttons ahead of the ••• menu: the side pane's, a waiting question's Stop, and the space's apps. In the bar's trailing group,
+    /// or at the end of the thread column's title row beside an open side pane.
+    @ViewBuilder private func barButtons(agent: Agent?, store: NativeThreadStore, host: MobileHost?, key: RunKey, arranged: Bool,
+                                         verticalBars: Bool) -> some View {
+        if arranged {
+            // What sits above the composer in the laptop pose (DuoLaptop's capsule).
+            ThreadArrangedPicker(showsTerminal: navigator.sidePane.arrangedTerminal) {
+                navigator.sidePane.arrangedTerminal = $0
+            }
+        } else if sizeClass == .regular {
+            // The side pane's one button, lit while it is open (DuoOpenSidePane).
+            ThreadSidePaneButton(isOn: navigator.sidePane.isOpen) {
+                withSHAnimation(.pane) { navigator.sidePane.isOpen.toggle() }
+            }
+        }
+        // Where the bars run down the side (iPhone Duo closed) a waiting question has taken the composer's Stop; the rail
+        // keeps one (DuoClosedQuestion). A phone's menu has Stop agent.
+        if verticalBars, sizeClass != .regular, !store.dialogs.isEmpty {
+            Button("Stop agent", systemImage: "stop.fill") { Task { await store.abort() } }
+                .tint(Color.sh.textPrimary)
+                .disabled(key.session == nil || !store.supports("abort"))
+        }
+        if !arranged, let quick = apps.apps {
+            ThreadAppsMenu(apps: quick, problem: apps.problem) { item in
+                Task { await apps.act(on: item, client: host?.connectedClient, space: agent?.spaceID, agent: ref.agent) }
+            }
+        }
+    }
+
     /// The thread's composer, its height capped at a share of the thread.
-    private var composer: some View {
+    private func composer(verticalBars: Bool) -> some View {
         ThreadComposer(ref: ref)
             .composerTextDrop(ref)
             .environment(\.composerMaxHeight, height > 0 ? height * MobileLayout.composerShare : .infinity)
+            .environment(\.composerBottomPadding, composerBottomPadding(verticalBars: verticalBars))
+    }
+
+    /// The composer's padding under its pill, so the pill's bottom edge is where the board draws it from the screen's edge. Not where the
+    /// bars run down the side (iPhone Duo), nor with the keyboard up, which keep the usual padding above the safe area.
+    private func composerBottomPadding(verticalBars: Bool) -> CGFloat? {
+        guard !verticalBars, bottomInset > 0, bottomInset <= MobileLayout.homeIndicatorInsetMax else { return nil }
+        return MobileLayout.composerBottomEdge(compact: sizeClass != .regular) - bottomInset
+    }
+
+    /// Whether the thread's history is on its way: the host has yet to answer since launch (the thread is drawn from what it last said,
+    /// `HostStateCache`), or it has and the thread's poll is about to start.
+    private func awaitsHistory(host: MobileHost?, agent: Agent?, supported: Bool) -> Bool {
+        guard let host, agent != nil else { return false }
+        return host.phase.isConnected ? supported : !host.answered
     }
 
     /// One short line for the states that matter; the store keeps the full reason.
     private func banner(host: MobileHost?, agent: Agent?, store: NativeThreadStore, supported: Bool) -> String? {
         guard let host else { return "This host was forgotten." }
+        // Waiting for the first answer of this launch is not a failure and says nothing: the body's "Loading…" is the state, and the line
+        // below (offline, no longer there) comes only if the host answers that way.
+        if agent != nil, !host.answered { return nil }
         // Trying now (a foreground's reconnect, a retry after a drop) is not a failure; between
         // tries, and once a host refuses, it is offline. Same line either way: nothing moves.
         if host.phase == .connecting {
@@ -230,7 +276,7 @@ struct ThreadScreen: View {
         if agent == nil { return "This agent is no longer on \(host.name)." }
         if !supported { return "Update Shepherd on \(host.name) to open threads here." }
         // A stopped pi's problem is the composer's banner (`StartProblemBanner`), with Retry where the host takes it.
-        return store.loadError
+        return store.loadErrorLine
     }
 }
 
@@ -262,6 +308,9 @@ struct ThreadTranscript: View {
     let ref: AgentRef
     let store: NativeThreadStore
     let banner: String?
+    /// The host is about to send the thread (it has not answered since launch, or has and the thread is loading): the body says so from the
+    /// first frame, as it does once the thread is live, instead of drawing nothing until then.
+    var awaitsHistory = false
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
     @Environment(ThreadStores.self) private var threads
@@ -328,7 +377,7 @@ struct ThreadTranscript: View {
                         Text(notice.text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if store.snapshot == nil && store.loadError == nil && store.startProblem == nil && store.isLive {
+                    if store.snapshot == nil && store.loadError == nil && store.startProblem == nil && (store.isLive || awaitsHistory) {
                         SHBusyLabel("Loading…").frame(maxWidth: .infinity)
                     }
                     LazyVStack(alignment: .leading, spacing: MobileLayout.turnSpacing) {
@@ -365,17 +414,20 @@ struct ThreadTranscript: View {
                         }
                         .accessibilityHidden(true)
                 }
-                .frame(maxWidth: sizeClass == .regular ? MobileLayout.threadMaxWidth : .infinity)
+                .frame(maxWidth: sizeClass == .regular ? MobileLayout.padThreadColumn : .infinity)
                 .padding(.horizontal, sizeClass == .regular && !designChat ? MobileLayout.padThreadGutter : MobileLayout.gutter)
                 .padding(.vertical, tailGap)
-                // iPad bubbles (iPadThread): at most 520pt, 12×16 inside.
-                .environment(\.shUserBubbleMetrics, sizeClass == .regular ? .pad : .standard)
+                // iPad bubbles (iPadThread) are wider than the phone's and the Duo's (DuoOpenThread).
+                .environment(\.shUserBubbleMetrics, sizeClass == .regular && navigator.hingeClosed == nil ? .pad : .standard)
                 .frame(maxWidth: .infinity)
                 // Which compactions show what the agent kept: its own object, so a toggle
                 // redraws only the compaction lines.
                 .environment(\.compactionExpansion, store.compactions)
                 .environment(\.turnErrorExpansion, store.errors)
             }
+            // The bar is a hard edge: the soft fade left the turns' words legible through the title and its status line as they scrolled
+            // under it (the boards' thread starts below its header).
+            .scrollEdgeEffectStyle(.hard, for: .top)
             // Open at the tail and stay pinned while it grows; only the reader's own drag
             // detaches, and sending re-attaches.
             .scrollPosition(id: Binding(get: {
@@ -655,10 +707,9 @@ struct ThreadTranscript: View {
     }
 }
 
-/// The title and status line (MobileThread, MobileQueue, MobileQuestion, iPadThread boards). On a
-/// phone, the name over "● Idle": the branch is behind the ••• menu's Branch (GitPhoneD).
-/// On iPad, the name, the branch chip (`SHBranchChip`: the files changed, and the host when there
-/// are several) and any goal, on one line; no status pill, the sidebar's dot says the state.
+/// The title and its status line (MobileThread, MobileQueue, MobileQuestion, iPadThread, DuoClosedThread boards): the name in 16/600, over
+/// the state in words ("Idle", "Needs you" in `lantern`, "Failed" in `failed`), a dot, and the branch in mono. Centered on a phone, the
+/// thread's column leading on iPad, where the host follows the branch when there are several.
 struct ThreadTitle: View {
     struct Status: Equatable {
         var state: AgentState
@@ -685,19 +736,22 @@ struct ThreadTitle: View {
     let status: Status
     var branch: AgentBranchLabel?
     var parent: Parent?
-    /// iPad: the one-line title without the phone's status line.
+    /// iPad: the title leads its column rather than centering.
     var wide = false
     var goalTime: String? = nil
     var goalStore: NativeThreadStore? = nil
 
     var body: some View {
-        Group {
-            if wide {
-                // No pill: VoiceOver still hears the state.
-                row.accessibilityValue(status.label)
-            } else {
-                compact
+        VStack(alignment: wide ? .leading : .center, spacing: SH.Space.xxs) {
+            HStack(spacing: SH.Space.m) {
+                // A thread another thread started names it: a link where it opens (a phone has no room, so it sits in the status line).
+                if wide, let parent {
+                    parentName(parent).font(.shBar(.title, weight: .regular)).layoutPriority(-1)
+                    Text("/").font(.shBar(.title, weight: .regular)).foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
+                }
+                Text(name).font(.shBar(.title)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
             }
+            statusLine
         }
         .accessibilityElement(children: .combine)
         .accessibilityActions {
@@ -715,44 +769,31 @@ struct ThreadTitle: View {
         }
     }
 
-    private var compact: some View {
-        VStack(spacing: SH.Space.xxs) {
-            Text(name).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-            HStack(spacing: SH.Space.s) {
-                SHStatusDot(status.state)
-                Text(status.label).fontWeight(.medium).foregroundStyle(status.state.textColor).fixedSize()
-                // The phone's title has no room for a breadcrumb: the parent leads with the sidebar's sub-thread mark instead.
-                if let parent {
-                    Text("· ↳").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-                    parentName(parent).layoutPriority(-1)
-                }
-                ThreadGoalHeader(store: goalStore, time: goalTime)
+    /// "Running · pi/shepherd-extensions": only the words that ask for you are colored; the dot is the board's, not a status dot.
+    private var statusLine: some View {
+        let asks = status.state == .attention || status.state == .failed
+        return HStack(spacing: SH.Space.xs) {
+            Text(status.label)
+                .fontWeight(asks ? .medium : .regular)
+                .foregroundStyle(asks ? status.state.textColor : Color.sh.textSecondary)
+                .fixedSize()
+            // The phone's title has no room for a breadcrumb: the parent leads with the sidebar's sub-thread mark instead.
+            if !wide, let parent {
+                Text("· ↳").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
+                parentName(parent).layoutPriority(-1)
             }
-            .font(.sh(.caption))
-            .lineLimit(1)
-        }
-    }
-
-    private var row: some View {
-        HStack(spacing: SH.Space.m) {
-            if let parent {
-                parentName(parent).font(.sh(.headline, weight: .regular)).layoutPriority(-1)
-                Text("/").font(.sh(.headline, weight: .regular)).foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
-            }
-            Text(name).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
+            if wide { ThreadGoalHeader(store: goalStore, time: goalTime) }
             if let branch {
-                // Narrow (a half-open thread beside its pane), the host goes first, then the whole chip,
-                // rather than the branch shrinking to a letter.
-                let kind: SHBranchChip.Kind = branch.kind == .worktree ? .worktree : .checkout
-                ViewThatFits(in: .horizontal) {
-                    SHBranchChip(kind: kind, branch: branch.branch, changedFiles: branch.changedFiles, host: branch.host, showsChevron: false)
-                    SHBranchChip(kind: kind, branch: branch.branch, changedFiles: branch.changedFiles, showsChevron: false)
-                    Color.clear.frame(width: 0, height: 0)
+                Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
+                Text(branch.branch).font(.shBar(.mono)).foregroundStyle(Color.sh.textTertiary)
+                    .lineLimit(1).truncationMode(.tail)
+                if wide, let host = branch.host {
+                    Text("· \(host)").foregroundStyle(Color.sh.textTertiary).lineLimit(1).layoutPriority(-1)
                 }
-                .layoutPriority(-1)
             }
-            ThreadGoalHeader(store: goalStore, time: goalTime)
         }
+        .font(.shBar(.caption))
+        .lineLimit(1)
     }
 }
 
@@ -764,9 +805,11 @@ private struct ThreadGoalHeader: View {
     var body: some View {
         if let store {
             if let goal = store.goal, goal.isActive {
+                Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
                 SHGoalHeaderPill(time: goal.timeLabel, clockStart: goal.clockStart)
             }
         } else if let time {
+            Text("·").foregroundStyle(Color.sh.textTertiary).accessibilityHidden(true)
             SHGoalHeaderPill(time: time)
         }
     }
@@ -777,23 +820,6 @@ extension EnvironmentValues {
     @Entry var threadTitleMaxWidth: CGFloat? = nil
 }
 
-/// Show sidebar, while the open side pane has sent the sidebar away (DuoOpenSidePane): it slides back over the thread.
-private struct ThreadSidebarButton: View {
-    /// A bar's item, which the bar styles; else a glass circle by the title.
-    var inBar = false
-    @Environment(MobileNavigator.self) private var navigator
-
-    var body: some View {
-        let button = Button("Show sidebar", systemImage: "sidebar.left") { withSHAnimation(.pane) { navigator.padColumns = .all } }
-            .tint(Color.sh.textPrimary)
-        if inBar {
-            button
-        } else {
-            button.labelStyle(.iconOnly).buttonStyle(.glass).buttonBorderShape(.circle).controlSize(.large)
-        }
-    }
-}
-
 /// The header's one side-pane button (DuoOpenThread, DuoOpenSidePane; the Mac's `SHSidePaneButton`): Show side pane opens it on the
 /// tab it last showed; while it is open its glyph is lit in `lantern` and it hides it.
 private struct ThreadSidePaneButton: View {
@@ -802,26 +828,9 @@ private struct ThreadSidePaneButton: View {
 
     var body: some View {
         let label = isOn ? "Hide side pane" : "Show side pane"
-        Button(label, systemImage: "sidebar.right", action: action)
+        Button(action: action) { DuoStripLabel(label, systemImage: "sidebar.right", size: MobileLayout.stripPaneGlyph) }
             .tint(isOn ? Color.sh.lantern : Color.sh.textPrimary)
             .accessibilityAddTraits(isOn ? .isSelected : [])
-    }
-}
-
-/// Stop while the agent waits on a question, and on regular width while it runs too (DuoOpenThread's ◎; a phone keeps it in the
-/// ••• menu and the composer's corner). A question takes the composer's place, and with it the composer's Stop, so this is then
-/// the one way to refuse it.
-private struct ThreadStopButton: View {
-    let store: NativeThreadStore
-    let enabled: Bool
-    @Environment(\.horizontalSizeClass) private var sizeClass
-
-    var body: some View {
-        if !store.dialogs.isEmpty || store.running && sizeClass == .regular {
-            Button("Stop agent", systemImage: "stop.circle") { Task { await store.abort() } }
-                .tint(Color.sh.failed)
-                .disabled(!enabled || !store.supports("abort"))
-        }
     }
 }
 
@@ -840,6 +849,24 @@ private struct ThreadArrangedPicker: View {
     }
 }
 
+/// Next thread (n), first in a phone's menu: the bar keeps Back, the title and ••• alone (MobileThread). Not drawn on regular width,
+/// where the bar has room for the Next button itself.
+private struct NextThreadItem: View {
+    @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let current = navigator.selectedThread.map { FleetRef(host: $0.host, agent: $0.agent) }
+        let count = sizeClass == .regular ? 0 : HomeFeed.of(hosts).supervisionQueues.needingYouCount(excluding: current)
+        if count > 0 {
+            Section {
+                Button("Next thread (\(count))", systemImage: SHGlyph.nextThread.symbolName) { navigator.openNextNeedingYou(hosts: hosts) }
+            }
+        }
+    }
+}
+
 /// The thread's menu, in the bar's ••• (DuoClosedThreadMenu): the side pane's five tabs with what each says of its work (the
 /// totals, "1 running"), then Stop agent and More… (Refresh, Open in new window, the agent actions). On a phone each tab is pushed
 /// over the thread; on regular width it opens in the side pane.
@@ -853,6 +880,7 @@ private struct ThreadOptionsItems: View {
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
+        NextThreadItem()
         if let branch {
             Section {
                 Button(action: openBranch) {

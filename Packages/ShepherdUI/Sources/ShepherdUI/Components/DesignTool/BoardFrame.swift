@@ -59,30 +59,40 @@ public struct SHBoardLabel: View {
     }
 
     public var body: some View {
-        if let usage {
-            // The count is the first thing a narrow label gives up: the name and size stay.
-            ViewThatFits(in: .horizontal) {
-                row(usage)
-                row(nil)
-            }
-        } else {
-            row(nil)
+        // The size is the first thing a narrow label gives up (a fitted canvas of hundreds of
+        // boards), after the usage: the name, cut with an ellipsis, stays.
+        ViewThatFits(in: .horizontal) {
+            if let usage { row(usage, showingSize: true) }
+            row(nil, showingSize: true)
+            row(nil, showingSize: false)
         }
     }
 
-    private func row(_ usage: String?) -> some View {
-        HStack(spacing: SHDesignMetrics.labelSpacing) {
+    private func row(_ usage: String?, showingSize: Bool) -> some View {
+        #if os(macOS)
+        // DZCanvas: the name in 12 medium `textPrimary`, its size and use in 12 `textTertiary`.
+        let nameFont = Font.shSans(SHDesignChrome.labelTextSize, .medium)
+        let nameColor = Color.sh.textPrimary
+        let sizeFont = Font.shSans(SHDesignChrome.labelTextSize)
+        #else
+        let nameFont = Font.shSans(SHDesignMetrics.labelSize, .semibold)
+        let nameColor = selected ? Color.sh.textPrimary : Color.sh.textSecondary
+        let sizeFont = Font.shMono(SHDesignMetrics.labelSizeTextSize)
+        #endif
+        return HStack(spacing: SHDesignMetrics.labelSpacing) {
             Text(title)
-                .font(.shSans(SHDesignMetrics.labelSize, .semibold))
-                .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textSecondary)
+                .font(nameFont)
+                .foregroundStyle(nameColor)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .layoutPriority(1)
-            Text(size)
-                .font(.shMono(SHDesignMetrics.labelSizeTextSize))
-                .foregroundStyle(Color.sh.textTertiary)
-                .lineLimit(1)
-                .fixedSize()
+            if showingSize {
+                Text(size)
+                    .font(sizeFont)
+                    .foregroundStyle(Color.sh.textTertiary)
+                    .lineLimit(1)
+                    .fixedSize()
+            }
             if let usage {
                 Text(usage)
                     .font(.shSans(SHDesignMetrics.labelSizeTextSize))
@@ -94,8 +104,9 @@ public struct SHBoardLabel: View {
     }
 }
 
-/// The board's page in its frame: clipped to radius 4 with a hairline, casting the popover's
-/// shadow, and ringed while selected. Its fill shows until the slot draws.
+/// The board's page in its frame: clipped to radius 12 (the iPad and phone boards') with a hairline, casting the popover's
+/// shadow, and ringed while selected. Its fill shows until the slot draws. On the Mac (DZCanvas) it is
+/// radius 6 on the cards' `lift`, with a 1.5pt ink ring while selected.
 public struct SHBoardSurface<Slot: View>: View {
     let size: CGSize
     let selected: Bool
@@ -108,19 +119,41 @@ public struct SHBoardSurface<Slot: View>: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: SHDesignMetrics.frameRadius)
+        #if os(macOS)
+        let radius = SHDesignChrome.boardRadius
+        let ring = SHDesignChrome.boardRing
+        let shape = RoundedRectangle(cornerRadius: radius)
+        slot
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .clipShape(shape)
+            // The lift is cast by a fill with a path set at layout, so a zoom that resizes every board draws no offscreen shadow.
+            .shLift(shape)
+            .shBorder(Color.sh.lineSubtle, radius: radius)
+            .overlay {
+                if selected {
+                    RoundedRectangle(cornerRadius: radius + ring)
+                        .inset(by: -ring)
+                        .strokeBorder(Color.sh.textPrimary, lineWidth: ring)
+                        .allowsHitTesting(false)
+                }
+            }
+        #else
+        // A fitted canvas of hundreds of boards draws them a few dozen points wide: their corners shrink with them.
+        let radius = Swift.min(SHDesignMetrics.frameRadius, Swift.max(SH.Space.xxs, Swift.min(size.width, size.height) / 8))
+        let shape = RoundedRectangle(cornerRadius: radius)
         slot
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .background { shape.fill(Color.sh.bgRaised).shadow(color: .sh.popoverShadow, radius: SHDesignMetrics.frameShadowRadius, y: SHDesignMetrics.frameShadowY) }
             .clipShape(shape)
-            .shBorder(Color.sh.lineStrong, radius: SHDesignMetrics.frameRadius)
+            .shBorder(Color.sh.lineSubtle, radius: radius)
             .overlay {
                 if selected {
-                    RoundedRectangle(cornerRadius: SHDesignMetrics.frameRadius + SHDesignMetrics.ringWidth)
+                    RoundedRectangle(cornerRadius: radius + SHDesignMetrics.ringWidth)
                         .inset(by: -SHDesignMetrics.ringWidth)
                         .strokeBorder(Color.sh.running, lineWidth: SHDesignMetrics.ringWidth)
                         .allowsHitTesting(false)
                 }
             }
+        #endif
     }
 }

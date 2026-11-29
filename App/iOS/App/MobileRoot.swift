@@ -39,11 +39,14 @@ struct MobileRoot: View {
         .mobileEnvironment(app, navigator: navigator, window: window)
         .background(DesignRenderAnchor().allowsHitTesting(false).accessibilityHidden(true))
         .modifier(MobileCommandFocus(target: MobileCommandTarget(app: app, navigator: navigator)))
-        .tint(Color.sh.lantern)
+        .tint(Color.sh.primary)
         .preferredColorScheme(app.appearance.mode.colorScheme)
         .onChange(of: layout, initial: true) { _, layout in navigator.adopt(layout) }
         // The hinge reports every degree as it moves; the navigator changes only as it shuts or opens.
-        .onHingeClosedChange { closed in if navigator.hingeClosed != closed { navigator.hingeClosed = closed } }
+        .onHingeClosedChange { closed in
+            HingeMemory.last = closed
+            if navigator.hingeClosed != closed { navigator.hingeClosed = closed }
+        }
         // Done's reading: opening another thread marks the one read before seen, as the Mac's sidebar does.
         .onChange(of: navigator.selectedThread, initial: true) { _, thread in
             SidebarThreads.of(app.hosts).select(thread)

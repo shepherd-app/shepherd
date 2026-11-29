@@ -411,8 +411,8 @@ struct Composer: View, Equatable {
                 }
                 .shTransition(.list, edge: .bottom)
             } else if let error = store.loadError {
-                SHBanner(.failed, title: "Lost connection to the agent process.", message: error) {
-                    Button("Reconnect") { Task { await store.refresh(fresh: true) } }
+                SHBanner(.failed, title: store.loadErrorTitle, message: error) {
+                    Button(store.loadErrorKind == .connection ? "Reconnect" : "Try again") { Task { await store.reconnect() } }
                         .buttonStyle(.sh(.secondary, size: .s))
                 }
                 .shTransition(.list, edge: .bottom)
@@ -839,14 +839,15 @@ struct Composer: View, Equatable {
         if designChat { return "Describe a change, or click something on the canvas to comment…" }
         // As the iPhone and iPad say it: "$" opens the skills where pi has any.
         let skills = store.commands.contains { $0.source == "skill" }
-        if !hasTurns { return skills ? "Describe the task, / for commands, $ for skills…" : "Describe the task, or / for commands…" }
-        return commands.isEmpty ? "Follow up…" : skills ? "Follow up, / for commands, $ for skills…" : "Follow up, or / for commands…"
+        if !hasTurns { return skills ? "Describe the task, / for commands, $ for skills" : "Describe the task, or / for commands" }
+        return commands.isEmpty ? "Follow up" : skills ? "Follow up, / for commands, $ for skills" : "Follow up, or / for commands"
     }
 
     private var field: some View {
         ComposerTextField(text: $store.draft, caret: caret, placeholder: placeholder,
                           label: "Message the agent", focus: $composing, attach: attach,
                           lineSpacing: max(0, SHTextStyle.body.lineSpacing - 1))
+            .onReferencePaste(designsAvailable ? { references in for reference in references { attachReference(reference) } } : nil)
             .onComposerKey(.return) { press in
                 // ⌘↩ reaches here when a key press brings it; the key monitor usually takes it first.
                 switch ComposerReturnKey.action(modifiers: press.modifiers, alternate: KeybindingsStore.shared.chord(for: .alternateSend),
@@ -1043,7 +1044,8 @@ struct Composer: View, Equatable {
         guard modelSettable else { NSSound.beep(); return }
         guard menu != .models else { menu = nil; return }
         picker = ModelPickerState(catalog: catalog, recent: RecentModels.load(modelDefaults).map(\.id), current: modelID,
-                                  currentLevels: projectSettingsOnly ? nil : store.snapshot?.thinkingLevels)
+                                  currentLevels: projectSettingsOnly ? nil : store.snapshot?.thinkingLevels,
+                                  currentLevel: projectSettingsOnly ? projectSend?.model?.thinking : store.thinking)
         dismissCommands()
         menu = .models
         // The shared catalog caches unchanged files. Re-read on opening so connections added
@@ -1180,16 +1182,11 @@ struct Composer: View, Equatable {
 
     // MARK: Design references
 
-    /// The draft changed: a reference it gained by a paste becomes a chip (the text around it
-    /// stays), and the @ picker follows the mention it ends in.
+    /// The draft changed: the @ picker follows the mention it ends in. (A pasted reference
+    /// becomes a chip as it is pasted, in the field.)
     private func draftChanged(from old: String, to new: String) {
         guard mentionsAvailable else {
             if mentions.isOpen { mentions.close() }
-            return
-        }
-        if designsAvailable, let pasted = ComposerReferencePaste.extract(new, previous: old) {
-            store.draft = pasted.draft
-            for reference in pasted.references { attachReference(reference) }
             return
         }
         updateMentions()

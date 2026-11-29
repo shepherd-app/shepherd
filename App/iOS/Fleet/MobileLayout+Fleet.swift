@@ -10,11 +10,19 @@ extension MobileLayout {
     static let fleetCardMinWidth: CGFloat = 220
     /// Room's gauge is 6pt tall, a CPU gauge 4pt.
     static let fleetRoomBarHeight: CGFloat = SH.Space.s
+    /// A Mac's row on iPhone Duo (DuoClosedFleet): 14 above and below, 18 in, the gauge 6 tall over a readings line 18 tall.
+    static let fleetRowPaddingVertical: CGFloat = 14
+    static let fleetRowPaddingHorizontal: CGFloat = 18
+    static let fleetRowBarHeight: CGFloat = 6
+    static let fleetRowNameLineHeight: CGFloat = 20
+    static let fleetRowFactsLineHeight: CGFloat = 18
     static let fleetMetricBarHeight: CGFloat = SH.Space.xs
     /// A Mac that isn't answering fades (the boards' 0.6).
     static let fleetAsleepOpacity: Double = 0.6
     /// A card's fact label column (iPadFleet's 64pt) and a dispatch's time column.
-    static let fleetFactLabelWidth: CGFloat = 64
+    static let fleetFactLabelWidth: CGFloat = 72
+    /// A card's readings (FleetA-phone's 14pt).
+    static let fleetFactSize: CGFloat = 14
     static let fleetTimeWidth: CGFloat = 56
     /// The iPad's header sits 48pt under the top and in from the sides.
     static let fleetPadInset: CGFloat = SH.Space.xxxl + SH.Space.xl

@@ -20,6 +20,8 @@ struct DesignPreviewTests {
     /// The main column beside a docked sidebar in the boards' 1440×900 window.
     private static let pageSize = CGSize(width: 1440 - AppLayout.sidebarDefaultWidth, height: 848)
     private static let windowSize = CGSize(width: 1440, height: 900)
+    /// The DZ boards' window (DZCanvas, DZStart, DZTweak, DZExport, DesignToolbarMenu): 1600 by 1000.
+    private static let dzWindowSize = CGSize(width: 1600, height: 1000)
 
     /// A workspace with the Design tool on, two projects, a plain thread, and two designs: the
     /// checkout funnel (three directions and a phone) drawn by a live stub agent in the reserved
@@ -78,7 +80,7 @@ struct DesignPreviewTests {
         #expect(vm.shownDestination == .newDesign)
         #expect(vm.newDesign.blocker(vm) == "Describe the design first.", "no project to pick")
         #expect(vm.newDesign.systemToInstall(vm) == nil, "with no user systems, start on a blank canvas")
-        try await Preview.render("app-window-new-design", size: Self.windowSize) {
+        try await Preview.render("app-window-new-design", size: Self.dzWindowSize) {
             RootView(vm: vm)
         }
     }
@@ -93,7 +95,9 @@ struct DesignPreviewTests {
         #expect(vm.selectedSidebarRow == .design(checkout.id))
         let screen = vm.designScreen(checkout.id)
         screen.select("A.dc.html")
-        try await Preview.render("app-window-design", size: Self.windowSize, ready: { screen.isDrawn }) {
+        // The board is drawn with the sidebar hidden (its toolbar carries the window controls).
+        vm.sidebarHidden = true
+        try await Preview.render("app-window-design", size: Self.dzWindowSize, ready: { screen.isDrawn }) {
             RootView(vm: vm)
         }
     }
@@ -146,8 +150,10 @@ struct DesignPreviewTests {
         default: break
         }
         #expect(model.selection.count == (state == "zip" ? 4 : 2))
+        // The board is drawn with the sidebar hidden (its toolbar carries the window controls).
+        vm.sidebarHidden = true
         try await Preview.render(state == "html" ? "app-window-design-export" : "app-window-design-export-\(state)",
-                                 size: Self.windowSize, ready: { screen.isDrawn }) {
+                                 size: Self.dzWindowSize, ready: { screen.isDrawn }) {
             RootView(vm: vm)
         }
     }
@@ -418,6 +424,30 @@ struct DesignPreviewTests {
                                   + "\"density\":{\"editor\":\"enum\",\"options\":[\"compact\",\"cozy\"],\"default\":\"cozy\",\"section\":\"Labels\"},")
     }
 
+    /// The Tweak pane's sliders and switches (DZTweak) at mid values, on and off, beside the same controls at the
+    /// Controls board's default look (the lower three), which is unchanged everywhere else.
+    @Test func designTweakControls() async throws {
+        try await Preview.renderMatrix("design-tweak-controls", size: CGSize(width: 420, height: 420)) {
+            VStack(spacing: 0) {
+                Group {
+                    SHTweakRow("Padding", layout: .slider) { SHValueSlider("Padding", value: .constant(24), in: 0...48, step: 1) { "\(Int($0))" } }
+                    SHTweakRow("Row height", layout: .slider) { SHValueSlider("Row height", value: .constant(46), in: 24...64, step: 1) { "\(Int($0))" } }
+                    SHTweakRow("Thickness", layout: .slider) { SHValueSlider("Thickness", value: .constant(48), in: 0...48, step: 1) { "\(Int($0))" } }
+                    SHTweakRow("Rounded") { Toggle("Rounded", isOn: .constant(true)).toggleStyle(.shSwitch).labelsHidden() }
+                    SHTweakRow("Shadow") { Toggle("Shadow", isOn: .constant(false)).toggleStyle(.shSwitch).labelsHidden() }
+                }
+                .shControlScale(.tweak)
+                Divider().padding(.vertical, SH.Space.l)
+                SHTweakRow("Padding", layout: .slider) { SHValueSlider("Padding", value: .constant(24), in: 0...48, step: 1) { "\(Int($0))" } }
+                SHTweakRow("Rounded") { Toggle("Rounded", isOn: .constant(true)).toggleStyle(.shSwitch).labelsHidden() }
+                SHTweakRow("Shadow") { Toggle("Shadow", isOn: .constant(false)).toggleStyle(.shSwitch).labelsHidden() }
+            }
+            .padding(SH.Space.xxl)
+            .frame(width: 420, height: 420, alignment: .top)
+            .background(Color.sh.bgRaised)
+        }
+    }
+
     /// Tweak (DZTweak) in each of its states: a card selected with every funnel card in scope, a
     /// board picked whole (its data-props alone), and nothing selected.
     @Test(arguments: ["element", "board", "empty"])
@@ -447,7 +477,9 @@ struct DesignPreviewTests {
         screen.paneTab = .tweak
         _ = phone
         let close = SHCanvasViewport(offset: CGPoint(x: SHDesignMetrics.fitLeading, y: SHDesignMetrics.fitFrameTop), zoom: 0.55)
-        try await Preview.render("app-window-design-tweak-\(state)", size: Self.windowSize, ready: {
+        // The board is drawn with the sidebar hidden (its toolbar carries the window controls).
+        vm.sidebarHidden = true
+        try await Preview.render("app-window-design-tweak-\(state)", size: Self.dzWindowSize, ready: {
             if screen.snapshot != nil, screen.viewport != close { screen.viewport = close }
             let loaded = state == "empty" ? tweak.presentation.isEmpty
                 : !tweak.presentation.groups.isEmpty && (state != "element" || tweak.presentation.scopeNote?.contains("A · phone") == true)
@@ -658,7 +690,9 @@ struct DesignPreviewTests {
         let vm = workspace.vm
         vm.selectSidebarRow(.design(checkout.id))
         let screen = vm.designScreen(checkout.id)
-        try await Preview.render("app-window-design-toolbar", size: Self.windowSize, ready: { screen.isDrawn }) {
+        // The board is drawn with the sidebar hidden (its toolbar carries the window controls).
+        vm.sidebarHidden = true
+        try await Preview.render("app-window-design-toolbar", size: Self.dzWindowSize, ready: { screen.isDrawn }) {
             RootView(vm: vm)
         }
     }
@@ -722,7 +756,7 @@ struct DesignPreviewTests {
                                 reason: "Events explorer is exporting with it right now; try again when that’s done.")
         try await Preview.render("system-delete-failed", size: CGSize(width: 700, height: 120)) {
             SHUndoToast(tone: .failed, message: Text("\(toast.words.before)\(Text(toast.name).fontWeight(.semibold))\(toast.words.after)"),
-                        actionTitle: toast.actionTitle, actionSymbol: toast.actionSymbol, action: {}, dismiss: {})
+                        actionTitle: toast.actionTitle, action: {}, dismiss: {})
                 .frame(width: 620)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.sh.bgBase)
@@ -755,7 +789,7 @@ struct DesignPreviewTests {
             vm.state.designs.allSatisfy { vm.designRendering.thumbnails.image($0.id) != nil || $0.boardCount == 0 }
         }) {
             DesignsDestination(vm: vm)
-                .overlay { if state == "drop" { SHDesignsDropTarget().padding(.top, SHPageMetrics.headerHeight) } }
+                .overlay { if state == "drop" { SHDesignsDropTarget().padding(.top, SHToolbarMetrics.height) } }
         }
     }
 
@@ -809,8 +843,10 @@ private struct CardWithMenu: View {
                              selected: true, action: {}) {
                     DesignThumbnailSlot(image: vm.designRendering.thumbnails.image(id))
                 }
-                .overlay(alignment: .topTrailing) {
-                    SHDesignMoreButton { EmptyView() }.padding(SHDesignMetrics.cardMoreInset)
+                .overlay(alignment: .bottomTrailing) {
+                    SHDesignMoreButton { EmptyView() }
+                        .padding(.trailing, SHDesignsHomeMetrics.moreInsetTrailing)
+                        .padding(.bottom, SHDesignsHomeMetrics.moreInsetBottom)
                 }
                 .frame(width: 278)
                 DesignMenuLookalike(menu: card.menu)

@@ -74,7 +74,9 @@ final class MobileNavigator {
     }
     /// Screens pushed over the detail's root.
     var padPath: [MobileRoute] = []
-    var padColumns: NavigationSplitViewVisibility = .automatic
+    /// Whether the sidebar card shows. `.all` from the start (`.automatic` reads as `.detailOnly`, which drew the first frames with
+    /// the sidebar away and then slid it in); `PadShell` corrects it as soon as it knows the window's shape, without animating.
+    var padColumns: NavigationSplitViewVisibility = .all
     /// Portrait: the sidebar slides over the thread, so choosing a row hides it again; with no
     /// thread chosen it stays out.
     var padSidebarOverlays = false
@@ -86,8 +88,9 @@ final class MobileNavigator {
     /// The side pane beside the thread on regular width, and the laptop arrangement.
     let sidePane = SidePaneState()
     /// iPhone Duo's hinge: true folded shut (the outer display), false open or half open (the
-    /// inner one), nil on a device without a hinge (`onHingeClosedChange`).
-    var hingeClosed: Bool?
+    /// inner one), nil on a device without a hinge (`onHingeClosedChange`). Starts as the last launch saw it (`HingeMemory`): the system
+    /// reports it a moment after the first frame.
+    var hingeClosed: Bool? = HingeMemory.last
     /// The thread whose composer has the focus in this window (`ThreadComposer`).
     @ObservationIgnored var focusedComposer: AgentRef?
     /// The composer to focus again as it mounts: the split view's change of style (a turn
@@ -104,6 +107,50 @@ final class MobileNavigator {
 
     init() {
         sidePane.leftChanges = { [weak self] in self?.queuedReview = nil }
+        sidePane.openChanged = { [weak self] in self?.syncPadColumns() }
+    }
+
+    /// The window's size as `PadShell` last measured it, for `padOverlays`.
+    @ObservationIgnored var padWindow: CGSize = .zero
+
+    /// Whether the sidebar slides over the thread instead of sitting beside it: a window taller than wide, or an open side pane
+    /// that leaves the thread too little beside a docked sidebar (iPhone Duo's inner display).
+    func padOverlays(window: CGSize) -> Bool {
+        let docked = hingeClosed == nil ? MobileLayout.sidebarWidth : MobileLayout.duoSidebarWidth
+        let crowded = sidePane.isOpen && padSelection != nil
+            && !PadSplitLayout.sidebarFitsBesidePane(window: window.width, sidebar: docked)
+        return PadSplitLayout.sidebarOverlays(window: window) || crowded
+    }
+
+    /// The columns the layout calls for: where the sidebar overlays, the thread alone, but with no thread chosen the sidebar stays
+    /// out (the overview alone offers no way to one); else both. A design takes the whole window either way (iPadDesign; DesignPad/).
+    func desiredPadColumns(overlays: Bool) -> NavigationSplitViewVisibility {
+        if padShowsDesign || padShowsForgeWide || padShowsFullReview { return .detailOnly }
+        return overlays && (padSelection != nil || !padPath.isEmpty) ? .detailOnly : .all
+    }
+
+    /// The thread's Changes are full screen (iPadReviewSplit, from the pane's Full screen): they take the window, the sidebar out until
+    /// "‹ Thread" (`PadChangesFull`) brings the thread, and the sidebar with it, back.
+    var padShowsFullReview: Bool {
+        guard layout == .pad, sidePane.isOpen, sidePane.tab == .changes, sidePane.arranged == nil, let ref = selectedThread else { return false }
+        return ReviewStores.shared.store(for: ref).padLayout == .full
+    }
+
+    /// The detail's first pushed screen beside the sidebar has no Back (`PadShell`), and the screens that draw their own column bar
+    /// (`PadColumnBar`) have nothing for the system's bar to hold: it goes, and the bar sits where the boards draw it (iPadFleet, iPadInbox).
+    var padBarHidden: Bool {
+        layout == .pad && hingeClosed == nil && padColumns != .detailOnly && !padSidebarOverlays && padSelection == nil && padPath.count <= 1
+    }
+
+    /// Brings the sidebar's state in line with the window and the side pane. Called as the pane opens or closes, in the same
+    /// transaction, so the sidebar steps aside in the same animation the pane opens in: left to a later pass, the first one drew
+    /// the sidebar as an overlay with its scrim, and the second slid it away (a flash on the side pane's button).
+    func syncPadColumns() {
+        guard layout == .pad, padWindow != .zero else { return }
+        let overlays = padOverlays(window: padWindow)
+        if padSidebarOverlays != overlays { padSidebarOverlays = overlays }
+        let columns = desiredPadColumns(overlays: overlays)
+        if padColumns != columns { padColumns = columns }
     }
 
     /// A route shown modally over everything.
@@ -142,8 +189,9 @@ final class MobileNavigator {
             }
         case .pad:
             // A thread's Changes, Terminal, Subagents, Files or Browser opens as the pane's tab
-            // beside the thread, never as a screen over it.
-            if let tab = route.sidePaneTab, let thread = route.thread {
+            // beside the thread, never as a screen over it; half open (iPhone Duo) it is pushed over
+            // the thread, the sidebar kept on the fold's left (DuoBookChanges).
+            if !padFolded, let tab = route.sidePaneTab, let thread = route.thread {
                 // Beside the thread on screen: the selection, or one pushed over the stack.
                 if padPath.last != .thread(thread) {
                     if padSelection != thread { padSelection = thread }

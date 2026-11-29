@@ -138,6 +138,8 @@ final class FixtureHost: @unchecked Sendable {
     private func mutation(_ kind: String) {
         note(kind)
         print("FIXTURE MUTATION \(data.name) \(kind)")
+        // UI flows tap switches and buttons that change things: the host refuses (its reply follows), and the app stays up.
+        if ProcessInfo.processInfo.environment["FIXTURE_FLOWS"] == "1" { return }
         FixtureCheck.fail("\(data.name) requested mutation \(kind)")
     }
 
@@ -325,6 +327,8 @@ final class FixtureHost: @unchecked Sendable {
             // Every configuration request changes the host (or starts a sign-in on it).
             mutation("hostConfig." + String(describing: command).prefix { $0 != "(" })
             return [.error(id: id, code: "fixture", message: refused)]
+        case .terminalFlow:
+            return [] // flow control for a terminal's output: no change to the host
         case .detach, .input, .resize:
             mutation(Self.kind(request))
             return []
