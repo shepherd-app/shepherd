@@ -60,6 +60,19 @@ extension SessionServer {
         } onCancel: { progress.cancel() }
     }
 
+    /// `mutateStateOffQueue` for a mutation that answers with what it decided, such as the space it
+    /// updated. The mutation runs again on every conflicting retry; the value returned is the one
+    /// from the run that committed (or found nothing to change).
+    func commitStateOffQueue<T: Sendable>(_ mutate: @escaping @Sendable (inout ShepherdState) throws -> T) async throws -> T {
+        let result = OSAllocatedUnfairLock<T?>(initialState: nil)
+        try await mutateStateOffQueue { state in
+            let value = try mutate(&state)
+            result.withLock { $0 = value }
+        }
+        guard let value = result.withLock({ $0 }) else { throw SessionServerError.persistFailed("Workspace save did not run.") }
+        return value
+    }
+
     /// Server-queue callers join the same bounded FIFO without spawning unordered admission tasks.
     func scheduleStateMutation(_ mutate: @escaping @Sendable (inout ShepherdState) throws -> Void,
                                cancelled: @escaping @Sendable () -> Bool = { false },
