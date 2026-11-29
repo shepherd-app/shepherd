@@ -2362,8 +2362,9 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Kill every session and close the extension socket. Called when the app
     /// terminates: sessions must not outlive the app. A design deleted within its undo window is
-    /// deleted for good.
-    public func stop() {
+    /// deleted for good. `awaitingRemoteListener` false is for a process that exits right after (the host): its exit closes the
+    /// port, so waiting for the descriptor to close (up to `remoteListenerExitDeadline`) only delays the next host.
+    public func stop(awaitingRemoteListener: Bool = true) {
         apps.stopAll()
         Task { await projects.stopMCP() }
         lifecycleLock.lock()
@@ -2376,7 +2377,7 @@ public final class SessionServer: @unchecked Sendable {
         // Keep ownership until cleanup is over; a rejected instance cleans up nothing.
         if owned { designs.removeLeftovers() }
         queue.sync { releaseOwnershipOnQueue() }
-        awaitRemoteListenerClosed(within: remoteListenerExitDeadline)
+        if awaitingRemoteListener { awaitRemoteListenerClosed(within: remoteListenerExitDeadline) }
     }
 
     // MARK: - Lifecycle (server queue)

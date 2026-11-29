@@ -74,7 +74,7 @@ public enum SessionHost {
         let stop = {
             shutdown.async {
                 BoundedCommand.stopForAppTermination()
-                server.stop()
+                server.stop(awaitingRemoteListener: false)
                 ShepherdLog.info("host stopped (pid \(getpid()))")
                 exit(EXIT_SUCCESS)
             }
