@@ -200,6 +200,9 @@ public final class SessionServer: @unchecked Sendable {
         var unauthenticatedFleetRequests = 0
         /// Terminals whose PTY is not read until this local app catches up (`localOutputHighWaterMark`).
         var heldOutput: Set<SessionID> = []
+        /// Terminals this local app's own parser cannot take more of (`RemoteRequest.terminalFlow`):
+        /// not read until it says it can, or detaches, or is gone.
+        var pausedByClient: Set<SessionID> = []
         /// What this local app is writing for the person and has not closed (`changesWriteBegan`);
         /// the Changes engine closes them when the app's connection does.
         var personWrites: Set<UUID> = []
@@ -1302,6 +1305,10 @@ public final class SessionServer: @unchecked Sendable {
             return (local.map(\.queuedReplyBytes).max() ?? 0, local.map(\.heldOutput.count).max() ?? 0)
         }
     }
+    /// Tests only: the terminals this Mac's app asked the host to stop reading (`terminalFlow`), the most of any.
+    var localAppPausedTerminals: Int {
+        queue.sync { clients.values.filter(\.isLocal).map(\.pausedByClient.count).max() ?? 0 }
+    }
     /// Tests only: the remote clients connected now, the local app's included.
     var remoteClientCount: Int { queue.sync { clients.values.filter(\.isRemote).count } }
     /// Tests only: the tunnel limits (per client and per host, idle and connect times, the backlog
@@ -1339,6 +1346,7 @@ public final class SessionServer: @unchecked Sendable {
             .filter { client.fleetDeviceID == nil || FleetAccess.device.isOffered($0) }
             .filter { $0 != RemoteProtocol.pushNotificationsCapability || client.isLocal || client.fleetDeviceID != nil }
             + (client.isLocal ? [RemoteProtocol.localCapability, RemoteProtocol.changesWritesCapability] : [])
+            + (client.isLocal && client.clientCapabilities.contains(RemoteProtocol.terminalFlowCapability) ? [RemoteProtocol.terminalFlowCapability] : [])
             + (client.isLocal && onDrainRequest != nil ? [RemoteProtocol.hostDrainCapability] : [])
     }
 
@@ -4248,6 +4256,19 @@ public final class SessionServer: @unchecked Sendable {
             remoteViewports[sessionID]?.removeValue(forKey: client.fd)
             // Remaining viewers get their space back immediately.
             applyMinViewport(sessionID: sessionID)
+            // A viewer that left no longer holds the terminal.
+            if client.pausedByClient.remove(sessionID) != nil { resumeTerminalIfUnheld(sessionID) }
+        case .terminalFlow(let sessionID, let paused):
+            // The spec refuses a client that is not this Mac's app, or did not list the capability.
+            if paused {
+                // Only a viewer holds a terminal; a pause that follows its detach is stale.
+                guard remoteAttachments[sessionID]?.contains(client.fd) == true,
+                      let pty = sessions[sessionID]?.pty else { return }
+                client.pausedByClient.insert(sessionID)
+                pty.suspendOutputReading()
+            } else if client.pausedByClient.remove(sessionID) != nil {
+                resumeTerminalIfUnheld(sessionID)
+            }
         case .input(let sessionID, let data):
             if let session = sessions[sessionID]?.pty, session.isAlive {
                 session.writeInput(data)
@@ -5584,15 +5605,24 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    /// Reads the terminals `client` held again once it has caught up, or is gone.
-    private func releaseHeldOutput(of client: ExtensionConnection) {
-        for sessionID in client.heldOutput {
-            client.heldOutput.remove(sessionID)
-            // Another local app still behind, or the in-process renderer, keeps it paused.
-            let held = clients.values.contains { $0 !== client && $0.heldOutput.contains(sessionID) }
-            guard !held, outputStates[sessionID]?.readSuspended != true else { continue }
-            sessions[sessionID]?.pty?.resumeOutputReading()
+    /// Reads the terminals `client` held again once it has caught up, or is gone (`clientPauses`: the
+    /// ones it asked to pause too).
+    private func releaseHeldOutput(of client: ExtensionConnection, clientPauses: Bool = false) {
+        var released = client.heldOutput
+        client.heldOutput.removeAll()
+        if clientPauses {
+            released.formUnion(client.pausedByClient)
+            client.pausedByClient.removeAll()
         }
+        for sessionID in released { resumeTerminalIfUnheld(sessionID) }
+    }
+
+    /// Reads a terminal again unless a local app is behind on it or asked to pause it, or the
+    /// in-process renderer is.
+    private func resumeTerminalIfUnheld(_ sessionID: SessionID) {
+        let held = clients.values.contains { $0.heldOutput.contains(sessionID) || $0.pausedByClient.contains(sessionID) }
+        guard !held, outputStates[sessionID]?.readSuspended != true else { return }
+        sessions[sessionID]?.pty?.resumeOutputReading()
     }
 
     private func send(_ reply: RemoteReply, to client: ExtensionConnection) {
@@ -5913,7 +5943,7 @@ public final class SessionServer: @unchecked Sendable {
         client.pendingReplies.removeAll(keepingCapacity: false)
         client.pendingReplyOffset = 0
         client.queuedReplyBytes = 0
-        releaseHeldOutput(of: client)
+        releaseHeldOutput(of: client, clientPauses: true)
         if !client.isRemote { ShepherdLog.info("status extension disconnected (fd \(client.fd)): \(reason)") }
     }
 

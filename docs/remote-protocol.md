@@ -21,7 +21,11 @@
   host's build (`hostBuild`, `CFBundleVersion`), absent from older hosts. A host that drains
   offers local clients `host.drain.v1` and takes `drain` (answered `ok`, refused to TCP clients),
   which an app with a higher build number sends after `helloOk`, before it fetches workspace state
-  (`BackgroundHostClient.asksToDrain`). The host keeps serving and exits once no agent is working,
+  (`BackgroundHostClient.asksToDrain`). A local client that lists `terminal.flow.v1` is offered it back and may send
+  `terminalFlow(sessionID, paused)` (fire-and-forget): while its parser is behind it keeps reading
+  its socket, so replies are never stuck behind terminal output, and the host stops reading the
+  paused terminals' PTYs until `paused: false`, a `detach` or the disconnect. Past a hard backlog
+  limit, or without the capability, the client leaves its socket unread instead. The host keeps serving and exits once no agent is working,
   blocked or starting, or after two hours (`HostDrain`). It drains on its own when its bundle's
   `CFBundleVersion` on disk changes or the bundle is gone (`BundleVersionWatch`). Local clients
   alone may send `spaceAction` (rename,

@@ -27,6 +27,11 @@ final class InMemoryTerminalSurfaceAccess: @unchecked Sendable {
     /// what a terminal scrollback would have forgotten anyway.
     private var pendingWrites = Data()
     private static let pendingWriteByteLimit = 1 << 20
+    /// The most bytes one parser call takes. Replacing or clearing a surface (the main thread)
+    /// waits for the call in flight, so it waits for at most one slice, never a whole burst; the
+    /// slices of a burst that the replacement invalidated are retired unapplied. Slices are
+    /// consecutive on the one serial queue, so the byte stream the parser sees is unchanged.
+    static let writeSliceBytes = 32 * 1024
 
     init(
         write: @escaping Write,
@@ -54,9 +59,7 @@ final class InMemoryTerminalSurfaceAccess: @unchecked Sendable {
         condition.unlock()
         if let flush {
             outputQueue.async { [self] in
-                withSurface(generation: flushGeneration) { surface in
-                    write(surface, flush)
-                }
+                writeSliced(flush, generation: flushGeneration)
             }
         }
     }
@@ -100,9 +103,7 @@ final class InMemoryTerminalSurfaceAccess: @unchecked Sendable {
         outputQueue.async { [self] in
             // Retirement is acknowledged even when replacement invalidates this write.
             defer { completion?() }
-            withSurface(generation: writeGeneration) { surface in
-                write(surface, data)
-            }
+            writeSliced(data, generation: writeGeneration)
         }
         return true
     }
@@ -157,20 +158,37 @@ final class InMemoryTerminalSurfaceAccess: @unchecked Sendable {
         return surface == nil ? nil : generation
     }
 
+    /// Hands `data` to the parser one slice at a time. The lock is free between slices: a waiting
+    /// teardown proceeds, and the rest of the write, now for a surface that is gone, is not applied
+    /// to its replacement. Output queue.
+    private func writeSliced(_ data: Data, generation expectedGeneration: UInt64) {
+        var offset = data.startIndex
+        while offset < data.endIndex {
+            let end = data.index(offset, offsetBy: Self.writeSliceBytes, limitedBy: data.endIndex) ?? data.endIndex
+            let slice = data.subdata(in: offset..<end)
+            guard withSurface(generation: expectedGeneration, { surface in write(surface, slice) }) else { return }
+            offset = end
+        }
+    }
+
+    /// Runs `operation` on the surface if it is still the one of `expectedGeneration`; false when
+    /// it was replaced or cleared and nothing ran.
+    @discardableResult
     private func withSurface(
         generation expectedGeneration: UInt64,
         _ operation: (ghostty_surface_t) -> Void
-    ) {
+    ) -> Bool {
         condition.lock()
         guard generation == expectedGeneration, let surface else {
             condition.unlock()
-            return
+            return false
         }
         activeOperations += 1
         condition.unlock()
 
         defer { finishOperation() }
         operation(surface)
+        return true
     }
 
     private func finishOperation() {

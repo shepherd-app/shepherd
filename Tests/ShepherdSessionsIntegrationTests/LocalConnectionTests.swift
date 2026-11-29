@@ -188,6 +188,98 @@ struct LocalConnectionTests {
         #expect(drops.current.isEmpty)
     }
 
+    /// Numbered lines in order, from output that may begin with a screen replay.
+    private struct NumberedLines {
+        private var partial = Data()
+        private(set) var next = 1
+        private(set) var outOfOrder = 0
+        private(set) var finished = false
+
+        mutating func feed(_ data: Data) {
+            partial.append(data)
+            while let end = partial.firstRange(of: Data([13, 10])) {
+                let line = String(decoding: partial[partial.startIndex..<end.lowerBound], as: UTF8.self)
+                partial.removeSubrange(partial.startIndex..<end.upperBound)
+                if line.hasSuffix("FLOOD_DONE") { finished = true; continue }
+                guard let number = Int(String(line.reversed().prefix { $0.isNumber }.reversed())) else { continue }
+                if number == next { next += 1 } else if next > 1 { outOfOrder += 1 }
+            }
+        }
+    }
+
+    @Test func aCommandIsAnsweredWhileTheAppsTerminalParserIsBehindAndNoOutputIsLost() async throws {
+        let host = try Host()
+        defer { host.scratch.stop() }
+        // About 11 MB of numbered lines, far past the app's backlog limit; nothing starts until the
+        // app has attached, so every line is live output rather than part of a replay.
+        let lines = 1_500_000
+        let shell = try await host.scratch.shell("read go; seq 1 \(lines); echo FLOOD_DONE; cat")
+        let (client, drops) = try await host.client(local: true)
+        defer { client.disconnect() }
+        #expect(client.supports(.terminalFlow), "this Mac's host paces the terminals of its own app")
+
+        // The app's parser is behind: it finishes nothing it was handed.
+        let held = Locked<[@Sendable () -> Void]>([])
+        let reading = Locked(false)
+        let seen = Locked(NumberedLines())
+        client.onOutputConsumed = { _, data, done in
+            seen.withValue { $0.feed(data) }
+            if reading.current { done() } else { held.withValue { $0.append(done) } }
+        }
+        _ = try await client.attach(sessionID: shell.id, cols: 80, rows: 24)
+        client.write(sessionID: shell.id, data: Data("\n".utf8))
+
+        try await eventually("the app to ask the host to hold the terminal back", timeout: .seconds(60)) {
+            host.scratch.server.localAppPausedTerminals == 1
+        }
+        // What was in flight when the host was asked to stop arrives; then nothing more does.
+        let steady = Locked((bytes: -1, polls: 0))
+        try await eventually("the app's backlog to stop growing", timeout: .seconds(60)) {
+            let bytes = client.undeliveredEventBytes
+            let polls = steady.withValue { state -> Int in
+                state = (bytes, state.bytes == bytes ? state.polls + 1 : 0)
+                return state.polls
+            }
+            return bytes >= RemoteHostClient.pauseReadsAtBytes && polls >= 20
+        }
+        #expect(client.undeliveredEventBytes < RemoteHostClient.hardPauseReadsAtBytes, "what the app holds stays bounded")
+        #expect(!seen.current.finished)
+
+        // A command and its reply go through a full terminal: the app still reads its socket.
+        let started = ContinuousClock.now
+        let state = try await Self.fetchState(client)
+        #expect(state != nil)
+        #expect(started.duration(to: .now) < .seconds(5), "the reply did not wait for the terminal")
+        // Input reaches the terminal's PTY while its output is held; it is not echoed or lost.
+        client.write(sessionID: shell.id, data: Data("x".utf8))
+        #expect(host.scratch.server.localAppBacklog.bytes < SessionServer.maxQueuedLocalReplyBytes)
+
+        // The parser catches up: the host reads the terminal again and every line arrives in order.
+        reading.withValue { $0 = true }
+        for done in held.current { done() }
+        try await eventually("the flood to finish", timeout: .seconds(120)) { seen.current.finished }
+        #expect(seen.current.next == lines + 1, "no line is lost or repeated (next: \(seen.current.next))")
+        #expect(seen.current.outOfOrder == 0)
+        #expect(host.scratch.server.localAppPausedTerminals == 0)
+        #expect(drops.current.isEmpty)
+    }
+
+    @Test func aTerminalTheAppPausedIsReadAgainWhenTheAppIsGone() async throws {
+        let host = try Host()
+        defer { host.scratch.stop() }
+        let shell = try await host.scratch.shell("read go; seq 1 1500000; echo FLOOD_DONE; cat")
+        let (client, _) = try await host.client(local: true)
+        client.onOutputConsumed = { _, _, _ in }
+        _ = try await client.attach(sessionID: shell.id, cols: 80, rows: 24)
+        client.write(sessionID: shell.id, data: Data("\n".utf8))
+        try await eventually("the host to hold the terminal back", timeout: .seconds(60)) {
+            host.scratch.server.localAppPausedTerminals == 1
+        }
+        client.disconnect()
+        // The terminal runs to its end with no app to show it: the host reads it again.
+        try await host.scratch.waitForScreen(shell.id, toContain: "FLOOD_DONE", timeout: .seconds(60))
+    }
+
     @Test func aPairedClientThatStopsReadingIsDroppedAsBefore() async throws {
         let host = try Host()
         defer { host.scratch.stop() }
