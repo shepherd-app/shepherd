@@ -90,6 +90,9 @@ final class ShepherdViewModel {
     /// Last opened thread, even while a destination covers it.
     @ObservationIgnored var sidebarReadingThread: SidebarRowID?
     @ObservationIgnored var sidebarReadingCompletion: Int?
+    /// The presentation states of This Mac and each host, kept between sidebar reads (`SidebarPresentationSlot`).
+    @ObservationIgnored var sidebarLocalPresentation = SidebarPresentationSlot()
+    @ObservationIgnored var sidebarHostPresentation: [UUID: SidebarPresentationSlot] = [:]
     /// The project tree, derived once per change of what it reads (`SidebarSource`, and
     /// `SidebarTreeOptions` from Settings ▸ Appearance ▸ Sidebar).
     @ObservationIgnored var sidebarTreeCache: (source: SidebarSource, options: SidebarTreeOptions, tree: SidebarTree)?

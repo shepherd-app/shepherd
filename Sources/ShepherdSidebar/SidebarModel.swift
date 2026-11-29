@@ -417,6 +417,25 @@ public struct SidebarSource: Equatable {
     }
 }
 
+/// `SidebarSource.presentationState` of one host's state, kept while its inputs are the ones it was derived from. Every
+/// sidebar reader builds the source, and the state it copies is per agent, so each read of an unchanged state would copy the
+/// whole agent list again; one derivation per change serves them all, and the lists and tree caches then compare the same buffers.
+public struct SidebarPresentationSlot {
+    private var last: (state: ShepherdState, children: [AgentID: [ChildRun]], presented: ShepherdState)?
+    /// How many times the state was derived, not served from the last derivation.
+    public private(set) var derivations = 0
+
+    public init() {}
+
+    public mutating func presentationState(_ state: ShepherdState, children: [AgentID: [ChildRun]]) -> ShepherdState {
+        if let last, last.state == state, last.children == children { return last.presented }
+        let presented = SidebarSource.presentationState(state, children: children)
+        derivations += 1
+        last = (state, children, presented)
+        return presented
+    }
+}
+
 /// The threads this Mac started on other Macs, as the sidebar reads them (`FleetPageModel.sidebarFleet`).
 public struct SidebarFleet: Equatable {
     /// Every dispatch but a move, newest first (a move is its thread's own card).
