@@ -97,6 +97,69 @@ struct ComposerCaretTests {
         #expect(editor.selectedRange() == NSRange(location: draft.text.utf16.count, length: 0))
     }
 
+    /// A design reference becomes a chip as native Paste brings it in (the field reads only the pasted text), and
+    /// nothing else changes: plain text pastes over a selection, an image attaches, and typing a reference is text.
+    @Test func nativePasteTurnsReferencesIntoChipsAndLeavesEverythingElseAlone() async throws {
+        final class Draft { var text = "Keep this draft" }
+        final class Sink { var chips: [DesignReference] = []; var attached = 0 }
+        let draft = Draft(), sink = Sink()
+        let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
+        defer { window.close() }
+        window.show(ComposerTextField(text: Binding(get: { draft.text }, set: { draft.text = $0 }),
+                                      placeholder: "Message", label: "Message", focus: .constant(true),
+                                      attach: { _ in sink.attached += 1 })
+            .onReferencePaste { sink.chips += $0 })
+        try await eventuallyOnMain("the native composer editor to focus") { window.window.firstResponder is ComposerTextField.Editor }
+        let editor = try #require(window.window.firstResponder as? ComposerTextField.Editor)
+        let clipboard = NSPasteboard.withUniqueName()
+        defer { clipboard.releaseGlobally() }
+        editor.pasteboard = { clipboard }
+        let reference = try #require(DesignReference(string: "shepherd-design-ref://local/d1/A.dc.html#2:0/1@4"))
+
+        // Plain text over a selection replaces it, as AppKit does.
+        editor.setSelectedRange(NSRange(location: 5, length: 4))
+        clipboard.clearContents()
+        clipboard.setString("that", forType: .string)
+        editor.paste(nil)
+        #expect(draft.text == "Keep that draft" && sink.chips.isEmpty)
+
+        // A reference in pasted text is taken out; the words around it are pasted over the selection.
+        editor.setSelectedRange(NSRange(location: 5, length: 4))
+        clipboard.clearContents()
+        clipboard.setString("this \(reference.string) one", forType: .string)
+        editor.paste(nil)
+        #expect(draft.text == "Keep this one draft")
+        #expect(sink.chips == [reference])
+        #expect(editor.string == draft.text)
+
+        // The same reference already in the words is left as text.
+        editor.setSelectedRange(NSRange(location: editor.string.utf16.count, length: 0))
+        editor.insertText(" " + reference.string, replacementRange: editor.selectedRange())
+        #expect(draft.text.hasSuffix(reference.string) && sink.chips.count == 1, "typing or inserting is never a paste")
+        clipboard.clearContents()
+        clipboard.setString(reference.string, forType: .string)
+        editor.paste(nil)
+        #expect(sink.chips.count == 1, "a reference the words already hold stays as pasted text")
+
+        // A reference alone leaves the words as they were.
+        let before = draft.text
+        let other = try #require(DesignReference(string: "shepherd-design-ref://local/d2/B.dc.html"))
+        clipboard.clearContents()
+        clipboard.setString("<\(other.string)>", forType: .string)
+        editor.paste(nil)
+        #expect(draft.text == before && sink.chips.last == other)
+
+        // An image still attaches, and is never read as text.
+        let image = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in
+            NSColor.red.setFill(); rect.fill(); return true
+        }
+        clipboard.clearContents()
+        clipboard.setData(try #require(NSBitmapImageRep(data: try #require(image.tiffRepresentation))?.representation(using: .png, properties: [:])),
+                          forType: .png)
+        editor.paste(nil)
+        #expect(sink.attached == 1 && sink.chips.count == 2 && draft.text == before)
+    }
+
     /// ⇧↩ and ⌥↩ reach the field through `SHReturnKey.insertLineBreak(in:)`, the call the composer's
     /// key handler makes with the field editor holding the keyboard. Nothing here posts a key event.
     /// A SwiftUI field editor answers ↩ and ⇧↩ (`insertNewline:`) with no line at all, so the

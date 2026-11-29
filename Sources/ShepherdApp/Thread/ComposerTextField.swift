@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
@@ -17,6 +18,7 @@ struct ComposerTextField: NSViewRepresentable {
     /// The words' size: `body`, or New thread's larger 15pt (the boards' hero `.ta`).
     var size: CGFloat = SHTextStyle.body.size
     private var keys: [KeyEquivalent: (Press) -> KeyPress.Result] = [:]
+    private var referencePaste: (([DesignReference]) -> Void)?
     @Environment(\.isEnabled) private var enabled
     @Environment(\.colorScheme) private var appearance
 
@@ -49,6 +51,14 @@ struct ComposerTextField: NSViewRepresentable {
     func onComposerKey(_ key: KeyEquivalent, perform: @escaping (Press) -> KeyPress.Result) -> Self {
         var copy = self
         copy.keys[key] = perform
+        return copy
+    }
+
+    /// Design references in pasted text become chips through `perform` (the text around them is pasted as text). Read
+    /// at paste only: typing never looks for a reference. Without it, a paste is plain text.
+    func onReferencePaste(_ perform: (([DesignReference]) -> Void)?) -> Self {
+        var copy = self
+        copy.referencePaste = perform
         return copy
     }
 
@@ -117,6 +127,7 @@ struct ComposerTextField: NSViewRepresentable {
         if field.accessibilityLabel() != label { field.setAccessibilityLabel(label) }
         field.editor.attach = attach
         field.editor.keys = keys
+        field.editor.referencePaste = referencePaste
         let replaced: Bool
         if field.trustsPublished {
             replaced = text != field.published
@@ -448,6 +459,8 @@ struct ComposerTextField: NSViewRepresentable {
         /// Tests supply a named pasteboard; native Paste otherwise uses the system clipboard.
         var pasteboard: () -> NSPasteboard = { .general }
         var keys: [KeyEquivalent: (Press) -> KeyPress.Result] = [:]
+        /// Set where a pasted design reference becomes a chip.
+        var referencePaste: (([DesignReference]) -> Void)?
         var changedSelection: (() -> Void)?
         var changedText: (() -> Void)?
         var changedFocus: ((Bool) -> Void)?
@@ -490,6 +503,7 @@ struct ComposerTextField: NSViewRepresentable {
             let board = pasteboard()
             let providers = AppImageDrop.providers(from: board)
             if !providers.isEmpty, let attach { attach(providers); return }
+            if let referencePaste, pasteReferences(from: board, perform: referencePaste) { return }
             guard let type = preferredPasteboardType(from: board.types ?? [], restrictedToTypesFrom: nil) else {
                 NSSound.beep()
                 return
@@ -498,6 +512,21 @@ struct ComposerTextField: NSViewRepresentable {
             // The untyped reader is the Services entry point, not the selected-text paste path.
             if !super.readSelection(from: board, type: type) { NSSound.beep() }
             breakUndoCoalescing()
+        }
+        /// Pastes the text on `board` with its design references taken out as chips; false when it holds none, and
+        /// AppKit pastes as it does. The draft is read only for a paste that has a reference.
+        private func pasteReferences(from board: NSPasteboard, perform: ([DesignReference]) -> Void) -> Bool {
+            guard let text = board.string(forType: .string),
+                  let pasted = ComposerReferencePaste.extract(pasting: text, into: {
+                      textStorage.map { SHSkillChips.text(of: $0) } ?? string
+                  }) else { return false }
+            breakUndoCoalescing()
+            if !pasted.text.isEmpty || selectedRange().length > 0 {
+                insertText(pasted.text, replacementRange: selectedRange())
+            }
+            breakUndoCoalescing()
+            perform(pasted.references)
+            return true
         }
         /// Dropped files and images attach like pasted ones instead of inserting their paths.
         override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
