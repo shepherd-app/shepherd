@@ -45,6 +45,10 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// Shepherd ▸ Quit and Stop Agents, while the background service runs them (C6): turns the
     /// service off until the next launch, which stops its agents, then quits.
     case quitAndStopAgents
+    /// Settings ▸ Experiments ▸ Screen capture: starts a capture from any app, and finishes it.
+    /// Answered by the system, not by a window (`CaptureHotkey`): both ⌘ keys by default, or a
+    /// chord Carbon registers.
+    case screenCapture
 
     var id: String { rawValue }
 
@@ -84,6 +88,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .browserNewTab: return "New Browser Tab"
         case .saveProjectFile: return "Save Space File"
         case .quitAndStopAgents: return "Quit and Stop Agents"
+        case .screenCapture: return "Start or Finish Screen Capture"
         }
     }
 
@@ -91,9 +96,10 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     var sentenceTitle: String { title.prefix(1) + title.dropFirst().lowercased() }
 
     /// Where a chord is answered: everywhere in the app, only in the composer (and a focused
-    /// queued message), only on a design's canvas, or only while a thread's Browser shows.
+    /// queued message), only on a design's canvas, only while a thread's Browser shows, or in
+    /// every app (the system hands it to Shepherd before any window sees it).
     enum Scope: Hashable {
-        case app, composer, canvas, browser
+        case app, composer, canvas, browser, global
     }
 
     var scope: Scope {
@@ -101,6 +107,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .alternateSend, .cycleThinkingLevel: .composer
         case .implementInThread, .copyDesignReference, .designJumpBack: .canvas
         case .focusAddressBar, .selectElement, .browserNewTab: .browser
+        case .screenCapture: .global
         default: .app
         }
     }
@@ -113,6 +120,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// action meets every other; the canvas meets no other scope. The Browser sits beside a
     /// thread's composer, so those two meet.
     func sharesScope(with other: ShortcutAction) -> Bool {
+        if scope == .global || other.scope == .global { return true }
         if scope == .app || other.scope == .app || scope == other.scope { return true }
         return Set([scope, other.scope]) == [.composer, .browser]
     }
@@ -165,6 +173,8 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .browserNewTab: return KeyChord(key: "t", command: true)
         case .saveProjectFile: return KeyChord(key: "s", command: true)
         case .quitAndStopAgents: return KeyChord(key: "q", command: true, option: true)
+        // The user's choice over the boards' ⌥⇧C: both ⌘ keys together.
+        case .screenCapture: return .bothCommand
         }
     }
 }
@@ -232,9 +242,17 @@ struct KeyChord: Codable, Hashable {
         self.control = control
     }
 
+    /// Both ⌘ keys pressed together: a gesture, not a key, so it has no menu key equivalent and
+    /// nothing in a window answers it (`CaptureHotkey` reads the modifier bits). Stored as this
+    /// reserved key name, so it persists and round-trips like any chord.
+    static let bothCommandKey = "bothCommand"
+    static let bothCommand = KeyChord(key: bothCommandKey, command: true)
+    var isBothCommand: Bool { key == Self.bothCommandKey }
+
     // MARK: Display (⌃⌥⇧⌘ in Apple's canonical order)
 
     var display: String {
+        if isBothCommand { return "⌘ ⌘" }
         var s = ""
         if control { s += "⌃" }
         if option { s += "⌥" }
@@ -468,6 +486,9 @@ final class KeybindingsStore {
     ]
 
     func validate(_ chord: KeyChord, for action: ShortcutAction) -> AssignmentError? {
+        // Both ⌘ keys is Screen capture's alone; its other chords need a key Carbon can register.
+        if chord.isBothCommand, action != .screenCapture { return .reservedChord }
+        if action == .screenCapture, !chord.isBothCommand, CarbonKeyCode.code(for: chord.key) == nil { return .reservedChord }
         guard chord.command || (action == .cycleThinkingLevel && chord == action.defaultChord) else { return .missingCommand }
         if let first = chord.key.first, first.isNumber { return .reservedChord }
         if chord.key == "tab", chord.command, !chord.option && !chord.control { return .reservedChord }

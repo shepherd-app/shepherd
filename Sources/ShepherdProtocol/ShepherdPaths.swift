@@ -47,6 +47,14 @@ public enum ShepherdPaths {
         supportDirectory(environment: environment).appendingPathComponent("state.json")
     }
 
+    /// Screen captures (Settings ▸ Experiments ▸ Screen capture): one `<id>.capture` folder each,
+    /// written by the Mac app that recorded it.
+    public static func capturesDirectory(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> URL {
+        supportDirectory(environment: environment).appendingPathComponent("captures", isDirectory: true)
+    }
+
     /// Fleet's own files (identity, peers; mode 0600 inside a 0700 folder). Never synced: they say who this Mac is.
     public static func fleetDirectory(
         environment: [String: String] = ProcessInfo.processInfo.environment

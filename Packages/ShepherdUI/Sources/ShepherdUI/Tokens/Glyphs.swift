@@ -46,6 +46,8 @@ public enum SHGlyph: CaseIterable, Sendable {
     case mute
     /// The two supervision queues: jump to a thread, or review changes.
     case nextThread, reviewQueue
+    /// A screen capture in a thread (CaptureThread, MobileCapture): the filled triangle before "Capture".
+    case capture
 
     /// The SF Symbol that draws it, fill variant included.
     public var symbolName: String {
@@ -66,6 +68,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         case .mute: "bell.slash"
         case .nextThread: "arrow.down.circle"
         case .reviewQueue: "list.bullet.rectangle"
+        case .capture: "arrowtriangle.right.fill"
         }
     }
 

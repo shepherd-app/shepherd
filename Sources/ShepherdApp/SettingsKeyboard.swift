@@ -23,6 +23,8 @@ struct KeyboardSettings: View {
                       .toggleTerminal, .maximizeTerminal]),
         ("Browser", [.focusAddressBar, .selectElement, .browserNewTab]),
         ("Designs", [.importDesign, .designJump, .implementInThread, .copyDesignReference, .designJumpBack]),
+        // Answered in every app while Settings ▸ Experiments ▸ Screen capture is on.
+        ("Screen capture", [.screenCapture]),
     ]
 
     var body: some View {
@@ -76,7 +78,8 @@ struct KeyboardSettings: View {
                     .accessibilityLabel("Reset \(title)")
                     .shTransition(.disclosure)
                 }
-                ShortcutRecorder(title: title, isRecording: recording == action, chordText: keys.display(action)) {
+                ShortcutRecorder(title: title, isRecording: recording == action, chordText: keys.display(action),
+                                 acceptsBothCommand: action == .screenCapture) {
                     clearError()
                     recording = recording == action ? nil : action
                 } onChord: { chord in
@@ -111,9 +114,13 @@ private struct ShortcutRecorder: View {
     let title: String
     let isRecording: Bool
     let chordText: String
+    /// Both ⌘ keys pressed together records as a chord (Screen capture's alone).
+    var acceptsBothCommand = false
     let onToggle: () -> Void
     let onChord: (KeyChord) -> Void
     @State private var monitor: Any?
+    @State private var flagsMonitor: Any?
+    @State private var bothCommand = BothCommandDetector()
 
     var body: some View {
         Button(action: onToggle) {
@@ -127,7 +134,7 @@ private struct ShortcutRecorder: View {
                         .background(Color.sh.runningTint, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
                         .shBorder(Color.sh.running, radius: SH.Radius.xs)
                 } else {
-                    SHKeycap(chordText)
+                    SHKeycap(keys: ChordCaps.keys(chordText))
                 }
             }
             .frame(minHeight: SH.Height.controlS)
@@ -160,6 +167,14 @@ private struct ShortcutRecorder: View {
             }
             return nil // recording swallows the event either way
         }
+        if acceptsBothCommand {
+            flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                MainActor.assumeIsolated {
+                    if bothCommand.update(flags: UInt64(event.modifierFlags.rawValue), at: event.timestamp) { onChord(.bothCommand) }
+                }
+                return event
+            }
+        }
     }
 
     private func stopMonitor() {
@@ -168,5 +183,10 @@ private struct ShortcutRecorder: View {
             NSEvent.removeMonitor(monitor)
             self.monitor = nil
         }
+        if let flagsMonitor {
+            NSEvent.removeMonitor(flagsMonitor)
+            self.flagsMonitor = nil
+        }
+        bothCommand = BothCommandDetector()
     }
 }

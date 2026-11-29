@@ -19,6 +19,19 @@ struct ComposerAttachmentsTests {
         #expect(attachments.images.count == 2 && attachments.error == nil && !attachments.isFull)
     }
 
+    /// A capture's text leads the draft, so its contact sheet must be the message's first image
+    /// even when the draft already holds some.
+    @Test func aCaptureSheetGoesBeforeImagesAlreadyInTheDraft() {
+        var attachments = ComposerAttachments()
+        attachments.add([Self.image("mine.png")])
+        attachments.insertFirst(Self.image("contact-sheet.png").attachment!)
+        #expect(attachments.items.map(\.name) == ["contact-sheet.png", "mine.png"])
+        attachments.add((1...2).map { Self.image("\($0).png") })
+        attachments.insertFirst(Self.image("second.png").attachment!)
+        #expect(attachments.items.count == NativeImage.maxPerSend && attachments.items.first?.name == "contact-sheet.png")
+        #expect(attachments.error == "At most \(NativeImage.maxPerSend) images per message.")
+    }
+
     @Test @MainActor func imageDraftsSurviveThreadRemountsAndAreReleasedWithTheAgent() {
         let stores = NativeThreadStores<String>()
         let input = stores.input(for: "a")

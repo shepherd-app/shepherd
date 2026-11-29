@@ -587,6 +587,9 @@ final class ShepherdViewModel {
     /// The background host's launchd job, when this launch may use it (`BackgroundService.prepare`);
     /// nil has the app supervise its own host, with no Settings line. Set at launch.
     @ObservationIgnored var backgroundService: BackgroundService?
+    /// Settings ▸ Experiments ▸ Screen capture's recorder, made and started by the live app only
+    /// (`ShepherdMacApp`), so no test watches the keyboard.
+    @ObservationIgnored var capture: CaptureController?
     /// Its status as Settings last read it.
     var backgroundServiceStatus: BackgroundService.Status?
     var subagentDefinitions: SubagentDefinitionsModel {
@@ -1443,5 +1446,5 @@ final class ShepherdViewModel {
 
 /// An Experiments drill-in.
 enum ExperimentsPage: String {
-    case waiting, apps
+    case waiting, apps, screenCapture
 }

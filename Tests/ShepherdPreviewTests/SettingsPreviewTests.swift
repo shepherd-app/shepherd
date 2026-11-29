@@ -24,7 +24,7 @@ struct SettingsPreviewTests {
         // Tall enough for the whole page.
         let height: CGFloat = switch section {
         case .models, .fromYourPi: 3000
-        case .keyboard: 2200
+        case .keyboard: 2400
         case .general, .agents, .tools: 1400
         case .worktrees: 1000
         case .appearance: 1800

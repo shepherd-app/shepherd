@@ -129,6 +129,8 @@ final class AppSettings {
         static let projectsEnabled = "shepherd.experiments.projects"
         static let designToolEnabled = "shepherd.experiments.designTool"
         static let computerUseEnabled = "shepherd.experiments.computerUse"
+        static let screenCaptureEnabled = "shepherd.experiments.screenCapture"
+        static let captureSendTo = "shepherd.capture.sendTo"
         static let fleetWeights = "shepherd.fleet.weights"
         static let fleetThreadsCanSend = "shepherd.fleet.threadsCanSend"
         static let fleetThreadCap = "shepherd.fleet.threadCap"
@@ -151,7 +153,7 @@ final class AppSettings {
             worktreeBaseMode, worktreeFetchBeforeCreate,
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
-            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
+            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, screenCaptureEnabled, captureSendTo, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
             filesWordWrap, filesMarkdownPreview,
         ]
 
@@ -738,6 +740,24 @@ final class AppSettings {
         }
     }
 
+    /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
+    /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
+    /// records, so the host never reads it.
+    var screenCaptureEnabled: Bool {
+        didSet {
+            store.set(screenCaptureEnabled, forKey: Key.screenCaptureEnabled)
+            if screenCaptureEnabled != oldValue { onScreenCaptureChange?(screenCaptureEnabled) }
+        }
+    }
+
+    /// Screen capture's Send to: the thread a finished capture offers first.
+    var captureSendTo: CaptureSendTo {
+        didSet { store.set(captureSendTo.rawValue, forKey: Key.captureSendTo) }
+    }
+
+    /// Tells the capture controller to start or stop watching the shortcut.
+    @ObservationIgnored var onScreenCaptureChange: ((Bool) -> Void)?
+
     /// Implement in a thread's "Open the thread after sending" (RefSentStay): off stays on the
     /// canvas with a toast; the sheet remembers the last choice.
     var implementOpensThread: Bool {
@@ -919,6 +939,8 @@ final class AppSettings {
             .filter { known.contains($0.key) }
         designToolEnabled = store.bool(forKey: Key.designToolEnabled)
         computerUseEnabled = store.bool(forKey: Key.computerUseEnabled)
+        screenCaptureEnabled = store.bool(forKey: Key.screenCaptureEnabled)
+        captureSendTo = store.string(forKey: Key.captureSendTo).flatMap(CaptureSendTo.init(rawValue:)) ?? .current
         implementOpensThread = store.object(forKey: Key.implementOpensThread) as? Bool ?? true
     }
 
@@ -1025,6 +1047,8 @@ final class AppSettings {
         skippedConfirmations = [:]
         designToolEnabled = false
         computerUseEnabled = false
+        screenCaptureEnabled = false
+        captureSendTo = .current
         implementOpensThread = true
         // Then clear the store, so an unset preference reads as "never
         // configured" and follows a future change of default.
@@ -1157,6 +1181,7 @@ final class AppSettings {
         take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
         take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled),
+        take(\.screenCaptureEnabled), take(\.captureSendTo),
         take(\.implementOpensThread), take(\.remoteListenerEnabled),
         // Settings ▸ Fleet: the host's dispatch and thread starts read these, so a change in the app must reach it.
         take(\.fleetWeights), take(\.fleetThreadsCanSend), take(\.fleetThreadCap), take(\.fleetAutoDispatch),

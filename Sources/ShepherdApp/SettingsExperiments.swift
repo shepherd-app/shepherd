@@ -63,6 +63,8 @@ struct ExperimentsSettings: View {
                         }
                     }
                 }
+            case .screenCapture?:
+                ScreenCaptureSettings(settings: settings, permissions: permissions)
             case nil:
                 list
             }
@@ -159,6 +161,8 @@ struct ExperimentsSettings: View {
                     SettingsDrillRow(title: "Allowed apps", subtitle: "Accessibility and Screen Recording", value: "Needs you",
                                      action: { page = .apps })
                 }
+                SettingsDrillRow(title: "Screen capture", subtitle: "Show a thread what you see in any app",
+                                 value: settings.screenCaptureEnabled ? "On" : "Off", action: { page = .screenCapture })
             }
         }
         .shAnimation(.disclosure, value: model.settings.enabled)
@@ -173,6 +177,58 @@ struct ExperimentsSettings: View {
 
 private extension String {
     var nonEmpty: String? { isEmpty ? nil : self }
+}
+
+// MARK: Screen capture
+
+/// Settings ▸ Experiments ▸ Screen capture (CaptureSettings): the switch, the shortcut, the thread a
+/// capture offers first, and what macOS has allowed. Voice and Keep come with recording sound and video.
+struct ScreenCaptureSettings: View {
+    @Bindable var settings: AppSettings
+    var permissions: ComputerUsePermissions
+    var keys: KeybindingsStore = .shared
+
+    var body: some View {
+        SettingsPage(title: "Screen capture") {
+            SettingsGroup(title: "") {
+                SettingsRow(title: "Screen capture", subtitle: "Click and draw over any app, then send it to a thread") {
+                    SettingsSwitch(label: "Screen capture", isOn: $settings.screenCaptureEnabled)
+                }
+                SettingsRow(title: "Shortcut", subtitle: "Starts and finishes a capture from any app. Change it in Keyboard") {
+                    SettingsValue(text: keys.display(.screenCapture))
+                        .accessibilityLabel("Shortcut: \(keys.display(.screenCapture))")
+                }
+                SettingsRow(title: "Send to", subtitle: "The thread a finished capture offers first") {
+                    SHPopupMenu(settings.captureSendTo.title, minWidth: 0) {
+                        ForEach(CaptureSendTo.allCases, id: \.self) { rule in
+                            Button(rule.title) { settings.captureSendTo = rule }
+                        }
+                    }
+                    .accessibilityLabel("Send to")
+                }
+            }
+            SettingsGroup(title: "macOS permissions", footnote: "Granted in System Settings ▸ Privacy & Security. Screen Recording is shared with Computer use.") {
+                SettingsRow(title: "Screen Recording", subtitle: "Needed to take the picture") {
+                    if permissions.screenRecording {
+                        SettingsValue(text: "Allowed")
+                    } else {
+                        Button("Allow…", action: permissions.requestScreenRecording)
+                            .buttonStyle(.sh(.secondary, size: .s))
+                            .accessibilityLabel("Allow Screen Recording")
+                    }
+                }
+                SettingsRow(title: "Accessibility", subtitle: "Optional. So ⌘Z and esc work while you record") {
+                    if permissions.accessibility {
+                        SettingsValue(text: "Allowed")
+                    } else {
+                        Button("Allow…", action: permissions.requestAccessibility)
+                            .buttonStyle(.sh(.secondary, size: .s))
+                            .accessibilityLabel("Allow Accessibility")
+                    }
+                }
+            }
+        }
+    }
 }
 
 // MARK: The experiments

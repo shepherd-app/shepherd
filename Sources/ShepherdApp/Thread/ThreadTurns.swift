@@ -50,6 +50,8 @@ struct UserTurn: View, Equatable {
         var imageRefs: [NativeImageRef] = []
         /// The skill or prompt template it was sent as, leading the bubble (SentCommandsA).
         var command: NativeSentCommand?
+        /// A screen capture's message (CaptureThread): its contact sheet and label in the bubble, the note under them.
+        var capture: NativeCaptureCard?
     }
 
     let bubbles: [Bubble]
@@ -68,7 +70,8 @@ struct UserTurn: View, Equatable {
             Bubble(text: bubble.references.isEmpty ? bubble.text
                        : DesignReferenceFence.withoutHumanLine(bubble.text, count: bubble.references.count),
                    images: bubble.images, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
-                   references: bubble.references, elements: bubble.elements, imageRefs: bubble.imageRefs, command: bubble.command)
+                   references: bubble.references, elements: bubble.elements, imageRefs: bubble.imageRefs, command: bubble.command,
+                   capture: bubble.capture)
         }, fromQueue: turn.fromQueue, note: turn.sendingNote, hover: hover)
     }
 
@@ -107,6 +110,12 @@ struct UserTurn: View, Equatable {
                     // No board draws a sent message's page elements as chips (the user's decision,
                     // 2026-09-29): only the composer's chip and the queue row's stand for them.
                     VStack(alignment: .trailing, spacing: SH.Space.s) {
+                        if let capture = bubble.capture {
+                            SHUserBubble(capture.note, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
+                                         timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
+                                CaptureCardHead(capture: capture, refs: bubble.imageRefs)
+                            }
+                        } else {
                         SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
                                      timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
                             if let command = bubble.command { SentCommandLine(command: command) }
@@ -116,6 +125,7 @@ struct UserTurn: View, Equatable {
                                 SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
                             }
                         }
+                        }
                     }
                     .opacity(bubble.pending ? 0.7 : 1)
                     .shAnimation(.hover, value: bubble.pending)
@@ -123,13 +133,50 @@ struct UserTurn: View, Equatable {
             }
             // The neutral count of the images the turn carries (ThreadImagesSent), from the images the host actually named; a turn whose images it
             // did not name keeps its "Image" chips and says nothing here. No verb: pi's saved image has no file name and no producer.
-            if sentImages > 0 {
+            if sentImages > 0, !bubbles.contains(where: { $0.capture != nil }) {
                 SHActivityLine(kind: .images, label: nativeCount(sentImages, "image"), meta: "")
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .messageHover(hover)
+    }
+}
+
+/// A capture's head in its bubble (CaptureThread): the contact sheet, which opens in the viewer, then
+/// "▶ Capture 0:14 · 1 frame · 2 marks". The note is the bubble's text.
+struct CaptureCardHead: View {
+    let capture: NativeCaptureCard
+    let refs: [NativeImageRef]
+    @Environment(\.viewImages) private var view
+
+    var body: some View {
+        let sh = Color.sh
+        VStack(alignment: .leading, spacing: SH.Space.m) {
+            if let sheet = refs.first {
+                ThreadImageThumb(ref: sheet, name: "Contact sheet",
+                                 size: SHThreadImageMetrics.box(width: sheet.width, height: sheet.height,
+                                                                widest: AppLayout.captureCardWidest, tallest: AppLayout.captureCardTallest),
+                                 radius: SH.Radius.l) {
+                    view(ThreadImageSet(refs: refs, names: refs.indices.map { $0 == 0 ? "Contact sheet" : "Frame \($0)" },
+                                        origin: "Capture"), 0)
+                }
+                // The picture sits 8pt from the bubble's edges, as a sent image does.
+                .padding(.top, -SHThreadImageMetrics.sentInset.top)
+                .padding(.horizontal, -SHThreadImageMetrics.sentInset.side)
+            }
+            HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
+                SHGlyph.capture.image
+                    .font(.shSans(AppLayout.captureCardGlyph))
+                    .foregroundStyle(sh.textSecondary)
+                    .accessibilityHidden(true)
+                Text("Capture").font(.sh(.headline)).foregroundStyle(sh.textPrimary)
+                Text(capture.duration + " · " + capture.meta).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Screen capture, \(capture.meta)")
     }
 }
 

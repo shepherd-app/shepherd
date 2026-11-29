@@ -108,6 +108,10 @@ public struct ShepherdMacApp: App {
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 vm.backgroundService = service
                 vm.backgroundServiceStatus = status
+                // Screen capture: watches its shortcut only while the experiment is on.
+                let capture = CaptureController(settings: vm.settings, vm: vm)
+                vm.capture = capture
+                capture.start()
                 // The supervisor starts the host again; the store reconnects on its own.
                 HostSupervisor.agents = { [weak vm] in vm?.remoteHosts.localHost?.state.agents ?? [] }
                 if let supervisor = HostSupervisor.shared {

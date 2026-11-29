@@ -1,0 +1,619 @@
+import AppKit
+import SwiftUI
+import ShepherdCore
+import ShepherdRemote
+import ShepherdUI
+
+// Screen capture's panels (CapturePermissions, CaptureStart, CaptureRecording, CaptureReview,
+// CaptureDestination). Each reports its size so its panel hugs it (`CapturePanels.resize`).
+
+extension View {
+    /// Its ideal size, told to `report` whenever it changes, with room around it for the popover's shadow.
+    func captureSized(_ report: @escaping (CGSize) -> Void) -> some View {
+        padding(SH.Space.xl)
+            .fixedSize()
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { report($0) }
+    }
+}
+
+// MARK: The ink
+
+/// The strokes and numbered pins over the recording screen, in the overlay's points.
+struct CaptureInkLayer: View {
+    let controller: CaptureController
+
+    var body: some View {
+        let marks = controller.marks
+        let drawing = controller.drawing
+        Canvas { context, _ in
+            let ink = Color.sh.lantern
+            let style = StrokeStyle(lineWidth: AppLayout.captureInkWidth, lineCap: .round, lineJoin: .round)
+            for stroke in marks.strokes { context.stroke(Self.path(stroke.points), with: .color(ink), style: style) }
+            if drawing.count > 1, CaptureGesture.movedFar(drawing) {
+                context.stroke(Self.path(drawing), with: .color(ink), style: style)
+            }
+            for pin in marks.pins {
+                let d = AppLayout.capturePinDiameter
+                let rect = CGRect(x: pin.point.x - d / 2, y: pin.point.y - d / 2, width: d, height: d)
+                context.fill(Path(ellipseIn: rect), with: .color(ink))
+                context.stroke(Path(ellipseIn: rect), with: .color(Color.sh.bgRaised), lineWidth: d / 12)
+                context.draw(Text("\(pin.number)").font(.shSans(AppLayout.capturePinText, .semibold))
+                    .foregroundStyle(Color.sh.textOnLantern), at: pin.point)
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    static func path(_ points: [CGPoint]) -> Path {
+        var path = Path()
+        guard let first = points.first else { return path }
+        path.move(to: first)
+        for point in points.dropFirst() { path.addLine(to: point) }
+        return path
+    }
+}
+
+// MARK: The capsule
+
+/// The capsule and the hint row under it (CaptureStart, CaptureRecording).
+struct CaptureCapsuleStack: View {
+    let controller: CaptureController
+    var onSize: (CGSize) -> Void = { _ in }
+
+    var body: some View {
+        VStack(spacing: SH.Space.s) {
+            CaptureCapsule(state: .init(controller), undo: controller.undo, cancel: controller.cancel, finish: controller.finish,
+                           hover: { controller.capsuleHovered = $0 })
+            CaptureHints(shortcut: controller.shortcutDisplay, keysAvailable: controller.keysAvailable)
+        }
+        .captureSized(onSize)
+    }
+}
+
+/// The light floating bar while recording: the time, the mode (P1 records the screen), the marks,
+/// undo, cancel, and Finish with the shortcut.
+struct CaptureCapsule: View {
+    struct State: Equatable {
+        var startedAt: Date
+        var showsModes: Bool
+        var marks: String?
+        var canUndo: Bool
+        var shortcut: String
+
+        @MainActor init(_ controller: CaptureController) {
+            startedAt = controller.startedAt
+            showsModes = controller.showsModes
+            marks = controller.marks.summary
+            canUndo = !controller.marks.isEmpty
+            shortcut = controller.shortcutDisplay
+        }
+
+        init(startedAt: Date, showsModes: Bool, marks: String?, canUndo: Bool, shortcut: String) {
+            self.startedAt = startedAt
+            self.showsModes = showsModes
+            self.marks = marks
+            self.canUndo = canUndo
+            self.shortcut = shortcut
+        }
+    }
+
+    let state: State
+    var now: Date? = nil
+    let undo: () -> Void
+    let cancel: () -> Void
+    let finish: () -> Void
+    var hover: (Bool) -> Void = { _ in }
+
+    var body: some View {
+        let sh = Color.sh
+        HStack(spacing: SH.Space.l) {
+            HStack(spacing: SH.Space.s) {
+                Text("Recording").foregroundStyle(sh.textSecondary).fontWeight(.regular)
+                Group {
+                    if let now {
+                        Text(CaptureSummary.clock(now.timeIntervalSince(state.startedAt)))
+                    } else {
+                        TimelineView(.periodic(from: state.startedAt, by: 1)) { context in
+                            Text(CaptureSummary.clock(context.date.timeIntervalSince(state.startedAt)))
+                        }
+                    }
+                }
+                .fontWeight(.semibold)
+            }
+            .font(.sh(.ui))
+            .monospacedDigit()
+            .foregroundStyle(sh.textPrimary)
+            .accessibilityElement(children: .combine)
+            if state.showsModes {
+                // P1 records the screen under the pointer; Area and Window come with video.
+                Text("Screen")
+                    .font(.sh(.ui))
+                    .foregroundStyle(sh.textPrimary)
+                    .padding(.horizontal, SH.Space.m)
+                    .frame(height: SH.Height.controlS)
+                    .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+                    .padding(SH.Space.xxs)
+                    .background(sh.bgSunken, in: RoundedRectangle(cornerRadius: SH.Radius.m))
+                    .accessibilityLabel("Recording the screen")
+                    .shTransition(.disclosure)
+            } else if let marks = state.marks {
+                Text(marks)
+                    .font(.sh(.ui))
+                    .foregroundStyle(sh.textTertiary)
+                    .shTransition(.disclosure)
+            }
+            HStack(spacing: SH.Space.xs) {
+                SHHairline(.vertical).frame(height: SH.Height.controlS)
+                if state.canUndo {
+                    Button(action: undo) { Image(systemName: "arrow.uturn.backward") }
+                        .buttonStyle(.shIcon(size: AppLayout.captureIconButton))
+                        .accessibilityLabel("Undo the last mark")
+                        .help("Undo the last mark")
+                }
+                Button(action: cancel) { Image(systemName: "xmark") }
+                    .buttonStyle(.shIcon(size: AppLayout.captureIconButton))
+                    .accessibilityLabel("Cancel the capture")
+                    .help("Cancel: nothing is kept")
+            }
+            Button(action: finish) { SHButtonTitle("Finish", chord: state.shortcut) }
+                .buttonStyle(.sh(.primary))
+                .clipShape(Capsule())
+                .accessibilityLabel("Finish the capture")
+        }
+        .padding(.leading, SH.Space.xl)
+        .padding(.trailing, SH.Space.s)
+        .frame(height: AppLayout.captureCapsuleHeight)
+        .background(sh.bgRaised, in: Capsule())
+        .shPopover(radius: AppLayout.captureCapsuleHeight / 2)
+        .onHover(perform: hover)
+        .shAnimation(.disclosure, value: state.showsModes)
+    }
+}
+
+/// The hints under the capsule: ⇧ drag to draw, ⇧ click to pin, ⌘Z undo (only when the keys
+/// work), and the shortcut that finishes.
+struct CaptureHints: View {
+    let shortcut: String
+    let keysAvailable: Bool
+
+    var body: some View {
+        HStack(spacing: SH.Space.l) {
+            hint(["⇧"], "drag to draw")
+            hint(["⇧"], "click to pin")
+            if keysAvailable { hint(["⌘", "Z"], "undo") }
+            hint(ChordCaps.keys(shortcut), "finish")
+        }
+        .padding(.horizontal, SH.Space.l)
+        .frame(height: AppLayout.captureHintHeight)
+        .background(Color.sh.bgRaised, in: Capsule())
+        .shPopover(radius: AppLayout.captureHintHeight / 2)
+    }
+
+    private func hint(_ keys: [String], _ words: String) -> some View {
+        HStack(spacing: SH.Space.s) {
+            SHKeycap(keys: keys)
+            Text(words).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// A chord's display split into keycaps: "⌘ ⌘" is two ⌘ caps; "⌥⇧C" one per key.
+enum ChordCaps {
+    static func keys(_ display: String) -> [String] {
+        if display.contains(" ") { return display.split(separator: " ").map(String.init) }
+        var caps: [String] = []
+        var rest = Substring(display)
+        while let first = rest.first, "⌃⌥⇧⌘".contains(first) {
+            caps.append(String(first))
+            rest = rest.dropFirst()
+        }
+        if !rest.isEmpty { caps.append(String(rest)) }
+        return caps
+    }
+}
+
+// MARK: Permissions
+
+/// The first press before Screen Recording is on (CapturePermissions): what capture needs, and
+/// nothing records until it is allowed.
+struct CapturePermissionsSheet: View {
+    let controller: CaptureController
+    var onSize: (CGSize) -> Void = { _ in }
+
+    var body: some View {
+        CapturePermissionsCard(screenRecording: controller.permissions.screenRecording,
+                               accessibility: controller.permissions.accessibility,
+                               computerUse: controller.settings.computerUseEnabled,
+                               allowScreenRecording: controller.permissions.requestScreenRecording,
+                               allowAccessibility: controller.permissions.requestAccessibility,
+                               notNow: controller.dismissPermissions, start: controller.startFromPermissions)
+            .captureSized(onSize)
+            // Granted in System Settings while the sheet is up: read again each second.
+            .task {
+                while !Task.isCancelled {
+                    controller.permissions.refresh()
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+    }
+}
+
+struct CapturePermissionsCard: View {
+    let screenRecording: Bool
+    let accessibility: Bool
+    let computerUse: Bool
+    var allowScreenRecording: () -> Void = {}
+    var allowAccessibility: () -> Void = {}
+    var notNow: () -> Void = {}
+    var start: () -> Void = {}
+
+    var body: some View {
+        let sh = Color.sh
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Show a thread what you see")
+                .font(.sh(.title))
+                .foregroundStyle(sh.textPrimary)
+            Text("Click and draw over any app, then send what you see to a thread. Nothing records until you allow it.")
+                .font(.sh(.ui))
+                .foregroundStyle(sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, SH.Space.s)
+                .padding(.bottom, SH.Space.l)
+            row(title: "Screen Recording", optional: false,
+                subtitle: screenRecording && computerUse ? "Already allowed for Computer use" : "Lets Shepherd take the picture") {
+                if screenRecording { allowed } else {
+                    Button("Allow…", action: allowScreenRecording).buttonStyle(.sh(.ghost, size: .s))
+                        .accessibilityLabel("Allow Screen Recording")
+                }
+            }
+            row(title: "Accessibility", optional: true, subtitle: "So ⌘Z and esc work while you record") {
+                if accessibility { allowed } else {
+                    Button("Open Settings", action: allowAccessibility).buttonStyle(.sh(.ghost, size: .s))
+                        .accessibilityLabel("Open Accessibility settings")
+                }
+            }
+            SHHairline()
+            HStack(spacing: SH.Space.l) {
+                Text("If macOS asks to reopen Shepherd, say yes. Running threads keep going.")
+                    .font(.sh(.caption))
+                    .foregroundStyle(sh.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Not now", action: notNow)
+                    .buttonStyle(.sh(.ghost))
+                    .keyboardShortcut(.cancelAction)
+                Button("Start capture", action: start)
+                    .buttonStyle(.sh(.primary))
+                    .clipShape(Capsule())
+                    .keyboardShortcut(.defaultAction)
+            }
+            .padding(.top, SH.Space.l)
+        }
+        .padding(SH.Space.xl)
+        .frame(width: AppLayout.capturePermissionsWidth)
+        .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xxl))
+        .shPopover(radius: SH.Radius.xxl)
+    }
+
+    private var allowed: some View {
+        Text("Allowed").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
+    }
+
+    private func row<Trailing: View>(title: String, optional: Bool, subtitle: String, @ViewBuilder trailing: () -> Trailing) -> some View {
+        let sh = Color.sh
+        return VStack(spacing: 0) {
+            SHHairline()
+            HStack(spacing: SH.Space.l) {
+                VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                    let name = Text(title).foregroundStyle(sh.textPrimary)
+                    let note = Text(optional ? " optional" : "").foregroundStyle(sh.textTertiary)
+                    Text("\(name)\(note)").font(.sh(.ui))
+                    Text(subtitle).font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                }
+                Spacer(minLength: SH.Space.l)
+                trailing()
+            }
+            .padding(.vertical, SH.Space.m)
+        }
+        .accessibilityElement(children: .contain)
+    }
+}
+
+// MARK: A failed finish
+
+struct CaptureFailureNote: View {
+    let controller: CaptureController
+    var onSize: (CGSize) -> Void = { _ in }
+
+    var body: some View {
+        HStack(spacing: SH.Space.l) {
+            Text(controller.failure ?? "")
+                .font(.sh(.ui))
+                .foregroundStyle(Color.sh.textPrimary)
+                .frame(maxWidth: AppLayout.capturePermissionsWidth, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("OK", action: controller.dismissFailure).buttonStyle(.sh(.secondary, size: .s))
+        }
+        .padding(SH.Space.l)
+        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
+        .shPopover()
+        .captureSized(onSize)
+    }
+}
+
+// MARK: Review
+
+/// The capsule opened into the review (CaptureReview): the frame with its marks, its line, the
+/// note for the agent, the thread it goes to, and Discard, Send now and Add to draft (the default).
+struct CaptureReviewPanel: View {
+    let controller: CaptureController
+    @Bindable var model: CaptureReviewModel
+    var onSize: (CGSize) -> Void = { _ in }
+
+    var body: some View {
+        CaptureReviewCard(model: model, sendNowChord: controller.keys.chord(for: .alternateSend),
+                          discard: controller.discard, sendNow: controller.sendNow, addToDraft: controller.addToDraft)
+            .captureSized(onSize)
+    }
+}
+
+struct CaptureReviewCard: View {
+    @Bindable var model: CaptureReviewModel
+    var sendNowChord: KeyChord = ShortcutAction.alternateSend.defaultChord
+    var discard: () -> Void = {}
+    var sendNow: () -> Void = {}
+    var addToDraft: () -> Void = {}
+    /// Opens the thread menu at once (the CaptureDestination preview).
+    var menuOpen = false
+    @State private var picking = false
+    @FocusState private var noteFocused: Bool
+
+    var body: some View {
+        let sh = Color.sh
+        VStack(alignment: .leading, spacing: SH.Space.l) {
+            VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
+                    Text("Capture").font(.sh(.title)).foregroundStyle(sh.textPrimary)
+                    Text(model.meta).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                    Spacer(minLength: SH.Space.m)
+                    Button(action: discard) { Image(systemName: "xmark") }
+                        .buttonStyle(.shIcon)
+                        .accessibilityLabel("Discard the capture")
+                        .help("Discard")
+                }
+                Text(model.source).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
+            }
+            frame
+            HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
+                Text("#1 " + model.frameTime).font(.sh(.mono)).foregroundStyle(sh.textTertiary)
+                Text(model.frameLine).font(.sh(.ui)).foregroundStyle(sh.textPrimary)
+            }
+            VStack(alignment: .leading, spacing: SH.Space.s) {
+                Text("Note for the agent").font(.sh(.caption)).foregroundStyle(sh.textSecondary)
+                TextField("What to look at, what you expected", text: $model.note, axis: .vertical)
+                    .textFieldStyle(.sh())
+                    .lineLimit(2...5)
+                    .focused($noteFocused)
+                    .onSubmit(addToDraft)
+                    .accessibilityLabel("Note for the agent")
+            }
+            HStack(spacing: SH.Space.l) {
+                Text("To").font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                destinationButton
+            }
+            if let error = model.error {
+                Text(error).font(.sh(.caption)).foregroundStyle(sh.failed).fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: SH.Space.m) {
+                Button(action: discard) {
+                    HStack(spacing: SH.Space.s) {
+                        Text("Discard")
+                        Text("esc").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                    }
+                }
+                .buttonStyle(.sh(.ghost))
+                .keyboardShortcut(.cancelAction)
+                Spacer(minLength: SH.Space.l)
+                Button(action: sendNow) { SHButtonTitle("Send now", chord: sendNowChord.display) }
+                    .buttonStyle(.sh(.ghost))
+                    .keyboardShortcut(sendNowChord.shortcut)
+                    .disabled(!model.canSend)
+                Button(action: addToDraft) { SHButtonTitle("Add to draft", chord: KeyChord(key: "return").display) }
+                    .buttonStyle(.sh(.primary))
+                    .clipShape(Capsule())
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!model.canSend)
+            }
+        }
+        .padding(SH.Space.xl)
+        .frame(width: AppLayout.captureReviewWidth)
+        .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xxl))
+        .shPopover(radius: SH.Radius.xxl)
+        .onAppear {
+            noteFocused = true
+            if menuOpen { picking = true }
+        }
+    }
+
+    /// The one frame, its marks drawn in, with its number and time.
+    private var frame: some View {
+        let sh = Color.sh
+        let image = model.result.frame
+        return Image(decorative: image, scale: 1)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: AppLayout.captureReviewFrameHeight)
+            .clipShape(RoundedRectangle(cornerRadius: SH.Radius.m))
+            .shBorder(sh.lineSubtle, radius: SH.Radius.m)
+            .overlay(alignment: .topLeading) { chip("#1").padding(SH.Space.s) }
+            .overlay(alignment: .bottomTrailing) { chip(model.frameTime).padding(SH.Space.s) }
+            .accessibilityLabel("The captured frame, \(model.frameLine)")
+    }
+
+    private func chip(_ text: String) -> some View {
+        Text(text)
+            .font(.shSans(AppLayout.captureChipSize, .semibold))
+            .monospacedDigit()
+            .foregroundStyle(Color.sh.textPrimary)
+            .padding(.horizontal, SH.Space.s)
+            .padding(.vertical, SH.Space.xxs)
+            .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
+            .shBorder(Color.sh.lineSubtle, radius: SH.Radius.xs)
+    }
+
+    private var destinationButton: some View {
+        let sh = Color.sh
+        return Button { picking.toggle() } label: {
+            HStack(spacing: SH.Space.m) {
+                VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                    Text(model.destinationTitle).font(.sh(.ui)).foregroundStyle(sh.textPrimary).lineLimit(1)
+                    if let detail = model.destinationDetail {
+                        Text(detail).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: SH.Space.m)
+                if model.destinationIsSuggested {
+                    Text("Suggested").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                }
+                SHGlyph.popupChevrons.image
+                    .font(.sh(.caption))
+                    .foregroundStyle(sh.textTertiary)
+            }
+            .padding(.horizontal, SH.Space.l)
+            .padding(.vertical, SH.Space.m)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.m))
+            .shBorder(sh.lineStrong, radius: SH.Radius.m)
+            .contentShape(RoundedRectangle(cornerRadius: SH.Radius.m))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("To: \(model.destinationTitle)")
+        .accessibilityHint("Choose the thread the capture goes to")
+        .popover(isPresented: $picking, arrowEdge: .top) {
+            CaptureDestinationMenu(model: model) { picking = false }
+        }
+    }
+}
+
+/// The thread menu (CaptureDestination): find a thread, the suggestion, recent threads, a new
+/// thread in the suggestion's space, or in another space.
+struct CaptureDestinationMenu: View {
+    @Bindable var model: CaptureReviewModel
+    let close: () -> Void
+    @State private var query = ""
+    @State private var otherSpaces = false
+
+    private func matches(_ thread: CaptureReviewModel.Thread) -> Bool {
+        query.isEmpty || thread.name.localizedCaseInsensitiveContains(query) || thread.detail.localizedCaseInsensitiveContains(query)
+    }
+
+    var body: some View {
+        let sh = Color.sh
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: SH.Space.m) {
+                Image(systemName: "magnifyingglass").foregroundStyle(sh.textTertiary).accessibilityHidden(true)
+                TextField("Find a thread", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.sh(.ui))
+            }
+            .padding(SH.Space.l)
+            SHHairline()
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if let suggested = model.suggestedThread, matches(suggested) {
+                        section("Suggested")
+                        threadRow(suggested)
+                    }
+                    let recent = model.recentThreads.filter(matches)
+                    if !recent.isEmpty {
+                        section("Recent")
+                        ForEach(recent) { thread in threadRow(thread) }
+                    }
+                    SHHairline().padding(.vertical, SH.Space.s)
+                    if let home = model.homeSpace {
+                        Button { choose(.newThread(home.id)) } label: {
+                            HStack(spacing: SH.Space.m) {
+                                Image(systemName: "plus").frame(width: SH.Space.xl).foregroundStyle(sh.textSecondary)
+                                Text("New thread in \(home.name)").foregroundStyle(sh.textPrimary)
+                                Spacer(minLength: SH.Space.m)
+                                Text("the capture is its first message").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                            }
+                            .font(.sh(.ui))
+                            .padding(.horizontal, SH.Space.m)
+                            .frame(minHeight: SH.Height.controlL)
+                        }
+                        .buttonStyle(.shRow(selected: model.destination == .newThread(home.id)))
+                    }
+                    if model.spaces.count > 1 {
+                        Button { withSHAnimation(.disclosure) { otherSpaces.toggle() } } label: {
+                            Text("New thread in another space…")
+                                .font(.sh(.ui))
+                                .foregroundStyle(sh.textPrimary)
+                                .padding(.leading, SH.Space.m + SH.Space.xl + SH.Space.m)
+                                .frame(maxWidth: .infinity, minHeight: SH.Height.controlL, alignment: .leading)
+                        }
+                        .buttonStyle(.shRow())
+                        if otherSpaces {
+                            ForEach(model.spaces.filter { $0.id != model.homeSpace?.id }) { space in
+                                Button { choose(.newThread(space.id)) } label: {
+                                    Text(space.name)
+                                        .font(.sh(.ui))
+                                        .foregroundStyle(sh.textPrimary)
+                                        .padding(.leading, SH.Space.m + SH.Space.xl + SH.Space.m + SH.Space.l)
+                                        .frame(maxWidth: .infinity, minHeight: SH.Height.controlL, alignment: .leading)
+                                }
+                                .buttonStyle(.shRow(selected: model.destination == .newThread(space.id)))
+                            }
+                        }
+                    }
+                }
+                .padding(SH.Space.s)
+            }
+            .frame(maxHeight: AppLayout.captureDestinationListHeight)
+        }
+        .frame(width: AppLayout.captureReviewWidth - SH.Space.xl * 2)
+        .background(sh.bgRaised)
+    }
+
+    private func section(_ title: String) -> some View {
+        Text(title)
+            .font(.sh(.caption))
+            .foregroundStyle(Color.sh.textTertiary)
+            .padding(.horizontal, SH.Space.m)
+            .padding(.top, SH.Space.m)
+            .padding(.bottom, SH.Space.xs)
+    }
+
+    private func threadRow(_ thread: CaptureReviewModel.Thread) -> some View {
+        let sh = Color.sh
+        let selected = model.destination == .thread(thread.id)
+        return Button { choose(.thread(thread.id)) } label: {
+            HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
+                Image(systemName: "checkmark")
+                    .font(.sh(.caption))
+                    .frame(width: SH.Space.xl)
+                    .foregroundStyle(sh.textPrimary)
+                    .opacity(selected ? 1 : 0)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                    Text(thread.name).font(.sh(.ui)).foregroundStyle(sh.textPrimary).lineLimit(1)
+                    Text(thread.detail).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, SH.Space.m)
+            .frame(minHeight: AppLayout.captureDestinationRowHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.shRow(selected: selected))
+        .accessibilityLabel("\(thread.name), \(thread.detail)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func choose(_ destination: CaptureReviewModel.Destination) {
+        model.destination = destination
+        close()
+    }
+}
