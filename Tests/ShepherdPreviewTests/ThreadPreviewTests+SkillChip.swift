@@ -9,7 +9,7 @@ import Testing
 extension ThreadPreviewTests {
     /// A skill picked from the $ menu is an inline chip in the Mac composer's own field, where
     /// the "$de" was typed: at the start, mid-sentence, with a long name, and with the $ menu open
-    /// over a draft that already holds one. Each draft is what `ComposerSkillToken` leaves.
+    /// over a draft that already holds one, and a second skill picked into a draft that holds one. Each draft is what `ComposerSkillToken` leaves.
     @Test func composerSkillChip() async throws {
         let commands = [
             NativeCommand(name: "review", description: "Open the review pane on working-tree changes"),
@@ -28,6 +28,7 @@ extension ThreadPreviewTests {
             picked("fix the login bug $deb", "skill:debug", then: "and add a test"),
             picked("$swift", "skill:swiftui-specialist-performance-and-accessibility-audit", then: "on the thread list"),
             picked("fix the login bug $deb", "skill:debug", then: "then $dep"),
+            picked("fix the login bug /skill:debug then $dep", "skill:deploy", then: "once it passes"),
         ]
         func mac(_ draft: String) -> some View {
             let matches = NativeSlashMatches(draft: draft, commands: commands)
@@ -46,7 +47,7 @@ extension ThreadPreviewTests {
             }
             .frame(width: 560)
         }
-        let size = CGSize(width: 640, height: 900)
+        let size = CGSize(width: 640, height: 1_020)
         try await Preview.render("composer-skill-chip", size: size) {
             VStack(alignment: .leading, spacing: 40) {
                 ForEach(drafts.indices, id: \.self) { mac(drafts[$0]) }
