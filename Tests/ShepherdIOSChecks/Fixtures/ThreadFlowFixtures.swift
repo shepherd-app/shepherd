@@ -18,7 +18,7 @@ extension FixtureCatalog {
                           routes: [.thread(preview)]),
             // The same thread with a long history: the reader scrolls up, comes back, and a reply streams while they are away.
             FixtureScreen(name: "flow-long", hosts: ThreadFlowHost.hosts(agent: FixtureData.preview, base: NewTurnFixture.thread(), streams: true,
-                                                   replyText: String(TailFixture.longReply(cycles: 24).prefix(4_800)), pace: 18),
+                                                   replyText: String(TailFixture.longReply(cycles: 24).prefix(9_000)), pace: 18),
                           routes: [.thread(preview)]),
             // A working agent with Up next holding three messages: queue, edit and delete.
             FixtureScreen(name: "flow-queue", hosts: ThreadFlowHost.hosts(agent: FixtureData.extensions, base: ThreadFixtures.queued(), streams: false),
