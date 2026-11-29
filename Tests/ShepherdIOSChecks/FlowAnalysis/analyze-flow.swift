@@ -279,6 +279,11 @@ enum Seen { case matched, shifted(dx: Double, dy: Double), absent }
 func locate(_ crop: [UInt8], spec: CropSpec, template: [UInt8]) -> Seen {
     let t = spec.template, a = spec.area
     let ox = t.x - a.x, oy = t.y - a.y
+    // A template with little pattern of its own (a dark circle on a dark window) is matched by any flat patch: the home screen's and the
+    // launch screen's, before the app has drawn (the send button "arriving" 28 pt away at +60 ms, and every flat launch frame counted
+    // as blank after it). A match must beat a flat patch, whose error is the template's own spread.
+    let templateMean = template.reduce(0) { $0 + Int($1) } / template.count
+    let tolerance = min(matchTolerance, 0.6 * Double(template.reduce(0) { $0 + abs(Int($1) - templateMean) }) / Double(template.count))
     // Brightness is taken out of both patches (a button's press highlight lights its whole face): what is compared is the pattern.
     func sad(_ dx: Int, _ dy: Int, step: Int, limit: Double) -> Double {
         let sx = ox + dx, sy = oy + dy
@@ -310,7 +315,7 @@ func locate(_ crop: [UInt8], spec: CropSpec, template: [UInt8]) -> Seen {
         }
         return Double(total) / Double(n)
     }
-    if sad(0, 0, step: 2, limit: matchTolerance) <= matchTolerance { return .matched }
+    if sad(0, 0, step: 2, limit: tolerance) <= tolerance { return .matched }
     // Coarse over the whole area, on a sparse lattice, then fine around the best.
     let coarse = Int(scale.rounded()) * (spec.rx > Int(scale) * 60 ? 2 : 1)
     let sample = coarse
@@ -333,7 +338,7 @@ func locate(_ crop: [UInt8], spec: CropSpec, template: [UInt8]) -> Seen {
             if d < fine.d { fine = (d, best.dx + ddx, best.dy + ddy) }
         }
     }
-    guard fine.d <= matchTolerance else { return .absent }
+    guard fine.d <= tolerance else { return .absent }
     if fine.dx == 0 && fine.dy == 0 { return .matched }
     return .shifted(dx: Double(fine.dx) / scale, dy: Double(fine.dy) / scale)
 }
