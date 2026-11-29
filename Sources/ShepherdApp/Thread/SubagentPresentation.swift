@@ -56,15 +56,21 @@ enum SubagentPresentation {
         }
     }
 
-    /// The store's tray as the tray's rows and header draw it.
+    /// The store's tray as the tray's rows and header draw it. Presents every row: the dock builds
+    /// only the rows in view (`row`), and its header alone is `summary`.
     static func tray(_ tray: NativeSubagentTray) -> (summary: SHSubagentTraySummary, rows: [SHSubagentTrayRun]) {
-        let summary = SHSubagentTraySummary(title: tray.title, cells: tray.cells.map(state),
-                                            // The Mac's header opens its tally with a capital when it is words alone ("All done", GXSubagentsDone).
-                                            tally: tray.tally.map { SHSubagentTraySummary.Part($0.text.prefix(1).uppercased() + $0.text.dropFirst(), state: $0.phase.map(state)) })
-        return (summary, tray.rows.map(row))
+        (summary(tray), tray.rows.map(row))
+    }
+
+    /// The tray's header: its title, its first `NativeSubagentTray.maxCells` cells and its tally. Reads no row.
+    static func summary(_ tray: NativeSubagentTray) -> SHSubagentTraySummary {
+        SHSubagentTraySummary(title: tray.title, cells: tray.cells.map(state),
+                              // The Mac's header opens its tally with a capital when it is words alone ("All done", GXSubagentsDone).
+                              tally: tray.tally.map { SHSubagentTraySummary.Part($0.text.prefix(1).uppercased() + $0.text.dropFirst(), state: $0.phase.map(state)) })
     }
 
     static func row(_ row: NativeTrayRow) -> SHSubagentTrayRun {
+        SHRenderProbe.tick("tray.present")
         let line: SHSubagentTrayRun.Line = switch row.line {
         case .working(let verb, let subject, let live): .working(verb: verb, subject: subject, live: live)
         case .waiting(let text): .waiting(text)

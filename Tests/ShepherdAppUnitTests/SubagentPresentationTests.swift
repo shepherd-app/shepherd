@@ -98,11 +98,21 @@ struct SubagentPresentationTests {
     /// Four rows, then "Show N more"; open, every row, then "Show fewer".
     @Test(arguments: [(3, false, 3, nil as Int?), (4, false, 4, nil), (8, false, 4, 4), (8, true, 8, 0)])
     func aLongTrayShowsFourRowsThenMore(count: Int, expanded: Bool, rows: Int, hidden: Int?) {
-        let runs = (0..<count).map { SHSubagentTrayRun(id: "r\($0)", name: "r\($0)", state: .running, line: .waiting("")) }
-        let items = SubagentTrayLayout.items(runs, expanded: expanded)
+        let runs = (0..<count).map { Self.run("r\($0)", startedAt: Self.t0 + Double($0)) }
+        let items = SubagentTrayLayout.items(NativeSubagentTray(runs).rows, expanded: expanded)
         #expect(items.filter { if case .run = $0 { true } else { false } }.count == rows)
         let more: Int? = items.last.flatMap { if case .more(let hidden, _) = $0 { hidden } else { nil } }
         #expect(more == hidden)
+    }
+
+    /// The header reads the tray's own cells and tally, never a row: a workflow of hundreds of runs presents the rows in view.
+    @Test func theTrayHeaderIsPresentedWithoutPresentingARow() {
+        let runs = (0..<200).map { Self.run("r\($0)", startedAt: Self.t0 + Double($0)) }
+        let tray = NativeSubagentTray(runs)
+        let summary = SubagentPresentation.summary(tray)
+        #expect(summary.title == "200 subagents")
+        #expect(summary.cells.count == NativeSubagentTray.maxCells)
+        #expect(summary == SubagentPresentation.tray(tray).summary)
     }
 
     @Test func summaryLinesDropInlineMarkdown() {

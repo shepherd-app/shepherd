@@ -27,6 +27,45 @@ struct SubagentTranscriptTests {
         #expect(spliced.replaced)
     }
 
+    /// A poll that moves only the run's counters (tokens, context fill, step, turns) leaves the transcript's turn list alone:
+    /// one rebuilt list is a pass over every turn to lay out. A change to what it draws (the call in flight, the run
+    /// finishing) redraws it.
+    @MainActor
+    @Test func aPollThatMovesOnlyTheRunsCountersLeavesTheTranscriptListAlone() {
+        let transcript = SubagentTranscriptModel(), readout = TranscriptReadout()
+        var run = ChildRun(runID: "r", label: "worker: restyle", state: "running", startedAt: 1_000, currentTool: "read", role: "worker")
+        let before = InspectorTranscript(transcript: transcript, readout: readout, run: run)
+        run.tokens = 4_000
+        run.toolCalls = 9
+        run.turns = 3
+        run.contextPercent = 41
+        run.step = ChildStep(index: 2, total: 5)
+        run.paused = false
+        run.summary = "Not yet."
+        let counted = InspectorTranscript(transcript: transcript, readout: readout, run: run)
+        #expect(before == counted, "counters are not part of the list")
+
+        var calling = run
+        calling.currentTool = "edit"
+        #expect(InspectorTranscript(transcript: transcript, readout: readout, run: calling) != counted, "the call in flight is the list's tail")
+        var finished = run
+        finished.state = "complete"
+        #expect(InspectorTranscript(transcript: transcript, readout: readout, run: finished) != counted)
+        #expect(InspectorTranscript(transcript: transcript, readout: readout, run: nil) != counted)
+        #expect(InspectorTranscript(transcript: SubagentTranscriptModel(), readout: readout, run: run) != counted, "another transcript is another list")
+    }
+
+    /// The run's task shows once, as the card's title; the transcript's first message hides only when it is that.
+    @MainActor
+    @Test func theFirstMessageThatIsTheTasksNameHidesBehindTheCardsTitle() {
+        let task = NativeThreadMessage(entryID: "t", role: "user", blocks: [NativeThreadBlock(kind: .text, text: " restyle \n")])
+        let turn = NativeTurn(id: "t", isUser: true, messages: [task])
+        #expect(InspectorTranscript.isTask(turn, "restyle", earlier: 0))
+        #expect(!InspectorTranscript.isTask(turn, "restyle", earlier: 2), "older pages mean this is not the first message")
+        #expect(!InspectorTranscript.isTask(turn, "other", earlier: 0))
+        #expect(!InspectorTranscript.isTask(turn, nil, earlier: 0), "a run no longer listed has no task to hide")
+    }
+
     /// Subagents, MobileSubagent: the live tail continues the run's last turn, under its lines at
     /// their spacing, rather than standing a turn apart.
     @MainActor

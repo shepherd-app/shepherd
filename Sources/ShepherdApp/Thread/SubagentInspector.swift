@@ -284,79 +284,8 @@ private struct SubagentRunInspector: View {
 
     // MARK: Transcript
 
-    private static let bottomID = "inspector-bottom"
-
     private func transcriptView(_ run: ChildRun?) -> some View {
-        let terminal = run?.isTerminal == true
-        return ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: AppLayout.inspectorTurnSpacing) {
-                    if transcript.turns.isEmpty, transcript.loaded {
-                        Text(run == nil ? "This run is no longer listed." : "No transcript yet.")
-                            .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                    }
-                    let turns = transcript.turns
-                    // The goal is the card's title: the first message, the task itself, shows once.
-                    let skip = run.map { Self.isTask(turns.first, $0, earlier: transcript.earlierCount) } == true ? 1 : 0
-                    ForEach(Array(turns.enumerated().dropFirst(skip)), id: \.element.id) { index, turn in
-                        Group {
-                            if turn.isUser {
-                                // The first user message is the task; later ones are the parent's
-                                // steers and resumes, or the user's own.
-                                UserTurn(messages: turn.messages, caption: index > 0 ? parentTime(turn) : nil,
-                                         note: index > 0 && !transcript.usersTurns.contains(turn.id) ? "from parent" : nil)
-                            } else {
-                                AgentTurn(messages: turn.messages, live: !terminal && run != nil && index == turns.count - 1)
-                            }
-                        }
-                        // A turn that arrived while the transcript follows fades in where it
-                        // lands: the transcript's layout, and so following the tail, changes at once.
-                        .shRunArrival(transcript.arrived.contains(turn.id))
-                    }
-                    // What the run is doing now (LiveText): its call in flight. It continues the
-                    // last turn: under its lines at their spacing, as the thread's live line does
-                    // (Subagents). Between calls nothing shows.
-                    if let live = run.flatMap(nativeRunLive) {
-                        RunLiveTail(burst: live).equatable()
-                            .padding(.top, RunLiveTail.gap(after: turns.last) - AppLayout.inspectorTurnSpacing)
-                    }
-                    Color.clear.frame(height: 1).id(Self.bottomID)
-                }
-                .scrollTargetLayout()
-                .padding(AppLayout.inspectorBodyPadding)
-                .environment(\.shProseSize, .small)
-            }
-            .defaultScrollAnchor(terminal ? .top : .bottom, for: .initialOffset)
-            .defaultScrollAnchor(transcript.following && !terminal ? .bottom : nil, for: .sizeChanges)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                ThreadView.distanceFromBottom(geometry) > NativeScrollFollower.threshold
-            } action: { _, below in
-                if !below { transcript.setFollowing(true) }
-                if readout.moreBelow != below { readout.moreBelow = below }
-            }
-            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
-                let top = ids.first { $0 != Self.bottomID }
-                if readout.topTurn != top { readout.topTurn = top }
-            }
-            .onScrollPhaseChange { _, phase in
-                if phase == .interacting { transcript.setFollowing(false) }
-            }
-            .onChange(of: transcript.tail) { _, _ in
-                if transcript.following, !terminal { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
-            }
-        }
-    }
-
-    /// Whether `turn`, the transcript's first, is the run's task, which the card's title already says.
-    private static func isTask(_ turn: NativeTurn?, _ run: ChildRun, earlier: Int) -> Bool {
-        guard earlier == 0, let turn, turn.isUser, turn.messages.count == 1, let message = turn.messages.first else { return false }
-        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
-        return text.trimmingCharacters(in: .whitespacesAndNewlines) == role(run)
-    }
-
-    /// "10:58", before "from parent"; nil when pi gave no time.
-    private func parentTime(_ turn: NativeTurn) -> String? {
-        turn.messages.first?.timestamp.map { nativeClockText($0, meridiem: false) }
+        InspectorTranscript(transcript: transcript, readout: readout, run: run).equatable()
     }
 
     // MARK: Footer bars
@@ -518,6 +447,115 @@ private struct SubagentRunInspector: View {
 final class TranscriptReadout {
     var topTurn: String?
     var moreBelow = false
+}
+
+/// A run's transcript: its turns, then what it is doing now. Its own view, comparing by what it
+/// draws, so the inspector rerunning for a poll that moves the run's counters, a notice or its
+/// footer leaves the lazy stack of turns alone (one rebuilt turn list is a pass over every turn
+/// to lay out). It reads the transcript itself, so a reload still redraws it.
+struct InspectorTranscript: View, Equatable {
+    let transcript: SubagentTranscriptModel
+    let readout: TranscriptReadout
+    /// The run is finished: the transcript reads from its top, and nothing is live.
+    let terminal: Bool
+    /// The run is still listed; its task name, which the card's title already says, hides the first message.
+    let listed: Bool
+    let taskName: String?
+    /// The run's call in flight, continuing the last turn.
+    let live: NativeActivityBurst?
+
+    static let bottomID = "inspector-bottom"
+
+    init(transcript: SubagentTranscriptModel, readout: TranscriptReadout, run: ChildRun?) {
+        self.transcript = transcript
+        self.readout = readout
+        terminal = run?.isTerminal == true
+        listed = run != nil
+        taskName = run.map { SubagentPresentation.names($0).name }
+        live = run.flatMap(nativeRunLive)
+    }
+
+    nonisolated static func == (a: InspectorTranscript, b: InspectorTranscript) -> Bool {
+        a.transcript === b.transcript && a.readout === b.readout && a.terminal == b.terminal && a.listed == b.listed
+            && a.taskName == b.taskName && a.live == b.live
+    }
+
+    var body: some View {
+        let _ = SHRenderProbe.tick("inspector.transcript")
+        let terminal = terminal
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: AppLayout.inspectorTurnSpacing) {
+                    if transcript.turns.isEmpty, transcript.loaded {
+                        Text(listed ? "No transcript yet." : "This run is no longer listed.")
+                            .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                    }
+                    let turns = transcript.turns
+                    // The goal is the card's title: the first message, the task itself, shows once.
+                    let skip = Self.isTask(turns.first, taskName, earlier: transcript.earlierCount) ? 1 : 0
+                    let firstID = turns.first?.id, lastID = turns.last?.id
+                    // The turns themselves, by their own ids: a turn is first or last by its id, so no per-render
+                    // array of (offset, turn) pairs is built.
+                    ForEach(turns.dropFirst(skip)) { turn in
+                        Group {
+                            if turn.isUser {
+                                // The first user message is the task; later ones are the parent's
+                                // steers and resumes, or the user's own.
+                                UserTurn(messages: turn.messages, caption: turn.id != firstID ? Self.parentTime(turn) : nil,
+                                         note: turn.id != firstID && !transcript.usersTurns.contains(turn.id) ? "from parent" : nil)
+                            } else {
+                                AgentTurn(messages: turn.messages, live: !terminal && listed && turn.id == lastID)
+                            }
+                        }
+                        // A turn that arrived while the transcript follows fades in where it
+                        // lands: the transcript's layout, and so following the tail, changes at once.
+                        .shRunArrival(transcript.arrived.contains(turn.id))
+                    }
+                    // What the run is doing now (LiveText): its call in flight. It continues the
+                    // last turn: under its lines at their spacing, as the thread's live line does
+                    // (Subagents). Between calls nothing shows.
+                    if let live {
+                        RunLiveTail(burst: live).equatable()
+                            .padding(.top, RunLiveTail.gap(after: turns.last) - AppLayout.inspectorTurnSpacing)
+                    }
+                    Color.clear.frame(height: 1).id(Self.bottomID)
+                }
+                .scrollTargetLayout()
+                .padding(AppLayout.inspectorBodyPadding)
+                .environment(\.shProseSize, .small)
+            }
+            .defaultScrollAnchor(terminal ? .top : .bottom, for: .initialOffset)
+            .defaultScrollAnchor(transcript.following && !terminal ? .bottom : nil, for: .sizeChanges)
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                ThreadView.distanceFromBottom(geometry) > NativeScrollFollower.threshold
+            } action: { _, below in
+                if !below { transcript.setFollowing(true) }
+                if readout.moreBelow != below { readout.moreBelow = below }
+            }
+            .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+                let top = ids.first { $0 != Self.bottomID }
+                if readout.topTurn != top { readout.topTurn = top }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { transcript.setFollowing(false) }
+            }
+            .onChange(of: transcript.tail) { _, _ in
+                if transcript.following, !terminal { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            }
+        }
+    }
+
+    /// Whether `turn`, the transcript's first, is the run's task, which the card's title already says.
+    static func isTask(_ turn: NativeTurn?, _ name: String?, earlier: Int) -> Bool {
+        guard let name, earlier == 0, let turn, turn.isUser, turn.messages.count == 1, let message = turn.messages.first else { return false }
+        let text = message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines) == name
+    }
+
+    /// "10:58", before "from parent"; nil when pi gave no time.
+    private static func parentTime(_ turn: NativeTurn) -> String? {
+        turn.messages.first?.timestamp.map { nativeClockText($0, meridiem: false) }
+    }
 }
 
 /// "n earlier turns · Show all" · "Reading earlier output" (live runs, off the tail); a finished run's whole

@@ -45,31 +45,32 @@ struct SubagentTraySection: View {
     }
 
     @ViewBuilder private func card(_ tray: NativeSubagentTray) -> some View {
-        let values = SubagentValues.tray(tray)
+        // The header and the row list read the store's rows; a row is presented as it is built (the rows in view).
+        let summary = SubagentValues.traySummary(tray)
+        let byAgent = SubagentValues.trayLeadsByAgent(tray)
         let shown = NativeSubagentTray.shownRows
-        let long = values.rows.count > shown
-        let rows = long && !state.trayExpanded ? Array(values.rows.prefix(shown)) : values.rows
-        let waiting = values.rows.filter { if case .asked = $0.line { true } else { false } }
-        let byID = Dictionary(store.subagents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let long = tray.rows.count > shown
+        let rows = long && !state.trayExpanded ? Array(tray.rows.prefix(shown)) : tray.rows
+        let waiting = tray.rows.filter { if case .asked = $0.line { true } else { false } }
         let commands = SubagentCommands(store: store, enabled: enabled && store.takesSubagentCommands)
         let selected = SubagentInspection.of(navigator).selected(in: ref)
         VStack(spacing: 0) {
-            SHSubagentTray(values.summary, size: size, collapsed: state.trayCollapsed,
+            SHSubagentTray(summary, size: size, collapsed: state.trayCollapsed,
                            onToggle: { withSHAnimation(.disclosure) { state.trayCollapsed.toggle() } }) {
                 VStack(spacing: 0) {
                     LazyVStack(spacing: 0) {
                         ForEach(rows) { value in
                             // One view per element: a container whatever the run is.
                             VStack(spacing: 0) {
-                                if let run = byID[value.id] {
-                                    row(value, run: run, selected: selected == run.runID, commands: commands)
+                                if let run = store.subagents.first(where: { $0.id == value.id }) {
+                                    row(SubagentValues.trayRow(value, byAgent: byAgent), run: run, selected: selected == run.runID, commands: commands)
                                 }
                             }
                         }
                     }
                     .fittedScroll(maxHeight: min(rowsMaxHeight, composerMaxHeight * MobileLayout.trayShare))
                     if long {
-                        SHSubagentTrayMoreRow(hidden: values.rows.count - shown, expanded: state.trayExpanded) {
+                        SHSubagentTrayMoreRow(hidden: tray.rows.count - shown, expanded: state.trayExpanded) {
                             withSHAnimation(.disclosure) { state.trayExpanded.toggle() }
                         }
                     }
@@ -78,8 +79,8 @@ struct SubagentTraySection: View {
             if store.hasGoal && state.trayCollapsed {
                 ForEach(waiting) { value in
                     VStack(spacing: 0) {
-                        if let run = byID[value.id] {
-                            row(value, run: run, selected: selected == run.runID, commands: commands)
+                        if let run = store.subagents.first(where: { $0.id == value.id }) {
+                            row(SubagentValues.trayRow(value, byAgent: byAgent), run: run, selected: selected == run.runID, commands: commands)
                         }
                     }
                 }

@@ -2282,6 +2282,26 @@ struct ListPerformanceTests {
 
         #expect(rows["tray.row", default: 0] > 0, "\(rows)")
         #expect(rows["tray.row", default: 0] <= 2 * AppLayout.trayExpandedMaxRows, "\(rows)")
+        #expect(rows["tray.present", default: 0] <= 2 * AppLayout.trayExpandedMaxRows, "presented only the rows built: \(rows)")
+    }
+
+    /// A collapsed tray of two hundred runs presents the rows it draws, on opening and on each change to a run, never every run.
+    @Test func aTrayOfTwoHundredRunsPresentsOnlyItsShownRows() throws {
+        let runs = (0..<200).map { ListFixtures.run($0) }
+        let state = SubagentTrayState()
+        var window: OffscreenWindow!
+        let opened = ListPerf.counting {
+            window = OffscreenWindow(size: CGSize(width: 800, height: 500), dark: true, TrayHost(runs: runs, state: state))
+            ListPerf.settle(window)
+        }
+        defer { window.close() }
+        #expect(opened["tray.present", default: 0] > 0, "\(opened)")
+        #expect(opened["tray.present", default: 0] <= 2 * NativeSubagentTray.shownRows, "\(opened)")
+
+        var next = runs
+        next[2].state = "paused"
+        let changed = ListPerf.counting { ListPerf.time(window) { window.show(TrayHost(runs: next, state: state)) } }
+        #expect(changed["tray.present", default: 0] <= 2 * NativeSubagentTray.shownRows, "\(changed)")
     }
 
     /// Among two hundred live runs, one changing state redraws its own row; the rest keep theirs.
@@ -2300,6 +2320,49 @@ struct ListPerformanceTests {
 
         #expect(rows["tray.row", default: 0] > 0, "\(rows)")
         #expect(rows["tray.row", default: 0] <= 2, "\(rows)")
+    }
+
+    /// A live run's poll moves its counters (tokens, context fill) and nothing the transcript draws: the inspector's header
+    /// follows them, and the 200-turn list under it runs no body, so its lazy stack is not laid out again.
+    @Test func aRunPollThatMovesOnlyItsCountersRerunsNoTranscriptList() async throws {
+        let store = NativeThreadStore()
+        var served = ListFixtures.run(0)
+        let messages = ListFixtures.conversation(turns: 200, prefix: "c")
+        var pages = 0
+        let task = Task { [store] in
+            await store.run { request in
+                if case .subagentTranscript(_, let runID, _) = request {
+                    pages += 1
+                    return .transcript(value: NativeSubagentTranscript(runID: runID, messages: messages))
+                }
+                return .snapshot(value: NativeThreadSnapshot(
+                    piSessionID: "s", generation: "g", revision: 1, running: true, supportedActions: ["send", "subagents"],
+                    dialogsSupported: true, dialogs: [], messages: [], provisional: [], clipped: false, subagents: [served]))
+            }
+        }
+        defer {
+            task.cancel()
+            store.stop()
+        }
+        try await eventuallyOnMain("the thread to connect") { store.ready }
+        let window = OffscreenWindow(size: CGSize(width: 600, height: 800), dark: true,
+                                     SubagentInspector(store: store, runID: served.runID, active: true, close: {}))
+        defer { window.close() }
+        try await eventuallyOnMain("the transcript to load") {
+            ListPerf.settle(window)
+            return pages >= 1 && (ListPerf.scrollView(in: window)?.documentView?.bounds.height ?? 0) > 2000
+        }
+        for _ in 0..<3 { ListPerf.settle(window) }
+
+        SHRenderProbe.start()
+        served.tokens = 41_000
+        served.contextPercent = 52
+        served.toolCalls = 12
+        try await eventuallyOnMain("the poll to land") { store.subagents.first?.tokens == 41_000 }
+        ListPerf.settle(window)
+        let counts = SHRenderProbe.stop()
+        #expect(counts["inspector.body", default: 0] > 0, "the header follows the poll: \(counts)")
+        #expect(counts["inspector.transcript", default: 0] == 0, "the transcript list reran for a counter: \(counts)")
     }
 
     // MARK: Skills
