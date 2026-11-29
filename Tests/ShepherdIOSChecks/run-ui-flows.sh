@@ -10,7 +10,9 @@
 #   -s <scheme>      light, dark or both (default both)
 #   -f <flows>       comma separated test names from UIFlows/ThreadFlows.swift, without "test": LaunchThread, LaunchThreadFirstTime,
 #                    TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, PaneTabsUntouched, Sidebar, Scroll, ComposerMenus,
-#                    or "all" (default: LaunchThread, TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, Sidebar)
+#                    or "all" (default: LaunchThread, TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, Sidebar). Another class:
+#                    Class/Name, as NavigationFlows/PoseThread (UIFlows/NavigationFlows.swift: SidebarRepeat, SidebarRepeatHome, Destinations,
+#                    ThreadPushPop, ThreadSwitch, WindowWidths, Rotation, PoseThread, PoseThreadScrolled, PoseHome, PoseSidePane, FullReview, ...)
 #   -p <products>    Debug-iphonesimulator products of the 'Shepherd iOS' scheme; built here when absent
 #   -o <dir>         where recordings, event logs, reports and contact sheets go (default: a fresh folder under $TMPDIR)
 #   -D <1|3>         the Duo display to record (default: the pose it starts in: closed 1, else 3); a flow that changes the pose is run once per
