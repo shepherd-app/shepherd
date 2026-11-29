@@ -93,7 +93,7 @@ struct TerminalParserAcknowledgementTests {
         let surface = UnsafeMutableRawPointer(bitPattern: 1)!
         access.setSurface(surface)
         access.enqueueWrite(Data(count: slice * 64)) { completed.withValue { $0 += 1 } }
-        try await eventually("the writer to enter the surface") { entered.current }
+        try await eventuallyOnMain("the writer to enter the surface") { entered.current }
 
         // The teardown, in the order the coordinator runs it, on the main thread, with the writer
         // inside the surface and waiting for main.
@@ -105,7 +105,7 @@ struct TerminalParserAcknowledgementTests {
         // Main goes on running: its next turn is what the writer waits for, then the writer returns
         // and only after that is the surface freed, on the main thread.
         DispatchQueue.main.async { mainTurn.signal() }
-        try await eventually("the surface to be freed after the writer returns") { freed.current }
+        try await eventuallyOnMain("the surface to be freed after the writer returns") { freed.current }
         #expect(mainServedWriter.current, "the writer got the main-thread turn it waited for")
         #expect(freedWhenWriterResumed.current == false, "the surface stayed valid for the writer's whole call")
         access.waitForPendingOutput()
@@ -128,13 +128,13 @@ struct TerminalParserAcknowledgementTests {
 
         access.setSurface(first)
         access.enqueueWrite(Data([1]))
-        try await eventually("the writer to enter before replacement") { entered.current }
+        try await eventuallyOnMain("the writer to enter before replacement") { entered.current }
         // A replacement view attaches before the old coordinator's clear (which then matches nothing).
         access.setSurface(second)
         #expect(!access.clearSurface(ifMatches: first))
         #expect(!access.retire(first) { freed.withValue { $0.append(10) } }, "the replaced surface is still in use")
         #expect(freed.current == [1])
         release.signal()
-        try await eventually("the replaced surface to be freed") { freed.current == [1, 10] }
+        try await eventuallyOnMain("the replaced surface to be freed") { freed.current == [1, 10] }
     }
 }
