@@ -101,6 +101,32 @@ import Testing
         #expect(BoardPictureTier.width(boardWidth: 1280, zoom: 0.26) == 640)
         #expect(BoardPictureTier.width(boardWidth: 1280, zoom: 4) == 640)
     }
+
+    @Test func aMacCanvasSnapshotIsSizedInDevicePixelsToWhereTheBoardIsShown() {
+        // A 1280-point board on a 2x screen: the tier that covers it as shown, twice over in pixels.
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 1280, zoom: 0.05, scale: 2) == 320)
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 1280, zoom: 0.25, scale: 2) == 640)
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 1280, zoom: 0.5, scale: 2) == 1280)
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 1280, zoom: 0.51, scale: 2) == 1280, "past the last tier: one pixel to the point")
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 1280, zoom: 4, scale: 2) == 1280)
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 4000, zoom: 0.26, scale: 2) == 4000)
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 1280, zoom: 0.05, scale: 1) == 160)
+        // Never more pixels than the board has, and never any for a board with no width.
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 100, zoom: 1, scale: 2) == 200)
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 0, zoom: 1, scale: 2) == 0)
+        #expect(BoardPictureTier.pixelWidth(boardWidth: 320, zoom: .nan, scale: .nan) == 160)
+    }
+
+    @Test func aBoardShownNearerNeverNeedsFewerPixels() {
+        for boardWidth: CGFloat in [100, 320, 640, 1280, 4000] {
+            var last = 0
+            for zoom in stride(from: CGFloat(0.02), through: 8, by: 0.02) {
+                let pixels = BoardPictureTier.pixelWidth(boardWidth: boardWidth, zoom: zoom, scale: 2)
+                #expect(pixels >= last, "\(boardWidth) at \(zoom)")
+                last = pixels
+            }
+        }
+    }
 }
 
 /// A clock that moves one second at each look, so use order is exact.

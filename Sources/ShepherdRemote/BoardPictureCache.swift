@@ -56,6 +56,21 @@ public enum BoardPictureTier {
     public static func width(boardWidth: CGFloat, zoom: CGFloat) -> CGFloat {
         width(shown: boardWidth * zoom)
     }
+
+    /// The pixel width of a Mac canvas snapshot of a board `boardWidth` points wide at `zoom`, on a
+    /// screen of `scale` pixels to the point: the tier that covers the board as shown, in device
+    /// pixels, so it stays sharp. Past the last tier (a board shown wider than 640 points, where a
+    /// canvas has live views for the few boards it can afford) the board at one pixel to the
+    /// point, and never fewer than the last tier; never more than the board's own at `scale`.
+    /// Monotonic in `zoom`, so a board shown nearer never needs fewer.
+    public static func pixelWidth(boardWidth: CGFloat, zoom: CGFloat, scale: CGFloat) -> Int {
+        guard boardWidth.isFinite, boardWidth > 0 else { return 0 }
+        let scale = scale.isFinite ? max(1, scale) : 1
+        let own = boardWidth * scale
+        let shown = boardWidth * (zoom.isFinite ? max(0, zoom) : 0)
+        let pixels = widths.first { $0 >= shown }.map { $0 * scale } ?? max(boardWidth, widths[widths.count - 1] * scale)
+        return Int(min(pixels, own).rounded())
+    }
 }
 
 /// Finished board pictures kept on disk (the app's Caches folder), by `BoardPictureKey`, so a design

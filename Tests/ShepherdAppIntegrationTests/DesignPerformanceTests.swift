@@ -125,6 +125,57 @@ struct DesignPerformanceTests {
         #expect(host.reloads == reloads)
     }
 
+    /// Zoomed out, a board without a live view draws a snapshot sized to what the zoom shows, not
+    /// the whole board's pixels; zooming in draws it again at the width the new zoom shows, and a
+    /// board that had a picture never goes blank on the way to the sharper one.
+    @Test func overviewSnapshotsAreSizedToTheZoomAndNeverGoBlankOnTheWayToSharp() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let (vm, window, screen, host) = try await openLargeCanvas(app, zoom: 0.4)
+        defer { window.close() }
+        let boardPixels = Int((320 * host.pixelScale).rounded())
+        func snapshotted() -> [DesignPath] { screen.visibleBoards.filter { !host.liveBoards.contains($0) } }
+        func settle(at zoom: CGFloat, _ message: String) async throws {
+            let held = Set(screen.visibleBoards.filter { host.image($0) != nil })
+            var blank: [DesignPath] = []
+            screen.viewport = SHCanvasViewport(offset: CGPoint(x: 44, y: 52), zoom: zoom)
+            screen.planLive()
+            try await eventuallyOnMain(message, timeout: .seconds(90)) {
+                window.layout()
+                blank += screen.visibleBoards.filter { held.contains($0) && host.liveView($0) == nil && host.image($0) == nil }
+                return screen.isDrawn && host.liveCount == DesignLivePlan.liveCap
+            }
+            #expect(blank.isEmpty, "boards went blank at \(zoom): \(blank)")
+        }
+
+        let overview = snapshotted()
+        #expect(!overview.isEmpty)
+        var zoomedOut: [DesignPath: Int] = [:]
+        for path in overview {
+            let width = try #require(host.imageWidth(path), "\(path)")
+            zoomedOut[path] = width
+            #expect(width >= (host.neededWidth(path) ?? .max), "\(path) is as wide as it is shown")
+            #expect(host.image(path)?.width == width, "\(path)'s width is the picture's own")
+        }
+        #expect(overview.contains { zoomedOut[$0] == host.neededWidth($0) }, "a board drawn for the overview is drawn at its size")
+        #expect(host.neededWidth(overview[0]) ?? .max < boardPixels, "the overview needs fewer pixels than the whole board")
+
+        try await settle(at: 1, "the canvas zoomed in to draw sharp")
+        var wider = 0
+        for path in snapshotted() {
+            let width = try #require(host.imageWidth(path), "\(path)")
+            #expect(width >= (host.neededWidth(path) ?? .max), "\(path) is as wide as it is shown at 1")
+            #expect(host.image(path)?.width == width)
+            if let before = zoomedOut[path], width > before { wider += 1 }
+        }
+        #expect(wider > 0, "a board drawn small is drawn again wider once it is shown larger")
+
+        // Back out: the wider pictures serve, and no picture is dropped for the zoom.
+        try await settle(at: 0.4, "the canvas zoomed out to draw")
+        let images = vm.designRendering.rasterizer.images
+        #expect(images.bytes <= DesignImageCache.budget)
+    }
+
     /// One board changing on a canvas of 172: that board's frame redraws once and one snapshot is
     /// taken, whether it drew from a snapshot or a live view.
     @Test func oneBoardChangingRedrawsThatBoardAlone() async throws {
