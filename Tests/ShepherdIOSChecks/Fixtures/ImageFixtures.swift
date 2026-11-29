@@ -142,6 +142,10 @@ extension FixtureCatalog {
             FixtureScreen(name: "images-received", hosts: ImageFixture.hosts(received: true), routes: [.thread(ImageFixture.ref)], prepare: { app in
                 await settled(app)
             }),
+            // The same thread on a host that takes a send, pictures and all, and serves them back: attach, send, open (UIFlows/ImageFlows.swift).
+            FixtureScreen(name: "flow-images", hosts: ThreadFlowHost.hosts(agent: ImageFixture.agent, base: ImageFixture.thread(), streams: false,
+                                                                          extra: ImageFixture.hosts()),
+                          routes: [.thread(ImageFixture.ref)]),
             FixtureScreen(name: "images-composer", hosts: ImageFixture.hosts(), routes: [.thread(ImageFixture.ref)], prepare: { app in
                 await settled(app)
                 let store = app.threads.store(for: ImageFixture.ref)

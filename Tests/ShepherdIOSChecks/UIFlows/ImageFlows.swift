@@ -1,0 +1,69 @@
+import XCTest
+
+/// Pictures in a thread, each a real tap on the fixture app (Fixtures/ImageFixtures.swift, the `flow-images` host: it takes a send with
+/// its pictures, saves them under ids and serves them back, as pi's host does). Like the other flows these check nothing themselves:
+/// the recording is analyzed afterwards for a shift, a blink or a blank where a picture lands.
+///
+/// The system's photo picker is another process, so the picture reaches the composer as the picker's result does (`attach` in
+/// FIXTURE_AUTOPILOT, ThreadSimulatorFixture.swift); everything after is touched.
+final class ImageFlows: FlowCase {
+    override var threadTitle: String { "Fix pay button jump on iPhone" }
+
+    /// The lowest button on screen that begins with `label`: the newest picture, as the thread is on its tail.
+    private func button(_ name: String, beginning label: String) -> FlowElement {
+        FlowElement(name: name) { app in
+            let found = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).allElementsBoundByIndex
+            return found.filter { $0.exists && $0.isHittable }.max { $0.frame.minY < $1.frame.minY } ?? app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        }
+    }
+
+    private func dump(_ name: String) {
+        try? app.debugDescription.write(to: out.appendingPathComponent("dump-\(name).txt"), atomically: true, encoding: .utf8)
+    }
+
+    private func press(_ element: FlowElement) {
+        guard element.find(app).waitForExistence(timeout: 8) else {
+            dump(element.name)
+            return XCTFail("\(element.name) is not on screen")
+        }
+        tap(element)
+    }
+
+    /// A picture attached, the message sent, its picture in the bubble from the first frame, then opened full size and closed again.
+    func testAttachSendOpen() throws {
+        let log = out.appendingPathComponent("autopilot-attach.log")
+        try? FileManager.default.removeItem(at: log)
+        app.launchEnvironment["FIXTURE_AUTOPILOT"] = "attach:1:1:5"
+        app.launchEnvironment["FIXTURE_AUTOPILOT_LOG"] = log.path
+        launch("flow-images", settle: 7)
+        let watched = [title, composer, send]
+        let chip = FlowElement(name: "attached") { $0.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch }
+        guard chip.find(app).waitForExistence(timeout: 12) else { dump("attached"); return XCTFail("the picture never reached the composer") }
+        if let stamp = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").first.flatMap({ Double($0.split(separator: " ")[0]) }) {
+            logUntouched("untouched-attach", start: stamp, end: stamp + 2)
+        }
+        Thread.sleep(forTimeInterval: 1.5)
+        step("send", settle: 3, watching: watched) { press(FlowElement(name: "send-button") { $0.buttons["Send"].firstMatch }) }
+        let picture = button("picture", beginning: "Open Image")
+        guard has(picture) else { dump("picture"); return XCTFail("the sent picture is not in its bubble") }
+        step("open", settle: 2.5, watching: [title]) { press(picture) }
+        let close = FlowElement(name: "close") { $0.buttons["Close"].firstMatch }
+        guard has(close) else { dump("viewer"); return XCTFail("the viewer did not open") }
+        step("back", settle: 2.5, watching: [title, composer, send]) { press(close) }
+    }
+
+    /// The thread's own pictures: the sent ones in their bubbles, the agent's, scrolled through and one opened; stepping to the next.
+    func testScrollAndStep() {
+        launch("images-received", settle: 7)
+        let watched = [title, composer, send]
+        step("scroll-up", settle: 1.5, watching: watched) { swipe(.up) }
+        step("scroll-down", settle: 1.5, watching: watched) { swipe(.down) }
+        let first = button("picture", beginning: "Open Image 1")
+        if has(first) {
+            step("open", settle: 2.5, watching: [title]) { press(first) }
+            let next = FlowElement(name: "next") { $0.buttons["Next image"].firstMatch }
+            if has(next) { step("next", settle: 2, watching: []) { press(next) } }
+            step("back", settle: 2.5, watching: watched) { press(FlowElement(name: "close") { $0.buttons["Close"].firstMatch }) }
+        }
+    }
+}
