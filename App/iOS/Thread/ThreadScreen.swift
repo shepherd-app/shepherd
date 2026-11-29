@@ -129,6 +129,8 @@ struct ThreadScreen: View {
         // Thread links in its prose and its @ picker resolve on its own host (ThreadLinkA).
         .environment(\.shThreadLinks, threadLinks)
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
+        // The pictures in its turns, fetched from its host as they come on screen, and the viewer a tap on one opens.
+        .modifier(ThreadImagesHost(ref: ref, store: store))
         // Measured around the composer's inset, which would otherwise shrink what it measures.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
         .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }

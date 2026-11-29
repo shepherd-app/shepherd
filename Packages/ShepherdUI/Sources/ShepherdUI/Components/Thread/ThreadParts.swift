@@ -228,6 +228,19 @@ enum SHAttachmentChipMetrics {
     static let nameFont: CGFloat = 12.5
     static let removeGlyph: CGFloat = 8
 }
+#else
+/// The touch image chip (GXImagesComposer on a phone): the Mac's chip at a touch target's height, its tile a step larger, its name and
+/// size in the app's own sizes, and a remove button 44pt tall.
+enum SHAttachmentChipMetrics {
+    static let height: CGFloat = SH.Height.touch
+    static let radius: CGFloat = 10
+    static let tile: CGFloat = 36
+    static let tileRadius: CGFloat = 7
+    static let removeGlyph: CGFloat = 11
+    static let removeWidth: CGFloat = 40
+    /// A long name gives way before the size does.
+    static let nameMax: CGFloat = 150
+}
 #endif
 
 /// A file or image with a message (SHThread board): 26pt, a 1px strong line, radius 6. Files
@@ -267,9 +280,53 @@ public struct SHAttachmentChip: View {
         // The composer's image chip (GXImagesComposer): its picture, name and size on a `bgHover` tile.
         if let thumbnail, size == .regular { macImageChip(thumbnail) } else { standardBody }
         #else
-        standardBody
+        // The same chip on touch: a thumbnail you can see, a name and size, a remove you can press.
+        if let thumbnail, size == .regular { touchImageChip(thumbnail) } else { standardBody }
         #endif
     }
+
+    #if !os(macOS)
+    private func touchImageChip(_ thumbnail: Image) -> some View {
+        let sh = Color.sh
+        let tile = RoundedRectangle(cornerRadius: SHAttachmentChipMetrics.tileRadius)
+        let picture = thumbnail
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .frame(width: SHAttachmentChipMetrics.tile, height: SHAttachmentChipMetrics.tile)
+            .background(sh.bgRaised)
+            .clipShape(tile)
+            .shBorder(sh.lineSubtle, radius: SHAttachmentChipMetrics.tileRadius)
+        return HStack(spacing: SH.Space.m) {
+            if let open {
+                Button(action: open) { picture }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Open \(name)")
+            } else {
+                picture.accessibilityHidden(true)
+            }
+            Text(name).font(.sh(.ui)).foregroundStyle(sh.textPrimary)
+                .lineLimit(1).truncationMode(.middle)
+                .frame(maxWidth: SHAttachmentChipMetrics.nameMax, alignment: .leading)
+            if let detail {
+                Text(detail).font(.sh(.caption)).foregroundStyle(problem ? sh.failed : sh.textTertiary).lineLimit(1)
+            }
+            if let remove {
+                Button(action: remove) {
+                    Image(systemName: "xmark").font(.system(size: SHAttachmentChipMetrics.removeGlyph, weight: .semibold)).foregroundStyle(sh.textTertiary)
+                        .frame(width: SHAttachmentChipMetrics.removeWidth, height: SHAttachmentChipMetrics.height)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove \(name)")
+            }
+        }
+        .padding(.leading, SH.Space.xs)
+        .padding(.trailing, remove == nil ? SH.Space.m : 0)
+        .frame(height: SHAttachmentChipMetrics.height)
+        .background(sh.bgHover, in: RoundedRectangle(cornerRadius: SHAttachmentChipMetrics.radius))
+        .accessibilityElement(children: .contain)
+    }
+    #endif
 
     #if os(macOS)
     private func macImageChip(_ thumbnail: Image) -> some View {

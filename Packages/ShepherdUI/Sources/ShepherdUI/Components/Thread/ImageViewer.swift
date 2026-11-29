@@ -53,12 +53,26 @@ public struct SHImageViewer: View {
     public var body: some View {
         let M = SHImageViewerMetrics.self
         GeometryReader { window in
-            // The picture may take the window less `margin` all round, the arrows beside it, and the pill and its gap below it.
+            // The picture may take the window less `margin` all round, the arrows beside it, and the pill and its gap below it. On a phone's
+            // width there is no room beside it: the arrows join the pill and the picture takes the width.
+            #if os(macOS)
             let room = CGSize(width: max(1, window.size.width - 2 * M.margin - arrowsWidth),
                               height: max(1, window.size.height - 2 * M.reservedVertical))
+            #else
+            let compact = window.size.width < M.compactWidth
+            let room = compact
+                ? CGSize(width: max(1, window.size.width - 2 * SH.Space.l), height: max(1, window.size.height - 2 * M.compactReserved))
+                : CGSize(width: max(1, window.size.width - 2 * M.margin - arrowsWidth), height: max(1, window.size.height - 2 * M.reservedVertical))
+            #endif
             ZStack {
                 // A real button, so a click and VoiceOver's press both close it; Esc and the pill's close stay the keyboard's way.
-                Button(action: close) { Color.sh.sheetScrim.contentShape(Rectangle()) }
+                Button(action: close) {
+                    #if os(macOS)
+                    Color.sh.sheetScrim.contentShape(Rectangle())
+                    #else
+                    Color.sh.sheetScrim.contentShape(Rectangle()).ignoresSafeArea()
+                    #endif
+                }
                     .buttonStyle(.plain)
                     .focusable(false)
                     .accessibilityLabel("Close viewer")
@@ -69,15 +83,15 @@ public struct SHImageViewer: View {
                     picture(size: shownSize(in: room))
                     if position != nil { arrow("chevron.right", label: "Next image", action: next) }
                 }
-                pill.frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, M.pillBottom)
+                pill(stepping: false).frame(maxHeight: .infinity, alignment: .bottom).padding(.bottom, M.pillBottom)
                 #else
                 VStack(spacing: SH.Space.l) {
                     HStack(spacing: SH.Space.xl) {
-                        if position != nil { arrow("chevron.left", label: "Previous image", action: previous) }
+                        if position != nil, !compact { arrow("chevron.left", label: "Previous image", action: previous) }
                         picture(size: shownSize(in: room))
-                        if position != nil { arrow("chevron.right", label: "Next image", action: next) }
+                        if position != nil, !compact { arrow("chevron.right", label: "Next image", action: next) }
                     }
-                    pill
+                    pill(stepping: compact)
                 }
                 #endif
             }
@@ -94,7 +108,7 @@ public struct SHImageViewer: View {
     /// The popover pill: "1 of 2" in `mono` `textTertiary`, the actions as 28pt ghost icons, and the 28pt close circle, which
     /// sits 8pt inside the pill's round end. The Mac's (GXImageViewer) is a glass capsule 40pt tall: "1 of 2" in
     /// `textSecondary`, the icons in `textPrimary` 4pt apart, and a bare ✕.
-    private var pill: some View {
+    private func pill(stepping: Bool) -> some View {
         let sh = Color.sh
         let M = SHImageViewerMetrics.self
         #if os(macOS)
@@ -117,7 +131,10 @@ public struct SHImageViewer: View {
         .shBorder(sh.lineSubtle, in: Capsule())
         #else
         return HStack(spacing: SH.Space.m) {
+            // On a phone the arrows are in the pill, either side of "1 of 2".
+            if stepping { action("Previous image", "chevron.left", { previous?() }).disabled(previous == nil).shEnabledOpacity(previous != nil) }
             if let position { Text(position).font(.sh(.mono)).foregroundStyle(sh.textTertiary).lineLimit(1).fixedSize() }
+            if stepping { action("Next image", "chevron.right", { next?() }).disabled(next == nil).shEnabledOpacity(next != nil) }
             if let copy { action("Copy", "doc.on.doc", copy) }
             if let addToMessage { action("Add to message", "plus", addToMessage) }
             if let showInFinder { action("Show in Finder", "folder", showInFinder) }
@@ -250,6 +267,10 @@ public enum SHImageViewerMetrics {
     public static let arrowGap: CGFloat = SH.Space.xl
     public static let pictureRadius: CGFloat = SH.Radius.m
     static let reservedVertical: CGFloat = margin + (pill + SH.Space.l) / 2
+    /// Under this width the arrows are in the pill, and the picture takes the width less 16pt a side; it keeps 24pt above and the pill's
+    /// room below.
+    static let compactWidth: CGFloat = 600
+    static let compactReserved: CGFloat = (pill + SH.Space.l) / 2 + SH.Space.xxl
     @MainActor static func arrowFill(_ sh: SHPalette) -> Color { sh.bgRaised }
     @MainActor static func arrowGlyph(_ sh: SHPalette) -> Color { sh.textSecondary }
     #endif
