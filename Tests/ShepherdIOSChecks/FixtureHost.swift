@@ -327,7 +327,7 @@ final class FixtureHost: @unchecked Sendable {
             // Every configuration request changes the host (or starts a sign-in on it).
             mutation("hostConfig." + String(describing: command).prefix { $0 != "(" })
             return [.error(id: id, code: "fixture", message: refused)]
-        case .detach, .input, .resize:
+        case .detach, .input, .resize, .terminalFlow:
             mutation(Self.kind(request))
             return []
         case .agentQuery(let id, _, .commit):
