@@ -94,12 +94,13 @@ struct HostStartTimingTests {
         for label in steps.keys.sorted(by: Self.stepPrecedes) { report.append(Self.row("    " + label, steps[label] ?? [])) }
 
         // c. A restarted host relaunches the threads that were working.
-        var usable: [Double] = [], lastUsable: [Double] = [], extra = 0
+        var usable: [Double] = [], lastUsable: [Double] = [], extra = 0, recoveryMarks: [String: [Double]] = [:]
         for _ in 0..<Self.runs {
             let outcome = try await Self.run(threads: 30, recovering: 5, scenario: .recovery)
             usable.append(contentsOf: outcome.recoveryReady)
             lastUsable.append(outcome.recoveryReady.max() ?? .nan)
             extra += outcome.extraSpawns
+            for (name, value) in outcome.hostMarks { recoveryMarks[name, default: []].append(value) }
             #expect(outcome.extraSpawns == 0, "no thread gets a second pi")
             #expect(outcome.recoveryReady.count == 5)
         }
@@ -108,6 +109,7 @@ struct HostStartTimingTests {
         report.append(Self.row("each recovering thread usable (pi ready)", usable))
         report.append(Self.row("last of the five usable", lastUsable))
         report.append("  pi processes beyond one per thread, all runs: \(extra)")
+        for name in Self.hostMarkOrder { if let values = recoveryMarks[name] { report.append(Self.row("  host mark \(name)", values)) } }
     }
 
     static var loadAverage: String {
