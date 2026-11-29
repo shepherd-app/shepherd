@@ -149,6 +149,12 @@ struct NativeGoalTests {
         #expect(!goal.isValid)
     }
 
+    @Test(arguments: [(812, "812 tokens"), (1_000, "1k tokens"), (71_400, "71k tokens"), (999_999, "999k tokens"),
+                      (1_000_000, "1M tokens"), (1_640_000, "1.6M tokens"), (47_049_812, "47M tokens")])
+    func tokenCountsReadInThousandsThenMillions(tokens: Int, expected: String) {
+        #expect(NativeGoal(id: Self.id, text: "Tests pass", state: .working, tokensUsed: tokens).metaLabel == expected)
+    }
+
     @Test func confirmationAndModelDisclosureRoundTripWithSafeNotificationMetadata() throws {
         var goal = NativeGoal(id: Self.id, text: "SECRET goal text", state: .needsYou, tokensUsed: 3000,
                               reason: "SECRET checker reason", evidence: "SECRET tool quote", summary: "SECRET summary",

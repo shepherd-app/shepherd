@@ -71,7 +71,16 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
         state == .met ? tokenLabel + (confirmedByUser == true ? " · confirmed by you" : " · goal met") : "The goal stopped and needs your input."
     }
     private var tokenLabel: String {
-        tokensUsed >= 1000 ? "\(tokensUsed / 1000)k tokens" : "\(tokensUsed) tokens"
+        "\(Self.compactTokens(tokensUsed)) tokens"
+    }
+
+    /// "812", "71k", "1.6M", "47M": thousands then millions, never "47049k".
+    static func compactTokens(_ tokens: Int) -> String {
+        if tokens >= 1_000_000 {
+            let text = String(format: "%.1f", Double(tokens) / 1_000_000)
+            return (text.hasSuffix(".0") ? String(text.dropLast(2)) : text) + "M"
+        }
+        return tokens >= 1_000 ? "\(tokens / 1_000)k" : "\(tokens)"
     }
 
     private func shortLabel(_ text: String?) -> String? {

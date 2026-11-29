@@ -244,6 +244,37 @@ struct GoalPreviewTests {
         }
     }
 
+    /// The Mac strip above the composer: the goal as the top row of the one card (iPadGoal), in every state, alone and with
+    /// Subagents and Up next below it.
+    @Test(arguments: [NativeGoalState.working, .met, .needsYou, .paused], [false, true])
+    func theGoalRowIsTheTopOfTheDockInEveryState(_ state: NativeGoalState, withDock: Bool) async throws {
+        var goal = try #require(Self.runtime().goals.first { $0.state == state })
+        goal.text = "Ledger tests pass and go vet is clean, without changing the consumer package."
+        goal.tokensUsed = state == .met ? 47_049_812 : 71_400
+        goal.elapsedSeconds = state == .met ? 2867 : 400
+        var snapshot = withDock ? Threads.subagents(Threads.liveRuns, running: true) : Threads.question
+        if !withDock { snapshot.dialogs = [] }
+        snapshot.goal = goal
+        snapshot.supportedActions.append("goal")
+        let name = "goal-dock-\(state.rawValue)-\(withDock ? "stack" : "alone")"
+        let ready = { (store: NativeThreadStore) in store.ready && store.goal?.state == state }
+        if withDock {
+            let fixture = QueueThreadFixture(snapshot, queue: QueueFixture.messages(["Also cover partial refunds in the tests.", "Then open a draft PR."]))
+            defer { fixture.store.stop() }
+            try await Preview.renderMatrix(name, size: CGSize(width: 1000, height: 760), ready: {
+                ready(fixture.store) && fixture.store.tray != nil && fixture.state.isVisible && fixture.state.collapsed
+            }) {
+                fixture.thread(title: "Add refund events", inspect: true)
+            }
+        } else {
+            let fixture = ThreadFixture(snapshot)
+            defer { fixture.store.stop() }
+            try await Preview.renderMatrix(name, size: CGSize(width: 1000, height: 620), ready: { ready(fixture.store) }) {
+                fixture.thread(title: "Add refund events")
+            }
+        }
+    }
+
     @Test func aGoalSharesTheComposerDockWithSubagentsAndQueuedMessages() async throws {
         var snapshot = Threads.subagents(Threads.liveRuns, running: true)
         snapshot.goal = try #require(Self.runtime().goals.first { $0.state == .working })
