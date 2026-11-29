@@ -546,6 +546,9 @@ final class ShepherdViewModel {
     /// The column's size when the side pane last covered the window: hidden layouts keep it
     /// while it does (`isSidePaneWide`).
     @ObservationIgnored var wideFrozenSize: CGSize?
+    /// The column's size when a drag of the sidebar's edge began, until it ends: hidden layouts keep it, as in a window's
+    /// live resize (`beginSidebarDrag`). Observed, and set twice per drag (its start and its end), never per step.
+    var sidebarDragFrozenSize: CGSize?
     var showSettings = false
     /// Last Settings category visited. View-model state survives closing the
     /// overlay but naturally resets when Shepherd restarts.

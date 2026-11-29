@@ -852,6 +852,48 @@ struct WorkspaceNavigationTests {
         #expect(frames() == Array(repeating: narrow, count: agents.count), "a hidden layout catches up synchronously when revealed")
     }
 
+    /// Dragging the sidebar's edge narrows the column on every step with no live resize of the window, and a hidden layout holding
+    /// a terminal follows the column (a layout pass and a new grid for its shell each, per step): it keeps the size the column had
+    /// when the drag began, and takes the final one once the drag ends.
+    @Test func hiddenTerminalLayoutsKeepTheirSizeThroughASidebarDrag() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let space = Fixture.space(path: app.dir.path)
+        var agents: [AgentFixture] = []
+        for index in 0..<3 {
+            var agent = try await app.liveAgent("agent \(index)", in: space, order: index, auxiliary: 1)
+            agent.agent.lastActiveAt = Double(3 - index)
+            agents.append(agent)
+        }
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: agents))
+        vm.selectAgent(agents[0].agent.id)
+        MountedWorkspace.markEveryLayoutShown(vm)
+        let window = OffscreenWindow(size: CGSize(width: 1200, height: 700), dark: true, WorkspaceView(vm: vm))
+        defer { window.close() }
+        try await eventuallyOnMain("every layout to mount") { vm.mountedTabs.count == agents.count }
+        let deck = try Self.deck(in: window)
+        ListPerf.settle(window)
+        let start = deck.bounds.size
+        func frames() -> [CGSize] { agents.compactMap { deck.pages[$0.tab.id]?.host.frame.size } }
+        #expect(frames() == Array(repeating: start, count: agents.count))
+
+        vm.beginSidebarDrag()
+        for step in 1...4 {
+            window.window.setContentSize(NSSize(width: start.width - CGFloat(step) * 20, height: start.height))
+            vm.beginSidebarDrag()
+            ListPerf.settle(window)
+        }
+        let narrow = deck.bounds.size
+        #expect(narrow.width < start.width)
+        #expect(frames() == [narrow, start, start], "the layout on screen follows each step; the hidden ones keep the size they had")
+
+        vm.endSidebarDrag()
+        try await eventuallyOnMain("the hidden layouts to take the column's size") {
+            ListPerf.settle(window)
+            return frames() == Array(repeating: narrow, count: agents.count)
+        }
+    }
+
     /// A hidden layout is built when it mounts, its terminal surface included, and still takes
     /// its values while hidden: its thread stops polling and its terminal stops drawing, and the
     /// agent shown instead starts both. The hosts stay in mount order.
