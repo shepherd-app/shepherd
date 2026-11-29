@@ -366,6 +366,7 @@ final class FixtureRunner {
     ///   pane:<count>:<interval>:<first delay>   opens and closes the pane
     ///   tabs:<count>:<interval>:<first delay>   opens it, then shows each tab in turn
     ///   attach:<count>:<interval>:<first delay> attaches an image to the open thread's composer (the system's picker is another process)
+    ///   attachshot:<count>:<interval>:<first delay> the same with a picture that has things in it
     private func autopilot(_ app: MobileApp) async {
         // width:<count>:<interval>:<first delay>, the widths cycling through FIXTURE_AUTOPILOT_WIDTHS (comma separated points)
         let plan = (environment["FIXTURE_AUTOPILOT"] ?? "").split(separator: ":").map(String.init)
@@ -414,6 +415,14 @@ final class FixtureRunner {
             for index in 0..<count {
                 log("attach")
                 await ComposerStates.shared.state(for: ref).attach([(ThreadFixtures.image(), "flow-\(index + 1).png")])
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        case "attachshot":
+            // A picture with things in it (Fixtures/ImageFixtures.swift), so a recording can follow it from composer to bubble.
+            guard let ref = app.navigator.selectedThread else { return }
+            for index in 0..<count {
+                log("attach")
+                await ComposerStates.shared.state(for: ref).attach([(ImageFixture.screenshot(width: 600, height: 400), "shot-\(index + 1).png")])
                 try? await Task.sleep(for: .seconds(interval))
             }
         default: return

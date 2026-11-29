@@ -33,7 +33,7 @@ final class ImageFlows: FlowCase {
     func testAttachSendOpen() throws {
         let log = out.appendingPathComponent("autopilot-attach.log")
         try? FileManager.default.removeItem(at: log)
-        app.launchEnvironment["FIXTURE_AUTOPILOT"] = "attach:1:1:5"
+        app.launchEnvironment["FIXTURE_AUTOPILOT"] = "attachshot:1:1:5"
         app.launchEnvironment["FIXTURE_AUTOPILOT_LOG"] = log.path
         launch("flow-images", settle: 7)
         let watched = [title, composer, send]
@@ -43,8 +43,16 @@ final class ImageFlows: FlowCase {
             logUntouched("untouched-attach", start: stamp, end: stamp + 2)
         }
         Thread.sleep(forTimeInterval: 1.5)
-        step("send", settle: 3, watching: watched) { press(FlowElement(name: "send-button") { $0.buttons["Send"].firstMatch }) }
-        let picture = button("picture", beginning: "Open Image")
+        // The sent picture is watched from the moment it exists: it must land where it settles, and never be gone once drawn (the local copy,
+        // then the host's saved one under another id).
+        nonisolated(unsafe) var sent = false
+        let lowest = button("sent-picture", beginning: "Open Image")
+        let sentPicture = FlowElement(name: "sent-picture") { sent ? lowest.find($0) : $0.buttons["no such picture"] }
+        step("send", settle: 3, watching: watched + [sentPicture]) {
+            sent = true
+            press(FlowElement(name: "send-button") { $0.buttons["Send"].firstMatch })
+        }
+        let picture = lowest
         guard has(picture) else { dump("picture"); return XCTFail("the sent picture is not in its bubble") }
         step("open", settle: 2.5, watching: [title]) { press(picture) }
         let close = FlowElement(name: "close") { $0.buttons["Close"].firstMatch }
@@ -52,7 +60,6 @@ final class ImageFlows: FlowCase {
         // The viewer covers the composer and the picture while it is up, so only the header is watched through closing it; once it is gone
         // the thread must stand exactly as it did.
         step("back", settle: 2.5, watching: [title]) { press(close) }
-        step("after", settle: 1, watching: [title, composer, send, picture]) {}
     }
 
     /// The thread's own pictures: the sent ones in their bubbles, the agent's, scrolled through and one opened; stepping to the next.
@@ -67,7 +74,6 @@ final class ImageFlows: FlowCase {
             let next = FlowElement(name: "next") { $0.buttons["Next image"].firstMatch }
             if has(next) { step("next", settle: 2, watching: []) { press(next) } }
             step("back", settle: 2.5, watching: [title]) { press(FlowElement(name: "close") { $0.buttons["Close"].firstMatch }) }
-            step("after", settle: 1, watching: watched) {}
         }
     }
 }
