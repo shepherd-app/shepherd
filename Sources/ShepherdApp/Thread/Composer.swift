@@ -1113,7 +1113,7 @@ struct Composer: View, Equatable {
     }
 
     /// A skill picked from either menu takes the place of its "$de" or "/skill:de" as an inline
-    /// chip (one at a time: it replaces any other). Nothing is sent: the person goes on typing.
+    /// chip (skills already in the draft stay). Nothing is sent: the person goes on typing.
     private func attachSkill(_ command: NativeCommand) -> Bool {
         guard command.source == "skill", let token = commandToken else { return false }
         store.draft = ComposerSkillToken.draft(picking: command.name, for: token)

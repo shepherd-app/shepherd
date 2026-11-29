@@ -152,7 +152,7 @@ struct ThreadComposer: View {
                                        title: matches.title,
                                        wide: wide) { chosen in
                         if let command = matches.commands.first(where: { $0.name == chosen.name }) {
-                            // A skill takes the place of its "$de" (replacing any other skill in the draft).
+                            // A skill takes the place of its "$de"; skills already in the draft stay.
                             if command.source == "skill" {
                                 store.draft = ComposerSkillToken.draft(picking: command.name, for: matches.token)
                             } else {
