@@ -42,6 +42,7 @@ struct ForgeSheetPresenter<Sheet: View>: ViewModifier {
                     .accessibilityHidden(true)
                 sheet(current)
                     .environment(\.columnSheetClose, close)
+                    .frame(maxHeight: .infinity)
                     .shCard(radius: MobileLayout.sidePaneRadius, fill: Color.sh.bgWindow, line: Color.sh.lineSubtle, lift: true)
                     .padding(MobileLayout.sidePaneInset)
                     .shTransition(.sheet, edge: .bottom)
@@ -261,39 +262,60 @@ struct ForgeSheetFrame<Content: View>: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
-                    if let problem {
-                        SHBanner(.failed, title: problem)
+        if columnClose != nil {
+            // Drawn over a column (`ForgeSheetPresenter`): a navigation stack here would nest in the page's own and take its place.
+            VStack(spacing: 0) {
+                ZStack {
+                    Text(title).font(.shBar(.title)).foregroundStyle(Color.sh.textPrimary)
+                    HStack {
+                        closeButton
+                        Spacer(minLength: 0)
                     }
-                    content()
                 }
                 .padding(.horizontal, MobileLayout.gutter)
-                .padding(.vertical, SH.Space.m)
+                .frame(minHeight: SH.Height.touch + SH.Space.m)
+                page
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(Color.sh.bgWindow)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button(action, action: submit)
-                    .buttonStyle(.reviewPrimaryPill)
-                    .disabled(!ready)
-                    .padding(.horizontal, MobileLayout.gutter)
-                    .padding(.top, SH.Space.m)
-                    .padding(.bottom, SH.Space.xs)
+        } else {
+            NavigationStack {
+                page
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { closeButton } }
             }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).tint(Color.sh.textPrimary)
-                }
-            }
+            // Over the page, which shows above it (MobilePRReview, MobilePRMerge).
+            .presentationDetents(sizeClass == .regular ? [.large] : [.fraction(fraction), .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Color.sh.bgWindow)
         }
-        // Over the page, which shows above it (MobilePRReview, MobilePRMerge).
-        .presentationDetents(sizeClass == .regular ? [.large] : [.fraction(fraction), .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Color.sh.bgWindow)
+    }
+
+    private var closeButton: some View {
+        Button("Cancel", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).tint(Color.sh.textPrimary)
+    }
+
+    private var page: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
+                if let problem {
+                    SHBanner(.failed, title: problem)
+                }
+                content()
+            }
+            .padding(.horizontal, MobileLayout.gutter)
+            .padding(.vertical, SH.Space.m)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color.sh.bgWindow)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button(action, action: submit)
+                .buttonStyle(.reviewPrimaryPill)
+                .disabled(!ready)
+                .padding(.horizontal, MobileLayout.gutter)
+                .padding(.top, SH.Space.m)
+                .padding(.bottom, SH.Space.xs)
+        }
     }
 }
 
