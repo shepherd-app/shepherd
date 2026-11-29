@@ -140,8 +140,9 @@ final class DesignRendering {
             defer { drew ? self.park(view) : self.release(view) }
             guard (try? await Self.load(view)) != nil, let image = try? await view.snapshot(width: min(width, size.width)) else { return nil }
             drew = true
-            // Kept only if the files it read are the ones its key names (a design that changed meanwhile draws again).
-            if let picture, source.index?.snapshot.revision == synced { DesignPictures.save(image, as: picture) }
+            // Kept only if the files it read are the ones its key names (a design that changed meanwhile draws again). A tile's key
+            // names the revision it was asked at; drawing it synced the design, so the files are at that revision now, not at `synced`.
+            if let picture, source.index?.snapshot.revision == (revision ?? synced) { DesignPictures.save(image, as: picture) }
             return UIImage(cgImage: image, scale: max(1, image.width > 0 ? CGFloat(image.width) / min(width, size.width) : 1),
                            orientation: .up)
         }

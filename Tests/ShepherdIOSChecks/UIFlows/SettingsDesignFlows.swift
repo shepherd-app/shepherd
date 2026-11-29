@@ -215,7 +215,7 @@ final class SettingsDesignFlows: FlowCase {
     func testThumbnailsCold() {
         app.launchEnvironment["FIXTURE_COLD_PICTURES"] = "1"
         begin(designsScreen, settle: 10, watching: [])
-        reportTiles("cold")
+        reportTiles("cold", patience: 30)
     }
 
     /// Eight cold launches in a row, each looked at once its tiles had time to draw: the "empty grey tiles on first launch" run.
@@ -224,16 +224,42 @@ final class SettingsDesignFlows: FlowCase {
         for run in 1...8 {
             app.launchEnvironment["FIXTURE_COLD_PICTURES"] = "1"
             begin(designsScreen, settle: 12, watching: [])
-            reportTiles("cold-\(run)")
+            reportTiles("cold-\(run)", patience: 30)
         }
     }
 
-    /// Writes "<label> drawn/total" to tiles.log: how many Designs tiles show a picture (not one flat colour) now.
-    func reportTiles(_ label: String) {
-        let screenshot = app.screenshot().image
-        guard let cg = screenshot.cgImage else { return }
+    /// Writes "<label> drawn/total" to tiles.log: how many Designs tiles show a picture (not one flat colour). A cold launch draws its
+    /// tiles one board at a time in web views, which a busy machine stretches: `patience` more seconds are given for the last to come,
+    /// and the log says how long it took.
+    func reportTiles(_ label: String, patience: TimeInterval = 0) {
+        let started = Date()
+        var (drawn, total) = countTiles()
+        while drawn < total, Date().timeIntervalSince(started) < patience {
+            Thread.sleep(forTimeInterval: 1)
+            (drawn, total) = countTiles()
+        }
+        let line = "\(label) \(environment["FLOW_DEVICE"] ?? "") \(environment["FLOW_POSE"] ?? "") \(scheme): \(drawn)/\(total) tiles drawn (+\(Int(Date().timeIntervalSince(started)))s)\n"
+        let file = out.appendingPathComponent("tiles.log")
+        if let handle = try? FileHandle(forWritingTo: file) { handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close() }
+        else { try? line.write(to: file, atomically: true, encoding: .utf8) }
+        XCTAssertGreaterThan(total, 0, "no Designs tile was found to look at")
+        XCTAssertEqual(drawn, total, "\(total - drawn) of \(total) Designs tiles drew nothing")
+    }
+
+    /// How many of the Designs tiles show a picture now, and how many there are.
+    private func countTiles() -> (drawn: Int, total: Int) {
+        // The Duo has two displays: app.screenshot() of its window comes back black there, so the screen the window is on is the one whose
+        // picture is the window's size (every other device has the one).
+        let window = app.windows.firstMatch.frame
+        let screens = XCUIScreen.screens.map { $0.screenshot().image }
+        let screenshot = screens.first { abs($0.size.width - window.width) < 2 && abs($0.size.height - window.height) < 2 } ?? app.screenshot().image
+        guard let cg = screenshot.cgImage else { return (0, 0) }
         let scale = CGFloat(cg.width) / app.windows.firstMatch.frame.width
+        // The pad fixture's "Settings redesign" has no board to draw (its tile is rightly empty); each tile is once, the list is in the tree twice.
+        var seen = Set<String>()
         let tiles = app.buttons.allElementsBoundByIndex.filter { $0.exists && $0.frame.width > 120 && $0.frame.height > 150 && $0.label.contains(",") }
+            .filter { phone || !$0.label.hasPrefix("Settings redesign") }
+            .filter { seen.insert("\($0.label)\($0.frame)").inserted }
         var drawn = 0, total = 0
         for tile in tiles {
             let frame = tile.frame
@@ -242,11 +268,7 @@ final class SettingsDesignFlows: FlowCase {
             total += 1
             if Self.varied(crop) { drawn += 1 }
         }
-        let line = "\(label) \(environment["FLOW_DEVICE"] ?? "") \(environment["FLOW_POSE"] ?? "") \(scheme): \(drawn)/\(total) tiles drawn\n"
-        let file = out.appendingPathComponent("tiles.log")
-        if let handle = try? FileHandle(forWritingTo: file) { handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close() }
-        else { try? line.write(to: file, atomically: true, encoding: .utf8) }
-        XCTAssertEqual(drawn, total, "\(total - drawn) of \(total) Designs tiles drew nothing")
+        return (drawn, total)
     }
 
     /// Whether the image has more than one colour to speak of (a board's picture does; the tile's empty grey does not).

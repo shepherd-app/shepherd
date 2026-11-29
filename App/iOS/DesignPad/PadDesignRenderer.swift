@@ -997,7 +997,9 @@ final class PadDesignThumbnails {
             key: "thumbnail/\(ref.host.uuidString)/\(ref.design.rawValue)", surface: surface, path: path, size: size,
             picture: DesignPictures.key(content: sha, dependencies: "r\(revision)", board: size, width: PadDesignRasterizer.snapshotWidth),
             wanted: { [weak self] in self?.asked[ref] == version }) { [weak self] image in
-                guard let self, self.asked[ref] == version, let image else { return }
+                guard let self, self.asked[ref] == version else { return }
+                // Not drawn after its tries: asked again the next time its card is shown, not left grey until the board changes.
+                guard let image else { self.asked[ref] = nil; return }
                 self.images[ref] = (version, image)
                 self.versions[ref, default: 0] += 1
             })
