@@ -142,7 +142,7 @@ final class NavigationFlows: FlowCase {
         XCTAssertFalse(hideSidebar.find(app).exists && hideSidebar.find(app).isHittable, "the sidebar is beside the full screen review")
         // Back to the thread, its pane still open: the sidebar steps aside for the pane as it does whenever the pane is open.
         step("review-back", settle: 2, watching: []) { tap(button("Thread")) }
-        XCTAssertTrue(composer.find(app).waitForExistence(timeout: 10), "the thread did not come back")
+        XCTAssertTrue(paneButton.find(app).waitForExistence(timeout: 10), "the thread did not come back")
     }
 
     /// The iPad's column bars sit where the boards draw them (iPadInbox: the title's middle 45pt from the top), not under an empty bar.
@@ -169,6 +169,16 @@ final class NavigationFlows: FlowCase {
         try? "row \(row.frame)".write(to: out.appendingPathComponent("sidebar-row.txt"), atomically: true, encoding: .utf8)
         XCTAssertEqual(row.frame.width, 282, accuracy: 2, "the sidebar's rows are \(row.frame.width)pt wide; the board's are 282")
         XCTAssertEqual(row.frame.minX, 19, accuracy: 2, "the sidebar's rows start \(row.frame.minX)pt in; the board's start at 19")
+    }
+
+    /// A device that has never seen its hinge (the very first launch) draws the first frame as the remembered one does: Needs you's list
+    /// on the left of the fold in the book pose, not the sidebar card.
+    func testFirstLaunchNeedsYou() throws {
+        launch("needsyou", settle: 6, watching: [FlowElement(name: "needs-you") { app in
+            app.staticTexts.matching(NSPredicate(format: "label == 'Needs you'")).allElementsBoundByIndex.filter { $0.exists && $0.frame.height > 0 }
+                .min { $0.frame.minY < $1.frame.minY } ?? app.staticTexts["Needs you"].firstMatch
+        }], firstLaunch: true)
+        try XCTSkipIf(phoneLayout, "the phone layout has no fold")
     }
 
     // MARK: Destinations
