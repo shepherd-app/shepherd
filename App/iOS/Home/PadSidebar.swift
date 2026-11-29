@@ -47,7 +47,9 @@ struct PadSidebar: View {
         .environment(\.shSidebarCard, true)
         .background(overlays ? Color.sh.bgBase : Color.clear, in: RoundedRectangle(cornerRadius: SHSidebarMetrics.panelRadius))
         .padding(SHSidebarMetrics.panelInset)
-        .ignoresSafeArea(.container, edges: .top)
+        // Docked, the card runs to 8pt from the display's bottom edge, under the home indicator (DuoOpenOverview, iPadSidebar); sliding over a
+        // portrait screen it keeps clear of it.
+        .ignoresSafeArea(.container, edges: overlays ? .top : [.top, .bottom])
     }
 }
 
