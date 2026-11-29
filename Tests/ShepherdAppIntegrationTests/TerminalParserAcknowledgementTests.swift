@@ -74,7 +74,7 @@ struct TerminalParserAcknowledgementTests {
     /// drains) while main tears the surface down: main must neither wait for the writer nor free
     /// what the writer still uses.
     @Test @MainActor func teardownNeverWaitsForAWriterThatIsWaitingForTheMainThread() async throws {
-        let entered = DispatchSemaphore(value: 0)
+        let entered = Locked(false)
         let mainTurn = DispatchSemaphore(value: 0)
         let written = Locked<[Int]>([])
         let freed = Locked(false)
@@ -85,17 +85,15 @@ struct TerminalParserAcknowledgementTests {
         let access = InMemoryTerminalSurfaceAccess(write: { _, bytes in
             let first = written.withValue { sizes -> Bool in sizes.append(bytes.count); return sizes.count == 1 }
             guard first else { return }
-            entered.signal()
-            // Needs one turn of the main queue, as a mailbox drain does.
-            DispatchQueue.main.async { mainTurn.signal() }
+            entered.withValue { $0 = true }
+            // Only the main queue can release this blocked writer.
             mainServedWriter.withValue { $0 = mainTurn.wait(timeout: .now() + 10) == .success }
             freedWhenWriterResumed.withValue { $0 = freed.current }
         }, processExit: { _, _, _ in })
         let surface = UnsafeMutableRawPointer(bitPattern: 1)!
         access.setSurface(surface)
         access.enqueueWrite(Data(count: slice * 64)) { completed.withValue { $0 += 1 } }
-        // Main parks until the writer is inside the surface (its one blocking wait, bounded).
-        #expect(entered.wait(timeout: .now() + 10) == .success)
+        try await eventually("the writer to enter the surface") { entered.current }
 
         // The teardown, in the order the coordinator runs it, on the main thread, with the writer
         // inside the surface and waiting for main.
@@ -106,6 +104,7 @@ struct TerminalParserAcknowledgementTests {
 
         // Main goes on running: its next turn is what the writer waits for, then the writer returns
         // and only after that is the surface freed, on the main thread.
+        DispatchQueue.main.async { mainTurn.signal() }
         try await eventually("the surface to be freed after the writer returns") { freed.current }
         #expect(mainServedWriter.current, "the writer got the main-thread turn it waited for")
         #expect(freedWhenWriterResumed.current == false, "the surface stayed valid for the writer's whole call")
@@ -115,10 +114,10 @@ struct TerminalParserAcknowledgementTests {
     }
 
     @Test @MainActor func aSurfaceNoOneUsesIsFreedAtOnceAndAReplacedOneOnlyAfterItsWriterReturns() async throws {
-        let entered = DispatchSemaphore(value: 0)
+        let entered = Locked(false)
         let release = DispatchSemaphore(value: 0)
         let access = InMemoryTerminalSurfaceAccess(write: { _, _ in
-            entered.signal()
+            entered.withValue { $0 = true }
             _ = release.wait(timeout: .now() + 10)
         }, processExit: { _, _, _ in })
         let first = UnsafeMutableRawPointer(bitPattern: 1)!, second = UnsafeMutableRawPointer(bitPattern: 2)!
@@ -129,7 +128,7 @@ struct TerminalParserAcknowledgementTests {
 
         access.setSurface(first)
         access.enqueueWrite(Data([1]))
-        #expect(entered.wait(timeout: .now() + 10) == .success)
+        try await eventually("the writer to enter before replacement") { entered.current }
         // A replacement view attaches before the old coordinator's clear (which then matches nothing).
         access.setSurface(second)
         #expect(!access.clearSurface(ifMatches: first))
