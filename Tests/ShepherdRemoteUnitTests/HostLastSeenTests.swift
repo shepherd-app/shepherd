@@ -64,4 +64,18 @@ struct HostLastSeenTests {
         #expect(waiting.offlineHosts.isEmpty && waiting.hosts.map(\.phase) == [.disconnected])
         #expect(dropped.offlineHosts.count == 1)
     }
+
+    /// Home's notice keeps the words it has while the Mac is tried again, so the list under it does not move at each retry: the card says
+    /// the failure, shimmers (`retrying`), and offers no second Retry.
+    @Test func aNoticeStaysTheSameCardWhileTheMacIsTriedAgain() {
+        let failure = RemoteHostFailure(kind: .unreachable, detail: "refused")
+        func card(retrying: Bool) -> FleetHostCard? {
+            var host = FleetTests.host(FleetTests.build, "build-01", .failed(failure), agents: [])
+            host.retrying = retrying
+            return FleetModel(hosts: [host], digests: [:]).offlineHosts.first
+        }
+        let idle = card(retrying: false), trying = card(retrying: true)
+        #expect(idle?.summary == trying?.summary && trying?.summary == failure.message(host: "build-01"))
+        #expect(idle?.canRetry == true && trying?.canRetry == false && trying?.retrying == true)
+    }
 }

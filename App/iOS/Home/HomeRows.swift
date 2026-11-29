@@ -190,7 +190,7 @@ struct HostNotice: View, Equatable {
         HStack(alignment: .top, spacing: SH.Space.l) {
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 Text(card.name).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary).lineLimit(2)
-                Text(card.summary).font(.sh(.caption)).shShimmer(active: card.phase == .connecting)
+                Text(card.summary).font(.sh(.caption)).shShimmer(active: card.phase == .connecting || card.retrying)
                     .foregroundStyle(Color.sh.textSecondary).lineLimit(3)
                 // At accessibility sizes Retry drops under the name rather than squeezing it.
                 if typeSize.isAccessibilitySize { retry.padding(.top, SH.Space.xs) }

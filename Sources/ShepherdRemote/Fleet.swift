@@ -32,6 +32,9 @@ public struct FleetHost: Equatable, Sendable {
     /// The host has not answered since the app started: `state` is what it said last time (`HostStateCache`), not a connection that
     /// dropped, so its threads read as they last were, in their groups and undimmed, instead of offline until it answers.
     public var awaiting: Bool
+    /// A new attempt is under way while `phase` still says why the last one failed: the notice keeps the words it had (no shorter line to
+    /// push the list up and down at every retry) and shimmers them.
+    public var retrying: Bool
     /// When this device's connection to it last ended (`HostLastSeen`).
     public var lastSeen: Date?
     /// It serves its designs (`designs.v1`, its Design tool on): a design is its Recents row, and
@@ -44,7 +47,7 @@ public struct FleetHost: Equatable, Sendable {
     public var readiness: FleetReadinessReport?
 
     public init(id: UUID, name: String, address: String, port: UInt16, phase: RemoteHostPhase, state: ShepherdState, awaiting: Bool = false,
-                lastSeen: Date? = nil, designs: Bool = false, pressure: FleetPressureSample? = nil, readiness: FleetReadinessReport? = nil) {
+                retrying: Bool = false, lastSeen: Date? = nil, designs: Bool = false, pressure: FleetPressureSample? = nil, readiness: FleetReadinessReport? = nil) {
         self.id = id
         self.name = name
         self.address = address
@@ -52,6 +55,7 @@ public struct FleetHost: Equatable, Sendable {
         self.phase = phase
         self.state = state
         self.awaiting = awaiting
+        self.retrying = retrying
         self.lastSeen = lastSeen
         self.designs = designs
         self.pressure = pressure
@@ -378,9 +382,11 @@ public struct FleetHostCard: Identifiable, Equatable, Sendable {
     public var needsYou: Int
     /// When it was last connected, while it is not (MobileMore's "Last seen today 07:12").
     public var lastSeen: Date?
+    /// Trying again now (`FleetHost.retrying`); `phase` is still the failure.
+    public var retrying = false
 
     /// Retry makes sense: neither connected nor already connecting, and the Mac didn't say to pair again.
-    public var canRetry: Bool { !phase.isConnected && phase != .connecting && !needsPairing }
+    public var canRetry: Bool { !phase.isConnected && phase != .connecting && !retrying && !needsPairing }
 
     /// The Mac no longer accepts this device's saved token (the old shared one, or a revoked device's): trying again fails the same
     /// way, and Add a Mac, with the code it shows, is the way back in.
@@ -527,7 +533,7 @@ public struct FleetModel: Equatable, Sendable {
             self.hosts.append(FleetHostCard(
                 id: host.id, name: host.name, address: "\(host.address):\(host.port)", phase: host.phase,
                 summary: Self.hostSummary(host, running: running), threads: host.state.agents.count(where: { !host.state.isDesignAgent($0) }),
-                running: running, needsYou: needs, lastSeen: host.phase.isConnected ? nil : host.lastSeen))
+                running: running, needsYou: needs, lastSeen: host.phase.isConnected ? nil : host.lastSeen, retrying: host.retrying))
         }
         // A host that has yet to answer since launch is connecting, not offline: no notice (and no Retry) draws for it, then goes.
         let awaiting = Set(hosts.filter(\.awaiting).map(\.id))
