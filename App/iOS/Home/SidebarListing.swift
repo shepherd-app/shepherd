@@ -37,10 +37,11 @@ extension SidebarThreads {
 
     /// Derived again only when an input changed (as `groups`), never per redraw.
     func listing(_ inputs: Inputs) -> Listing {
+        // A host that has not answered since launch lists what it last said as live, not offline (`MobileHost.answered`).
         let hostInputs = hosts.hosts.map { host in
             SidebarSource.Host(id: host.id, name: host.name,
                                state: SidebarSource.presentationState(host.threadState, children: [:]),
-                               offline: !host.phase.isConnected, fleetID: host.fleetID)
+                               offline: !host.phase.isConnected && host.answered, fleetID: host.fleetID)
         }
         let source = SidebarPaired.source(hosts: hostInputs, state: state, designs: inputs.designs,
                                           triggerStatuses: inputs.triggerStatuses, unreadRunCounts: inputs.unreadRunCounts,
