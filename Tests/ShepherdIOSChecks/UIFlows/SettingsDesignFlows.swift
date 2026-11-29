@@ -273,7 +273,8 @@ final class SettingsDesignFlows: FlowCase {
         let middle = window.coordinate(withNormalizedOffset: CGVector(dx: phone ? 0.5 : 0.35, dy: 0.5))
         step("canvas-pan-left", settle: 1, watching: []) { middle.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: phone ? 0.2 : 0.1, dy: 0.5))) }
         step("canvas-pan-right", settle: 1, watching: []) { middle.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: phone ? 0.8 : 0.6, dy: 0.5))) }
-        step("canvas-pan-down", settle: 1, watching: []) { middle.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: phone ? 0.5 : 0.35, dy: 0.8))) }
+        // Up, not down: a drag down from the top of a list is pull to refresh.
+        step("canvas-pan-up", settle: 1, watching: []) { middle.press(forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: phone ? 0.5 : 0.35, dy: 0.3))) }
         step("canvas-zoom-in", settle: 1.5, watching: []) { window.pinch(withScale: 2.0, velocity: 1.5) }
         step("canvas-zoom-out", settle: 1.5, watching: []) { window.pinch(withScale: 0.5, velocity: -1.5) }
         step("canvas-tap-board", settle: 1.5, watching: []) { middle.tap() }
