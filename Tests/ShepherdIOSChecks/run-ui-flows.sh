@@ -127,7 +127,11 @@ pose_watch() { # run directory, device
         if [[ -f "$1/pose-request" ]]; then
             read -r position seconds <"$1/pose-request" || true; rm -f "$1/pose-request"
             began=$(python3 -c "import time; print(time.time())")
-            xcrun simctl spawn "$2" "$work/duopose" -position="$position" -deviceOrientation=portrait -duration="${seconds:-1}" -wait >"$1/pose.log" 2>&1
+            # SpringBoard sometimes cancels a swap ("Operation canceled", NSPOSIXErrorDomain 89) on a loaded machine: ask again.
+            for _ in 1 2 3; do
+                xcrun simctl spawn "$2" "$work/duopose" -position="$position" -deviceOrientation=portrait -duration="${seconds:-1}" -wait >"$1/pose.log" 2>&1 && break
+                sleep 1
+            done
             finished=$(python3 -c "import time; print(time.time())")
             echo "$began $finished" >"$1/pose-done.tmp"; mv "$1/pose-done.tmp" "$1/pose-done"
         fi

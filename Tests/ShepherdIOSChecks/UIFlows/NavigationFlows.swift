@@ -79,7 +79,7 @@ final class NavigationFlows: FlowCase {
         let staging = out.appendingPathComponent("pose-request.tmp")
         try? "\(position) \(seconds)".write(to: staging, atomically: true, encoding: .utf8)
         try? FileManager.default.moveItem(at: staging, to: request)
-        let deadline = Date().addingTimeInterval(60)
+        let deadline = Date().addingTimeInterval(120)
         while !FileManager.default.fileExists(atPath: done.path), Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         XCTAssertTrue(FileManager.default.fileExists(atPath: done.path), "the pose did not change to \(position)")
     }
