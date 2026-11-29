@@ -145,6 +145,20 @@ final class NavigationFlows: FlowCase {
         XCTAssertTrue(title.find(app).waitForExistence(timeout: 10), "the thread did not come back")
     }
 
+    /// The iPad's column bars sit where the boards draw them (iPadInbox: the title's middle 45pt from the top), not under an empty bar.
+    func testColumnBarPlace() throws {
+        launch("needsyou", settle: 5, watching: [])
+        try XCTSkipIf(phoneLayout, "the phone layout has the system's large title")
+        try XCTSkipIf(environment["FLOW_DEVICE"] == "duo", "the Duo's bars run down its side")
+        let heading = app.staticTexts.matching(NSPredicate(format: "label == 'Needs you'")).allElementsBoundByIndex.filter { $0.isHittable }.min { $0.frame.minX < $1.frame.minX }
+        // The sidebar has a Needs you header of its own; the column's is the next one right of it.
+        let column = app.staticTexts.matching(NSPredicate(format: "label == 'Needs you'")).allElementsBoundByIndex.filter { $0.exists && $0.frame.minX > 320 }.min { $0.frame.minY < $1.frame.minY }
+        XCTAssertNotNil(heading)
+        let y = column?.frame.midY ?? .infinity
+        try? "needs-you heading midY \(y)".write(to: out.appendingPathComponent("column-bar.txt"), atomically: true, encoding: .utf8)
+        XCTAssertLessThan(y, 62, "the column's title is \(y)pt from the top; the board draws it at 45")
+    }
+
     // MARK: Destinations
 
     /// Each destination of the sidebar (the phone's Home list) in turn, and out of it again: New thread and Search are sheets on the
