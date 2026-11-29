@@ -47,4 +47,6 @@ extension MobileLayout {
 extension MobileLayout {
     static let sidePaneRadius: CGFloat = 20
     static let sidePaneInset: CGFloat = SH.Space.m
+    /// The card's top edge below the screen's (`.gpad-pane` top: 30px): beside the thread's bar, not under it.
+    static let sidePaneTop: CGFloat = 30
 }

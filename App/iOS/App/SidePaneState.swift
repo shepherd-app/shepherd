@@ -9,12 +9,17 @@ import ShepherdRemote
 @Observable
 final class SidePaneState {
     var isOpen = false {
-        didSet { if oldValue, !isOpen, tab == .changes { leftChanges?() } }
+        didSet {
+            if oldValue, !isOpen, tab == .changes { leftChanges?() }
+            if oldValue != isOpen { openChanged?() }
+        }
     }
     var tab: PadSidePaneTab = .changes {
         didSet { if isOpen, oldValue == .changes, tab != .changes { leftChanges?() } }
     }
     @ObservationIgnored var leftChanges: (() -> Void)?
+    /// The pane opened or closed: the window's sidebar makes room or comes back (`MobileNavigator.syncPadColumns`).
+    @ObservationIgnored var openChanged: (() -> Void)?
     /// The thread in the laptop arrangement (DuoLaptop, DuoLaptopOpen): it takes the window, the
     /// transcript above the composer, until Back. Nil otherwise.
     var arranged: AgentRef?

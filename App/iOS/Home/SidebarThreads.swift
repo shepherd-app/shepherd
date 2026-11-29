@@ -52,7 +52,7 @@ final class SidebarThreads {
         let (inputs, sessions) = withObservationTracking {
             (hosts.hosts.map { host in
                 FleetHost(id: host.id, name: host.name, address: host.record.address, port: host.record.port,
-                          phase: host.phase, state: host.threadState)
+                          phase: host.phase, state: host.threadState, awaiting: !host.answered)
             }, Dictionary(hosts.hosts.compactMap { host in host.session.map { (host.id, $0) } }, uniquingKeysWith: { a, _ in a }))
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in self?.track() }

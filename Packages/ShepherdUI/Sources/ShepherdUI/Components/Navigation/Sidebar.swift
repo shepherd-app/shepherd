@@ -134,6 +134,8 @@ public enum SHSidebarMetrics {
     public static let padDestinationHeight: CGFloat = 42
     public static let padRowHeight: CGFloat = 38
     public static let padHeaderTop: CGFloat = 18
+    /// The iPad board's rows sit 11pt in from the card's edge (iPadSidebar: the list's 10pt and the card's 1pt line), 282 wide in 304.
+    public static let padListInset: CGFloat = 11
 
     /// A row's height: the density's; on a touch screen the boards' 40pt.
     @MainActor public static func rowHeight(_ density: SHDensity) -> CGFloat {

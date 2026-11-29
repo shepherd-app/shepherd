@@ -17,6 +17,8 @@ public enum SHPhoneDesignMetrics {
     public static let tileFooterTop: CGFloat = 10
     public static let tileFooterSides: CGFloat = 12
     public static let tileFooterBottom: CGFloat = 12
+    /// The footer's two lines are each 20pt tall (the board's `line-height`), not the font's own.
+    public static let tileLineHeight: CGFloat = 20
     /// The grid: 12pt between rows and columns, a tile at least this wide (two on a phone, three
     /// on one side of an open Duo).
     public static let gridRowSpacing: CGFloat = SH.Space.l
@@ -109,11 +111,13 @@ public struct SHDesignTile<Thumbnail: View>: View {
                         .foregroundStyle(Color.sh.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .frame(minHeight: SHPhoneDesignMetrics.tileLineHeight)
                     Text([detail, host].compactMap { $0 }.joined(separator: " · "))
                         .font(.shSans(SHPhoneDesignMetrics.tileDetailSize))
                         .foregroundStyle(Color.sh.textSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
+                        .frame(minHeight: SHPhoneDesignMetrics.tileLineHeight)
                 }
                 .padding(.top, SHPhoneDesignMetrics.tileFooterTop)
                 .padding(.horizontal, SHPhoneDesignMetrics.tileFooterSides)

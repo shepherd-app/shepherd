@@ -105,7 +105,7 @@ struct ForgePullRequestContent: View {
                 ToolbarOverflowMenu { menu(store, model) }
             }
         }
-        .sheet(item: sheet, onDismiss: {
+        .modifier(ForgeSheetPresenter(item: sheet, inColumn: navigator.layout == .pad && (navigator.padFolded || navigator.hingeClosed != nil), onDismiss: {
             if let removing {
                 self.removing = nil
                 navigator.present(.search(.delete(removing)))
@@ -118,7 +118,7 @@ struct ForgePullRequestContent: View {
                 case .comment: ForgeCommentSheet(key: key)
                 }
             }
-        }
+        })
         .alert("Ask about #\(key.ref.number)", isPresented: $asking) {
             TextField("Your question", text: $question)
             Button("Cancel", role: .cancel) { question = "" }

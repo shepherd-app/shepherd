@@ -59,7 +59,8 @@ struct PadDesignsScreen: View {
                         DesignSystemsCard(rows: systems.model.systems, swatches: systems.swatches)
                     }
                 }
-                if designs.rows.isEmpty {
+                // Nothing to say while a host is still connecting: the line would flash by.
+                if designs.rows.isEmpty, designs.available || !hosts.hosts.contains(where: { $0.phase == .connecting }) {
                     // Not drawn on any board: the least that is honest.
                     Text(designs.available ? "No designs yet. Start one on the Mac." : "No host serves designs. Turn on Settings ▸ Experiments ▸ Design tool on a Mac.")
                         .font(.sh(.caption))

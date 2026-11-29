@@ -15,6 +15,11 @@ extension MobileLayout {
     static let thinkingPillWidth: CGFloat = 480
     /// The composer's padding under the field.
     static let composerBottom: CGFloat = SH.Space.m
+    /// How far the pill's bottom edge sits above the screen's bottom edge (the boards' `.gt-dock` padding, the home indicator's inset
+    /// included): an iPhone's 30 (MobileThread), an iPad's 22 (iPadThread). iPhone Duo's boards agree with `composerBottom` above its inset.
+    static func composerBottomEdge(compact: Bool) -> CGFloat { compact ? 30 : 22 }
+    /// The largest bottom inset that is a home indicator's; a bigger one is the keyboard, which keeps `composerBottom` above it.
+    static let homeIndicatorInsetMax: CGFloat = 40
     /// The Up next rows' most height before they scroll: three rows (a steering one included)
     /// with half of a fourth peeking, at the default text size (scaled with Dynamic Type), and
     /// never more than `queueShare` of the composer's room.

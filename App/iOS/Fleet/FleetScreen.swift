@@ -249,17 +249,19 @@ struct FleetMacRow: View, Equatable {
 
     var body: some View {
         let sh = Color.sh
-        VStack(alignment: .leading, spacing: SH.Space.s) {
+        VStack(alignment: .leading, spacing: SH.Space.m) {
             HStack(spacing: SH.Space.m) {
                 Text(card.name).font(.sh(.ui)).foregroundStyle(sh.textPrimary).lineLimit(1)
                 Spacer(minLength: SH.Space.m)
                 Text(card.rowRoom).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(card.roomColor)
             }
-            FleetGauge(fraction: card.status == .asleep ? 0 : card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRoomBarHeight)
+            .frame(minHeight: MobileLayout.fleetRowNameLineHeight)
+            FleetGauge(fraction: card.status == .asleep ? 0 : card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRowBarHeight)
             Text(card.facts(style)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textTertiary)
+                .frame(minHeight: MobileLayout.fleetRowFactsLineHeight, alignment: .leading)
         }
-        .padding(.vertical, SH.Space.l)
-        .padding(.horizontal, MobileLayout.settingsRowInset)
+        .padding(.vertical, MobileLayout.fleetRowPaddingVertical)
+        .padding(.horizontal, MobileLayout.fleetRowPaddingHorizontal)
         .frame(maxWidth: .infinity, minHeight: SH.Height.touch, alignment: .leading)
         .opacity(card.status == .asleep ? MobileLayout.fleetAsleepOpacity : 1)
         .accessibilityElement(children: .ignore)

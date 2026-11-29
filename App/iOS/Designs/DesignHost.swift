@@ -4,6 +4,7 @@ import DesignSurfaceKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 // The one file of the iOS app that imports DesignSurfaceKit (as DesignHost.swift is on the Mac):
 // boards render here, on the phone, from the files each host served by hash; never on the host.
@@ -139,8 +140,9 @@ final class DesignRendering {
             defer { drew ? self.park(view) : self.release(view) }
             guard (try? await Self.load(view)) != nil, let image = try? await view.snapshot(width: min(width, size.width)) else { return nil }
             drew = true
-            // Kept only if the files it read are the ones its key names (a design that changed meanwhile draws again).
-            if let picture, source.index?.snapshot.revision == synced { DesignPictures.save(image, as: picture) }
+            // Kept only if the files it read are the ones its key names (a design that changed meanwhile draws again). A tile's key
+            // names the revision it was asked at; drawing it synced the design, so the files are at that revision now, not at `synced`.
+            if let picture, source.index?.snapshot.revision == (revision ?? synced) { DesignPictures.save(image, as: picture) }
             return UIImage(cgImage: image, scale: max(1, image.width > 0 ? CGFloat(image.width) / min(width, size.width) : 1),
                            orientation: .up)
         }
@@ -488,20 +490,36 @@ struct DesignBoardImage: View {
             .overlay(alignment: alignment) {
                 ZStack(alignment: alignment) {
                     if let image {
-                        Color(uiColor: DesignRendering.edgeColor(image))
-                        Image(uiImage: image).resizable().interpolation(.high)
-                            .frame(width: shown.width, height: shown.height)
+                        // The picture fades in over the tile's grey: a white board popping in at once reads as a flash.
+                        ZStack(alignment: alignment) {
+                            Color(uiColor: DesignRendering.edgeColor(image))
+                            Image(uiImage: image).resizable().interpolation(.high)
+                                .frame(width: shown.width, height: shown.height)
+                        }
+                        .transition(.opacity)
                     }
                 }
+                .shAnimation(.content, value: image != nil)
             }
             .clipped()
-            .task(id: sha256 + "/\(Int(shown.width))/\(revision ?? 0)") {
+            // The source is part of the id: a tile that had none when it first appeared draws once it has one.
+            .task(id: sha256 + "/\(Int(shown.width))/\(revision ?? 0)/\(source != nil)") {
                 guard let source, size.width > 0, size.height > 0 else { return }
-                image = await DesignRendering.shared.image(ref, source: source, path: path, sha256: sha256, size: size,
-                                                           width: shown.width, revision: revision)
+                // A draw that fails (the web view's process ended, the board didn't boot in time) is tried again a moment later:
+                // the tile would otherwise stay empty until the board changed. A cancelled draw leaves the picture as it was.
+                for attempt in 0..<Self.attempts {
+                    let drawn = await DesignRendering.shared.image(ref, source: source, path: path, sha256: sha256, size: size,
+                                                                   width: shown.width, revision: revision)
+                    if Task.isCancelled { return }
+                    if let drawn { image = drawn; return }
+                    guard attempt + 1 < Self.attempts, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+                }
             }
             .accessibilityHidden(true)
     }
+
+    /// Draws tried for a tile before it is left empty.
+    private static let attempts = 3
 }
 
 extension DesignRendering {

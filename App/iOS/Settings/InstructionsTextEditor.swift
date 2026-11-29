@@ -120,7 +120,7 @@ struct InstructionsEditorMetrics: Equatable {
     static let phone = InstructionsEditorMetrics(
         textSize: MobileLayout.instructionsPhoneTextSize, lineHeight: MobileLayout.instructionsPhoneLineHeight,
         numberSize: MobileLayout.instructionsNumberSize, gutterWidth: MobileLayout.instructionsPhoneGutter,
-        gutterGap: MobileLayout.instructionsGutterGap, inset: MobileLayout.instructionsEditorInset)
+        gutterGap: MobileLayout.instructionsPhoneGutterGap, inset: MobileLayout.instructionsEditorInset)
     static let pad = InstructionsEditorMetrics(
         textSize: MobileLayout.instructionsPadTextSize, lineHeight: MobileLayout.instructionsPadLineHeight,
         numberSize: MobileLayout.instructionsNumberSize, gutterWidth: MobileLayout.instructionsPadGutter,
@@ -144,7 +144,11 @@ struct InstructionsEditorStyles {
 
     init(metrics: InstructionsEditorMetrics, traits: UITraitCollection) {
         let scaling = UIFontMetrics(forTextStyle: .callout)
-        size = min(scaling.scaledValue(for: metrics.textSize, compatibleWith: traits), MobileLayout.instructionsMaximumTextSize)
+        // Relative to the default size category: UIFontMetrics scales a value as if it were a body size, so the default
+        // category alone would shrink 13pt text to about 12.
+        let standard = UITraitCollection(preferredContentSizeCategory: .large)
+        let factor = scaling.scaledValue(for: metrics.textSize, compatibleWith: traits) / scaling.scaledValue(for: metrics.textSize, compatibleWith: standard)
+        size = min(metrics.textSize * factor, MobileLayout.instructionsMaximumTextSize)
         let scale = size / metrics.textSize
         lineHeight = (metrics.lineHeight * scale).rounded()
         let font = UIFont(name: "GeistMono-Regular", size: size) ?? .monospacedSystemFont(ofSize: size, weight: .regular)

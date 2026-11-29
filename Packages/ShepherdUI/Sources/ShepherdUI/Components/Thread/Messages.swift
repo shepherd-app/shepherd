@@ -156,6 +156,7 @@ public struct SHUserBubble<Leading: View>: View {
                     }
                 }
             }
+            .modifier(SHFitContentWidthModifier())
             .padding(.vertical, metrics.vertical)
             .padding(.horizontal, metrics.horizontal)
             // The border is drawn under the content, so a chip's preview that opens over the
@@ -749,3 +750,32 @@ public struct SHTurnFooter: View {
     }
 }
 
+
+/// The bubble's words as CSS `width: fit-content` sets them (touch only): a message that wraps takes the whole measure it was given, not the
+/// widest of its wrapped lines, which can fall short of the boards' 300pt (phone, Duo) or 480pt (iPad) bubble.
+private struct SHFitContentWidthModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(macOS)
+        content
+        #else
+        SHFitContentWidth() { content }
+        #endif
+    }
+}
+
+#if !os(macOS)
+/// Its one child at its natural width when that fits the proposal, and at the proposal's whole width when it does not.
+private struct SHFitContentWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let child = subviews.first else { return .zero }
+        let natural = child.sizeThatFits(.unspecified)
+        guard let available = proposal.width, available.isFinite else { return natural }
+        let width = min(natural.width, available)
+        return CGSize(width: width, height: child.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+#endif

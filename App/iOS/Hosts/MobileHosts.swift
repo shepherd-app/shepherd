@@ -12,6 +12,9 @@ final class MobileHost: Identifiable {
     let id: UUID
     fileprivate(set) var record: RemoteHostRecord
     fileprivate(set) var phase: RemoteHostPhase = .disconnected
+    /// Whether the host has answered since the app started, by connecting or by failing to. Until it has, what the lists show of it
+    /// is the state kept from the last launch (`HostStateCache`), not a connection that dropped: a thread of it is waiting, not offline.
+    fileprivate(set) var answered = false
     /// The host's last pushed state. It stays after a disconnect, so lists show the last known
     /// agents dimmed until the host is back.
     fileprivate(set) var state = ShepherdState()
@@ -108,6 +111,10 @@ final class MobileHost: Identifiable {
 
     fileprivate func set(_ phase: RemoteHostPhase) {
         if self.phase != phase { self.phase = phase }
+        switch phase {
+        case .connected, .failed: if !answered { answered = true }
+        case .disconnected, .connecting: break
+        }
     }
 
     fileprivate func adopt(_ state: ShepherdState) {
@@ -190,6 +197,9 @@ final class MobileHosts {
     /// (`SettingsStore`).
     @ObservationIgnored let defaults: UserDefaults
     @ObservationIgnored private let tokens: HostTokens
+    /// Each host's state as it last said it, read as the app starts and written as the host pushes (`HostStateCache`).
+    @ObservationIgnored private let stateCache: HostStateCache
+    @ObservationIgnored private var stateSaves: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private let clientName: String
     @ObservationIgnored private let device: DeviceDescription
     @ObservationIgnored private let makeClient: () -> RemoteHostClient
@@ -214,13 +224,14 @@ final class MobileHosts {
     @ObservationIgnored var onNativeThreadChanged: ((MobileHost, AgentID) -> Void)?
 
     init(defaults: UserDefaults = .standard, tokens: HostTokens = .keychain, clientName: String = "Shepherd iOS",
-         device: DeviceDescription = .phone,
+         device: DeviceDescription = .phone, stateCache: HostStateCache = .none,
          makeClient: @escaping () -> RemoteHostClient = { RemoteHostClient() },
          pause: @escaping (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
          probe: @escaping (String, UInt16) async -> UUID? = { await RemoteHostClient.fleetProbe(host: $0, port: $1)?.hostID }) {
         self.probe = probe
         self.defaults = defaults
         self.tokens = tokens
+        self.stateCache = stateCache
         self.clientName = clientName
         self.device = device
         self.makeClient = makeClient
@@ -232,6 +243,8 @@ final class MobileHosts {
         }
         defaults.removeObject(forKey: Self.legacyKey)
         hosts = records.map(MobileHost.init)
+        // The lists draw from the first frame with what each host last said; its answer replaces it.
+        for host in hosts { if let kept = stateCache.load(host.id) { host.adopt(kept) } }
         let seen = defaults.dictionary(forKey: Self.lastSeenKey) as? [String: Double] ?? [:]
         for host in hosts { host.lastSeen = seen[host.id.uuidString].map(Date.init(timeIntervalSince1970:)) }
         let fleetIDs = defaults.dictionary(forKey: Self.fleetIDKey) as? [String: String] ?? [:]
@@ -369,9 +382,25 @@ final class MobileHosts {
         try drop(id)
     }
 
+    /// Writes `host`'s state for the next launch once the pushes of the moment have landed: one write however many arrive, off the main
+    /// thread.
+    private func keep(_ host: MobileHost) {
+        guard stateCache.directory != nil, stateSaves[host.id] == nil else { return }
+        stateSaves[host.id] = Task { [weak self, weak host] in
+            try? await self?.pause(.seconds(2))
+            guard let self, let host else { return }
+            self.stateSaves[host.id] = nil
+            guard !Task.isCancelled else { return }
+            let state = host.state, cache = self.stateCache, id = host.id
+            Task.detached(priority: .utility) { cache.save(state, for: id) }
+        }
+    }
+
     private func drop(_ id: UUID) throws {
         guard let index = hosts.firstIndex(where: { $0.id == id }) else { return }
         try tokens.remove(id)
+        stateSaves.removeValue(forKey: id)?.cancel()
+        stateCache.forget(id)
         let host = hosts.remove(at: index)
         disconnect(host)
         fleetViews[id] = nil
@@ -607,6 +636,7 @@ final class MobileHosts {
                     }
                     // A push can land before the handshake's own fetch resumes here.
                     if host.stateRevision == revision { host.adopt(state) }
+                    self.keep(host)
                     if host.capabilities != client.capabilities { host.capabilities = client.capabilities }
                     host.session = UUID()
                     host.routeIndex = index
@@ -636,11 +666,12 @@ final class MobileHosts {
     private func makeClient(for host: MobileHost, attempt: UUID) -> RemoteHostClient {
         let client = makeClient()
         // The client calls back on the main queue.
-        client.onStateChanged = { [weak host] state in
+        client.onStateChanged = { [weak self, weak host] state in
             MainActor.assumeIsolated {
-                guard let host, host.attempt == attempt else { return }
+                guard let self, let host, host.attempt == attempt else { return }
                 host.stateRevision &+= 1
                 host.adopt(state)
+                self.keep(host)
             }
         }
         // A host turning an experiment on or off (the Design tool) says so without reconnecting.

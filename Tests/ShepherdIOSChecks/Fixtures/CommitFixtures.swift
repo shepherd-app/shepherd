@@ -45,7 +45,7 @@ enum CommitFixture {
 
     static func info(working: Bool = false, drafts: Bool = true) -> RemoteCommitInfo {
         let plain = reviewCommitFallbackMessage(files)
-        return RemoteCommitInfo(repository: "/Users/dev/acme-web", branch: "main", head: "abc", upstream: "origin/main", pushRemote: "origin",
+        return RemoteCommitInfo(repository: "/Users/dev/acme-web", branch: "agent/pay-button-jump", head: "abc", upstream: "origin/agent/pay-button-jump", pushRemote: "origin",
                                 defaultBranch: "main", files: files, title: plain.title, body: plain.body, draftsMessage: drafts,
                                 agentWorking: working, blocked: nil)
     }
@@ -55,10 +55,10 @@ enum CommitFixture {
 
     static let operationID = UUID(uuidString: "C0000000-0000-4000-8000-0000000000C1")!
     static let running = RemoteWorktreeOperation(id: operationID, progress: [
-        "check the checkout: on main", "commit 3 files: committed 1a2b3c4", "push to origin/main: working…",
+        "check the checkout: on agent/pay-button-jump", "commit 3 files: committed 1a2b3c4", "push to origin/agent/pay-button-jump: working…",
     ])
     static let done = RemoteWorktreeOperation(id: operationID, finished: true, progress: [
-        "check the checkout: on main", "commit 3 files: committed 1a2b3c4", "push to origin/main: pushed",
+        "check the checkout: on agent/pay-button-jump", "commit 3 files: committed 1a2b3c4", "push to origin/agent/pay-button-jump: pushed",
     ])
 
     /// The review's hosts, with Studio also answering the commit's reads for the preview agent.

@@ -29,6 +29,8 @@ struct ThreadScreen: View {
     @State private var visible = false
     /// The thread's height: the composer may take a share of it (`composerMaxHeight`).
     @State private var height: CGFloat = 0
+    /// The screen's bottom safe-area inset around the composer: the home indicator's, or the keyboard's while it is up.
+    @State private var bottomInset: CGFloat = 0
     /// The space's apps, for the header's Run (`ThreadAppsMenu`).
     @State private var apps = ThreadApps()
     /// The threads its links name, on its own host (`ThreadLinksSync`).
@@ -60,7 +62,8 @@ struct ThreadScreen: View {
         let status = ThreadTitle.Status(store: store, agent: agent)
         // Where the agent works (the branch chip); the host is named once there is more than one.
         let branch = agent.flatMap { AgentBranchLabel(agent: $0, host: hosts.hosts.count > 1 ? host?.name : nil) }
-        let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported))
+        let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported),
+                                          awaitsHistory: awaitsHistory(host: host, agent: agent, supported: supported))
         let arranged = navigator.sidePane.arranged == ref
         // The laptop arrangement's bar names the thread alone, beside its capsule (DuoLaptop).
         // A thread another thread started names it in its title, a link where a host of this device has it (SubThreadPhone, SubThreadPad).
@@ -92,13 +95,13 @@ struct ThreadScreen: View {
                         transcript
                     }
                 } composer: {
-                    if agent != nil { composer }
+                    if agent != nil { composer(verticalBars: verticalBars) }
                 }
             } else {
                 transcript
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if agent != nil {
-                            composer
+                            composer(verticalBars: verticalBars)
                                 // iPad: as wide as the thread's column, a question's card too (iPadQuestion).
                                 .frame(maxWidth: sizeClass == .regular ? MobileLayout.padThreadColumn + 2 * MobileLayout.padThreadGutter : .infinity)
                                 .frame(maxWidth: .infinity)
@@ -110,7 +113,8 @@ struct ThreadScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if inlineTitle {
                 HStack(spacing: SH.Space.m) {
-                    if sidebarHidden { PadSidebarButton() }
+                    // It fades in as the sidebar leaves and is gone at once as it returns, so it does not ghost over the title that slides into its place.
+                            if sidebarHidden { PadSidebarButton().transition(.asymmetric(insertion: .opacity, removal: .identity)) }
                     title
                 }
                 .padding(.horizontal, MobileLayout.padThreadGutter)
@@ -127,6 +131,7 @@ struct ThreadScreen: View {
         .background { ThreadLinksSync(host: ref.host, links: threadLinks) }
         // Measured around the composer's inset, which would otherwise shrink what it measures.
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.bottom } action: { bottomInset = $0 }
         // The side pane's Terminal tab dot and the menu's "1 running".
         .watchesTerminals(ref)
         .turnUndoAlert()
@@ -139,14 +144,16 @@ struct ThreadScreen: View {
         .toolbar {
             // A thread kept mounted behind the selected one adds nothing to the bar.
             if detailActive {
-                if sidebarHidden, !inlineTitle {
-                    ToolbarItem(placement: .topBarLeading) { PadSidebarButton(inBar: true) }
-                }
                 if !inlineTitle {
                     ToolbarItem(placement: .principal) { Group {
                         // Beside the side pane, the title keeps to the thread's column (`ThreadWithSidePane`), and the column's own
                         // buttons end its row (iPadReview, iPadThread) instead of sitting at the window's edge above the pane.
                         HStack(spacing: SH.Space.m) {
+                            // Show sidebar leads the title in the one bar item, so the sidebar's coming and going moves the title with the
+                            // window's own animation; a bar item of its own was laid out by UIKit on its own timing, and the title
+                            // overshot its place by up to 10pt as the sidebar slid.
+                            // It fades in as the sidebar leaves and is gone at once as it returns, so it does not ghost over the title that slides into its place.
+                            if sidebarHidden { PadSidebarButton().transition(.asymmetric(insertion: .opacity, removal: .identity)) }
                             title
                             if besidePane, agent != nil {
                                 Spacer(minLength: SH.Space.m)
@@ -231,15 +238,33 @@ struct ThreadScreen: View {
     }
 
     /// The thread's composer, its height capped at a share of the thread.
-    private var composer: some View {
+    private func composer(verticalBars: Bool) -> some View {
         ThreadComposer(ref: ref)
             .composerTextDrop(ref)
             .environment(\.composerMaxHeight, height > 0 ? height * MobileLayout.composerShare : .infinity)
+            .environment(\.composerBottomPadding, composerBottomPadding(verticalBars: verticalBars))
+    }
+
+    /// The composer's padding under its pill, so the pill's bottom edge is where the board draws it from the screen's edge. Not where the
+    /// bars run down the side (iPhone Duo), nor with the keyboard up, which keep the usual padding above the safe area.
+    private func composerBottomPadding(verticalBars: Bool) -> CGFloat? {
+        guard !verticalBars, bottomInset > 0, bottomInset <= MobileLayout.homeIndicatorInsetMax else { return nil }
+        return MobileLayout.composerBottomEdge(compact: sizeClass != .regular) - bottomInset
+    }
+
+    /// Whether the thread's history is on its way: the host has yet to answer since launch (the thread is drawn from what it last said,
+    /// `HostStateCache`), or it has and the thread's poll is about to start.
+    private func awaitsHistory(host: MobileHost?, agent: Agent?, supported: Bool) -> Bool {
+        guard let host, agent != nil else { return false }
+        return host.phase.isConnected ? supported : !host.answered
     }
 
     /// One short line for the states that matter; the store keeps the full reason.
     private func banner(host: MobileHost?, agent: Agent?, store: NativeThreadStore, supported: Bool) -> String? {
         guard let host else { return "This host was forgotten." }
+        // Waiting for the first answer of this launch is not a failure and says nothing: the body's "Loading…" is the state, and the line
+        // below (offline, no longer there) comes only if the host answers that way.
+        if agent != nil, !host.answered { return nil }
         // Trying now (a foreground's reconnect, a retry after a drop) is not a failure; between
         // tries, and once a host refuses, it is offline. Same line either way: nothing moves.
         if host.phase == .connecting {
@@ -283,6 +308,9 @@ struct ThreadTranscript: View {
     let ref: AgentRef
     let store: NativeThreadStore
     let banner: String?
+    /// The host is about to send the thread (it has not answered since launch, or has and the thread is loading): the body says so from the
+    /// first frame, as it does once the thread is live, instead of drawing nothing until then.
+    var awaitsHistory = false
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
     @Environment(ThreadStores.self) private var threads
@@ -349,7 +377,7 @@ struct ThreadTranscript: View {
                         Text(notice.text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if store.snapshot == nil && store.loadError == nil && store.startProblem == nil && store.isLive {
+                    if store.snapshot == nil && store.loadError == nil && store.startProblem == nil && (store.isLive || awaitsHistory) {
                         SHBusyLabel("Loading…").frame(maxWidth: .infinity)
                     }
                     LazyVStack(alignment: .leading, spacing: MobileLayout.turnSpacing) {
@@ -397,6 +425,9 @@ struct ThreadTranscript: View {
                 .environment(\.compactionExpansion, store.compactions)
                 .environment(\.turnErrorExpansion, store.errors)
             }
+            // The bar is a hard edge: the soft fade left the turns' words legible through the title and its status line as they scrolled
+            // under it (the boards' thread starts below its header).
+            .scrollEdgeEffectStyle(.hard, for: .top)
             // Open at the tail and stay pinned while it grows; only the reader's own drag
             // detaches, and sending re-attaches.
             .scrollPosition(id: Binding(get: {

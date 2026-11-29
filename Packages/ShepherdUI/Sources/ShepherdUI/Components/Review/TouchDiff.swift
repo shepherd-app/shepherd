@@ -189,7 +189,7 @@ public struct SHTouchFoldRow: View {
 }
 
 /// One row of a diff side by side (iPadReviewSplit board): the old line beside the new one, each
-/// with its number and sign on one line, a 1px rule between. An empty side is blank, or with
+/// with its number and sign, a long line wrapping in its half (the board's 41pt pitch), a 1px rule between. An empty side is blank, or with
 /// `hatched` striped so the rows still line up (ChangesStates › Filler).
 public struct SHSplitDiffRow: View, Equatable {
     let old: SHDiffLineContent?
@@ -223,7 +223,7 @@ public struct SHSplitDiffRow: View, Equatable {
 
     @ViewBuilder private func side(_ line: SHDiffLineContent?) -> some View {
         if let line {
-            SHTouchDiffLine(line, gutters: 1, wraps: false, selected: line.id == selected, changeBar: hatched,
+            SHTouchDiffLine(line, gutters: 1, wraps: true, selected: line.id == selected, changeBar: hatched,
                             onTap: onTap.map { tap in { tap(line) } })
         } else if hatched {
             SHHatchStripes()

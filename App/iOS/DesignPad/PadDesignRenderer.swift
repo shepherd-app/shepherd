@@ -4,6 +4,7 @@ import DesignSurfaceKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 // The iPad's board rendering, and the only iOS file that imports DesignSurfaceKit (as
 // DesignHost.swift is on the Mac), so the renderer's API drift breaks exactly one file.
@@ -609,6 +610,8 @@ final class PadDesignRasterizer {
         let done: (CGImage?) -> Void
         /// Draws tried and lost to the web view's process ending (the system takes it under memory pressure): one more is made.
         var lost = 0
+        /// Draws that failed outright (the board didn't boot, no picture came): tried again a moment later, twice at most.
+        var failed = 0
     }
 
     private var queue: [Job] = []
@@ -778,6 +781,19 @@ final class PadDesignRasterizer {
                 again.lost += 1
                 self.enqueue(again)
                 self.run()
+                return
+            }
+            if image == nil, !lost, job.failed < 2, job.wanted() {
+                // Not drawn: left alone its card or board would stay empty until the board changed.
+                var again = job
+                again.failed += 1
+                self.run()
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(2))
+                    guard let self, again.wanted() else { return }
+                    self.enqueue(again)
+                    self.run()
+                }
                 return
             }
             if let image, let picture = job.picture {
@@ -981,7 +997,9 @@ final class PadDesignThumbnails {
             key: "thumbnail/\(ref.host.uuidString)/\(ref.design.rawValue)", surface: surface, path: path, size: size,
             picture: DesignPictures.key(content: sha, dependencies: "r\(revision)", board: size, width: PadDesignRasterizer.snapshotWidth),
             wanted: { [weak self] in self?.asked[ref] == version }) { [weak self] image in
-                guard let self, self.asked[ref] == version, let image else { return }
+                guard let self, self.asked[ref] == version else { return }
+                // Not drawn after its tries: asked again the next time its card is shown, not left grey until the board changes.
+                guard let image else { self.asked[ref] = nil; return }
                 self.images[ref] = (version, image)
                 self.versions[ref, default: 0] += 1
             })
@@ -995,15 +1013,19 @@ struct PadDesignThumbnail: View {
     let version: Int
 
     var body: some View {
-        if let image {
-            Image(decorative: image, scale: 1)
-                .resizable()
-                .interpolation(.high)
-                .aspectRatio(contentMode: .fill)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        } else {
-            // Not drawn yet: the tile keeps its height.
-            Color.clear
+        // Not drawn yet: the tile keeps its height, and the picture fades in over it.
+        ZStack {
+            if let image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .interpolation(.high)
+                    .aspectRatio(contentMode: .fill)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .transition(.opacity)
+            } else {
+                Color.clear
+            }
         }
+        .shAnimation(.content, value: image != nil)
     }
 }
