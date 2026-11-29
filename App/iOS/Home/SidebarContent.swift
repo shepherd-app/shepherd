@@ -15,10 +15,12 @@ struct SidebarContent: View {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
     @Environment(\.shSidebarRoomy) private var roomy
+    @Environment(\.shSidebarCard) private var card
 
     var body: some View {
-        // The iPad's rows sit further in than the Duo's and the phone's (iPadSidebar: 282pt of the card's 304).
-        let inset = roomy ? SHSidebarMetrics.padListInset : SHSidebarMetrics.listInset
+        // The iPad's rows sit further in than the Duo's (iPadSidebar: 282pt of the card's 304), and the card's line is inside both; the phone's
+        // list has no card.
+        let inset = card ? (roomy ? SHSidebarMetrics.padListInset : SHSidebarMetrics.touchCardListInset) : SHSidebarMetrics.listInset
         let sidebar = SidebarThreads.of(hosts)
         let designs = PadDesigns.of(hosts)
         let automations = AutomationsStore.of(hosts)
@@ -31,9 +33,13 @@ struct SidebarContent: View {
         let listing = sidebar.listing(.init(
             selected: pad ? navigator.selectedThread.map { .remote(RemoteAgentRef(hostID: $0.host, agentID: $0.agent)) } : nil,
             designs: designs.available,
+            // The Mac's words: "1 needs you" first, else "2 working", else nothing (not the goal, which would squeeze the name).
             projects: projects.rows.map { row in
-                SidebarLogicalProject(ref: row.ref, name: row.name, hostName: row.owner, summary: row.summary.isEmpty ? nil : row.summary,
-                                      needsYou: row.needsYou > 0, selected: pushed?.isProjects == true)
+                let page = projects.pages[row.ref]
+                let waiting = page?.waiting ?? 0, working = page?.working ?? 0
+                return SidebarLogicalProject(ref: row.ref, name: row.name, hostName: row.owner,
+                                             summary: waiting > 0 ? "\(waiting) needs you" : working > 0 ? "\(working) working" : nil,
+                                             needsYou: row.needsYou > 0, selected: pushed?.isProjects == true)
             },
             selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,

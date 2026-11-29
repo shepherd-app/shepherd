@@ -23,9 +23,17 @@ struct PadSidebar: View {
         let feed = HomeFeed.of(hosts)
         SHSidebar(topBar: PadSidebarTopBar().padding(.top, topInset)) {
             ScrollView {
-                SidebarContent()
+                // Room to scroll the last row clear of the fade.
+                SidebarContent().padding(.bottom, SHSidebarMetrics.touchListFade)
             }
             .scrollIndicators(.hidden)
+            // The list ends in the board's 28pt fade (`.gduo-sbl:after`), so a row cut by the footer's line fades out instead of poking above it.
+            .mask {
+                VStack(spacing: 0) {
+                    Rectangle()
+                    LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: SHSidebarMetrics.touchListFade)
+                }
+            }
             .refreshable {
                 hosts.retryAll()
                 await feed.refresh()
@@ -36,6 +44,7 @@ struct PadSidebar: View {
         .task { await feed.watch() }
         // The iPad board's row heights; the Duo's inner display keeps its own (DuoOpenOverview).
         .environment(\.shSidebarRoomy, navigator.hingeClosed == nil)
+        .environment(\.shSidebarCard, true)
         .background(overlays ? Color.sh.bgBase : Color.clear, in: RoundedRectangle(cornerRadius: SHSidebarMetrics.panelRadius))
         .padding(SHSidebarMetrics.panelInset)
         .ignoresSafeArea(.container, edges: .top)
@@ -43,29 +52,41 @@ struct PadSidebar: View {
 }
 
 /// The 52pt top bar (the Mac's `SHSidebarTopBar`, with the touch boards' 40pt buttons): Search, More (Stop all working threads) and Hide
-/// sidebar.
+/// sidebar. The Duo's bar is the three icons alone, 2pt apart in the card's padding (DuoOpenThread's `.gduo-sbh`); the iPad's holds them in
+/// the board's flat capsule, the card's fill over the glass with a 1pt line (iPadSidebar's `.gpad-cap`), not a glass control.
 private struct PadSidebarTopBar: View {
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(\.shSidebarRoomy) private var roomy
 
     var body: some View {
         HStack(spacing: 0) {
             Spacer(minLength: 0)
-            // The boards' one glass capsule round the three buttons (iPadThread), their glyphs in the primary ink.
-            HStack(spacing: 0) {
-                Button("Search", systemImage: "magnifyingglass") { SearchHooks.open(navigator: navigator) }
-                StopAllWorkingMenu()
-                Button("Hide sidebar", systemImage: "sidebar.left") { withSHAnimation(.pane) { navigator.padColumns = .detailOnly } }
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.shIcon(size: SHSidebarMetrics.touchBarButton))
-            .font(.sh(.ui))
-            .imageScale(.large)
-            .foregroundStyle(Color.sh.textPrimary)
-            .padding(.horizontal, SH.Space.xxs)
-            .glassEffect(.regular, in: Capsule())
+            buttons
         }
-        .padding(.trailing, SHSidebarMetrics.panelInset)
+        // Inside the card's 1pt line: 8pt on the Duo, 10 on the iPad.
+        .padding(.trailing, roomy ? SHSidebarMetrics.padBarTrailing : SHSidebarMetrics.panelInset + 1)
         .frame(height: SHSidebarMetrics.touchBarHeight)
+    }
+
+    @ViewBuilder private var buttons: some View {
+        let row = HStack(spacing: roomy ? 0 : SH.Space.xxs) {
+            Button("Search", systemImage: "magnifyingglass") { SearchHooks.open(navigator: navigator) }
+            StopAllWorkingMenu()
+            Button("Hide sidebar", systemImage: "sidebar.left") { withSHAnimation(.pane) { navigator.padColumns = .detailOnly } }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.shIcon(size: SHSidebarMetrics.touchBarButton, pressSize: SH.Height.touch, exact: true))
+        .font(.sh(.ui))
+        .imageScale(.large)
+        if roomy {
+            row
+                .foregroundStyle(Color.sh.textPrimary)
+                .padding(.horizontal, SH.Space.xxs)
+                .background(Color.sh.bgRaised.opacity(SHSidebarMetrics.padBarCapsuleFill), in: Capsule())
+                .overlay { Capsule().strokeBorder(Color.sh.lineSubtle, lineWidth: 1) }
+        } else {
+            row.foregroundStyle(Color.sh.textSecondary)
+        }
     }
 }
 

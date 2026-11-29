@@ -127,7 +127,7 @@ public enum SHSidebarMetrics {
     public static let touchPanelRadius: CGFloat = 20
     /// The touch footer's side inset and its gear's slot.
     public static let touchFooterInset: CGFloat = 18
-    public static let touchFooterGlyph: CGFloat = 18
+    public static let touchFooterGlyph: CGFloat = 14
 
     /// The iPad board's roomier list (iPadSidebar): destinations 42pt, thread rows 38pt, a section's header 18pt under the row above and
     /// 4pt over the one below. Set by the iPad's sidebar (`shSidebarRoomy`); the Mac and the iPhone Duo keep the measures above.
@@ -136,6 +136,29 @@ public enum SHSidebarMetrics {
     public static let padHeaderTop: CGFloat = 18
     /// The iPad board's rows sit 11pt in from the card's edge (iPadSidebar: the list's 10pt and the card's 1pt line), 282 wide in 304.
     public static let padListInset: CGFloat = 11
+    /// The touch boards' card: a row's text sits 10pt in from the list (`.gduo-it`, `.gpad-it`: padding 0 10), not the Mac's 8.
+    public static let touchRowPadding: CGFloat = 10
+    /// The Duo's list is 8pt in from the card's 1pt line (`.gduo-sbl`), as the iPad's 10 is (`padListInset`).
+    public static let touchCardListInset: CGFloat = 9
+    /// A destination's icon slot and the gap after it: the Duo's 22 and 10 (`.gduo-it`), the iPad's 24 and 12 (`.gpad-it`).
+    public static let touchDestinationIconSlot: CGFloat = 22
+    public static let padDestinationIconSlot: CGFloat = 24
+    public static let touchDestinationGap: CGFloat = 10
+    public static let padDestinationGap: CGFloat = 12
+    /// A destination's glyph: the boards' ink is 14.5pt wide, a 15pt symbol.
+    public static let touchDestinationIcon: CGFloat = 15
+    /// The footer's gear and its slot: the boards' 22pt slot holds a gear 15pt wide (a 14pt symbol), 10pt before "Settings". The slot starts
+    /// 18pt (the iPad's 20) in from the card's line.
+    public static let touchFooterSlot: CGFloat = 22
+    public static let touchFooterGap: CGFloat = 10
+    public static let padFooterInset: CGFloat = 20
+    /// The Fleet line's Mac glyph: the boards' ink is 14.5pt wide.
+    public static let touchFooterLineGlyph: CGFloat = 12.5
+    /// The iPad's bar holds its buttons in a capsule: the card's fill at 60% (`.gpad-cap`), the bar 10pt in from the card's line.
+    public static let padBarCapsuleFill: Double = 0.6
+    public static let padBarTrailing: CGFloat = 11
+    /// The list fades out over its last 28pt, into the footer (`.gduo-sbl:after`).
+    public static let touchListFade: CGFloat = 28
 
     /// A row's height: the density's; on a touch screen the boards' 40pt.
     @MainActor public static func rowHeight(_ density: SHDensity) -> CGFloat {
@@ -148,8 +171,16 @@ public enum SHSidebarMetrics {
 }
 
 private struct SHSidebarRoomyKey: EnvironmentKey { static let defaultValue = false }
+private struct SHSidebarCardKey: EnvironmentKey { static let defaultValue = false }
 
 extension EnvironmentValues {
+    /// The rows sit in the touch boards' glass card (the iPad's and the Duo's inner display's sidebar), 10pt in from the list rather than
+    /// the Mac's 8. The iPhone's Home, which has no card, keeps the Mac's. Only the iOS build reads it.
+    public var shSidebarCard: Bool {
+        get { self[SHSidebarCardKey.self] }
+        set { self[SHSidebarCardKey.self] = newValue }
+    }
+
     /// The sidebar takes the iPad board's row heights and header margin (`SHSidebarMetrics.padRowHeight`), and sets the open thread's name
     /// as any other row's, as iPadSidebar does.
     public var shSidebarRoomy: Bool {
@@ -164,6 +195,14 @@ extension SHDensity {
     /// A row's side padding and the gap after its leading slot.
     public var sidebarRowPadding: CGFloat { self == .compact ? SH.Space.s : SH.Space.m }
     public var sidebarRowGap: CGFloat { self == .compact ? SH.Space.s : SH.Space.m }
+    /// `sidebarRowPadding` in the touch boards' card (iOS), else the same.
+    public func sidebarRowPadding(card: Bool) -> CGFloat {
+        #if os(iOS)
+        card ? SHSidebarMetrics.touchRowPadding : sidebarRowPadding
+        #else
+        sidebarRowPadding
+        #endif
+    }
     /// A section header's top margin.
     public var sidebarHeaderTop: CGFloat {
         #if os(iOS)
@@ -258,6 +297,7 @@ public struct SHSidebarDestination: View, Equatable {
     let action: () -> Void
     @Environment(\.shDensity) private var density
     @Environment(\.shSidebarRoomy) private var roomy
+    @Environment(\.shSidebarCard) private var card
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var hovering = false
 
@@ -279,19 +319,19 @@ public struct SHSidebarDestination: View, Equatable {
     public var body: some View {
         let _ = SHRenderProbe.tick("sidebar.destination")
         Button(action: action) {
-            HStack(spacing: density.sidebarRowGap) {
+            HStack(spacing: gap) {
                 iconView
-                    .frame(width: SHSidebarMetrics.destinationIconSlot, height: SHSidebarMetrics.destinationIconSlot)
+                    .frame(width: iconSlot, height: SHSidebarMetrics.destinationIconSlot)
                 Text(title)
-                    .font(density.destinationFont(weight: .regular))
+                    .font(density.destinationFont(weight: titleWeight))
                     .foregroundStyle(.sh.textPrimary)
                     // From the accessibility sizes the name wraps rather than losing its end to the chord beside it.
                     .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                 Spacer(minLength: SH.Space.xs)
                 trailingView
             }
-            .padding(.leading, child ? SHSidebarMetrics.destinationChildLeading : density.sidebarRowPadding)
-            .padding(.trailing, density.sidebarRowPadding)
+            .padding(.leading, child ? SHSidebarMetrics.destinationChildLeading : density.sidebarRowPadding(card: card))
+            .padding(.trailing, density.sidebarRowPadding(card: card))
             .frame(maxWidth: .infinity, minHeight: roomy ? SHSidebarMetrics.padDestinationHeight : density.destinationHeight, alignment: .leading)
             .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
             .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
@@ -302,16 +342,50 @@ public struct SHSidebarDestination: View, Equatable {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// The gap after the icon, its slot's width and the title's weight: the Mac's, or the touch boards' (the Duo's `.gduo-it`, the iPad's
+    /// `.gpad-it`, whose titles are medium).
+    private var gap: CGFloat {
+        #if os(iOS)
+        card ? (roomy ? SHSidebarMetrics.padDestinationGap : SHSidebarMetrics.touchDestinationGap) : density.sidebarRowGap
+        #else
+        density.sidebarRowGap
+        #endif
+    }
+
+    private var iconSlot: CGFloat {
+        #if os(iOS)
+        card ? (roomy ? SHSidebarMetrics.padDestinationIconSlot : SHSidebarMetrics.touchDestinationIconSlot) : SHSidebarMetrics.destinationIconSlot
+        #else
+        SHSidebarMetrics.destinationIconSlot
+        #endif
+    }
+
+    private var titleWeight: Font.Weight {
+        #if os(iOS)
+        card && roomy ? .medium : .regular
+        #else
+        .regular
+        #endif
+    }
+
+    private var symbolSize: CGFloat {
+        #if os(iOS)
+        card ? SHSidebarMetrics.touchDestinationIcon : density.destinationIcon - 1
+        #else
+        density.destinationIcon - 1
+        #endif
+    }
+
     @ViewBuilder private var iconView: some View {
         switch icon {
         case .symbol(let name):
             Image(systemName: name)
-                .font(.system(size: density.destinationIcon - 1, weight: .regular))
+                .font(.system(size: symbolSize, weight: .regular))
                 .foregroundStyle(Color.sh.textSecondary)
                 .accessibilityHidden(true)
         case .newThread:
             Image(systemName: "square.and.pencil")
-                .font(.system(size: density.destinationIcon - 1, weight: .regular))
+                .font(.system(size: symbolSize, weight: .regular))
                 .foregroundStyle(Color.sh.textSecondary)
                 .accessibilityHidden(true)
         case .disclosure(let open):
@@ -500,6 +574,7 @@ public struct SHSidebarRow: View, Equatable {
     let unseen: Bool
     @Environment(\.shDensity) private var density
     @Environment(\.shSidebarRoomy) private var roomy
+    @Environment(\.shSidebarCard) private var card
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var hovering = false
 
@@ -590,8 +665,8 @@ public struct SHSidebarRow: View, Equatable {
                 .accessibilityLabel(fold.open ? "Hide threads it started" : "Show threads it started")
             }
         }
-        .padding(.leading, nested ? density.treeChildLeading : elbow ? SHSidebarMetrics.sentLeading : density.sidebarRowPadding)
-        .padding(.trailing, density.sidebarRowPadding)
+        .padding(.leading, nested ? density.treeChildLeading : elbow ? SHSidebarMetrics.sentLeading : density.sidebarRowPadding(card: card))
+        .padding(.trailing, density.sidebarRowPadding(card: card))
         .padding(.vertical, subtitle == nil ? 0 : SHSidebarMetrics.subtitleRowPadding)
         .frame(maxWidth: .infinity, minHeight: subtitle == nil ? (roomy ? SHSidebarMetrics.padRowHeight : SHSidebarMetrics.rowHeight(density)) : SHSidebarMetrics.subtitleRowHeight,
                alignment: subtitle == nil ? .leading : .topLeading)
@@ -728,6 +803,7 @@ public struct SHSidebarFooter: View, Equatable {
     /// The detail line as a button (the iPhone and iPad's Fleet line opens Fleet); the Mac's is plain text.
     let openDetail: (() -> Void)?
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.shSidebarRoomy) private var roomy
 
     public init(name: String, detail: String, settingsShortcut: String? = nil, updateVersion: String? = nil,
                 openDetail: (() -> Void)? = nil, settings: @escaping () -> Void, update: @escaping () -> Void = {}) {
@@ -793,11 +869,11 @@ extension SHSidebarFooter {
                 SHUpdateButton(version: updateVersion, action: update)
             } else {
                 Button(action: settings) {
-                    HStack(spacing: SH.Space.l) {
+                    HStack(spacing: SHSidebarMetrics.touchFooterGap) {
                         Image(systemName: "gearshape")
                             .font(.system(size: SHSidebarMetrics.touchFooterGlyph))
                             .foregroundStyle(.sh.textSecondary)
-                            .frame(width: SHSidebarMetrics.touchFooterGlyph)
+                            .frame(width: SHSidebarMetrics.touchFooterSlot)
                         Text("Settings").font(.sh(.ui)).foregroundStyle(.sh.textPrimary).lineLimit(1)
                     }
                     .frame(minHeight: SHSidebarMetrics.footerHeight)
@@ -816,7 +892,9 @@ extension SHSidebarFooter {
                 line
             }
         }
-        .padding(.horizontal, SHSidebarMetrics.touchFooterInset)
+        // The slot starts inside the card's 1pt line: 18pt in on the Duo, 20 on the iPad.
+        .padding(.leading, (roomy ? SHSidebarMetrics.padFooterInset : SHSidebarMetrics.touchFooterInset) + 1)
+        .padding(.trailing, SHSidebarMetrics.touchFooterInset)
         .frame(maxWidth: stacked ? .infinity : nil, minHeight: SHSidebarMetrics.footerHeight, alignment: .leading)
         .frame(height: stacked ? nil : SHSidebarMetrics.footerHeight)
         #endif
@@ -824,11 +902,20 @@ extension SHSidebarFooter {
 }
 
 extension SHSidebarFooter {
+    /// The Mac glyph's size: the touch boards' ink is 14.5pt wide.
+    fileprivate var lineGlyph: CGFloat {
+        #if os(iOS)
+        SHSidebarMetrics.touchFooterLineGlyph
+        #else
+        SHSidebarMetrics.footerGlyph - 2
+        #endif
+    }
+
     /// The Mac glyph and the detail words.
     @ViewBuilder fileprivate var line: some View {
         HStack(spacing: SH.Space.m) {
             Image(systemName: "desktopcomputer")
-                .font(.system(size: SHSidebarMetrics.footerGlyph - 2))
+                .font(.system(size: lineGlyph))
                 .foregroundStyle(.sh.textSecondary)
                 .frame(width: SHSidebarMetrics.footerGlyph)
                 .accessibilityHidden(true)
