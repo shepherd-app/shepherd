@@ -46,7 +46,11 @@ struct PadShell: View {
                         NavigationStack(path: $navigator.padPath) {
                             PadDetailRoot().modifier(DuoTopEdge()).mobileDestinations(hidesBack: hidesBack)
                         }
-                        .padding(.leading, beside ? detailLeading : 0)
+                        // The detail is laid out at the width it will have, at once, and slides to its place: its text wraps once, not on
+                        // every frame of the slide as a padding that animated would make it (the side pane opening or closing).
+                        .frame(width: proxy.size.width - (beside ? detailLeading : 0), alignment: .leading)
+                        .animation(nil, value: beside)
+                        .offset(x: beside ? detailLeading : 0)
                         if overlays, shown {
                             Color.sh.scrim
                                 .ignoresSafeArea()
