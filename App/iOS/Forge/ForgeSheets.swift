@@ -4,6 +4,60 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+/// The close of a sheet drawn over one column (`ForgeSheetPresenter`): the system's `dismiss` does nothing there.
+private struct ColumnSheetCloseKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var columnSheetClose: (() -> Void)? {
+        get { self[ColumnSheetCloseKey.self] }
+        set { self[ColumnSheetCloseKey.self] = newValue }
+    }
+}
+
+/// Presents a sheet over an item. Where the page is one half of a folded iPhone Duo (`inColumn`, DuoBookPRMerge) the system puts a
+/// sheet over the left half whatever shows it, so the sheet is drawn over this page's own column instead: a card on a scrim, 8pt in
+/// from the column's edges. Everywhere else it is the system's sheet.
+struct ForgeSheetPresenter<Sheet: View>: ViewModifier {
+    @Binding var item: ForgeSheet?
+    let inColumn: Bool
+    let onDismiss: () -> Void
+    @ViewBuilder let sheet: (ForgeSheet) -> Sheet
+
+    // One structure whichever way it presents, so the page keeps its identity as the hinge is read.
+    func body(content: Content) -> some View {
+        content
+            .overlay { if inColumn { column } }
+            .shAnimation(.sheet, value: item?.id)
+            .sheet(item: Binding(get: { inColumn ? nil : item }, set: { item = $0 }), onDismiss: onDismiss, content: sheet)
+    }
+
+    @ViewBuilder private var column: some View {
+        if let current = item {
+            ZStack {
+                Color.sh.scrim
+                    .ignoresSafeArea()
+                    .onTapGesture(perform: close)
+                    .accessibilityHidden(true)
+                sheet(current)
+                    .environment(\.columnSheetClose, close)
+                    .frame(maxHeight: .infinity)
+                    .shCard(radius: MobileLayout.sidePaneRadius, fill: Color.sh.bgWindow, line: Color.sh.lineSubtle, lift: true)
+                    .padding(MobileLayout.sidePaneInset)
+                    .shTransition(.sheet, edge: .bottom)
+            }
+            .transition(.opacity)
+            .accessibilityAddTraits(.isModal)
+        }
+    }
+
+    private func close() {
+        item = nil
+        onDismiss()
+    }
+}
+
 /// Review #31 (MobilePRReview): the review's text, Comment, Approve or Request changes, and Also
 /// send to the agent, which hands the reviewers' comments and this one to the pull request's
 /// thread (`ForgeBriefs.feedbackPrompt`).
@@ -13,7 +67,9 @@ struct ForgeReviewSheet: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(ThreadStores.self) private var threads
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var systemDismiss
+    @Environment(\.columnSheetClose) private var columnClose
+    private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
     @State private var text = ""
     @State private var verdict: ForgeReviewVerdict = .comment
     @State private var sendToAgent: Bool
@@ -86,7 +142,9 @@ struct ForgeMergeSheet: View {
     /// The thread whose worktree to remove once the sheet has gone.
     let removeWorktree: (AgentRef) -> Void
     @Environment(MobileHosts.self) private var hosts
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var systemDismiss
+    @Environment(\.columnSheetClose) private var columnClose
+    private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
     @State private var method: ForgeMergeMethod
     @State private var whenReady: Bool
     @State private var deleteBranch = true
@@ -156,7 +214,9 @@ struct ForgeMergeSheet: View {
 struct ForgeCommentSheet: View {
     let key: ForgeItemKey
     @Environment(MobileHosts.self) private var hosts
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var systemDismiss
+    @Environment(\.columnSheetClose) private var columnClose
+    private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
     @State private var text = ""
     @State private var sending = false
     @State private var problem: String?
@@ -196,43 +256,66 @@ struct ForgeSheetFrame<Content: View>: View {
     var fraction: CGFloat = MobileLayout.forgeSheetFraction
     let submit: () -> Void
     @ViewBuilder let content: () -> Content
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dismiss) private var systemDismiss
+    @Environment(\.columnSheetClose) private var columnClose
+    private func dismiss() { if let columnClose { columnClose() } else { systemDismiss() } }
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
-                    if let problem {
-                        SHBanner(.failed, title: problem)
+        if columnClose != nil {
+            // Drawn over a column (`ForgeSheetPresenter`): a navigation stack here would nest in the page's own and take its place.
+            VStack(spacing: 0) {
+                ZStack {
+                    Text(title).font(.shBar(.title)).foregroundStyle(Color.sh.textPrimary)
+                    HStack {
+                        closeButton
+                        Spacer(minLength: 0)
                     }
-                    content()
                 }
                 .padding(.horizontal, MobileLayout.gutter)
-                .padding(.vertical, SH.Space.m)
+                .frame(minHeight: SH.Height.touch + SH.Space.m)
+                page
             }
-            .scrollDismissesKeyboard(.interactively)
             .background(Color.sh.bgWindow)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                Button(action, action: submit)
-                    .buttonStyle(.reviewPrimaryPill)
-                    .disabled(!ready)
-                    .padding(.horizontal, MobileLayout.gutter)
-                    .padding(.top, SH.Space.m)
-                    .padding(.bottom, SH.Space.xs)
+        } else {
+            NavigationStack {
+                page
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { closeButton } }
             }
-            .navigationTitle(title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).tint(Color.sh.textPrimary)
-                }
-            }
+            // Over the page, which shows above it (MobilePRReview, MobilePRMerge).
+            .presentationDetents(sizeClass == .regular ? [.large] : [.fraction(fraction), .large])
+            .presentationDragIndicator(.visible)
+            .presentationBackground(Color.sh.bgWindow)
         }
-        // Over the page, which shows above it (MobilePRReview, MobilePRMerge).
-        .presentationDetents(sizeClass == .regular ? [.large] : [.fraction(fraction), .large])
-        .presentationDragIndicator(.visible)
-        .presentationBackground(Color.sh.bgWindow)
+    }
+
+    private var closeButton: some View {
+        Button("Cancel", systemImage: "xmark") { dismiss() }.labelStyle(.iconOnly).tint(Color.sh.textPrimary)
+    }
+
+    private var page: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
+                if let problem {
+                    SHBanner(.failed, title: problem)
+                }
+                content()
+            }
+            .padding(.horizontal, MobileLayout.gutter)
+            .padding(.vertical, SH.Space.m)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background(Color.sh.bgWindow)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            Button(action, action: submit)
+                .buttonStyle(.reviewPrimaryPill)
+                .disabled(!ready)
+                .padding(.horizontal, MobileLayout.gutter)
+                .padding(.top, SH.Space.m)
+                .padding(.bottom, SH.Space.xs)
+        }
     }
 }
 

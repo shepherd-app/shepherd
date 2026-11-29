@@ -38,6 +38,7 @@ struct ThreadWithSidePane: View {
                         // Across the hinge the pane is the screen's flat second half; otherwise a card.
                         if !alone, seam != nil { SHHairline(.vertical, color: Color.sh.lineStrong).ignoresSafeArea(.container, edges: .vertical) }
                         ThreadSidePane(ref: ref, floating: seam == nil)
+                            .modifier(FloatingPaneEdges(floating: seam == nil, containerTop: proxy.frame(in: .global).minY))
                             .paneWidth(seam != nil || alone ? nil : dock.width)
                             .shTransition(.pane, edge: .trailing)
                     }
@@ -47,6 +48,24 @@ struct ThreadWithSidePane: View {
                 .toolbarRole(sizeClass == .regular ? .editor : .automatic)
                 .shAnimation(.pane, value: open)
             }
+        }
+    }
+}
+
+/// The card pane runs the screen's full height as the boards draw it (iPadPaneFiles: 30pt from the top, 8pt from the bottom), beside
+/// the thread's bar rather than below it. The bar's room is the container's own top (`containerTop` below the screen's), not a safe area
+/// the pane can ignore, so the pane is pulled up by it; the home indicator's is ignored.
+private struct FloatingPaneEdges: ViewModifier {
+    let floating: Bool
+    let containerTop: CGFloat
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if floating {
+            content
+                .ignoresSafeArea(.container, edges: .bottom)
+                .padding(.top, MobileLayout.sidePaneTop - MobileLayout.sidePaneInset - containerTop)
+        } else {
+            content
         }
     }
 }
