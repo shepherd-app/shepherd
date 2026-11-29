@@ -62,7 +62,8 @@ struct ThreadScreen: View {
         let status = ThreadTitle.Status(store: store, agent: agent)
         // Where the agent works (the branch chip); the host is named once there is more than one.
         let branch = agent.flatMap { AgentBranchLabel(agent: $0, host: hosts.hosts.count > 1 ? host?.name : nil) }
-        let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported))
+        let transcript = ThreadTranscript(ref: ref, store: store, banner: banner(host: host, agent: agent, store: store, supported: supported),
+                                          awaitsHistory: awaitsHistory(host: host, agent: agent, supported: supported))
         let arranged = navigator.sidePane.arranged == ref
         // The laptop arrangement's bar names the thread alone, beside its capsule (DuoLaptop).
         // A thread another thread started names it in its title, a link where a host of this device has it (SubThreadPhone, SubThreadPad).
@@ -251,9 +252,19 @@ struct ThreadScreen: View {
         return MobileLayout.composerBottomEdge(compact: sizeClass != .regular) - bottomInset
     }
 
+    /// Whether the thread's history is on its way: the host has yet to answer since launch (the thread is drawn from what it last said,
+    /// `HostStateCache`), or it has and the thread's poll is about to start.
+    private func awaitsHistory(host: MobileHost?, agent: Agent?, supported: Bool) -> Bool {
+        guard let host, agent != nil else { return false }
+        return host.phase.isConnected ? supported : !host.answered
+    }
+
     /// One short line for the states that matter; the store keeps the full reason.
     private func banner(host: MobileHost?, agent: Agent?, store: NativeThreadStore, supported: Bool) -> String? {
         guard let host else { return "This host was forgotten." }
+        // Waiting for the first answer of this launch is not a failure and says nothing: the body's "Loading…" is the state, and the line
+        // below (offline, no longer there) comes only if the host answers that way.
+        if agent != nil, !host.answered { return nil }
         // Trying now (a foreground's reconnect, a retry after a drop) is not a failure; between
         // tries, and once a host refuses, it is offline. Same line either way: nothing moves.
         if host.phase == .connecting {
@@ -297,6 +308,9 @@ struct ThreadTranscript: View {
     let ref: AgentRef
     let store: NativeThreadStore
     let banner: String?
+    /// The host is about to send the thread (it has not answered since launch, or has and the thread is loading): the body says so from the
+    /// first frame, as it does once the thread is live, instead of drawing nothing until then.
+    var awaitsHistory = false
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
     @Environment(ThreadStores.self) private var threads
@@ -363,7 +377,7 @@ struct ThreadTranscript: View {
                         Text(notice.text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    if store.snapshot == nil && store.loadError == nil && store.startProblem == nil && store.isLive {
+                    if store.snapshot == nil && store.loadError == nil && store.startProblem == nil && (store.isLive || awaitsHistory) {
                         SHBusyLabel("Loading…").frame(maxWidth: .infinity)
                     }
                     LazyVStack(alignment: .leading, spacing: MobileLayout.turnSpacing) {

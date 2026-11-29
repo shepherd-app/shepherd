@@ -19,6 +19,8 @@ import ShepherdUI
 //                        attach:<count>:<interval>:<first delay> attaches an image to the open thread's composer, as the picker's result does
 //   FIXTURE_AUTOPILOT    width:<count>:<interval>:<first delay> with FIXTURE_AUTOPILOT_WIDTHS: the framed window (FIXTURE_FRAME_WIDTH) takes each width in turn
 //   FIXTURE_COLD_PICTURES "1": the board pictures kept on disk are removed first (UI flows)
+//   FIXTURE_RESTORED     "1": the screen's routes are open before the first frame, as a restored window has them (`MobileWindowRoot.start`),
+//                        not opened once the hosts have answered, and each Mac's state is what it last said (UI flows: a relaunch)
 //   FIXTURE_HINGE_MEMORY "forget": the app starts as on a first launch, not knowing the hinge (UI flows; Support/Fold.swift)
 // A screen may open more windows (`FixtureWindows.open`); windows left from an earlier run close.
 // It prints "FIXTURE READY <screen>" once the screen has settled, and
@@ -254,6 +256,7 @@ final class FixtureRunner {
     private(set) var app: MobileApp?
     private(set) var failure: String?
     @ObservationIgnored private var started = false
+    @ObservationIgnored private var restored = false
     @ObservationIgnored private var hosts: [FixtureHost] = []
     @ObservationIgnored private let screen: FixtureScreen?
     @ObservationIgnored private let environment = ProcessInfo.processInfo.environment
@@ -296,8 +299,29 @@ final class FixtureRunner {
         let tokens = HostTokens.memory(Dictionary(uniqueKeysWithValues: records.map { ($0.id, FixtureHostData.token) }))
         let appearance = MobileAppearance(defaults: defaults)
         appearance.mode = environment["FIXTURE_SCHEME"] == "light" ? .light : .dark
-        app = MobileApp(hosts: MobileHosts(defaults: defaults, tokens: tokens, clientName: "Shepherd fixture"), appearance: appearance,
-                        push: PushManager(defaults: defaults, keychain: .memory(), isFixture: true))
+        // A returning launch has the state each Mac gave last time (`HostStateCache`), the very state it serves now; a first launch has none.
+        var stateCache = HostStateCache.none
+        if environment["FIXTURE_RESTORED"] == "1", environment["FIXTURE_HINGE_MEMORY"] != "forget" {
+            stateCache = HostStateCache(directory: FileManager.default.temporaryDirectory.appending(path: "fixture-host-state", directoryHint: .isDirectory))
+            for host in hosts { stateCache.save(host.data.state, for: host.data.id) }
+        }
+        let app = MobileApp(hosts: MobileHosts(defaults: defaults, tokens: tokens, clientName: "Shepherd fixture", stateCache: stateCache), appearance: appearance,
+                            push: PushManager(defaults: defaults, keychain: .memory(), isFixture: true))
+        self.app = app
+        if environment["FIXTURE_RESTORED"] == "1", FixtureWindows.shared.frameWidth == nil {
+            // A returning launch: the window is where the last one left it before anything is drawn, the hosts not yet asked.
+            app.navigator.layout = UIScreen.main.bounds.width >= 600 ? .pad : .phone
+            restored = true
+            apply(screen, to: app)
+        }
+    }
+
+    /// Where the screen's routes put the navigator.
+    private func apply(_ screen: FixtureScreen, to app: MobileApp) {
+        app.navigator.tab = screen.tab
+        screen.setup?()
+        for route in screen.routes { app.navigator.open(route) }
+        if let presented = screen.presented { app.navigator.present(presented) }
     }
 
     func run() async {
@@ -320,10 +344,7 @@ final class FixtureRunner {
         await FixtureWindows.wait("expected online hosts connected", seconds: 10) {
             online.allSatisfy { app.hosts.host($0)?.phase.isConnected == true }
         }
-        app.navigator.tab = screen.tab
-        screen.setup?()
-        for route in screen.routes { app.navigator.open(route) }
-        if let presented = screen.presented { app.navigator.present(presented) }
+        if !restored { apply(screen, to: app) }
         if environment["FIXTURE_SIDEBAR"] == "shown" { app.navigator.padColumns = .all }
         if let ref = app.navigator.selectedThread, online.contains(ref.host) {
             let store = app.threads.store(for: ref)

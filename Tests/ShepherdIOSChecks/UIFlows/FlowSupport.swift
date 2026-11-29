@@ -127,6 +127,8 @@ class FlowCase: XCTestCase {
         }
         app.launchEnvironment["FIXTURE_SCREEN"] = screen
         app.launchEnvironment["FIXTURE_SCHEME"] = scheme
+        // The screen is already open in the first frame, as a relaunch restores it, not opened once the hosts answer.
+        app.launchEnvironment["FIXTURE_RESTORED"] = "1"
         app.launchEnvironment["FIXTURE_HINGE_MEMORY"] = firstLaunch ? "forget" : "keep"
         isFirstLaunch = firstLaunch
         // The previous run's screen is gone before the step starts, so the recording shows the launch alone.
