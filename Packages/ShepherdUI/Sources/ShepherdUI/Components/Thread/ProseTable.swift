@@ -157,6 +157,18 @@ struct SHTableLayout: Layout {
         var size: SHProseSize
         var scale: CGFloat
         var dynamicType: DynamicTypeSize
+
+        /// The row count `earlier` had if this is that table with rows added after them and
+        /// nothing else changed (type, header, alignments and every earlier cell included);
+        /// nil for any other change, which measures afresh.
+        func appended(to earlier: Inputs) -> Int? {
+            let rows = earlier.table.rows.count
+            guard size == earlier.size, scale == earlier.scale, dynamicType == earlier.dynamicType,
+                  table.alignments == earlier.table.alignments, table.header == earlier.table.header,
+                  table.rows.count > rows, table.rows[..<rows].elementsEqual(earlier.table.rows),
+                  table.rows.allSatisfy({ $0.count == table.columns }) else { return nil }
+            return rows
+        }
     }
 
     let columns: Int
@@ -200,7 +212,26 @@ struct SHTableLayout: Layout {
 
     /// A new offered width only lays rows out again: cells measure once per content and type.
     func updateCache(_ cache: inout Cache, subviews: Subviews) {
-        if cache.inputs != inputs { cache = makeCache(subviews: subviews) }
+        guard cache.inputs != inputs else { return }
+        if let rows = inputs.appended(to: cache.inputs), subviews.count == columns * (inputs.table.rows.count + 1),
+           cache.ideal.count == columns, cache.words.count == columns {
+            // Rows were appended (a streaming table): measure only the new cells. A column's widest
+            // cell and widest word only grow, so the earlier measurements still stand.
+            for index in (columns * (rows + 1))..<subviews.count {
+                SHRenderProbe.tick("prose.tableMeasure")
+                cache.ideal[index % columns] = max(cache.ideal[index % columns],
+                                                   subviews[index].sizeThatFits(.unspecified).width.rounded(.up))
+            }
+            var added = inputs.table
+            added.rows = Array(added.rows[rows...])
+            let words = SHTableWords.shared.columns(of: added, size: inputs.size, scale: inputs.scale,
+                                                    dynamicType: inputs.dynamicType)
+            cache.words = zip(cache.words, words).map(max)
+            // Row heights stay: `heights` reuses them while the widths hold, and measures all again if not.
+            cache.inputs = inputs
+        } else {
+            cache = makeCache(subviews: subviews)
+        }
     }
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
@@ -259,12 +290,20 @@ struct SHTableLayout: Layout {
         return zip(floor, gives).map { ($0 + (available - floorSum) * $1 / given).rounded(.down) }
     }
 
+    /// Row heights at `widths`. A table that grew by rows at the same widths keeps its earlier rows'
+    /// heights and measures only the new ones; any other change in widths measures every row.
     private func heights(for widths: [CGFloat], subviews: Subviews, cache: inout Cache) -> [CGFloat] {
-        if let measured = cache.measured, measured.widths == widths { return measured.heights }
         let rows = columns == 0 ? 0 : subviews.count / columns
         var heights = Array(repeating: CGFloat.zero, count: rows)
-        for (index, subview) in subviews.enumerated() where index / columns < rows {
-            let height = subview.sizeThatFits(ProposedViewSize(width: widths[index % columns], height: nil)).height
+        var first = 0
+        if let measured = cache.measured, measured.widths == widths, measured.heights.count <= rows {
+            if measured.heights.count == rows { return measured.heights }
+            heights.replaceSubrange(0..<measured.heights.count, with: measured.heights)
+            first = measured.heights.count
+        }
+        for index in (first * columns)..<subviews.count where index / columns < rows {
+            SHRenderProbe.tick("prose.tableHeight")
+            let height = subviews[index].sizeThatFits(ProposedViewSize(width: widths[index % columns], height: nil)).height
             heights[index / columns] = max(heights[index / columns], height.rounded(.up))
         }
         cache.measured = (widths, heights)
