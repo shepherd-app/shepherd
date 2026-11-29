@@ -14,6 +14,7 @@ extension MobileLayout {
     static let fleetRowPaddingVertical: CGFloat = 14
     static let fleetRowPaddingHorizontal: CGFloat = 18
     static let fleetRowBarHeight: CGFloat = 6
+    static let fleetRowNameLineHeight: CGFloat = 20
     static let fleetRowFactsLineHeight: CGFloat = 18
     static let fleetMetricBarHeight: CGFloat = SH.Space.xs
     /// A Mac that isn't answering fades (the boards' 0.6).

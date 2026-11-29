@@ -249,12 +249,13 @@ struct FleetMacRow: View, Equatable {
 
     var body: some View {
         let sh = Color.sh
-        VStack(alignment: .leading, spacing: SH.Space.s) {
+        VStack(alignment: .leading, spacing: SH.Space.m) {
             HStack(spacing: SH.Space.m) {
                 Text(card.name).font(.sh(.ui)).foregroundStyle(sh.textPrimary).lineLimit(1)
                 Spacer(minLength: SH.Space.m)
                 Text(card.rowRoom).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(card.roomColor)
             }
+            .frame(minHeight: MobileLayout.fleetRowNameLineHeight)
             FleetGauge(fraction: card.status == .asleep ? 0 : card.room.fraction, color: card.roomColor, height: MobileLayout.fleetRowBarHeight)
             Text(card.facts(style)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textTertiary)
                 .frame(minHeight: MobileLayout.fleetRowFactsLineHeight, alignment: .leading)
