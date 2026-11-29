@@ -1501,6 +1501,17 @@ def speak_from_config(config):
                config.get("socket") or os.environ.get("SHEPHERD_SOCKET", ""), with_child=False)
 
 
+def hold_children_connection(config):
+    # `stub-pi-startup.json` {"children": {"socket": "<path>"}}: this pi's children extension, a hello as
+    # $SHEPHERD_AGENT_ID that stays connected until the host closes it (the socket as `speak_from_config` picks it).
+    import socket
+    channel = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    channel.connect(config.get("socket") or os.environ["SHEPHERD_SOCKET"])
+    channel.sendall((json.dumps({"type": "helloChildren", "agentID": os.environ["SHEPHERD_AGENT_ID"]}) + "\n").encode())
+    while channel.recv(4096):
+        pass
+
+
 def ui(method, **fields):
     emit({"type": "extension_ui_request", "id": f"ui-{method}", "method": method, **fields})
 
@@ -1607,6 +1618,8 @@ def startup():
         STATE["thinkingLevel"] = None
     if isinstance(config.get("speak"), dict) and not os.environ.get("STUB_PI_SPEAK"):
         threading.Thread(target=speak_from_config, args=(config["speak"],), daemon=True).start()
+    if isinstance(config.get("children"), dict):
+        threading.Thread(target=hold_children_connection, args=(config["children"],), daemon=True).start()
     delay = os.environ.get("STUB_PI_STARTUP_DELAY") or config.get("delay")
     gate = os.environ.get("STUB_PI_STARTUP_GATE") or config.get("gate")
     code = os.environ.get("STUB_PI_STARTUP_EXIT") or config.get("exit")

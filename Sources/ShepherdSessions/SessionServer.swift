@@ -910,6 +910,14 @@ public final class SessionServer: @unchecked Sendable {
     /// Main actor: new agents `startNewAgent` is still starting, whose pi is its to spawn and bind (a
     /// client's first poll of the thread must not start a second one: `respawnAgent`).
     @MainActor var creatingAgents = Set<AgentID>()
+    /// Server queue: children connections refused as a second process for a thread (agent:pid), so each is logged once.
+    private var refusedChildrenPeers = Set<String>()
+    /// The process on the agent's children connection, if one is registered. Tests.
+    func childrenConnectionPID(of agentID: AgentID) async -> pid_t? {
+        await enqueueValue { self.clients.values.first { $0.childrenAgentID == agentID }?.peerPID }
+    }
+    /// Main actor: agents `respawnAgent` is spawning and binding now, which a second respawn leaves alone.
+    @MainActor var respawningAgents = Set<AgentID>()
     /// Main actor: threads agent_spawn is starting now, by the thread that asked (the per-thread cap counts them).
     @MainActor var spawning: [AgentID: Int] = [:]
     @MainActor var readingPeerCheckouts = false
@@ -6113,6 +6121,17 @@ public final class SessionServer: @unchecked Sendable {
             enqueueBashSweep(agentID, scope: scope)
         case .helloChildren(let agentID, let projectScopes):
             guard store.state.agents.contains(where: { $0.id == agentID }), client.agentID == nil else { return }
+            // One pi is the agent's: its connection stays. Another pi's (a stray second process for the
+            // thread) is refused, not let to replace it: each would take the other's place every reconnect,
+            // and each publishes its own child runs over the thread's.
+            if let current = rpcThread(forAgent: agentID)?.session, current.isAlive, let pid = client.peerPID, pid != current.processIdentifier,
+               clients.values.contains(where: { $0 !== client && $0.childrenAgentID == agentID && $0.peerPID == current.processIdentifier }) {
+                if refusedChildrenPeers.insert("\(agentID.rawValue):\(pid)").inserted {
+                    ShepherdLog.warning("children connection for agent \(agentID) refused: process \(pid) is not the pi bound to its thread (\(current.processIdentifier))")
+                }
+                disconnect(client, reason: "not the thread's pi")
+                return
+            }
             for previous in Array(clients.values) where previous !== client && previous.childrenAgentID == agentID {
                 disconnect(previous, reason: "replaced by a newer children connection")
             }
