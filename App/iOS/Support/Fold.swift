@@ -221,3 +221,14 @@ struct DuoStripLabel: View {
         }
     }
 }
+
+/// The Duo's outer display: the boards' column ends where their 100pt strip begins, 15pt before the system's does
+/// (`MobileLayout.duoClosedStripExtra`). A screen takes it itself: the pages of a navigation stack are hosted by UIKit, which a
+/// safe area set on the stack does not reach.
+struct DuoClosedColumn: ViewModifier {
+    @Environment(MobileNavigator.self) private var navigator
+
+    func body(content: Content) -> some View {
+        content.safeAreaPadding(.trailing, navigator.hingeClosed == true ? MobileLayout.duoClosedStripExtra : 0)
+    }
+}

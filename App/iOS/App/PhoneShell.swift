@@ -30,44 +30,30 @@ struct PhoneShell: View {
         TabView(selection: $navigator.tab) {
             Tab("Home", systemImage: "house", value: MobileNavigator.Tab.home) {
                 NavigationStack(path: $navigator.homePath) {
-                    HomeScreen().mobileDestinations()
+                    HomeScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
-                .modifier(DuoClosedColumn())
             }
             .badge(needsYou)
             Tab("Designs", systemImage: "pencil.tip", value: MobileNavigator.Tab.designs) {
                 NavigationStack(path: $navigator.designsPath) {
-                    DesignsScreen().mobileDestinations()
+                    DesignsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
-                .modifier(DuoClosedColumn())
             }
             Tab("Projects", systemImage: "square.stack.3d.up", value: MobileNavigator.Tab.projects) {
                 NavigationStack(path: $navigator.projectsPath) {
-                    ProjectsScreen().mobileDestinations()
+                    ProjectsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
-                .modifier(DuoClosedColumn())
             }
             Tab("Automations", systemImage: SHGlyph.automation.symbolName, value: MobileNavigator.Tab.automations) {
                 NavigationStack(path: $navigator.automationsPath) {
-                    AutomationsScreen().mobileDestinations()
+                    AutomationsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
-                .modifier(DuoClosedColumn())
             }
             Tab("Settings", systemImage: "gearshape", value: MobileNavigator.Tab.settings) {
                 NavigationStack(path: $navigator.settingsPath) {
-                    SettingsScreen().mobileDestinations()
+                    SettingsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
-                .modifier(DuoClosedColumn())
             }
         }
-    }
-}
-
-/// The Duo's outer display: the boards' column ends where their 100pt strip begins, 15pt before the system's does (`MobileLayout.duoClosedStripExtra`).
-private struct DuoClosedColumn: ViewModifier {
-    @Environment(MobileNavigator.self) private var navigator
-
-    func body(content: Content) -> some View {
-        content.safeAreaPadding(.trailing, navigator.hingeClosed == true ? MobileLayout.duoClosedStripExtra : 0)
     }
 }
