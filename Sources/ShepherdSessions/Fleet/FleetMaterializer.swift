@@ -258,6 +258,8 @@ final class FleetMaterializer {
             var damaged = false
             /// Units that must wait for another unit of the same pass (a skill's state, for its files).
             var waiting: [String] = []
+            /// Whether this pass has written something, after which what it read of the source is stale.
+            var wroteInPass = false
             func apply(_ unit: String, retrying: Bool) {
                 guard let winner = store.winner(of: unit), winner.mac != store.mac || observed[unit] != nil else { return }
                 let wanted = Self.hash(of: winner.change)
@@ -269,8 +271,11 @@ final class FleetMaterializer {
                 // A local edit not scanned yet must be an op before it is overwritten.
                 if current != "-", observed[unit] != current { return }
                 // Waiting on what is still the same: nothing has changed that would let the write through.
-                let looked = waitingOn[unit] == nil ? nil : self.waitingInput(wanted, source: source, present: present)
-                if let looked, waitingOn[unit] == looked { return }
+                // A unit written earlier in this pass may be what it waits on, so then it is looked at again once they are.
+                if let before = waitingOn[unit], before == self.waitingInput(wanted, source: source, present: present) {
+                    if wroteInPass, !retrying { waiting.append(unit) }
+                    return
+                }
                 // And a file taken away since the last scan is an op too: the scan and this pass read the source
                 // separately, so a deletion between them looks like a unit that hasn't arrived and would be written back.
                 if current == "-", pending[unit] == nil, let seen = observed[unit], seen != "-" { return }
@@ -294,6 +299,7 @@ final class FleetMaterializer {
                 do {
                     try source.write(unit, target, origin: winner.macName.isEmpty ? "another Mac" : winner.macName)
                     waitingOn[unit] = nil
+                    wroteInPass = true
                     changed = true
                     // A skill file deletion can return before the state write removes the folder.
                     // Keep content writes only; the scan already absorbs deletions that landed.
