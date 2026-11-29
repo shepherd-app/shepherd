@@ -70,12 +70,20 @@ struct PadCommitPopover: View {
                 case .operation:
                     CommitProgress(store: store)
                 }
-                footer(store)
             }
-            .padding(SH.Space.xl)
-            .padding(.bottom, SH.Space.xs)
+            .padding(.horizontal, SH.Space.xl)
+            .padding(.top, SH.Space.xl)
+            .padding(.bottom, SH.Space.l)
         }
         .scrollBounceBehavior(.basedOnSize)
+        // The popover gives up height to the keyboard (typing in the message took it from 444pt to 301), and the form scrolls; the
+        // buttons stay in view under it instead of scrolling out of the popover with the form.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            footer(store)
+                .padding(.horizontal, SH.Space.xl)
+                .padding(.bottom, SH.Space.xl)
+                .background(Color.sh.bgRaised)
+        }
         .frame(width: MobileLayout.commitPopoverWidth)
         .background(Color.sh.bgRaised)
         .task { await store.begin() }

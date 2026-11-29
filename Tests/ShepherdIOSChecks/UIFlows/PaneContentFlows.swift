@@ -141,6 +141,24 @@ final class PaneContentFlows: FlowCase {
         }
     }
 
+    /// Typing in the commit message takes the keyboard's room from the popover (444pt to 301 on an iPad Air), and Cancel and Commit
+    /// scrolled out of it with the form. Checks, not only records: after typing, both buttons are inside the popover and tappable.
+    func testCommitActionsStayReachable() throws {
+        launch("pane-commit", settle: 6, watching: [])
+        guard tapStep("commit-open", button("commit", "Commit\u{2026}"), settle: 2.5) else { return }
+        let popover = app.popovers.firstMatch
+        try XCTSkipUnless(popover.waitForExistence(timeout: 5), "the commit is a sheet here, not a popover")
+        let summary = FlowElement(name: "summary") { $0.textFields["Commit summary"].firstMatch }
+        step("commit-type", settle: 1.5, watching: []) { tap(summary); app.typeText(" now") }
+        dump("commit-type")
+        let frame = popover.frame
+        for label in ["Cancel", "Commit"] {
+            let found = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+            XCTAssertTrue(found.exists && found.isHittable, "\(label) is not tappable after typing (popover \(frame))")
+            XCTAssertTrue(frame.insetBy(dx: -1, dy: -1).contains(found.frame), "\(label) \(found.frame) is outside the popover \(frame)")
+        }
+    }
+
     // MARK: Files
 
     /// A folder opened and closed, then a file opened.
@@ -210,6 +228,19 @@ final class PaneContentFlows: FlowCase {
         tapStep("review-close", button("cancel", "Cancel", "Close"), settle: 2)
         tapStep("merge-open", button("merge", "Merge\u{2026}"), settle: 2)
         tapStep("merge-close", button("cancel", "Cancel", "Close"), settle: 2)
+    }
+
+    /// On the Duo held half open the merge sheet covers the pull request's own column (DuoBookPRMerge), not the left half.
+    func testMergeSheetColumn() throws {
+        try XCTSkipUnless(environment["FLOW_POSE"] == "book", "only the half-open Duo splits the window into columns")
+        launch("forge-pr-merge", settle: 8, watching: [])
+        dump("launched")
+        let title = app.staticTexts["Merge #31"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10), "the merge sheet is not showing")
+        let window = app.windows.firstMatch.frame
+        XCTAssertGreaterThan(title.frame.midX, window.midX, "the merge sheet's title \(title.frame) is over the left half of \(window)")
+        tapStep("merge-close", button("cancel", "Cancel", "Close"), settle: 2)
+        XCTAssertFalse(title.exists, "the merge sheet did not close")
     }
 
     /// The issues list into an issue.
