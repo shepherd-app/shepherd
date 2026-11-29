@@ -125,8 +125,15 @@ final class MobileNavigator {
     /// The columns the layout calls for: where the sidebar overlays, the thread alone, but with no thread chosen the sidebar stays
     /// out (the overview alone offers no way to one); else both. A design takes the whole window either way (iPadDesign; DesignPad/).
     func desiredPadColumns(overlays: Bool) -> NavigationSplitViewVisibility {
-        if padShowsDesign || padShowsForgeWide { return .detailOnly }
+        if padShowsDesign || padShowsForgeWide || padShowsFullReview { return .detailOnly }
         return overlays && (padSelection != nil || !padPath.isEmpty) ? .detailOnly : .all
+    }
+
+    /// The thread's Changes are full screen (iPadReviewSplit, from the pane's Full screen): they take the window, the sidebar out until
+    /// "‹ Thread" (`PadChangesFull`) brings the thread, and the sidebar with it, back.
+    var padShowsFullReview: Bool {
+        guard layout == .pad, sidePane.isOpen, sidePane.tab == .changes, sidePane.arranged == nil, let ref = selectedThread else { return false }
+        return ReviewStores.shared.store(for: ref).padLayout == .full
     }
 
     /// Brings the sidebar's state in line with the window and the side pane. Called as the pane opens or closes, in the same

@@ -134,6 +134,16 @@ final class NavigationFlows: FlowCase {
         }
     }
 
+    /// The thread's Changes full screen: the boards draw no sidebar beside it; "‹ Thread" brings the thread and the sidebar back.
+    func testFullReview() throws {
+        launch("review-full", settle: 6, watching: [])
+        try XCTSkipIf(phoneLayout, "the phone layout has no sidebar")
+        try XCTSkipUnless(environment["FLOW_ORIENTATION"] == "landscape" || environment["FLOW_DEVICE"] == "duo", "the sidebar slides over in portrait")
+        XCTAssertFalse(hideSidebar.find(app).exists && hideSidebar.find(app).isHittable, "the sidebar is beside the full screen review")
+        step("review-back", settle: 2, watching: []) { tap(button("Thread")) }
+        XCTAssertTrue(has(hideSidebar), "the sidebar did not come back with the thread")
+    }
+
     // MARK: Destinations
 
     /// Each destination of the sidebar (the phone's Home list) in turn, and out of it again: New thread and Search are sheets on the
