@@ -48,17 +48,20 @@ enum SubagentValues {
             added: summary.added, removed: summary.removed)
     }
 
-    /// The store's tray as the tray's header and rows draw it.
-    static func tray(_ tray: NativeSubagentTray) -> (summary: SHSubagentTraySummary, rows: [SHSubagentTrayRun]) {
-        let summary = SHSubagentTraySummary(title: tray.title, cells: tray.cells.map(AgentState.init),
-                                            tally: tray.tally.map { SHSubagentTraySummary.Part($0.text, state: $0.phase.map(AgentState.init)) })
-        // Agents lead ("worker"), unless two share a name: then the task leads, the agent under it.
+    /// The tray's header. Reads no row: a row is presented (`trayRow`) as it is built.
+    static func traySummary(_ tray: NativeSubagentTray) -> SHSubagentTraySummary {
+        SHSubagentTraySummary(title: tray.title, cells: tray.cells.map(AgentState.init),
+                              tally: tray.tally.map { SHSubagentTraySummary.Part($0.text, state: $0.phase.map(AgentState.init)) })
+    }
+
+    /// Agents lead ("worker"), unless two share a name: then the task leads, the agent under it.
+    static func trayLeadsByAgent(_ tray: NativeSubagentTray) -> Bool {
         let roles = tray.rows.compactMap(\.role)
-        let byAgent = Set(roles).count == roles.count
-        return (summary, tray.rows.map { trayRow($0, byAgent: byAgent) })
+        return Set(roles).count == roles.count
     }
 
     static func trayRow(_ row: NativeTrayRow, byAgent: Bool = true) -> SHSubagentTrayRun {
+        SHRenderProbe.tick("tray.present")
         let line: SHSubagentTrayRun.Line = switch row.line {
         case .working(let verb, let subject, let live): .working(verb: verb, subject: subject, live: live)
         case .waiting(let text): .waiting(text)

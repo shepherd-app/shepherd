@@ -36,10 +36,12 @@ final class SubagentTrayState {
 }
 
 /// The tray's rows as the dock draws them: the first `shownRows` and "Show N more" for a long
-/// tray, every row once expanded (scrolling past `AppLayout.trayExpandedMaxRows`).
+/// tray, every row once expanded (scrolling past `AppLayout.trayExpandedMaxRows`). An item holds the
+/// store's row; its drawn value (`SubagentPresentation.row`) is made as the row is built, so a
+/// workflow of hundreds of runs presents the rows in view and not every row on every change.
 enum SubagentTrayLayout {
     enum Item: Equatable, Identifiable {
-        case run(SHSubagentTrayRun)
+        case run(NativeTrayRow)
         case more(hidden: Int, expanded: Bool)
 
         var id: String {
@@ -50,7 +52,7 @@ enum SubagentTrayLayout {
         }
     }
 
-    static func items(_ runs: [SHSubagentTrayRun], expanded: Bool) -> [Item] {
+    static func items(_ runs: [NativeTrayRow], expanded: Bool) -> [Item] {
         let shown = NativeSubagentTray.shownRows
         guard runs.count > shown else { return runs.map(Item.run) }
         if expanded { return runs.map(Item.run) + [.more(hidden: 0, expanded: true)] }
@@ -67,27 +69,26 @@ struct SubagentTrayView: View {
     var goalPresent = false
 
     var body: some View {
-        let values = SubagentPresentation.tray(tray)
-        let items = SubagentTrayLayout.items(values.rows, expanded: state.expanded)
-        let byID = Dictionary(runs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let summary = SubagentPresentation.summary(tray)
+        let items = SubagentTrayLayout.items(tray.rows, expanded: state.expanded)
         VStack(spacing: 0) {
-            SHSubagentTray(values.summary, collapsed: state.collapsed,
+            SHSubagentTray(summary, collapsed: state.collapsed,
                            onToggle: { withSHAnimation(.disclosure) { state.collapsed.toggle() } }) {
-                if state.expanded, values.rows.count > AppLayout.trayExpandedMaxRows {
+                if state.expanded, tray.rows.count > AppLayout.trayExpandedMaxRows {
                     // A workflow of hundreds of runs scrolls inside, building only the rows on screen.
                     ScrollView {
-                        LazyVStack(spacing: 0) { list(items.dropLast(), byID) }
+                        LazyVStack(spacing: 0) { list(items.dropLast()) }
                     }
                     .frame(height: CGFloat(AppLayout.trayExpandedMaxRows) * SHSubagentTrayMetrics.pointer.rowHeight)
-                    if let last = items.last { item(last, byID) }
+                    if let last = items.last { item(last) }
                 } else {
-                    VStack(spacing: 0) { list(items[...], byID) }
+                    VStack(spacing: 0) { list(items[...]) }
                 }
             }
             // A goal folds the busywork, but keeps a child's question to its parent visible.
             if goalPresent && state.collapsed {
-                let waiting = values.rows.filter { if case .asked = $0.line { true } else { false } }.map(SubagentTrayLayout.Item.run)
-                list(waiting[...], byID)
+                let waiting = tray.rows.filter { if case .asked = $0.line { true } else { false } }.map(SubagentTrayLayout.Item.run)
+                list(waiting[...])
             }
         }
         .onChange(of: goalPresent, initial: true) { _, present in
@@ -95,17 +96,18 @@ struct SubagentTrayView: View {
         }
     }
 
-    private func list(_ items: ArraySlice<SubagentTrayLayout.Item>, _ byID: [String: ChildRun]) -> some View {
-        ForEach(items) { item($0, byID) }
+    private func list(_ items: ArraySlice<SubagentTrayLayout.Item>) -> some View {
+        ForEach(items) { item($0) }
     }
 
-    @ViewBuilder private func item(_ item: SubagentTrayLayout.Item, _ byID: [String: ChildRun]) -> some View {
+    @ViewBuilder private func item(_ item: SubagentTrayLayout.Item) -> some View {
         // One view per element: a container whatever the item is.
         VStack(spacing: 0) {
             switch item {
-            case .run(let value):
-                if let run = byID[value.id] {
-                    SubagentTrayRow(value: value, run: run, selected: run.runID == actions.inspectedRunID, actions: actions)
+            case .run(let row):
+                // Found as the row is built: the rows in view, not an index of every run per change.
+                if let run = runs.first(where: { $0.id == row.id }) {
+                    SubagentTrayRow(value: SubagentPresentation.row(row), run: run, selected: run.runID == actions.inspectedRunID, actions: actions)
                         .equatable()
                 }
             case .more(let hidden, let expanded):
