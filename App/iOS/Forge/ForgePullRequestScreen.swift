@@ -105,7 +105,7 @@ struct ForgePullRequestContent: View {
                 ToolbarOverflowMenu { menu(store, model) }
             }
         }
-        .modifier(ForgeSheetPresenter(item: sheet, inColumn: layout.isPad && (navigator.padFolded || navigator.hingeClosed != nil), onDismiss: {
+        .modifier(ForgeSheetPresenter(item: sheet, inColumn: navigator.layout == .pad && (navigator.padFolded || navigator.hingeClosed != nil), onDismiss: {
             if let removing {
                 self.removing = nil
                 navigator.present(.search(.delete(removing)))
