@@ -54,7 +54,7 @@ struct PadShell: View {
                                 .accessibilityHidden(true)
                                 .transition(.opacity)
                         }
-                        PadSidebar(overlays: overlays, topInset: proxy.safeAreaInsets.top)
+                        PadSidebar(overlays: overlays, topInset: navigator.hingeClosed == nil ? max(proxy.safeAreaInsets.top, MobileLayout.padSidebarBarTop) : proxy.safeAreaInsets.top)
                             .frame(width: column)
                             .offset(x: shown ? 0 : -(column + SHSidebarMetrics.panelInset * 2))
                             .allowsHitTesting(shown)

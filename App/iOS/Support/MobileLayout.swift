@@ -42,6 +42,15 @@ enum MobileLayout {
     /// thread in portrait (iPadSidebar: the same card).
     static let sidebarWidth: CGFloat = 320
     static let sidebarOverlayWidth: CGFloat = 320
+    /// The iPad boards' status line: their screens start 26pt down (`.gpad-bar{top:26px}`).
+    static let padStatusLine: CGFloat = 26
+    /// Where the iPad sidebar card's top bar starts, in the card (iPadSidebar: its 40pt buttons centred 56pt from the window's top, in the
+    /// 52pt bar, under the card's 8pt inset). The system's status line leaves less on its own.
+    static let padSidebarBarTop: CGFloat = 22
+    /// What the key window's top edge leaves for the system's status line, read as a screen is made.
+    @MainActor static var windowTopInset: CGFloat {
+        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows).first(where: \.isKeyWindow)?.safeAreaInsets.top ?? 0
+    }
     /// iPhone Duo folded shut: the system's bars run down the display's side in a strip 85pt wide, where the DuoClosed boards leave 100
     /// (their column is 366pt of the 466); the screens keep to the boards' column. Open, the boards' strip (96) and the system's agree.
     static let duoClosedStripExtra: CGFloat = 15
