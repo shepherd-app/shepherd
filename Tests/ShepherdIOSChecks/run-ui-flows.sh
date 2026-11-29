@@ -8,7 +8,7 @@
 #   -c <config>      one or more of duo-open, duo-book, duo-closed, ipad-landscape, ipad-portrait, iphone
 #                    (comma separated; default: all but iphone)
 #   -s <scheme>      light, dark or both (default both)
-#   -f <flows>       comma separated test names from UIFlows/*Flows.swift, without "test": LaunchThread, LaunchThreadFirstTime,
+#   -f <flows>       comma separated test names from UIFlows/*Flows.swift, without "test": LaunchThread, LaunchThreadFirstTime, LaunchHome,
 #                    TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, PaneTabsUntouched, Sidebar, Scroll, ComposerMenus,
 #                    or "all" (default: LaunchThread, TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, Sidebar). Another class:
 #                    Class/Name, as NavigationFlows/PoseThread (UIFlows/NavigationFlows.swift: SidebarRepeat, SidebarRepeatHome, Destinations,
