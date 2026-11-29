@@ -13,6 +13,8 @@
 #                    or "all" (default: LaunchThread, TapOpenThread, SidePaneToggle, PaneToggleUntouched, PaneTabs, Sidebar)
 #   -p <products>    Debug-iphonesimulator products of the 'Shepherd iOS' scheme; built here when absent
 #   -o <dir>         where recordings, event logs, reports and contact sheets go (default: a fresh folder under $TMPDIR)
+#   -D <1|3>         the Duo display to record (default: the pose it starts in: closed 1, else 3); a flow that changes the pose is run once per
+#                    display, as one recording runs per device, and analyzes the steps that end on that display
 #   -d <udid>        use this simulator (only with one -c config); it is left booted. Default: devices created for the run and
 #                    deleted afterwards ("Shepherd UI Flows <platform>"); not run when one cannot be created
 #   --report         print findings but exit 0
@@ -22,7 +24,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 root=$PWD
 
-configs="duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait" schemes=both flows="" products="" out="" udid="" report=false
+force_display="" configs="duo-open,duo-book,duo-closed,ipad-landscape,ipad-portrait" schemes=both flows="" products="" out="" udid="" report=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -c) configs=$2; shift 2 ;;
@@ -31,6 +33,7 @@ while [[ $# -gt 0 ]]; do
         -p) products=$2; shift 2 ;;
         -o) out=$2; shift 2 ;;
         -d) udid=$2; shift 2 ;;
+        -D) force_display=$2; shift 2 ;;
         --report) report=true; shift ;;
         -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
         *) sed -n '2,25p' "$0"; exit 64 ;;
@@ -162,6 +165,7 @@ for config in "${configs[@]}"; do
         xcrun simctl spawn "$device" "$work/duopose" -position="$variant" -deviceOrientation=portrait -duration=0 -wait
         sleep 2
         [[ "$variant" == closed ]] && display=1 || display=3
+        [[ -n "$force_display" ]] && display=$force_display
     elif [[ "$variant" == landscape ]]; then
         orientation=landscape
     fi
@@ -179,15 +183,7 @@ for config in "${configs[@]}"; do
         recorder=$!
         for _ in $(seq 1 100); do grep -q "Recording started" "$run/recorder.log" && break; sleep 0.1; done
         python3 -c "import time; print(time.time())" >"$run/recording-start"
-        if [[ "$platform" == duo ]]; then
-            # A flow may change the pose, which moves the app to the other display: that one is recorded too (recording-other.mov).
-            other=$([[ "$display" == 1 ]] && echo 3 || echo 1)
-            xcrun simctl io "$device" recordVideo --codec=h264 --force --display="$other" "$run/recording-other.mov" >"$run/recorder-other.log" 2>&1 &
-            recorder2=$!
-            for _ in $(seq 1 100); do grep -q "Recording started" "$run/recorder-other.log" && break; sleep 0.1; done
-            python3 -c "import time; print(time.time())" >"$run/recording-other-start"
-            pose_watch "$run" "$device" & poser=$!
-        fi
+        [[ "$platform" == duo ]] && { pose_watch "$run" "$device" & poser=$!; }
         env TEST_RUNNER_FLOW_OUT="$run" TEST_RUNNER_FLOW_DEVICE="$platform" TEST_RUNNER_FLOW_POSE="${variant:-default}" \
             TEST_RUNNER_FLOW_SCHEME="$scheme" TEST_RUNNER_FLOW_ORIENTATION="$orientation" \
             xcodebuild test-without-building -project Shepherd.xcodeproj -scheme "Shepherd UI Flows" \
@@ -199,7 +195,6 @@ for config in "${configs[@]}"; do
         kill -INT "$recorder" 2>/dev/null || true
         wait "$recorder" 2>/dev/null || true
         recorder=""
-        [[ -n "$recorder2" ]] && { kill -INT "$recorder2" 2>/dev/null || true; wait "$recorder2" 2>/dev/null || true; recorder2=""; }
         [[ -n "$poser" ]] && { kill "$poser" 2>/dev/null || true; wait "$poser" 2>/dev/null || true; poser=""; }
         grep -E "Test Case .* (passed|failed|skipped)" "$run/xcodebuild.log" | sed -E 's/.*Test Case .-\[ShepherdUIFlows\.([A-Za-z]+) ([A-Za-z]+)\]. (passed|failed|skipped).*/  \2 \3/' || true
         if [[ ! -s "$run/events.json" ]]; then
@@ -227,12 +222,13 @@ PY
         n=0
         while read -r events width; do
             suffix=""; [[ "$events" == "$run/events.json" ]] || suffix="-$n"
-            # The Duo's outer display is 466pt wide, the inner one wider: a step is analyzed on the display its window ends on.
-            movie="$run/recording.mov" started="$run/recording-start"
+            # One recording per device at a time: only the steps whose window ends on the recorded display can be analyzed (the Duo's
+            # outer display is 466pt wide, the inner one wider); a flow that changes the pose is run once per display (-D).
             if [[ "$platform" == duo ]] && [[ ( "$width" -lt 600 && "$display" != 1 ) || ( "$width" -ge 600 && "$display" == 1 ) ]]; then
-                movie="$run/recording-other.mov" started="$run/recording-other-start"
+                echo "not analyzed: steps ending on the ${width}pt-wide display (recording display $display; run with -D to record the other)"
+                n=$((n + 1)); continue
             fi
-            "$analyzer" "$movie" "$events" --start "$(cat "$started")" \
+            "$analyzer" "$run/recording.mov" "$events" --start "$(cat "$run/recording-start")" \
                 --sheets "$run/sheets$suffix" --json "$run/report$suffix.json" </dev/null | tee -a "$run/report.txt" || true
             n=$((n + 1))
         done <<<"$shapes"
