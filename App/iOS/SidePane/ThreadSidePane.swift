@@ -32,6 +32,10 @@ struct ThreadWithSidePane: View {
                     ThreadScreen(ref: ref)
                         .paneWidth(open ? (alone ? 0 : seam?.lowerBound) : nil)
                         .padding(.trailing, open ? seam.map { $0.upperBound - $0.lowerBound } ?? 0 : 0)
+                        // The thread takes its final width at once while the pane slides in or out over the freed room, as the Mac's
+                        // does (`RightPaneSplit`): its text wraps once, never on every frame of the slide. A pane that covers the
+                        // thread (`alone`) fades it instead.
+                        .transaction(value: open) { if !alone { $0.animation = nil } }
                         .opacity(alone ? 0 : 1)
                         .accessibilityHidden(alone)
                     if open {
@@ -43,6 +47,8 @@ struct ThreadWithSidePane: View {
                             .shTransition(.pane, edge: .trailing)
                     }
                 }
+                // The room the pane slides into is the thread's own colour: the navigation stack's backing is black there.
+                .background(Color.sh.bgWindow.ignoresSafeArea())
                 .environment(\.threadTitleMaxWidth, open && !alone ? threadWidth : nil)
                 // The thread's title leads its bar instead of centering across it (iPadThread, DuoOpenSidePane).
                 .toolbarRole(sizeClass == .regular ? .editor : .automatic)
