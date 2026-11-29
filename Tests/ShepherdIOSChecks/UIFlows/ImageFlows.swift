@@ -49,7 +49,10 @@ final class ImageFlows: FlowCase {
         step("open", settle: 2.5, watching: [title]) { press(picture) }
         let close = FlowElement(name: "close") { $0.buttons["Close"].firstMatch }
         guard has(close) else { dump("viewer"); return XCTFail("the viewer did not open") }
-        step("back", settle: 2.5, watching: [title, composer, send]) { press(close) }
+        // The viewer covers the composer and the picture while it is up, so only the header is watched through closing it; once it is gone
+        // the thread must stand exactly as it did.
+        step("back", settle: 2.5, watching: [title]) { press(close) }
+        step("after", settle: 1, watching: [title, composer, send, picture]) {}
     }
 
     /// The thread's own pictures: the sent ones in their bubbles, the agent's, scrolled through and one opened; stepping to the next.
@@ -63,7 +66,8 @@ final class ImageFlows: FlowCase {
             step("open", settle: 2.5, watching: [title]) { press(first) }
             let next = FlowElement(name: "next") { $0.buttons["Next image"].firstMatch }
             if has(next) { step("next", settle: 2, watching: []) { press(next) } }
-            step("back", settle: 2.5, watching: watched) { press(FlowElement(name: "close") { $0.buttons["Close"].firstMatch }) }
+            step("back", settle: 2.5, watching: [title]) { press(FlowElement(name: "close") { $0.buttons["Close"].firstMatch }) }
+            step("after", settle: 1, watching: watched) {}
         }
     }
 }

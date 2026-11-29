@@ -18,7 +18,7 @@ enum ImageFixture {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         return UIGraphicsImageRenderer(size: size, format: format).pngData { context in
-            UIColor(white: 0.97, alpha: 1).setFill()
+            UIColor(red: 0.86, green: 0.92, blue: 1, alpha: 1).setFill()
             context.fill(CGRect(origin: .zero, size: size))
             UIColor.white.setFill()
             context.fill(CGRect(x: 12, y: 12, width: size.width - 24, height: size.height - 24))
@@ -29,7 +29,7 @@ enum ImageFixture {
             context.fill(CGRect(x: 28, y: 72 + size.height * 0.09, width: size.width - 56, height: size.height * 0.07))
             UIColor(white: 0.85, alpha: 1).setFill()
             context.fill(CGRect(x: 28, y: 72 + size.height * 0.19, width: size.width * 0.5, height: 6))
-            UIColor(white: 0.1, alpha: 1).setFill()
+            UIColor.systemBlue.setFill()
             context.fill(CGRect(x: 28, y: size.height - 76, width: size.width - 56, height: 36))
         }
     }
@@ -44,7 +44,7 @@ enum ImageFixture {
             context.fill(CGRect(origin: .zero, size: size))
             UIColor(white: 0.92, alpha: 1).setFill()
             for row in 1..<5 { context.fill(CGRect(x: 40, y: CGFloat(row) * size.height / 5, width: size.width - 80, height: 2)) }
-            UIColor(white: 0.1, alpha: 1).setStroke()
+            UIColor.systemOrange.setStroke()
             let path = UIBezierPath()
             path.lineWidth = 6
             let points: [CGFloat] = [0.8, 0.78, 0.8, 0.65, 0.55, 0.35, 0.42, 0.2]
