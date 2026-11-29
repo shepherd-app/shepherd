@@ -60,7 +60,8 @@ struct HostLastSeenTests {
         #expect(waiting.finished.map(\.ref) == [FleetTests.ref("quiet")])
         let dropped = model(awaiting: false, phase: .disconnected)
         #expect(dropped.running.isEmpty && dropped.recents.allSatisfy(\.offline))
-        // The host's own card still says what the connection is.
-        #expect(waiting.offlineHosts.count == 1)
+        // Nothing says it is offline, or offers Retry, before it has answered.
+        #expect(waiting.offlineHosts.isEmpty && waiting.hosts.map(\.phase) == [.disconnected])
+        #expect(dropped.offlineHosts.count == 1)
     }
 }

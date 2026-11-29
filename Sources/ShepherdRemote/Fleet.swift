@@ -529,7 +529,9 @@ public struct FleetModel: Equatable, Sendable {
                 summary: Self.hostSummary(host, running: running), threads: host.state.agents.count(where: { !host.state.isDesignAgent($0) }),
                 running: running, needsYou: needs, lastSeen: host.phase.isConnected ? nil : host.lastSeen))
         }
-        offlineHosts = self.hosts.filter { !$0.phase.isConnected }
+        // A host that has yet to answer since launch is connecting, not offline: no notice (and no Retry) draws for it, then goes.
+        let awaiting = Set(hosts.filter(\.awaiting).map(\.id))
+        offlineHosts = self.hosts.filter { !$0.phase.isConnected && !awaiting.contains($0.id) }
         hostNames = self.hosts.map(\.name).joined(separator: " · ")
         let live = { (row: FleetAutomationRow) in !row.offline && (row.runStatus == .working || row.runStatus == .blocked) }
         automationsRunning = automations.filter(live)
