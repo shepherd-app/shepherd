@@ -237,13 +237,8 @@ public struct PiHome: Equatable, Sendable {
         try Self.write(Data(Self.markerText.utf8), to: marker, mode: 0o644)
         try Self.write(Data(restoreEnvScript.utf8), to: restoreEnv, mode: 0o644)
         try Self.write(Data(launcherScript.utf8), to: launcher, mode: 0o755)
-        let pem = Self.keychainCertificatesPEM(from: Self.keychainCertificates())
-        if pem.isEmpty {
-            try? files.removeItem(at: keychainCertificatesFile)
-        } else {
-            try Self.write(pem, to: keychainCertificatesFile, mode: 0o644)
-        }
-        return try PiSettingsFile(url: settings).update { settings in
+        refreshKeychainCertificates()
+        return try PiSettingsFile(url: settings).updateTakingTheLockOnlyToWrite { settings in
             var notes: [String] = []
             settings["shellCommandPrefix"] = shellCommandPrefix
             // pi reads skills from `$HOME/.agents/skills` besides its own home; Shepherd's pi reads
@@ -370,6 +365,71 @@ public struct PiHome: Equatable, Sendable {
         return Data(text.utf8)
     }
 
+    /// How often a host reads the trusted roots again. Reading them asks the system's trust service about each
+    /// certificate, which a busy Mac answers slowly, and every thread's start did it.
+    static let trustedRootsInterval: Duration = .seconds(5 * 60)
+    static let trustedRoots = TrustedRoots()
+    /// Where the certificates of the home whose file is `file` are read from; tests count the reads.
+    nonisolated(unsafe) static var readKeychainCertificates: (_ file: URL) -> [(der: Data, denied: Bool)] = { _ in keychainCertificates() }
+
+    /// Makes `keychainCertificatesFile` from the system's trust settings when this process hasn't, or not for `trustedRootsInterval`.
+    /// The first call waits for the file (the launcher reads it); later ones use the file as it is and, once it is old, make a
+    /// fresh one off their path, which the next launch has.
+    func refreshKeychainCertificates() {
+        let file = keychainCertificatesFile
+        Self.trustedRoots.refresh(for: file, interval: Self.trustedRootsInterval) {
+            let pem = Self.keychainCertificatesPEM(from: Self.readKeychainCertificates(file))
+            if pem.isEmpty {
+                try? FileManager.default.removeItem(at: file)
+            } else {
+                try? Self.write(pem, to: file, mode: 0o644)
+            }
+        }
+    }
+
+    /// When each home's `keychainCertificatesFile` was last made from the system's trust settings, in this process.
+    final class TrustedRoots: @unchecked Sendable {
+        private final class Home {
+            let firstRead = NSLock()
+            var last: ContinuousClock.Instant?
+            var refreshing = false
+        }
+
+        private let lock = NSLock()
+        private var homes: [String: Home] = [:]
+
+        func refresh(for file: URL, interval: Duration, now: ContinuousClock.Instant = .now,
+                     later: (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) },
+                     _ make: @escaping @Sendable () -> Void) {
+            let home = lock.withLock { () -> Home in
+                if let known = homes[file.path] { return known }
+                let made = Home()
+                homes[file.path] = made
+                return made
+            }
+            if lock.withLock({ home.last }) == nil {
+                // Whoever is first makes it, and a start that comes meanwhile waits for it.
+                home.firstRead.lock()
+                defer { home.firstRead.unlock() }
+                guard lock.withLock({ home.last }) == nil else { return }
+                make()
+                lock.withLock { home.last = now }
+                return
+            }
+            let due = lock.withLock { () -> Bool in
+                guard !home.refreshing, let last = home.last, last.duration(to: now) >= interval else { return false }
+                home.refreshing = true
+                home.last = now
+                return true
+            }
+            guard due else { return }
+            later { [lock] in
+                make()
+                lock.withLock { home.refreshing = false }
+            }
+        }
+    }
+
     /// Every certificate that carries trust settings in the user or admin domain
     /// (`SecTrustSettingsCopyCertificates`, the domains a person's own or an admin-pushed private
     /// root lands in — never `.system`, Apple's own roots, which Node already ships), with
@@ -449,6 +509,19 @@ struct PiSettingsFile {
     var mode: mode_t = 0o600
     /// proper-lockfile's default: a lock this old is abandoned.
     static let stale: TimeInterval = 10
+
+    /// `update` for a `change` that is a pure function of the settings and usually finds nothing to change (every thread's start
+    /// checks Shepherd's keys): when it finds none in the file as it is, the lock is never taken. Taking it makes and removes a
+    /// folder in pi's home, which the fleet's watcher of that home reads as a change and answers with a scan of everything it syncs.
+    func updateTakingTheLockOnlyToWrite(_ change: (inout [String: Any]) throws -> [String]) throws -> [String] {
+        if let data = try? Data(contentsOf: url), !data.isEmpty,
+           let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var settings = object
+            let notes = try change(&settings)
+            if NSDictionary(dictionary: object).isEqual(to: settings) { return notes }
+        }
+        return try update(change)
+    }
 
     /// Applies `change`, and writes the file only when that changed it. A file that isn't a JSON
     /// object is left as it is. Returns `change`'s notes.

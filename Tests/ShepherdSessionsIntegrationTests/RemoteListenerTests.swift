@@ -461,6 +461,27 @@ struct RemoteListenerTests {
         #expect(returnedAfterClose.current == true, "the stop returned only after the port closed")
     }
 
+    /// The host exits right after `stop`, and exit closes the port: a host's stop never waits for the descriptor's close, which
+    /// an update's drain saw take the whole exit deadline (the old host exited 5 to 6 seconds after it stopped serving).
+    @Test func aStopForAnExitingProcessDoesNotWaitForThePortToClose() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let server = r.server
+        server.remoteListenerExitDeadline = .seconds(60)
+        let stuck = Locked(SessionServer.ListenerClose())
+        await server.queue.testHop { server.remoteListenerClosing = stuck.current }
+        defer {
+            server.queue.async {
+                guard server.remoteListenerClosing === stuck.current else { return }
+                server.remoteListenerClosing = nil
+                stuck.current.markClosed()
+            }
+        }
+        await blocking { server.stop(awaitingRemoteListener: false) }
+        let waiters = await server.queue.testHop { stuck.current.waiters.count }
+        #expect(waiters == 0, "it never waited: the descriptor was still open and the deadline a minute away")
+    }
+
     /// A non-blocking connect to the listener on the loopback address.
     private static func connectInBackground(port: UInt16) throws -> Int32 {
         let fd = socket(AF_INET, SOCK_STREAM, 0)

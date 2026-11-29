@@ -1872,13 +1872,50 @@ public final class SessionServer: @unchecked Sendable {
                     worktrees: { [weak self] in self?.store.state.agents.compactMap { agent in agent.worktreePath.map { (agent.spaceID, $0) } } ?? [] })
                 service.onActive = { [weak self] in self?.fleetSpacesChanged() }
                 service.onListenerNeed = { [weak self] need in self?.fleetListenerNeed?(need) }
-                service.start()
-                announceFleetCapabilities()
+                let begin = { [self] in
+                    service.start()
+                    announceFleetCapabilities()
+                }
+                // The host's first scan of everything the fleet syncs runs on this queue for as long as it takes, and the app's
+                // way in waits behind it: its start is the local listener's to follow (`holdFleetStartUntilListening`).
+                if holdsFleetStart, localAcceptSource == nil { pendingFleetStart = begin } else { begin() }
             } catch {
                 ShepherdLog.error("fleet could not start: \(error)")
             }
         }
     }
+
+    /// For the host's start-up, before `startFleet`: the fleet's own start (its first scan of what it syncs, its links and its
+    /// dispatch, which run on the server queue for as long as they take) waits until the local socket is open, so the app
+    /// finds `host.sock` when the host is ready to serve and not when the fleet has read this Mac. `releaseFleetStart` lets it
+    /// go when the socket will not open.
+    public func holdFleetStartUntilListening() {
+        queue.async { [self] in holdsFleetStart = true }
+    }
+
+    /// Lets a held fleet start go now (a no-op when none is held).
+    public func releaseFleetStart() {
+        queue.async { [self] in runPendingFleetStartOnQueue() }
+    }
+
+    /// Does, off every queue, what the first thread start would wait for (`PiSetup.warmUp`).
+    public func warmThreadStart() {
+        let pi = pi
+        Task.detached(priority: .utility) { pi.warmUp() }
+    }
+
+    /// Tests: whether a fleet start is waiting for the local socket.
+    var fleetStartIsHeld: Bool { queue.sync { pendingFleetStart != nil } }
+
+    private func runPendingFleetStartOnQueue() {
+        holdsFleetStart = false
+        guard let begin = pendingFleetStart else { return }
+        pendingFleetStart = nil
+        begin()
+    }
+
+    private var holdsFleetStart = false
+    private var pendingFleetStart: (() -> Void)?
 
     /// Where this Mac's shared MCP servers are (`~/.config/mcp/mcp.json`). Tests point it at a scratch file.
     public var mcpConfigFile = MCPConfigFile(url: ShepherdPaths.mcpConfigURL())
@@ -2333,8 +2370,9 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Kill every session and close the extension socket. Called when the app
     /// terminates: sessions must not outlive the app. A design deleted within its undo window is
-    /// deleted for good.
-    public func stop() {
+    /// deleted for good. `awaitingRemoteListener` false is for a process that exits right after (the host): its exit closes the
+    /// port, so waiting for the descriptor to close (up to `remoteListenerExitDeadline`) only delays the next host.
+    public func stop(awaitingRemoteListener: Bool = true) {
         apps.stopAll()
         Task { await projects.stopMCP() }
         lifecycleLock.lock()
@@ -2347,7 +2385,7 @@ public final class SessionServer: @unchecked Sendable {
         // Keep ownership until cleanup is over; a rejected instance cleans up nothing.
         if owned { designs.removeLeftovers() }
         queue.sync { releaseOwnershipOnQueue() }
-        awaitRemoteListenerClosed(within: remoteListenerExitDeadline)
+        if awaitingRemoteListener { awaitRemoteListenerClosed(within: remoteListenerExitDeadline) }
     }
 
     // MARK: - Lifecycle (server queue)
@@ -2688,6 +2726,7 @@ public final class SessionServer: @unchecked Sendable {
         // A stopped host holds no links and watches no files: its fleet ends with it.
         fleet?.stop()
         fleet = nil
+        pendingFleetStart = nil
         fleetRepoFinder.value = nil
         instructions.onChange = nil
         isStarted = false
@@ -3407,6 +3446,8 @@ public final class SessionServer: @unchecked Sendable {
         localSocketPath = path
         source.activate()
         ShepherdLog.info("local listener on \(path)")
+        // Behind whoever is already waiting to be accepted.
+        if pendingFleetStart != nil { queue.async { [self] in runPendingFleetStartOnQueue() } }
     }
 
     /// Drops the app's connections over `host.sock` and keeps listening, as a broken link does

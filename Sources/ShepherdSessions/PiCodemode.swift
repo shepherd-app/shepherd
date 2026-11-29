@@ -34,7 +34,7 @@ extension PiHome {
     /// Written under Pi's settings lock before an agent starts, never into a project's files.
     /// Pi's trusted-project merge resolves codemode.enabled before the extension registers it.
     public func configureCodemode(_ enabled: Bool) throws {
-        let notes = try PiSettingsFile(url: settings).update { settings in
+        let notes = try PiSettingsFile(url: settings).updateTakingTheLockOnlyToWrite { settings in
             settings = try PiCodemode.setting(enabled, in: settings)
             return []
         }
