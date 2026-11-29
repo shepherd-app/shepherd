@@ -136,6 +136,12 @@ final class MobileNavigator {
         return ReviewStores.shared.store(for: ref).padLayout == .full
     }
 
+    /// The detail's first pushed screen beside the sidebar has no Back (`PadShell`), and the screens that draw their own column bar
+    /// (`PadColumnBar`) have nothing for the system's bar to hold: it goes, and the bar sits where the boards draw it (iPadFleet, iPadInbox).
+    var padBarHidden: Bool {
+        layout == .pad && hingeClosed == nil && padColumns != .detailOnly && !padSidebarOverlays && padSelection == nil && padPath.count <= 1
+    }
+
     /// Brings the sidebar's state in line with the window and the side pane. Called as the pane opens or closes, in the same
     /// transaction, so the sidebar steps aside in the same animation the pane opens in: left to a later pass, the first one drew
     /// the sidebar as an overlay with its scrim, and the second slid it away (a flash on the side pane's button).

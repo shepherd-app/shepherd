@@ -538,6 +538,7 @@ struct PadColumnBar<Actions: View>: View {
     /// The detail's bar sits further in than the list's.
     var inset = MobileLayout.settingsPadBarInset
     @ViewBuilder let actions: () -> Actions
+    @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
         HStack(spacing: SH.Space.m + SH.Space.xxs) {
@@ -561,6 +562,8 @@ struct PadColumnBar<Actions: View>: View {
         .padding(.leading, inset)
         .padding(.trailing, SH.Space.xl)
         .frame(minHeight: MobileLayout.settingsPadBarHeight)
+        // Beside the sidebar, as the screen the sidebar opened, the column's own bar is the screen's head (`MobileNavigator.padBarHidden`).
+        .toolbar(navigator.padBarHidden ? .hidden : .automatic, for: .navigationBar)
     }
 }
 
