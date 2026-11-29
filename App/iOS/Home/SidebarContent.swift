@@ -14,8 +14,11 @@ struct SidebarContent: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
+    @Environment(\.shSidebarRoomy) private var roomy
 
     var body: some View {
+        // The iPad's rows sit further in than the Duo's and the phone's (iPadSidebar: 282pt of the card's 304).
+        let inset = roomy ? SHSidebarMetrics.padListInset : SHSidebarMetrics.listInset
         let sidebar = SidebarThreads.of(hosts)
         let designs = PadDesigns.of(hosts)
         let automations = AutomationsStore.of(hosts)
@@ -62,14 +65,14 @@ struct SidebarContent: View {
                 }
             }
             .padding(.vertical, SHSidebarMetrics.destinationsPadding)
-            .padding(.horizontal, SHSidebarMetrics.listInset)
+            .padding(.horizontal, inset)
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(listing.items) { item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone)
                         .equatable()
                 }
             }
-            .padding(.horizontal, SHSidebarMetrics.listInset)
+            .padding(.horizontal, inset)
             .padding(.bottom, SH.Space.m)
         }
         // Automations' unread dots and paused triggers, read while their rows show.

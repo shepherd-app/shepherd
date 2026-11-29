@@ -110,7 +110,8 @@ struct ThreadScreen: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if inlineTitle {
                 HStack(spacing: SH.Space.m) {
-                    if sidebarHidden { PadSidebarButton() }
+                    // It fades in as the sidebar leaves and is gone at once as it returns, so it does not ghost over the title that slides into its place.
+                            if sidebarHidden { PadSidebarButton().transition(.asymmetric(insertion: .opacity, removal: .identity)) }
                     title
                 }
                 .padding(.horizontal, MobileLayout.padThreadGutter)
@@ -139,14 +140,16 @@ struct ThreadScreen: View {
         .toolbar {
             // A thread kept mounted behind the selected one adds nothing to the bar.
             if detailActive {
-                if sidebarHidden, !inlineTitle {
-                    ToolbarItem(placement: .topBarLeading) { PadSidebarButton(inBar: true) }
-                }
                 if !inlineTitle {
                     ToolbarItem(placement: .principal) { Group {
                         // Beside the side pane, the title keeps to the thread's column (`ThreadWithSidePane`), and the column's own
                         // buttons end its row (iPadReview, iPadThread) instead of sitting at the window's edge above the pane.
                         HStack(spacing: SH.Space.m) {
+                            // Show sidebar leads the title in the one bar item, so the sidebar's coming and going moves the title with the
+                            // window's own animation; a bar item of its own was laid out by UIKit on its own timing, and the title
+                            // overshot its place by up to 10pt as the sidebar slid.
+                            // It fades in as the sidebar leaves and is gone at once as it returns, so it does not ghost over the title that slides into its place.
+                            if sidebarHidden { PadSidebarButton().transition(.asymmetric(insertion: .opacity, removal: .identity)) }
                             title
                             if besidePane, agent != nil {
                                 Spacer(minLength: SH.Space.m)

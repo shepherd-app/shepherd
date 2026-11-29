@@ -83,9 +83,19 @@ private struct HingeWatch: ViewModifier {
 /// redrawn: the thread shifted as it opened. Starting from what the last launch saw keeps the first frame the final one. Keyed by
 /// the hardware, so a backup restored onto another device cannot make it a Duo.
 enum HingeMemory {
+    /// What the last launch saw, else, on the very first launch, what the display's shape says: the Duo's two displays are 466x678pt (shut)
+    /// and 951x669pt (open), shapes no other device has, so the hinge is known in the first frame rather than a moment after it.
     static var last: Bool? {
-        get { UserDefaults.standard.object(forKey: key) as? Bool }
+        get { UserDefaults.standard.object(forKey: key) as? Bool ?? shapeGuess }
         set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+
+    private static var shapeGuess: Bool? {
+        let size = UIScreen.main.bounds.size
+        let (short, long) = (min(size.width, size.height).rounded(), max(size.width, size.height).rounded())
+        if (short, long) == (466, 678) { return true }
+        if (short, long) == (669, 951) { return false }
+        return nil
     }
 
     /// FIXTURE_HINGE_MEMORY=forget (the screenshot and UI-flow harnesses) starts as a first launch does.
@@ -209,5 +219,16 @@ struct DuoStripLabel: View {
         } else {
             Label(title, systemImage: systemImage)
         }
+    }
+}
+
+/// The Duo's outer display: the boards' column ends where their 100pt strip begins, 15pt before the system's does
+/// (`MobileLayout.duoClosedStripExtra`). A screen takes it itself: the pages of a navigation stack are hosted by UIKit, which a
+/// safe area set on the stack does not reach.
+struct DuoClosedColumn: ViewModifier {
+    @Environment(MobileNavigator.self) private var navigator
+
+    func body(content: Content) -> some View {
+        content.safeAreaPadding(.trailing, navigator.hingeClosed == true ? MobileLayout.duoClosedStripExtra : 0)
     }
 }

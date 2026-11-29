@@ -16,6 +16,7 @@ import ShepherdUI
 //   FIXTURE_FRAME_WIDTH  the app's window width in points, as Split View and Slide Over give it (compact below 600)
 //   FIXTURE_FRAME_EDGE   leading or trailing: the side of the scene that window takes (default: centred)
 //   FIXTURE_AUTOPILOT    pane:<count>:<interval>:<first delay>: the app toggles its thread's side pane itself (UI flows), logging to FIXTURE_AUTOPILOT_LOG
+//   FIXTURE_AUTOPILOT    width:<count>:<interval>:<first delay> with FIXTURE_AUTOPILOT_WIDTHS: the framed window (FIXTURE_FRAME_WIDTH) takes each width in turn
 //   FIXTURE_HINGE_MEMORY "forget": the app starts as on a first launch, not knowing the hinge (UI flows; Support/Fold.swift)
 // A screen may open more windows (`FixtureWindows.open`); windows left from an earlier run close.
 // It prints "FIXTURE READY <screen>" once the screen has settled, and
@@ -100,19 +101,36 @@ private struct FramedWindow: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ view: Anchor, context: Context) {}
+    /// A new width is the window dragged to another size, as Split View and Slide Over do: UIKit turns the window's content to it
+    /// (`FIXTURE_AUTOPILOT=width:…`).
+    func updateUIView(_ view: Anchor, context: Context) { view.resize(to: width) }
 
     final class Anchor: UIView {
         var app: MobileApp?
         var width: CGFloat = 0
         private var window_: UIWindow?
+        private var host: UIHostingController<AnyView>?
+
+        func resize(to new: CGFloat) {
+            guard new != width, let framed = window_, let scene = framed.windowScene, let host else { width = new; return }
+            width = new
+            if Double(ProcessInfo.processInfo.environment["FIXTURE_FRAME_WIDTH"] ?? "") != nil {
+                host.traitOverrides.horizontalSizeClass = new < 600 ? .compact : .regular
+            }
+            let target = frame(in: scene)
+            UIView.animate(withDuration: 0.35, delay: 0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+                framed.frame = target
+                framed.layoutIfNeeded()
+            }
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
             guard window_ == nil, let scene = window?.windowScene, let app else { return }
             let framed = UIWindow(windowScene: scene)
             framed.frame = frame(in: scene)
-            let host = UIHostingController(rootView: MobileRoot(app: app).environment(\.scenePhase, .active))
+            let host = UIHostingController(rootView: AnyView(MobileRoot(app: app).environment(\.scenePhase, .active)))
+            self.host = host
             // Split View and Slide Over's narrow windows are compact; a framed window keeps the scene's class unless told.
             if Double(ProcessInfo.processInfo.environment["FIXTURE_FRAME_WIDTH"] ?? "") != nil {
                 host.traitOverrides.horizontalSizeClass = width < 600 ? .compact : .regular
@@ -323,6 +341,7 @@ final class FixtureRunner {
     ///   pane:<count>:<interval>:<first delay>   opens and closes the pane
     ///   tabs:<count>:<interval>:<first delay>   opens it, then shows each tab in turn
     private func autopilot(_ app: MobileApp) async {
+        // width:<count>:<interval>:<first delay>, the widths cycling through FIXTURE_AUTOPILOT_WIDTHS (comma separated points)
         let plan = (environment["FIXTURE_AUTOPILOT"] ?? "").split(separator: ":").map(String.init)
         guard plan.count == 4, let count = Int(plan[1]), let interval = Double(plan[2]), let first = Double(plan[3]),
               let path = environment["FIXTURE_AUTOPILOT_LOG"] else { return }
@@ -343,6 +362,15 @@ final class FixtureRunner {
             for _ in 0..<count {
                 withSHAnimation(.pane) { pane.isOpen.toggle() }
                 log(pane.isOpen ? "open" : "closed")
+                try? await Task.sleep(for: .seconds(interval))
+            }
+        case "width":
+            let widths = (environment["FIXTURE_AUTOPILOT_WIDTHS"] ?? "").split(separator: ",").compactMap { Double($0) }
+            guard !widths.isEmpty else { return }
+            for index in 0..<count {
+                let width = widths[index % widths.count]
+                FixtureWindows.shared.frameWidth = CGFloat(width)
+                log("\(Int(width))")
                 try? await Task.sleep(for: .seconds(interval))
             }
         case "tabs":
