@@ -440,6 +440,7 @@ for window in windows {
     // Watched elements.
     var elementReports: [[String: Any]] = []
     var firstContent = Double.infinity
+    let flatFrames = Set(inside.filter { flatShare($0.points) > 0.985 }.map(\.pts))
     for watch in window.step.watches {
         guard let rect = watch.after ?? watch.before, let spec = specs.first(where: { $0.key == "\(window.index)/\(watch.name)" }) else { continue }
         // The template is the settled frame's pixels.
@@ -558,7 +559,11 @@ for window in windows {
             one["lostFrames"] = lost
             if issues > 0 { flagged.append(t0) }
         }
-        if let f = firstFound { firstContent = min(firstContent, f.pts); if f.pts > t0 { one["firstSeenMs"] = (f.pts - t0) * 1000 } }
+        if let f = firstFound { if f.pts > t0 { one["firstSeenMs"] = (f.pts - t0) * 1000 } }
+        // Content is drawn from the first frame that has the element and is not one flat colour: the system fades a launch in over a
+        // few frames, and a faint composer on a dark window is within the flat test's 4 levels until it is half in, where the template
+        // (a dark circle) matches the bare background and would start the launch's "drawn" clock a few frames early.
+        if let f = distance.first(where: { $0.d != nil && !flatFrames.contains($0.pts) }) { firstContent = min(firstContent, f.pts) }
         elementReports.append(one)
         if notes.isEmpty { lines.append("\(head): ok, in place by +\(fmt(settledBy)) ms") } else { lines.append("\(head): " + notes.joined(separator: "; ")) }
         findings += issues
