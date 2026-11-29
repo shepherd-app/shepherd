@@ -15,10 +15,7 @@ extension MobileLayout {
     static let captureThumbnailPixels: CGFloat = 1200
 }
 
-extension EnvironmentValues {
-    /// The thread's images, for a capture card's contact sheet; nil where the host serves none.
-    @Entry var threadImages: NativeThreadImages? = nil
-}
+// The capture card reads `threadImages` (declared in ThreadImages.swift) for its contact sheet.
 
 /// The head of a capture's bubble: the contact sheet, then its label.
 struct CaptureCardHead: View {

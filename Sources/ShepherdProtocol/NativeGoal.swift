@@ -59,7 +59,7 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
     }
     public var metaLabel: String {
         switch state {
-        case .paused: "paused by you · the clock stops"
+        case .paused: "by you · " + tokenLabel
         case .needsYou: shortLabel(reason?.lowercased()) ?? "waiting for your input"
         case .checking: shortLabel(reason) ?? "checking · commands unavailable"
         case .met: tokenLabel + (confirmedByUser == true ? "" : shortLabel(summary).map { " · " + $0 } ?? "")

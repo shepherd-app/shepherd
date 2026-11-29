@@ -1247,7 +1247,7 @@
       ],
       "hello": [
         "{\"clientName\":\"Alex's MacBook \\\"Pro\\\"\",\"id\":2,\"protocolVersion\":99,\"token\":\"\",\"type\":\"hello\"}\n",
-        "{\"capabilities\":[\"native.revisions.v1\",\"native.fleetDigest.v1\",\"files.v1\",\"push.notifications.v1\",\"native.checkpointRecovery.v1\",\"logicalProjects.result.v1\",\"browser.tabs.v1\",\"browser.show.v1\",\"logicalProjects.publications.v1\",\"logicalProjects.worker.v1\",\"logicalProjects.placement.v1\",\"logicalProjectRuntime.v1\",\"logicalProjects.execution.v1\",\"native.queue.v1\",\"native.startup-dialogs.v1\",\"thinking.levels.v1\",\"design.systems.v1\",\"designs.v1\",\"browser.tunnel.v1\",\"browser.drive.v1\",\"projects.v2\",\"designRelay.v2\",\"appRelay.v1\",\"apps.v2\",\"fleet.move.view.v1\"],\"clientName\":\"Mac\",\"id\":9,\"protocolVersion\":1,\"token\":\"t\",\"type\":\"hello\"}\n"
+        "{\"capabilities\":[\"native.revisions.v1\",\"native.fleetDigest.v1\",\"files.v1\",\"push.notifications.v1\",\"native.checkpointRecovery.v1\",\"logicalProjects.result.v1\",\"browser.tabs.v1\",\"browser.show.v1\",\"logicalProjects.publications.v1\",\"logicalProjects.worker.v1\",\"logicalProjects.placement.v1\",\"logicalProjectRuntime.v1\",\"logicalProjects.execution.v1\",\"native.queue.v1\",\"native.startup-dialogs.v1\",\"thinking.levels.v1\",\"design.systems.v1\",\"designs.v1\",\"browser.tunnel.v1\",\"browser.drive.v1\",\"projects.v2\",\"designRelay.v2\",\"appRelay.v1\",\"apps.v2\",\"fleet.move.view.v1\",\"terminal.flow.v1\"],\"clientName\":\"Mac\",\"id\":9,\"protocolVersion\":1,\"token\":\"t\",\"type\":\"hello\"}\n"
       ],
       "hooks": [
         "{\"id\":29,\"request\":{\"setOn\":{\"hash\":\"ab12\",\"on\":false}},\"type\":\"hooks\"}\n",
@@ -1538,6 +1538,10 @@
         "{\"id\":1,\"request\":{\"addAll\":{}},\"type\":\"suggestions\"}\n",
         "{\"id\":1,\"request\":{\"dismiss\":{\"id\":\"00000000-0000-0000-0000-00000000000A\"}},\"type\":\"suggestions\"}\n",
         "{\"id\":1,\"request\":{\"undo\":{\"id\":\"00000000-0000-0000-0000-00000000000A\"}},\"type\":\"suggestions\"}\n"
+      ],
+      "terminalFlow": [
+        "{\"paused\":true,\"sessionID\":\"session\",\"type\":\"terminalFlow\"}\n",
+        "{\"paused\":false,\"sessionID\":\"session\",\"type\":\"terminalFlow\"}\n"
       ],
       "tunnel": [
         "{\"frame\":{\"open\":{\"agentID\":\"agent\",\"port\":5173,\"tunnel\":7}},\"type\":\"tunnel\"}\n",
