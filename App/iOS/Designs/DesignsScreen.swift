@@ -25,10 +25,13 @@ struct DesignsScreen: View {
                     .accessibilityAddTraits(.isHeader)
                 DesignActionBanners()
                 if !model.available {
-                    SHEmptyState(Text("No designs here"), message: RemoteHostClient.designsRefusal, showsMark: false)
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, SH.Space.xxxl)
-                } else if model.tiles.isEmpty && model.systems.isEmpty {
+                    // While a host is still connecting the screen has nothing to say yet: its refusal would flash by.
+                    if !hosts.hosts.contains(where: { $0.phase == .connecting }) {
+                        SHEmptyState(Text("No designs here"), message: RemoteHostClient.designsRefusal, showsMark: false)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, SH.Space.xxxl)
+                    }
+                } else if model.listed && model.tiles.isEmpty && model.systems.isEmpty {
                     SHEmptyState(Text("No designs yet"), message: "Start one with New design; its boards show here.", showsMark: false)
                         .frame(maxWidth: .infinity)
                         .padding(.top, SH.Space.xxxl)

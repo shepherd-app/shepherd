@@ -82,7 +82,7 @@ extension MobileLayout {
     /// The phone's editor: mono 13 on 21pt lines.
     static let instructionsPhoneTextSize: CGFloat = 13
     static let instructionsPhoneLineHeight: CGFloat = 21
-    static let instructionsPhoneGutter: CGFloat = 28
+    static let instructionsPhoneGutter: CGFloat = 40
     /// The iPad's editor: mono 14 on 26pt lines.
     static let instructionsPadTextSize: CGFloat = 14
     static let instructionsPadLineHeight: CGFloat = 26
@@ -91,6 +91,8 @@ extension MobileLayout {
     static let instructionsNumberSize: CGFloat = 10.5
     /// Between the numbers and the text, and after the text.
     static let instructionsGutterGap: CGFloat = SH.Space.m
+    /// The phone's text starts 52pt in (MobileInstructionsEdit: a 16pt margin, the 24pt line numbers, 12 between) and keeps 16 at the end.
+    static let instructionsPhoneGutterGap: CGFloat = SH.Space.xl
     /// Above the first line and below the last.
     static let instructionsEditorInset: CGFloat = SH.Space.m + SH.Space.xxs
     /// Dynamic Type grows the editor's text this far, so a line still holds a sentence.

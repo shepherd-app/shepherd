@@ -56,6 +56,8 @@ public struct RemoteDesignsModel: Equatable, Sendable {
     public var systems: [RemoteDesignSystemRow] = []
     /// Some connected host serves designs (`designs.v1`): the Designs row and search's section show.
     public var available = false
+    /// Some serving host has listed its designs: before that the screen has nothing to say about there being none.
+    public var listed = false
 
     public init() {}
 
@@ -89,6 +91,7 @@ public struct RemoteDesignsModel: Equatable, Sendable {
     /// Designs most recently changed first across hosts, then each host's systems in order.
     public init(hosts: [Host], now: Date) {
         available = !hosts.isEmpty
+        listed = hosts.contains { $0.listing != nil }
         let tags = hosts.count > 1
         var tiles: [(tile: RemoteDesignTile, at: Double, order: Int)] = []
         for host in hosts {

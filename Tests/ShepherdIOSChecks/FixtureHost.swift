@@ -138,6 +138,8 @@ final class FixtureHost: @unchecked Sendable {
     private func mutation(_ kind: String) {
         note(kind)
         print("FIXTURE MUTATION \(data.name) \(kind)")
+        // UI flows tap switches and buttons that change things: the host refuses (its reply follows), and the app stays up.
+        if ProcessInfo.processInfo.environment["FIXTURE_FLOWS"] == "1" { return }
         FixtureCheck.fail("\(data.name) requested mutation \(kind)")
     }
 
