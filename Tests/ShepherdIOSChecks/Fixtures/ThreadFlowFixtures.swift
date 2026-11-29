@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -44,6 +45,8 @@ final class ThreadFlowHost: @unchecked Sendable {
     private let lock = NSLock()
     private var snapshot: NativeThreadSnapshot
     private var generation = 0
+    /// The pictures a send carried, by the id the saved message names them with (`images(for:)`): what the host serves back.
+    private var held: [String: Data] = [:]
     /// What a delete took out, kept for its Undo (`restore`).
     private var deleted: [UUID: (message: NativeQueuedMessage, index: Int)] = [:]
 
@@ -68,6 +71,10 @@ final class ThreadFlowHost: @unchecked Sendable {
                            "google/gemini-2.5-pro"]
         hosts[0].accepts = { request in host.accept(request) }
         hosts[0].reply = { request in
+            // A picture this host kept from a send is served from here; the others are the base host's.
+            if case .nativeThread(_, let target, .image(_, let imageID, _)) = request, target == agent, host.picture(imageID) != nil {
+                return ImageFixture.serve(request, held: { host.picture($0) })
+            }
             guard case .nativeThread(let id, let target, .snapshot(_, _, let after)) = request, target == agent else { return earlier?(request) }
             let value = host.current()
             if after == value.revision {
@@ -79,6 +86,8 @@ final class ThreadFlowHost: @unchecked Sendable {
     }
 
     func current() -> NativeThreadSnapshot { lock.withLock { snapshot } }
+
+    func picture(_ id: String) -> Data? { lock.withLock { held[id] } }
 
     private func accepted(_ id: Int, _ operation: UUID) -> RemoteReply { .nativeThread(id: id, result: .accepted(operationID: operation)) }
 
@@ -136,7 +145,15 @@ final class ThreadFlowHost: @unchecked Sendable {
             }
             return
         }
-        let message = FixtureData.user("u-\(operation.uuidString.prefix(8))", text, at: now())
+        var message = FixtureData.user("u-\(operation.uuidString.prefix(8))", text, at: now())
+        // The host saves a message's pictures and names them (id, type, size), as pi's does; they are served back by id.
+        for (index, image) in images.enumerated() {
+            let id = "u-\(operation.uuidString.prefix(8))|\(index)|0123456789abcdef"
+            let size = UIImage(data: image.data)?.size ?? .zero
+            lock.withLock { held[id] = image.data }
+            message.blocks.insert(NativeThreadBlock(kind: .unsupportedImage, text: "[Image]", imageID: id, mimeType: image.mimeType,
+                                                    width: Int(size.width), height: Int(size.height), byteCount: image.data.count), at: index)
+        }
         change { $0.messages.append(message) }
         if streams { stream(after: 0.4) }
     }

@@ -404,7 +404,8 @@ struct ThreadComposer: View {
 
     private func attachmentChips(_ state: ComposerState) -> some View {
         ForEach(state.attachments) { attachment in
-            SHAttachmentChip(attachment.image.name ?? "Image", thumbnail: attachment.thumbnail) { state.remove(attachment.id) }
+            SHAttachmentChip(attachment.image.name ?? "Image", thumbnail: attachment.thumbnail,
+                             detail: ByteCountFormatter.string(fromByteCount: Int64(attachment.image.data.count), countStyle: .file)) { state.remove(attachment.id) }
         }
     }
 
