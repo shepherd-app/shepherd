@@ -230,10 +230,18 @@ final class SettingsDesignFlows: FlowCase {
 
     /// Writes "<label> drawn/total" to tiles.log: how many Designs tiles show a picture (not one flat colour) now.
     func reportTiles(_ label: String) {
-        let screenshot = app.screenshot().image
+        // The Duo has two displays: app.screenshot() of its window comes back black there, so the screen the window is on is the one whose
+        // picture is the window's size (every other device has the one).
+        let window = app.windows.firstMatch.frame
+        let screens = XCUIScreen.screens.map { $0.screenshot().image }
+        let screenshot = screens.first { abs($0.size.width - window.width) < 2 && abs($0.size.height - window.height) < 2 } ?? app.screenshot().image
         guard let cg = screenshot.cgImage else { return }
         let scale = CGFloat(cg.width) / app.windows.firstMatch.frame.width
+        // The pad fixture's "Settings redesign" has no board to draw (its tile is rightly empty); each tile is once, the list is in the tree twice.
+        var seen = Set<String>()
         let tiles = app.buttons.allElementsBoundByIndex.filter { $0.exists && $0.frame.width > 120 && $0.frame.height > 150 && $0.label.contains(",") }
+            .filter { phone || !$0.label.hasPrefix("Settings redesign") }
+            .filter { seen.insert("\($0.label)\($0.frame)").inserted }
         var drawn = 0, total = 0
         for tile in tiles {
             let frame = tile.frame
@@ -246,6 +254,7 @@ final class SettingsDesignFlows: FlowCase {
         let file = out.appendingPathComponent("tiles.log")
         if let handle = try? FileHandle(forWritingTo: file) { handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close() }
         else { try? line.write(to: file, atomically: true, encoding: .utf8) }
+        XCTAssertGreaterThan(total, 0, "no Designs tile was found to look at")
         XCTAssertEqual(drawn, total, "\(total - drawn) of \(total) Designs tiles drew nothing")
     }
 
