@@ -289,7 +289,7 @@ public struct SHGoalPill: View {
     let state: SHGoalState
     let time: String
     let size: SHGoalSize
-    @ScaledMetric(relativeTo: .body) private var dynamicScale = 1
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     let clockStart: Date?
     /// The note after the state ("71k tokens"), on the same line and the same words.
@@ -317,17 +317,17 @@ public struct SHGoalPill: View {
     /// The boards' `.gh`: the state, its clock and its note as plain words, "Working, 6m 40s · 71k tokens",
     /// with no pill round them. Only a state that waits on the person takes the attention color.
     private func pill(time: String) -> some View {
-        let note = meta.isEmpty ? "" : " · " + meta
-        let line = state.spokenText(time: time) + note
-        let width = (state.offersPause ? SHGoalState.checking.spokenText(time: time) : state.spokenText(time: time)) + note
-        return Text(width)
-            .hidden()
+        let line = state.spokenText(time: time) + (meta.isEmpty ? "" : " · " + meta)
+        // Working reserves Checking's width, so the actions that follow the line on touch stay put when a check starts.
+        let longest = (state.offersPause ? SHGoalState.checking.spokenText(time: time) : state.spokenText(time: time))
+            + (meta.isEmpty ? "" : " · " + meta)
+        return Text(longest).hidden()
             .overlay(alignment: .leading) { Text(line).shShimmer(active: state == .checking) }
             .font(.shSans(size.labelFont)).monospacedDigit()
             .foregroundStyle(state == .needsYou ? state.color : Color.sh.textSecondary)
-            .lineLimit(meta.isEmpty ? 1 : nil)
+            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
             .truncationMode(.tail)
-            .fixedSize(horizontal: meta.isEmpty, vertical: !meta.isEmpty)
+            .fixedSize(horizontal: meta.isEmpty, vertical: typeSize.isAccessibilitySize)
             .help(meta.isEmpty ? "" : line)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(line)
