@@ -20,7 +20,7 @@ struct FilesTabHiddenPollingTests {
         var value: Int { lock.lock(); defer { lock.unlock() }; return n }
     }
 
-    @Observable @MainActor private final class Shown { var active = false }
+    @Observable @MainActor final class Shown { var active = false }
 
     private struct Pane: View {
         let vm: ShepherdViewModel
@@ -68,7 +68,7 @@ struct FilesTabHiddenPollingTests {
 
         // Shown: an immediate check finds the newer text, holds it as the conflict and keeps the edit and selection.
         shown.active = true
-        try await eventuallyOnMain("the reveal's check", timeout: AppLayout.Files.diskCheckInterval.seconds - 0.5) {
+        try await eventuallyOnMain("the reveal's check", timeout: AppLayout.Files.diskCheckInterval - .milliseconds(500)) {
             window.layout()
             return model.edits[file.path]?.conflict == "one\ntheirs\n"
         }
