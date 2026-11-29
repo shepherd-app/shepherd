@@ -47,7 +47,7 @@ struct ThreadWithSidePane: View {
                             .shTransition(.pane, edge: .trailing)
                     }
                 }
-                // The room the pane slides into is the thread's own colour, not the window's behind it.
+                // The room the pane slides into is the thread's own colour: the navigation stack's backing is black there.
                 .background(Color.sh.bgWindow.ignoresSafeArea())
                 .environment(\.threadTitleMaxWidth, open && !alone ? threadWidth : nil)
                 // The thread's title leads its bar instead of centering across it (iPadThread, DuoOpenSidePane).

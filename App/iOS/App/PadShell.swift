@@ -64,6 +64,8 @@ struct PadShell: View {
                             .allowsHitTesting(shown)
                             .accessibilityHidden(!shown)
                     }
+                    // The detail is narrower than the window now (its offset takes the rest): the base still fills all of it.
+                    .frame(width: proxy.size.width, alignment: .leading)
                     .background(Color.sh.bgBase)
                     .shAnimation(.pane, value: shown)
                 }
