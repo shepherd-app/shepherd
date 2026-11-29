@@ -85,6 +85,8 @@ public struct MessageSpec: Hashable, Sendable {
         .stateFetch: MessageSpec(.authenticated),
         .attach: MessageSpec(.authenticated),
         .detach: MessageSpec(.authenticated),
+        .terminalFlow: MessageSpec(.localOnly(refusal: "Only this Mac's own app paces its terminals."),
+                                   requires: .negotiated(.terminalFlow, "This host doesn't pace terminals for the app.")),
         .input: MessageSpec(.authenticated),
         .resize: MessageSpec(.authenticated),
         .paste: MessageSpec(.authenticated),

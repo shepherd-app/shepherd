@@ -53,4 +53,88 @@ struct TerminalParserAcknowledgementTests {
         access.enqueueWrite(Data([3])) { completed.withValue { $0.append(3) } }
         #expect(completed.current == [1, 2, 3], "surfaceless retirement acknowledges exactly once")
     }
+    @Test func aLargeWriteReachesTheParserInOrderInBoundedSlices() async throws {
+        let written = Locked<[Data]>([])
+        let completed = Locked(0)
+        let access = InMemoryTerminalSurfaceAccess(write: { _, bytes in
+            written.withValue { $0.append(bytes) }
+        }, processExit: { _, _, _ in })
+        access.setSurface(UnsafeMutableRawPointer(bitPattern: 1))
+        let slice = InMemoryTerminalSurfaceAccess.writeSliceBytes
+        let burst = Data((0..<(slice * 5 + 123)).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        access.enqueueWrite(burst) { completed.withValue { $0 += 1 } }
+        access.waitForPendingOutput()
+        #expect(written.current.allSatisfy { $0.count <= slice }, "no parser call takes more than a slice")
+        #expect(written.current.count == 6)
+        #expect(written.current.reduce(Data(), +) == burst, "slicing neither drops nor reorders a byte")
+        #expect(completed.current == 1, "one completion, after the last slice")
+    }
+
+    /// The parser's thread waits for the main thread (a full app mailbox only a main-thread tick
+    /// drains) while main tears the surface down: main must neither wait for the writer nor free
+    /// what the writer still uses.
+    @Test @MainActor func teardownNeverWaitsForAWriterThatIsWaitingForTheMainThread() async throws {
+        let entered = Locked(false)
+        let mainTurn = DispatchSemaphore(value: 0)
+        let written = Locked<[Int]>([])
+        let freed = Locked(false)
+        let freedWhenWriterResumed = Locked<Bool?>(nil)
+        let mainServedWriter = Locked(false)
+        let completed = Locked(0)
+        let slice = InMemoryTerminalSurfaceAccess.writeSliceBytes
+        let access = InMemoryTerminalSurfaceAccess(write: { _, bytes in
+            let first = written.withValue { sizes -> Bool in sizes.append(bytes.count); return sizes.count == 1 }
+            guard first else { return }
+            entered.withValue { $0 = true }
+            // Only the main queue can release this blocked writer.
+            mainServedWriter.withValue { $0 = mainTurn.wait(timeout: .now() + 10) == .success }
+            freedWhenWriterResumed.withValue { $0 = freed.current }
+        }, processExit: { _, _, _ in })
+        let surface = UnsafeMutableRawPointer(bitPattern: 1)!
+        access.setSurface(surface)
+        access.enqueueWrite(Data(count: slice * 64)) { completed.withValue { $0 += 1 } }
+        try await eventuallyOnMain("the writer to enter the surface") { entered.current }
+
+        // The teardown, in the order the coordinator runs it, on the main thread, with the writer
+        // inside the surface and waiting for main.
+        #expect(access.clearSurface(ifMatches: surface), "clearing returns without waiting for the writer")
+        let released = access.retire(surface) { freed.withValue { $0 = true } }
+        #expect(!released, "the surface is not freed while the writer still uses it")
+        #expect(!freed.current)
+
+        // Main goes on running: its next turn is what the writer waits for, then the writer returns
+        // and only after that is the surface freed, on the main thread.
+        DispatchQueue.main.async { mainTurn.signal() }
+        try await eventuallyOnMain("the surface to be freed after the writer returns") { freed.current }
+        #expect(mainServedWriter.current, "the writer got the main-thread turn it waited for")
+        #expect(freedWhenWriterResumed.current == false, "the surface stayed valid for the writer's whole call")
+        access.waitForPendingOutput()
+        #expect(written.current == [slice], "the rest of the burst is not fed to a surface that is gone")
+        #expect(completed.current == 1, "the burst is still acknowledged exactly once")
+    }
+
+    @Test @MainActor func aSurfaceNoOneUsesIsFreedAtOnceAndAReplacedOneOnlyAfterItsWriterReturns() async throws {
+        let entered = Locked(false)
+        let release = DispatchSemaphore(value: 0)
+        let access = InMemoryTerminalSurfaceAccess(write: { _, _ in
+            entered.withValue { $0 = true }
+            _ = release.wait(timeout: .now() + 10)
+        }, processExit: { _, _, _ in })
+        let first = UnsafeMutableRawPointer(bitPattern: 1)!, second = UnsafeMutableRawPointer(bitPattern: 2)!
+        let freed = Locked<[Int]>([])
+        access.setSurface(first)
+        #expect(access.retire(first) { freed.withValue { $0.append(1) } }, "an idle surface is freed on the spot")
+        #expect(freed.current == [1])
+
+        access.setSurface(first)
+        access.enqueueWrite(Data([1]))
+        try await eventuallyOnMain("the writer to enter before replacement") { entered.current }
+        // A replacement view attaches before the old coordinator's clear (which then matches nothing).
+        access.setSurface(second)
+        #expect(!access.clearSurface(ifMatches: first))
+        #expect(!access.retire(first) { freed.withValue { $0.append(10) } }, "the replaced surface is still in use")
+        #expect(freed.current == [1])
+        release.signal()
+        try await eventuallyOnMain("the replaced surface to be freed") { freed.current == [1, 10] }
+    }
 }

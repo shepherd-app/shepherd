@@ -500,16 +500,35 @@ final class TerminalSurfaceCoordinator {
     private func tearDownSurface(removingBridgeFrom controller: TerminalController?) {
         TerminalDebugLog.log(.lifecycle, "tear down surface")
         releaseDisplayLink()
-        if let session = configuration.inMemorySession {
-            session.clearSurface(ifMatches: surface?.rawValue)
+        let session = configuration.inMemorySession
+        let doomed = surface
+        if let session, let raw = doomed?.rawValue {
+            session.clearSurface(ifMatches: raw)
         }
         controller?.onWakeup = nil
         controller?.shouldProcessWakeup = nil
         bridge.rawSurface = nil
         let hadSurface = surface != nil
         surface?.setFocus(false)
-        surface?.free()
         surface = nil
+        // The host's output thread can be inside this surface right now, and may be waiting for
+        // the main thread to drain the app mailbox (a tick). Never wait for it here: the surface,
+        // its bridge and the session its callbacks reach are freed once it returns, in that order,
+        // and the tick below keeps the mailbox moving so it does.
+        let retiredController = controller
+        let retiredBridge = bridge
+        let release: @MainActor () -> Void = {
+            doomed?.free()
+            retiredController?.remove(retiredBridge)
+            _ = session
+        }
+        if let session, let raw = doomed?.rawValue {
+            if !session.retireSurface(raw, release: release) {
+                retiredController?.tick()
+            }
+        } else {
+            release()
+        }
         lastMetrics = nil
         // Retire any armed timer with the surface it was armed for, and
         // clear the gate so the replacement surface sizes immediately
@@ -519,7 +538,6 @@ final class TerminalSurfaceCoordinator {
         resizeThrottleTrailing = false
         pendingImmediateTick = true
         lastTickTimestamp = 0
-        controller?.remove(bridge)
         if hadSurface {
             (delegate as? any TerminalSurfaceLifecycleDelegate)?
                 .terminalDidDetachSurface()

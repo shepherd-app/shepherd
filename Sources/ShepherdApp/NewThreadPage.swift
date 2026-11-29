@@ -209,6 +209,7 @@ struct NewThreadPage: View {
                               caret: caret, placeholder: "What should the agent work on?",
                               label: "What should the agent work on?", focus: $composing, attach: draft.attach,
                               size: AppLayout.newThreadFieldSize)
+            .onReferencePaste(references == nil ? nil : { pasted in for reference in pasted { attach(reference) } })
             .onComposerKey(.return) { press in
                 if let result = press.lineBreak() { return result }
                 // ↩ over the slash menu runs its row: the thread starts with it.
@@ -586,16 +587,11 @@ struct NewThreadPage: View {
         mentions.close()
     }
 
-    /// The prompt changed: a reference it gained by a paste becomes a chip (the text around it
-    /// stays), and the picker follows the mention it ends in.
+    /// The prompt changed: the picker follows the mention it ends in. (A pasted reference
+    /// becomes a chip as it is pasted, in the field.)
     private func promptChanged(from old: String, to new: String) {
         guard references != nil else {
             if mentions.isOpen { mentions.close() }
-            return
-        }
-        if let pasted = ComposerReferencePaste.extract(new, previous: old) {
-            draft.prompt = pasted.draft
-            for reference in pasted.references { attach(reference) }
             return
         }
         updateMentions()

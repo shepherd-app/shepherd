@@ -243,6 +243,20 @@ public final class RemoteHostClient: @unchecked Sendable {
     static let deliveryBudgetEvents = 64
     static let pauseReadsAtEvents = 1024
     static let resumeReadsAtEvents = 256
+    /// With a host that paces terminals (`terminalFlowCapability`) the limits above ask it to stop
+    /// reading the terminals that have output waiting while this client keeps reading, so a reply
+    /// never waits behind a terminal that cannot take more. These bound what is held if the host
+    /// still writes past that (a flood of something other than terminal output): the socket is
+    /// left unread past them, as without pacing.
+    static let hardPauseReadsAtBytes = 4 * pauseReadsAtBytes
+    static let hardPauseReadsAtEvents = 4 * pauseReadsAtEvents
+    /// Tests only: pushed bytes received and not yet handed to the app.
+    var undeliveredEventBytes: Int { queue.sync { pendingEventBytes } }
+    /// The backlog is over its limit and the host was asked to hold terminals back. Client queue.
+    private var flowEngaged = false
+    /// The terminals the host should hold back, and the ones it was told to. Client queue.
+    private var flowWanted: Set<SessionID> = []
+    private var flowTold: Set<SessionID> = []
     /// One turn of the read handler reads at most this much before giving the queue back, so a
     /// teardown or a timer never waits behind a stream that stays readable.
     static let readTurnBytes = 1024 * 1024
@@ -1532,7 +1546,12 @@ public final class RemoteHostClient: @unchecked Sendable {
     public static let designsRefusal = "Turn on Settings ▸ Experiments ▸ Design tool on the host, or update Shepherd there, to see its designs."
 
     public func detach(sessionID: SessionID) {
-        queue.async { self.sendRequest(.detach(sessionID: sessionID)) }
+        queue.async {
+            // The host lets go of a terminal its viewer leaves; there is nothing to resume.
+            self.flowWanted.remove(sessionID)
+            self.flowTold.remove(sessionID)
+            self.sendRequest(.detach(sessionID: sessionID))
+        }
     }
 
     public func write(sessionID: SessionID, data: Data) {
@@ -1993,13 +2012,37 @@ public final class RemoteHostClient: @unchecked Sendable {
             pendingEvents.append(QueuedEvent(event: event, bytes: bytes))
         }
         pendingEventBytes += bytes
-        if !readsPaused,
-           pendingEventBytes >= Self.pauseReadsAtBytes || pendingEvents.count >= Self.pauseReadsAtEvents,
-           let readSource {
+        let overLimit = pendingEventBytes >= Self.pauseReadsAtBytes || pendingEvents.count >= Self.pauseReadsAtEvents
+        var overHardLimit = overLimit
+        if supports(.terminalFlow) {
+            overHardLimit = pendingEventBytes >= Self.hardPauseReadsAtBytes || pendingEvents.count >= Self.hardPauseReadsAtEvents
+            if overLimit, !flowEngaged {
+                flowEngaged = true
+                flowWanted = Set(pendingEvents.compactMap { queued in
+                    if case .output(let sessionID, _) = queued.event { return sessionID }
+                    return nil
+                })
+                syncFlow()
+            } else if flowEngaged, case .output(let sessionID, _) = event, flowWanted.insert(sessionID).inserted {
+                syncFlow()
+            }
+        }
+        if !readsPaused, overHardLimit, let readSource {
             readsPaused = true
             readSource.suspend()
         }
         scheduleDelivery()
+    }
+
+    /// Tells the host which terminals to hold back, and which to read again (`terminalFlow`). A
+    /// request that could not be queued is tried again at the next push or delivery. Client queue.
+    private func syncFlow() {
+        for sessionID in flowWanted.subtracting(flowTold) where sendRequest(.terminalFlow(sessionID: sessionID, paused: true)) {
+            flowTold.insert(sessionID)
+        }
+        for sessionID in flowTold.subtracting(flowWanted) where sendRequest(.terminalFlow(sessionID: sessionID, paused: false)) {
+            flowTold.remove(sessionID)
+        }
     }
 
     /// Client queue. Hands the backlog to the main queue a bounded hop at a time (at least one
@@ -2032,10 +2075,16 @@ public final class RemoteHostClient: @unchecked Sendable {
                     guard let self, self.connectionGeneration == generation, self.deliveryToken == token else { return }
                     self.deliveryToken = nil
                     self.deliveryInFlight = false
-                    if self.readsPaused, self.pendingEventBytes <= Self.resumeReadsAtBytes,
-                       self.pendingEvents.count <= Self.resumeReadsAtEvents {
-                        self.readsPaused = false
-                        self.readSource?.resume()
+                    if self.pendingEventBytes <= Self.resumeReadsAtBytes, self.pendingEvents.count <= Self.resumeReadsAtEvents {
+                        if self.readsPaused {
+                            self.readsPaused = false
+                            self.readSource?.resume()
+                        }
+                        if self.flowEngaged || !self.flowTold.isEmpty {
+                            self.flowEngaged = false
+                            self.flowWanted.removeAll()
+                            self.syncFlow()
+                        }
                     }
                     self.scheduleDelivery()
                 }
@@ -2129,6 +2178,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         // view state on disconnect and re-snapshots on reconnect.
         pendingEvents.removeAll()
         pendingEventBytes = 0
+        flowEngaged = false
+        flowWanted.removeAll()
+        flowTold.removeAll()
         resetQueuedStates()
         deliveryInFlight = false
         for continuation in pendingReplies.values {

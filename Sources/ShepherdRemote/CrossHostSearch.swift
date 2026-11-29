@@ -95,19 +95,20 @@ public struct SearchResultRow: Identifiable, Hashable, Sendable {
 public struct SearchSection: Identifiable, Hashable, Sendable {
     public enum Kind: Int, Hashable, Sendable, CaseIterable {
         case threads, conversations
+
+        public var title: String {
+            switch self {
+            case .threads: "Threads"
+            case .conversations: "In conversations"
+            }
+        }
     }
 
     public var kind: Kind
     public var rows: [SearchResultRow]
 
     public var id: Kind { kind }
-
-    public var title: String {
-        switch kind {
-        case .threads: "Threads"
-        case .conversations: "In conversations"
-        }
-    }
+    public var title: String { kind.title }
 }
 
 /// How far the conversation search has come: agents answered out of those asked.
@@ -271,6 +272,13 @@ public enum CrossHostSearch {
             contentIDs = Set(contentTargets.map(\.id))
         }
 
+        /// Formats one arriving hit without rebuilding rows for earlier replies.
+        public func conversation(_ target: SearchTarget, snippet raw: String) -> SearchResultRow {
+            SearchResultRow(kind: .conversation, target: target.id, title: segments(target.title, highlighting: query),
+                            detail: segments(CrossHostSearch.snippet(raw), highlighting: query),
+                            hostName: target.hostName, status: target.status, online: target.online)
+        }
+
         public func results(outcomes: [SearchTarget.ID: SearchOutcome]) -> SearchResults {
             guard !query.isEmpty else { return .empty }
             var conversations: [SearchResultRow] = []
@@ -281,10 +289,7 @@ public enum CrossHostSearch {
                 searched += 1
                 switch outcome {
                 case .found(let raw):
-                    conversations.append(SearchResultRow(kind: .conversation, target: target.id,
-                                                         title: segments(target.title, highlighting: query),
-                                                         detail: segments(snippet(raw), highlighting: query),
-                                                         hostName: target.hostName, status: target.status, online: target.online))
+                    conversations.append(conversation(target, snippet: raw))
                 case .none: break
                 case .failed(let reason): failures[target.host] = failures[target.host] ?? reason
                 }

@@ -56,10 +56,39 @@ final class HostSupervisor: @unchecked Sendable {
         mutating func retry() { failures = 0 }
     }
 
-    /// Three starts in a row that never served.
-    struct StartFailed: Error, CustomStringConvertible {
-        var lastExit: String
-        var description: String { "Shepherd's session host stopped before it started, three times (\(lastExit))" }
+    /// Why the host isn't there, shown by the failure alert (Quit, or Try Again after launch).
+    struct StartFailed: Error, CustomStringConvertible, Equatable {
+        enum Reason: Equatable {
+            /// Three starts in a row that never served: exited, or alive without answering for `startTimeout`.
+            case childFailed(lastExit: String)
+            /// Another process holds the workspace lock and, after `ownerTimeout`, still has no socket.
+            case ownerSilent(after: Duration)
+        }
+
+        var reason: Reason
+
+        init(lastExit: String) { reason = .childFailed(lastExit: lastExit) }
+        init(reason: Reason) { self.reason = reason }
+
+        var description: String {
+            switch reason {
+            case .childFailed(let lastExit): "Shepherd's session host didn't start, three times in a row (\(lastExit))"
+            case .ownerSilent(let after):
+                "Another process has held Shepherd's workspace for \(Int(seconds(after))) seconds without answering"
+            }
+        }
+
+        /// What the person can do about it. Shepherd never stops a lock owner that isn't its own child.
+        func recovery(canRetry: Bool) -> String {
+            switch reason {
+            case .childFailed:
+                canRetry ? "Try Again, or quit and open Shepherd again." : "Quit and open Shepherd again."
+            case .ownerSilent:
+                (canRetry ? "Quit the other Shepherd or its background service, then Try Again."
+                          : "Quit the other Shepherd or its background service, then open Shepherd again.")
+                    + " Shepherd won't stop it for you."
+            }
+        }
     }
 
     struct Configuration: Sendable {
@@ -71,6 +100,10 @@ final class HostSupervisor: @unchecked Sendable {
         /// (`ownerGrace`) before the app starts a child of its own.
         var preferOwner: @Sendable () -> Bool = { false }
         var ownerGrace: Duration = .seconds(5)
+        /// The child is stopped and counted a failed start when its socket hasn't answered by then.
+        var startTimeout: Duration = .seconds(10)
+        /// An owner holding the lock without a socket this long is shown as a failure, and left running.
+        var ownerTimeout: Duration = .seconds(15)
         /// Log a slow owner after this long, without ending the wait.
         var slowOwnerNotice: Duration = .seconds(5)
         var probe: Duration = .milliseconds(100)
@@ -102,6 +135,7 @@ final class HostSupervisor: @unchecked Sendable {
     private var child: Process?
     private var childExited: DispatchGroup?
     private var childServed = false
+    private var followingOwner = false
     private var launchResult: Result<Void, Error>?
     private let launched = DispatchSemaphore(value: 0)
     private let retried = DispatchSemaphore(value: 0)
@@ -130,7 +164,10 @@ final class HostSupervisor: @unchecked Sendable {
     /// Whether the app's own child runs the agents now: Quit stops them.
     var ownsAgents: Bool { lock.withLock { child?.isRunning == true && childServed } }
 
-    /// After a shown failure: three more starts.
+    /// Whether another process's host answers and is followed now.
+    var followsOwner: Bool { lock.withLock { followingOwner } }
+
+    /// After a shown failure: three more starts, or the same wait for the owner.
     func retry() { retried.signal() }
 
     /// Stops supervising and the child: SIGTERM, `grace` for the host to stop every pi, then SIGKILL.
@@ -142,12 +179,8 @@ final class HostSupervisor: @unchecked Sendable {
         _ = launch(.failure(CancellationError()))
         retried.signal()
         guard let child, let exited, child.isRunning else { return }
-        kill(child.processIdentifier, SIGTERM)
-        if exited.wait(timeout: .now() + seconds(configuration.grace)) == .timedOut {
-            ShepherdLog.connection("host \(child.processIdentifier) still running after SIGTERM; killing it")
-            kill(child.processIdentifier, SIGKILL)
-            _ = exited.wait(timeout: .now() + 1)
-        }
+        terminate(child, exited: exited)
+        _ = exited.wait(timeout: .now() + 1)
     }
 
     /// Closes the app's end of the child's stdin, as a crash of the app would (tests).
@@ -181,14 +214,27 @@ final class HostSupervisor: @unchecked Sendable {
                 ShepherdLog.connection("host child exited (\(status.text)); starting it again in \(delay)")
                 configuration.sleep(delay)
             case .fail:
-                let failure = StartFailed(lastExit: status.text)
-                if !launch(.failure(failure)) {
-                    ShepherdLog.connection("\(failure)")
-                    DispatchQueue.main.async { [self] in onFailure?(failure) }
-                }
-                retried.wait()
+                report(StartFailed(lastExit: status.text))
                 policy.retry()
             }
+        }
+    }
+
+    /// Shows `failure`, at launch as its error and after as `onFailure`, and waits for Try Again (or Quit).
+    private func report(_ failure: StartFailed) {
+        ShepherdLog.connection("\(failure)")
+        if !launch(.failure(failure)) {
+            DispatchQueue.main.async { [self] in onFailure?(failure) }
+        }
+        retried.wait()
+    }
+
+    /// Stops the child: SIGTERM, `grace`, then SIGKILL.
+    private func terminate(_ process: Process, exited: DispatchGroup) {
+        kill(process.processIdentifier, SIGTERM)
+        if exited.wait(timeout: .now() + seconds(configuration.grace)) == .timedOut {
+            ShepherdLog.connection("host \(process.processIdentifier) still running after SIGTERM; killing it")
+            kill(process.processIdentifier, SIGKILL)
         }
     }
 
@@ -219,6 +265,8 @@ final class HostSupervisor: @unchecked Sendable {
         }
         ShepherdLog.connection("host child started (pid \(process.processIdentifier))")
         var served = false
+        var silent = false
+        let began = ContinuousClock.now
         while exited.wait(timeout: .now()) == .timedOut {
             if RemoteHostClient.localSocketAnswers(configuration.socket) {
                 served = true
@@ -226,14 +274,23 @@ final class HostSupervisor: @unchecked Sendable {
                 _ = launch(.success(()))
                 break
             }
+            if began.duration(to: .now) >= configuration.startTimeout, !isStopping {
+                // Our own child, alive but never listening: stop it so the start counts as failed.
+                ShepherdLog.connection("host child \(process.processIdentifier) didn't answer within \(configuration.startTimeout); stopping it")
+                silent = true
+                terminate(process, exited: exited)
+                break
+            }
             configuration.sleep(configuration.probe)
         }
         exited.wait()
         try? input.fileHandleForWriting.close()
         lock.withLock { child = nil; childExited = nil }
-        let status = process.terminationReason == .exit
-            ? (Optional(process.terminationStatus), "status \(process.terminationStatus)")
-            : (nil, "signal \(process.terminationStatus)")
+        let status = silent
+            ? (nil, "no answer within \(Int(seconds(configuration.startTimeout))) seconds")
+            : process.terminationReason == .exit
+                ? (Optional(process.terminationStatus), "status \(process.terminationStatus)")
+                : (nil, "signal \(process.terminationStatus)")
         return (status, served)
     }
 
@@ -242,16 +299,21 @@ final class HostSupervisor: @unchecked Sendable {
     /// Whether an owner answered.
     private func follow(grace: Duration) -> Bool {
         var elapsed = Duration.zero
+        /// How long the lock has been held with no socket answering.
+        var silent = Duration.zero
         var answered = false
         var noticedSlowOwner = false
+        defer { lock.withLock { followingOwner = false } }
         while !isStopping {
             let held = ownerHoldsLock()
+            if !held { silent = .zero }
             if !held, answered || elapsed >= grace {
                 if noticedSlowOwner, !answered { ShepherdLog.connection("workspace owner released the lock without listening") }
                 return answered
             }
             if !answered, RemoteHostClient.localSocketAnswers(configuration.socket) {
                 answered = true
+                lock.withLock { followingOwner = true }
                 ShepherdLog.connection("following the host that owns the workspace")
                 _ = launch(.success(()))
             }
@@ -259,9 +321,16 @@ final class HostSupervisor: @unchecked Sendable {
                 noticedSlowOwner = true
                 ShepherdLog.connection("workspace owner holds the lock but has not opened its local socket; still waiting")
             }
+            if !answered, held, silent >= configuration.ownerTimeout {
+                // Not ours to stop: show it and keep waiting for it, from the start again after Try Again.
+                report(StartFailed(reason: .ownerSilent(after: silent)))
+                silent = .zero
+                continue
+            }
             let wait = answered ? configuration.ownerPoll : configuration.probe
             configuration.sleep(wait)
             elapsed += wait
+            if !answered, held { silent += wait }
         }
         return answered
     }
@@ -301,7 +370,7 @@ extension HostSupervisor.StartFailed {
         let alert = NSAlert()
         alert.alertStyle = .critical
         alert.messageText = "Shepherd couldn't start its agents"
-        alert.informativeText = "\(failure.description)."
+        alert.informativeText = "\(failure.description). \(failure.recovery(canRetry: canRetry))"
         if canRetry { alert.addButton(withTitle: "Try Again") }
         alert.addButton(withTitle: "Quit")
         NSApp.activate()

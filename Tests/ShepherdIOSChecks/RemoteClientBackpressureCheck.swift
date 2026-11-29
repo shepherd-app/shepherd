@@ -158,7 +158,71 @@ struct RemoteClientBackpressureCheck {
         check(hints[3].0 == designA && hints[3].1 == nil && hints[3].2 == 10, "never coalesce across another owner")
         client.disconnect()
         try await checkReconnectFence()
-        print("PASS: parser/push budgets, independent design hints, pre-consumer reconnect fences, cancellable digest reads")
+        try await checkTerminalFlow()
+        print("PASS: parser/push budgets, independent design hints, pre-consumer reconnect fences, cancellable digest reads, terminal flow pacing")
+    }
+
+    /// A host that paces terminals (`terminalFlowCapability`): a parser that is behind makes the
+    /// client ask the host to hold the terminal back and keep reading, so a reply is never stuck
+    /// behind the output, nothing is lost, and what is held stays bounded even if the host ignores it.
+    @MainActor
+    static func checkTerminalFlow() async throws {
+        var pair: [Int32] = [-1, -1]
+        precondition(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        let clientFD = pair[0]
+        precondition(fcntl(clientFD, F_SETFL, O_NONBLOCK) == 0)
+        let host = ScriptedHost(fd: pair[1])
+        host.advertisesTerminalFlow = true
+        let client = RemoteHostClient(socketOpen: { _, _ in clientFD })
+        let received = Received()
+        client.onOutputConsumed = { _, data, completion in received.output(data, completion: completion) }
+        client.onDisconnected = { received.disconnected($0) }
+        host.start()
+        _ = try await client.connect(host: "fixture", port: 1, token: "t", clientName: "check")
+        check(client.supports(.terminalFlow), "the host's pacing offer reached the client")
+
+        let session = SessionID()
+        func flood(_ total: Int) {
+            host.written = 0
+            Thread {
+                var sent = 0
+                while sent < total {
+                    let chunk = min(64 * 1024, total - sent)
+                    host.push(.output(sessionID: session, data: Data(repeating: UInt8(ascii: "x"), count: chunk)))
+                    sent += chunk
+                    host.written = sent
+                }
+            }.start()
+        }
+
+        // The parser is behind and the flood passes the pause limit: the client keeps reading.
+        received.holdOutput = true
+        let total = 6 * 1024 * 1024
+        flood(total)
+        check(try await eventually("the host to be asked to hold the terminal") { host.flowRequests.contains { $0 == (session, true) } },
+              "a backlog past the limit asks the host to pause the terminal")
+        check(try await eventually("the whole flood to be read behind the stalled parser") { host.written == total },
+              "the socket stays read while the parser is behind (written \(host.written) of \(total))")
+        let reply = try await client.nativeThread(agentID: AgentID(rawValue: "a"), request: .snapshot())
+        guard case .snapshot = reply else { fatalError("a reply was not served behind a full terminal") }
+        check(received.hops == 1 && received.disconnectReason == nil, "the reply passed with nothing more handed to the parser")
+        received.releaseOutput()
+        check(try await eventually("every byte to drain") { received.outputBytes == total }, "no byte is lost behind the pause (\(received.outputBytes) of \(total))")
+        check(try await eventually("the host to be told to read again") { host.flowRequests.last.map { $0 == (session, false) } ?? false },
+              "a drained backlog resumes the terminal")
+
+        // A host that ignores the request still cannot grow the client past its hard limit.
+        let before = received.outputBytes
+        received.holdOutput = true
+        let flooded = 4 * RemoteHostClient.hardPauseReadsAtBytes
+        flood(flooded)
+        check(try await eventually("a host that ignores the pause to back up") {
+            host.blocked && host.written >= RemoteHostClient.hardPauseReadsAtBytes / 2
+        }, "the transport backs up past the hard limit (written \(host.written))")
+        check(host.written < flooded, "the client left its socket unread past the hard limit")
+        received.releaseOutput()
+        check(try await eventually("the ignored flood to drain") { received.outputBytes == before + flooded }, "nothing is lost past the hard limit")
+        client.disconnect()
     }
 
     @MainActor
@@ -341,6 +405,10 @@ final class ScriptedHost: @unchecked Sendable {
         set { lock.lock(); writtenBytes = newValue; lock.unlock() }
     }
     private var holding = false
+    /// Offers `terminalFlowCapability` in `helloOk` and records what the client asks of it.
+    var advertisesTerminalFlow = false
+    private var flows: [(SessionID, Bool)] = []
+    var flowRequests: [(SessionID, Bool)] { lock.lock(); defer { lock.unlock() }; return flows }
     private var writtenBytes = 0
     private var writeBlocked = false
     var blocked: Bool { lock.lock(); defer { lock.unlock() }; return writeBlocked }
@@ -401,7 +469,11 @@ final class ScriptedHost: @unchecked Sendable {
                 let request = try! NDJSON.decode(RemoteRequest.self, from: line)
                 switch request {
                 case .hello(let id, _, _, _, _):
-                    push(.helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: [RemoteProtocol.nativeThreadCapability, RemoteProtocol.nativeFleetDigestCapability]))
+                    push(.helloOk(id: id, protocolVersion: RemoteProtocol.version,
+                                  capabilities: [RemoteProtocol.nativeThreadCapability, RemoteProtocol.nativeFleetDigestCapability]
+                                      + (advertisesTerminalFlow ? [RemoteProtocol.terminalFlowCapability] : [])))
+                case .terminalFlow(let sessionID, let paused):
+                    lock.lock(); flows.append((sessionID, paused)); lock.unlock()
                 case .stateFetch(let id):
                     push(.state(id: id, state: ShepherdState()))
                 case .nativeThread(let id, _, _):

@@ -847,6 +847,7 @@ struct Composer: View, Equatable {
         ComposerTextField(text: $store.draft, caret: caret, placeholder: placeholder,
                           label: "Message the agent", focus: $composing, attach: attach,
                           lineSpacing: max(0, SHTextStyle.body.lineSpacing - 1))
+            .onReferencePaste(designsAvailable ? { references in for reference in references { attachReference(reference) } } : nil)
             .onComposerKey(.return) { press in
                 // ⌘↩ reaches here when a key press brings it; the key monitor usually takes it first.
                 switch ComposerReturnKey.action(modifiers: press.modifiers, alternate: KeybindingsStore.shared.chord(for: .alternateSend),
@@ -1181,16 +1182,11 @@ struct Composer: View, Equatable {
 
     // MARK: Design references
 
-    /// The draft changed: a reference it gained by a paste becomes a chip (the text around it
-    /// stays), and the @ picker follows the mention it ends in.
+    /// The draft changed: the @ picker follows the mention it ends in. (A pasted reference
+    /// becomes a chip as it is pasted, in the field.)
     private func draftChanged(from old: String, to new: String) {
         guard mentionsAvailable else {
             if mentions.isOpen { mentions.close() }
-            return
-        }
-        if designsAvailable, let pasted = ComposerReferencePaste.extract(new, previous: old) {
-            store.draft = pasted.draft
-            for reference in pasted.references { attachReference(reference) }
             return
         }
         updateMentions()
