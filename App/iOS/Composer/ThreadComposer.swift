@@ -29,6 +29,7 @@ struct ThreadComposer: View {
     @Environment(MobileNavigator.self) private var navigator
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
     @Environment(\.threadDetailActive) private var detailActive
+    @Environment(\.composerBottomPadding) private var composerBottomPadding
     /// A design's chat (iPadDesign): the card without "/", the ring or the goal and subagents cards (DesignPad/).
     @Environment(\.composerDesignChat) private var designChat
     /// Whether the field has the keyboard (`ComposerTextView` follows and reports it).
@@ -167,7 +168,7 @@ struct ThreadComposer: View {
         }
         .padding(.horizontal, designChat ? MobileLayout.padDesignComposerInset : wide ? MobileLayout.padThreadGutter : MobileLayout.gutter)
         .padding(.top, designChat ? MobileLayout.padDesignComposerTop : SH.Space.m)
-        .padding(.bottom, MobileLayout.composerBottom)
+        .padding(.bottom, composerBottomPadding ?? MobileLayout.composerBottom)
         .background(Color.sh.bgWindow)
         .modifier(ComposerImageDrop(state: state, enabled: live && acceptsImages(store), targeted: $dropTargeted))
         .shAnimation(.content, value: store.dialogs.isEmpty)
