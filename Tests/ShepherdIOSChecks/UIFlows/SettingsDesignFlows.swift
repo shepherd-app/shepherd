@@ -247,7 +247,7 @@ final class SettingsDesignFlows: FlowCase {
     }
 
     /// How many of the Designs tiles show a picture now, and how many there are.
-    private func countTiles() -> (drawn: Int, total: Int) {
+    func countTiles() -> (drawn: Int, total: Int) {
         // The Duo has two displays: app.screenshot() of its window comes back black there, so the screen the window is on is the one whose
         // picture is the window's size (every other device has the one).
         let window = app.windows.firstMatch.frame
@@ -272,7 +272,7 @@ final class SettingsDesignFlows: FlowCase {
     }
 
     /// Whether the image has more than one colour to speak of (a board's picture does; the tile's empty grey does not).
-    private static func varied(_ image: CGImage) -> Bool {
+    static func varied(_ image: CGImage) -> Bool {
         let w = 24, h = 24
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         guard let context = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),

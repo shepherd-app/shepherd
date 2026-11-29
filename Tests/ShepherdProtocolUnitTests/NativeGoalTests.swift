@@ -16,7 +16,7 @@ struct NativeGoalTests {
         #expect(goal.timeLabel == "6m 40s")
         if state == .working { #expect(goal.metaLabel == "71k tokens") }
         if state == .met { #expect(goal.metaLabel == "71k tokens · 41 tests passed") }
-        if state == .paused { #expect(goal.metaLabel == "paused by you · the clock stops") }
+        if state == .paused { #expect(goal.metaLabel == "by you · 71k tokens") }
         if state == .checking || state == .needsYou { #expect(goal.metaLabel == "checking go test, go vet") }
         #expect(!goal.metaLabel.contains("entry-proof"))
         #expect(!goal.metaLabel.contains("\t"))
@@ -63,9 +63,9 @@ struct NativeGoalTests {
         #expect(goal.reason!.hasPrefix(goal.metaLabel))
         #expect(goal.reason!.dropFirst(goal.metaLabel.count).first == " ")
         goal.state = .paused
-        #expect(goal.metaLabel == "paused by you · the clock stops")
+        #expect(goal.metaLabel == "by you · 0 tokens")
         goal.text = "Edited while paused"
-        #expect(goal.metaLabel == "paused by you · the clock stops")
+        #expect(goal.metaLabel == "by you · 0 tokens")
         goal.state = .checking; goal.reason = nil
         #expect(goal.metaLabel == "checking · commands unavailable")
         goal.reason = "checking read LedgerTests.swift"
@@ -86,7 +86,7 @@ struct NativeGoalTests {
         #expect(Set(fixture.goals.map(\.state)) == Set(NativeGoalState.allCases))
         let expected: [String: String] = [
             "working": "71k tokens", "checking": "checking go test, go vet", "met": "104k tokens · 41 tests passed",
-            "paused": "paused by you · the clock stops", "needsYou": "the same test failed 3 times in a row",
+            "paused": "by you · 71k tokens", "needsYou": "the same test failed 3 times in a row",
         ]
         for goal in fixture.goals {
             #expect(goal.isValid)
@@ -147,6 +147,12 @@ struct NativeGoalTests {
         #expect(goal.clockStart == nil && goal.elapsed(at: date) == 60)
         goal.runningSince = .infinity
         #expect(!goal.isValid)
+    }
+
+    @Test(arguments: [(812, "812 tokens"), (1_000, "1k tokens"), (71_400, "71k tokens"), (999_999, "999k tokens"),
+                      (1_000_000, "1M tokens"), (1_640_000, "1.6M tokens"), (47_049_812, "47M tokens")])
+    func tokenCountsReadInThousandsThenMillions(tokens: Int, expected: String) {
+        #expect(NativeGoal(id: Self.id, text: "Tests pass", state: .working, tokensUsed: tokens).metaLabel == expected)
     }
 
     @Test func confirmationAndModelDisclosureRoundTripWithSafeNotificationMetadata() throws {

@@ -237,9 +237,13 @@ public struct SHIconButtonStyle: ButtonStyle {
     let round: Bool
     /// The least the button is pressed over, when its drawing is smaller: the press grows, the drawing and the room it takes do not.
     let pressSize: CGFloat
+    /// iOS: draws and takes room at exactly `size`, not at least the touch target's (a board's 40pt buttons); the press still reaches
+    /// `pressSize`.
+    let exact: Bool
 
     public init(bordered: Bool = false, isOn: Bool = false, size: CGFloat = SH.Height.controlM, tint: Color? = nil, hoverFill: Color? = nil,
-                round: Bool = false, pressSize: CGFloat = 0) {
+                round: Bool = false, pressSize: CGFloat = 0, exact: Bool = false) {
+        self.exact = exact
         self.pressSize = pressSize
         self.round = round
         self.bordered = bordered
@@ -259,8 +263,9 @@ extension ButtonStyle where Self == SHIconButtonStyle {
     public static var shIcon: SHIconButtonStyle { SHIconButtonStyle() }
 
     public static func shIcon(bordered: Bool = false, isOn: Bool = false, size: CGFloat = SH.Height.controlM, tint: Color? = nil,
-                              hoverFill: Color? = nil, round: Bool = false, pressSize: CGFloat = 0) -> SHIconButtonStyle {
-        SHIconButtonStyle(bordered: bordered, isOn: isOn, size: size, tint: tint, hoverFill: hoverFill, round: round, pressSize: pressSize)
+                              hoverFill: Color? = nil, round: Bool = false, pressSize: CGFloat = 0, exact: Bool = false) -> SHIconButtonStyle {
+        SHIconButtonStyle(bordered: bordered, isOn: isOn, size: size, tint: tint, hoverFill: hoverFill, round: round, pressSize: pressSize,
+                          exact: exact)
     }
 }
 
@@ -279,7 +284,7 @@ private struct SHIconButton: View {
     var body: some View {
         let sh = Color.sh
         #if os(iOS)
-        let side = max(style.size, SH.Height.touch)
+        let side = style.exact ? style.size : max(style.size, SH.Height.touch)
         #else
         let side = style.size
         #endif

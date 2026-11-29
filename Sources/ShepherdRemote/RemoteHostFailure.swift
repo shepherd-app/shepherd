@@ -4,8 +4,8 @@ import ShepherdProtocol
 /// Why a client could not reach a host, as the Mac's remote hosts and the iOS client both say
 /// it: one sentence for people, a short word for a status row, the technical reason kept apart
 /// for where there is room for it, and whether trying again on its own could help.
-public struct RemoteHostFailure: Hashable, Sendable {
-    public enum Kind: Hashable, Sendable {
+public struct RemoteHostFailure: Hashable, Sendable, Codable {
+    public enum Kind: Hashable, Sendable, Codable {
         /// Nothing answered: refused, unreachable, timed out, or the name did not resolve.
         case unreachable
         /// A live connection dropped.
@@ -71,6 +71,16 @@ public struct RemoteHostFailure: Hashable, Sendable {
             self.init(kind: .lost, detail: detail)
         case .rejected, .outcomeUnknown:
             self.init(kind: .other, detail: detail)
+        }
+    }
+
+    /// A new launch is likely to meet the same failure (a Mac that is away, a token it refuses, a version that differs), so the next
+    /// launch draws its notice from the first frame (`HostFacts.unreachable`). Not a dropped connection, a locked Keychain or a failure
+    /// of no known kind, which the next launch may well not meet.
+    public var persists: Bool {
+        switch kind {
+        case .unreachable, .tokenRefused, .sharedTokenRetired, .versionMismatch, .tokenMissing, .workspaceRepairRequired: true
+        case .lost, .tokenUnreadable, .other: false
         }
     }
 

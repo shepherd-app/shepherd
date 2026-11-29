@@ -287,19 +287,16 @@ public enum ComposerSkillToken {
     public static func name(_ token: some StringProtocol) -> String { String(token.dropFirst(prefix.count)) }
 
     /// The draft once the skill `command` ("skill:debug") is picked for the "$de" or "/skill:de"
-    /// being typed: the skill takes the token's place, followed by a space to keep typing. One
-    /// skill at a time: any other skill in the draft leaves it.
+    /// being typed: the skill takes the token's place, followed by a space to keep typing. Skills
+    /// already in the draft stay: a message can carry several.
     public static func draft(picking command: String, for token: ComposerCommandToken) -> String {
-        var before = token.before
-        for range in ranges(in: before).reversed() {
-            let end = before[range.upperBound...].first == " " ? before.index(after: range.upperBound) : range.upperBound
-            before.removeSubrange(range.lowerBound..<end)
-        }
-        return before + "/" + command + " "
+        token.before + "/" + command + " "
     }
 
     /// What pi receives: pi runs only a leading command, so the first skill moves to the front
     /// and the words close up where it was ("fix /skill:debug the bug" → "/skill:debug fix the bug").
+    /// Any other skill stays where it was typed; the status extension expands it
+    /// (`expandExtraSkills`).
     public static func message(_ draft: String) -> String {
         guard let range = ranges(in: draft).first, range.lowerBound != draft.startIndex else { return draft }
         let left = draft[..<range.lowerBound]

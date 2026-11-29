@@ -910,6 +910,14 @@ public final class SessionServer: @unchecked Sendable {
     /// Main actor: new agents `startNewAgent` is still starting, whose pi is its to spawn and bind (a
     /// client's first poll of the thread must not start a second one: `respawnAgent`).
     @MainActor var creatingAgents = Set<AgentID>()
+    /// Server queue: children connections refused as a second process for a thread (agent:pid), so each is logged once.
+    private var refusedChildrenPeers = Set<String>()
+    /// The process on the agent's children connection, if one is registered. Tests.
+    func childrenConnectionPID(of agentID: AgentID) async -> pid_t? {
+        await enqueueValue { self.clients.values.first { $0.childrenAgentID == agentID }?.peerPID }
+    }
+    /// Main actor: agents `respawnAgent` is spawning and binding now, which a second respawn leaves alone.
+    @MainActor var respawningAgents = Set<AgentID>()
     /// Main actor: threads agent_spawn is starting now, by the thread that asked (the per-thread cap counts them).
     @MainActor var spawning: [AgentID: Int] = [:]
     @MainActor var readingPeerCheckouts = false
@@ -1864,13 +1872,50 @@ public final class SessionServer: @unchecked Sendable {
                     worktrees: { [weak self] in self?.store.state.agents.compactMap { agent in agent.worktreePath.map { (agent.spaceID, $0) } } ?? [] })
                 service.onActive = { [weak self] in self?.fleetSpacesChanged() }
                 service.onListenerNeed = { [weak self] need in self?.fleetListenerNeed?(need) }
-                service.start()
-                announceFleetCapabilities()
+                let begin = { [self] in
+                    service.start()
+                    announceFleetCapabilities()
+                }
+                // The host's first scan of everything the fleet syncs runs on this queue for as long as it takes, and the app's
+                // way in waits behind it: its start is the local listener's to follow (`holdFleetStartUntilListening`).
+                if holdsFleetStart, localAcceptSource == nil { pendingFleetStart = begin } else { begin() }
             } catch {
                 ShepherdLog.error("fleet could not start: \(error)")
             }
         }
     }
+
+    /// For the host's start-up, before `startFleet`: the fleet's own start (its first scan of what it syncs, its links and its
+    /// dispatch, which run on the server queue for as long as they take) waits until the local socket is open, so the app
+    /// finds `host.sock` when the host is ready to serve and not when the fleet has read this Mac. `releaseFleetStart` lets it
+    /// go when the socket will not open.
+    public func holdFleetStartUntilListening() {
+        queue.async { [self] in holdsFleetStart = true }
+    }
+
+    /// Lets a held fleet start go now (a no-op when none is held).
+    public func releaseFleetStart() {
+        queue.async { [self] in runPendingFleetStartOnQueue() }
+    }
+
+    /// Does, off every queue, what the first thread start would wait for (`PiSetup.warmUp`).
+    public func warmThreadStart() {
+        let pi = pi
+        Task.detached(priority: .utility) { pi.warmUp() }
+    }
+
+    /// Tests: whether a fleet start is waiting for the local socket.
+    var fleetStartIsHeld: Bool { queue.sync { pendingFleetStart != nil } }
+
+    private func runPendingFleetStartOnQueue() {
+        holdsFleetStart = false
+        guard let begin = pendingFleetStart else { return }
+        pendingFleetStart = nil
+        begin()
+    }
+
+    private var holdsFleetStart = false
+    private var pendingFleetStart: (() -> Void)?
 
     /// Where this Mac's shared MCP servers are (`~/.config/mcp/mcp.json`). Tests point it at a scratch file.
     public var mcpConfigFile = MCPConfigFile(url: ShepherdPaths.mcpConfigURL())
@@ -2325,8 +2370,9 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Kill every session and close the extension socket. Called when the app
     /// terminates: sessions must not outlive the app. A design deleted within its undo window is
-    /// deleted for good.
-    public func stop() {
+    /// deleted for good. `awaitingRemoteListener` false is for a process that exits right after (the host): its exit closes the
+    /// port, so waiting for the descriptor to close (up to `remoteListenerExitDeadline`) only delays the next host.
+    public func stop(awaitingRemoteListener: Bool = true) {
         apps.stopAll()
         Task { await projects.stopMCP() }
         lifecycleLock.lock()
@@ -2339,7 +2385,7 @@ public final class SessionServer: @unchecked Sendable {
         // Keep ownership until cleanup is over; a rejected instance cleans up nothing.
         if owned { designs.removeLeftovers() }
         queue.sync { releaseOwnershipOnQueue() }
-        awaitRemoteListenerClosed(within: remoteListenerExitDeadline)
+        if awaitingRemoteListener { awaitRemoteListenerClosed(within: remoteListenerExitDeadline) }
     }
 
     // MARK: - Lifecycle (server queue)
@@ -2680,6 +2726,7 @@ public final class SessionServer: @unchecked Sendable {
         // A stopped host holds no links and watches no files: its fleet ends with it.
         fleet?.stop()
         fleet = nil
+        pendingFleetStart = nil
         fleetRepoFinder.value = nil
         instructions.onChange = nil
         isStarted = false
@@ -3399,6 +3446,8 @@ public final class SessionServer: @unchecked Sendable {
         localSocketPath = path
         source.activate()
         ShepherdLog.info("local listener on \(path)")
+        // Behind whoever is already waiting to be accepted.
+        if pendingFleetStart != nil { queue.async { [self] in runPendingFleetStartOnQueue() } }
     }
 
     /// Drops the app's connections over `host.sock` and keeps listening, as a broken link does
@@ -6113,6 +6162,17 @@ public final class SessionServer: @unchecked Sendable {
             enqueueBashSweep(agentID, scope: scope)
         case .helloChildren(let agentID, let projectScopes):
             guard store.state.agents.contains(where: { $0.id == agentID }), client.agentID == nil else { return }
+            // One pi is the agent's: its connection stays. Another pi's (a stray second process for the
+            // thread) is refused, not let to replace it: each would take the other's place every reconnect,
+            // and each publishes its own child runs over the thread's.
+            if let current = rpcThread(forAgent: agentID)?.session, current.isAlive, let pid = client.peerPID, pid != current.processIdentifier,
+               clients.values.contains(where: { $0 !== client && $0.childrenAgentID == agentID && $0.peerPID == current.processIdentifier }) {
+                if refusedChildrenPeers.insert("\(agentID.rawValue):\(pid)").inserted {
+                    ShepherdLog.warning("children connection for agent \(agentID) refused: process \(pid) is not the pi bound to its thread (\(current.processIdentifier))")
+                }
+                disconnect(client, reason: "not the thread's pi")
+                return
+            }
             for previous in Array(clients.values) where previous !== client && previous.childrenAgentID == agentID {
                 disconnect(previous, reason: "replaced by a newer children connection")
             }

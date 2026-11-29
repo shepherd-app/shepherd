@@ -786,7 +786,7 @@ public struct YourPiImport: Sendable {
             entries += paths
         }
         let previous = state.extensionEntries
-        let notes = try PiSettingsFile(url: home.settings).update { settings in
+        let notes = try PiSettingsFile(url: home.settings).updateTakingTheLockOnlyToWrite { settings in
             let others = (settings["extensions"] as? [Any] ?? []).filter { entry in
                 guard let text = entry as? String else { return true }
                 return !previous.contains(text) && !entries.contains(text)

@@ -12,7 +12,7 @@ private struct SHPreviewGoal: View {
         case .working: "71k tokens"
         case .checking: "running go test and go vet"
         case .met: "104k tokens · 41 tests passed"
-        case .paused: "paused by you · the clock stops"
+        case .paused: "by you · 71k tokens"
         case .needsYou: "the same test failed 3 times in a row"
         }
     }

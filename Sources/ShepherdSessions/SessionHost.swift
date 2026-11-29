@@ -74,7 +74,7 @@ public enum SessionHost {
         let stop = {
             shutdown.async {
                 BoundedCommand.stopForAppTermination()
-                server.stop()
+                server.stop(awaitingRemoteListener: false)
                 ShepherdLog.info("host stopped (pid \(getpid()))")
                 exit(EXIT_SUCCESS)
             }
@@ -138,6 +138,8 @@ public enum SessionHost {
             let support = server.supportDirectory
             // The app's first launch copies the user's pi (and its sign-ins) in: no pi starts before.
             server.holdStartsForFirstCopy()
+            // The host itself (not a test's in-process one) does what its first thread would wait for, beside its start-up.
+            server.warmThreadStart()
             await serve(server, socket: support.appendingPathComponent("host.sock").path,
                         respawn: respawn, configure: configure,
                         threads: threads, automations: automations, pullRequests: pullRequests, banners: banners)
@@ -162,6 +164,8 @@ public enum SessionHost {
                              automations: (@MainActor (SessionServer) -> AutomationHosting)? = nil,
                              pullRequests: (@MainActor (SessionServer) -> PullRequestLinkHosting)? = nil,
                              banners: (@MainActor (SessionServer) -> ThreadBanners.Sink)? = nil) async -> ThreadBanners? {
+        // The fleet's start (its first scan reads this Mac's extensions and settings) follows the app's way in.
+        server.holdFleetStartUntilListening()
         configure?(server)
         if let threads { server.serveThreads(threads(server)) }
         // The app's way in (`host.sock`), once its threads are served.
@@ -170,6 +174,7 @@ public enum SessionHost {
         } catch {
             ShepherdLog.error("host has no local socket: \(error)")
         }
+        server.releaseFleetStart()
         var observer: ThreadBanners?
         if let banners {
             let made = ThreadBanners(server: server, state: { server.state }, sink: banners(server))

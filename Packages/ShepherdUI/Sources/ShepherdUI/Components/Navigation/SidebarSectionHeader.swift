@@ -52,6 +52,7 @@ public struct SHSidebarSectionHeader: View {
     let textAction: (title: String, action: () -> Void)?
     @Environment(\.shDensity) private var density
     @Environment(\.shSidebarRoomy) private var roomy
+    @Environment(\.shSidebarCard) private var card
     @Environment(\.dynamicTypeSize) private var typeSize
 
     public init(_ title: String, count: Int, isExpanded: Bool, attention: Bool = false, pulse: Bool = false,
@@ -161,7 +162,7 @@ public struct SHSidebarSectionHeader: View {
                 .accessibilityLabel(textAction.title)
             }
         }
-        .padding(.horizontal, density.sidebarRowPadding)
+        .padding(.horizontal, density.sidebarRowPadding(card: card))
         .padding(.top, roomy ? SHSidebarMetrics.padHeaderTop : density.sidebarHeaderTop)
         .padding(.bottom, roomy ? SH.Space.xs : 0)
     }

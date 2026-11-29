@@ -92,8 +92,14 @@ final class HomeFeed {
         let designs = MobileDesigns.of(hosts)
         let (next, connections, sidebarState) = withObservationTracking {
             (hosts.hosts.map { host in
-                FleetHost(id: host.id, name: host.name, address: host.record.address, port: host.record.port,
-                          phase: host.phase, state: host.threadState, awaiting: !host.answered, lastSeen: host.lastSeen, designs: designs.serving.contains(host.id))
+                // A Mac that could not be reached says why from the first frame (the last launch's reason, until this one has tried), and
+                // keeps saying it while it is tried again: its notice is there already when the connection fails, and the same height at
+                // every retry, instead of moving the list when it appears and at each "Connecting…" (`MobileHost.lastFailure`).
+                let failure = host.phase.isConnected ? nil : host.lastFailure
+                return FleetHost(id: host.id, name: host.name, address: host.record.address, port: host.record.port,
+                                 phase: failure.map(RemoteHostPhase.failed) ?? host.phase, state: host.threadState,
+                                 awaiting: !host.answered && failure == nil, retrying: failure != nil && host.phase == .connecting,
+                                 lastSeen: host.lastSeen, designs: designs.serving.contains(host.id))
             }, Dictionary(hosts.hosts.compactMap { host in host.session.map { (host.id, $0) } }, uniquingKeysWith: { a, _ in a }),
               sidebar.state)
         } onChange: { [weak self] in

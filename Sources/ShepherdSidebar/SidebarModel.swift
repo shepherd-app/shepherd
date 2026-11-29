@@ -356,6 +356,9 @@ public struct SidebarSource: Equatable {
     public var hostRuns: [AutomationKey: AutomationRun] = [:]
     /// Every configured host, in configured order; one that is offline lists what it last sent.
     public var hosts: [Host] = []
+    /// A thread of another Mac names that Mac. False where there is only one machine to name (an iPhone or iPad paired with one Mac): the
+    /// host's own name says nothing there, and its rows end as This Mac's do, with their time or state.
+    public var namesHosts = true
     /// Settings ▸ Experiments ▸ Design tool: This Mac's designs have their own group. Their agents
     /// never are: a design's chat is its agent's thread.
     public var designs = false
@@ -480,6 +483,10 @@ public enum SidebarDerivation {
                     let milliseconds = completion?.completedAt ?? (key >= 0 ? key : nil)
                         ?? settled.map { $0 * 1000 } ?? source.statusSince[id].map { $0.timeIntervalSince1970 * 1000 }
                     if let milliseconds { row.accessory = .age(since: Date(timeIntervalSince1970: milliseconds / 1000)) }
+                } else if case .remote = row.id, !source.namesHosts, row.accessory == .none {
+                    // The one Mac's finished thread says when, as This Mac's own do.
+                    let milliseconds = completion?.completedAt ?? (key >= 0 ? key : nil)
+                    if let milliseconds { row.accessory = .age(since: Date(timeIntervalSince1970: milliseconds / 1000)) }
                 }
             }
             var kept: PinnedThread?
@@ -586,7 +593,8 @@ public enum SidebarDerivation {
                 } ?? false
                 var parent: Automation?
                 if !host.offline, let candidate = watcher ?? origin, live || candidate.activeTrigger { parent = candidate }
-                var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil)
+                var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil,
+                                    namesHost: source.namesHosts)
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {
@@ -610,8 +618,8 @@ public enum SidebarDerivation {
                         ?? .remoteDesign(RemoteDesignRef(hostID: host.id, designID: design.id))
                     var row = designRow(design)
                     row = SidebarListRow(id: id, title: row.title, leading: row.leading,
-                                         accessory: .tag(host.name), section: .designs, help: row.help,
-                                         accessibilityLabel: row.accessibilityLabel + ", on \(host.name)", worktree: false,
+                                         accessory: source.namesHosts ? .tag(host.name) : row.accessory, section: .designs, help: row.help,
+                                         accessibilityLabel: row.accessibilityLabel + (source.namesHosts ? ", on \(host.name)" : ""), worktree: false,
                                          automation: nil, automationLive: false)
                     row.offline = host.offline
                     entries.append(entry(row, nil, needsYou: false, key: design.lastActiveAt, host: hostIndex + 1, index: index))
@@ -841,9 +849,10 @@ public enum SidebarDerivation {
             worktree: false, automation: nil, automationLive: false)
     }
 
-    /// `folded`: it sits under its automation in Automations (else `automation` says).
+    /// `folded`: it sits under its automation in Automations (else `automation` says). `namesHost`: the row ends with its Mac's name; without
+    /// it (one Mac to name), with how long it has worked, as This Mac's rows do.
     public static func remoteRow(_ agent: Agent, host: SidebarSource.Host, automation: Bool,
-                          needsYou: Bool, folded: Bool? = nil) -> SidebarListRow {
+                          needsYou: Bool, folded: Bool? = nil, namesHost: Bool = true) -> SidebarListRow {
         let leading: SHSidebarRow.Leading
         let accessory: SHSidebarRow.Accessory
         let word: String
@@ -854,7 +863,13 @@ public enum SidebarDerivation {
         } else {
             leading = automation ? .glyph("bolt", attention: false) : .dot(AgentState(sidebarStatus: agent.status))
             // A Mac of the fleet is tagged as the boards draw it: "mini", not "Mac mini".
-            accessory = .tag(host.fleetID == nil ? host.name : FleetWherePicker.tagName(host.name))
+            if namesHost {
+                accessory = .tag(host.fleetID == nil ? host.name : FleetWherePicker.tagName(host.name))
+            } else if agent.status == .working, let active = agent.lastActiveAt {
+                accessory = .elapsed(since: Date(timeIntervalSince1970: active / 1000))
+            } else {
+                accessory = .none
+            }
             word = AgentRow.statusWord(agent.status)
         }
         let help = agent.worktreeBranch.map { "\(agent.name) · worktree \($0)" } ?? agent.name
@@ -865,7 +880,7 @@ public enum SidebarDerivation {
                 : agent.status == .done && agent.completionSeen != true ? .done : .recents,
             completion: agent.status == .done && agent.completionSeen != true ? 1 : nil,
             offline: host.offline, help: host.offline ? "\(help) · \(host.name) is offline" : help,
-            accessibilityLabel: label(agent, word: word, automation: automation, host: host.name)
+            accessibilityLabel: label(agent, word: word, automation: automation, host: namesHost ? host.name : nil)
                 + (host.offline ? ", host offline" : "") + (agent.goalState != nil ? ", goal" : ""),
             worktree: agent.worktreeBranch != nil, automation: nil, automationLive: false)
     }

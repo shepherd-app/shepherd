@@ -16,6 +16,8 @@ struct UserTurnView: View, Equatable {
         var references: [[String]] = []
         var versions: [String?] = []
         var images: Int
+        /// The images when the thread names every one (its pictures draw in the bubble); else the count stands as chips.
+        var imageRefs: [NativeImageRef] = []
         var caption: String?
         var pending: Bool
         /// The skill or prompt template it was sent as, leading the bubble (SentCommandsA).
@@ -41,7 +43,7 @@ struct UserTurnView: View, Equatable {
                    pieces: bubble.references.map(\.reference),
                    references: bubble.references.map(DesignReferencePresentation.crumbs),
                    versions: bubble.references.map { DesignReferencePresentation.version($0.revision) },
-                   images: bubble.images, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
+                   images: bubble.images, imageRefs: bubble.imageRefs, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
                    command: bubble.command, capture: bubble.capture, sheet: bubble.capture == nil ? nil : bubble.imageRefs.first)
         }
         fromQueue = turn.fromQueue
@@ -70,8 +72,12 @@ struct UserTurnView: View, Equatable {
                             }
                         } else if !bubble.text.isEmpty || bubble.images > 0 || bubble.references.isEmpty || bubble.command != nil {
                             // The skill file is on the agent's host, so touch has Copy and no Open.
-                            SHUserBubble(bubble.text, attachments: Array(repeating: "Image", count: bubble.images), timestamp: bubble.caption,
-                                         note: position == bubbles.count - 1 ? note : nil) {
+                            SHUserBubble(bubble.text, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
+                                         timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
+                                // The images it carries, in the bubble above its words (GXImagesSent), when the host names each of them.
+                                if !bubble.imageRefs.isEmpty {
+                                    SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
+                                }
                                 if let command = bubble.command {
                                     SHSentCommand(kind: command.kind == .skill ? .skill : .prompt, name: command.name,
                                                   meta: command.meta, text: command.text)
@@ -190,9 +196,11 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
             // The phone and the iPad draw a hook's row as its line (the Mac draws HookEventRow).
             Text(row.spoken).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(2)
         case .images(_, let images):
-            // The phone and the iPad do not draw a thread's images yet: how many, as the note it replaced said.
-            Text(images.count == 1 ? "Image attached" : "\(images.count) images attached").font(.sh(.caption))
-                .foregroundStyle(Color.sh.textTertiary)
+            // What the agent made or a tool returned, where it happened (GXImagesReceived): the neutral count, then the pictures.
+            VStack(alignment: .leading, spacing: SH.Space.m) {
+                SHThreadImageLabel(nativeCount(images.count, "image"))
+                ReceivedImages(refs: images)
+            }
         case .note(_, let text):
             Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                 .lineLimit(3).truncationMode(.tail).textSelection(.enabled)
@@ -202,10 +210,12 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
             TurnErrorItem(error: error, folded: folded, retry: final ? actions.retry : nil)
         case .retrying(_, let line):
             RetryLineItem(line: line)
-        case .steer(_, let text, let sentAt, let images, _):
-            SHUserBubble(text, attachments: Array(repeating: "Image", count: images), timestamp: sentAt.map { nativeClockText($0) },
-                         origin: .steered)
-                .frame(maxWidth: .infinity, alignment: .trailing)
+        case .steer(_, let text, let sentAt, let images, let refs):
+            SHUserBubble(text, attachments: refs.isEmpty ? Array(repeating: "Image", count: images) : [], timestamp: sentAt.map { nativeClockText($0) },
+                         origin: .steered) {
+                if !refs.isEmpty { SentImages(refs: refs, names: refs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you") }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         case .compaction(let row):
             // Where it happened; Show summary opens what the agent kept in place.
             CompactionItem(row: row)

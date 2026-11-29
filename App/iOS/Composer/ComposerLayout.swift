@@ -3,8 +3,8 @@ import ShepherdUI
 
 /// The composer's own measures (thread track), beside `MobileLayout`'s.
 extension MobileLayout {
-    /// An attachment thumbnail's pixels (a 20pt chip thumbnail at 3x).
-    static let attachmentThumbnailPixels = CGSize(width: 60, height: 60)
+    /// An attachment thumbnail's pixels: the chip's 36pt tile at 3x on its short side, whatever the picture's shape (it fills the tile).
+    static let attachmentThumbnailPixels = CGSize(width: 240, height: 240)
     /// Space between the composer's parts: the queue, the command list, the chips, the field.
     static let composerSpacing: CGFloat = SH.Space.m
     /// A pill narrower than this (iPhone Duo's column beside its rail: about 349pt; an iPhone's is 358) lets a typed draft have the model

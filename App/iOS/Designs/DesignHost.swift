@@ -63,8 +63,7 @@ final class DesignRendering {
     private var images: [String: UIImage] = [:]
     private var imageOrder: [String] = []
     private var busy = false
-    private var idle: DesignBoardView?
-    private var idleTimer: Task<Void, Never>?
+    private var drawings: [String: Drawing] = [:]
     private var waiting: [CheckedContinuation<Void, Never>] = []
     private lazy var stage = RenderStage()
 
@@ -91,7 +90,7 @@ final class DesignRendering {
 
     func forget(host: UUID) {
         forgottenHosts.insert(host)
-        dismissIdle()
+        for (ref, surface) in surfaces where ref.host == host { PadDesignRendering.shared.rasterizer.discard(surface: surface) }
         surfaces = surfaces.filter { $0.key.host != host }
         images = images.filter { !$0.key.hasPrefix(host.uuidString + "/") }
         imageOrder.removeAll { $0.hasPrefix(host.uuidString + "/") }
@@ -100,8 +99,10 @@ final class DesignRendering {
 
     /// Forgets the sandboxes and images of designs no host lists any more.
     func prune(keeping live: Set<HostDesignRef>) {
-        for ref in surfaces.keys where !live.contains(ref) { surfaces[ref] = nil }
-        if let view = idle, !surfaces.values.contains(where: { $0 === view.surface }) { dismissIdle() }
+        for (ref, surface) in surfaces where !live.contains(ref) {
+            PadDesignRendering.shared.rasterizer.discard(surface: surface)
+            surfaces[ref] = nil
+        }
     }
 
     fileprivate func opened() { liveViews += 1 }
@@ -129,23 +130,22 @@ final class DesignRendering {
             remember(image, key)
             return image
         }
-        let rendered: UIImage? = await exclusively {
-            // A tile scrolled away while it waited its turn draws nothing: no web view for it.
-            guard !Task.isCancelled, !self.forgottenHosts.contains(ref.host) else { return nil }
-            #if DEBUG
-            if let drawForTesting = self.drawForTesting { return await drawForTesting(ref, path, sha256) }
-            #endif
-            let view = self.takeView(ref, source: source, path: path, size: size)
-            var drew = false
-            defer { drew ? self.park(view) : self.release(view) }
-            guard (try? await Self.load(view)) != nil, let image = try? await view.snapshot(width: min(width, size.width)) else { return nil }
-            drew = true
-            // Kept only if the files it read are the ones its key names (a design that changed meanwhile draws again). A tile's key
-            // names the revision it was asked at; drawing it synced the design, so the files are at that revision now, not at `synced`.
-            if let picture, source.index?.snapshot.revision == (revision ?? synced) { DesignPictures.save(image, as: picture) }
-            return UIImage(cgImage: image, scale: max(1, image.width > 0 ? CGFloat(image.width) / min(width, size.width) : 1),
-                           orientation: .up)
+        // Drawn by the app's shared rasterizer, as the iPad's boards are (`PadDesignRasterizer`): as many boards at once as the device's
+        // web view budget allows beside the live board (`DesignRenderBudget`: memory, heat, Low Power Mode), each in a reused web view.
+        let rendered: UIImage?
+        #if DEBUG
+        if let drawForTesting {
+            rendered = await exclusively {
+                // A tile scrolled away while it waited its turn draws nothing: no web view for it.
+                guard !Task.isCancelled, !self.forgottenHosts.contains(ref.host) else { return nil }
+                return await drawForTesting(ref, path, sha256)
+            }
+        } else {
+            rendered = await rasterize(key, ref, source: source, path: path, size: size, width: shown, picture: picture, revision: revision ?? synced)
         }
+        #else
+        rendered = await rasterize(key, ref, source: source, path: path, size: size, width: shown, picture: picture, revision: revision ?? synced)
+        #endif
         guard !forgottenHosts.contains(ref.host) else { return nil }
         if let rendered { remember(rendered, key) }
         return rendered
@@ -156,7 +156,6 @@ final class DesignRendering {
                 format: DesignExportFormat) async throws -> URL {
         let size = CGSize(width: board.w, height: board.h)
         let data: Data = try await exclusivelyThrowing {
-            self.dismissIdle()
             let view = self.makeView(ref, source: source, path: path, size: size)
             defer { self.release(view) }
             try await Self.load(view)
@@ -189,35 +188,51 @@ final class DesignRendering {
         closed()
     }
 
-    /// The web view the last render left, if it is of this design (it draws the next board without a new web view
-    /// to boot: about ten times as fast), else a new one.
-    private func takeView(_ ref: HostDesignRef, source: RemoteDesignSource, path: DesignPath, size: CGSize) -> DesignBoardView {
+    /// A board drawn through the shared rasterizer, its image as the tile shows it. One draw per board however many tiles ask for it: each
+    /// asker waits for it, and one that is cancelled (its tile scrolled away) stops waiting; a draw nobody waits for any more is not made.
+    private func rasterize(_ key: String, _ ref: HostDesignRef, source: RemoteDesignSource, path: DesignPath, size: CGSize, width: CGFloat,
+                           picture: BoardPictureKey?, revision: UInt64?) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
         let surface = surface(ref, source: source)
-        if let view = idle, view.surface === surface {
-            idle = nil
-            view.retarget(to: path, size: size)
-            return view
+        let waiter = UUID()
+        let image: CGImage? = await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<CGImage?, Never>) in
+                if let drawing = drawings[key] {
+                    drawing.waiters[waiter] = continuation
+                    return
+                }
+                let drawing = Drawing()
+                drawing.waiters[waiter] = continuation
+                drawings[key] = drawing
+                PadDesignRendering.shared.rasterizer.enqueue(PadDesignRasterizer.Job(
+                    key: "board/" + key, surface: surface, path: path, size: size, width: width, picture: picture,
+                    // Kept only if the files it read are the ones its key names (a design that changed meanwhile draws again). A tile's key
+                    // names the revision it was asked at; drawing it synced the design, so the files are at that revision now.
+                    keep: { source.index?.snapshot.revision == revision },
+                    wanted: { [weak self, weak drawing] in
+                        if let drawing, !drawing.waiters.isEmpty, self?.forgottenHosts.contains(ref.host) == false { return true }
+                        if self?.drawings[key] === drawing { self?.drawings[key] = nil }
+                        return false
+                    },
+                    done: { [weak self] image in
+                        guard let drawing = self?.drawings[key] else { return }
+                        self?.drawings[key] = nil
+                        for continuation in drawing.waiters.values { continuation.resume(returning: image) }
+                        drawing.waiters = [:]
+                    }))
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                guard let drawing = self?.drawings[key], let continuation = drawing.waiters.removeValue(forKey: waiter) else { return }
+                continuation.resume(returning: nil)
+            }
         }
-        dismissIdle()
-        return makeView(ref, source: source, path: path, size: size)
+        guard let image else { return nil }
+        return UIImage(cgImage: image, scale: max(1, image.width > 0 ? CGFloat(image.width) / min(width, size.width) : 1), orientation: .up)
     }
 
-    /// Keeps a web view that drew for the next board; a moment after the last it is let go.
-    private func park(_ view: DesignBoardView) {
-        if let old = idle, old !== view { release(old) }
-        idle = view
-        idleTimer?.cancel()
-        idleTimer = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            guard !Task.isCancelled, let self, !self.busy else { return }
-            self.dismissIdle()
-        }
-    }
-
-    private func dismissIdle() {
-        idleTimer?.cancel()
-        idleTimer = nil
-        if let view = idle { idle = nil; release(view) }
+    private final class Drawing {
+        var waiters: [UUID: CheckedContinuation<CGImage?, Never>] = [:]
     }
 
     /// Loads a board, giving up after a while: a board that never draws leaves its tile blank.

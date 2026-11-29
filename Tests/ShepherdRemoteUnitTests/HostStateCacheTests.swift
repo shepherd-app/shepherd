@@ -65,4 +65,73 @@ struct HostStateCacheTests {
         #expect(!HostStateCache.none.save(state("Fix checkout"), for: host))
         #expect(HostStateCache.none.load(host) == nil)
     }
+
+    @Test func whatTheLaunchNeedsOfAMacBesidesItsStateComesBackWithIt() throws {
+        let cache = HostStateCache(directory: folder())
+        let host = UUID()
+        let facts = HostFacts(unreachable: RemoteHostFailure(kind: .versionMismatch(hostNewer: true), detail: "host speaks protocol 9"), takesImages: false)
+        cache.save(state("Fix checkout"), for: host, facts: facts)
+        #expect(cache.facts(host) == facts)
+        #expect(cache.facts(UUID()) == HostFacts())
+        // A save with no facts says nothing is known, as a Mac that answered and has not shown an agent.
+        cache.save(state("Fix checkout"), for: host)
+        #expect(cache.facts(host) == HostFacts())
+    }
+
+    @Test func aFileFromBeforeFactsWereKeptHasNone() throws {
+        let directory = folder()
+        let cache = HostStateCache(directory: directory)
+        let host = UUID()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let saved = state("Fix checkout")
+        let kept = try String(decoding: JSONEncoder().encode(saved), as: UTF8.self)
+        try Data(#"{"version":1,"state":\#(kept)}"#.utf8).write(to: directory.appending(path: host.uuidString + ".json"))
+        #expect(cache.load(host) == saved)
+        #expect(cache.facts(host) == HostFacts())
+    }
+
+    @Test func onlyAFailureANewLaunchWouldMeetAgainIsKept() {
+        let kept: [RemoteHostFailure.Kind] = [.unreachable, .tokenRefused, .sharedTokenRetired, .versionMismatch(hostNewer: nil), .tokenMissing]
+        let dropped: [RemoteHostFailure.Kind] = [.lost, .tokenUnreadable, .other]
+        #expect(kept.allSatisfy { RemoteHostFailure(kind: $0, detail: "").persists })
+        #expect(dropped.allSatisfy { !RemoteHostFailure(kind: $0, detail: "").persists })
+    }
+}
+
+/// The composer's + is decided from what the host is known to offer, and does not change once drawn (`ComposerAttachPlan`).
+@Suite("Composer attach plan")
+struct ComposerAttachPlanTests {
+    @Test func aSettledThreadIsWhatItsAgentSays() {
+        #expect(ComposerAttachPlan.decide(settled: true, agentTakesImages: true, hostTakesImages: false, offersCommands: false)
+                == ComposerAttachPlan(offersImages: true, drawn: true))
+        #expect(ComposerAttachPlan.decide(settled: true, agentTakesImages: false, hostTakesImages: true, offersCommands: false)
+                == ComposerAttachPlan(offersImages: false, drawn: false))
+        // Commands alone keep the + (its menu is Commands).
+        #expect(ComposerAttachPlan.decide(settled: true, agentTakesImages: false, hostTakesImages: true, offersCommands: true)
+                == ComposerAttachPlan(offersImages: false, drawn: true))
+    }
+
+    @Test func beforeTheAgentHasSaidAHostThatTookNoImagesDrawsNoPlus() {
+        #expect(ComposerAttachPlan.decide(settled: false, agentTakesImages: false, hostTakesImages: false, offersCommands: false)
+                == ComposerAttachPlan(offersImages: false, drawn: false))
+    }
+
+    @Test func beforeTheAgentHasSaidAHostThatTookImagesOrNeverSaidDrawsTheOneItWillHave() {
+        for known in [true, nil] as [Bool?] {
+            #expect(ComposerAttachPlan.decide(settled: false, agentTakesImages: false, hostTakesImages: known, offersCommands: false)
+                    == ComposerAttachPlan(offersImages: true, drawn: true))
+        }
+    }
+
+    @Test func aStartingAgentsFirstFramesDoNotChangeThePlan() {
+        // The same inputs a launch with the host remembered gives before and after the agent has started: one answer.
+        let before = ComposerAttachPlan.decide(settled: false, agentTakesImages: false, hostTakesImages: true, offersCommands: false)
+        let after = ComposerAttachPlan.decide(settled: true, agentTakesImages: true, hostTakesImages: true, offersCommands: false)
+        #expect(before == after)
+    }
+
+    @Test func aDesignChatIsDecidedByItsOwnThread() {
+        #expect(ComposerAttachPlan.decide(settled: false, agentTakesImages: false, hostTakesImages: true, offersCommands: false, decidedByThread: true)
+                == ComposerAttachPlan(offersImages: false, drawn: false))
+    }
 }

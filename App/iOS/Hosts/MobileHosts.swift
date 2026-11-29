@@ -15,6 +15,12 @@ final class MobileHost: Identifiable {
     /// Whether the host has answered since the app started, by connecting or by failing to. Until it has, what the lists show of it
     /// is the state kept from the last launch (`HostStateCache`), not a connection that dropped: a thread of it is waiting, not offline.
     fileprivate(set) var answered = false
+    /// Why the last attempt to connect failed, until one succeeds. Home's notice keeps these words while the next attempt is under way, so
+    /// it does not shrink to "Connecting…" and grow back at every retry. From the last launch (`HostFacts.unreachable`) until the first
+    /// attempt of this one ends, when a new launch is likely to meet the same failure: the notice is there from the first frame.
+    fileprivate(set) var lastFailure: RemoteHostFailure?
+    /// Whether this host's agents took images the last time a thread said (`ComposerAttachPlan`); nil until one has. Kept across launches.
+    fileprivate(set) var takesImages: Bool?
     /// The host's last pushed state. It stays after a disconnect, so lists show the last known
     /// agents dimmed until the host is back.
     fileprivate(set) var state = ShepherdState()
@@ -112,7 +118,12 @@ final class MobileHost: Identifiable {
     fileprivate func set(_ phase: RemoteHostPhase) {
         if self.phase != phase { self.phase = phase }
         switch phase {
-        case .connected, .failed: if !answered { answered = true }
+        case .connected:
+            if !answered { answered = true }
+            if lastFailure != nil { lastFailure = nil }
+        case .failed(let failure):
+            if !answered { answered = true }
+            if lastFailure != failure { lastFailure = failure }
         case .disconnected, .connecting: break
         }
     }
@@ -244,7 +255,12 @@ final class MobileHosts {
         defaults.removeObject(forKey: Self.legacyKey)
         hosts = records.map(MobileHost.init)
         // The lists draw from the first frame with what each host last said; its answer replaces it.
-        for host in hosts { if let kept = stateCache.load(host.id) { host.adopt(kept) } }
+        for host in hosts {
+            if let kept = stateCache.load(host.id) { host.adopt(kept) }
+            let facts = stateCache.facts(host.id)
+            host.lastFailure = facts.unreachable
+            host.takesImages = facts.takesImages
+        }
         let seen = defaults.dictionary(forKey: Self.lastSeenKey) as? [String: Double] ?? [:]
         for host in hosts { host.lastSeen = seen[host.id.uuidString].map(Date.init(timeIntervalSince1970:)) }
         let fleetIDs = defaults.dictionary(forKey: Self.fleetIDKey) as? [String: String] ?? [:]
@@ -391,9 +407,17 @@ final class MobileHosts {
             guard let self, let host else { return }
             self.stateSaves[host.id] = nil
             guard !Task.isCancelled else { return }
-            let state = host.state, cache = self.stateCache, id = host.id
-            Task.detached(priority: .utility) { cache.save(state, for: id) }
+            let state = host.state, facts = HostFacts(unreachable: host.lastFailure.flatMap { $0.persists ? $0 : nil }, takesImages: host.takesImages)
+            let cache = self.stateCache, id = host.id
+            Task.detached(priority: .utility) { cache.save(state, for: id, facts: facts) }
         }
+    }
+
+    /// A thread of `id` said whether its agent takes images: kept for the next launch's first frame (`ComposerAttachPlan`).
+    func noteTakesImages(_ takes: Bool, host id: UUID) {
+        guard let host = host(id), host.takesImages != takes else { return }
+        host.takesImages = takes
+        keep(host)
     }
 
     private func drop(_ id: UUID) throws {
@@ -608,6 +632,7 @@ final class MobileHosts {
         do {
             guard let saved = try tokens.read(host.id), !saved.isEmpty else {
                 host.set(.failed(RemoteHostFailure(kind: .tokenMissing, detail: "no token saved")))
+                keep(host)
                 return
             }
             token = saved
@@ -719,6 +744,7 @@ final class MobileHosts {
         let firstFailure = host.backoff.upcoming == host.backoff.initial
         disconnect(host)
         host.set(.failed(failure))
+        keep(host)
         // Macs that were waiting for this one to say what its fleet holds weigh it as gone.
         if firstFailure { refollow(except: host) }
         // A Mac the fleet just added may not have taken this device in yet: its first refusals are tried again.

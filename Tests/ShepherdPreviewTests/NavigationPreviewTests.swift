@@ -651,8 +651,8 @@ extension PreviewTests {
     }
 
     /// The terminal boards' parts (TerminalPane, TerminalStates): the thread folded over a
-    /// maximized panel, the bar beside a selection, the menu on a tab, and the panel's edge while
-    /// it is dragged.
+    /// maximized panel, the bar beside a selection, and the menu on a tab. The panel's edge draws
+    /// no line while it is dragged, as the side pane's handle does not.
     @Test func terminalParts() async throws {
         let size = CGSize(width: 760, height: 360)
         try await Preview.render("terminal-parts", size: size) {
@@ -665,11 +665,8 @@ extension PreviewTests {
                     SHChangesMenuRow("Rename tab", systemImage: "pencil") {}
                     SHChangesMenuRow("Kill process", systemImage: "xmark", enabled: false) {}
                 }
-                ZStack(alignment: .top) {
-                    SHTerminalTabBar([SHTerminalTab(id: "zsh", title: "zsh", host: "build-01")], selection: "zsh", select: { _ in },
-                                     close: { _ in }, newTab: {}) {}
-                    Color.sh.lantern.frame(height: AppLayout.terminalDividerDragLine).offset(y: -1)
-                }
+                SHTerminalTabBar([SHTerminalTab(id: "zsh", title: "zsh", host: "build-01")], selection: "zsh", select: { _ in },
+                                 close: { _ in }, newTab: {}) {}
                 Spacer(minLength: 0)
             }
             .padding(24)

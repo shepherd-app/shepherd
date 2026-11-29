@@ -14,16 +14,20 @@ public struct SHThreadImage: View {
     let size: CGSize
     let content: Content
     let radius: CGFloat
+    let fitsWidth: Bool
     let open: () -> Void
     let retry: (() -> Void)?
 
     /// `size` is the box in points. `open` opens it full size; `retry` is drawn on a failed one. `radius` is the box's corner.
-    public init(name: String, size: CGSize, content: Content, radius: CGFloat = SH.Radius.m, open: @escaping () -> Void,
-                retry: (() -> Void)? = nil) {
+    /// `fitsWidth` (touch, where the column can be narrower than the box) makes `size` the most it takes: it is the whole of it when
+    /// the room allows, else as wide as the room is, at the same shape.
+    public init(name: String, size: CGSize, content: Content, radius: CGFloat = SH.Radius.m, fitsWidth: Bool = false,
+                open: @escaping () -> Void, retry: (() -> Void)? = nil) {
         self.name = name
         self.size = size
         self.content = content
         self.radius = radius
+        self.fitsWidth = fitsWidth
         self.open = open
         self.retry = retry
     }
@@ -36,12 +40,25 @@ public struct SHThreadImage: View {
         }
     }
 
+    /// The box: `size` exactly, or, with `fitsWidth`, a place of `size`'s shape that takes the room's width up to `size.width`. What it
+    /// holds is laid over that place, so a picture that fills it never decides its size.
+    @ViewBuilder private func boxed<Inside: View>(@ViewBuilder _ inside: () -> Inside) -> some View {
+        if fitsWidth {
+            Color.clear
+                .frame(minWidth: 0, idealWidth: size.width, maxWidth: size.width)
+                .aspectRatio(size.width / max(size.height, 1), contentMode: .fit)
+                .overlay { ZStack { inside() } }
+        } else {
+            ZStack { inside() }.frame(width: size.width, height: size.height)
+        }
+    }
+
     public var body: some View {
         let sh = Color.sh
         let shape = RoundedRectangle(cornerRadius: radius)
         // A failed picture's one control is Retry (the box would open nothing); every other state opens the image.
         Button(action: { if case .failed = content { retry?() } else { open() } }) {
-            ZStack {
+            boxed {
                 SHThreadImageMetrics.field(sh)
                 switch content {
                 case .picture(let image):
@@ -58,7 +75,6 @@ public struct SHThreadImage: View {
                     .accessibilityHidden(true)
                 }
             }
-            .frame(width: size.width, height: size.height)
             .clipShape(shape)
             .shBorder(sh.lineSubtle, radius: radius)
             .contentShape(shape)

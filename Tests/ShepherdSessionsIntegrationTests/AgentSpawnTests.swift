@@ -100,6 +100,49 @@ struct AgentSpawnTests {
         #expect(await h.server.listSessions().count == 1)
     }
 
+    /// The startup recovery's respawn and a client's first poll of the same thread both read the
+    /// pane as unbound before either spawned, and each started a pi: two pis for one agent.
+    @Test func twoRespawnsOfOneAgentStartOnePi() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let agent = try await agent(on: h)
+        let (spawnA, spawnB) = (AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings()),
+                                AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings()))
+        let first = Task { try await h.server.respawnAgent(spawnA) }
+        let second = Task { try await h.server.respawnAgent(spawnB) }
+        let started = try await [first.value, second.value].compactMap { $0 }
+        #expect(started.count == 1, "the second respawn finds the first starting")
+        try await eventuallyOnMain("the stub to record the launch") {
+            StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == agent.id.rawValue }
+        }
+        let live = await h.server.listSessions().filter(\.isAlive)
+        #expect(live.count == 1, "one live pi for the agent")
+        #expect(paneSession(agent, on: h) == started.first?.id)
+    }
+
+    /// A second process claiming a thread's children connection (a stray pi) must not take it from
+    /// the pi bound to the thread: the two would swap it every reconnect, each publishing its own runs.
+    @Test nonisolated func aStrayProcessCannotTakeTheBoundPisChildrenConnection() async throws {
+        try StubPi.installAsEngine()
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        h.server.extensionPeerCheck = { _, _ in true } // the stray's hello reaches the claim, as a second launched pi's would
+        let agent = try await self.agent(on: h)
+        try #"{"children":{"socket":"\#(h.socketPath)"}}"#.write(to: h.dir.appendingPathComponent("stub-pi-startup.json"), atomically: true, encoding: .utf8)
+        let spawn = await AgentSpawn(agent: agent, cwd: "", settings: AgentLaunchSettings())
+        _ = try #require(try await h.server.respawnAgent(spawn))
+        try await eventually("the bound pi's children connection") { await h.server.childrenConnectionPID(of: agent.id) != nil }
+        let piPID = await h.server.childrenConnectionPID(of: agent.id)
+        #expect(piPID != getpid())
+
+        let stray = try ExtensionClient(path: h.socketPath)
+        try stray.send(.helloChildren(agentID: agent.id))
+        try stray.send(.childScope(id: 1, agentID: agent.id, sessionID: "x", userTimestamp: nil))
+        #expect(throws: Error.self, "the stray is turned away") { _ = try stray.readReply() }
+        #expect(await h.server.childrenConnectionPID(of: agent.id) == piPID, "the bound pi keeps its connection")
+    }
+
     @Test nonisolated func theHostRespawnsOnlyAgentsWithWorkToRecover() async throws {
         try StubPi.installAsEngine()
         let h = try ScratchServer.fresh()

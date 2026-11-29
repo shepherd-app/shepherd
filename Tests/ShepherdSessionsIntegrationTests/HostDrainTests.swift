@@ -65,6 +65,28 @@ struct HostDrainTests {
         try await eventually("the capped drain to exit") { exited.current }
     }
 
+    /// An update's new app opens while the old host drains for a turn still running: it is let in, shown that turn, and asks
+    /// for the drain again (which changes nothing) rather than waiting on the host's exit, which an agent can put off for hours.
+    @Test func aDrainingHostStillServesTheNewAppWhileATurnRuns() async throws {
+        let (h, state) = try await Self.host(.working)
+        defer { h.stop() }
+        let exited = Locked(false)
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) { exited.withValue { $0 = true } }
+        h.server.onDrainRequest = { Task { @MainActor in drain.begin("a newer app asked") } }
+        await drain.begin("bundle version 949 is now 950")
+        let tokenURL = h.dir.appendingPathComponent("remote-token")
+        let path = h.dir.appendingPathComponent("h.sock").path
+        try h.server.startLocalListener(path: path, tokenURL: tokenURL)
+
+        let app = RemoteHostClient(localSocket: path)
+        let shown = try await app.connect(host: "", port: 0, token: "", clientName: "Shepherd", shouldDrainLocalHost: { _, _ in true })
+        defer { app.disconnect() }
+        #expect(shown.agents.map(\.id) == state.agents.map(\.id), "the new app is shown the draining host's threads")
+        #expect(shown.agents.first?.status == .working)
+        #expect(await drain.draining && !exited.current, "the turn keeps running and the host is still up")
+        try await app.drain()
+    }
+
     @Test func onlyTheLocalAppMayAskTheHostToDrain() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

@@ -105,6 +105,45 @@ struct PiHomeTests {
         #expect(PiHome.keychainCertificatesPEM(from: [(der: Data([1, 2, 3]), denied: true)]).isEmpty)
     }
 
+    /// Every thread's start read the system's trust settings again (one call to the trust service per certificate). A host
+    /// reads them for its first start, and after that off the start's path, once per interval.
+    @Test func trustedRootsAreReadOncePerIntervalAndNeverOnALaterStartsPath() {
+        let roots = PiHome.TrustedRoots()
+        let file = URL(fileURLWithPath: "/tmp/shepherd-unit-\(UUID().uuidString)/keychain-certificates.pem")
+        let reads = Counter()
+        let start = ContinuousClock.now
+        let read: @Sendable () -> Void = { reads.add() }
+        let queued = Queued()
+        roots.refresh(for: file, interval: .seconds(300), now: start, later: queued.add, read)
+        #expect(reads.value == 1, "the first start has the file when it launches")
+        for second in 1..<300 where second % 10 == 0 { roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(second)), later: queued.add, read) }
+        #expect(reads.value == 1, "thirty more starts within the interval read nothing")
+        roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(301)), later: queued.add, read)
+        roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(302)), later: queued.add, read)
+        #expect(reads.value == 1 && queued.count == 1, "an old file is asked for again once, and not on the start's own path")
+        queued.runAll()
+        #expect(reads.value == 2)
+        roots.refresh(for: file, interval: .seconds(300), now: start.advanced(by: .seconds(303)), later: queued.add, read)
+        #expect(queued.count == 0 && reads.value == 2, "and it is not asked for again once it is made")
+        let other = URL(fileURLWithPath: "/tmp/shepherd-unit-\(UUID().uuidString)/keychain-certificates.pem")
+        roots.refresh(for: other, interval: .seconds(300), now: start, later: queued.add, read)
+        #expect(reads.value == 3, "another home has its own")
+    }
+
+    final class Queued: @unchecked Sendable {
+        private var work: [@Sendable () -> Void] = []
+        var count: Int { work.count }
+        func add(_ item: @escaping @Sendable () -> Void) { work.append(item) }
+        func runAll() { let items = work; work = []; items.forEach { $0() } }
+    }
+
+    final class Counter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func add() { lock.withLock { count += 1 } }
+        var value: Int { lock.withLock { count } }
+    }
+
     // MARK: The startup guards
 
     @Test(arguments: [
