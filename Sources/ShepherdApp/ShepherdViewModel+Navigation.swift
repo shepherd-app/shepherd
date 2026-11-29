@@ -83,7 +83,7 @@ extension ShepherdViewModel {
 
     private var derivedSidebarSource: SidebarSource {
         SidebarSource(
-            local: SidebarSource.presentationState(state, children: childRuns.rows), localFleetID: thisFleetID,
+            local: sidebarLocalPresentation.presentationState(state, children: childRuns.rows), localFleetID: thisFleetID,
             openingTurns: sidebarOpeningTurns, completions: sidebarCompletions.records, failedTurns: failedTurns, cannotStart: cannotStart,
             notSignedIn: Set(notSignedIn.keys), waiting: waitingForImport, statusSince: statusSince,
             openRuns: openAutomationRuns,
@@ -95,12 +95,24 @@ extension ShepherdViewModel {
                 return unread > 0 ? unread : nil
             },
             hostRuns: remoteAutomationRuns.compactMapValues(\.last),
-            hosts: remoteHosts.connections.map {
-                SidebarSource.Host(id: $0.id, name: $0.config.name,
-                    state: SidebarSource.presentationState($0.state, children: $0.children), offline: $0.phase != .connected,
-                    fleetID: $0.fleetID)
-            }, designs: designToolEnabled, missingSpaces: missingSpaces, pullRequests: sidebarPullRequests,
+            hosts: presentedSidebarHosts, designs: designToolEnabled, missingSpaces: missingSpaces, pullRequests: sidebarPullRequests,
             fleet: sidebarFleet)
+    }
+
+    /// The connected hosts as the sidebar reads them, each state derived again only when it or its child rows changed.
+    private var presentedSidebarHosts: [SidebarSource.Host] {
+        let connections = remoteHosts.connections
+        let hosts = connections.map { connection in
+            SidebarSource.Host(id: connection.id, name: connection.config.name,
+                state: sidebarHostPresentation[connection.id, default: SidebarPresentationSlot()]
+                    .presentationState(connection.state, children: connection.children),
+                offline: connection.phase != .connected, fleetID: connection.fleetID)
+        }
+        if sidebarHostPresentation.count > hosts.count {
+            let live = Set(hosts.map(\.id))
+            sidebarHostPresentation = sidebarHostPresentation.filter { live.contains($0.key) }
+        }
+        return hosts
     }
 
     /// What the sidebar reads of the dispatches this Mac sent, less the failures the person dismissed.
