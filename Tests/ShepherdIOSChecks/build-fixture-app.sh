@@ -22,7 +22,7 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>CFBundleVersion</key><string>1</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>MinimumOSVersion</key><string>27.0</string>
-<key>UILaunchScreen</key><dict/>
+<key>UILaunchScreen</key><dict><key>UIColorName</key><string>LaunchBackground</string></dict>
 <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
 <key>UIRequiresFullScreen</key><FULL_SCREEN/>
@@ -46,5 +46,8 @@ cp -R "$products/ShepherdUI_ShepherdUI.bundle" "$app/"
 if [[ -d "$products/SwiftTerm_SwiftTerm.bundle" ]]; then cp -R "$products/SwiftTerm_SwiftTerm.bundle" "$app/"; fi
 # The board renderer's runtime (Bundle.module), for the Design tool's screens.
 for bundle in "$products"/*_DesignSurfaceKit.bundle; do [[ -d "$bundle" ]] && cp -R "$bundle" "$app/"; done
+# The shipped app's launch screen colour (App/iOS/Assets.xcassets), so a recording sees the same hand-off from launch screen to first frame.
+xcrun actool App/iOS/Assets.xcassets --compile "$app" --platform iphonesimulator --minimum-deployment-target 27.0 \
+    --target-device iphone --target-device ipad --output-format human-readable-text --output-partial-info-plist /dev/null >/dev/null 2>&1 || true
 codesign --force --sign - "$app" >/dev/null 2>&1
 
