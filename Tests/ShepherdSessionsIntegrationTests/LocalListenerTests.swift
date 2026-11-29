@@ -67,6 +67,38 @@ struct LocalListenerTests {
         try await eventually("the echoed input") { String(decoding: received.current, as: UTF8.self).contains("typed-locally") }
     }
 
+    /// The fleet's start reads every file it syncs on the server queue, and the app's socket waited behind it (a host that took
+    /// 6 to 19 seconds to open `host.sock` after "host serving"). The host holds that start until the socket is open.
+    @Test func aHeldFleetStartFollowsTheLocalSocketAndNeverPrecedesIt() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        let path = host.dir.appendingPathComponent("h.sock").path
+        host.server.holdFleetStartUntilListening()
+        host.server.startFleet()
+        host.server.queue.sync {}
+        #expect(host.server.fleetStartIsHeld, "the fleet is built, and its scan waits for the socket")
+        try await host.server.listenLocal(path: path)
+        try await eventually("the fleet starts once the socket is open") { !host.server.fleetStartIsHeld }
+        #expect(RemoteHostClient.localSocketAnswers(path))
+    }
+
+    @Test func aHeldFleetStartIsLetGoWhenTheSocketWillNotOpenAndWithoutAHold() async throws {
+        let host = try ScratchServer.fresh()
+        defer { host.stop() }
+        host.server.holdFleetStartUntilListening()
+        host.server.startFleet()
+        host.server.queue.sync {}
+        #expect(host.server.fleetStartIsHeld)
+        host.server.releaseFleetStart()
+        try await eventually("the fleet starts without a socket") { !host.server.fleetStartIsHeld }
+
+        let plain = try ScratchServer.fresh()
+        defer { plain.stop() }
+        plain.server.startFleet()
+        plain.server.queue.sync {}
+        #expect(!plain.server.fleetStartIsHeld, "a server that never asked for a hold starts its fleet at once")
+    }
+
     @Test func onlyTheLocalSocketOffersLocalAndClosingTheTCPListenerKeepsIt() async throws {
         let local = try Local()
         defer { local.host.stop() }

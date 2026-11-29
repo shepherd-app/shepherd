@@ -797,11 +797,17 @@ final class RemoteHostStore {
         }
     }
 
+    /// How long to wait before the next try. The host on this Mac restarts in seconds (an update's drain, a crash) and a try costs
+    /// a local connect: 0.25 s, then doubling, never more than `localReconnectCap`, so the app is back within half a second
+    /// of the host opening its socket, not within the 2 s a try could land just after it.
+    static let localReconnectCap: Duration = .milliseconds(500)
+    static func reconnectDelay(isLocalHost: Bool, backoff: Duration) -> Duration {
+        isLocalHost ? min(backoff / 4, localReconnectCap) : backoff
+    }
+
     private func scheduleReconnect(_ connection: Connection) {
-        // Exponential backoff, capped at 30s. Reset on successful connect. The host on this Mac
-        // restarts in about a second (an update's drain, a crash) and a try costs a local connect:
-        // 0.25 s, then doubling, never more than 2 s.
-        let delay = connection.isLocalHost ? min(connection.reconnectDelay / 4, .seconds(2)) : connection.reconnectDelay
+        // Exponential backoff, capped at 30s. Reset on successful connect.
+        let delay = Self.reconnectDelay(isLocalHost: connection.isLocalHost, backoff: connection.reconnectDelay)
         connection.reconnectDelay = min(.seconds(30), connection.reconnectDelay * 2)
         connection.retryPending = true
         connection.reconnectTask = Task { [weak self, weak connection] in

@@ -108,6 +108,12 @@ final class FleetMaterializer {
     /// How long a scan waits for an asynchronous write to show.
     static let pendingPatience: TimeInterval = 10
 
+    /// unit → what a write that said "not yet" (`FleetUnitWaiting`) looked at: the fleet's value and every file the
+    /// source holds. The same again says "not yet" again, so the unit is left alone, silently, until one of them changes.
+    /// An extension whose files never match its meta (another Mac's build of a package) was otherwise read, hashed and
+    /// logged again on every pass, which is every file event under `your-extensions` and every thread that starts.
+    private var waitingOn: [String: String] = [:]
+
     init(store: FleetStore, directory: URL, clock: @escaping @Sendable () -> Date = Date.init) {
         self.store = store
         self.url = directory.appendingPathComponent("observed.json")
@@ -262,6 +268,9 @@ final class FleetMaterializer {
                 }
                 // A local edit not scanned yet must be an op before it is overwritten.
                 if current != "-", observed[unit] != current { return }
+                // Waiting on what is still the same: nothing has changed that would let the write through.
+                let looked = waitingOn[unit] == nil ? nil : self.waitingInput(wanted, source: source, present: present)
+                if let looked, waitingOn[unit] == looked { return }
                 // And a file taken away since the last scan is an op too: the scan and this pass read the source
                 // separately, so a deletion between them looks like a unit that hasn't arrived and would be written back.
                 if current == "-", pending[unit] == nil, let seen = observed[unit], seen != "-" { return }
@@ -284,6 +293,7 @@ final class FleetMaterializer {
                 }
                 do {
                     try source.write(unit, target, origin: winner.macName.isEmpty ? "another Mac" : winner.macName)
+                    waitingOn[unit] = nil
                     changed = true
                     // A skill file deletion can return before the state write removes the folder.
                     // Keep content writes only; the scan already absorbs deletions that landed.
@@ -302,6 +312,7 @@ final class FleetMaterializer {
                         waiting.append(unit)
                         return
                     }
+                    if error is FleetUnitWaiting { waitingOn[unit] = self.waitingInput(wanted, source: source, present: present) }
                     if !((error as? FleetUnitRefused)?.quiet ?? false) { ShepherdLog.warning("fleet: couldn't write \(unit): \(error)") }
                     if !(error is FleetUnitRefused || error is FleetUnitWaiting) { failed = true }
                 }
@@ -323,6 +334,17 @@ final class FleetMaterializer {
         }
         if changed { save() }
         return (notices, failed)
+    }
+
+    /// What a waiting unit's write depends on, as one digest: the fleet's value for it, every unit its source holds
+    /// here, and what the fleet has decided for each unit the source owns.
+    private func waitingInput(_ wanted: String, source: FleetUnitSource, present: [String: String]) -> String {
+        var parts = [wanted]
+        for unit in present.keys.sorted() { parts.append("\(unit)=\(present[unit] ?? "-")") }
+        for unit in store.units.filter(source.owns).sorted() {
+            if let winner = store.winner(of: unit) { parts.append("\(unit)~\(Self.hash(of: winner.change))") }
+        }
+        return FleetSyncProtocol.hash(Data(parts.joined(separator: "\n").utf8))
     }
 
     private func save() {

@@ -162,6 +162,8 @@ public enum SessionHost {
                              automations: (@MainActor (SessionServer) -> AutomationHosting)? = nil,
                              pullRequests: (@MainActor (SessionServer) -> PullRequestLinkHosting)? = nil,
                              banners: (@MainActor (SessionServer) -> ThreadBanners.Sink)? = nil) async -> ThreadBanners? {
+        // The fleet's start (its first scan reads this Mac's extensions and settings) follows the app's way in.
+        server.holdFleetStartUntilListening()
         configure?(server)
         if let threads { server.serveThreads(threads(server)) }
         // The app's way in (`host.sock`), once its threads are served.
@@ -170,6 +172,7 @@ public enum SessionHost {
         } catch {
             ShepherdLog.error("host has no local socket: \(error)")
         }
+        server.releaseFleetStart()
         var observer: ThreadBanners?
         if let banners {
             let made = ThreadBanners(server: server, state: { server.state }, sink: banners(server))

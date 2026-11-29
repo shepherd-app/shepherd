@@ -237,11 +237,13 @@ public struct PiHome: Equatable, Sendable {
         try Self.write(Data(Self.markerText.utf8), to: marker, mode: 0o644)
         try Self.write(Data(restoreEnvScript.utf8), to: restoreEnv, mode: 0o644)
         try Self.write(Data(launcherScript.utf8), to: launcher, mode: 0o755)
-        let pem = Self.keychainCertificatesPEM(from: Self.keychainCertificates())
-        if pem.isEmpty {
-            try? files.removeItem(at: keychainCertificatesFile)
-        } else {
-            try Self.write(pem, to: keychainCertificatesFile, mode: 0o644)
+        Self.trustedRoots.refresh(for: keychainCertificatesFile, interval: Self.trustedRootsInterval) { [keychainCertificatesFile] in
+            let pem = Self.keychainCertificatesPEM(from: Self.readKeychainCertificates())
+            if pem.isEmpty {
+                try? FileManager.default.removeItem(at: keychainCertificatesFile)
+            } else {
+                try? Self.write(pem, to: keychainCertificatesFile, mode: 0o644)
+            }
         }
         return try PiSettingsFile(url: settings).update { settings in
             var notes: [String] = []
@@ -368,6 +370,42 @@ public struct PiHome: Equatable, Sendable {
             text += "-----BEGIN CERTIFICATE-----\n\(base64)\n-----END CERTIFICATE-----\n"
         }
         return Data(text.utf8)
+    }
+
+    /// How often a host reads the trusted roots again. Reading them asks the system's trust service about each
+    /// certificate, which a busy Mac answers slowly, and every thread's start did it.
+    static let trustedRootsInterval: Duration = .seconds(5 * 60)
+    static let trustedRoots = TrustedRoots()
+    /// Where `keychainCertificates` is read from; tests count the reads.
+    nonisolated(unsafe) static var readKeychainCertificates: () -> [(der: Data, denied: Bool)] = { keychainCertificates() }
+
+    /// When a home's `keychainCertificatesFile` was last made from the system's trust settings, in this process. The first
+    /// start waits for it, as the launcher reads the file; later starts use the file as it is and, once it is older than
+    /// `interval`, ask for a fresh one off their path (the next launch has it).
+    final class TrustedRoots: @unchecked Sendable {
+        private let lock = NSLock()
+        private var read: [String: ContinuousClock.Instant] = [:]
+        private var reading: Set<String> = []
+
+        func refresh(for file: URL, interval: Duration, now: ContinuousClock.Instant = .now,
+                     later: (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) },
+                     _ make: @escaping @Sendable () -> Void) {
+            let key = file.path
+            let (due, first) = lock.withLock { () -> (Bool, Bool) in
+                guard !reading.contains(key) else { return (false, false) }
+                let last = read[key]
+                guard last == nil || last!.duration(to: now) >= interval else { return (false, false) }
+                reading.insert(key)
+                read[key] = now
+                return (true, last == nil)
+            }
+            guard due else { return }
+            let finish = { [self] in
+                make()
+                lock.withLock { _ = reading.remove(key) }
+            }
+            if first { finish() } else { later(finish) }
+        }
     }
 
     /// Every certificate that carries trust settings in the user or admin domain
