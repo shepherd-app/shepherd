@@ -3012,10 +3012,12 @@ public final class SessionServer: @unchecked Sendable {
         refreshExecutionSpaceAuthority(before: store.state.spaces)
         let spaceAuthority = executionSpaceAuthority[agent.spaceID]
         // Standalone storage is not a Project execution destination. Bind its recovery to the
-        // exact backing space instead, while using the thread's own folder, not the storage root.
+        // exact backing space instead. Recovery runs in the thread's own folder (its worktree or
+        // its pane's), as a send does: a thread started in a subfolder or another checkout
+        // continues where it runs, not only at its Space's root.
         let recoverySpace = store.state.spaces.first { $0.id == agent.spaceID }
         let standalone = recoverySpace?.holdsThreads == true
-        let recoveryCwd = agent.worktreePath ?? recoverySpace.map { standalone ? leaf.cwd : $0.path }
+        let recoveryCwd: String? = agent.worktreePath ?? leaf.cwd
         let recoveryAuthority = nativeRecoveryAuthority[agentID] ?? UUID()
         if case .retry = request { nativeRecoveryAuthority[agentID] = recoveryAuthority }
         let recoveryAuthorization = { [weak self, weak thread] in
@@ -3049,7 +3051,7 @@ public final class SessionServer: @unchecked Sendable {
             completion(.result(.failure(code: "git_merge", message: "Use Try again with agent to retry the merge."))); return
         }
         if case .retry = request, !recoveryAuthorization() {
-            completion(.failure(code: "recovery_scope", message: "Continue is available only on this authorized ordinary thread and its current Space binding.")); return
+            completion(.result(.failure(code: "recovery_scope", message: "This reply can't be continued here. Send a message to pick up where it stopped."))); return
         }
         if case .snapshot = request { logRunDisagreement(agentID: agentID, status: agent.status, thread: thread) }
         // Arm before dispatch: pi can exit before acknowledging a prompt.
