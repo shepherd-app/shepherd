@@ -59,6 +59,24 @@ struct RetryTests {
         #expect(try await host.server.enqueue { host.server.executionSpaceGrants()[h.agent.spaceID] == nil })
     }
 
+    /// A thread whose folder isn't its Space's root (a subfolder, or a worktree it doesn't own) continues in
+    /// the folder it runs in, as a send would.
+    @Test func aThreadOutsideItsSpaceRootCanContinue() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let cwd = host.dir.appendingPathComponent("elsewhere", isDirectory: true)
+        try FileManager.default.createDirectory(at: cwd, withIntermediateDirectories: true)
+        let h = try await PiAgent.launch(on: host, cwd: cwd)
+        var space = try #require(host.server.state.spaces.first { $0.id == h.agent.spaceID })
+        space.path = host.dir.path
+        try await host.server.updateSpace(space)
+        let failed = try await failedCheckpoint(h)
+        let continued = try await h.request(recoveryRequest(failed))
+        try #require(continued.wasAccepted, "Continue must be accepted: \(continued)")
+        _ = try await h.snapshot { !$0.running && $0.messages.last?.blocks.first?.text == "Recovered: flaky" }
+        #expect(h.stdin("recover_checkpoint").count == 1 && h.stdin("prompt").count == 1)
+    }
+
     @Test func aSettledTurnCanRecoverBeforeItsStubWorkerExits() async throws {
         let host = try ScratchServer()
         defer { host.stop() }

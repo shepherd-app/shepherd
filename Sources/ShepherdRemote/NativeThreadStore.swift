@@ -3238,8 +3238,9 @@ public final class NativeThreadStore {
                snapshot?.generation != current.generation || snapshot?.piSessionID != current.piSessionID { return false }
             if case RemoteHostClientError.outcomeUnknown = error {
                 notice = Self.outcomeUnknown
-            } else if case RemoteHostClientError.rejected(Self.notSentCode, let message) = error {
-                // It never left: the words and images come back (`.failed`), and the thread says why.
+            } else if case RemoteHostClientError.rejected(_, let message) = error {
+                // A refusal's message is the host's sentence for people; its code is for code. A send
+                // that never left (`notSentCode`) also gets its words and images back (`.failed`).
                 notice = message
             } else { notice = String(describing: error) }
         }

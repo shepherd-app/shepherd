@@ -469,6 +469,14 @@ struct NativeThreadStoreQueueTests {
         #expect(store.notice == "That message is no longer queued.")
     }
 
+    @Test func aRejectedRequestShowsTheHostsSentenceWithoutItsCode() async throws {
+        let (store, host, task) = await started(items: [Self.a, Self.b])
+        defer { task.cancel() }
+        host.action = { _ in throw RemoteHostClientError.rejected(code: "recovery_scope", message: "Send a message instead.") }
+        await store.send(text: "go on")
+        #expect(store.notice == "Send a message instead.", "not \(String(describing: store.notice))")
+    }
+
     /// A change whose answer arrives after its thread went off screen still settles: accepted,
     /// it gives way to the host's snapshot once the thread is back; refused, it rolls back.
     /// Before, it stayed on top of every later snapshot until the session changed.
