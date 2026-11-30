@@ -309,6 +309,9 @@ public final class ProjectSettingsStore: @unchecked Sendable {
     /// `extensions`: the parent's extension files (absolute) the agent loads with `-e`, since pi
     /// loads extensions only at launch: all of them but the ones the child turned off and the ones
     /// `cwd` has a file of the same name for, which pi loads itself and so win.
+    ///
+    /// `owner`: the space an owned worktree at `cwd` belongs to (`StatusExtension.worktreeOwningSpace`). The
+    /// worktree lives outside the space's folder, so it stands in that folder for the parent and the child's choices.
     /// The folder whose project MCP sign-ins an agent in `directory` uses (`SHEPHERD_MCP_SPACE`): its parent space,
     /// whose servers it shares, else its own. Two unrelated spaces never share one.
     // ponytail: a subproject that redefines a parent's server name shares the parent's sign-in for it.
@@ -316,12 +319,12 @@ public final class ProjectSettingsStore: @unchecked Sendable {
         PiHome.canonical(await inheritance(of: directory, state: state)?.parent ?? directory)
     }
 
-    public func inheritance(of cwd: String, state: ShepherdState) async -> (parent: String, excluded: SpaceInheritanceExclusions, extensions: [String])? {
+    public func inheritance(of cwd: String, owner: String? = nil, state: ShepherdState) async -> (parent: String, excluded: SpaceInheritanceExclusions, extensions: [String])? {
         await withCheckedContinuation { continuation in
             queue.async { [self] in
                 try? load()
                 try? rememberEntries(Self.directories(in: state))
-                let here = absolute(cwd)
+                let here = absolute(owner ?? cwd)
                 guard let parent = ProjectNesting.parent(of: here, among: parentCandidates()) else { continuation.resume(returning: nil); return }
                 let child = history.filter { $0.directory != parent && ($0.directory == here || here.hasPrefix($0.directory + "/")) && $0.directory.hasPrefix(parent + "/") }
                     .max { $0.directory.count < $1.directory.count }
@@ -329,7 +332,7 @@ public final class ProjectSettingsStore: @unchecked Sendable {
                 func extensions(_ root: String) -> [String] {
                     spaceResourcePaths(root: URL(fileURLWithPath: root)).filter { $0.0 == .extension }.map(\.1)
                 }
-                let own = Set(extensions(here).map { ($0 as NSString).lastPathComponent })
+                let own = Set(extensions(absolute(cwd)).map { ($0 as NSString).lastPathComponent })
                 var seen = Set<String>()
                 let inherited = extensions(parent).filter { path in
                     let name = (path as NSString).lastPathComponent

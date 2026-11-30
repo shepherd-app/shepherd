@@ -7,7 +7,8 @@
 //
 // A space's configuration always loads (adding a space is the decision to run it). The home folder is never a parent:
 // its `.pi` is the user's own pi. It runs no server, speaks no MCP and writes nothing. For an owned worktree, the host
-// names SHEPHERD_MCP_OWNING_SPACE and binds it to the exact SHEPHERD_MCP_WORKTREE_CWD.
+// names SHEPHERD_MCP_OWNING_SPACE and binds it to the exact SHEPHERD_MCP_WORKTREE_CWD; the worktree stands in the owning
+// space's folder, so a parent that holds the owning space shares with it as it would with the space itself.
 //
 // A subproject also loads the parent's skills (its `.shepherd`, `.pi` and `.agents` skill folders) and prompt templates (its
 // `.shepherd` and `.pi` prompt folders) through resources_discover, after its own, so the subproject's own of the same name wins.
@@ -125,6 +126,19 @@ export function owningSpaceServers(owner: string | undefined, checkout: string |
   }
 }
 
+/**
+ * Where a session stands for its parent: an owned worktree stands in its owning space's folder, so the
+ * space that holds that folder is still its parent; anything else stands where it runs.
+ */
+export function standsIn(owner: string | undefined, checkout: string | undefined, cwd: string): string {
+  if (!owner || !checkout || !path.isAbsolute(owner) || !path.isAbsolute(checkout)) return cwd;
+  try {
+    return fs.realpathSync(cwd) === fs.realpathSync(checkout) ? path.resolve(owner) : cwd;
+  } catch {
+    return cwd;
+  }
+}
+
 export default function shepherdMcpParent(pi: ExtensionAPI) {
   const parent = process.env.SHEPHERD_PARENT_PROJECT;
   const owner = process.env.SHEPHERD_MCP_OWNING_SPACE;
@@ -134,8 +148,9 @@ export default function shepherdMcpParent(pi: ExtensionAPI) {
   if (parent) {
     pi.on("resources_discover", (event) => {
       try {
-        const skillPaths = parentSkills(parent, event.cwd, excluded.skills);
-        const promptPaths = parentPrompts(parent, event.cwd, excluded.prompts);
+        const here = standsIn(owner, checkout, event.cwd);
+        const skillPaths = parentSkills(parent, here, excluded.skills);
+        const promptPaths = parentPrompts(parent, here, excluded.prompts);
         if ((skillPaths.length === 0 && promptPaths.length === 0) || !trusted(parent, event.cwd)) return;
         return { skillPaths, promptPaths };
       } catch {
@@ -145,15 +160,21 @@ export default function shepherdMcpParent(pi: ExtensionAPI) {
   }
   pi.on("session_start", (_event, ctx) => {
     try {
-      const servers = owner ? owningSpaceServers(owner, checkout, ctx.cwd) : parentServers(parent, ctx.cwd);
-      if (Object.keys(servers).length === 0 || !trusted(owner || parent, ctx.cwd, !!owner)) return;
+      const owned = owner ? owningSpaceServers(owner, checkout, ctx.cwd) : {};
+      const inherited = parentServers(parent, standsIn(owner, checkout, ctx.cwd));
+      for (const name of excluded.mcp) delete inherited[name];
+      // The owning space's own server of a name wins over its parent's, as a subproject's does.
+      const servers = { ...inherited, ...owned };
+      if (Object.keys(servers).length === 0) return;
+      if (Object.keys(owned).length > 0 && !trusted(owner, ctx.cwd, true)) return;
+      if (Object.keys(inherited).length > 0 && !trusted(parent, ctx.cwd)) return;
       for (const [name, entry] of Object.entries(servers)) {
-        if (!isObject(entry) || (!owner && excluded.mcp.includes(name))) continue;
+        if (!isObject(entry)) continue;
         try {
           // Owned worktrees never execute relative server scripts from unapproved branch files.
           // Descendant subprojects retain their existing session-relative behavior.
           let config = entry;
-          if (owner && typeof entry.command === "string" && (entry.cwd === undefined || typeof entry.cwd === "string")) {
+          if (name in owned && typeof entry.command === "string" && (entry.cwd === undefined || typeof entry.cwd === "string")) {
             let cwd = entry.cwd ?? ".";
             if (cwd === "~") cwd = os.homedir();
             else if (cwd.startsWith("~/")) cwd = path.join(os.homedir(), cwd.slice(2));

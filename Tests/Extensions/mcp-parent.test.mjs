@@ -377,3 +377,39 @@ test("a subproject loads its parent's slash commands, its own of the same name w
     assert.equal(described("triage"), undefined, "a turned-off command never loads");
   });
 });
+
+test("an owned worktree of a subproject shares the parent's servers and skills, minus what the subproject turned off", { timeout: 120000 }, async (t) => {
+  // The owning space is `work/api`, its parent `work`; the worktree sits outside both, as Shepherd's do.
+  const api = (work) => path.join(work, "api");
+  const options = ownedWorktree();
+  options.env = (_dir, work) => ({ SHEPHERD_PARENT_PROJECT: work, SHEPHERD_MCP_OWNING_SPACE: api(work),
+    SHEPHERD_MCP_WORKTREE_CWD: checkout(work), SHEPHERD_PARENT_EXCLUDE: JSON.stringify({ mcp: ["docs"], skills: ["release-notes"] }) });
+  const project = options.project;
+  options.project = (dir, work) => {
+    project(dir, work);
+    mcpFile(api(work), { local: server(dir, "local"), shared: server(dir, "own-shared") });
+    skill(path.join(work, ".pi/skills"), "ledger-review", "PARENT_LEDGER");
+    skill(path.join(work, ".shepherd/skills"), "release-notes", "PARENT_RELEASE");
+  };
+  await withPi(t, options, async (pi) => {
+    const commands = await pi.commands();
+    const described = (name) => commands.find((c) => c.name === `skill:${name}`)?.description;
+    assert.equal(described("ledger-review"), "PARENT_LEDGER");
+    assert.equal(described("release-notes"), undefined, "a turned-off skill never loads");
+    await until("the owning space's servers to start", () => pi.spawned("local") && pi.spawned("own-shared"));
+    await sleep(1500);
+    assert.equal(pi.spawned("shared"), false, "the owning space's server of the same name wins over the parent's");
+    assert.equal(pi.spawned("parent-docs"), false, "a turned-off server never starts");
+  });
+});
+
+test("an owned worktree starts the parent's servers when its owning space has none", { timeout: 120000 }, async (t) => {
+  const options = ownedWorktree();
+  options.env = (_dir, work) => ({ SHEPHERD_PARENT_PROJECT: work, SHEPHERD_MCP_OWNING_SPACE: path.join(work, "api"),
+    SHEPHERD_MCP_WORKTREE_CWD: checkout(work) });
+  const project = options.project;
+  options.project = (dir, work) => { project(dir, work); fs.mkdirSync(path.join(work, "api"), { recursive: true }); };
+  await withPi(t, options, async (pi) => {
+    await until("the parent's servers to start", () => pi.spawned("shared") && pi.spawned("parent-docs"));
+  });
+});

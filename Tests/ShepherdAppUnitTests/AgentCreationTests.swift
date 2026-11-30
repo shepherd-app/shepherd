@@ -612,10 +612,14 @@ struct AgentLaunchCommandTests {
         let base = MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:])
         let install = { "/tmp/support/shepherd-mcp-parent.ts" }
         let cwd = "/code/owner-agent"
-        let launch = base.sharingProject("/code", agent: agent, cwd: cwd, state: state, install: install)
+        let launch = base.sharingProject(nil, agent: agent, cwd: cwd, state: state, install: install)
         #expect(launch.extensions == MCPLaunch.builtIns + [install()])
         #expect(launch.environment == ["SHEPHERD_MCP_OWNING_SPACE": PiHome.canonical(space.path),
                                        "SHEPHERD_MCP_WORKTREE_CWD": PiHome.canonical(cwd)])
+        // The space holding the owning space (resolved from the owner, never the worktree's folder) still shares.
+        var inheriting = launch
+        inheriting.environment["SHEPHERD_PARENT_PROJECT"] = "/code"
+        #expect(base.sharingProject("/code", agent: agent, cwd: cwd, state: state, install: install) == inheriting)
         let command = try StatusExtension.command(home: Self.home, cwd: cwd, agentID: agent.id,
             piSessionID: agent.effectivePiSessionID, socketPath: "/s", extensionPath: "/e",
             panesExtensionPath: nil, reviewExtensionPath: nil, subagentsExtensionPath: nil,

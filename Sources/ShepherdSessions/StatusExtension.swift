@@ -30,8 +30,9 @@ public struct MCPLaunch: Equatable {
 
     public static let builtIns = ["builtin:mcp", "builtin:tool-search"]
 
-    /// Worktree MCP follows the registered owning space, not folder ancestry. This only
-    /// names an MCP source; it never approves the checkout's executable project resources.
+    /// Worktree MCP follows the registered owning space, not folder ancestry, and `parent` is the
+    /// space holding that owning space. This only names MCP sources; it never approves the
+    /// checkout's executable project resources.
     public func sharingProject(_ parent: String?, agent: Agent, cwd: String, state: ShepherdState, verifiedWorktree: Bool = false,
                         install: () throws -> String = MCPParentExtension.installedPath) rethrows -> MCPLaunch {
         guard let owner = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree) else {
@@ -39,6 +40,7 @@ public struct MCPLaunch: Equatable {
         }
         var launch = self
         launch.extensions.append(try install())
+        if let parent { launch.environment["SHEPHERD_PARENT_PROJECT"] = parent }
         launch.environment["SHEPHERD_MCP_OWNING_SPACE"] = owner
         launch.environment["SHEPHERD_MCP_WORKTREE_CWD"] = PiHome.canonical(cwd)
         return launch
