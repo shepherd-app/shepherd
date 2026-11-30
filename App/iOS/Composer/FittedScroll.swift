@@ -27,6 +27,9 @@ private struct FittedScroll: ViewModifier {
         }
         .swipeActionsContainer()
         .scrollBounceBehavior(.basedOnSize)
+        // The height is the content's own: a margin inherited from the screen around (iPhone Duo's 12pt under its top edge,
+        // `DuoTopEdge`) would push the last row out of the viewport.
+        .contentMargins(0, for: .scrollContent)
         .frame(height: min(height, maxHeight))
     }
 }

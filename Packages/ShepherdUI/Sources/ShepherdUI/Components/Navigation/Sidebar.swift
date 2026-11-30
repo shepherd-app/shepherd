@@ -32,6 +32,25 @@ extension View {
     /// The boards' glass panel (`.side`): `bgGlass` in a 14pt rounded rectangle, a 1px `lineSubtle`
     /// border, a 1px shine inside its top edge, and the far `lift` shadow (light only). No live
     /// blur: nothing scrolls behind the sidebar, so the fill alone looks the same and costs nothing.
+    #if os(iOS)
+    /// On iOS the card's corners are concentric with the display (`SHSidebarMetrics.touchPanelShape`), so the display's rounded corners
+    /// never cut the glass or its border.
+    public func shGlassPanel(radius: CGFloat = SHSidebarMetrics.panelRadius) -> some View {
+        let shape = SHSidebarMetrics.touchPanelShape(radius: radius)
+        return clipShape(shape)
+            .background {
+                shape.fill(Color.sh.bgGlass)
+                    .shadow(color: .sh.liftFar, radius: SHSidebarMetrics.panelShadowRadius, y: SHSidebarMetrics.panelShadowOffset)
+            }
+            .overlay {
+                // `strokeBorder` needs an insettable shape: a stroke twice as wide, clipped to the shape, is the same inside border.
+                shape.stroke(Color.sh.glassShine, lineWidth: 2).clipShape(shape)
+                    .mask(alignment: .top) { Rectangle().frame(height: radius / 2) }
+                    .allowsHitTesting(false)
+            }
+            .overlay { shape.stroke(Color.sh.lineSubtle, lineWidth: 2).clipShape(shape).allowsHitTesting(false) }
+    }
+    #else
     public func shGlassPanel(radius: CGFloat = SHSidebarMetrics.panelRadius) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
         return clipShape(shape)
@@ -52,6 +71,7 @@ extension View {
             }
             .overlay { shape.strokeBorder(Color.sh.lineSubtle, lineWidth: 1).allowsHitTesting(false) }
     }
+    #endif
 }
 
 extension SHSidebar where Footer == EmptyView {
@@ -125,6 +145,13 @@ public enum SHSidebarMetrics {
     public static let touchBarHeight: CGFloat = 52
     public static let touchBarButton: CGFloat = 40
     public static let touchPanelRadius: CGFloat = 20
+    #if os(iOS)
+    /// The card's shape: a corner inside the display's rounded corner is concentric with it at the card's inset (the iPhone Duo's
+    /// inner display is 55pt, so 47pt at 8pt in); the corners beside the thread keep the board's 20pt.
+    public static func touchPanelShape(radius: CGFloat = touchPanelRadius) -> ConcentricRectangle {
+        ConcentricRectangle(corners: .concentric(minimum: .fixed(radius)), isUniform: false)
+    }
+    #endif
     /// The touch footer's side inset and its gear's slot.
     public static let touchFooterInset: CGFloat = 18
     public static let touchFooterGlyph: CGFloat = 14
