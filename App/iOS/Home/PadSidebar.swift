@@ -45,7 +45,7 @@ struct PadSidebar: View {
         // The iPad board's row heights; the Duo's inner display keeps its own (DuoOpenOverview).
         .environment(\.shSidebarRoomy, navigator.hingeClosed == nil)
         .environment(\.shSidebarCard, true)
-        .background(overlays ? Color.sh.bgBase : Color.clear, in: RoundedRectangle(cornerRadius: SHSidebarMetrics.panelRadius))
+        .background(overlays ? Color.sh.bgBase : Color.clear, in: SHSidebarMetrics.touchPanelShape())
         .padding(SHSidebarMetrics.panelInset)
         // Docked, the card runs to 8pt from the display's bottom edge, under the home indicator (DuoOpenOverview, iPadSidebar); sliding over a
         // portrait screen it keeps clear of it.
