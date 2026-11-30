@@ -214,7 +214,7 @@ private struct OverviewColumns: View {
     /// and when it finished.
     private func finishedButton(_ row: FleetThreadRow, now: Date) -> some View {
         Button { navigator.open(.thread(row.ref.agentRef)) } label: {
-            SHOverviewRow(row.title, detail: row.failed ? "Failed · \(row.hostName)" : row.detail, detailMono: false,
+            SHOverviewRow(row.title, detail: row.failed ? ["Failed", row.place].compactMap { $0 }.joined(separator: " · ") : row.detail, detailMono: false,
                           detailTone: row.failed ? .failed : nil,
                           time: row.lastMoved.map { .text(FleetFinishedDay.stamp($0, now: now)) } ?? .none, dimmed: row.offline)
                 .equatable()

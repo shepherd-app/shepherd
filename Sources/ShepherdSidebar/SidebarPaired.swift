@@ -16,8 +16,8 @@ public enum SidebarPaired {
         var source = SidebarSource(local: ShepherdState(), completions: completions(state), triggerStatuses: triggerStatuses,
                                    unreadRunCounts: unreadRunCounts, hostRuns: hostRuns, hosts: hosts, designs: designs)
         source.unreadRuns = unreadRuns
-        // With one Mac paired, a thread's Mac is not worth a word on its row.
-        source.namesHosts = hosts.count > 1
+        // The phone and iPad sidebar never names a row's Mac: the tag crowds the row and tells nothing the person needs there.
+        source.namesHosts = false
         return source
     }
 

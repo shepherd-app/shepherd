@@ -432,8 +432,6 @@ public struct FleetModel: Equatable, Sendable {
     public var automationsRunning: [FleetAutomationRow] = []
     /// The rest: stopped, off, or done.
     public var automationsQuiet: [FleetAutomationRow] = []
-    /// Rows carry their host's name: more than one host is known.
-    public var tagsHosts = false
     /// A triggered automation's run threads (`Agent.automationOrigin`, its automation still on the host), by the
     /// automation that started them: the sidebar folds each automation's under one row (`FleetSidebarState.groups`).
     public var runOrigins: [FleetRef: AutomationID] = [:]
@@ -464,12 +462,12 @@ public struct FleetModel: Equatable, Sendable {
     }
 
     public init(hosts: [FleetHost], digests: [FleetRef: FleetDigest]) {
-        tagsHosts = hosts.count > 1
         var recents: [(row: FleetThreadRow, order: Int, key: Double)] = []
         var order = 0
         for host in hosts {
             let connected = host.phase.isConnected || host.awaiting
-            let tag = tagsHosts ? host.name : nil
+            // Rows never carry their Mac's name: on the phone and iPad it crowds the row and tells nothing.
+            let tag: String? = nil
             let spaces = Dictionary(host.state.spaces.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let automationByAgent = Dictionary(host.state.automations.compactMap { automation in
                 automation.agentID.map { ($0, automation) }
