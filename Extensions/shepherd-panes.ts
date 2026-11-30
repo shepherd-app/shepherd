@@ -1291,7 +1291,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     parameters: Type.Object({
       name: Type.String({ description: "Short sidebar title, e.g. 'pr-watch #4821'" }),
       prompt: Type.String({ description: "Full instructions for the watch agent" }),
-      deleteAfterRun: Type.Optional(Type.Boolean({ description: "Delete the saved automation after the watcher's turn actually settles (success or failure), not while blocked or retrying (default false). Never auto-restarts after app relaunch, even if enabled. Stop does not count. Keeps the agent/report, but removes the automation's run log." })),
+      deleteAfterRun: Type.Optional(Type.Boolean({ description: "Delete the saved automation after the watcher's turn actually settles (success or failure), not while blocked or retrying (default false). Never auto-restarts after app relaunch, even if enabled. Stop does not count. Its watch thread and the automation's run log go with it, so notify or reply with the result first." })),
       replyToCreator: Type.Optional(Type.Boolean({ description: "Only when the user asked to hear the result in this thread: asks the watch agent to report completion or failure back to it (default false). Adds instructions, not a guaranteed delivery hook." })),
       cwd: Type.String({ description: "Absolute working directory for the watch agent" }),
       enabled: Type.Optional(

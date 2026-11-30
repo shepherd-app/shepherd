@@ -96,6 +96,26 @@ struct AutomationOpenRunTests {
         #expect(!(try await pi.snapshot()).messages.isEmpty, "the watcher transcript remains")
     }
 
+    /// A one-shot watcher's own thread (in the hidden Automations space) goes with it, so a finished watcher
+    /// never lands in the ordinary thread lists. The test above keeps a thread outside that space.
+    @Test func oneShotCleanupDeletesTheWatchersOwnThread() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        try await h.server.addSpace(Space(name: "Automations", path: h.dir.path, hidden: true))
+        let pi = try await PiAgent.launch(on: h)
+        #expect(h.server.state.spaces.first { $0.id == pi.agent.spaceID }?.holdsAutomations == true)
+        let idle = try await pi.ready()
+        let automation = Automation(name: "watch", prompt: "watch", cwd: h.dir.path,
+                                    agentID: pi.agent.id, deleteAfterRun: true)
+        try await h.server.addAutomation(automation)
+        #expect(h.server.state.agents.contains { $0.id == pi.agent.id }, "startup idle is not finished")
+        _ = try await pi.send("hello", from: idle)
+        try await eventually("the watcher and its thread to go") {
+            h.server.state.automations.isEmpty && !h.server.state.agents.contains { $0.id == pi.agent.id }
+        }
+        #expect(h.server.state.tabs.isEmpty, "the thread's layout goes with it")
+    }
+
     @Test func settledFailureDeletesButCreationAndPromptRefusalDoNot() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
