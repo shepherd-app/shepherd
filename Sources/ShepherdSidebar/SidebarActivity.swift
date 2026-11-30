@@ -73,9 +73,12 @@ extension SidebarLists {
         "runs.open:activity:\(automation.host.uuidString):\(automation.automation.rawValue)"
     }
 
-    /// `selectedAutomation`: the automation the Automations page shows, marked on its row.
+    /// `selectedAutomation`: the automation the Automations page shows, marked on its row. `showsDesigns` and `showsProjects` false leave out
+    /// those sections, and `runningAutomationsOnly` lists only the automations running now: the touch sidebar's destinations hold the rest and
+    /// carry their counts (DuoOpenOverview), and `automationsFollowNeedsYou` puts the running ones between Needs you and Working, as that board does.
     public func items(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = [], projects: [SidebarLogicalProject] = [],
-               showsProjects: Bool = true,
+               showsProjects: Bool = true, showsDesigns: Bool = true, runningAutomationsOnly: Bool = false,
+               automationsFollowNeedsYou: Bool = false,
                selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil) -> [SidebarActivityItem] {
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
             guard !rows.isEmpty else { return [] }
@@ -84,9 +87,16 @@ extension SidebarLists {
             return [.header(section, count: rows.count { !$0.fleetNested }, collapsed: folded)] + (folded ? [] : rows.map(SidebarActivityItem.row))
         }
         var items: [SidebarActivityItem] = []
-        for (section, rows) in sections {
+        var order = sections
+        if automationsFollowNeedsYou,
+           let from = order.firstIndex(where: { $0.section == .automations }), let after = order.firstIndex(where: { $0.section == .needsYou }) {
+            order.insert(order.remove(at: from), at: after)
+        }
+        for (section, rows) in order {
+            if section == .designs, !showsDesigns { continue }
             if section == .automations {
-                items += automationBlock(collapsed: collapsed, openRunGroups: openRunGroups, selected: selectedAutomation)
+                items += automationBlock(collapsed: collapsed, openRunGroups: openRunGroups, selected: selectedAutomation,
+                                         runningOnly: runningAutomationsOnly)
                 continue
             }
             // Pinned threads, then pinned pull requests and issues (or why they can't show), under one header.
@@ -109,14 +119,20 @@ extension SidebarLists {
 
     /// One row per active automation, its runs under it while open; omitted while none is active.
     private func automationBlock(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String>,
-                                 selected: AutomationKey?) -> [SidebarActivityItem] {
-        guard !automationRows.isEmpty else { return [] }
+                                 selected: AutomationKey?, runningOnly: Bool = false) -> [SidebarActivityItem] {
+        let rows = runningOnly ? automationRows.filter { $0.tone == .running } : automationRows
+        guard !rows.isEmpty else { return [] }
         let folded = collapsed.contains(.automations)
-        var items: [SidebarActivityItem] = [.header(.automations, count: automationRows.count, collapsed: folded)]
+        var items: [SidebarActivityItem] = [.header(.automations, count: rows.count, collapsed: folded)]
         guard !folded else { return items }
         let runs = Dictionary(grouping: automations, by: \.foldedUnder)
-        for var automation in automationRows {
+        for var automation in rows {
             automation.selected = automation.key == selected
+            // Only running ones, a row like a thread's, no runs folded under it: its page lists them.
+            if runningOnly {
+                items.append(.automation(automation, expanded: nil))
+                continue
+            }
             let open = openRunGroups.contains(Self.runGroupKey(automation.key))
             items.append(.automation(automation, expanded: automation.runs > 0 ? open : nil))
             if open { items += (runs[automation.key] ?? []).map(SidebarActivityItem.row) }

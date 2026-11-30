@@ -11,7 +11,6 @@ extension SidebarThreads {
     struct Inputs: Equatable {
         var selected: SidebarRowID?
         var designs: Bool
-        var projects: [SidebarLogicalProject]
         var selectedAutomation: AutomationKey?
         var forgePins: [SidebarForgePin]
         var forgePinsProblem: String?
@@ -53,8 +52,7 @@ extension SidebarThreads {
         let lists = SidebarDerivation.lists(source, pins: SidebarPaired.pins(state), seen: SidebarPaired.seen(state))
         let collapsed = Set(collapsedSections.compactMap(SidebarActivitySection.init(rawValue:)))
         let presented = lists.presented(selected: inputs.selected, shortcuts: false, collapsed: collapsed, openFolds: openFolds)
-        let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, projects: inputs.projects,
-                                    showsProjects: !inputs.projects.isEmpty, selectedAutomation: inputs.selectedAutomation,
+        let items = presented.items(collapsed: collapsed, openRunGroups: openFolds, showsProjects: false, showsDesigns: false, runningAutomationsOnly: true, automationsFollowNeedsYou: true, selectedAutomation: inputs.selectedAutomation,
                                     forgePins: inputs.forgePins, forgePinsProblem: inputs.forgePinsProblem)
         let listing = Listing(items: items, done: presented.done)
         listingCache = Cache(source: source, state: state, inputs: inputs, collapsed: collapsedSections, folds: openFolds, listing: listing)

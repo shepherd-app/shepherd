@@ -6,6 +6,9 @@ extension SHSidebarMetrics {
     public static let sectionTop: CGFloat = 6
     /// A header's trailing plus: the boards' 20pt `.grp .r .ib`.
     public static let sectionAction: CGFloat = 20
+    /// The touch boards set a header's text 1.5pt higher in its 22pt box than the font's line puts it (DuoOpenOverview's `.gduo-sh`, measured on
+    /// the board and on the Duo and iPad), so the app's text lifts by it and the header keeps its height.
+    public static let touchHeaderLift: CGFloat = 1.5
     public static let sectionPulse: CGFloat = 5
     public static let markSeenHeight: CGFloat = 20
     public static let activityWidth: CGFloat = 28
@@ -87,6 +90,14 @@ public struct SHSidebarSectionHeader: View {
         #endif
     }
 
+    private var lift: CGFloat {
+        #if os(iOS)
+        SHSidebarMetrics.touchHeaderLift
+        #else
+        0
+        #endif
+    }
+
     public var body: some View {
         let _ = SHRenderProbe.tick("sidebar.header")
         // From the accessibility sizes the header's actions go under its title instead of off the edge.
@@ -163,7 +174,7 @@ public struct SHSidebarSectionHeader: View {
             }
         }
         .padding(.horizontal, density.sidebarRowPadding(card: card))
-        .padding(.top, roomy ? SHSidebarMetrics.padHeaderTop : density.sidebarHeaderTop)
-        .padding(.bottom, roomy ? SH.Space.xs : 0)
+        .padding(.top, (roomy ? SHSidebarMetrics.padHeaderTop : density.sidebarHeaderTop) - lift)
+        .padding(.bottom, (roomy ? SH.Space.xs : 0) + lift)
     }
 }

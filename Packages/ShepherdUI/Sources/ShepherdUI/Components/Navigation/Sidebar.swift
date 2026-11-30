@@ -285,8 +285,10 @@ public struct SHSidebarDestination: View, Equatable {
         case keycaps(String)
         /// A problem in mono 10 `failed` ("1 offline").
         case alert(String)
-        /// Things not opened yet (Automations' unread runs), as a neutral count badge.
+        /// Things not opened yet (Automations' unread runs), as a neutral count badge; on the touch sidebar what a destination holds.
         case count(Int)
+        /// What needs you ("2 need you"), medium in `lanternText`: Issues & PRs on the touch sidebar (DuoOpenOverview's `.v.q`).
+        case attention(String)
     }
 
     let title: String
@@ -407,9 +409,18 @@ public struct SHSidebarDestination: View, Equatable {
         case .alert(let text):
             Text(text).font(.sh(.caption)).foregroundStyle(.sh.failed).lineLimit(1).fixedSize()
                 .shContentTransition(.numeric())
+        case .attention(let text):
+            Text(text).font(.sh(.caption, weight: .medium)).foregroundStyle(.sh.lanternText).lineLimit(1).fixedSize()
+                .shContentTransition(.numeric())
         case .count(let count):
+            // The touch boards' count is the quiet `.v` (`textTertiary`); the Mac's neutral badge is `textSecondary`.
+            #if os(iOS)
+            Text("\(count)").font(.sh(.caption)).foregroundStyle(.sh.textTertiary).monospacedDigit().fixedSize()
+                .shContentTransition(.numeric())
+            #else
             Text("\(count)").font(.sh(.caption)).foregroundStyle(.sh.textSecondary).monospacedDigit().fixedSize()
                 .shContentTransition(.numeric())
+            #endif
         }
     }
 }
@@ -614,13 +625,22 @@ public struct SHSidebarRow: View, Equatable {
 
     /// The goal glyph, the badge and the accessory at a row's trailing end (under its title from the accessibility sizes).
     @ViewBuilder private var accessories: some View {
-        if hasGoal { SHGoalGlyph().foregroundStyle(Color.sh.textTertiary) }
+        // The touch boards draw no goal glyph (DuoOpenOverview): a goal is said by VoiceOver and shown on the thread's own screen.
+        if hasGoal, !Self.touch { SHGoalGlyph().foregroundStyle(Color.sh.textTertiary) }
         if let badge {
             Text(badge.text).font(.sh(.caption)).foregroundStyle(badge.color).monospacedDigit().lineLimit(1).fixedSize()
                 .shAnimation(.content, value: badge)
         }
         SHSidebarAccessoryView(accessory: accessory)
             .shAnimation(.content, value: accessory.motionKey)
+    }
+
+    private static var touch: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
     }
 
     /// The touch boards set the open thread's name in semibold (DuoOpenThread's `.sel .t`).
@@ -638,7 +658,7 @@ public struct SHSidebarRow: View, Equatable {
         // selection is not animated here, so it lands at once.
         let stacked = typeSize.isAccessibilitySize
         HStack(spacing: density.sidebarRowGap) {
-            VStack(alignment: .leading, spacing: 0) {
+            let titleColumn = VStack(alignment: .leading, spacing: 0) {
                 Text(title)
                     .font(density.rowTitleFont(weight: unseen || boldsWhenSelected ? .semibold : .regular))
                     .foregroundStyle(.sh.textPrimary)
@@ -650,8 +670,23 @@ public struct SHSidebarRow: View, Equatable {
                 if let subtitle { SHSidebarSubtitleView(subtitle: subtitle) }
                 if stacked { HStack(spacing: density.sidebarRowGap) { accessories } }
             }
+            #if os(iOS)
+            // A Mac's name ends a row on the touch boards ("Studio") and gives way first: the title keeps the room, the name at most a third.
+            if !stacked, case .tag = accessory {
+                SHRowEnds(gap: SH.Space.xs) {
+                    titleColumn
+                    HStack(spacing: density.sidebarRowGap) { accessories }
+                }
+            } else {
+                titleColumn
+                Spacer(minLength: SH.Space.xs)
+                if !stacked { accessories }
+            }
+            #else
+            titleColumn
             Spacer(minLength: SH.Space.xs)
             if !stacked { accessories }
+            #endif
             // An open sender's chevron shows while the pointer is over it, so its title keeps its room.
             if let fold, !fold.open || hovering || SHPlatform.showsHoverDetails {
                 Button(action: fold.toggle) {
@@ -677,6 +712,35 @@ public struct SHSidebarRow: View, Equatable {
         .opacity(dimmed ? SHListMetrics.dimmedOpacity : 1)
     }
 }
+
+#if os(iOS)
+/// A touch row's two ends: the title column leads and takes what the end leaves, the end (a Mac's name) takes its own width up to `share` of the
+/// row and truncates before the title does.
+private struct SHRowEnds: Layout {
+    var gap: CGFloat
+    var share: CGFloat = 1.0 / 3
+
+    private func widths(_ subviews: Subviews, in width: CGFloat?) -> (lead: CGFloat, end: CGFloat) {
+        let end = subviews[1].sizeThatFits(.unspecified).width
+        guard let width else { return (subviews[0].sizeThatFits(.unspecified).width, end) }
+        let capped = min(end, width * share)
+        return (max(0, width - gap - capped), capped)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let (lead, end) = widths(subviews, in: proposal.width)
+        let height = max(subviews[0].sizeThatFits(.init(width: lead, height: nil)).height,
+                         subviews[1].sizeThatFits(.init(width: end, height: nil)).height)
+        return CGSize(width: proposal.width ?? lead + gap + end, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (lead, end) = widths(subviews, in: bounds.width)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.midY), anchor: .leading, proposal: .init(width: lead, height: bounds.height))
+        subviews[1].place(at: CGPoint(x: bounds.maxX, y: bounds.midY), anchor: .trailing, proposal: .init(width: end, height: bounds.height))
+    }
+}
+#endif
 
 /// A row's second line.
 private struct SHSidebarSubtitleView: View {
@@ -776,7 +840,12 @@ private struct SHSidebarAccessoryView: View {
             word(text, color: tone == .attention ? .sh.textSecondary : .sh.textTertiary)
             #endif
         case .tag(let name):
+            #if os(iOS)
+            // Cut by the row (`SHRowEnds`) rather than holding its full width.
+            Text(name).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).truncationMode(.tail)
+            #else
             word(name)
+            #endif
         case .shortcut(let text):
             word(text)
         }

@@ -6,8 +6,9 @@ import ShepherdSidebar
 
 /// The Mac sidebar's destinations and lists, drawn once for every touch layout: the iPad's and the iPhone Duo's inner-display card
 /// (`PadSidebar`) and the iPhone's Home (`HomeScreen`, which has no card). The same components (`SHSidebarDestination`, `SHSidebarSectionHeader`,
-/// `SHSidebarRow`) draw the same rows (`SidebarDerivation.lists`, `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs,
-/// then Designs, Projects, Automations, Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it.
+/// `SHSidebarRow`) draw the same rows (`SidebarDerivation.lists`, `SidebarLists.items`): New thread, Designs, Projects, Automations and
+/// Issues & PRs, which carry the counts (DuoOpenOverview) in place of the Mac's Designs, Projects and Automations sections, then the
+/// automations running now, Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it.
 /// `phone` adds what only the iPhone's list has: the Review queue row, and Needs you's way to its screen.
 struct SidebarContent: View {
     var phone = false
@@ -32,15 +33,8 @@ struct SidebarContent: View {
         let pins = forgeShown ? forge.sidebarPins : (pins: [], hosts: [:])
         let listing = sidebar.listing(.init(
             selected: pad ? navigator.selectedThread.map { .remote(RemoteAgentRef(hostID: $0.host, agentID: $0.agent)) } : nil,
-            designs: designs.available,
-            // The Mac's words: "1 needs you" first, else "2 working", else nothing (not the goal, which would squeeze the name).
-            projects: projects.rows.map { row in
-                let page = projects.pages[row.ref]
-                let waiting = page?.waiting ?? 0, working = page?.working ?? 0
-                return SidebarLogicalProject(ref: row.ref, name: row.name, hostName: row.owner,
-                                             summary: waiting > 0 ? "\(waiting) needs you" : working > 0 ? "\(working) working" : nil,
-                                             needsYou: row.needsYou > 0, selected: pushed?.isProjects == true)
-            },
+            // The destinations list the designs and the projects (the touch boards have no such sections): no design rows are derived.
+            designs: false,
             selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
@@ -50,8 +44,9 @@ struct SidebarContent: View {
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
         let destinations = SidebarDerivation.destinations(
             shown: shown, newThreadChord: HardwareKeyboard.shared.attached ? MobileShortcut.newThread.display : "", designs: designs.available,
-            automations: automations.unreadRuns.isEmpty ? .none : .count(automations.unreadRuns.count),
-            forge: forgeShown ? forge.needsYou : 0)
+            counts: .init(designs: designs.rows.count, projects: projects.rows.count, automations: automations.model.rows.count,
+                          forgeNeedsYou: forgeShown ? forge.needsYou : 0),
+            projectsSelected: pushed?.isProjects == true)
         let review = phone ? HomeFeed.of(hosts).supervisionQueues.review.count : 0
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
@@ -70,7 +65,8 @@ struct SidebarContent: View {
                     .accessibilityLabel("Review queue, \(review) to review")
                 }
             }
-            .padding(.vertical, SHSidebarMetrics.destinationsPadding)
+            // The boards' first header follows the last destination directly: no padding under them.
+            .padding(.top, SHSidebarMetrics.destinationsPadding)
             .padding(.horizontal, inset)
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(listing.items) { item in
@@ -87,7 +83,10 @@ struct SidebarContent: View {
     }
 
     private func open(_ row: SidebarDerivation.Destination) {
-        guard case .page(let page) = row.target else { return }
+        guard case .page(let page) = row.target else {
+            navigator.open(.projects(.list))
+            return
+        }
         switch page {
         case .newThread: NewThreadHooks.open(navigator: navigator)
         case .designs: PadDesignHooks.openList(navigator: navigator)
