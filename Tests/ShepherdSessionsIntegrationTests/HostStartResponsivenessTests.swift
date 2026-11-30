@@ -25,8 +25,9 @@ struct HostStartResponsivenessTests {
 
         let held = Locked(false)
         let release = DispatchSemaphore(value: 0)
-        // The release the test never reaches if the host waits: past it the registration goes on, so nothing stays held.
-        let safety = DispatchTime.now() + .seconds(8)
+        // The registration is held until the app has its hello, or until this long has passed: a host that waits for it has not answered
+        // by then, however loaded the machine is (a bound on the hello's own time would fail on a busy one).
+        let safety = DispatchTime.now() + .seconds(30)
         let previous = FleetWatcher.beforeRegisteringStream
         FleetWatcher.beforeRegisteringStream = { folders in
             guard folders.contains(where: { $0.hasPrefix(dir.path) || $0.hasPrefix(PiHome.canonical(dir.path)) }) else { previous?(folders); return }
@@ -48,7 +49,8 @@ struct HostStartResponsivenessTests {
         let began = ContinuousClock.now
         _ = try await client.connect(host: "", port: 0, token: "", clientName: "start-responsiveness", fetchesState: true)
         let waited = began.duration(to: .now)
+        let stillHeld = DispatchTime.now() < safety
         release.signal()
-        #expect(waited < .seconds(3), "the hello and the state came \(waited) after the app asked, with the registration held: the host's queue waits for it")
+        #expect(stillHeld, "the hello and the state came \(waited) after the app asked, only once the registration was let go: the host's queue waits for it")
     }
 }
