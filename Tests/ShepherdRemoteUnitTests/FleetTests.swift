@@ -292,8 +292,7 @@ struct FleetTests {
             Self.host(Self.build, "build-01", agents: [Self.agent("new", .done)]),
         ], digests: digests)
         #expect(model.recents.map(\.ref) == [Self.ref("live"), Self.ref("new", on: Self.build), Self.ref("old"), Self.ref("unknown")])
-        #expect(model.tagsHosts)
-        #expect(model.recents.map(\.hostTag) == ["Studio", "build-01", "Studio", "Studio"])
+        #expect(model.recents.allSatisfy { $0.hostTag == nil }, "no row names its Mac, even with two")
         #expect(model.finished.map(\.ref) == [Self.ref("new", on: Self.build), Self.ref("unknown")])
         #expect(model.recents[2].clock == .ago(1_000))
     }
@@ -310,7 +309,6 @@ struct FleetTests {
         #expect(row.clock == .elapsed(since: 4_000))
         #expect(row.worktree)
         #expect(row.hostTag == nil)
-        #expect(!model.tagsHosts)
     }
 
     @Test func standaloneThreadsRemainVisibleOnRemoteClients() {

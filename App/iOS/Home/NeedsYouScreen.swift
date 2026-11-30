@@ -181,10 +181,10 @@ private struct NeedsYouDetail: View {
         }
     }
 
-    /// "A thread · 13m ago · Studio".
+    /// "A thread · 13m ago". No Mac's name: mobile rows never carry one.
     private var origin: String {
         let ago = item.since.map { SHDuration.text(Date().timeIntervalSince(Date(milliseconds: $0))) + " ago" }
-        return [item.kind, ago, item.hostName].compactMap { $0 }.joined(separator: " · ")
+        return [item.kind, ago].compactMap { $0 }.joined(separator: " · ")
     }
 
     private var options: [String] {

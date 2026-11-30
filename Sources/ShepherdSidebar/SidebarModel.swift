@@ -668,8 +668,9 @@ public enum SidebarDerivation {
             if order != .orderedSame { return order == .orderedAscending }
             return a.value.host != b.value.host ? a.value.host < b.value.host : a.key.automation.rawValue < b.key.automation.rawValue
         }
-        // Rows from more than one host name theirs, so same-named automations on two hosts tell apart.
-        let manyHosts = Set(tallies.values.map(\.host)).count > 1
+        // Rows from more than one host name theirs, so same-named automations on two hosts tell apart, where the
+        // sidebar names hosts at all (not on the phone and iPad).
+        let manyHosts = source.namesHosts && Set(tallies.values.map(\.host)).count > 1
         lists.automationRows = ordered.map { key, tally in
             automationRow(key, tally, status: source.triggerStatuses[key],
                           allPaused: key.host == PageHost.localID && source.triggersAllPaused, unread: source.unreadRunCounts[key] ?? 0,

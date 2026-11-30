@@ -48,16 +48,21 @@ struct SidebarPairedTests {
         #expect(headers == ["Needs you 1", "Working 1", "Done 1", "Recents 1"])
     }
 
-    @Test func aThreadNamesItsMacOnlyWhereMoreThanOneIsPaired() {
+    @Test func noRowNamesItsMacEvenWithTwoPaired() {
+        let watch = Automation(name: "watch CI", prompt: "watch", cwd: "/tmp/acme-web", enabled: true,
+                               trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")))
         let hosts = [
-            SidebarSource.Host(id: studio, name: "Studio", state: ShepherdState(agents: [agent("running", .working, at: 4)])),
-            SidebarSource.Host(id: build, name: "build-01", state: ShepherdState(agents: [agent("idle", at: 1)])),
+            SidebarSource.Host(id: studio, name: "Studio", state: ShepherdState(agents: [agent("running", .working, at: 4)],
+                                                                            automations: [watch])),
+            SidebarSource.Host(id: build, name: "build-01", state: ShepherdState(agents: [agent("idle", at: 1)],
+                                                                                automations: [watch])),
         ]
         let result = lists(hosts)
-        #expect(result.working.first?.accessory == .tag("Studio"))
-        #expect(result.recents.first?.accessory == .tag("build-01"))
-        #expect(result.recents.first?.accessibilityLabel.contains("on build-01") == true)
-        #expect(lists([hosts[0]]).working.first?.accessibilityLabel.contains(" on ") == false)
+        #expect(result.working.first?.accessory == .elapsed(since: Date(timeIntervalSince1970: 0.004)))
+        #expect(result.recents.first?.accessory == SHSidebarRow.Accessory.none)
+        let labels = (result.working + result.recents).map(\.accessibilityLabel)
+        #expect(!labels.isEmpty && labels.allSatisfy { !$0.contains("Studio") && !$0.contains("build-01") })
+        #expect(result.automationRows.map(\.name) == ["watch CI", "watch CI"], "automation names carry no Mac either")
     }
 
     @Test func markAllSeenMovesDoneToRecentsAndALaterCompletionComesBack() {

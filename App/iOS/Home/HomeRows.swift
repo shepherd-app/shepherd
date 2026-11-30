@@ -100,11 +100,11 @@ struct AttentionCard: View {
     @Environment(MobileProjects.self) private var projects
 
     var body: some View {
-        // The phone's card (MobileInbox) is the thread, where it came from ("A thread on Studio"), the
+        // The phone's card (MobileInbox) is the thread, where it came from ("A thread"), the
         // question and its message; the iPad overview's (iPadOverview) is what asks, the question's
         // title and its text, and its list's items (iPadInbox) the thread, the question, where from.
         let overview = self.overview && answers
-        let origin = item.hostName.isEmpty ? item.originLabel : item.symbol == nil ? "\(item.originLabel) on \(item.hostName)" : "\(item.originLabel) · \(item.hostName)"
+        let origin = item.originLabel
         SHAttentionCard(symbol: item.symbol, origin: overview ? item.overviewOrigin : origin, title: overview ? item.question : item.title,
                         question: overview ? (item.message ?? "") : item.question, message: overview ? nil : answers ? item.message : nil,
                         since: item.since.map(Date.init(milliseconds:)), host: nil,
