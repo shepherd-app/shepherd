@@ -55,12 +55,14 @@ public enum SessionHost {
                     pullRequests: (@MainActor (SessionServer) -> PullRequestLinkHosting)? = nil,
                     banners: (@MainActor (SessionServer) -> ThreadBanners.Sink)? = nil,
                     ready: () -> Void = {}) -> Never {
+        StartTimeline.mark("host.run")
         do {
             try EmbeddedExtensions.preload()
         } catch {
             ShepherdLog.error("host could not read its bundled extensions: \(error)")
             exit(EXIT_FAILURE)
         }
+        StartTimeline.mark("host.preloaded")
         // If the bundle changed during startup, don't serve with a snapshot from the wrong build.
         if bundle.pathExtension == "app", BundleVersionWatch.version(of: bundle) != server.hostBuild {
             ShepherdLog.error("Shepherd's app bundle changed while its host was starting. Restart the host.")
@@ -98,6 +100,7 @@ public enum SessionHost {
             ShepherdLog.error("host not started: \(error)")
             exit(EXIT_FAILURE)
         }
+        StartTimeline.mark("host.server-started")
         if supervised {
             // The app holds the pipe's other end: end of file is the app gone, even by a crash.
             _ = fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK)
@@ -135,6 +138,7 @@ public enum SessionHost {
                     drain.begin("bundle version \(server.hostBuild ?? "?") is now \($0 ?? "gone")")
                 }
             }
+            StartTimeline.mark("host.serve-begin")
             let support = server.supportDirectory
             // The app's first launch copies the user's pi (and its sign-ins) in: no pi starts before.
             server.holdStartsForFirstCopy()
@@ -167,6 +171,7 @@ public enum SessionHost {
         // The fleet's start (its first scan reads this Mac's extensions and settings) follows the app's way in.
         server.holdFleetStartUntilListening()
         configure?(server)
+        StartTimeline.mark("host.configured")
         if let threads { server.serveThreads(threads(server)) }
         // The app's way in (`host.sock`), once its threads are served.
         do {
@@ -174,6 +179,7 @@ public enum SessionHost {
         } catch {
             ShepherdLog.error("host has no local socket: \(error)")
         }
+        StartTimeline.mark("host.listening")
         server.releaseFleetStart()
         var observer: ThreadBanners?
         if let banners {
@@ -186,6 +192,7 @@ public enum SessionHost {
         // agent's first call isn't refused as unsupported.
         if let automations { server.serveAutomations(automations(server)) }
         if recovering { await server.respawnAgentsNeedingRecovery(respawn) }
+        StartTimeline.mark("host.recovered")
         if let pullRequests { server.servePullRequestLinks(pullRequests(server)).startPolling() }
         if automations != nil { await server.autoStartAutomations() }
         return observer

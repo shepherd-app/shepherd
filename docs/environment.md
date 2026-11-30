@@ -105,6 +105,12 @@
   **`SHEPHERD_BENCHMARK`** switches on the benchmarks that print timings: `ComposerMenuBenchmarkTests`
   (the composer's menus over a full model catalog), `DataPathBenchmarks` (the server's data path),
   and `PiSessionFileTests`' runtime-state check.
+- **`SHEPHERD_START_TIMELINE`** names a file; with it set, the host appends a line (`uptime-ns`, name, detail)
+  for each step of its start and of a thread's start (`StartTimeline`). Unset, each is one signpost event
+  (subsystem `com.shepherd.sessions`, category "Start") and nothing is written. `HostStartTimingTests` sets it
+  on a scratch host; **`SHEPHERD_START_TIMING=1`** runs its benchmark (with `SHEPHERD_START_TIMING_ENGINE`,
+  `_RUNS`, `_SPACES`, `_APP`, `_OUT` and `_DUMP` to choose the engine, run count, spaces, a built app, and where the
+  table and each scenario's marks go).
 - **`SHEPHERD_VALIDATION_DIR`** is set by `scripts/validate.py` to the run's `mac/` artifact directory.
   The named tests write step records and any other evidence there.
 - **`SHEPHERD_BUILD_WRAPPER`** is an optional executable for `scripts/validate.py` to run build and

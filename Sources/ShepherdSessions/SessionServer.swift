@@ -1873,8 +1873,10 @@ public final class SessionServer: @unchecked Sendable {
                 service.onActive = { [weak self] in self?.fleetSpacesChanged() }
                 service.onListenerNeed = { [weak self] need in self?.fleetListenerNeed?(need) }
                 let begin = { [self] in
+                    StartTimeline.mark("fleet.start-begin")
                     service.start()
                     announceFleetCapabilities()
+                    StartTimeline.mark("fleet.start-end")
                 }
                 // The host's first scan of everything the fleet syncs runs on this queue for as long as it takes, and the app's
                 // way in waits behind it: its start is the local listener's to follow (`holdFleetStartUntilListening`).
@@ -10533,7 +10535,9 @@ public final class SessionServer: @unchecked Sendable {
                     server.hopToMain { [weak server] in server?.onDiagnosticActivityDetails?(activity, details) }
                 }
             }
+            let launchAgent = session.launchAgentID?.rawValue ?? ""
             thread.onServable = { [weak serverWeak] in
+                StartTimeline.mark("pi.ready", launchAgent)
                 serverWeak?.startRecords[sid]?.served()
                 guard let server = serverWeak, server.sessions[sid] != nil else { return }
                 if let agent = server.agentID(forSession: sid) { server.recordAgentFailure(agentID: agent, nil) }
@@ -10616,6 +10620,7 @@ public final class SessionServer: @unchecked Sendable {
             session.start()
             sessionQueue.async { thread.bootstrap() }
             ShepherdLog.info("rpc session \(sid) created: \(session.command.joined(separator: " "))")
+            StartTimeline.mark("pi.spawned", session.launchAgentID?.rawValue ?? "")
             return session.info
         }
         let sessionQueue = DispatchQueue(label: "shepherd.pty", target: queue)

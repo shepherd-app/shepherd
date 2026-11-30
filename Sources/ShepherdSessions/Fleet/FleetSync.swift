@@ -107,6 +107,7 @@ final class FleetSync: @unchecked Sendable {
         for file in materializer.watchedFiles { watcher.watch(file: file) }
         for file in materializer.watchedFilesOnly { watcher.watch(file: file, folder: false) }
         watcher.watch(trees: materializer.watchedTrees)
+        StartTimeline.mark("fleet.watching")
         localChanged()
     }
 
@@ -125,6 +126,7 @@ final class FleetSync: @unchecked Sendable {
     /// ops, apply what the store holds, and tell the peers.
     func localChanged() {
         guard started, !stopped else { return }
+        StartTimeline.mark("fleet.scan-begin")
         beforeScan?()
         let emitted = materializer.scan(name: name())
         // A folder that came into being with this pass (a dev folder just linked) is watched from now.
@@ -133,6 +135,7 @@ final class FleetSync: @unchecked Sendable {
         if !emitted.isEmpty { pumpAll() }
         fetchMissing()
         onChange?()
+        StartTimeline.mark("fleet.scan-end")
     }
 
     /// Writes what the store decided onto this Mac, and keeps what it replaced.

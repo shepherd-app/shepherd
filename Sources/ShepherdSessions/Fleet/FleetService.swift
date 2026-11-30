@@ -262,7 +262,9 @@ final class FleetService: @unchecked Sendable {
             dispatch.start()
             startWatchingNetwork()
             for record in peers.members where record.isLinkable { startLink(record.hostID) }
+            StartTimeline.mark("fleet.links-started")
             onActive?()
+            StartTimeline.mark("fleet.active-announced")
         } else {
             dispatch.stop()
             stopWatchingNetwork()
