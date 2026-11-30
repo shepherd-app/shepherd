@@ -89,6 +89,7 @@ extension SessionServer {
         defer { creatingAgents.remove(id) }
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         try await addAgent(agent, withTab: tab)
+        StartTimeline.mark("thread.added", id.rawValue)
         if let prepare {
             do {
                 try await prepare(id)
@@ -101,6 +102,7 @@ extension SessionServer {
                 throw AgentStartFailure(message: "the thread was closed while it started")
             }
             agent = current
+            StartTimeline.mark("thread.prepared", id.rawValue)
         }
         var spawn = AgentSpawn(agent: agent, cwd: AgentLaunch.resolvedCwd(pane.cwd), settings: launch)
         spawn.isAutomation = config.isAutomation
@@ -115,6 +117,7 @@ extension SessionServer {
             killSession(info.id)
             throw AgentStartFailure(message: "session failed: \(error)")
         }
+        StartTimeline.mark("thread.bound", id.rawValue)
         return id
     }
 

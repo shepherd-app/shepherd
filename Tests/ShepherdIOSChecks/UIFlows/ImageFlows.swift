@@ -9,11 +9,15 @@ import XCTest
 final class ImageFlows: FlowCase {
     override var threadTitle: String { "Fix pay button jump on iPhone" }
 
-    /// The lowest button on screen that begins with `label`: the newest picture, as the thread is on its tail.
+    /// The lowest button on screen that begins with `label`: the newest picture, as the thread is on its tail. A picture scrolled out
+    /// of the window has a frame but no point to tap, and asking XCUITest whether it is hittable fails the test instead of answering
+    /// no (a wide window keeps more of the thread's older pictures in the tree), so only those whose frame is in the window are asked.
     private func button(_ name: String, beginning label: String) -> FlowElement {
         FlowElement(name: name) { app in
+            let window = app.windows.firstMatch.frame
             let found = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).allElementsBoundByIndex
-            return found.filter { $0.exists && $0.isHittable }.max { $0.frame.minY < $1.frame.minY } ?? app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+            let inWindow = found.filter { $0.exists && !$0.frame.isEmpty && window.contains($0.frame) }
+            return inWindow.filter(\.isHittable).max { $0.frame.minY < $1.frame.minY } ?? app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
         }
     }
 

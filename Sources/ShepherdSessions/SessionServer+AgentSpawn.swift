@@ -128,18 +128,22 @@ extension SessionServer {
         let agent = spawn.agent, cwd = spawn.cwd
         spawningAgents += 1
         defer { spawningAgents -= 1 }
+        StartTimeline.mark("spawn.begin", agent.id.rawValue)
         if let firstCopy {
             waitingForFirstCopy += 1
             await firstCopy.value
             waitingForFirstCopy -= 1
         }
+        StartTimeline.mark("spawn.first-copy", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
             await fleetCredentialFence()
+            StartTimeline.mark("spawn.credential-fence", agent.id.rawValue)
             // Ready Shepherd's pi home, and give pi a session to find, so --session-id does not warn.
             (fresh, problem) = await AgentLaunch.prepare(for: agent, cwd: cwd, pi: pi, codemode: spawn.settings.codemode,
                                                          requiredHistoryEntryID: spawn.requiredHistoryEntryID)
+            StartTimeline.mark("spawn.home-prepared", agent.id.rawValue)
             if spawn.requiredHistoryEntryID != nil, let problem { throw AgentSpawnRefused(problem: problem) }
         }
         let state = self.state
@@ -149,6 +153,7 @@ extension SessionServer {
         let verifiedWorktree = await Self.ownedWorktreeWithoutMetadata(agent: agent, cwd: cwd, state: state)
         let owningSpace = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree)
         let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
+        StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
         // RPC mode ignores a positional prompt; an opening prompt goes to the session afterwards.
         let command = try problem.map(AgentLaunch.refusedCommand)
             ?? AgentLaunch.rpcCommand(for: agent, cwd: cwd, pi: pi, settings: spawn.settings, sessionIsFresh: fresh,
@@ -170,6 +175,7 @@ extension SessionServer {
                                       })
         // A forked transcript resumes: pi not finding it is a start problem, never a new session.
         let resuming = spawn.checksResume && !fresh ? agent.effectivePiSessionID : nil
+        StartTimeline.mark("spawn.command-built", agent.id.rawValue)
         guard spawn.stillWanted() else { return nil }
         let releaseCheckout = try spawn.reserveCheckout?(cwd)
         defer { releaseCheckout?() }
