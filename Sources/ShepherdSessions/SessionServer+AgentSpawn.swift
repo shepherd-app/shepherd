@@ -147,11 +147,12 @@ extension SessionServer {
             if spawn.requiredHistoryEntryID != nil, let problem { throw AgentSpawnRefused(problem: problem) }
         }
         let state = self.state
-        let inheritance = await projects.inheritance(of: cwd, state: state)
-        let parent = inheritance?.parent
-        let inherited = await projects.launchDefaults(for: cwd)
         let verifiedWorktree = await Self.ownedWorktreeWithoutMetadata(agent: agent, cwd: cwd, state: state)
         let owningSpace = StatusExtension.worktreeOwningSpace(agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree)
+        // An owned worktree inherits from the space holding its owning space, as a thread in that space's folder would.
+        let inheritance = await projects.inheritance(of: cwd, owner: owningSpace, state: state)
+        let parent = inheritance?.parent
+        let inherited = await projects.launchDefaults(for: cwd)
         let mcpSpace = await projects.mcpSpace(of: owningSpace ?? cwd, state: state)
         StartTimeline.mark("spawn.project-lookups", agent.id.rawValue)
         // RPC mode ignores a positional prompt; an opening prompt goes to the session afterwards.
@@ -166,7 +167,8 @@ extension SessionServer {
                                       mcp: {
                                           // Parent skills and commands come through the same extension, so a child space gets them with MCP off too.
                                           let launch = try spawn.mcp(parent, agent, cwd, state, verifiedWorktree)
-                                              ?? (parent == nil ? nil : MCPLaunch(extensions: spawn.settings.deferTools ? ["builtin:tool-search"] : [], environment: [:]).sharingParent(parent))
+                                              ?? (parent == nil ? nil : MCPLaunch(extensions: spawn.settings.deferTools ? ["builtin:tool-search"] : [], environment: [:])
+                                                    .sharingProject(parent, agent: agent, cwd: cwd, state: state, verifiedWorktree: verifiedWorktree))
                                           var scoped = launch?.excluding(inheritance?.excluded ?? SpaceInheritanceExclusions())
                                               .loadingParentExtensions(inheritance?.extensions ?? [])
                                           // Project MCP sign-ins belong to the space (Shepherd's pi engine patch).

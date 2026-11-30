@@ -79,6 +79,38 @@ struct AgentStartupTests {
         #expect(vm.state.agents.first?.spaceID == space.id)
     }
 
+    /// A worktree lives outside its space's folder, yet the space holding that folder still shares with it.
+    @Test(arguments: [false, true])
+    func aWorktreeInheritsFromTheSpaceHoldingItsOwningSpace(mcpEnabled: Bool) async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        app.settings.piMCPExtension = mcpEnabled
+        let sandbox = try WorktreeSandbox()
+        defer { sandbox.remove() }
+        let checkout = URL(fileURLWithPath: try GitWorktree.add(repo: sandbox.repo.path, branch: "fix/task"))
+        let parent = Fixture.space(path: sandbox.root.path)
+        let space = Fixture.space(path: sandbox.repo.path)
+        let vm = try await app.start(with: ShepherdState(spaces: [parent, space]))
+        var config = ShepherdViewModel.quickAgentConfig(for: space)
+        config.workingDirectory = checkout.path
+        config.worktreeBranch = "fix/task"
+        config.worktreePath = checkout.path
+        _ = try await vm.startAgent(config, selectAfter: false, focusWindow: false)
+        try await eventuallyOnMain("the owned checkout to launch") {
+            StubPi.launches().contains { PiHome.canonical($0.cwd) == PiHome.canonical(checkout.path) }
+        }
+        let launch = try #require(StubPi.launches().last { PiHome.canonical($0.cwd) == PiHome.canonical(checkout.path) })
+        #expect(!PiHome.canonical(checkout.path).hasPrefix(PiHome.canonical(sandbox.root.path) + "/"), "The worktree is outside the parent's folder")
+        #expect(launch.env["SHEPHERD_PARENT_PROJECT"].map(PiHome.canonical) == PiHome.canonical(sandbox.root.path))
+        // With MCP off the same extension still brings the parent's skills and commands, bound to the worktree.
+        #expect(launch.env["SHEPHERD_MCP_OWNING_SPACE"] == PiHome.canonical(sandbox.repo.path))
+        #expect(launch.env["SHEPHERD_MCP_WORKTREE_CWD"] == PiHome.canonical(checkout.path))
+        if mcpEnabled {
+            #expect(launch.env["SHEPHERD_MCP_SPACE"] == PiHome.canonical(sandbox.root.path), "It uses the parent's MCP sign-ins")
+        }
+    }
+
     @Test(arguments: [false, true])
     func threadsWithoutWorktreeMetadataInheritOnlyFromTheirOwnersRegisteredGitCheckout(unrelated: Bool) async throws {
         try StubPi.installAsEngine()
