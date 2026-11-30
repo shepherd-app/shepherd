@@ -8682,7 +8682,9 @@ public final class SessionServer: @unchecked Sendable {
 
     // MARK: - Automations (server queue)
 
-    /// Delete only the saved unscoped watcher, never its agent (which keeps its report/history).
+    /// Delete the saved unscoped watcher and, once it is gone, its dedicated thread: without the
+    /// automation the thread would fall into the ordinary thread lists. Only a thread in the
+    /// reserved Automations space goes; any other linked thread is someone's own and stays.
     /// Recheck the link and actual pi settlement on the queue: an old event cannot delete a new run.
     /// Paused/held follow-ups still belong to this run even though they won't drain yet.
     private func scheduleAutomationCleanup(agentID: AgentID) {
@@ -8697,14 +8699,26 @@ public final class SessionServer: @unchecked Sendable {
                   !thread.stopRequested, thread.dialogs.isEmpty, thread.goal?.isActive != true,
                   thread.goal?.state != .needsYou,
                   self.store.state.agents.first(where: { $0.id == agentID })?.status != .blocked else { return }
+            var removed = false
             do {
                 try self.mutateState { state in
+                    let count = state.automations.count
                     state.automations.removeAll {
                         ids.contains($0.id) && $0.agentID == agentID && $0.deleteAfterRun && $0.projectID == nil
                     }
+                    removed = state.automations.count != count
                 }
             } catch {
                 ShepherdLog.warning("automation cleanup failed: \(error)")
+                return
+            }
+            let state = self.store.state
+            guard removed, let agent = state.agents.first(where: { $0.id == agentID }),
+                  state.spaces.contains(where: { $0.id == agent.spaceID && $0.holdsAutomations }),
+                  !state.automations.contains(where: { $0.agentID == agentID }) else { return }
+            Task {
+                do { try await self.deleteAgent(agentID) } catch SessionServerError.noSuchAgent {
+                } catch { ShepherdLog.warning("watcher thread cleanup failed: \(error)") }
             }
         }
     }
