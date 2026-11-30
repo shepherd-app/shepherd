@@ -80,6 +80,20 @@ struct ProseTableTests {
         #expect(direct == incremental, "grown \(incremental) vs fresh \(direct)")
     }
 
+    /// A table's own body runs once for a build: its card draws again as the offered width and the grid's width land, and that
+    /// is the card's (`prose.tableCard`), so a chunk that builds a table counts it once.
+    @Test func aTableBuildsItsBodyOnce() async throws {
+        let table = Self.table(rows: 4)
+        SHRenderProbe.start()
+        defer { SHRenderProbe.stop() }
+        let window = OffscreenWindow(size: CGSize(width: 560, height: 900), dark: false, TableHost(table: table))
+        defer { window.close() }
+        _ = try await Self.settledCard(window, near: 560)
+        #expect(SHRenderProbe.count("prose.table") == 1, "\(SHRenderProbe.counts)")
+        #expect(SHRenderProbe.count("prose.tableCell") == table.columns * (table.rows.count + 1),
+                "the cells are built once: \(SHRenderProbe.counts)")
+    }
+
     @Test func appendedRowsAreRecognisedOnlyWhenNothingElseChanged() {
         let base = Self.table(rows: 3)
         func inputs(_ table: SHProseTable, size: SHProseSize = .regular, scale: CGFloat = 1) -> SHTableLayout.Inputs {

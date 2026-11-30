@@ -14,6 +14,20 @@ import UIKit
 /// Markdown.
 struct SHProseTableView: View, Equatable {
     let table: SHProseTable
+
+    nonisolated static func == (lhs: SHProseTableView, rhs: SHProseTableView) -> Bool { lhs.table == rhs.table }
+
+    /// Once per build: the card below reads the offered width and the grid's own back as state, and draws again when they land
+    /// (`prose.tableCard`), which this body, and the views a chunk builds it from, do not.
+    var body: some View {
+        let _ = SHRenderProbe.tick("prose.table")
+        SHTableCard(table: table)
+    }
+}
+
+/// The table's card: its grid in a scroll view, hugging narrow content, and Copy.
+private struct SHTableCard: View {
+    let table: SHProseTable
     @Environment(\.shProseSize) private var size
     @Environment(\.dynamicTypeSize) private var dynamicType
     @State private var hovering = false
@@ -23,10 +37,8 @@ struct SHProseTableView: View, Equatable {
     @State private var contentWidth: CGFloat?
     @FocusState private var copyFocused: Bool
 
-    nonisolated static func == (lhs: SHProseTableView, rhs: SHProseTableView) -> Bool { lhs.table == rhs.table }
-
     var body: some View {
-        let _ = SHRenderProbe.tick("prose.table")
+        let _ = SHRenderProbe.tick("prose.tableCard")
         let sh = Color.sh
         HStack(spacing: 0) {
             ScrollView(.horizontal) {
