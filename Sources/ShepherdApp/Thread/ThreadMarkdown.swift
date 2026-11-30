@@ -51,7 +51,7 @@ struct Prose: View, Equatable {
 
     var body: some View {
         let last = prose.chunks.last?.id
-        SHProseChunks(prose.chunks, id: \.id, continuesList: \.continuesList, eagerTail: prose.eagerTail) { chunk in
+        SHProseChunks(prose.chunks, id: \.id, continuesList: \.continuesList, estimatedHeight: \.height, eagerTail: prose.eagerTail) { chunk in
             ProseChunk(chunk: chunk, maxWidth: maxWidth, writingFence: writingFence && chunk.id == last).equatable()
         }
         .frame(maxWidth: maxWidth, alignment: .leading)

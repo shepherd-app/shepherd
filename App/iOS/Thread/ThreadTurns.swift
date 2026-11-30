@@ -289,7 +289,7 @@ struct ProseView: View, Equatable {
 
     var body: some View {
         let last = prose.chunks.last?.id
-        SHProseChunks(prose.chunks, id: \.id, continuesList: \.continuesList, eagerTail: Self.lazyChunks ? prose.eagerTail : .max) { chunk in
+        SHProseChunks(prose.chunks, id: \.id, continuesList: \.continuesList, estimatedHeight: \.height, eagerTail: Self.lazyChunks ? prose.eagerTail : .max) { chunk in
             ProseChunkView(chunk: chunk, writingFence: writingFence && chunk.id == last).equatable()
         }
         .frame(maxWidth: SHThreadMetrics.proseMeasure, alignment: .leading)
