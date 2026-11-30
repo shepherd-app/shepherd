@@ -16,11 +16,6 @@ public struct SHProseChunks<Element, ID: Hashable, Content: View>: View {
     let continuesList: KeyPath<Element, Bool>
     let eagerTail: Int
     let content: (Element) -> Content
-    /// Whether the lazy stack is mounted. A reply that first appears already giant draws only its tail in that first update and the
-    /// lazy chunks in the next (`.task`): the update that brings it is laid out where the scroll view was, the top of a thread whose
-    /// row was a few points tall until the parse landed, so the lazy stack would build the chunks there before the view follows its
-    /// tail. A reply that grows into a giant one had its chunks drawn before, and keeps them.
-    @State private var lazyMounted: Bool?
 
     /// `eagerTail` is how many chunks at the end are laid out for real; the ones before them are
     /// lazy. The default lays every chunk out, as one view would. A lazy stack nested in a host's own
@@ -40,9 +35,8 @@ public struct SHProseChunks<Element, ID: Hashable, Content: View>: View {
 
     public var body: some View {
         let split = max(0, elements.count - max(1, eagerTail))
-        let mounted = lazyMounted ?? (split == 0)
         VStack(alignment: .leading, spacing: 0) {
-            if split > 0, mounted {
+            if split > 0 {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(elements.prefix(split), id: id) { element in
                         content(element).padding(.top, gap(element)).shRaisedWhilePreviewing()
@@ -53,13 +47,6 @@ public struct SHProseChunks<Element, ID: Hashable, Content: View>: View {
             ForEach(elements.dropFirst(split), id: id) { element in
                 content(element).padding(.top, gap(element)).shRaisedWhilePreviewing()
             }
-        }
-        .task(id: elements.isEmpty) {
-            guard !elements.isEmpty else { return }
-            if lazyMounted == nil { lazyMounted = split == 0 }
-            guard lazyMounted == false else { return }
-            await Task.yield()
-            lazyMounted = true
         }
     }
 
