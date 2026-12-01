@@ -136,15 +136,22 @@ struct ActivityTests {
 
     // MARK: Bursts
 
-    /// The calls between two pieces of prose are one line (ToolFeed › A): each kind of work in the order it began.
-    @Test func aStretchOfCallsIsOneLineNamingEachKindOfWork() {
+    /// The calls between two pieces of prose are one line per phase of work (ActivityHeadlines › B): a new line starts when the
+    /// kind of work changes (exploring, editing, running), and each keeps its own kind's words.
+    @Test func aStretchOfCallsIsOneLinePerPhaseOfWork() {
         let bursts = nativeActivityBursts([call("read", ["path": "a"]), call("grep", ["pattern": "x"]), call("ls"),
                                            edit("a", added: 1, removed: 0), edit("b", added: 2, removed: 1),
                                            bash("swift test"), bash("swift build"), call("read", ["path": "b"])])
-        #expect(bursts.count == 1 && bursts[0].calls.count == 8)
-        #expect(bursts[0].label == "Explored 4 files, edited 2 files and ran tests and a build")
-        #expect(bursts[0].meta == "8 actions")
-        #expect(bursts[0].kind == .explore, "the glyph follows the last call")
+        #expect(bursts.map(\.calls.count) == [3, 2, 2, 1])
+        #expect(bursts.map(\.label) == ["Explored 3 files", "Edited a and 1 more", "Ran tests and a build", "Explored 1 file"])
+        #expect(bursts.map(\.kind) == [.explore, .edit, .run, .explore])
+        #expect(bursts[1].meta == "+3 \u{2212}1" && bursts[1].diff == NativeActivityDiff(added: 3, removed: 1))
+    }
+
+    /// Tools other than reading and editing share one running phase, so a browser step and a command stay together.
+    @Test func everyOtherToolIsOnePhaseOfRunning() {
+        let bursts = nativeActivityBursts([bash("ls"), call("browser_open", ["url": "http://localhost:5173"]), call("web_fetch", ["url": "https://a.dev/x"])])
+        #expect(bursts.count == 1 && bursts[0].calls.count == 3)
     }
 
     @Test func oneKindOfWorkKeepsItsOwnWords() {
@@ -157,11 +164,14 @@ struct ActivityTests {
     @Test func aFailureTheWorkWentOnFromIsCountedAndOneItEndsOnFailsTheLine() {
         let failing = bash("swift test", output: "Command exited with code 1", error: true)
         let recovered = nativeActivityBursts([bash("swift test", output: "Command exited with code 1", error: true), bash("swift test"), edit("a", added: 1, removed: 0)])
-        #expect(recovered.map(\.state) == [.done])
-        #expect(recovered[0].meta == "3 actions · 1 retry")
+        #expect(recovered.map(\.state) == [.done, .done])
+        #expect(recovered[0].label == "Ran tests" && recovered[0].meta == "1 retry")
         #expect(recovered[0].calls[0].failed)
-        let other = nativeActivityBursts([call("read", ["path": "gone"], output: "no such file", error: true), edit("a", added: 1, removed: 0)])
-        #expect(other[0].label == "Edited 1 file" && other[0].meta == "+1 \u{2212}0 · 1 failed")
+        let other = nativeActivityBursts([call("grep", ["pattern": "x"], output: "bad pattern", error: true), call("read", ["path": "b"])])
+        #expect(other[0].label == "Explored 1 file" && other[0].meta == "read 1 · 1 failed")
+        // A read that failed before an edit is a line of its own, red; the edit goes on from it.
+        let before = nativeActivityBursts([call("read", ["path": "gone"], output: "no such file", error: true), edit("a", added: 1, removed: 0)])
+        #expect(before.map(\.state) == [.failed, .done] && before[1].label == "Edited a")
         let ended = nativeActivityBursts([bash("git status"), failing])
         #expect(ended.map(\.state) == [.failed])
         #expect((ended[0].label, ended[0].meta) == ("Ran tests", "swift test · exit 1 · 2 actions"))
@@ -230,7 +240,8 @@ struct ActivityTests {
 
     @Test func anEditLineCountsDistinctFilesAndSumsTheirDiffs() {
         let burst = nativeActivityBurst([edit("a", added: 58, removed: 41), edit("b", added: 12, removed: 4), edit("a", added: 79, removed: 18)])
-        #expect(burst.label == "Edited 2 files" && burst.meta == "+149 \u{2212}63")
+        #expect(burst.label == "Edited a and 1 more" && burst.meta == "+149 \u{2212}63")
+        #expect(nativeActivityBurst([edit("Sources/App/SidebarPaired.swift", added: 1, removed: 0)]).label == "Edited SidebarPaired.swift")
     }
 
     @Test func aRunLineComposesItsCommandsAndOutcomes() {
@@ -249,7 +260,7 @@ struct ActivityTests {
 
     @Test func aFailedRunNamesItsCommandAndWhyItFailed() {
         let failed = nativeActivityBurst([bash("swift test --filter X", output: "Command exited with code 1", error: true, start: 0, end: 8_400)])
-        #expect(failed.state == .failed && failed.label == "Ran tests" && failed.meta == "swift test · exit 1 · 8.4s")
+        #expect(failed.state == .failed && failed.label == "Ran the X tests" && failed.meta == "swift test · exit 1 · 8.4s")
         let counted = nativeActivityBurst([bash("swift test", output: "✘ Test a() failed after 1 seconds with 1 issue.\n✘ Test b() failed after 1 seconds with 1 issue.\n✘ Test c() failed after 1 seconds with 1 issue.\n✘ Test run with 9 tests failed after 2 seconds with 3 issues.", error: true)])
         #expect(counted.meta == "swift test · 3 failed")
         #expect(nativeActivityBurst([bash("git push", error: true)]).label == "Push failed")
@@ -529,17 +540,21 @@ struct TurnPresentationTests {
         }
     }
 
-    /// Thinking stands where it happened: between the calls it fell between, and one thought after another is one row.
-    @Test func proseSplitsActivityAndThinkingSitsWhereItHappened() {
+    /// Thinking before the reply stands where it happened; thinking between calls folds into the line it sits in and splits nothing.
+    @Test func proseSplitsActivityAndThinkingFoldsIntoItsPhase() {
         let messages = [
             F.assistant("Looking.", thinking: "plan"),
             tool("read", "r1"), F.assistant("", thinking: "next"), tool("read", "r2"), F.assistant("", thinking: "then"), F.assistant("", thinking: "again"),
             tool("edit", "e1"), F.assistant("Done."),
         ]
         let presentation = nativeTurnPresentation(messages, live: false)
-        #expect(kinds(presentation) == ["thinking", "prose", "lines:1", "thinking", "lines:1", "thinking", "lines:1", "prose"])
-        guard case .thinking(_, let text, _, _, _, _) = presentation.items[5] else { Issue.record("no folded thinking"); return }
-        #expect(text == "then\n\nagain")
+        #expect(kinds(presentation) == ["thinking", "prose", "lines:2+1", "prose"])
+        guard case .activity(_, let bursts) = presentation.items[2] else { Issue.record("no lines"); return }
+        #expect(bursts.map(\.label) == ["Explored 2 files", "Edited e1.swift"])
+        #expect(bursts[0].thoughts.map(\.text) == ["next", "then", "again"] && bursts[0].thoughts.map(\.after) == [1, 2, 2],
+                "a thought stays with the work it reflects on, even when the next work is another phase")
+        #expect(bursts[1].thoughts.isEmpty)
+        #expect(bursts[0].meta == "read 2 · 3 thoughts")
     }
 
     /// A steer is drawn where pi read it, splitting the work before it from the work after, and
@@ -561,7 +576,7 @@ struct TurnPresentationTests {
         first.thinkingSeconds = 3
         var second = F.assistant("", thinking: "b")
         second.thinkingSeconds = 1.5
-        let presentation = nativeTurnPresentation([first, second, tool("read", "r"), tool("read", "s")], live: false)
+        let presentation = nativeTurnPresentation([first, second, F.assistant("Done.")], live: false)
         guard case .thinking(_, _, _, let seconds, _, _) = presentation.items.first else { Issue.record("no thinking"); return }
         #expect(seconds == 4.5)
     }
@@ -613,27 +628,27 @@ struct TurnPresentationTests {
 
     @Test func aRunningCallEndsTheLiveTurnOnItsOwnLine() {
         let presentation = nativeTurnPresentation([tool("read", "r"), tool("bash", "b", status: "running")], live: true)
-        #expect(kinds(presentation) == ["lines:2"] && presentation.changes == nil)
+        #expect(kinds(presentation) == ["lines:1+1"] && presentation.changes == nil)
         guard case .activity(_, let bursts)? = presentation.items.last else { Issue.record("no lines"); return }
-        #expect(bursts.map(\.state) == [.running])
+        #expect(bursts.map(\.state) == [.done, .running])
         #expect(!presentation.betweenTools, "the running call is what moves")
     }
 
-    /// ToolFeed › A: a stretch is one line. While a call runs it is the live line, naming that call and its step; once the
-    /// stretch ends it is the recap, with the failure the work went on from counted.
-    @Test func aStretchIsOneLiveLineThenItsRecap() {
+    /// ActivityHeadlines › B: a phase is one line. While a call runs its line is the live one, naming that call and its step; once
+    /// the stretch ends each phase is its recap, with the failure the work went on from counted.
+    @Test func aPhaseIsOneLiveLineThenItsRecap() {
         let messages = [tool("read", "a"), tool("read", "b"), tool("edit", "c"),
                         F.tool("bash", args: #"{"command":"swift test"}"#, output: "Command exited with code 1", error: true, id: "e-t", callID: "t"),
                         tool("bash", "l"), tool("bash", "p", status: "running")]
         let presentation = nativeTurnPresentation(messages, live: true)
-        #expect(kinds(presentation) == ["lines:6"])
+        #expect(kinds(presentation) == ["lines:2+1+3"])
         guard case .activity(_, let bursts)? = presentation.items.first else { Issue.record("no lines"); return }
-        #expect(bursts.map(\.label) == ["Running"] && bursts.map(\.state) == [.running])
-        #expect(bursts[0].meta.hasSuffix("step 6"))
+        #expect(bursts.map(\.label) == ["Explored 2 files", "Edited c.swift", "Running"] && bursts.map(\.state) == [.done, .done, .running])
+        #expect(bursts[2].meta.hasSuffix("step 3"))
         let finished = nativeTurnPresentation(Array(messages.dropLast()) + [F.assistant("Done.")], live: false)
         guard case .activity(_, let recap)? = finished.items.first else { Issue.record("no lines"); return }
-        #expect(recap.map(\.label) == ["Explored 2 files, edited 1 file and ran a command"])
-        #expect(recap.map(\.meta) == ["5 actions · 1 failed"])
+        #expect(recap.map(\.label) == ["Explored 2 files", "Edited c.swift", "Ran a command"])
+        #expect(recap.map(\.meta) == ["read 2", "+0 \u{2212}0", "ls · 1 failed"])
     }
 
     /// LiveText: only one thing moves. With no call running, no thinking streaming and no reply

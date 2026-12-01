@@ -28,7 +28,7 @@ struct ThinkingPresentationTests {
 
     struct Case: CustomTestStringConvertible, Sendable {
         let name: String
-        /// Each part's text and seconds, one assistant message each, one after another, then a read.
+        /// Each part's text and seconds, one assistant message each, one after another, then the reply (thinking beside a call folds into its line instead).
         let parts: [(String, Double?)]
         let live: Bool
         let row: Row
@@ -67,7 +67,7 @@ struct ThinkingPresentationTests {
                 messages.append(message)
             }
         }
-        if !live { messages.append(F.tool("read", args: #"{"path":"0.swift"}"#, id: "r0", callID: "r0")) }
+        if !live { messages.append(F.assistant("Done.", id: "done")) }
         return messages
     }
 
@@ -221,8 +221,9 @@ struct ThinkingStoreTests {
         }
         #expect(store.cachedCallCount == 1)
         #expect(store.cachedThinkingCount == 1)
+        // The thought leads into the call after it, so it is held by that call's line.
         #expect(store.rows.last?.presentation?.items.contains { item in
-            if case .thinking(_, let text, _, _, _, _) = item { text == "Reasoning version 20" } else { false }
+            if case .activity(_, let bursts) = item { bursts.contains { $0.thoughts.map(\.text) == ["Reasoning version 20"] } } else { false }
         } == true)
     }
 
@@ -242,8 +243,8 @@ struct ThinkingStoreTests {
             await store.refresh()
         }
         #expect(store.rows.last?.presentation?.items.contains { if case .prose = $0 { true } else { false } } == true, "the reply streamed")
-        let blocks = store.rows.last?.presentation?.items.compactMap { item -> [NativeMarkdownBlock]? in
-            if case .thinking(_, _, let blocks, _, _, _) = item { blocks } else { nil }
+        let blocks = store.rows.last?.presentation?.items.flatMap { item -> [[NativeMarkdownBlock]] in
+            if case .activity(_, let bursts) = item { bursts.flatMap(\.thoughts).map(\.blocks) } else { [] }
         }
         #expect(blocks == [[.paragraph("**Inspecting SSH config**"), .paragraph("Checking ~/.ssh/config.")]])
         #expect(store.thinkingParses == 1)

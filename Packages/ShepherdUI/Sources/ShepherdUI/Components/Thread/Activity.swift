@@ -3,8 +3,8 @@ import SwiftUI
 // Tool activity (ToolFeed › A · One live line): one line per stretch of work, its calls on a
 // hairline rail, and the changes card that ends a turn with edits.
 
-/// One burst of tool work: "Explored 7 files · read 5 · search 2 · 0.9s". 26pt, the label in
-/// 12.5 `textSecondary`, the meta in mono 11 `textTertiary`, a 10pt chevron; a real button
+/// One phase of tool work (ActivityHeadlines › B): a headline and its quiet meta, "Found where rows name their Mac · 6 files ·
+/// 4 thoughts · 48s". 26pt, the label in 12.5 `textSecondary`, the meta in mono 11 `textTertiary`, a 10pt chevron; a real button
 /// with a hover fill that expands the burst into its calls. A failed burst turns `failed` and
 /// stays visible. A live one is the thread's live indicator (ToolFeed › A · One live line): no glyph and nothing spinning, the verb and the command shimmering (`shShimmer(active:)`), its elapsed time in mono 11 `textTertiary`, and its last
 /// output lines.
@@ -34,22 +34,24 @@ public struct SHActivityLine: View {
     let action: (() -> Void)?
     /// A call the model is still writing: "18 KB received" of its arguments, before its clock.
     var received: String?
-    /// A finished stretch in the boards' words (GXThread): the chevron first, "Worked for 2m 12s" and, after it in `textTertiary`, what the
-    /// stretch did. Nil keeps the glyph and meta of every other line.
-    var worked: Worked?
+    /// A finished phase in the boards' words (ActivityHeadlines › B): the chevron first, the headline (the line's `label`) in
+    /// `textSecondary` and, after it in `textTertiary`, the meta, with an edit's lines changed in the diff colours. Nil keeps the
+    /// glyph and mono meta of every other line.
+    var headline: Headline?
 
-    public struct Worked: Equatable, Sendable {
-        public var duration: String?
-        public var summary: String
-        public init(duration: String?, summary: String) { self.duration = duration; self.summary = summary }
-        var title: String { duration.map { "Worked for \($0)" } ?? "Worked" }
+    public struct Headline: Equatable, Sendable {
+        /// An edit phase's lines added and removed, drawn ahead of `meta`.
+        public var diff: SHCallDiff?
+        /// "6 files · 4 thoughts · 48s"
+        public var meta: String
+        public init(diff: SHCallDiff? = nil, meta: String) { self.diff = diff; self.meta = meta }
     }
     /// At the accessibility text sizes (iOS) the label wraps rather than widening the thread.
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// `action` toggles the calls; nil for a line with nothing behind it.
     public init(kind: Kind, label: String, meta: String, status: Status = .done, isExpanded: Bool = false,
-                accessibilityLabel: String? = nil, action: (() -> Void)? = nil, received: String? = nil, worked: Worked? = nil) {
+                accessibilityLabel: String? = nil, action: (() -> Void)? = nil, received: String? = nil, headline: Headline? = nil) {
         self.kind = kind
         self.label = label
         self.meta = meta
@@ -59,7 +61,7 @@ public struct SHActivityLine: View {
         self.accessibilityText = received.map { text + ", " + $0 } ?? text
         self.action = action
         self.received = received
-        self.worked = worked
+        self.headline = headline
     }
 
     /// What "18 KB received" means, on hover.
@@ -123,33 +125,41 @@ public struct SHActivityLine: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The boards' finished line: a thinking row's twin, its chevron at the left, "Worked for 2m 12s" in `textSecondary` and the summary after it.
-    private func workedLabel(_ worked: Worked) -> some View {
+    /// The boards' finished line: a thinking row's twin, its chevron at the left, the headline in `textSecondary` and the meta after it.
+    private func headlineLabel(_ headline: Headline) -> some View {
         let sh = Color.sh
         return HStack(spacing: SH.Space.s) {
             SHThreadChevron(isExpanded: isExpanded, shown: action != nil).foregroundStyle(sh.textTertiary)
             SHActivityWords(metaMinimum: SHThreadMetrics.activityMetaMinimum * ThemeStore.shared.textScale) {
-                Text(worked.title)
+                Text(label)
                     .font(.sh(.ui, weight: .regular))
                     .foregroundStyle(sh.textSecondary)
                     .lineLimit(1)
-                    .shContentTransition(.numeric())
-                Text(worked.summary)
-                    .font(.sh(.ui, weight: .regular))
-                    .foregroundStyle(sh.textTertiary)
-                    .lineLimit(1)
                     .truncationMode(.tail)
                     .shContentTransition(.numeric())
+                HStack(spacing: SH.Space.m) {
+                    if let diff = headline.diff {
+                        SHDiffStat(added: diff.added, removed: diff.removed, font: .sh(.ui, weight: .regular))
+                    }
+                    if !headline.meta.isEmpty {
+                        Text(headline.meta)
+                            .font(.sh(.ui, weight: .regular))
+                            .foregroundStyle(sh.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .shContentTransition(.numeric())
+                    }
+                }
             }
         }
-        .shAnimation(.content, value: [worked.title, worked.summary])
+        .shAnimation(.content, value: [label, headline.meta])
         .padding(.leading, SH.Space.xs)
         .padding(.trailing, SH.Space.m)
         .frame(minHeight: SHThreadMetrics.activityHeight)
     }
 
     @ViewBuilder private var finishedLabel: some View {
-        if status == .done, let worked { workedLabel(worked) } else { plainFinishedLabel }
+        if status == .done, let headline { headlineLabel(headline) } else { plainFinishedLabel }
     }
 
     private var plainFinishedLabel: some View {
@@ -423,19 +433,45 @@ public struct SHActivityCallRow: Identifiable, Equatable, Sendable {
     }
 }
 
+/// One thought among a line's calls (ActivityHeadlines › B · expanded): the model's text, as the thinking row draws it open.
+public struct SHActivityThought: Identifiable, Equatable, Sendable {
+    public var id: String
+    public var blocks: [SHProseBlock]
+    public init(id: String, blocks: [SHProseBlock]) { self.id = id; self.blocks = blocks }
+}
+
+/// What an expanded line lists, in the order it happened: a call, or a thought between calls.
+public enum SHActivityStep: Identifiable, Equatable, Sendable {
+    case call(SHActivityCallRow)
+    case thought(SHActivityThought)
+
+    public var id: String {
+        switch self {
+        case .call(let row): row.id
+        case .thought(let thought): thought.id
+        }
+    }
+}
+
 /// An expanded line's calls (SHThread board): an indented list on a hairline rail, 22pt mono 11
-/// rows of kind · path or command · stat. A row opens its file or its output (`onSelect`);
+/// rows of kind · path or command · stat, with the thoughts of a phase (`SHActivityThought`) between them on their own rule.
+/// A row opens its file or its output (`onSelect`);
 /// an expanded row shows its first lines on `bgSunken`, and "… n more lines" (or, for output
 /// the host clipped, "Output truncated · open") asks for the rest.
 public struct SHActivityCalls<Menu: View>: View {
-    let rows: [SHActivityCallRow]
+    let steps: [SHActivityStep]
     let onSelect: (String) -> Void
     let onShowAll: (String) -> Void
     let menu: (SHActivityCallRow) -> Menu
 
     public init(_ rows: [SHActivityCallRow], onSelect: @escaping (String) -> Void, onShowAll: @escaping (String) -> Void,
                 @ViewBuilder menu: @escaping (SHActivityCallRow) -> Menu) {
-        self.rows = rows
+        self.init(steps: rows.map(SHActivityStep.call), onSelect: onSelect, onShowAll: onShowAll, menu: menu)
+    }
+
+    public init(steps: [SHActivityStep], onSelect: @escaping (String) -> Void, onShowAll: @escaping (String) -> Void,
+                @ViewBuilder menu: @escaping (SHActivityCallRow) -> Menu) {
+        self.steps = steps
         self.onSelect = onSelect
         self.onShowAll = onShowAll
         self.menu = menu
@@ -444,16 +480,36 @@ public struct SHActivityCalls<Menu: View>: View {
     public var body: some View {
         // Geist Mono advances 0.6em: the column fits the longest kind, never less than 32pt and
         // never more than its cap (a longer name truncates).
-        let longest = min(rows.map(\.label.count).max() ?? 0, SHThreadMetrics.callLabelMaxCharacters)
+        let longest = min(steps.compactMap { if case .call(let row) = $0 { row.label.count } else { nil } }.max() ?? 0, SHThreadMetrics.callLabelMaxCharacters)
         let labelWidth = max(SHThreadMetrics.callLabelWidth, (CGFloat(longest) * 11 * 0.6 * ThemeStore.shared.textScale).rounded(.up))
         SHActivityRail {
             VStack(alignment: .leading, spacing: SHThreadMetrics.callRowGap) {
-                ForEach(rows) { row in
-                    SHActivityCallRowView(row: row, labelWidth: labelWidth, onSelect: onSelect, onShowAll: onShowAll, menu: menu)
+                ForEach(steps) { step in
+                    switch step {
+                    case .call(let row):
+                        SHActivityCallRowView(row: row, labelWidth: labelWidth, onSelect: onSelect, onShowAll: onShowAll, menu: menu)
+                    case .thought(let thought):
+                        SHActivityThoughtView(thought: thought)
+                    }
                 }
             }
             .padding(.vertical, SH.Space.xxs)
         }
+    }
+}
+
+/// A thought inside an open line: its text on a `lineSubtle` rule, in the thinking row's own type.
+private struct SHActivityThoughtView: View {
+    let thought: SHActivityThought
+
+    var body: some View {
+        SHProseBlocks<SHCodeBlock>(blocks: thought.blocks, voice: .thinking)
+            .padding(.vertical, SH.Space.xxs)
+            .padding(.leading, SHThreadMetrics.stepsPadding)
+            .overlay(alignment: .leading) { SHThreadMetrics.stepsRule(Color.sh).frame(width: SHThreadMetrics.stepsRuleWidth) }
+            .padding(.leading, SHThreadMetrics.stepsInset)
+            .frame(maxWidth: SHThreadMetrics.proseMeasure, alignment: .leading)
+            .shProseLinks()
     }
 }
 

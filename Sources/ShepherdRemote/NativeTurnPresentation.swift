@@ -38,9 +38,9 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         /// `prose`: the text parsed as Markdown, in chunks a view builds as they come into view;
         /// `endsInOpenFence` is the text ending inside a fence still open (the block a reply is writing).
         case prose(id: String, text: String, prose: NativeProse)
-        /// Consecutive activity lines, one per burst of work (SHThread: "one quiet line per
-        /// burst"), between prose, notes, errors, steers and the subagent record. `id` follows
-        /// the first burst.
+        /// Consecutive activity lines, one per phase of work (exploring, editing, running: ActivityHeadlines
+        /// › B), between prose, notes, errors, steers and the subagent record. The thinking between a
+        /// phase's calls is folded into its line. `id` follows the first burst.
         case activity(id: String, bursts: [NativeActivityBurst])
         /// The turn's subagent record: where they started, and where they finished. Both lines
         /// are one item while nothing came between them, so they sit together as activity
@@ -137,9 +137,10 @@ public struct NativeTurnPresentation: Equatable, Sendable {
     }
 }
 
-/// Builds a turn's presentation, in the order things happened. Consecutive calls of one kind merge into activity lines, one per
-/// burst; prose, the subagent record, thinking the reader can see and a call's own pictures split them where they fall.
-/// Consecutive thinking folds into one "Thought for Ns". The block still streaming stays last, live. `call` builds a call from its message
+/// Builds a turn's presentation, in the order things happened. Calls merge into activity lines, one per phase of work (exploring,
+/// editing, running); prose, the subagent record and a call's own pictures split them where they fall. Thinking between calls
+/// folds into the line it sits in and splits nothing; thinking with no call beside it is one "Thought for Ns". The block still
+/// streaming stays last, live. `call` builds a call from its message
 /// and `thinking` parses a stretch's finished thinking (the store passes memoised ones, so a
 /// reply streaming under a thought never parses it again). `prose` parses an item by id, text
 /// and streaming mode, so the store can reuse finished prose while the tail grows. `errors`
@@ -273,49 +274,74 @@ public func nativeTurnPresentation(
         return "\(kind):\(ordinal)"
     }
 
-    /// The turn in the order it happened. Calls gather into the activity line being built; what happened between them (thinking
-    /// the reader can see, a call's own pictures) closes that line and stands where it happened, so the next calls start a new one.
-    /// Consecutive thinking merges into one row, and thinking with nothing to show splits nothing.
+    /// The turn in the order it happened. Calls and the thinking between them gather into one stretch, which a piece of prose, a note,
+    /// an error, a steer or the subagent record ends (`flushStretch`): its lines are one per phase of work, and its thinking folds into
+    /// them (`nativeActivityLines`). Thinking with nothing to show splits nothing.
+    var stretch: [NativeActivityStep] = []
     var stretchThinking: [(text: String, seconds: Double?, message: String)] = []
-    var stretchCalls: [NativeActivityCall] = []
-    func flushCalls() {
-        let bursts = nativeActivityBursts(stretchCalls)
-        if let first = bursts.first { items.append(.activity(id: "activity:" + first.id, bursts: bursts)) }
-        stretchCalls = []
-    }
-    /// The thinking gathered so far, where it happened: after the calls before it, ahead of whatever comes next.
-    func flushThinking() {
-        guard !stretchThinking.isEmpty else { return }
-        // The ordinal is spent either way, so leaving an empty row out moves no other id.
-        let id = nextID("thinking")
-        let text = RPCContentBlock.normalizedThinking(stretchThinking.map(\.text).filter(nativeThinkingIsReadable).joined(separator: "\n\n"))
+    var stretchHadThinking = false
+    /// The thinking gathered so far becomes thoughts of the stretch, one per message: a reasoning summary in several parts is one.
+    func settleThinking() {
+        var message: String?
+        var texts: [String] = []
         var seconds: Double?
-        var counted: Set<String> = []
-        for part in stretchThinking where counted.insert(part.message).inserted {
-            if let value = part.seconds { seconds = (seconds ?? 0) + value }
+        func close() {
+            guard let message else { return }
+            let text = RPCContentBlock.normalizedThinking(texts.filter(nativeThinkingIsReadable).joined(separator: "\n\n"))
+            // Sub-second thinking with nothing to read is kept only to add up with its neighbours' (a standalone row sums them).
+            if !text.isEmpty || seconds != nil {
+                stretch.append(.thought(NativeActivityThought(id: "thought:" + message, text: text, blocks: [], seconds: seconds)))
+            }
         }
+        for part in stretchThinking {
+            if part.message != message {
+                close()
+                message = part.message
+                texts = []
+                seconds = nil
+            }
+            texts.append(part.text)
+            if seconds == nil { seconds = part.seconds }
+        }
+        close()
         stretchThinking = []
-        guard !text.isEmpty || nativeThoughtIsTimed(seconds) else { return }
-        flushCalls()
-        items.append(.thinking(id: id, text: text, blocks: text.isEmpty ? [] : thinking(text), seconds: seconds, live: false, since: nil))
     }
     func flushStretch() {
-        flushThinking()
-        flushCalls()
+        // The ordinal of the stretch's thinking row is spent either way (a row left out, or folded into a line, moves no other id).
+        let thinkingID = stretchHadThinking ? nextID("thinking") : nil
+        stretchHadThinking = false
+        settleThinking()
+        guard !stretch.isEmpty else { return }
+        var lines = nativeActivityLines(stretch)
+        stretch = []
+        // Parsed only for thoughts a line holds and opens to: orphans are parsed once, merged, below.
+        for line in lines.bursts.indices {
+            for index in lines.bursts[line].thoughts.indices where !lines.bursts[line].thoughts[index].text.isEmpty {
+                lines.bursts[line].thoughts[index].blocks = thinking(lines.bursts[line].thoughts[index].text)
+            }
+        }
+        // Thinking with no line to hold it stands as a row, as it always did: one "Thought for Ns" for the stretch.
+        if !lines.orphans.isEmpty, let id = thinkingID {
+            let text = lines.orphans.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let timed = lines.orphans.compactMap(\.seconds)
+            let seconds = timed.isEmpty ? nil : timed.reduce(0, +)
+            if !text.isEmpty || nativeThoughtIsTimed(seconds) {
+                items.append(.thinking(id: id, text: text, blocks: text.isEmpty ? [] : thinking(text), seconds: seconds, live: false, since: nil))
+            }
+        }
+        if let first = lines.bursts.first { items.append(.activity(id: "activity:" + first.id, bursts: lines.bursts)) }
     }
 
     /// The record's lines: "Started" once, at the first spawn; "finished" once, after it.
     func placeStart() {
         guard let record = cards.record, !placedStart else { return }
-        flushThinking()
-        flushCalls()
+        flushStretch()
         items.append(.subagents(id: "subagents:started", lines: [record.started]))
         placedStart = true
     }
     func placeFinish() {
         guard placedStart, !placedFinish, let finished = cards.record?.finished else { return }
-        flushThinking()
-        flushCalls()
+        flushStretch()
         if case .subagents(let id, let lines)? = items.last, id == "subagents:started" {
             items[items.count - 1] = .subagents(id: id, lines: lines + [finished])
         } else {
@@ -332,8 +358,9 @@ public func nativeTurnPresentation(
         switch item {
         case .thinking(let text, let seconds, let message, _):
             stretchThinking.append((text, seconds, message))
+            stretchHadThinking = true
         case .tool(let message):
-            flushThinking()
+            settleThinking()
             toolCalls += 1
             // The record stands for the turn's children: their bookkeeping calls have no second
             // surface; unassociated calls stay visible so errors are not hidden.
@@ -345,7 +372,7 @@ public func nativeTurnPresentation(
                 continue
             }
             let value = call(message)
-            stretchCalls.append(value)
+            stretch.append(.call(value))
             calls.append(value)
         case .prose(let text, let streaming):
             flushStretch()
@@ -366,7 +393,7 @@ public func nativeTurnPresentation(
             items.append(.images(id: nextID("images"), images: refs))
         case .toolImages(let refs):
             // Under the call that returned them, before whatever the agent does next.
-            flushCalls()
+            flushStretch()
             items.append(.images(id: nextID("images"), images: refs))
         case .error(let tries):
             flushStretch()

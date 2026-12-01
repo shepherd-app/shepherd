@@ -291,11 +291,11 @@ struct SubagentActivityLine: View {
                            action: burst.expandable ? { withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) { expanded.toggle() } } : nil,
                            received: burst.received)
             if expanded {
-                SHActivityCalls(burst.calls.map { call in
+                SHActivityCalls(steps: ActivityLineView.listing(burst) { call in
                     SHActivityCallRow(id: call.id, label: call.label, detail: call.detail, isPath: call.isPath, stat: call.stat,
                                       failed: call.failed, output: [], moreLines: 0, truncated: call.truncated, isExpanded: false,
                                       accessibilityLabel: [call.label, call.detail, call.stat].compactMap { $0 }.joined(separator: ", "))
-                }, onSelect: { _ in }, onShowAll: { _ in })
+                }, onSelect: { _ in }, onShowAll: { _ in }) { _ in EmptyView() }
                 .padding(.vertical, SH.Space.xxs)
             }
         }

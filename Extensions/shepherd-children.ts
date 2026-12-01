@@ -3,7 +3,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
-import { managedBash } from "./shepherd-bash.mjs";
+import { describedBash, managedBash } from "./shepherd-bash.mjs";
 import { textLines } from "./shepherd-lines.mjs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -462,7 +462,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         }
       } catch {}
     });
-    if (process.env.SHEPHERD_CHILD_CLI !== "1") pi.registerTool(createBashTool(process.cwd(), { operations: childBashOperations() }));
+    if (process.env.SHEPHERD_CHILD_CLI !== "1") pi.registerTool(describedBash(createBashTool(process.cwd(), { operations: childBashOperations() })));
     if (process.env.SHEPHERD_CHILD_RELAY) registerRelayTools(pi);
     if (process.env.SHEPHERD_CHILD_TOOLS) {
       const allowed = new Set(JSON.parse(process.env.SHEPHERD_CHILD_TOOLS));

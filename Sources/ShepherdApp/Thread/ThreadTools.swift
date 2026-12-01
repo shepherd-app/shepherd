@@ -118,10 +118,11 @@ struct ActivityLineView: View, Equatable {
             SHActivityLine(kind: kind, label: burst.label, meta: burst.meta, status: status, isExpanded: expanded,
                            accessibilityLabel: burst.accessibilityLabel,
                            action: burst.expandable ? toggle : nil, received: burst.received,
-                           worked: burst.summary.map { SHActivityLine.Worked(duration: burst.duration, summary: $0) })
+                           headline: burst.state == .done && burst.calls.last?.stopped != true
+                               ? SHActivityLine.Headline(diff: burst.diff.map { SHCallDiff(added: $0.added, removed: $0.removed) }, meta: burst.metaRest) : nil)
             if expanded {
                 // The mounted disclosure state, not the initializer's seed, owns preparation.
-                ActivityCallDetails(calls: burst.calls, review: review, expandedCalls: $expandedCalls,
+                ActivityCallDetails(calls: burst.calls, steps: burst.steps, review: review, expandedCalls: $expandedCalls,
                                     seedScripts: $seedScripts, sheet: $sheet, didPrepareInputs: didPrepareInputs)
                     .padding(.vertical, SH.Space.xxs)
                     .shTransition(.disclosure)
@@ -170,6 +171,8 @@ struct ActivityLineView: View, Equatable {
 /// every opening receives the current arguments, including an initially-expanded preview.
 private struct ActivityCallDetails: View {
     let calls: [NativeActivityCall]
+    /// The calls and thoughts in the order they happened.
+    let steps: [NativeActivityStep]
     let review: ((String) -> Void)?
     private let inputRows: [String: SHActivityCallRow]
     private let inputTexts: [String: String]
@@ -179,9 +182,10 @@ private struct ActivityCallDetails: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     typealias CallSheet = ActivityLineView.CallSheet
 
-    init(calls: [NativeActivityCall], review: ((String) -> Void)?, expandedCalls: Binding<Set<String>>,
+    init(calls: [NativeActivityCall], steps: [NativeActivityStep], review: ((String) -> Void)?, expandedCalls: Binding<Set<String>>,
          seedScripts: Binding<Bool>, sheet: Binding<ActivityLineView.CallSheet?>, didPrepareInputs: ((Int) -> Void)?) {
         self.calls = calls
+        self.steps = steps
         self.review = review
         _expandedCalls = expandedCalls
         _seedScripts = seedScripts
@@ -222,14 +226,20 @@ private struct ActivityCallDetails: View {
     }
 
     var body: some View {
-        SHActivityCalls(calls.flatMap { call -> [SHActivityCallRow] in
-            if var input = inputRows["\(call.id):input"] {
-                // Synchronous default for first paint/ImageRenderer; onAppear commits it for
-                // subsequent user toggles, without mutating observable state during rendering.
-                input.isExpanded = expandedCalls.contains(input.id) || (seedScripts && input.label == "script")
-                return [input, row(call)]
+        SHActivityCalls(steps: steps.flatMap { step -> [SHActivityStep] in
+            switch step {
+            case .thought(let thought):
+                // Built when the line opens; a thought is short.
+                return [.thought(SHActivityThought(id: thought.id, blocks: Prose.proseBlocks(thought.blocks)))]
+            case .call(let call):
+                if var input = inputRows["\(call.id):input"] {
+                    // Synchronous default for first paint/ImageRenderer; onAppear commits it for
+                    // subsequent user toggles, without mutating observable state during rendering.
+                    input.isExpanded = expandedCalls.contains(input.id) || (seedScripts && input.label == "script")
+                    return [.call(input), .call(row(call))]
+                }
+                return [.call(row(call))]
             }
-            return [row(call)]
         }, onSelect: select, onShowAll: showOutput) { row in
             if let call = calls.first(where: { $0.id == row.id }) { menu(call) }
         }

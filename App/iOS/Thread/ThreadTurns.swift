@@ -422,7 +422,7 @@ struct ActivityLineView: View, Equatable {
                            accessibilityLabel: burst.accessibilityLabel,
                            action: burst.expandable ? toggle : nil, received: burst.received)
             if expanded {
-                SHActivityCalls(burst.calls.map(row), onSelect: select, onShowAll: showOutput) { row in
+                SHActivityCalls(steps: Self.listing(burst, row: row), onSelect: select, onShowAll: showOutput) { row in
                     if let call = burst.calls.first(where: { $0.id == row.id }) { menu(call) }
                 }
                 .padding(.vertical, SH.Space.xxs)
@@ -430,6 +430,16 @@ struct ActivityLineView: View, Equatable {
             }
         }
         .sheet(item: $sheet.whenActive(detailActive)) { ToolOutputSheet(output: $0) }
+    }
+
+    /// What the open line lists: its calls, with the phase's thoughts between them where they happened.
+    static func listing(_ burst: NativeActivityBurst, row: (NativeActivityCall) -> SHActivityCallRow) -> [SHActivityStep] {
+        burst.steps.map { step in
+            switch step {
+            case .call(let call): .call(row(call))
+            case .thought(let thought): .thought(SHActivityThought(id: thought.id, blocks: ProseView.proseBlocks(thought.blocks)))
+            }
+        }
     }
 
     private var kind: SHActivityLine.Kind {

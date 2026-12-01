@@ -67,6 +67,27 @@ export function managedBash(sweep) {
   };
 }
 
+// The optional `description` of a bash call: what the agent says it does, in a few words. The thread's activity line says it
+// ("Rendering the iPad Overview") instead of a generic "Ran a command". It is read from the call's arguments (the thread never
+// needs it from the result), so it is dropped before the built-in tool runs: execution, output and rendering are pi's own.
+export const DESCRIBE = "Five to eight words on what this does, e.g. 'Rendering the iPad Overview'";
+export function describedBash(tool) {
+  try {
+    const parameters = tool?.parameters;
+    if (typeof tool?.execute !== "function" || !parameters?.properties || "description" in parameters.properties) return tool;
+    const execute = tool.execute;
+    return {
+      ...tool,
+      // Optional: left out of `required`. Spreading keeps the schema's own markers.
+      parameters: { ...parameters, properties: { ...parameters.properties, description: { type: "string", description: DESCRIBE } } },
+      execute(id, params, ...rest) {
+        const { description: _description, ...own } = params && typeof params === "object" ? params : {};
+        return execute.call(this, id, own, ...rest);
+      },
+    };
+  } catch { return tool; }
+}
+
 function complete(group, stream, read) {
   return new Promise((resolve, reject) => {
     let status = "";
