@@ -60,6 +60,43 @@ struct HTMLBlockRenderingTests {
             }
         }
     }
+
+    /// The page's full-screen control opens it in the window's viewer, where a page taller than the room scrolls.
+    @Test func fullScreenOpensThePageInTheWindowViewer() async throws {
+        AccessibilityNode.enable()
+        let tall = "<title>Tall</title><div style=\"height: 2000px\">top</div>"
+        let blocks = nativeMarkdownParse("```html-render\n\(tall)\n```\n", streaming: false).blocks
+        let presentation = SHDiagramPresentation()
+        let window = OffscreenWindow(size: CGSize(width: 720, height: 600),
+            Prose(blocks: blocks).environment(\.shProseHTML, true).environment(\.shDiagramPresentation, presentation))
+        defer { window.close() }
+        try await eventuallyOnMain("the page's full-screen control") {
+            window.layout()
+            return window.controls().contains { $0.label == "Open page full screen" }
+        }
+        try window.press("Open page full screen")
+        #expect(presentation.page == tall)
+        #expect(presentation.source == nil, "a page is not a Mermaid chart")
+
+        var closed = false
+        window.show(SHHTMLViewer(tall) { closed = true }.frame(width: 900, height: 640))
+        var page: WKWebView?
+        try await eventuallyOnMain("the viewer's page") {
+            window.layout()
+            page = webViews(in: window.host).first
+            return page != nil
+        }
+        let web = try #require(page)
+        try await eventually("the viewer's page scrolls past the room") { @Sendable @MainActor in
+            window.layout()
+            let scrolled = try? await web.evaluateJavaScript(
+                "document.scrollingElement.scrollTop = 500; document.scrollingElement.scrollTop") as? Double
+            return (scrolled ?? 0) > 0
+        }
+        #expect(web.frame.height > 320, "the page fills the room, not its inline height")
+        try window.press("Close")
+        #expect(closed)
+    }
 }
 
 @Suite("Agent page previews", .serialized, .mainActorExclusive,
@@ -98,6 +135,7 @@ struct HTMLBlockPreviewTests {
                     .frame(width: size.width, height: size.height, alignment: .topLeading)
                     .background(Color.sh.bgWindow)
                     .environment(\.shProseHTML, true)
+                    .environment(\.shDiagramPresentation, SHDiagramPresentation())
                     .environment(\.colorScheme, dark ? .dark : .light))
             defer { window.close() }
             try await eventuallyOnMain("two pages at their reported heights") {
@@ -121,6 +159,50 @@ struct HTMLBlockPreviewTests {
             let tiff = try #require(image.tiffRepresentation)
             let output = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
             try output.write(to: directory.appendingPathComponent("thread-pages-\(dark ? "dark" : "light").png"))
+        }
+    }
+
+    @Test func fullScreenViewer() async throws {
+        let path = try #require(ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_DIR"])
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let page = """
+        <title>Session read path</title>
+        <style>.row{display:flex;gap:12px;align-items:center}.box{padding:10px 16px;border:1px solid var(--line-strong);border-radius:8px;background:var(--bg-raised)}.new{border-style:dashed;border-color:var(--accent);color:var(--accent)}</style>
+        <div class="row"><div class="box">Browser</div>→<div class="box">Caddy</div>→<div class="box">api</div>→<div class="box">Postgres</div><div class="box new">Redis</div></div>
+        <p style="color:var(--text-secondary)">Every request reads the session from Postgres; Redis would cache it.</p>
+        """
+        for dark in [false, true] {
+            let size = CGSize(width: 900, height: 640)
+            let window = OffscreenWindow(size: size, dark: dark,
+                SHHTMLViewer(page) {}
+                    .frame(width: size.width, height: size.height)
+                    .background(Color.sh.bgWindow)
+                    .environment(\.colorScheme, dark ? .dark : .light))
+            defer { window.close() }
+            var found: WKWebView?
+            try await eventuallyOnMain("viewer page") {
+                window.layout()
+                found = webViews(in: window.host).first
+                return found != nil
+            }
+            let web = try #require(found)
+            try await eventually("viewer page rendered") { @Sendable @MainActor in
+                window.layout()
+                return (try? await web.evaluateJavaScript("document.querySelectorAll('.box').length")) as? Int == 5
+            }
+            let snapshot = try await web.takeSnapshot(configuration: nil)
+            let bitmap = try #require(window.host.bitmapImageRepForCachingDisplay(in: window.host.bounds))
+            window.host.cacheDisplay(in: window.host.bounds, to: bitmap)
+            let image = NSImage(size: window.host.bounds.size)
+            image.lockFocus()
+            bitmap.draw(in: CGRect(origin: .zero, size: image.size))
+            let frame = web.convert(web.bounds, to: window.host)
+            snapshot.draw(in: CGRect(x: frame.minX, y: image.size.height - frame.maxY, width: frame.width, height: frame.height))
+            image.unlockFocus()
+            let tiff = try #require(image.tiffRepresentation)
+            let output = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+            try output.write(to: directory.appendingPathComponent("thread-page-viewer-\(dark ? "dark" : "light").png"))
         }
     }
 }

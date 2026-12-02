@@ -4,6 +4,8 @@ import WebKit
 /// Window-owned presentation state; environment updates compare its stable identity.
 @MainActor @Observable public final class SHDiagramPresentation {
     public var source: String?
+    /// An agent's `html-render` page open full screen (its source), `SHHTMLBlock`.
+    public var page: String?
     public init() {}
 }
 
