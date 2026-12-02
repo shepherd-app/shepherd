@@ -27,6 +27,8 @@ struct QuestionDock: View {
     @State private var selection: SHQuestionDockSelection
     @FocusState private var field: SHQuestionDockField?
     @State private var keys = QuestionKeyMonitor()
+    /// The recommended option a picture question opened with, until the person picks (`NativeQuestionPicks.settling`).
+    @State private var preselected: Int?
     /// The options' pictures (AskPics), fetched like the thread's images.
     @State private var pictures = NativeQuestionPictures()
     @Environment(\.threadImages) private var images
@@ -47,6 +49,7 @@ struct QuestionDock: View {
         self.setHidden = setHidden
         let picks = picks ?? NativeQuestionPicks(prompt)
         _selection = State(initialValue: SHQuestionDockSelection(picked: picks.picked, text: picks.text, looking: looking))
+        _preselected = State(initialValue: picks.picked)
         if let pictures { _pictures = State(initialValue: pictures) }
     }
 
@@ -71,6 +74,13 @@ struct QuestionDock: View {
             }
         }
         .task(id: prompt.options.compactMap(\.picture?.imageID)) { pictures.load(prompt, from: images) }
+        // A pick the person made is theirs; a question whose pictures all failed drops the one it opened with.
+        .onChange(of: selection.picked) { _, picked in if picked != preselected { preselected = nil } }
+        .onChange(of: prompt.hasPictures) {
+            let settled = NativeQuestionPicks.settling(Self.picks(selection), preselected: preselected, prompt: prompt)
+            if settled.picked != selection.picked { selection.picked = settled.picked; selection.looking = nil }
+            if !prompt.hasPictures { preselected = nil }
+        }
         .background { QuestionKeyReader(monitor: keys) }
         // The monitor reads the dock as it is when a key comes: its picks and focus through
         // their storage, the rest as the last render that changed them has them (a question

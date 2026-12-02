@@ -98,6 +98,60 @@ struct QuestionDockIntegrationTests {
         #expect(try await thread.response()["value"] as? String == "Compare first (Recommended)\nDiff them against main; nothing is overwritten.")
     }
 
+    // MARK: Questions with pictures (AskPics, AskPicsCloser)
+
+    /// It opens with its recommended option picked, so ↩ at once answers that option exactly as it was offered.
+    @Test func aPictureQuestionOpensOnItsRecommendedOptionAndReturnAnswersIt() async throws {
+        let thread = try await QuestionThread()
+        defer { thread.close() }
+        let keys = try await thread.askWithPictures()
+        #expect(keys.handle(thread.key("↩", keyCode: 36)), "the recommended option is picked as it opens")
+        #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[0])
+        try await thread.waitForTheComposer()
+    }
+
+    /// Keys 1–3 move the pick; looking closer, the view follows the pick and a tab switch picks; Esc folds the dock and
+    /// brings it back as it was; ↩ answers the option on screen. Its own process, for the accessibility tree.
+    @Test func aPictureQuestionsKeysTabsAndEscapeKeepThePickOnTheOptionInView() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await QuestionDockIntegrationTests.pickingWithPictures() }
+        }
+    }
+
+    static func pickingWithPictures() async throws {
+        AccessibilityNode.enable()
+        let thread = try await QuestionThread()
+        defer { thread.close() }
+        let keys = try await thread.askWithPictures()
+        let window = thread.window
+        for (key, code) in [("2", UInt16(19)), ("3", UInt16(20)), ("1", UInt16(18))] {
+            #expect(keys.handle(thread.key(key, keyCode: code)), "\(key) picks")
+        }
+        #expect(keys.handle(thread.key("5", keyCode: 23)) == false, "no fifth")
+
+        _ = try ControlPress.press("Look closer at Floating pill", under: window.host)
+        try await eventuallyOnMain("the closer look at Floating pill") { window.element("Picture of Floating pill") != nil }
+        #expect(window.element("Floating pill")?.isSelected == true, "looking at it picks it")
+        #expect(keys.handle(thread.key("3", keyCode: 20)))
+        try await eventuallyOnMain("the view to follow the pick") { window.element("Picture of Talk mode") != nil }
+        _ = try ControlPress.press("Words in the box", under: window.host)
+        try await eventuallyOnMain("the tab to switch the picture") { window.element("Picture of Words in the box") != nil }
+        _ = try ControlPress.press("Floating pill", under: window.host)
+        try await eventuallyOnMain("the tab to switch back") { window.element("Picture of Floating pill") != nil }
+        #expect(window.element("Floating pill")?.isSelected == true)
+
+        #expect(keys.handle(thread.key("\u{1b}", keyCode: 53)))
+        try await eventuallyOnMain("the dock to fold") { window.element("Picture of Floating pill") == nil }
+        #expect(keys.handle(thread.key("↩", keyCode: 36)) == false, "folded, ↩ is not the dock's")
+        #expect(keys.handle(thread.key("\u{1b}", keyCode: 53)))
+        try await eventuallyOnMain("the dock back, still looking closer") { window.element("Picture of Floating pill") != nil }
+        #expect(responsesAreEmpty(thread))
+        #expect(keys.handle(thread.key("↩", keyCode: 36)))
+        #expect(try await thread.response()["value"] as? String == QuestionThread.pictureOptions[1], "the tab on screen, as offered")
+    }
+
+    private static func responsesAreEmpty(_ thread: QuestionThread) -> Bool { thread.responses.isEmpty }
+
     /// The dock's keys are plain: ⌘1 still selects an agent, and a key pressed while another
     /// field has the keyboard stays there.
     @Test func chordsAndOtherFieldsKeepTheirKeys() async throws {
@@ -226,6 +280,43 @@ final class QuestionThread {
             return found?.watching == true && found?.window != nil
         }
         return try #require(found)
+    }
+
+    /// ask_user's options, as the dock offers them.
+    static let pictureOptions = ["Words in the box (Recommended)\nThey appear as you talk", "Floating pill\nThey wait in a pill until you let go",
+                                 "Talk mode\nThe composer becomes a voice panel"]
+
+    /// pi asks ask_user's question with a picture for each option (image files in the thread's folder), and its pictures
+    /// are drawn.
+    func askWithPictures() async throws -> QuestionKeyMonitor {
+        var specs: [[String: String]] = []
+        for index in 0..<3 {
+            let file = app.dir.appendingPathComponent("option-\(index + 1).png")
+            try Self.png(width: 1120, height: 440, shade: CGFloat(index) / 3).write(to: file)
+            specs.append(["path": file.path])
+        }
+        let options = String(decoding: try JSONSerialization.data(withJSONObject: Self.pictureOptions), as: UTF8.self)
+        let pictures = String(decoding: try JSONSerialization.data(withJSONObject: specs), as: UTF8.self)
+        let dialog: [String: Any] = ["method": "input", "placeholder": "Say anything",
+                                  "title": "How should the composer show dictation?\n\nOptions:\n\(options)\n\nPictures:\n\(pictures)"]
+        try JSONSerialization.data(withJSONObject: ["prompts": ["ask-pictures": [["ask": dialog]]]])
+            .write(to: app.dir.appendingPathComponent("project-script.json"))
+        let keys = try await self.ask("ask-pictures")
+        let store = store
+        try await eventuallyAsync("the pictures to be drawn") {
+            await store.refresh()
+            let pictures = store.dialogs.first?.pictures ?? []
+            return pictures.count == 3 && pictures.allSatisfy { $0.imageID != nil }
+        }
+        return keys
+    }
+
+    static func png(width: Int, height: Int, shade: CGFloat) -> Data {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: shade, green: 0.5, blue: 1 - shade, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return NSBitmapImageRep(cgImage: context.makeImage()!).representation(using: .png, properties: [:])!
     }
 
     /// The dock's key monitor.

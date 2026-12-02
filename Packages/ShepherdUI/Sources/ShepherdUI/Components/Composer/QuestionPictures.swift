@@ -299,7 +299,7 @@ public struct SHQuestionPictureRow: View {
 // MARK: The Mac's closer look
 
 /// AskPicsCloser: a row of tabs (key and name, the one in view outlined) with Open whole board and Back on
-/// the right, the large picture, and the option's description. Tabs switch the picture; nothing here picks.
+/// the right, the large picture, and the option's description. The tab on screen is the pick: switching tabs picks.
 struct SHQuestionPictureCloser: View {
     let options: [SHQuestionDockOption]
     let pictures: [Int: SHQuestionPicture]
@@ -393,13 +393,14 @@ extension SHQuestionDock {
         VStack(alignment: .leading, spacing: SH.Space.s) {
             Group {
                 if let looking = selection.looking, content.options.contains(where: { $0.number == looking }) {
+                    // The tab on screen is the pick (AskPicsCloser's filled key): Answer answers what you look at.
                     SHQuestionPictureCloser(options: content.options, pictures: pictures, looking: looking, picked: selection.picked,
-                                            view: { selection.looking = $0 },
+                                            view: { number in look(number) },
                                             openBoard: openBoard, back: { selection.looking = nil })
                 } else {
                     SHQuestionPictureRow(options: content.options, pictures: pictures, picked: selection.picked,
                                          pick: { number in if enabled { selection.picked = number } },
-                                         look: { selection.looking = $0 })
+                                         look: { number in look(number) })
                 }
             }
             .padding(.horizontal, inset)
@@ -407,6 +408,14 @@ extension SHQuestionDock {
                 SHQuestionTextRow(text: $selection.text, focus: focus, number: content.lastNumber)
             }
         }
+    }
+
+    /// Looks closer at option `number`, which is then the pick (Back keeps it).
+    private func look(_ number: Int) {
+        var next = selection
+        next.looking = number
+        if enabled { next.picked = number }
+        selection = next
     }
 }
 #endif

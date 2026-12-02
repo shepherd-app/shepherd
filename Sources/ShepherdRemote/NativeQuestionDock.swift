@@ -163,6 +163,18 @@ public struct NativeQuestionPicks: Equatable, Sendable {
     }
 }
 
+extension NativeQuestionPicks {
+    /// The picks once `prompt` arrives again, `preselected` being the recommended option a question with pictures opened
+    /// with while the person hasn't picked themselves: if every picture failed and it is now an ordinary list, that
+    /// pick goes (a list is never preselected). Anything the person chose stays.
+    public static func settling(_ picks: NativeQuestionPicks, preselected: Int?, prompt: NativeQuestionPrompt) -> NativeQuestionPicks {
+        guard !prompt.hasPictures, let preselected, picks.picked == preselected else { return picks }
+        var next = picks
+        next.picked = nil
+        return next
+    }
+}
+
 /// An answer the picks make.
 public enum NativeQuestionAnswer: Equatable, Sendable {
     /// An option, exactly as offered.

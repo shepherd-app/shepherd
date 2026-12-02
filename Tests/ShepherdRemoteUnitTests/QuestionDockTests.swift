@@ -88,6 +88,28 @@ struct QuestionDockTests {
         #expect(NativeQuestionPicks(NativeQuestionPrompt(dialog: Self.select)).picked == nil)
     }
 
+    /// Every picture failed and the host sent the question again without them: the recommended option it opened with is no
+    /// longer picked (a list is never preselected), but a pick the person made, or a question still with pictures, keeps it.
+    @Test func aQuestionThatLosesItsPicturesDropsTheOpeningPickButNotThePersons() {
+        let options = ["Words in the box (Recommended)\nThey appear as you talk", "Floating pill\nThey wait in a pill"]
+        func dialog(_ pictures: [NativeQuestionPicture]?) -> NativeQuestionPrompt {
+            NativeQuestionPrompt(dialog: NativeThreadDialog(id: "p", kind: .input, title: "Which?", options: options,
+                                                            placeholder: "Say anything", pictures: pictures))
+        }
+        let opened = dialog([NativeQuestionPicture(option: 1), NativeQuestionPicture(option: 2)])
+        let picks = NativeQuestionPicks(opened)
+        #expect(picks.picked == 1)
+        let failed = dialog(nil)
+        #expect(NativeQuestionPicks.settling(picks, preselected: 1, prompt: failed).picked == nil)
+        #expect(failed.answer(NativeQuestionPicks.settling(picks, preselected: 1, prompt: failed)) == nil, "Answer waits for a pick again")
+        #expect(NativeQuestionPicks.settling(picks, preselected: nil, prompt: failed).picked == 1, "the person picked it themselves")
+        #expect(NativeQuestionPicks.settling(NativeQuestionPicks(picked: 2), preselected: 1, prompt: failed).picked == 2)
+        #expect(NativeQuestionPicks.settling(picks, preselected: 1, prompt: dialog([NativeQuestionPicture(option: 2)])).picked == 1,
+                "one picture still drawn: still a picture question")
+        let typed = NativeQuestionPicks(picked: 1, text: "")
+        #expect(NativeQuestionPicks.settling(typed, preselected: 1, prompt: failed).text.isEmpty)
+    }
+
     /// QuestionAnswered: a picked option is kept in the thread's record as its name, as a select's is shown, never as the
     /// text the dock offered it as; the person's own words are kept as typed.
     @Test func aPickedOptionIsRecordedAsItsNameAndTypedWordsAsTyped() {

@@ -23,6 +23,8 @@ struct QuestionPanel: View {
     @State private var picks: NativeQuestionPicks
     @FocusState private var field: SHQuestionDockField?
     @State private var pictures = NativeQuestionPictures()
+    /// The recommended option a picture question opened with, until the person picks (`NativeQuestionPicks.settling`).
+    @State private var preselected: Int?
     /// The option looked at full screen (AskPicsPhoneCloser).
     @State private var looking: Int?
 
@@ -34,7 +36,9 @@ struct QuestionPanel: View {
         self.images = images
         self.hide = hide
         self.answer = answer
-        _picks = State(initialValue: NativeQuestionPicks(prompt))
+        let picks = NativeQuestionPicks(prompt)
+        _picks = State(initialValue: picks)
+        _preselected = State(initialValue: picks.picked)
     }
 
     var body: some View {
@@ -73,6 +77,12 @@ struct QuestionPanel: View {
         .accessibilityLabel("Question: \(prompt.question)")
         .task(id: prompt.options.compactMap(\.picture?.imageID)) { pictures.load(prompt, from: images) }
         .onDisappear { pictures.cancel() }
+        // A pick the person made is theirs; a question whose pictures all failed drops the one it opened with.
+        .onChange(of: picks.picked) { _, picked in if picked != preselected { preselected = nil } }
+        .onChange(of: prompt.hasPictures) {
+            picks = NativeQuestionPicks.settling(picks, preselected: preselected, prompt: prompt)
+            if !prompt.hasPictures { preselected = nil }
+        }
         .fullScreenCover(isPresented: Binding(get: { looking != nil }, set: { if !$0 { looking = nil } })) {
             if let shown = looking {
                 SHQuestionPictureViewer(question: prompt.question, options: pictureOptions, pictures: drawnPictures,
