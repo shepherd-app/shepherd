@@ -520,14 +520,17 @@ export default function shepherdPanes(pi: ExtensionAPI) {
   const line = (on: boolean, snippet: string) => (on ? undefined : snippet);
 
   // The space's apps (Settings › Apps): Shepherd runs them in the background. Run and stop need the user's
-  // per-app "Agents can start it"; list and logs read any app of the space.
+  // per-app "Agents can start it"; list and logs read any app of the space. An app an agent saves lets
+  // agents start, change and remove it; the user's own apps agents never change.
   const APPS = {
     name: "shepherd_apps",
-    description: "the space's apps (dev servers): run, stop, logs",
-    instructions: "Shepherd apps: dev servers and tools saved in Settings › Apps for this space. List them, run or stop one, read its output.",
+    description: "the space's apps (dev servers): add, change, run, stop, logs",
+    instructions:
+      "Shepherd apps: dev servers and tools saved in Settings › Apps for this space. List them, run or stop one, " +
+      "read its output, or add, change or remove one you added.",
   };
-  const appTool = async (action: string, params: { name?: string; lines?: number }) =>
-    text((await request({ type: "app", action, name: params.name, lines: params.lines })).text ?? "");
+  const appTool = async (action: string, params: { name?: string; lines?: number; appEdit?: Record<string, unknown> }) =>
+    text((await request({ type: "app", action, name: params.name, lines: params.lines, appEdit: params.appEdit })).text ?? "");
   const appName = Type.String({ description: "The app's name, from app_list" });
   if (!isAutomationAgent) {
     pi.registerTool({
@@ -564,6 +567,39 @@ export default function shepherdPanes(pi: ExtensionAPI) {
         lines: Type.Optional(Type.Integer({ minimum: 1, maximum: 400, description: "How many lines" })),
       }),
       async execute(_id, params) { return appTool("logs", params); },
+    });
+    pi.registerTool({
+      name: "app_save", label: "Save App",
+      description:
+        "Add an app to this space (saved in its .shepherd/apps.json, where Settings › Apps keeps them), or change one an agent added. " +
+        "You can then start it with app_run. Fields you leave out keep their value; a new app needs a command. " +
+        "The user's own apps can't be changed.",
+      promptSnippet: line(DEFER, "Add or change a space app"),
+      ...later(DEFER, APPS),
+      parameters: Type.Object({
+        name: Type.String({ description: "The app's name: an existing app to change, or a new one" }),
+        rename: Type.Optional(Type.String({ description: "A new name for it" })),
+        command: Type.Optional(Type.String({ description: "The shell command it runs, e.g. pnpm dev" })),
+        folder: Type.Optional(Type.String({ description: "Where it runs, relative to the space's folder; empty for the folder itself" })),
+        opens: Type.Optional(Type.Union([Type.Literal("browser"), Type.Literal("terminal"), Type.Literal("window")], {
+          description: "browser: opens address in the thread's Browser once it answers; terminal: output only; window: opens its own window. " +
+            "A new app with an address defaults to browser, else terminal.",
+        })),
+        address: Type.Optional(Type.String({ description: "The http(s) page a browser app serves, e.g. http://localhost:3000" })),
+        quickAction: Type.Optional(Type.Boolean({ description: "Show a Run button for it in the thread header" })),
+      }),
+      async execute(_id, params) {
+        const { name, ...appEdit } = params;
+        return appTool("save", { name, appEdit });
+      },
+    });
+    pi.registerTool({
+      name: "app_remove", label: "Remove App",
+      description: "Remove an app an agent added to this space. Stop it first if it is running.",
+      promptSnippet: line(DEFER, "Remove a space app an agent added"),
+      ...later(DEFER, APPS),
+      parameters: Type.Object({ name: appName }),
+      async execute(_id, params) { return appTool("remove", params); },
     });
   }
 

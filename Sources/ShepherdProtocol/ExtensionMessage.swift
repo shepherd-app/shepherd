@@ -84,10 +84,11 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// Blocking request/reply: opens a native diff review pane; the reply
     /// carries the user's formatted review text.
     case requestReview(id: Int, agentID: AgentID, cwd: String?, reference: String?)
-    /// The app tools (`app_list`, `app_run`, `app_stop`, `app_logs`): the apps of the agent's
-    /// own space and This Mac's that let agents start them. `name` names one (not for list);
-    /// `lines` is how many output lines `logs` returns. Answered by `ExtensionReply.appResult`.
-    case app(id: Int, agentID: AgentID, action: AppToolAction, name: String?, lines: Int?)
+    /// The app tools (`app_list`, `app_run`, `app_stop`, `app_logs`, `app_save`, `app_remove`): the
+    /// apps of the agent's own space and This Mac's that let agents start them. `name` names one
+    /// (not for list); `lines` is how many output lines `logs` returns; `edit` is what `save` sets.
+    /// Answered by `ExtensionReply.appResult`.
+    case app(id: Int, agentID: AgentID, action: AppToolAction, name: String?, lines: Int?, edit: AppToolEdit? = nil)
 
     // MARK: Suggested instructions (request/reply)
 
@@ -278,7 +279,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case server, challenge, report
         case parentPath, create, projectID, expectedRevision, projectScopes, userTimestamp, bashScope
         case seq, mark, at, expiresAt
-        case action, lines, details
+        case action, lines, details, appEdit
     }
 
     private enum Kind: String, Codable {
@@ -427,7 +428,8 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
                 action: try c.decode(AppToolAction.self, forKey: .action),
                 name: try c.decodeIfPresent(String.self, forKey: .name),
-                lines: try c.decodeIfPresent(Int.self, forKey: .lines)
+                lines: try c.decodeIfPresent(Int.self, forKey: .lines),
+                edit: try c.decodeIfPresent(AppToolEdit.self, forKey: .appEdit)
             )
         case .requestReview:
             self = .requestReview(
@@ -833,13 +835,14 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(paneID, forKey: .paneID)
-        case .app(let id, let agentID, let action, let name, let lines):
+        case .app(let id, let agentID, let action, let name, let lines, let edit):
             try c.encode(Kind.app, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(action, forKey: .action)
             try c.encodeIfPresent(name, forKey: .name)
             try c.encodeIfPresent(lines, forKey: .lines)
+            try c.encodeIfPresent(edit, forKey: .appEdit)
         case .requestReview(let id, let agentID, let cwd, let reference):
             try c.encode(Kind.requestReview, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -2001,4 +2004,29 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
 /// What an app tool asks (`ExtensionMessage.app`).
 public enum AppToolAction: String, Codable, Sendable, CaseIterable {
     case list, run, stop, logs
+    /// Adds a space app, or changes one an agent added; `remove` removes one an agent added.
+    case save, remove
+}
+
+/// What `app_save` sets (`ExtensionMessage.app`): a nil field keeps the app's own, or for a new
+/// app takes `AppDefinition`'s default (a browser app when it has an address).
+public struct AppToolEdit: Codable, Hashable, Sendable {
+    /// A new name for the app.
+    public var rename: String?
+    public var command: String?
+    public var folder: String?
+    public var opens: AppDefinition.Opens?
+    /// "" clears it.
+    public var address: String?
+    public var quickAction: Bool?
+
+    public init(rename: String? = nil, command: String? = nil, folder: String? = nil, opens: AppDefinition.Opens? = nil,
+                address: String? = nil, quickAction: Bool? = nil) {
+        self.rename = rename
+        self.command = command
+        self.folder = folder
+        self.opens = opens
+        self.address = address
+        self.quickAction = quickAction
+    }
 }

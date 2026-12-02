@@ -89,11 +89,11 @@
       "reason": "The thread's terminal tabs (command-J) are how an agent runs a dev server or a watcher; six small tools, 590 tokens together."
     },
     {
-      "tools": ["app_list", "app_run", "app_stop", "app_logs"],
+      "tools": ["app_list", "app_run", "app_stop", "app_logs", "app_save", "app_remove"],
       "group": "terminal",
       "extension": "shepherd-panes.ts",
       "verdicts": { "thread": "defer" },
-      "reason": "The space's apps (Settings > Apps), which Shepherd runs in the background: list, run, stop and read output. Rare, so deferred under shepherd_apps; not in automation runs, which may not start or stop apps."
+      "reason": "The space's apps (Settings > Apps), which Shepherd runs in the background: list, run, stop, read output, and add, change or remove an agent's own. Rare, so deferred under shepherd_apps; not in automation runs, which may not start, stop or change apps."
     },
     {
       "tools": ["project_register", "project_add_child", "project_edit", "project_delete", "project_refresh"],

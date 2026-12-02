@@ -27,13 +27,16 @@ public struct AppDefinition: Codable, Hashable, Sendable, Identifiable {
     /// A Run button in the thread header and on New thread while you are in its space.
     public var quickAction: Bool
     /// Agents can start and stop it (`app_run`, `app_stop`); a This Mac app is listed to agents
-    /// only with it. Off unless the person turns it on.
+    /// only with it. Off unless the person turns it on, or an agent added it (`app_save`).
     public var agents: Bool
+    /// An agent added it (`app_save`): agents may change and remove it (`app_save`, `app_remove`).
+    /// Written only when true, so a person's file stays as they wrote it.
+    public var createdByAgent: Bool
 
     public var id: String { name }
 
     public init(name: String, command: String, folder: String = "", opens: Opens = .terminal, address: String? = nil,
-                quickAction: Bool = false, agents: Bool = false) {
+                quickAction: Bool = false, agents: Bool = false, createdByAgent: Bool = false) {
         self.name = name
         self.command = command
         self.folder = folder
@@ -41,9 +44,10 @@ public struct AppDefinition: Codable, Hashable, Sendable, Identifiable {
         self.address = address
         self.quickAction = quickAction
         self.agents = agents
+        self.createdByAgent = createdByAgent
     }
 
-    private enum CodingKeys: String, CodingKey { case name, command, folder, opens, address, quickAction, agents }
+    private enum CodingKeys: String, CodingKey { case name, command, folder, opens, address, quickAction, agents, createdByAgent }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -55,6 +59,19 @@ public struct AppDefinition: Codable, Hashable, Sendable, Identifiable {
         address = try c.decodeIfPresent(String.self, forKey: .address)
         quickAction = try c.decodeIfPresent(Bool.self, forKey: .quickAction) ?? false
         agents = try c.decodeIfPresent(Bool.self, forKey: .agents) ?? false
+        createdByAgent = try c.decodeIfPresent(Bool.self, forKey: .createdByAgent) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(name, forKey: .name)
+        try c.encode(command, forKey: .command)
+        try c.encode(folder, forKey: .folder)
+        try c.encode(opens, forKey: .opens)
+        try c.encodeIfPresent(address, forKey: .address)
+        try c.encode(quickAction, forKey: .quickAction)
+        try c.encode(agents, forKey: .agents)
+        if createdByAgent { try c.encode(true, forKey: .createdByAgent) }
     }
 
     /// The page to open: the address when it is http(s) on any host.

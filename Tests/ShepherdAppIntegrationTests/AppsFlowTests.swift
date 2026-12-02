@@ -238,4 +238,39 @@ struct AppToolsFlowTests {
         #expect(stopped.hasPrefix("Stopping Worker"))
         try await eventuallyOnMain("the app to stop") { apps.process(key)?.status.isLive == false }
     }
+
+    /// `app_save` writes the space's file, Settings and the header follow without being reopened,
+    /// the agent runs what it added, and `app_remove` waits for it to stop.
+    @Test func anAgentAddsRunsAndRemovesAnAppAndSettingsFollows() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let payments = app.dir.appendingPathComponent("payments")
+        try AppsFile.save([AppDefinition(name: "Docs", command: "sleep 60")], to: AppsFile.url(in: payments.path))
+        let space = Fixture.space("payments", path: payments.path)
+        let thread = Fixture.agent("Add refund events", in: space)
+        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [thread]))
+        let agent = thread.agent.id, apps = vm.apps
+        try await eventuallyOnMain("the space's apps to load") { apps.group(.space(space.id))?.apps.count == 1 }
+
+        func text(_ reply: ExtensionReply) -> String? { if case .appResult(_, let text) = reply { text } else { nil } }
+        func code(_ reply: ExtensionReply) -> String? { if case .error(_, let code, _) = reply { code } else { nil } }
+
+        let added = try #require(text(try await app.extensionRequest(
+            .app(id: 1, agentID: agent, action: .save, name: "Worker", lines: nil, edit: AppToolEdit(command: "echo worker-up; sleep 60")))))
+        #expect(added.hasPrefix("Added Worker"))
+        try await eventuallyOnMain("Settings to show the agent's app") { apps.group(.space(space.id))?.apps.map(\.name) == ["Docs", "Worker"] }
+        #expect(code(try await app.extensionRequest(
+            .app(id: 2, agentID: agent, action: .save, name: "Docs", lines: nil, edit: AppToolEdit(command: "true")))) == "not_allowed")
+
+        #expect(text(try await app.extensionRequest(.app(id: 3, agentID: agent, action: .run, name: "Worker", lines: nil)))?.hasPrefix("Started Worker") == true)
+        let key = AppKey(scope: .space(space.id), name: "Worker")
+        try await eventuallyOnMain("it to run", timeout: .seconds(20)) { apps.process(key)?.status.isLive == true }
+        #expect(code(try await app.extensionRequest(.app(id: 4, agentID: agent, action: .remove, name: "Worker", lines: nil))) == "running")
+
+        _ = try await app.extensionRequest(.app(id: 5, agentID: agent, action: .stop, name: "Worker", lines: nil))
+        try await eventuallyOnMain("the app to stop") { apps.process(key)?.status.isLive == false }
+        #expect(text(try await app.extensionRequest(.app(id: 6, agentID: agent, action: .remove, name: "Worker", lines: nil))) == "Removed Worker from payments.")
+        try await eventuallyOnMain("Settings to drop it") { apps.group(.space(space.id))?.apps.map(\.name) == ["Docs"] }
+        #expect(try AppsFile.load(AppsFile.url(in: payments.path)) == [AppDefinition(name: "Docs", command: "sleep 60")])
+    }
 }
