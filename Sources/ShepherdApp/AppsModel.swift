@@ -260,6 +260,8 @@ final class AppEditor: Identifiable {
     /// Agents can start it and read its output (`app_run`, `app_stop`).
     var agents: Bool
     private(set) var folders: [String]
+    /// An agent added the app: editing it here keeps agents able to change it.
+    private let createdByAgent: Bool
     var saving = false
     var problem: String?
     @ObservationIgnored private unowned let model: AppsModel
@@ -275,6 +277,7 @@ final class AppEditor: Identifiable {
         address = "http://localhost:3000"
         quickAction = true
         agents = false
+        createdByAgent = false
         folders = Self.folders(for: scope, model: model)
     }
 
@@ -289,6 +292,7 @@ final class AppEditor: Identifiable {
         address = app.address ?? ""
         quickAction = app.quickAction
         agents = app.agents
+        createdByAgent = app.createdByAgent
         folders = Self.folders(for: scope, model: model)
         if !folders.contains(folder) { folders.append(folder) }
     }
@@ -317,7 +321,7 @@ final class AppEditor: Identifiable {
         AppDefinition(name: name.trimmingCharacters(in: .whitespacesAndNewlines), command: command.trimmingCharacters(in: .whitespacesAndNewlines),
                       folder: folder.trimmingCharacters(in: .whitespaces), opens: opens,
                       address: opens == .browser ? address.trimmingCharacters(in: .whitespaces) : nil, quickAction: quickAction,
-                      agents: agents)
+                      agents: agents, createdByAgent: createdByAgent)
     }
 
     /// Why Add app is off; nil when it can save.

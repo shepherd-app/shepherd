@@ -1826,6 +1826,8 @@ public enum RemoteSettingsPage: String, Codable, Hashable, Sendable, CaseIterabl
     case fleetPressure
     /// Settings ▸ Fleet: a Mac was added or removed, a link came or went, or the join code window changed.
     case fleet
+    /// An agent added, changed or removed a space's app (`app_save`, `app_remove`).
+    case apps
 }
 
 /// Host → client. Replies correlate by request `id`; `stateChanged` is an
