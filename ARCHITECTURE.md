@@ -25,7 +25,8 @@ otherwise. Who starts the host:
 - **The background service** (installed Shepherd and Shepherd Nightly, while Login Items allows it): launchd runs it
   (`Contents/Library/LaunchAgents/<bundle id>.host.plist`, registered by `BackgroundService`).
   Quitting the app leaves agents running; the host drains and restarts on its own when an update
-  replaces the bundle (`HostDrain`).
+  replaces the bundle (`HostDrain`): each working agent holds at its next clean boundary, and the new
+  build resumes it.
 - **The app's own child** (Dev, Prod, the service off, a failed registration): `HostSupervisor`
   runs `Shepherd --host --supervised`, restarts it after a crash with backoff (shown after three
   failed starts in a row, with Try Again or Quit; a child alive but silent on `host.sock` for 10 s is

@@ -143,6 +143,8 @@ public final class SessionServer: @unchecked Sendable {
         var agentID: AgentID?
         /// Set by helloChildren: the children extension's control channel for that agent.
         var childrenAgentID: AgentID?
+        /// Set by the first setAgentStatus: the status extension's connection for that agent, which hears `drainingForUpdate`.
+        var statusAgentID: AgentID?
         var projectChildScopes = false
         /// Set by helloBrowser: the browser extension's channel for that agent. A browser request
         /// is served only on the connection registered as the agent it names.
@@ -907,6 +909,13 @@ public final class SessionServer: @unchecked Sendable {
     @MainActor var startingTerminals: [PaneID: Task<SessionID, Error>] = [:]
     /// Main actor: agents whose pi `spawnAgent` is starting now (a draining host waits for them).
     @MainActor var spawningAgents = 0
+    /// Server queue: the host drains for an update (`HostDrain`), so each agent that reaches a clean boundary parks there
+    /// (`parkForUpdate`) until the host stops it and the next build resumes the turn.
+    private(set) var drainingForUpdate = false
+    /// Server queue: the agents holding at that boundary, by the extension connection that holds them.
+    private var parkedForUpdate: [AgentID: Int32] = [:]
+    /// Main actor: `parkedForUpdate`'s agents, which a draining host counts as quiet (`quietForDrain`).
+    @MainActor var parkedAgents = Set<AgentID>()
     /// Main actor: new agents `startNewAgent` is still starting, whose pi is its to spawn and bind (a
     /// client's first poll of the thread must not start a second one: `respawnAgent`).
     @MainActor var creatingAgents = Set<AgentID>()
@@ -5931,6 +5940,11 @@ public final class SessionServer: @unchecked Sendable {
                 + "(\(client.queuedReplyBytes) B unwritten)")
         }
         hostUpdateRequests[.client(client.fd)] = nil
+        let parked = parkedForUpdate.filter { $0.value == client.fd }.keys
+        if !parked.isEmpty {
+            for agentID in parked { parkedForUpdate[agentID] = nil }
+            publishParkedAgents()
+        }
         fleet?.connectionClosed(client.fd)
         clients.removeValue(forKey: client.fd)
         for span in client.personWrites { changes.endWrite(span) }
@@ -6031,7 +6045,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         if coordinatorPeer {
             switch message {
-            case .setAgentStatus, .setAgentName, .setAgentSession, .helloAgent, .projectRuntime, .responseTiming, .nativeQueueBoundary: break
+            case .setAgentStatus, .setAgentName, .setAgentSession, .helloAgent, .projectRuntime, .responseTiming, .nativeQueueBoundary, .parkForUpdate: break
             default:
                 if let id = message.replyID { reply(.error(id: id, code: "project_scope", message: "Coordinator peer, automation and external tools are unavailable."), to: client) }
                 return
@@ -6112,6 +6126,12 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
         case .setAgentStatus(let agentID, let status):
+            if client.statusAgentID == nil {
+                client.statusAgentID = agentID
+                if drainingForUpdate { reply(.drainingForUpdate, to: client) }
+            }
+            // A parked agent that reports anything but work has left its boundary (Stop released it).
+            if status != .working { unpark(agentID) }
             // A report read from a pi that has since stopped must not put its kept agent back to work.
             if status != .idle, agentWaitsForRetry(agentID) {
                 ShepherdLog.info("dropped a late \(status) status for agent \(agentID): its pi stopped")
@@ -6129,6 +6149,16 @@ public final class SessionServer: @unchecked Sendable {
                 guard let self, let client, self.clients[client.fd] === client else { return }
                 self.reply(.ok(id: id), to: client)
             }
+        case .parkForUpdate(let id, let agentID, let piSessionID):
+            unpark(agentID)
+            guard parksForUpdate(agentID, piSessionID: piSessionID) else {
+                reply(.ok(id: id), to: client)
+                return
+            }
+            // Never answered: pi holds before its next model request until this host stops it.
+            parkedForUpdate[agentID] = client.fd
+            ShepherdLog.info("agent \(agentID) parked for the update")
+            publishParkedAgents()
         case .responseTiming(let agentID, let seq, let mark, let at):
             // Display-only: the thread's response timing (RPCThreadState.recordResponseMark).
             rpcThread(forAgent: agentID)?.recordResponseMark(mark, seq: seq, at: at)
@@ -7438,7 +7468,7 @@ public final class SessionServer: @unchecked Sendable {
 
     private func replyID(_ message: ExtensionReply) -> Int {
         switch message {
-        case .parentInput, .stopManagedBash: return 0
+        case .parentInput, .drainingForUpdate, .stopManagedBash: return 0
         case .projectPublish(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
              .error(let id, _, _),
              .panes(let id, _),
@@ -11241,6 +11271,43 @@ public final class SessionServer: @unchecked Sendable {
                 return agent.id
             })
         }) ?? []
+    }
+
+    /// Server queue: whether `agentID` may hold at its boundary for the update: the host is draining, and the turn is one the next
+    /// build resumes (`restoreAgentRecovery`): an ordinary thread with recovery attempts left, no helper still running (helpers end
+    /// with their parent's pi), and a checkpoint saved active for this pi session now, ahead of the stop.
+    private func parksForUpdate(_ agentID: AgentID, piSessionID: String) -> Bool {
+        guard drainingForUpdate, let agent = store.state.agents.first(where: { $0.id == agentID }),
+              let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
+              let paneID = agent.paneID, let sessionID = tab.layout.leaf(withID: paneID)?.sessionID,
+              let thread = sessions[sessionID]?.thread, thread.piSessionID == piSessionID, thread.session.isAlive,
+              !thread.stopRequested, !thread.recoveryHeld, !thread.restoringRecovery,
+              !thread.subagents.contains(where: { !$0.isTerminal && $0.paused != true }),
+              allowsAgentRecovery(agentID, thread: thread),
+              checkpointAgentRecovery(sessionID: sessionID, thread: thread),
+              // A turn recovery is resuming now parks once that settles: a restart mid-resume can't tell what was delivered.
+              let saved = try? agentRecovery.checkpoint(for: agentID), saved.active, saved.operationID == nil,
+              saved.sessionID == piSessionID, saved.attempts < AgentRecoveryStore.attemptLimit else { return false }
+        return true
+    }
+
+    /// Server queue: the host drains for an update. Every agent's status extension hears it, and from then on offers each clean
+    /// boundary (`parkForUpdate`); a status connection that opens later hears it with its first report.
+    func beginParkingForUpdate() {
+        guard !drainingForUpdate else { return }
+        drainingForUpdate = true
+        for client in clients.values where client.statusAgentID != nil { reply(.drainingForUpdate, to: client) }
+    }
+
+    /// Server queue: `agentID` no longer holds at a boundary.
+    private func unpark(_ agentID: AgentID) {
+        guard parkedForUpdate.removeValue(forKey: agentID) != nil else { return }
+        publishParkedAgents()
+    }
+
+    private func publishParkedAgents() {
+        let parked = Set(parkedForUpdate.keys)
+        DispatchQueue.main.async { MainActor.assumeIsolated { self.parkedAgents = parked } }
     }
 
     private func allowsAgentRecovery(_ id: AgentID, thread: RPCThreadState) -> Bool {
