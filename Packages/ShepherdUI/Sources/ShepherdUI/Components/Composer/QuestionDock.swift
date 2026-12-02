@@ -125,12 +125,19 @@ public struct SHQuestionDockOption: Equatable, Identifiable, Sendable {
     public var title: String
     public var detail: String?
     public var recommended: Bool
+    /// It carries a picture (AskPics): the dock draws the options as cards.
+    public var hasPicture: Bool
+    /// Its picture is a board that Open whole board can open.
+    public var opensBoard: Bool
 
-    public init(number: Int, title: String, detail: String? = nil, recommended: Bool = false) {
+    public init(number: Int, title: String, detail: String? = nil, recommended: Bool = false, hasPicture: Bool = false,
+                opensBoard: Bool = false) {
         self.number = number
         self.title = title
         self.detail = detail
         self.recommended = recommended
+        self.hasPicture = hasPicture
+        self.opensBoard = opensBoard
     }
 }
 
@@ -172,16 +179,22 @@ public struct SHQuestionDockContent: Equatable, Sendable {
 
     /// The last row's number on a choice that takes words; else the last option's.
     public var lastNumber: Int { options.count + (allowsText ? 1 : 0) }
+
+    /// A choice whose options carry pictures (AskPics): cards side by side instead of rows.
+    public var hasPictures: Bool { kind == .choice && options.contains(where: \.hasPicture) }
 }
 
 /// What the person has picked and typed.
 public struct SHQuestionDockSelection: Equatable, Sendable {
     public var picked: Int?
     public var text: String
+    /// The option looked at closer (AskPicsCloser), nil in the row of cards.
+    public var looking: Int?
 
-    public init(picked: Int? = nil, text: String = "") {
+    public init(picked: Int? = nil, text: String = "", looking: Int? = nil) {
         self.picked = picked
         self.text = text
+        self.looking = looking
     }
 }
 
@@ -238,16 +251,22 @@ public struct SHQuestionDock: View {
     let enabled: Bool
     let answerEnabled: Bool
     let keys: SHQuestionDockKeys
+    let pictures: [Int: SHQuestionPicture]
+    let openBoard: ((Int) -> Void)?
     let answer: (SHQuestionDockSelection) -> Void
     let skip: (() -> Void)?
     let hide: () -> Void
 
     /// `answerEnabled`: the picks make an answer the asker takes. `answer` gets the picks: on
-    /// Answer, or at once for a yes or a no. `skip`, beside Answer, answers nothing.
+    /// Answer, or at once for a yes or a no. `skip`, beside Answer, answers nothing. `pictures`:
+    /// each option's picture by number, where options carry them; `openBoard` opens an option's board.
     public init(_ content: SHQuestionDockContent, selection: Binding<SHQuestionDockSelection>,
                 focus: FocusState<SHQuestionDockField?>.Binding, enabled: Bool = true, answerEnabled: Bool,
                 keys: SHQuestionDockKeys = SHQuestionDockKeys(answer: "↩", hide: "Esc"),
+                pictures: [Int: SHQuestionPicture] = [:], openBoard: ((Int) -> Void)? = nil,
                 answer: @escaping (SHQuestionDockSelection) -> Void, skip: (() -> Void)? = nil, hide: @escaping () -> Void) {
+        self.pictures = pictures
+        self.openBoard = openBoard
         self.content = content
         _selection = selection
         self.focus = focus
@@ -262,14 +281,16 @@ public struct SHQuestionDock: View {
     @ViewBuilder private var dockContent: some View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 0) {
-            SHQuestionHead(count: content.count, question: content.question, hideHelp: "Hide the question (\(keys.hide))", hide: hide)
+            SHQuestionHead(count: content.count, question: content.question, hideHelp: "Hide the question (\(keys.hide))",
+                           leading: content.hasPictures ? SHQuestionPictureMetrics.macInset : nil, hide: hide)
             if let details = content.details {
                 SHQuestionDetails(details).padding(SHQuestionBoardMetrics.headInset).padding(.top, SH.Space.s)
             }
             if let message = content.message { messageBlock(message).padding(.horizontal, SHQuestionBoardMetrics.headInset.leading).padding(.top, SH.Space.m) }
             Group {
                 switch content.kind {
-                case .choice: options
+                case .choice:
+                    if content.hasPictures { pictureChoice } else { options }
                 case .yesNo: yesNo
                 case .open: openField
                 }
@@ -451,7 +472,27 @@ public struct SHQuestionDock: View {
     }
 
     /// "[1]–[N] pick  [↩] answer": the dock's keys, which work while its thread has the keyboard.
-    private var hints: some View {
+    /// With pictures, the board's plain line: "1–N picks · ↗ looks closer · ↩ answers".
+    @ViewBuilder private var hints: some View {
+        if content.hasPictures {
+            pictureHints
+        } else {
+            keyHints
+        }
+    }
+
+    private var pictureHints: some View {
+        let last = content.lastNumber
+        let pick = last > 1 ? "1–\(last) picks" : "1 picks"
+        return Text("\(pick) · ↗ looks closer · \(keys.answer) answers")
+            .font(.sh(.caption))
+            .foregroundStyle(Color.sh.textTertiary)
+            .lineLimit(1)
+            .fixedSize()
+            .accessibilityLabel("Keys: 1 to \(last) pick, \(keys.answer) answers")
+    }
+
+    private var keyHints: some View {
         let last = content.lastNumber
         return HStack(spacing: SH.Space.l) {
             if content.kind == .choice, last > 0 {
@@ -477,8 +518,8 @@ public struct SHQuestionDock: View {
 
 // MARK: Shared parts (the Mac's dock and the touch card)
 
-/// The question's heading (15 semibold, inline code and emphasis as in prose). On touch it is the board's: the attention dot, then the
-/// question ("1 of N" after it when several wait); VoiceOver hears the eyebrow ("Agent is asking").
+/// The question's heading (15 semibold, inline code and emphasis as in prose). On touch it is the board's: the
+/// question, with no dot before it (AskPics), ("1 of N" after it when several wait); VoiceOver hears the eyebrow ("Agent is asking").
 public struct SHQuestionHeading: View {
     let count: Int
     let question: String
@@ -491,7 +532,6 @@ public struct SHQuestionHeading: View {
     public var body: some View {
         let M = SHTouchQuestionMetrics.self
         HStack(alignment: .top, spacing: M.headSpacing) {
-            SHStatusDot(.attention, size: M.dot).padding(.top, M.dotTop)
             let asked = Text(SHProseInline.attributed(question)).foregroundStyle(Color.sh.textPrimary)
             let more = Text(count > 1 ? "\u{2002}1 of \(count)" : "").font(.sh(.caption, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
             Text("\(asked)\(more)")

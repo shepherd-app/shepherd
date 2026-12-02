@@ -84,6 +84,14 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
             reply = .input
             // An input's offered choices are hints, not limits: buttons over its field.
             options = NativeQuestionOption.options(dialog)
+            // ask_user's pictures (AskPics): each on its option, which the dock then draws as a card.
+            for picture in dialog.pictures ?? [] where options.indices.contains(picture.option - 1) {
+                options[picture.option - 1].picture = picture
+            }
+            // An agent writes "Name: they appear…": its description reads as a sentence on the card.
+            if dialog.pictures?.isEmpty == false {
+                for index in options.indices { options[index].detail = options[index].detail.map(NativeQuestionOption.displayed) }
+            }
             allowsText = !options.isEmpty
             kind = allowsText ? .choice : .open
             let hints = (dialog.options ?? []).enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
@@ -116,6 +124,11 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
         reason == "external-editor" ? "An external editor is open · finish it before answering here" : "This question is too large to show here"
     }
 
+    /// Some option has a picture: the dock draws its options as cards side by side (AskPics).
+    public var hasPictures: Bool {
+        options.contains { $0.picture != nil }
+    }
+
     /// Answer is drawn: for a choice or an open question. A yes or a no answers on click.
     public var showsAnswer: Bool {
         kind != .yesNo
@@ -143,9 +156,22 @@ public struct NativeQuestionPicks: Equatable, Sendable {
         self.text = text
     }
 
-    /// Nothing picked, the open question's field holding what the asker put there.
+    /// Nothing picked, the open question's field holding what the asker put there; a question with pictures
+    /// arrives with its recommended option picked (AskPics, AskPicsPhone), so Answer takes it at once.
     public init(_ prompt: NativeQuestionPrompt) {
-        self.init(text: prompt.prefill)
+        self.init(picked: prompt.hasPictures ? prompt.options.first(where: \.recommended)?.number : nil, text: prompt.prefill)
+    }
+}
+
+extension NativeQuestionPicks {
+    /// The picks once `prompt` arrives again, `preselected` being the recommended option a question with pictures opened
+    /// with while the person hasn't picked themselves: if every picture failed and it is now an ordinary list, that
+    /// pick goes (a list is never preselected). Anything the person chose stays.
+    public static func settling(_ picks: NativeQuestionPicks, preselected: Int?, prompt: NativeQuestionPrompt) -> NativeQuestionPicks {
+        guard !prompt.hasPictures, let preselected, picks.picked == preselected else { return picks }
+        var next = picks
+        next.picked = nil
+        return next
     }
 }
 

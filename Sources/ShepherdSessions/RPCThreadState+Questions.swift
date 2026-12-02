@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdProtocol
+import ShepherdRemote
 
 /// The record of pi's questions (QuestionAnswered): once a question ends (answered, dismissed,
 /// or its timeout passed), the thread keeps it where pi asked, as a row of role "question". pi's
@@ -16,9 +17,13 @@ extension RPCThreadState {
         var record = NativeQuestionRecord(kind: dialog.kind, question: Self.clippedText(dialog.title), outcome: .expired,
                                           askedAt: asked)
         switch answer {
-        case .select(let value), .input(let value), .editor(let value):
+        case .select(let value), .editor(let value):
             record.outcome = .answered
             record.answer = Self.clippedText(value)
+        case .input(let value):
+            // A picked option shows as its name, never the text the dock offered it as.
+            record.outcome = .answered
+            record.answer = Self.clippedText(NativeQuestionOption.recorded(value, for: dialog))
         case .confirm(let value):
             record.outcome = .answered
             record.confirmed = value

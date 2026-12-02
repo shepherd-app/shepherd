@@ -3,6 +3,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdCore
 
 // MARK: Dock
 
@@ -26,10 +27,18 @@ struct QuestionDock: View {
     @State private var selection: SHQuestionDockSelection
     @FocusState private var field: SHQuestionDockField?
     @State private var keys = QuestionKeyMonitor()
+    /// The recommended option a picture question opened with, until the person picks (`NativeQuestionPicks.settling`).
+    @State private var preselected: Int?
+    /// The options' pictures (AskPics), fetched like the thread's images.
+    @State private var pictures = NativeQuestionPictures()
+    @Environment(\.threadImages) private var images
+    @Environment(\.designReferences) private var references
 
     /// `picks`: what is already picked and typed (previews); else nothing, and an open
     /// question's prefill.
+    /// `looking`: the option looked at closer (previews); `pictures`: pictures already held (previews).
     init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, hidden: Bool, focused: Bool, picks: NativeQuestionPicks? = nil,
+         looking: Int? = nil, pictures: NativeQuestionPictures? = nil,
          answer: @escaping (NativeQuestionAnswer) -> Void, setHidden: @escaping (Bool) -> Void) {
         self.prompt = prompt
         self.count = count
@@ -39,7 +48,9 @@ struct QuestionDock: View {
         self.answer = answer
         self.setHidden = setHidden
         let picks = picks ?? NativeQuestionPicks(prompt)
-        _selection = State(initialValue: SHQuestionDockSelection(picked: picks.picked, text: picks.text))
+        _selection = State(initialValue: SHQuestionDockSelection(picked: picks.picked, text: picks.text, looking: looking))
+        _preselected = State(initialValue: picks.picked)
+        if let pictures { _pictures = State(initialValue: pictures) }
     }
 
     var body: some View {
@@ -52,12 +63,23 @@ struct QuestionDock: View {
                     .shTransition(.content)
             } else {
                 // A question that cannot be answered here says why, and its answers stand down.
-                SHQuestionDock(Self.content(prompt, count: count), selection: $selection, focus: $field,
+                SHQuestionDock(Self.content(prompt, count: count, pictures: pictures), selection: $selection, focus: $field,
                                enabled: enabled && prompt.blocked == nil,
                                answerEnabled: enabled && prompt.answer(Self.picks(selection)) != nil, keys: hints,
+                               pictures: Self.pictures(prompt, pictures), openBoard: references.map { references in
+                                   { number in Self.board(prompt, number).map(references.io.open) }
+                               },
                                answer: { send($0) }, skip: { if enabled { answer(.skip) } }, hide: { setHidden(true) })
                     .shTransition(.content)
             }
+        }
+        .task(id: prompt.options.compactMap(\.picture?.imageID)) { pictures.load(prompt, from: images) }
+        // A pick the person made is theirs; a question whose pictures all failed drops the one it opened with.
+        .onChange(of: selection.picked) { _, picked in if picked != preselected { preselected = nil } }
+        .onChange(of: prompt.hasPictures) {
+            let settled = NativeQuestionPicks.settling(Self.picks(selection), preselected: preselected, prompt: prompt)
+            if settled.picked != selection.picked { selection.picked = settled.picked; selection.looking = nil }
+            if !prompt.hasPictures { preselected = nil }
         }
         .background { QuestionKeyReader(monitor: keys) }
         // The monitor reads the dock as it is when a key comes: its picks and focus through
@@ -85,7 +107,10 @@ struct QuestionDock: View {
                 field = .text
             }
         }
-        .onDisappear { keys.watch(false) }
+        .onDisappear {
+            keys.watch(false)
+            pictures.cancel()
+        }
     }
 
     static let fieldClaimTurns = 8
@@ -106,6 +131,8 @@ struct QuestionDock: View {
         switch action {
         case .pick(let number):
             selection.picked = number
+            // Looking closer, the picked option is the one shown.
+            if selection.looking != nil { selection.looking = number }
         case .pickAndAnswer(let number):
             selection.picked = number
             send(selection)
@@ -133,8 +160,30 @@ struct QuestionDock: View {
         NativeQuestionPicks(picked: selection.picked, text: selection.text)
     }
 
-    /// What the dock draws for `prompt`.
-    static func content(_ prompt: NativeQuestionPrompt, count: Int = 1) -> SHQuestionDockContent {
+    /// Each option's picture as the dock draws it, by number.
+    static func pictures(_ prompt: NativeQuestionPrompt, _ pictures: NativeQuestionPictures) -> [Int: SHQuestionPicture] {
+        var drawn: [Int: SHQuestionPicture] = [:]
+        for option in prompt.options {
+            switch pictures.picture(option) {
+            case .loading?: drawn[option.number] = .loading
+            case .drawn(let image)?:
+                drawn[option.number] = .picture(Image(decorative: image, scale: 2), size: CGSize(width: image.width, height: image.height))
+            case nil: break
+            }
+        }
+        return drawn
+    }
+
+    /// The board option `number`'s picture was drawn from, for Open whole board.
+    static func board(_ prompt: NativeQuestionPrompt, _ number: Int) -> DesignReference? {
+        guard let picture = prompt.options.first(where: { $0.number == number })?.picture, let design = picture.design,
+              let board = picture.board.flatMap(DesignPath.init) else { return nil }
+        return DesignReference(designID: DesignID(rawValue: design), board: board)
+    }
+
+    /// What the dock draws for `prompt`. `pictures`: the options' pictures so far (one that could not be had
+    /// leaves its option without one).
+    static func content(_ prompt: NativeQuestionPrompt, count: Int = 1, pictures: NativeQuestionPictures? = nil) -> SHQuestionDockContent {
         let kind: SHQuestionDockKind = switch prompt.kind {
         case .choice: .choice
         case .yesNo: .yesNo
@@ -142,7 +191,11 @@ struct QuestionDock: View {
         }
         return SHQuestionDockContent(
             count: count, question: prompt.question, details: prompt.details, message: prompt.message, kind: kind,
-            options: prompt.options.map { SHQuestionDockOption(number: $0.number, title: $0.title, detail: $0.detail, recommended: $0.recommended) },
+            options: prompt.options.map { option in
+                SHQuestionDockOption(number: option.number, title: option.title, detail: option.detail, recommended: option.recommended,
+                                     hasPicture: option.picture != nil && (pictures.map { $0.picture(option) != nil } ?? true),
+                                     opensBoard: option.picture?.design != nil && option.picture?.board != nil)
+            },
             placeholder: prompt.placeholder, multiline: prompt.multiline,
             notice: prompt.blocked ?? (prompt.mayTimeOut ? timeoutNotice : nil), showsAnswer: prompt.showsAnswer,
             allowsText: prompt.allowsText)

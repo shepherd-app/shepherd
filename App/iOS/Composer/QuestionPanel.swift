@@ -13,28 +13,42 @@ struct QuestionPanel: View {
     let prompt: NativeQuestionPrompt
     let count: Int
     let enabled: Bool
+    /// The thread's images, where the options' pictures (AskPics) are fetched from.
+    let images: NativeThreadImages?
     let hide: (() -> Void)?
     let answer: (NativeQuestionAnswer) -> Void
     @Environment(\.composerMaxHeight) private var maxHeight
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var picks: NativeQuestionPicks
     @FocusState private var field: SHQuestionDockField?
+    @State private var pictures = NativeQuestionPictures()
+    /// The recommended option a picture question opened with, until the person picks (`NativeQuestionPicks.settling`).
+    @State private var preselected: Int?
+    /// The option looked at full screen (AskPicsPhoneCloser).
+    @State private var looking: Int?
 
-    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, hide: (() -> Void)? = nil,
+    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, images: NativeThreadImages? = nil, hide: (() -> Void)? = nil,
          answer: @escaping (NativeQuestionAnswer) -> Void) {
         self.prompt = prompt
         self.count = count
         self.enabled = enabled
+        self.images = images
         self.hide = hide
         self.answer = answer
-        _picks = State(initialValue: NativeQuestionPicks(prompt))
+        let picks = NativeQuestionPicks(prompt)
+        _picks = State(initialValue: picks)
+        _preselected = State(initialValue: picks.picked)
     }
 
     var body: some View {
         let sh = Color.sh
-        SHQuestionCard(count: count, question: prompt.question, hide: hide) {
+        // A picture question's sheet has no hide chevron (AskPicsPhone).
+        SHQuestionCard(count: count, question: prompt.question, hide: prompt.hasPictures ? nil : hide) {
             // The details and answers scroll inside a panel too tall for the screen (long
-            // details, a large text size); Answer stays in reach under them.
+            // details, a large text size); Answer stays in reach under them. A picture question with nothing
+            // more to say goes straight from its headline to its cards (AskPicsPhone).
+            if !prompt.hasPictures || prompt.details != nil || prompt.message != nil || notice != nil {
             VStack(alignment: .leading, spacing: SH.Space.xs) {
                 if let details = prompt.details { SHQuestionDetails(details, maxHeight: nil).padding(.horizontal, SHTouchQuestionMetrics.headInset) }
                 if let message = prompt.message {
@@ -47,23 +61,129 @@ struct QuestionPanel: View {
                         .padding(.horizontal, SHTouchQuestionMetrics.headInset)
                 }
                 choices.disabled(!enabled || prompt.blocked != nil)
-                if let notice = prompt.blocked ?? (prompt.mayTimeOut ? QuestionPanel.timeoutNotice : nil) {
+                if let notice {
                     Text(notice).font(.sh(.caption)).foregroundStyle(sh.textTertiary).padding(.horizontal, SHTouchQuestionMetrics.headInset)
                 }
             }
             .fittedScroll(maxHeight: maxHeight * MobileLayout.questionScrollShare)
-            if prompt.showsAnswer {
+            }
+            if prompt.hasPictures {
+                pictureCards
+                pictureFooter
+            } else if prompt.showsAnswer {
                 buttons
             }
         }
         .accessibilityLabel("Question: \(prompt.question)")
+        .task(id: prompt.options.compactMap(\.picture?.imageID)) { pictures.load(prompt, from: images) }
+        .onDisappear { pictures.cancel() }
+        // A pick the person made is theirs; a question whose pictures all failed drops the one it opened with.
+        .onChange(of: picks.picked) { _, picked in if picked != preselected { preselected = nil } }
+        .onChange(of: prompt.hasPictures) {
+            picks = NativeQuestionPicks.settling(picks, preselected: preselected, prompt: prompt)
+            if !prompt.hasPictures { preselected = nil }
+        }
+        .fullScreenCover(isPresented: Binding(get: { looking != nil }, set: { if !$0 { looking = nil } })) {
+            if let shown = looking {
+                SHQuestionPictureViewer(question: prompt.question, options: pictureOptions, pictures: drawnPictures,
+                                        looking: Binding(get: { shown }, set: { looking = $0 }),
+                                        pick: { number in
+                                            pick(number)
+                                            looking = nil
+                                        },
+                                        close: { looking = nil })
+            }
+        }
+    }
+
+    /// The options as the picture cards draw them; one whose picture couldn't be had shows without it.
+    private var pictureOptions: [SHQuestionDockOption] {
+        prompt.options.map { option in
+            SHQuestionDockOption(number: option.number, title: option.title, detail: option.detail, recommended: option.recommended,
+                                 hasPicture: pictures.picture(option) != nil, opensBoard: false)
+        }
+    }
+
+    private var drawnPictures: [Int: SHQuestionPicture] {
+        var drawn: [Int: SHQuestionPicture] = [:]
+        for option in prompt.options {
+            switch pictures.picture(option) {
+            case .loading?: drawn[option.number] = .loading
+            case .drawn(let image)?:
+                drawn[option.number] = .picture(Image(decorative: image, scale: 2), size: CGSize(width: image.width, height: image.height))
+            case nil: break
+            }
+        }
+        return drawn
+    }
+
+    /// Picking another option moves the pick (and empties the field); nothing is answered until Answer.
+    private func pick(_ number: Int) {
+        guard enabled, prompt.blocked == nil else { return }
+        var next = picks
+        next.picked = number
+        picks = NativeQuestionPicks.exclusive(picks, next)
+    }
+
+    /// AskPicsPhone: cards to swipe, running to the sheet's edge where the next one is cut; on iPad with room, the Mac's row.
+    @ViewBuilder private var pictureCards: some View {
+        let M = SHTouchQuestionMetrics.self
+        if sizeClass == .regular {
+            SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: true,
+                                      pick: pick, look: { looking = $0 })
+                .padding(.horizontal, M.headInset)
+                .disabled(!enabled || prompt.blocked != nil)
+        } else {
+            SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: false,
+                                      margin: M.cardPadding.leading + M.headInset, pick: pick, look: { looking = $0 })
+                .padding(.horizontal, -M.cardPadding.leading)
+                .disabled(!enabled || prompt.blocked != nil)
+        }
+    }
+
+    /// AskPicsPhone's foot: "Something else…" beside Answer.
+    private var pictureFooter: some View {
+        let ready = enabled && prompt.answer(picks) != nil
+        return HStack(spacing: SH.Space.m) {
+            if prompt.allowsText {
+                TextField(SHQuestionTextRow.placeholder, text: Binding(get: { picks.text }, set: { text in
+                    var next = picks
+                    next.text = text
+                    picks = NativeQuestionPicks.exclusive(picks, next)
+                }))
+                .textFieldStyle(.plain)
+                .font(.sh(.body))
+                .foregroundStyle(Color.sh.textPrimary)
+                .padding(.horizontal, SH.Space.l)
+                .frame(minHeight: SH.Height.touch)
+                // The board's field: a capsule on the card.
+                .background(Color.sh.bgRaised, in: Capsule())
+                .shBorder(Color.sh.lineStrong, in: Capsule())
+                .focused($field, equals: .text)
+                .disabled(!enabled || prompt.blocked != nil)
+                .accessibilityLabel("Something else")
+            } else {
+                Spacer(minLength: 0)
+            }
+            Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready)
+        }
+        .padding(.top, SHTouchQuestionMetrics.footerTop)
+        .padding(.horizontal, SHTouchQuestionMetrics.headInset)
     }
 
     static let timeoutNotice = "The agent may stop waiting for this answer"
 
+    /// Why it can't be answered here, or that it may time out.
+    private var notice: String? {
+        prompt.blocked ?? (prompt.mayTimeOut ? Self.timeoutNotice : nil)
+    }
+
     /// The asker's answers: radio rows, a yes and a no, or the field.
     @ViewBuilder private var choices: some View {
         switch prompt.kind {
+        case .choice where prompt.hasPictures:
+            // Drawn outside the scrolling part (`pictureCards`), so they can run to the sheet's edge.
+            EmptyView()
         case .choice:
             VStack(spacing: SH.Space.xxs) {
                 ForEach(prompt.options) { option in

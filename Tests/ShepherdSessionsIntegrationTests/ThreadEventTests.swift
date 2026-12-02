@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 import ShepherdCore
 import ShepherdProtocol
@@ -1373,6 +1375,150 @@ struct ThreadEventTests {
                                                               "placeholder": "Say anything"])
         let snapshot = try await t.feedThenSnapshot(String(decoding: data, as: UTF8.self))
         #expect(snapshot.dialogs.first?.unavailable == "payload-limit")
+    }
+
+    /// AskPics: ask_user's Pictures trailer leaves the title, each picture waits for its drawing, a drawn one is served like a
+    /// thread image while its question is open, and one that couldn't be drawn leaves its option without a picture.
+    @Test func aQuestionsPicturesAreDrawnKeptAndServedWhileItIsOpen() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        let s = try await t.ready()
+        let png = try #require(QuestionPictures.prepare(Self.solidPNG(width: 40, height: 20), crop: nil, cssWidth: nil))
+        let asked = Locked<[[QuestionPictureSpec?]]>([])
+        let release = Locked<(@Sendable ([Int: QuestionPictureDrawn]) -> Void)?>(nil)
+        t.queue.sync {
+            t.state.drawQuestionPictures = { specs, done in
+                asked.withValue { $0.append(specs) }
+                release.withValue { $0 = done }
+            }
+        }
+        let options = #"["Words in the box\nThey appear as you talk","Floating pill"]"#
+        let pictures = #"[{"design":"d-1","board":"A.dc.html","crop":[0,0,40,20]},{"path":"/tmp/acme-web/missing.png"}]"#
+        let title = "How should the composer show dictation?\n\nOptions:\n\(options)\n\nPictures:\n\(pictures)"
+        let data = try JSONSerialization.data(withJSONObject: ["type": "extension_ui_request", "id": "pics", "method": "input",
+                                                              "title": title, "placeholder": "Say anything"])
+        let pending = try #require(try await t.feedThenSnapshot(String(decoding: data, as: UTF8.self)).dialogs.first)
+        #expect(pending.title == "How should the composer show dictation?")
+        #expect(pending.options == ["Words in the box\nThey appear as you talk", "Floating pill"])
+        #expect(pending.pictures == [NativeQuestionPicture(option: 1, design: "d-1", board: "A.dc.html"), NativeQuestionPicture(option: 2)])
+        #expect(asked.current == [[QuestionPictureSpec(design: "d-1", board: "A.dc.html", crop: [0, 0, 40, 20]),
+                                            QuestionPictureSpec(path: "/tmp/acme-web/missing.png")]])
+
+        release.current?([1: png])
+        var drawn: NativeQuestionPicture?
+        try await eventually("the drawn picture to land") {
+            let pictures = try await t.snapshot().dialogs.first?.pictures
+            drawn = pictures?.first
+            return pictures?.count == 1 && drawn?.imageID != nil
+        }
+        let picture = try #require(drawn)
+        #expect(picture.option == 1 && picture.width == 40 && picture.height == 20 && picture.byteCount == png.png.count)
+        let id = try #require(picture.imageID)
+        guard case .imageChunk(let chunk) = await t.request(.image(expectedSessionID: s.piSessionID, imageID: id, offset: 0)) else {
+            Issue.record("expected the picture's bytes")
+            return
+        }
+        #expect(chunk.data == png.png && chunk.totalBytes == png.png.count && chunk.mimeType == "image/png")
+
+        // Answered, the question takes its pictures with it.
+        let answer = NativeThreadRequest.answer(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID(),
+                                                dialogID: "pics", answer: .input(value: "Words in the box\nThey appear as you talk"))
+        _ = await t.request(answer)
+        try await eventually("the question to close") { try await t.snapshot().dialogs.isEmpty }
+        // The thread keeps the pick as the option's name, never the text the dock offered it as.
+        var recorded: NativeQuestionRecord?
+        try await eventually("the question's record") {
+            let shown = try await t.snapshot()
+            recorded = (shown.messages + shown.provisional).compactMap(\.question).last
+            return recorded != nil
+        }
+        #expect(recorded?.answer == "Words in the box")
+        #expect(recorded?.outcome == .answered)
+        guard case .failure(let code, _) = await t.request(.image(expectedSessionID: s.piSessionID, imageID: id, offset: 0)) else {
+            Issue.record("a closed question's picture is not served")
+            return
+        }
+        #expect(code == NativeImageCode.unknown)
+    }
+
+    /// The question ask_user opens for `id` with a picture on each of its two options.
+    static func pictureQuestion(_ id: String, title: String = "Which?") throws -> String {
+        let options = #"["Words in the box","Floating pill"]"#
+        let pictures = #"[{"design":"d-1","board":"A.dc.html"},{"design":"d-1","board":"B.dc.html"}]"#
+        let data = try JSONSerialization.data(withJSONObject: ["type": "extension_ui_request", "id": id, "method": "input",
+                                                              "title": "\(title)\n\nOptions:\n\(options)\n\nPictures:\n\(pictures)",
+                                                              "placeholder": "Say anything"])
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// pi exits while a question's pictures are being drawn: the question keeps its words but loses its pictures, and the
+    /// drawing that finishes later lands nowhere.
+    @Test func aQuestionsPicturesGoWhenPiExitsAndALateDrawingIsIgnored() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        _ = try await t.ready()
+        let png = try #require(QuestionPictures.prepare(Self.solidPNG(width: 40, height: 20), crop: nil, cssWidth: nil))
+        let release = Locked<(@Sendable ([Int: QuestionPictureDrawn]) -> Void)?>(nil)
+        t.queue.sync {
+            t.state.drawQuestionPictures = { _, done in release.withValue { $0 = done } }
+            // As the server wires it (`SessionServer`'s `onExit`).
+            t.session.onExit = { [weak state = t.state] _ in state?.questionPicturesEnd() }
+        }
+        let pending = try await t.feedThenSnapshot(Self.pictureQuestion("pics"))
+        #expect(pending.dialogs.first?.pictures?.count == 2)
+        t.queue.sync { t.session.kill() }
+        try await eventually("the pictures to go with pi") { try await t.snapshot().dialogs.first.map { $0.pictures == nil } ?? true }
+        release.current?([1: png, 2: png])
+        // Give the late drawing its turn on the queue, then look again.
+        await withCheckedContinuation { continuation in t.queue.async { t.queue.async { continuation.resume() } } }
+        #expect(try await t.snapshot().dialogs.allSatisfy { $0.pictures == nil }, "a drawing that finishes after pi exited lands nowhere")
+    }
+
+    /// A question asked again under the same id replaces the first: the first one's drawing, finishing late, never fills
+    /// in the second's pictures; the second's own drawing does.
+    @Test func aReplacedQuestionsLateDrawingNeverLandsOnItsReplacement() async throws {
+        let t = try Thread()
+        defer { t.stop() }
+        let s = try await t.ready()
+        let first = try #require(QuestionPictures.prepare(Self.solidPNG(width: 40, height: 20), crop: nil, cssWidth: nil))
+        let second = try #require(QuestionPictures.prepare(Self.solidPNG(width: 30, height: 30), crop: nil, cssWidth: nil))
+        let releases = Locked<[@Sendable ([Int: QuestionPictureDrawn]) -> Void]>([])
+        t.queue.sync { t.state.drawQuestionPictures = { _, done in releases.withValue { $0.append(done) } } }
+        _ = try await t.feedThenSnapshot(Self.pictureQuestion("pics", title: "First?"))
+        let replaced = try await t.feedThenSnapshot(Self.pictureQuestion("pics", title: "Second?"))
+        #expect(replaced.dialogs.map(\.title) == ["Second?"] && replaced.dialogs.first?.pictures?.allSatisfy { $0.imageID == nil } == true)
+        #expect(releases.current.count == 2)
+
+        releases.current[0]([1: first, 2: first])
+        await withCheckedContinuation { continuation in t.queue.async { t.queue.async { continuation.resume() } } }
+        #expect(try await t.snapshot().dialogs.first?.pictures?.allSatisfy { $0.imageID == nil } == true,
+                "the first question's drawing is not the second's")
+
+        releases.current[1]([2: second])
+        var drawn: [NativeQuestionPicture]?
+        try await eventually("the second question's own drawing") {
+            drawn = try await t.snapshot().dialogs.first?.pictures
+            return drawn?.first?.imageID != nil
+        }
+        let picture = try #require(drawn?.first)
+        #expect(drawn?.count == 1 && picture.option == 2 && picture.width == 30)
+        guard case .imageChunk(let chunk) = await t.request(.image(expectedSessionID: s.piSessionID, imageID: picture.imageID!, offset: 0)) else {
+            Issue.record("expected the second question's picture")
+            return
+        }
+        #expect(chunk.data == second.png)
+    }
+
+    static func solidPNG(width: Int, height: Int) -> Data {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(CGColor(red: 0.2, green: 0.4, blue: 0.8, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        let data = NSMutableData()
+        let destination = CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil)!
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        return data as Data
     }
 
     @Test func aRepeatedDialogIDReplacesTheDialog() async throws {

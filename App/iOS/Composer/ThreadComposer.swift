@@ -132,6 +132,7 @@ struct ThreadComposer: View {
                     .shTransition(.content)
                 } else {
                     QuestionPanel(prompt: prompt, count: store.dialogs.count, enabled: live && store.supports("answer"),
+                                  images: store.supportedActions.contains("images") ? store.images : nil,
                                   hide: { withSHAnimation(.disclosure) { state.questionHiding.hide(key) } }) { answer in
                         guard let reply = prompt.dialogAnswer(answer) else { return }
                         Task {

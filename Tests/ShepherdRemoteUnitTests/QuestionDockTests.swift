@@ -45,6 +45,99 @@ struct QuestionDockTests {
         #expect(prompt.answer(NativeQuestionPicks(prompt)) == nil, "Answer waits for a pick")
     }
 
+    /// AskPics: ask_user's options as Shepherd normalizes them (the name over its description, "(Recommended)" on the
+    /// recommended one) each take their picture; the answer is the option as offered, which the tool turns back into its name.
+    @Test func picturesLandOnTheirOptionsWithNamesDescriptionsAndTheRecommendedOne() {
+        let dialog = NativeThreadDialog(id: "pics", kind: .input, title: "How should the composer show dictation?",
+                                        options: ["Words in the box (Recommended)\nThey appear in the message as you talk",
+                                                  "Floating pill\nThey wait in a pill until you let go", "Talk mode"],
+                                        placeholder: "Say anything", pictures: [
+                                            NativeQuestionPicture(option: 1, design: "d-1", board: "A.dc.html", imageID: "q:pics|0|x", width: 10, height: 5),
+                                            NativeQuestionPicture(option: 2, design: "d-1", board: "B.dc.html"),
+                                            NativeQuestionPicture(option: 9),
+                                        ])
+        let prompt = NativeQuestionPrompt(dialog: dialog)
+        #expect(prompt.kind == .choice && prompt.allowsText && prompt.hasPictures)
+        #expect(prompt.options.map(\.title) == ["Words in the box", "Floating pill", "Talk mode"])
+        #expect(prompt.options.map(\.detail) == ["They appear in the message as you talk", "They wait in a pill until you let go", nil])
+        #expect(prompt.options.map(\.recommended) == [true, false, false])
+        #expect(prompt.options.map(\.picture?.board) == ["A.dc.html", "B.dc.html", nil], "a picture for no option is dropped")
+        #expect(prompt.options[0].picture?.image?.id == "q:pics|0|x" && prompt.options[1].picture?.image == nil)
+        #expect(prompt.dialogAnswer(.option(prompt.options[1])) == .input(value: "Floating pill\nThey wait in a pill until you let go"))
+        // Two short options with pictures are still cards to pick from, never a yes or a no.
+        let two = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "two", kind: .input, title: "Which?", options: ["A", "B"],
+                                                                  placeholder: "Say anything", pictures: [NativeQuestionPicture(option: 1)]))
+        #expect(two.kind == .choice && two.hasPictures)
+        #expect(!NativeQuestionPrompt(dialog: Self.select).hasPictures)
+    }
+
+    /// AskPics, AskPicsPhone: a question with pictures arrives with its recommended option picked, so Answer is ready;
+    /// one with no recommended option, and every question without pictures, arrives with nothing picked.
+    @Test func aPictureQuestionArrivesWithItsRecommendedOptionPicked() {
+        let options = ["Words in the box\nThey appear as you talk", "Floating pill (Recommended)\nThey wait in a pill"]
+        let pictured = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "p", kind: .input, title: "Which?", options: options,
+                                                                       placeholder: "Say anything", pictures: [NativeQuestionPicture(option: 1)]))
+        let picks = NativeQuestionPicks(pictured)
+        #expect(picks.picked == 2 && picks.text.isEmpty)
+        #expect(pictured.answer(picks) == .option(pictured.options[1]))
+        let none = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "n", kind: .input, title: "Which?", options: ["A", "B", "C"],
+                                                                   placeholder: "Say anything", pictures: [NativeQuestionPicture(option: 1)]))
+        #expect(NativeQuestionPicks(none).picked == nil)
+        let plain = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "q", kind: .input, title: "Which?", options: options, placeholder: "Say anything"))
+        #expect(NativeQuestionPicks(plain).picked == nil, "a question without pictures is never preselected")
+        #expect(NativeQuestionPicks(NativeQuestionPrompt(dialog: Self.select)).picked == nil)
+    }
+
+    /// Every picture failed and the host sent the question again without them: the recommended option it opened with is no
+    /// longer picked (a list is never preselected), but a pick the person made, or a question still with pictures, keeps it.
+    @Test func aQuestionThatLosesItsPicturesDropsTheOpeningPickButNotThePersons() {
+        let options = ["Words in the box (Recommended)\nThey appear as you talk", "Floating pill\nThey wait in a pill"]
+        func dialog(_ pictures: [NativeQuestionPicture]?) -> NativeQuestionPrompt {
+            NativeQuestionPrompt(dialog: NativeThreadDialog(id: "p", kind: .input, title: "Which?", options: options,
+                                                            placeholder: "Say anything", pictures: pictures))
+        }
+        let opened = dialog([NativeQuestionPicture(option: 1), NativeQuestionPicture(option: 2)])
+        let picks = NativeQuestionPicks(opened)
+        #expect(picks.picked == 1)
+        let failed = dialog(nil)
+        #expect(NativeQuestionPicks.settling(picks, preselected: 1, prompt: failed).picked == nil)
+        #expect(failed.answer(NativeQuestionPicks.settling(picks, preselected: 1, prompt: failed)) == nil, "Answer waits for a pick again")
+        #expect(NativeQuestionPicks.settling(picks, preselected: nil, prompt: failed).picked == 1, "the person picked it themselves")
+        #expect(NativeQuestionPicks.settling(NativeQuestionPicks(picked: 2), preselected: 1, prompt: failed).picked == 2)
+        #expect(NativeQuestionPicks.settling(picks, preselected: 1, prompt: dialog([NativeQuestionPicture(option: 2)])).picked == 1,
+                "one picture still drawn: still a picture question")
+        let typed = NativeQuestionPicks(picked: 1, text: "")
+        #expect(NativeQuestionPicks.settling(typed, preselected: 1, prompt: failed).text.isEmpty)
+    }
+
+    /// QuestionAnswered: a picked option is kept in the thread's record as its name, as a select's is shown, never as the
+    /// text the dock offered it as; the person's own words are kept as typed.
+    @Test func aPickedOptionIsRecordedAsItsNameAndTypedWordsAsTyped() {
+        let offered = "Words in the box (Recommended)\nthey appear in the message as you talk"
+        let dialog = NativeThreadDialog(id: "pics", kind: .input, title: "How should the composer show dictation?",
+                                        options: [offered, "Floating pill"], placeholder: "Say anything",
+                                        pictures: [NativeQuestionPicture(option: 1)])
+        #expect(NativeQuestionOption.recorded(offered, for: dialog) == "Words in the box")
+        #expect(NativeQuestionOption.recorded("Floating pill", for: dialog) == "Floating pill")
+        #expect(NativeQuestionOption.recorded("Words in the box (Recommended)", for: dialog) == "Words in the box (Recommended)",
+                "typed words that only look like an option are kept as typed")
+        #expect(NativeQuestionOption.recorded("something with a waveform", for: dialog) == "something with a waveform")
+        // The bubble then shows the name.
+        let record = NativeQuestionRecord(kind: .input, question: dialog.title, answer: NativeQuestionOption.recorded(offered, for: dialog),
+                                          outcome: .answered, askedAt: 0)
+        #expect(NativeQuestionRecordRow(entryID: "q:pics", record: record, endedAt: 1).text == "Words in the box")
+    }
+
+    /// A description an agent wrote after its option's colon reads as a sentence on a card; without pictures, as written.
+    @Test func aPictureOptionsDescriptionStartsWithACapital() {
+        let options = ["Words in the box\nthey appear in the message as you talk", "Floating pill\n`npm` waits"]
+        let pictured = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "p", kind: .input, title: "Which?", options: options,
+                                                                       placeholder: "Say anything", pictures: [NativeQuestionPicture(option: 1)]))
+        #expect(pictured.options.map(\.detail) == ["They appear in the message as you talk", "`npm` waits"])
+        let plain = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "q", kind: .input, title: "Which?", options: options, placeholder: "Say anything"))
+        #expect(plain.options.first?.detail == "they appear in the message as you talk")
+    }
+
     /// Agents write paragraphs: the first is the headline, on one line; the rest folds under it.
     @Test func theTitlesFirstParagraphIsTheQuestionAndTheRestItsDetails() {
         let prompt = NativeQuestionPrompt(dialog: NativeThreadDialog(

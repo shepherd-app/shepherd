@@ -64,3 +64,79 @@ test("a dismissed question is reported, never answered, and bad input or no UI i
   assert.equal((await tool.execute("c", { question: "q", details: "x".repeat(1601) }, undefined, undefined, ctx)).isError, true);
   assert.equal(asked.length, 0, "no dialog opens for a refused call");
 });
+
+test("options with pictures: a Pictures trailer Shepherd draws, names with descriptions, the recommended one tagged, the name heard back", async () => {
+  const tool = load("1").get("ask_user");
+  const dialogs = [];
+  let reply;
+  const ctx = { hasUI: true, cwd: "/tmp/acme-web", ui: { input: async (title, placeholder) => { dialogs.push({ title, placeholder }); return reply(title); } } };
+  const options = ["Words in the box: They appear in the message as you talk", "Floating pill: They wait in a pill until you let go", "Talk mode"];
+  const pictures = ["d-1/A.dc.html@0,400,560,220", "d-1/B.dc.html@0,0,0,20", "shots/talk.png"];
+  reply = () => "Floating pill\nThey wait in a pill until you let go";
+  const result = await tool.execute("p", { question: "How should the composer show dictation?", options, pictures, recommended: "Words in the box" },
+    undefined, undefined, ctx);
+  const [question, rest] = dialogs[0].title.split("\n\nOptions:\n");
+  assert.equal(question, "How should the composer show dictation?");
+  const [shown, trailer] = rest.split("\n\nPictures:\n");
+  assert.deepEqual(JSON.parse(shown), [
+    "Words in the box (Recommended)\nThey appear in the message as you talk",
+    "Floating pill\nThey wait in a pill until you let go",
+    "Talk mode",
+  ]);
+  // A crop that isn't a box is dropped, never the picture; a path is made absolute against the thread's folder, and may be cut too.
+  assert.deepEqual(JSON.parse(trailer), [
+    { design: "d-1", board: "A.dc.html", crop: [0, 400, 560, 220] },
+    { design: "d-1", board: "B.dc.html" },
+    { path: "/tmp/acme-web/shots/talk.png" },
+  ]);
+  assert.deepEqual(result.details, { answer: "Floating pill" });
+  assert.match(result.content[0].text, /^The person answered: Floating pill \(A picture from an image path/, "talk.png isn't there");
+  // The person's own words come back as typed.
+  reply = () => "Something with a waveform";
+  assert.deepEqual((await tool.execute("p", { question: "Which?", options, pictures }, undefined, undefined, ctx)).details,
+                   { answer: "Something with a waveform" });
+  await tool.execute("p", { question: "Which?", options, pictures: ["", "/shots/b.png@10,10,100,50"] }, undefined, undefined, ctx);
+  assert.deepEqual(JSON.parse(dialogs.at(-1).title.split("\n\nPictures:\n")[1]), [null, { path: "/shots/b.png", crop: [10, 10, 100, 50] }, null]);
+});
+
+test("without pictures, options keep their colons and only the recommended tag is added and taken off again", async () => {
+  const tool = load("1").get("ask_user");
+  const dialogs = [];
+  const ctx = { hasUI: true, ui: { input: async (title) => { dialogs.push(title); return "Ratio: 16:9 (Recommended)"; } } };
+  const result = await tool.execute("r", { question: "Which ratio?", options: ["Ratio: 16:9", "Ratio: 4:3"], pictures: ["", ""], recommended: "Ratio: 16:9" },
+    undefined, undefined, ctx);
+  assert.equal(dialogs[0], 'Which ratio?\n\nOptions:\n["Ratio: 16:9 (Recommended)","Ratio: 4:3"]');
+  assert.deepEqual(result.details, { answer: "Ratio: 16:9" });
+});
+
+test("an option the agent marked (Recommended) itself comes back as its name; typed words come back as typed", async () => {
+  const tool = load("1").get("ask_user");
+  let reply;
+  const ctx = { hasUI: true, cwd: "/tmp", ui: { input: async (title) => reply(title) } };
+  const options = ["Words in the box (Recommended): They appear as you talk", "Floating pill: They wait in a pill"];
+  reply = (title) => JSON.parse(title.split("\n\nOptions:\n")[1].split("\n\nPictures:\n")[0])[0];
+  const picked = await tool.execute("r", { question: "Which?", options, pictures: ["d-1/A.dc.html", "d-1/B.dc.html"] }, undefined, undefined, ctx);
+  assert.deepEqual(picked.details, { answer: "Words in the box" });
+  // Without pictures the whole option comes back, less the tag.
+  reply = () => "Yes (Recommended)";
+  assert.deepEqual((await tool.execute("r", { question: "Ship it?", options: ["Yes (Recommended)", "No"] }, undefined, undefined, ctx)).details,
+                   { answer: "Yes" });
+  reply = () => "Keep it (Recommended)";
+  assert.deepEqual((await tool.execute("r", { question: "Which?", options, pictures: ["d-1/A.dc.html", ""] }, undefined, undefined, ctx)).details,
+                   { answer: "Keep it (Recommended)" }, "words the person typed are never changed");
+});
+
+test("an image path outside the thread's folder and the temp folder is answered with where pictures may come from", async () => {
+  const tool = load("1").get("ask_user");
+  const ctx = { hasUI: true, cwd: "/tmp", ui: { input: async () => "Floating pill" } };
+  const options = ["Words in the box", "Floating pill"];
+  const outside = await tool.execute("p", { question: "Which?", options, pictures: [process.execPath, ""] }, undefined, undefined, ctx);
+  assert.match(outside.content[0].text, /^The person answered: Floating pill \(A picture from an image path shows only from/);
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "ask-"));
+  fs.writeFileSync(path.join(folder, "talk.png"), "");
+  const inside = await tool.execute("p", { question: "Which?", options, pictures: [path.join(folder, "talk.png"), ""] }, undefined, undefined, ctx);
+  fs.rmSync(folder, { recursive: true });
+  assert.equal(inside.content[0].text, "The person answered: Floating pill");
+});
