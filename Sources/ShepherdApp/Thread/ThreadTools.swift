@@ -252,22 +252,13 @@ private struct ActivityCallDetails: View {
         seedScripts = false
     }
 
-    /// The row's first word (GXExpanded): "Read", "Edited", "Ran"; any other tool by its own name, capitalised.
-    static func verb(_ label: String) -> String {
-        switch label {
-        case "read": "Read"
-        case "edit": "Edited"
-        case "write": "Wrote"
-        case "bash": "Ran"
-        default: label.prefix(1).uppercased() + label.dropFirst()
-        }
-    }
-
     private func row(_ call: NativeActivityCall) -> SHActivityCallRow {
         let open = expandedCalls.contains(call.id)
         return SHActivityCallRow(
-            id: call.id, label: Self.verb(call.label), detail: call.detail, isPath: call.isPath, stat: call.stat,
+            id: call.id, label: call.rowVerb, detail: call.detail, isPath: call.isPath, stat: call.stat,
             diff: call.kind == .edit && !call.failed ? SHCallDiff(added: call.added, removed: call.removed) : nil, failed: call.failed,
+            // A failure a later call went on from is drawn like any stat; only one that ends the line is red.
+            settled: call.failed && call.id != calls.last?.id,
             output: open ? call.outputHead : [], moreLines: max(0, call.outputLineCount - call.outputHead.count),
             truncated: call.truncated, isExpanded: open,
             // An edit's or write's file, or the one a read read: their rows offer Open in (OpenInD).

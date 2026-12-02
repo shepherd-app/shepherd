@@ -2,7 +2,7 @@
 import * as fs from "node:fs";
 import * as net from "node:net";
 import { textLines } from "./shepherd-lines.mjs";
-import { describedBash } from "./shepherd-bash.mjs";
+import { described } from "./shepherd-bash.mjs";
 import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { pathToFileURL } from "node:url";
@@ -56,7 +56,7 @@ export async function expandCliPrompt(text, ctx) {
 export function registerCliBash(pi, { bridge, dispatch, bashOperations }) {
   const jobs = new Set();
   // Override the existing tool, retaining its schema and normal tool_call permission checks.
-  pi.registerTool(describedBash({ ...createBashTool(process.cwd()),
+  pi.registerTool(described({ ...createBashTool(process.cwd()),
     async execute(id, params, signal, onUpdate, ctx) {
       const settings = SettingsManager.create(ctx.cwd, getAgentDir(), { projectTrusted: ctx.isProjectTrusted() });
       const delegated = context.getStore() === true;

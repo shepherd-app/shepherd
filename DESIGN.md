@@ -42,13 +42,13 @@ Every decision has to pass one test: does this help one person supervise ten wor
    under the picture. Paging arrows sit beside the fitted image, not at the window edges.
 2. **Shape, not labels.** No speaker labels or avatars. A user turn is a trailing bubble; agent
    output is unboxed prose.
-3. **One line per stretch of work.** The tool calls between two pieces of prose are one activity line
-   (`docs/design/boards/ToolActivity.png`): live, it says what the running call is doing; finished,
-   it is a recap built from the calls' own arguments and results. Every tool has its own words,
-   never "Used <tool>". The turn keeps the order it ran in: thinking you can read, and the pictures
-   a call returned, stand where they happened and end the line before them. Pictures stack in one
-   column, one per row.
-4. **One thing moves at a time.** The live line's shimmering words are the only motion in the thread. Nothing in Shepherd spins: busy work is words that shimmer (`SHBusyLabel` where a place has none).
+3. **One line per phase of work.** The tool calls between two pieces of prose are one activity line per phase
+   (exploring, editing, running; `docs/design/boards/ActivityHeadlines.png`): live, it says what the running call
+   is doing; finished, it is a headline in the agent's own words, in the past tense, with a quiet meta built from
+   the calls' own arguments and results. Every tool has its own words, never "Used <tool>". Thinking between a
+   phase's calls folds into its line; the pictures a call returned stand where they happened and end the line
+   before them. Pictures stack in one column, one per row.
+4. **One thing moves at a time.** The live line is a still progress ring (`SHProgressRing`), its words and a ticking clock: the clock is the only motion in the thread. Nothing in Shepherd spins: busy work is a still ring or words that shimmer (`SHBusyLabel` where a place has none).
 5. **Nothing in the default view that isn't useful.** No key-hint rows (the question dock's
    footer is the one exception: its 1–N and ↩ hints, QuestionDockRadio), no repeated status text,
    no footers in menus, nothing under the composer but its controls.

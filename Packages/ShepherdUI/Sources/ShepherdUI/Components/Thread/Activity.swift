@@ -6,8 +6,8 @@ import SwiftUI
 /// One phase of tool work (ActivityHeadlines › B): a headline and its quiet meta, "Found where rows name their Mac · 6 files ·
 /// 4 thoughts · 48s". 26pt, the label in 12.5 `textSecondary`, the meta in mono 11 `textTertiary`, a 10pt chevron; a real button
 /// with a hover fill that expands the burst into its calls. A failed burst turns `failed` and
-/// stays visible. A live one is the thread's live indicator (ToolFeed › A · One live line): no glyph and nothing spinning, the verb and the command shimmering (`shShimmer(active:)`), its elapsed time in mono 11 `textTertiary`, and its last
-/// output lines.
+/// stays visible. A live one is the thread's live indicator (ActivityHeadlines › B): the still progress ring (`SHProgressRing`), the description
+/// and the command in `textSecondary`, its elapsed time in `textTertiary`, and its last output lines.
 public struct SHActivityLine: View {
     /// Which glyph leads the line: the tool's own, live or done.
     /// `drew` and `checked` are the design agent's verbs ("Drew 4 boards", "Checked against
@@ -198,28 +198,28 @@ public struct SHActivityLine: View {
         .frame(minHeight: SHThreadMetrics.activityHeight)
     }
 
-    /// The running call (ToolFeed › A): no glyph and nothing spins; the verb and the
-    /// command shimmer; the clock ticks beside them in tertiary.
+    /// The running call (ActivityHeadlines › B, the live line): the progress ring in the chevron's place, the description (or the
+    /// verb) and the command in `textSecondary`, the clock ticking beside them in tertiary. Nothing shimmers or spins.
     private func liveHeader(since: Date?) -> some View {
         let sh = Color.sh
         return HStack(spacing: SH.Space.m) {
+            SHProgressRing()
             SHActivityWords(metaMinimum: SHThreadMetrics.activityMetaMinimum * ThemeStore.shared.textScale) {
                 Text(label).font(.sh(.ui, weight: .regular))
+                    .foregroundStyle(sh.textSecondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                 if !meta.isEmpty {
-                    Text(meta).font(.sh(.mono)).lineLimit(1).truncationMode(.tail)
+                    Text(meta).font(.sh(.mono)).foregroundStyle(sh.textSecondary).lineLimit(1).truncationMode(.tail)
                 }
             }
-            // One band over the verb and the command together: one layer per live line.
-            .shShimmer(active: true)
             if received != nil || since != nil {
                 HStack(spacing: 0) {
                     if let received { Text(received + (since == nil ? "" : " · ")) }
                     if let since { SHElapsedText(since: since, style: .long) }
                 }
-                .font(.shMono(11)).foregroundStyle(sh.textTertiary).fixedSize()
+                .font(.sh(.ui, weight: .regular)).foregroundStyle(sh.textTertiary).fixedSize()
                 .help(received.map(Self.receivedHelp) ?? "")
             }
         }
@@ -400,9 +400,12 @@ public struct SHActivityCallRow: Identifiable, Equatable, Sendable {
     public var detail: String
     public var isPath: Bool
     public var stat: String?
-    /// An edit's lines added and removed, which the Mac draws in their colours in place of `stat`.
+    /// An edit's lines added and removed, which a row draws in their colours in place of `stat`.
     public var diff: SHCallDiff?
     public var failed: Bool
+    /// A failure the line went on from (a later call finished it): its stat reads like any other, in `textTertiary`, as the board
+    /// draws it ("failed · package checkout missing"); only a failure that ends the line is drawn in `failed`.
+    public var settled: Bool
     /// The call's first output lines, shown while the row is expanded; `moreLines` counts the rest.
     public var output: [String]
     public var moreLines: Int
@@ -415,8 +418,8 @@ public struct SHActivityCallRow: Identifiable, Equatable, Sendable {
     public var accessibilityLabel: String
 
     public init(id: String, label: String, detail: String, isPath: Bool = false, stat: String? = nil, diff: SHCallDiff? = nil,
-                failed: Bool = false, output: [String] = [], moreLines: Int = 0, truncated: Bool = false, isExpanded: Bool = false,
-                filePath: String? = nil, accessibilityLabel: String? = nil) {
+                failed: Bool = false, settled: Bool = false, output: [String] = [], moreLines: Int = 0, truncated: Bool = false,
+                isExpanded: Bool = false, filePath: String? = nil, accessibilityLabel: String? = nil) {
         self.id = id
         self.label = label
         self.detail = detail
@@ -424,6 +427,7 @@ public struct SHActivityCallRow: Identifiable, Equatable, Sendable {
         self.stat = stat
         self.diff = diff
         self.failed = failed
+        self.settled = settled
         self.output = output
         self.moreLines = moreLines
         self.truncated = truncated
@@ -554,7 +558,7 @@ private struct SHActivityCallRowView<Menu: View>: View {
         if let diff = row.diff, !row.failed {
             SHDiffStat(added: diff.added, removed: diff.removed, font: .sh(.ui, weight: .regular), hidesZero: true).fixedSize()
         } else if let stat = row.stat {
-            Text(stat).font(.sh(.ui, weight: .regular)).foregroundStyle(row.failed ? sh.failed : sh.textTertiary).lineLimit(1).fixedSize()
+            Text(stat).font(.sh(.ui, weight: .regular)).foregroundStyle(row.failed && !row.settled ? sh.failed : sh.textTertiary).lineLimit(1).fixedSize()
         }
     }
     #endif
@@ -589,8 +593,11 @@ private struct SHActivityCallRowView<Menu: View>: View {
                         .truncationMode(row.isPath ? .head : .tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.trailing, openInWidth > 0 ? openInWidth + SH.Space.m : 0)
-                    if let stat = row.stat {
-                        Text(stat).foregroundStyle(row.failed ? sh.failed : sh.textTertiary).lineLimit(1).fixedSize().monospacedDigit()
+                    if let diff = row.diff, !row.failed {
+                        SHDiffStat(added: diff.added, removed: diff.removed, hidesZero: true)
+                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { statWidth = $0 }
+                    } else if let stat = row.stat {
+                        Text(stat).foregroundStyle(row.failed && !row.settled ? sh.failed : sh.textTertiary).lineLimit(1).fixedSize().monospacedDigit()
                             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { statWidth = $0 }
                     }
                 }

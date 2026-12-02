@@ -3,12 +3,12 @@
 import { spawn, execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as net from "node:net";
-import { describedBash, managedBash } from "./shepherd-bash.mjs";
+import { described, managedBash, registerDescribed } from "./shepherd-bash.mjs";
 import { textLines } from "./shepherd-lines.mjs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import { SessionManager, createBashTool, getPackageDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
+import { SessionManager, createBashTool, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, getPackageDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { bundledAgents as ROLES, childDefaults, discoverChildAgents, childSkills, childTargetContext, defaultChildTools, childUserExtensions, thinkingLevels, parentAllows, designRelayedTools as DESIGN_RELAYED, designTools as DESIGN_TOOLS } from "./shepherd-children-config.ts";
 import { executeWorkflow, lifecycleWaiters } from "./shepherd-workflow.ts";
@@ -425,6 +425,20 @@ export function relayCancel(run, message) {
   } catch { return false; }
 }
 
+// The built-in tools other than bash, each with the optional `description` (shepherd-bash.mjs `described`): the full definitions, so
+// their prompt snippets and renderers stay pi's own. Registering a tool activates it, and pi offers grep, find and ls only when its
+// settings or `--tools` say so: the returned function extends those, when the session starts and they are on.
+function registerDescribedBuiltins(pi) {
+  const cwd = process.cwd();
+  registerDescribed(pi, [createReadToolDefinition(cwd), createEditToolDefinition(cwd), createWriteToolDefinition(cwd)]);
+  return () => {
+    try {
+      const active = new Set(pi.getActiveTools());
+      registerDescribed(pi, [createGrepToolDefinition(cwd), createFindToolDefinition(cwd), createLsToolDefinition(cwd)].filter((tool) => active.has(tool.name)));
+    } catch { /* they stay as pi has them */ }
+  };
+}
+
 // Drops every call a helper has in flight: it was stopped, it exited, or the session ended.
 function abortRelays(run) {
   for (const controller of run.relays?.values() ?? []) controller.abort();
@@ -462,7 +476,10 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         }
       } catch {}
     });
-    if (process.env.SHEPHERD_CHILD_CLI !== "1") pi.registerTool(describedBash(createBashTool(process.cwd(), { operations: childBashOperations() })));
+    if (process.env.SHEPHERD_CHILD_CLI !== "1") {
+      pi.registerTool(described(createBashTool(process.cwd(), { operations: childBashOperations() })));
+      pi.on("session_start", registerDescribedBuiltins(pi));
+    }
     if (process.env.SHEPHERD_CHILD_RELAY) registerRelayTools(pi);
     if (process.env.SHEPHERD_CHILD_TOOLS) {
       const allowed = new Set(JSON.parse(process.env.SHEPHERD_CHILD_TOOLS));
@@ -1186,6 +1203,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     } catch { control = undefined; }
   }
   pi.on("session_start", (_event, ctx) => {
+    describeOptionalBuiltins();
     owner = ctx.sessionManager.getSessionId(); active = true; sessionContext = ctx;
     userTimestamp = ctx.sessionManager.getBranch().filter((e) => e.type === "message" && e.message?.role === "user").at(-1)?.message.timestamp;
     parentWorking = false; parentInterrupted = false; userInputWaiting = false; directInputWaiting = false; parentInputVersion += 1; pendingNotices.clear(); clearTimeout(noticeTimer); noticeTimer = undefined;
@@ -1354,6 +1372,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         return startNote ? { ...receipt, note: startNote } : receipt;
       } catch (error) { if (!run.proc) { run.state = "failed"; run.endedAt = Date.now(); run.error = clip(error.message); save(run); } throw error; }
   }
+  const describeOptionalBuiltins = registerDescribedBuiltins(pi);
   cancelCli = registerCliBash(pi, { bridge, bashOperations: () => bash,
     async dispatch(request, ctx, signal, budget, emit, toolCallID) {
       const prompt = await expandCliPrompt(request.prompt, ctx);

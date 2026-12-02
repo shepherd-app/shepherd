@@ -117,8 +117,10 @@ struct ActivityTests {
     @Test(arguments: [
         ("✔ Test run with 17 tests in 4 suites passed after 3.1 seconds.", false, "17 passed"),
         ("✘ Test a() failed after 0.1 seconds with 1 issue.\n✘ Test run with 5 tests failed after 1 seconds with 1 issue.\nCommand exited with code 1", true, "1 failed"),
-        ("error: build failed\nCommand exited with code 65", true, "exit 65"),
-        ("killed", true, "failed"),
+        ("error: build failed\nCommand exited with code 65", true, "failed · build failed"),
+        ("Command exited with code 65", true, "exit 65"),
+        ("killed", true, "failed · killed"),
+        ("", true, "failed"),
     ] as [(String, Bool, String)])
     func testRunsStateTheirOutcome(output: String, error: Bool, stat: String) {
         #expect(bash("swift test", output: output, error: error).stat == stat)
@@ -142,9 +144,10 @@ struct ActivityTests {
         let bursts = nativeActivityBursts([call("read", ["path": "a"]), call("grep", ["pattern": "x"]), call("ls"),
                                            edit("a", added: 1, removed: 0), edit("b", added: 2, removed: 1),
                                            bash("swift test"), bash("swift build"), call("read", ["path": "b"])])
-        #expect(bursts.map(\.calls.count) == [3, 2, 2, 1])
-        #expect(bursts.map(\.label) == ["Explored 3 files", "Edited a and 1 more", "Ran tests and a build", "Explored 1 file"])
-        #expect(bursts.map(\.kind) == [.explore, .edit, .run, .explore])
+        // The read after the commands is a glance at what they made: it stays in their phase (`aGlanceAmongCommandsStaysInTheirPhase`).
+        #expect(bursts.map(\.calls.count) == [3, 2, 3])
+        #expect(bursts.map(\.label) == ["Explored 3 files", "Edited a and 1 more", "Ran tests and a build"])
+        #expect(bursts.map(\.kind) == [.explore, .edit, .run])
         #expect(bursts[1].meta == "+3 \u{2212}1" && bursts[1].diff == NativeActivityDiff(added: 3, removed: 1))
     }
 
@@ -168,7 +171,7 @@ struct ActivityTests {
         #expect(recovered[0].label == "Ran tests" && recovered[0].meta == "1 retry")
         #expect(recovered[0].calls[0].failed)
         let other = nativeActivityBursts([call("grep", ["pattern": "x"], output: "bad pattern", error: true), call("read", ["path": "b"])])
-        #expect(other[0].label == "Explored 1 file" && other[0].meta == "read 1 · 1 failed")
+        #expect(other[0].label == "Explored 1 file" && other[0].meta == "read 1 · 1 failed, then done")
         // A read that failed before an edit is a line of its own, red; the edit goes on from it.
         let before = nativeActivityBursts([call("read", ["path": "gone"], output: "no such file", error: true), edit("a", added: 1, removed: 0)])
         #expect(before.map(\.state) == [.failed, .done] && before[1].label == "Edited a")
@@ -648,7 +651,7 @@ struct TurnPresentationTests {
         let finished = nativeTurnPresentation(Array(messages.dropLast()) + [F.assistant("Done.")], live: false)
         guard case .activity(_, let recap)? = finished.items.first else { Issue.record("no lines"); return }
         #expect(recap.map(\.label) == ["Explored 2 files", "Edited c.swift", "Ran a command"])
-        #expect(recap.map(\.meta) == ["read 2", "+0 \u{2212}0", "ls · 1 failed"])
+        #expect(recap.map(\.meta) == ["read 2", "+0 \u{2212}0", "ls · 1 failed, then done"])
     }
 
     /// LiveText: only one thing moves. With no call running, no thinking streaming and no reply
