@@ -17,7 +17,8 @@ Use [ShepherdUI components and tokens](DESIGN.md) for colors, type, dimensions, 
 
 Run the narrowest checks that cover the behavior, then widen for changes shared across clients or boundaries. Reuse existing tests; add one for new behavior or an unprotected regression. Swift Testing units contain no processes, sockets, windows, Git or sleeps. For integration use `ShepherdTestSupport` and `eventually`, not a fixed delay. Don't weaken an assertion to pass.
 
-- Swift: `scripts/check.py <TestTarget> '<suite or test>'`. For previews, set `SHEPHERD_PREVIEW_DIR` to an owned scratch directory.
+- Prefer Xcode MCP when available to inspect app targets, run selected Xcode tests, and render SwiftUI previews. First confirm the workspace is in this worktree and the scheme and destination match the task. Otherwise follow [build and run](docs/build-and-run.md).
+- Focused Swift package tests: `scripts/check.py <TestTarget> '<suite or test>'`. For previews, set `SHEPHERD_PREVIEW_DIR` to an owned scratch directory.
 - Use [docs/testing.md](docs/testing.md) for platform, extension and CI checks. Named `scripts/validate.py` cases give evidence for the particular scenario they run.
 - Docs only: `python3 -m unittest discover -s Tests/Release -p 'test_agent_docs.py'`; no Swift build. Fix docs made stale by the change. Don't add feature docs unless asked.
 
