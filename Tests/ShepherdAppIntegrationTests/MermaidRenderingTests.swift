@@ -30,7 +30,9 @@ struct MermaidRenderingTests {
         #expect(presentation !== second.diagramPresentation)
         let source = "flowchart LR\n Request --> Review"
         let store = first.threadStores.store(for: agents[0].agent.id)
-        store.preview(ThreadFixture.snapshot([ThreadFixture.assistant("diagram", "```mermaid\n\(source)\n```")]))
+        let page = "<title>Retry delay</title><p>Retry after 400 ms</p>"
+        store.preview(ThreadFixture.snapshot([ThreadFixture.assistant("diagram",
+            "```mermaid\n\(source)\n```\n\n```html-render\n\(page)\n```")]))
         defer { store.stop() }
         for dark in [false, true] {
             let window = OffscreenWindow(size: CGSize(width: 900, height: 640), dark: dark,
@@ -69,6 +71,23 @@ struct MermaidRenderingTests {
                     window.layout()
                     return presentation.source == nil && !window.controls().contains { $0.label == "Close" }
                 }
+            }
+
+            // An agent's page opens in the same window viewer, and closes back to the thread.
+            try await eventuallyOnMain("the page's full-screen control") {
+                window.layout()
+                return window.controls().contains { $0.label == "Open page full screen" }
+            }
+            try window.press("Open page full screen")
+            try await eventuallyOnMain("the owning window's page viewer") {
+                window.layout()
+                return presentation.page == page && first.diagramViewer == nil && window.controls().contains { $0.label == "Close" }
+            }
+            #expect(second.diagramPresentation.page == nil)
+            try window.press("Close")
+            try await eventuallyOnMain("the page viewer to close") {
+                window.layout()
+                return presentation.page == nil && !window.controls().contains { $0.label == "Close" }
             }
 
             // The existing callback remains an override, including beneath a window state.
