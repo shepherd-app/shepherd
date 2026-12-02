@@ -21,6 +21,14 @@ protocol changes keep consumer and round-trip coverage. Visible changes get affe
 both appearances. Name a test as a sentence of the behavior (`deletingASpaceKeepsNestedSpaces`).
 A test that finds a real bug stays, with the failing part in `withKnownIssue`.
 
+## Feature acceptance
+
+For changed user-facing behavior, the builder first exercises the affected flow. Then give a fresh agent the agreed brief, design, candidate revision, resettable fixture and safe launch instructions. Do not fork the builder's context or provide a walkthrough.
+
+- Before launch, establish that the app, host, preferences and data are isolated from the user's session. See [isolation limits](plans/validation-tools.md) and [build instructions](build-and-run.md). There is no general disposable Mac app launch recipe in this repo today. The Dev bundle ID and a fresh `SHEPHERD_SUPPORT_DIR` alone do not isolate preferences or credentials. Without a proven isolated environment, use off-screen tests for what they cover, record Mac app operation as `not run`, and hold landing. Do not take focus or post input to the user's desktop.
+- From a user's starting point, find the control, perform the action and check the visible result on each scoped platform. Try relevant recovery paths. Compare affected states with the design in light and dark and at relevant window sizes or device poses. Record where the journey stalls; for speed claims, compare action-to-visible-result measurements on representative data against the agreed target or a like-for-like baseline.
+- After discovery, record the clean candidate SHA, fixture identifier, reset and launch commands, actions taken, platform, configuration, expected and observed result, and `pass`, `fail` or `not run` per criterion. Attach safe evidence (fixture screenshots, measurements or a short reproduction). Builds and previews cannot establish an interaction nobody exercised. Fix failures and independently retry affected flows on the final candidate. Hold landing if a required outcome fails or can't be exercised safely.
+
 ## Local validation
 
 Run the smallest selection that protects the affected behavior. These are independent examples,
@@ -73,7 +81,7 @@ check that both the workspace and child isolation root are gone after each early
 An unfiltered `swift test -j 4` now finishes in about an hour. It currently reports roughly 900 to
 1,000 failures; most of those tests pass when run alone. For PR work, use filtered runs and the
 applicable `scripts/validate.py --case` gates. Expand to a whole tier (`--filter UnitTests` or
-`--filter IntegrationTests`) when needed. The [CI planner](#ci) selects broader coverage before merge.
+`--filter IntegrationTests`) when needed. The [CI planner](#ci) selects broader coverage for PRs into `master`.
 `CI=true swift test` still skips timing-sensitive tests, and opt-in suites such as previews stay gated.
 
 ## Simulator renders

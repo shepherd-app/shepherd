@@ -6,7 +6,7 @@
 
 ## Tests run
 
-<!-- Only what you actually ran and what you observed, e.g. `swift test --filter UnitTests`: passed. -->
+<!-- Name the commands you ran and what you observed. For changed user-facing behavior: which revision and platforms did an independent verifier exercise, what did they observe, and what failed or wasn't run? Hold landing for missing required evidence. -->
 
 ## UI changes
 

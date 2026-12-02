@@ -1,6 +1,6 @@
 # Thread scroll: one owner for the transcript's position
 
-Plan only. Nothing here is implemented, and no app, build or test was run to write it. Measured on branch `chore/scroll-audit` at `origin/nightly` 640f95c1d.
+Historical plan, partially implemented. `ThreadScrollOwner` and its unit tests cover owner decisions, but the transcript does not yet use it; this document records the original investigation, not a current test result. Measured on branch `chore/scroll-audit` at `origin/nightly` 640f95c1d.
 
 How to read it: every "can fire while the user scrolls" and "fights with" cell comes from reading the code and the commit messages, not from watching the app. Section 6 lists what that leaves unproven and how slice 1 measures it. The scroll-stability measurement case is built by another lane; section 5 says what each slice needs from it.
 

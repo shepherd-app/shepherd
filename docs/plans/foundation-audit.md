@@ -1,6 +1,6 @@
 # Foundation audit and rebuild plan
 
-Plan only. No code changed. Baily's premise: a lot of this code is slop and the foundation has to be rebuilt from the basics. This document tests that premise with measurements, names what is actually wrong, and proposes thin slices that replace one piece at a time behind a stable interface. It depends on [the validation plan](validation-tools.md) (`docs/plans/validation-tools.md`): every rebuilt piece has to pass the same characterization checks as the code it replaces, and those tools do not exist yet.
+Historical audit and plan, partially implemented. See the Status table for completed work. Baily's premise: a lot of this code is slop and the foundation has to be rebuilt from the basics. This document tests that premise with measurements, names what is actually wrong, and proposes thin slices that replace one piece at a time behind a stable interface. It depends on [the validation plan](validation-tools.md) (`docs/plans/validation-tools.md`): every rebuilt piece has to pass the same characterization checks as the code it replaces, with completed checks tracked below.
 
 ## Summary
 
