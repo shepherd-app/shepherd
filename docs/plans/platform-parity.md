@@ -1,6 +1,6 @@
 # Platform parity: macOS, iPhone, iPhone Duo and iPad
 
-Plan only. Nothing here is implemented. It maps what each platform can do, ranks the gaps, and cuts them into PR-sized slices. Measured on branch `docs/platform-parity` at `origin/nightly` 710d9eade. Section 4 was updated after the iOS 27.0 runtime was installed.
+Historical gap inventory, partially implemented. S10 is recorded as shipped below; the original measurements are not a current parity report. It maps what each platform can do, ranks the gaps, and cuts them into PR-sized slices. Measured on branch `docs/platform-parity` at `origin/nightly` 710d9eade. Section 4 was updated after the iOS 27.0 runtime was installed.
 
 How to read it: cells come from reading code and `docs/remote-protocol.md`, not from running the apps. Where a number or a behavior was measured on this machine the text says so. "Not run" means I did not run it, with the reason.
 
@@ -265,7 +265,7 @@ Open lanes to avoid duplicating: `feat/ios-retry-agent`, `fix/duo-thread-scroll`
 
 G1 (retry) is covered by `feat/ios-retry-agent` and has no slice here. G10's project run-elsewhere, MCP and cookies parts wait until S11's board work shows what a device wants from projects. Deferred explicitly: compact file editing and compact browser element selection (G11), design thread notes on phone and Duo outer and design Git on iPad (G10), definition editing in S9b, non-image file attachments from a device (S6).
 
-Order reasoning: S1 and S2 first because they are small and unblock proof. S3 is the direct answer to "Duo at parity": it measures, and the fixes follow as their own slices. S4 and S5 are cheap and fix daily friction on iPad. S6, S8, S9 and S10a add features with protocol support. S7 (deferred) and S9b need host and protocol work. S10 and S11 are gated on a decision or a design.
+Order reasoning: S1 and S2 first because they are small and unblock proof. S3 is the direct answer to "Duo at parity": it measures, and the fixes follow as their own slices. S4 and S5 are cheap and fix daily friction on iPad. S6, S8, S9 and S10a add features with protocol support. S7 (deferred) and S9b need host and protocol work. S10 shipped; S11 remains gated on a decision or a design.
 
 ## 7. Validation of this plan
 
