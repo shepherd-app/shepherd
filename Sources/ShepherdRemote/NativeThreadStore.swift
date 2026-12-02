@@ -2599,13 +2599,17 @@ public final class NativeThreadStore {
     /// While pi works, `delivery` says whether the message waits in the queue (`followUp`) or
     /// is steered in; while pi is idle it goes at once either way.
     @discardableResult
-    public func send(images: [NativeImage] = [], delivery: NativeThreadDelivery, onCapture: (() -> Void)? = nil) async -> Bool {
-        guard hasDraft || (!images.isEmpty && supportedActions.contains("sendImages")), await readyToAct() else { return false }
+    /// `leading` goes before the words, a blank line between (a screen capture's block on the Mac);
+    /// the draft's record keeps only what was typed.
+    public func send(images: [NativeImage] = [], delivery: NativeThreadDelivery, leading: String? = nil,
+                     onCapture: (() -> Void)? = nil) async -> Bool {
+        let lead = leading.flatMap { $0.isEmpty ? nil : $0 }
+        guard hasDraft || lead != nil || (!images.isEmpty && supportedActions.contains("sendImages")), await readyToAct() else { return false }
         let typed = draft
         let files = attachedFiles
         let references = attachedReferences
         let elements = attachedElements
-        guard hasDraft || (!images.isEmpty && supports("sendImages")), supports("send"), let current = snapshot else { return false }
+        guard hasDraft || lead != nil || (!images.isEmpty && supports("sendImages")), supports("send"), let current = snapshot else { return false }
         guard references.isEmpty || supports("designReferences") else {
             notice = "This thread's host doesn't take design references."
             return false
@@ -2615,8 +2619,9 @@ public final class NativeThreadStore {
             return false
         }
         // An inline skill chip leads what pi gets; the draft (and any record of it) keeps it where it was typed.
-        let text = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
+        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
                                               elements: elements.count)
+        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
         let delivery = resolvedDelivery(delivery, text: text)
         let operation = UUID()
         let attached: [NativeImage]? = images.isEmpty || !supports("sendImages") ? nil : images

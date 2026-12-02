@@ -114,16 +114,28 @@ enum ComposerImageCapture {
     static func send(store: NativeThreadStore, input: ThreadInput, delivery: NativeThreadDelivery) async -> Bool {
         // An image still being read belongs to this message: Send waits for it (`Composer.canSend`).
         guard input.preparingImages == 0 else { return false }
-        let images = input.attachments.images
+        var images = input.attachments.images
         let submitted = input.attachments.ids
+        // A capture in the draft leads the message: its block before the words, its images (as many
+        // as fit beside the draft's, sheet first) before the draft's.
+        let capture = input.capture
+        if let capture {
+            guard let fitting = CaptureResult.fitting(capture.images, existingCount: images.count,
+                                                      existingBytes: images.reduce(0) { $0 + $1.data.count }) else {
+                input.attachments.reject("The capture doesn't fit beside these images. Remove one, then send.")
+                return false
+            }
+            images = fitting + images
+        }
         var captured: UUID?
-        let accepted = await store.send(images: images, delivery: delivery) {
+        let accepted = await store.send(images: images, delivery: delivery, leading: capture?.block) {
             // The store just appended this send. A host without image support captures only text.
             guard let submission = store.submissions.last else { return }
             captured = submission.id
             if !submission.images.isEmpty {
                 for id in submitted { input.attachments.remove(id) }
             }
+            if let capture, input.capture?.id == capture.id { input.capture = nil }
             if input.attachments.isEmpty { input.attachments.clearError() }
         }
         if !accepted, let captured {

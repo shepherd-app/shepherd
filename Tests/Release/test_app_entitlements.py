@@ -40,6 +40,15 @@ class AppEntitlementsTests(unittest.TestCase):
             self.assertIs(entitlements.get(f"com.apple.security.{key}"), True, key)
         self.assertEqual(entitlements.get("com.apple.security.hardened-process.enhanced-security-version-string"), "2")
 
+    def test_screen_capture_may_use_the_microphone_in_every_signing(self):
+        # Screen capture's voice: the hardened runtime blocks audio input without the entitlement, and macOS needs the
+        # usage string to ask. The iCloud entitlements are what a release with a profile signs with.
+        for path in (ENTITLEMENTS, os.path.join(ROOT, "App", "Shepherd.icloud.entitlements")):
+            with open(path, "rb") as f:
+                self.assertIs(plistlib.load(f).get("com.apple.security.device.audio-input"), True, path)
+        with open(os.path.join(ROOT, "App", "Info.plist"), "rb") as f:
+            self.assertTrue(plistlib.load(f).get("NSMicrophoneUsageDescription"))
+
     @unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(t) for t in ("codesign", "cc")),
                          "needs macOS with codesign and a compiler")
     def test_a_process_signed_with_them_can_set_the_exception_ports_sentry_sets(self):

@@ -30,10 +30,9 @@ extension ShepherdViewModel {
         visibleSpaces.filter { !$0.holdsDesigns }.map { CaptureReviewModel.Space(id: $0.id, name: $0.name) }
     }
 
-    /// Add to draft: the capture's text and note lead the thread's draft (anything already typed
-    /// stays after them), its contact sheet goes first among the composer's images (the card reads
-    /// the first image as the sheet), and Shepherd comes forward
-    /// to that thread. A new thread starts empty and gets the draft. Returns the thread.
+    /// Add to draft: the capture waits above that thread's composer as one chip (CaptureDraft), the
+    /// note leads the words (anything already typed stays after it), and Shepherd comes forward to
+    /// that thread. A new thread starts empty and gets the draft. Returns the thread.
     func addCaptureToDraft(_ result: CaptureResult, note: String, to destination: CaptureReviewModel.Destination) async throws -> AgentID {
         let id: AgentID
         switch destination {
@@ -45,16 +44,18 @@ extension ShepherdViewModel {
         }
         let store = threadStores.store(for: id)
         let input = threadStores.input(for: id)
-        guard input.attachments.items.count < NativeImage.maxPerSend else {
-            throw AgentStartFailure(message: "That thread's draft already has \(NativeImage.maxPerSend) images. Send or remove one first.")
+        // Checked before the draft changes: at least the capture's contact sheet must fit beside the
+        // draft's images, by count and bytes (the send takes the frames that still fit).
+        let held = input.attachments.items
+        guard CaptureResult.fitting(result.images, existingCount: held.count,
+                                    existingBytes: held.reduce(0) { $0 + $1.image.data.count }) != nil else {
+            throw AgentStartFailure(message: "That thread's draft has no room for the capture. Send or remove an image first.")
         }
+        // One chip above the words; the note leads what is typed. The agent's text and images join at send.
+        input.capture = CaptureDraft(result)
         let typed = store.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = result.text(note: note)
-        store.draft = typed.isEmpty ? text : text + "\n\n" + typed
-        let thumbnail = Image(decorative: result.frame, scale: 1)
-        input.attachments.insertFirst(ImageAttachment(name: "Capture", image: result.sheet, thumbnail: thumbnail,
-                                                      source: result.folder.appendingPathComponent("contact-sheet.png"),
-                                                      pixels: CGSize(width: result.frame.width, height: result.frame.height)))
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.draft = [note, typed].filter { !$0.isEmpty }.joined(separator: "\n\n")
         bringForward(to: id)
         input.focus()
         return id
@@ -70,14 +71,14 @@ extension ShepherdViewModel {
             guard case .snapshot(let snapshot) = try await nativeThread(id, request: .snapshot()), !snapshot.piSessionID.isEmpty else {
                 throw AgentStartFailure(message: "The agent is not ready yet. Try again in a moment.")
             }
-            let images = snapshot.supportedActions.contains("sendImages") ? [result.sheet] : nil
+            let images = snapshot.supportedActions.contains("sendImages") ? result.images : nil
             let reply = try await nativeThread(id, request: .send(
                 expectedSessionID: snapshot.piSessionID, generation: snapshot.generation,
                 operationID: UUID(), text: text, delivery: .followUp, images: images))
             if case .failure(_, let message) = reply { throw AgentStartFailure(message: message) }
             return id
         case .newThread(let space):
-            return try await startCaptureThread(in: space, prompt: text, images: [result.sheet])
+            return try await startCaptureThread(in: space, prompt: text, images: result.images)
         }
     }
 

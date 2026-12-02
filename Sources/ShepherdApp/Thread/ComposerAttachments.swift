@@ -24,7 +24,9 @@ struct ComposerAttachments: Equatable {
     }
 
     var isEmpty: Bool { items.isEmpty }
-    var isFull: Bool { items.count >= NativeImage.maxPerSend }
+    /// Images a capture in the draft takes when sent (its contact sheet at least): kept free.
+    var reserved = 0
+    var isFull: Bool { items.count + reserved >= NativeImage.maxPerSend }
     var ids: [UUID] { items.map(\.id) }
     /// What a send carries.
     var images: [NativeImage] { items.map(\.image) }
@@ -43,17 +45,6 @@ struct ComposerAttachments: Equatable {
             }
             items.append(attachment)
         }
-    }
-
-    /// A capture's contact sheet goes first: its text leads the draft, and the card reads the
-    /// message's first image as the sheet.
-    mutating func insertFirst(_ attachment: ImageAttachment) {
-        rejection = nil
-        guard !isFull else {
-            rejection = "At most \(NativeImage.maxPerSend) images per message."
-            return
-        }
-        items.insert(attachment, at: 0)
     }
 
     /// Files already resized by `AppImageDrop.resolve` and read by `ImageFile.read`.
@@ -90,6 +81,10 @@ struct ComposerAttachments: Equatable {
 @Observable
 final class ThreadInput {
     var attachments = ComposerAttachments()
+    /// A capture waiting to be sent with the draft (CaptureDraft): one chip, expanded at send.
+    var capture: CaptureDraft? {
+        didSet { attachments.reserved = capture == nil ? 0 : 1 }
+    }
     /// Dropped or pasted images still being read off the main actor: Send and Restore wait for them,
     /// so an image never lands in the draft after the one it was added to.
     private(set) var preparingImages = 0

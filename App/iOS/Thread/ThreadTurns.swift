@@ -22,10 +22,8 @@ struct UserTurnView: View, Equatable {
         var pending: Bool
         /// The skill or prompt template it was sent as, leading the bubble (SentCommandsA).
         var command: NativeSentCommand?
-        /// A screen capture's message (MobileCapture): the contact sheet and its label, the note under them.
+        /// A screen capture's message (MobileCapture): a video card, its poster and duration, the note under them.
         var capture: NativeCaptureCard?
-        /// The capture's contact sheet: the message's first image, when the host names it.
-        var sheet: NativeImageRef?
     }
 
     let bubbles: [Bubble]
@@ -44,7 +42,7 @@ struct UserTurnView: View, Equatable {
                    references: bubble.references.map(DesignReferencePresentation.crumbs),
                    versions: bubble.references.map { DesignReferencePresentation.version($0.revision) },
                    images: bubble.images, imageRefs: bubble.imageRefs, caption: bubble.sentAt.map { nativeClockText($0) }, pending: bubble.pending,
-                   command: bubble.command, capture: bubble.capture, sheet: bubble.capture == nil ? nil : bubble.imageRefs.first)
+                   command: bubble.command, capture: bubble.capture)
         }
         fromQueue = turn.fromQueue
         note = turn.sendingNote
@@ -66,9 +64,10 @@ struct UserTurnView: View, Equatable {
                             }
                         }
                         if let capture = bubble.capture {
-                            SHUserBubble(capture.note, attachments: bubble.sheet == nil ? Array(repeating: "Image", count: bubble.images) : [],
+                            // The images it carries are the agent's (its contact sheet and frames): never drawn here.
+                            SHUserBubble(capture.note, attachments: [],
                                          timestamp: bubble.caption, note: position == bubbles.count - 1 ? note : nil) {
-                                CaptureCardHead(capture: capture, sheet: bubble.sheet)
+                                CaptureCardHead(capture: capture, refs: bubble.imageRefs)
                             }
                         } else if !bubble.text.isEmpty || bubble.images > 0 || bubble.references.isEmpty || bubble.command != nil {
                             // The skill file is on the agent's host, so touch has Copy and no Open.

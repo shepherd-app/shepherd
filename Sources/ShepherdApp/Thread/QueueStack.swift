@@ -661,7 +661,8 @@ struct QueueRowView: View, Equatable {
 
     @ViewBuilder private func message(_ kind: SHQueueRow.Kind) -> some View {
         let id = readOnly ? nil : row.message?.id
-        let text = row.message?.text ?? ""
+        // A capture waits as "Capture 0:33" and its note: its block and images are the agent's.
+        let text = NativeCaptureCard.queuePreview(row.message?.text ?? "")
         let steering = kind == .steering
         SHQueueRow(text, attachments: row.attachments, kind: kind, hovering: hover.hovering, focused: focused, lifted: lift != nil,
                    actions: SHQueueRowActions(

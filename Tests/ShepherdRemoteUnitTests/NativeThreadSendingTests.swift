@@ -147,6 +147,33 @@ struct NativeThreadSendingTests {
         #expect(store.restoreSubmission(record.id) != nil && store.draft == "continue")
     }
 
+    /// A screen capture waiting in the draft leads what the agent gets: its block, a blank line, then the
+    /// words typed; the draft's record (the "Sending…" row) keeps only what was typed.
+    @Test func aCaptureBlockLeadsTheMessageAndTheDraftKeepsItsWords() async throws {
+        let hold = SendHold()
+        hold.held = false
+        let start = F.snapshot(actions: Self.withImages, messages: [hi])
+        let host = FakeHost(start)
+        let (store, loop) = await started(start, hold: hold, host: host)
+        defer { loop.cancel(); store.stop() }
+        let block = "[capture 0:14 · Screen · /c/a.capture]\n- #1 (0:00)"
+        store.draft = "Only on the narrow window."
+        var typed: String?
+        #expect(await store.send(delivery: .followUp, leading: block) { typed = store.submissions.last?.typed })
+        let sent = host.requests.compactMap { request -> String? in
+            if case .send(_, _, _, let text, _, _, _, _, _) = request { return text }
+            return nil
+        }
+        #expect(sent == [block + "\n\nOnly on the narrow window."])
+        #expect(typed == "Only on the narrow window.")
+        // A capture alone sends with nothing typed.
+        #expect(await store.send(delivery: .followUp, leading: block))
+        #expect(host.requests.compactMap { request -> String? in
+            if case .send(_, _, _, let text, _, _, _, _, _) = request { return text }
+            return nil
+        }.last == block)
+    }
+
     /// Rule: a text match counts only for rows after the send's capture anchor. A page of older history loaded afterwards
     /// never hides the accepted echo.
     @Test func anOlderPageLoadedAfterTheAcceptanceNeverHidesTheEcho() async throws {

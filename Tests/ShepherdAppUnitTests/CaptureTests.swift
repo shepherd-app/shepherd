@@ -191,19 +191,32 @@ struct CaptureTests {
 
     @Test func theManifestWritesTheSummary() {
         var marks = CaptureMarks()
-        marks.add(.stroke([.zero, CGPoint(x: 40, y: 0)]), at: 3)
+        marks.add(.stroke([.zero, CGPoint(x: 40, y: 0)]), at: 3, start: 2)
         marks.add(.pin(CGPoint(x: 1, y: 1)), at: 4)
         let manifest = CaptureManifest(id: "a", createdAt: Date(timeIntervalSince1970: 0), duration: 9,
                                        target: .init(app: "Browser", window: "Checkout"),
-                                       frames: [.init(number: 1, at: 9, file: "frames/frame-01.png")],
-                                       strokes: marks.strokes, pins: marks.pins)
+                                       frames: [.init(number: 1, at: 0, file: "frames/frame-01.png", reasons: [.start]),
+                                                .init(number: 2, at: 4, file: "frames/frame-02.png", reasons: [.mark, .click]),
+                                                .init(number: 3, at: 9, file: "frames/frame-03.png", reasons: [.end])],
+                                       strokes: marks.strokes, pins: marks.pins,
+                                       events: [.init(at: 0, kind: .front, text: "Checkout", app: "Browser"),
+                                                .init(at: 3.5, kind: .click, x: 10, y: 10, text: "Apply", app: "Browser")])
         #expect(manifest.summary(folder: "~/c/a.capture", note: "Look").text == """
             [capture 0:09 · Browser “Checkout” · ~/c/a.capture]
-            Look at the contact sheet before changing anything: the marks and words only make sense on the images.
-            - #1 (0:09) ✎① pin 1
+            Look at the contact sheet first: the marks and clicks only make sense on the images.
+            - #1 (0:00)
+            - #2 (0:04) [clicked “Apply”] ✎① pin 1
+            - #3 (0:09)
+            Timeline:
+            0:00 Browser “Checkout” in front
+            0:03 drew ✎①
+            0:03 clicked “Apply”
+            0:04 dropped pin 1
 
             Look
             """)
+        #expect(manifest.frameLines().map(\.text) == ["The start.", "Clicked “Apply”. Drew ✎① pin 1.", "The end."])
+        #expect(manifest.frameLines().map(\.marked) == [false, true, false])
     }
 
     @Test func theSuggestionFollowsSendTo() {

@@ -44,6 +44,8 @@
 		<string>_companion-link._tcp</string>
 		<string>_device-info._tcp</string>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Shepherd records what you say during a screen capture and transcribes it on this Mac, so a thread hears it with what you showed.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Shepherd serves its sessions to remote Shepherd clients over your network.</string>
 	<key>NSPrincipalClass</key>

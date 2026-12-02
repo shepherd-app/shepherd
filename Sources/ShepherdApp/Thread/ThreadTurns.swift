@@ -111,7 +111,8 @@ struct UserTurn: View, Equatable {
                     // 2026-09-29): only the composer's chip and the queue row's stand for them.
                     VStack(alignment: .trailing, spacing: SH.Space.s) {
                         if let capture = bubble.capture {
-                            SHUserBubble(capture.note, attachments: bubble.imageRefs.isEmpty ? Array(repeating: "Image", count: bubble.images) : [],
+                            // The images it carries are the agent's (its contact sheet and frames): never drawn here.
+                            SHUserBubble(capture.note, attachments: [],
                                          timestamp: bubble.caption, note: last ? note : nil, revealed: hover.hovering) {
                                 CaptureCardHead(capture: capture, refs: bubble.imageRefs)
                             }
@@ -143,40 +144,88 @@ struct UserTurn: View, Equatable {
     }
 }
 
-/// A capture's head in its bubble (CaptureThread): the contact sheet, which opens in the viewer, then
-/// "▶ Capture 0:14 · 1 frame · 2 marks". The note is the bubble's text.
+/// A capture's head in its bubble (CaptureThread): a video card, its poster with ▶ and "Capture 0:33".
+/// The note is the bubble's text. On the Mac that recorded it, the poster is the video's first frame
+/// and a click plays it in the viewer; elsewhere the poster comes from the message's images (a
+/// marked frame, else the first cell of the contact sheet) and a click shows that frame.
 struct CaptureCardHead: View {
     let capture: NativeCaptureCard
     let refs: [NativeImageRef]
     @Environment(\.viewImages) private var view
+    @Environment(\.threadImages) private var images
+    @State private var poster: CGImage?
+    @State private var local: URL?
 
     var body: some View {
         let sh = Color.sh
         VStack(alignment: .leading, spacing: SH.Space.m) {
-            if let sheet = refs.first {
-                ThreadImageThumb(ref: sheet, name: "Contact sheet",
-                                 size: SHThreadImageMetrics.box(width: sheet.width, height: sheet.height,
-                                                                widest: AppLayout.captureCardWidest, tallest: AppLayout.captureCardTallest),
-                                 radius: SH.Radius.l) {
-                    view(ThreadImageSet(refs: refs, names: refs.indices.map { $0 == 0 ? "Contact sheet" : "Frame \($0)" },
-                                        origin: "Capture"), 0)
+            Button(action: open) {
+                ZStack {
+                    if let poster {
+                        Image(decorative: poster, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                    } else {
+                        sh.bgSunken.aspectRatio(16.0 / 10.0, contentMode: .fit)
+                    }
+                    SHGlyph.capture.image
+                        .font(.shSans(AppLayout.captureStagePlayGlyph))
+                        .foregroundStyle(sh.textPrimary)
+                        .frame(width: AppLayout.captureStagePlay, height: AppLayout.captureStagePlay)
+                        .background(sh.bgRaised, in: Circle())
+                        .shPopover(radius: AppLayout.captureStagePlay / 2)
                 }
-                // The picture sits 8pt from the bubble's edges, as a sent image does.
-                .padding(.top, -SHThreadImageMetrics.sentInset.top)
-                .padding(.horizontal, -SHThreadImageMetrics.sentInset.side)
+                // The box takes the poster's shape, so no bars show beside it.
+                .aspectRatio(poster.map { CGFloat($0.width) / CGFloat(max(1, $0.height)) } ?? 16.0 / 10.0, contentMode: .fit)
+                .frame(maxWidth: AppLayout.captureCardWidest, maxHeight: AppLayout.captureCardTallest)
+                .clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
+                .shBorder(sh.lineSubtle, radius: SH.Radius.l)
             }
+            .buttonStyle(.plain)
+            .help(local == nil ? "The video is on the Mac that recorded it" : "Play the capture")
+            .accessibilityLabel(local == nil ? "Capture poster" : "Play the capture")
+            // The picture sits 8pt from the bubble's edges, as a sent image does.
+            .padding(.top, -SHThreadImageMetrics.sentInset.top)
+            .padding(.horizontal, -SHThreadImageMetrics.sentInset.side)
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
                 SHGlyph.capture.image
                     .font(.shSans(AppLayout.captureCardGlyph))
                     .foregroundStyle(sh.textSecondary)
                     .accessibilityHidden(true)
                 Text("Capture").font(.sh(.headline)).foregroundStyle(sh.textPrimary)
-                Text(capture.duration + " · " + capture.meta).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                Text(capture.duration).font(.sh(.ui)).monospacedDigit().foregroundStyle(sh.textSecondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Screen capture, \(capture.meta)")
+        .accessibilityLabel("Screen capture, \(capture.duration)")
+        .task(id: (capture.folder ?? "") + "|" + (refs.first.map { "\($0.id)" } ?? "")) { await load() }
+    }
+
+    /// The video on this Mac: its first frame. Else the poster cut from the message's images.
+    private func load() async {
+        if let path = capture.folderPath(), CaptureViewerWindow.canOpen(path) {
+            let folder = URL(fileURLWithPath: path)
+            local = folder
+            let file = try? CapturePaths.file(CaptureBuilder.posterFile, in: folder)
+            poster = await Task.detached(priority: .userInitiated) {
+                file.flatMap { try? Data(contentsOf: $0) }.flatMap { CapturePoster.image($0, cut: false, frames: 1, longest: CaptureBuilder.posterPixels) }
+            }.value
+            if poster != nil { return }
+        }
+        guard let pick = CapturePoster.source(images: refs.count), pick.index < refs.count, let images,
+              case .image(let data) = await images.image(refs[pick.index]) else { return }
+        let frames = capture.frames
+        poster = await Task.detached(priority: .userInitiated) {
+            CapturePoster.image(data, cut: pick.cut, frames: frames, longest: CaptureBuilder.posterPixels)
+        }.value
+    }
+
+    private func open() {
+        if let local {
+            CaptureViewerWindow.open(folder: local, overPanels: false)
+        } else if refs.count > 1 {
+            // Not on this Mac: the frame the poster is.
+            view(ThreadImageSet(refs: [refs[1]], names: ["Capture"], origin: "Capture"), 0)
+        }
     }
 }
 

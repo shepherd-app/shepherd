@@ -159,7 +159,7 @@ private struct QueueRowView: View, Equatable {
         let id = row.message
         // Touch has no hover, so the next message to go wears Steer now as a button while pi works.
         let steersNow = running && enabled && kind == .queued(number: 1)
-        SHTouchQueueRow(row.text, images: row.images.count, kind: kind, held: row.held,
+        SHTouchQueueRow(NativeCaptureCard.queuePreview(row.text), images: row.images.count, kind: kind, held: row.held,
                         steer: id.flatMap { id in steersNow ? { actions.steer(id) } : nil }, steerLabel: steerLabel,
                         back: id.flatMap { id in enabled ? { actions.back(id) } : nil },
                         undo: row.message == nil && enabled ? { actions.undo(row.id) } : nil)

@@ -5,9 +5,10 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
-/// Screen capture on this Mac (docs/plans/screen-capture.md, P1): the shortcut, the permissions
-/// sheet, the overlay and its capsule while recording, the one screenshot with the ink drawn on,
-/// and the review that hands it to a thread. Nothing is sent without Send now.
+/// Screen capture on this Mac (docs/plans/screen-capture.md): the shortcut, the permissions sheet,
+/// the overlay and its capsule while the screen records to video with its timeline, the key frames
+/// and contact sheet made from it, and the review that hands it to a thread. Nothing is sent
+/// without Send now. Also keeps the captures folder within Settings' Keep times.
 @MainActor
 @Observable
 final class CaptureController {
@@ -16,7 +17,7 @@ final class CaptureController {
         /// The first press without Screen Recording: the sheet says what it needs; nothing records.
         case permissions
         case recording
-        /// The screenshot is being taken and written.
+        /// The recording is being finished and its key frames made.
         case finishing
         case review
     }
@@ -37,6 +38,10 @@ final class CaptureController {
     /// Why the last finish failed, shown in the capsule's place until the next capture.
     private(set) var failure: String?
     private(set) var review: CaptureReviewModel?
+    /// The microphone's level while recording (0 to 1); nil when the capture is silent.
+    private(set) var micLevel: Double?
+    /// The last words heard while recording, for the capsule.
+    private(set) var heard: String?
 
     let permissions = ComputerUsePermissions()
 
@@ -49,12 +54,28 @@ final class CaptureController {
     @ObservationIgnored private var screen: NSScreen?
     @ObservationIgnored private var ticker: Timer?
     @ObservationIgnored private var gestureStart: TimeInterval = 0
+    @ObservationIgnored private var strokeStart: TimeInterval = 0
     @ObservationIgnored private var started = false
+    @ObservationIgnored private let log = CaptureEventLog()
+    /// The recorder starting or running, the capture's folder, and when it began (`CaptureClock`).
+    @ObservationIgnored private var recorder: Task<CaptureRecorder, Error>?
+    @ObservationIgnored private var folder: URL?
+    @ObservationIgnored private var startHost: TimeInterval = 0
+    @ObservationIgnored private var startFront: (app: String?, bundleID: String?, window: String?) = (nil, nil, nil)
+    @ObservationIgnored private var cleanup: Timer?
+    /// The recording's speech-to-text session, starting or listening, and where the recorder's
+    /// queue leaves the level and the words for the ticker.
+    @ObservationIgnored private var speech: (any SpeechToTextEngine)?
+    @ObservationIgnored private var speechStart: Task<Void, Error>?
+    @ObservationIgnored private var voice = CaptureVoiceRelay()
     /// Bumped whenever a capture starts or everything closes: a finish still writing when that
     /// happens drops its result instead of opening a panel nobody asked for.
     @ObservationIgnored private var generation = 0
     /// The thread the last capture went to, and when (Send to: "The thread I last sent a capture to").
     @ObservationIgnored var lastSent: (id: AgentID, at: Date)?
+
+    /// The live app's controller, for quitting (`applicationWillTerminate`).
+    static weak var live: CaptureController?
 
     /// How long the mode picker shows after recording starts.
     static let modesSeconds: TimeInterval = 3.5
@@ -68,6 +89,7 @@ final class CaptureController {
         hotkey.onFire = { [weak self] in self?.shortcut() }
         keyTap.onEscape = { [weak self] in self?.cancel() }
         keyTap.onUndo = { [weak self] in self?.undo() }
+        keyTap.onShortcut = { [weak self] name in self?.log.shortcut(name) }
     }
 
     /// Follows the experiment's switch and the shortcut's binding from now on (the live app only).
@@ -79,15 +101,69 @@ final class CaptureController {
         followShortcut()
     }
 
-    /// Watches the shortcut while the experiment is on, nothing while it is off.
+    /// Watches the shortcut and keeps the folder tidy while the experiment is on; nothing while it is off.
     func apply() {
         if settings.screenCaptureEnabled {
             hotkey.register(keys.chord(for: .screenCapture))
+            startCleanup()
         } else {
             hotkey.register(nil)
+            cleanup?.invalidate()
+            cleanup = nil
             // Unconditionally: a failure panel shows while the phase is already idle.
             closeAll()
         }
+    }
+
+    // MARK: Keep
+
+    /// At once, then once a day, at background priority.
+    private func startCleanup() {
+        guard cleanup == nil else { return }
+        runCleanup()
+        let timer = Timer(timeInterval: CaptureRetention.interval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.runCleanup() }
+        }
+        timer.tolerance = CaptureRetention.interval / 10
+        RunLoop.main.add(timer, forMode: .common)
+        cleanup = timer
+    }
+
+    private func runCleanup() {
+        let keep = settings.captureKeepVideo, root = ShepherdPaths.capturesDirectory()
+        let busy = busyFolders
+        Task.detached(priority: .background) { CaptureCleaner.run(root: root, keep: keep, now: Date(), excluding: busy) }
+    }
+
+    /// Captures clean-up must leave alone: the one being recorded, finished or reviewed, and the
+    /// one open in the viewer.
+    var busyFolders: Set<String> {
+        Set([folder, review?.result.folder, CaptureViewerWindow.openFolder].compactMap { $0?.path })
+    }
+
+    // MARK: Quitting
+
+    /// How long quitting waits for the recorder to stop before deleting what it wrote.
+    static let terminateWait: TimeInterval = 1.5
+
+    /// The app is quitting: a recording in progress is discarded, its video and folder deleted,
+    /// waiting at most `terminateWait` for the stream to stop. Nothing half-written is left.
+    func terminate() {
+        guard phase == .recording || phase == .finishing, let folder else { return }
+        let recorder = recorder
+        stopRecording()
+        panels.closeAll()
+        if let speech { Task.detached { await speech.cancel() } }
+        let done = DispatchSemaphore(value: 0)
+        Task.detached {
+            if let recorder { await (try? recorder.value)?.discard() }
+            done.signal()
+        }
+        _ = done.wait(timeout: .now() + Self.terminateWait)
+        try? FileManager.default.removeItem(at: folder)
+        self.recorder = nil
+        self.folder = nil
+        phase = .idle
     }
 
     private func followShortcut() {
@@ -160,12 +236,88 @@ final class CaptureController {
         drawing = []
         failure = nil
         startedAt = Date()
+        startHost = CaptureClock.now()
+        startFront = CaptureShot.frontmost()
         showsModes = true
         keysAvailable = CaptureKeyTap.available
         if keysAvailable { keyTap.start() }
         phase = .recording
         panels.showRecording(on: screen)
+        let display = CaptureShot.Display(screen)
+        log.begin(screen: screen, display: display?.id, startedAt: startHost)
+        log.hide(panels.recordingWindows)
         startTicker()
+        // The video starts with the panels already up, so the stream leaves them out.
+        let folder = ShepherdPaths.capturesDirectory().appendingPathComponent("\(Self.newID()).capture", isDirectory: true)
+        self.folder = folder
+        let hiding = panels.recordingWindows
+        let generation = generation
+        let microphone = startVoice()
+        let task = Task { () throws -> CaptureRecorder in
+            guard let display else { throw CaptureShotError.noDisplay }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return try await CaptureRecorder.start(display, hiding: hiding, to: folder.appendingPathComponent(CaptureManifest.videoFile),
+                                                   microphone: microphone)
+        }
+        recorder = task
+        Task {
+            do {
+                _ = try await task.value
+            } catch {
+                guard generation == self.generation, phase == .recording else { return }
+                fail(error, on: screen)
+            }
+        }
+    }
+
+    /// With the microphone allowed: the chosen one (or the default) records into the movie, its
+    /// level and words reach the capsule, and speech to text listens on this Mac. Without it, nil:
+    /// the capture is silent.
+    private func startVoice() -> CaptureRecorder.Microphone? {
+        let relay = CaptureVoiceRelay()
+        voice = relay
+        heard = nil
+        guard CaptureMicrophone.allowed else {
+            micLevel = nil
+            return nil
+        }
+        micLevel = 0
+        let devices = CaptureMicrophone.available()
+        let choice = CaptureMicrophone.choose(saved: settings.captureMicrophone, available: devices.devices, defaultName: devices.defaultName)
+        let engine = SpeechToText.engine()
+        speech = engine
+        let locale = settings.captureLocale
+        speechStart = Task.detached(priority: .userInitiated) {
+            try await engine.start(locale: locale) { words in relay.heard(words) }
+        }
+        let startHost = startHost
+        return CaptureRecorder.Microphone(uid: choice.uid) { buffer, host in
+            relay.level(CaptureAudioLevel.level(buffer))
+            engine.append(buffer, at: host - startHost)
+        }
+    }
+
+    /// The words, once the recording stopped: every word with its time, or why there are none.
+    private static func transcribe(_ engine: (any SpeechToTextEngine)?, started: Task<Void, Error>?, locale: Locale) async -> CaptureTranscript? {
+        guard let engine else { return nil }
+        let language = locale.identifier(.bcp47)
+        do {
+            try await started?.value
+            return CaptureTranscript(locale: language, words: try await engine.finish())
+        } catch {
+            await engine.cancel()
+            return CaptureTranscript(locale: language, words: [],
+                                     note: (error as? LocalizedError)?.errorDescription ?? "Speech recognition didn't work: \(error.localizedDescription)")
+        }
+    }
+
+    /// The recording couldn't start or finish: nothing is kept, and the failure note says why.
+    private func fail(_ error: Error, on screen: NSScreen) {
+        let folder = folder
+        closeAll()
+        if let folder { try? FileManager.default.removeItem(at: folder) }
+        failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        panels.showFailure(on: screen)
     }
 
     /// Reads ⇧ (no permission needed) and ends the mode picker's time.
@@ -181,6 +333,11 @@ final class CaptureController {
     private func tick() {
         let shift = NSEvent.modifierFlags.contains(.shift)
         if shift != shiftHeld { shiftHeld = shift }
+        if micLevel != nil {
+            let (level, words) = voice.read()
+            if level != micLevel { micLevel = level }
+            if words != heard { heard = words }
+        }
         panels.overlayTakesPointer(shiftHeld || !drawing.isEmpty)
         updateModes()
     }
@@ -194,6 +351,7 @@ final class CaptureController {
     func pointerDown(_ point: CGPoint) {
         guard phase == .recording else { return }
         gestureStart = ProcessInfo.processInfo.systemUptime
+        strokeStart = log.elapsed()
         drawing = [point]
     }
 
@@ -209,7 +367,15 @@ final class CaptureController {
         drawing = []
         let duration = ProcessInfo.processInfo.systemUptime - gestureStart
         if let gesture = CaptureGesture.classify(points, duration: duration) {
-            marks.add(gesture, at: Date().timeIntervalSince(startedAt))
+            // The window under the mark's middle, for the crop.
+            let middle: CGPoint
+            switch gesture {
+            case .pin(let point): middle = point
+            case .stroke(let points):
+                let bounds = CaptureMarks.Stroke(points: points, at: 0).bounds
+                middle = CGPoint(x: bounds.midX, y: bounds.midY)
+            }
+            marks.add(gesture, at: log.elapsed(), start: strokeStart, window: log.window(at: middle)?.rect)
         }
     }
 
@@ -218,7 +384,7 @@ final class CaptureController {
         marks.undo()
     }
 
-    /// × or Esc: nothing is kept.
+    /// × or Esc: nothing is kept, the video included.
     func cancel() {
         guard phase == .recording else { return }
         closeAll()
@@ -227,37 +393,45 @@ final class CaptureController {
     // MARK: Finishing
 
     func finish() {
-        guard phase == .recording, let screen else { return }
-        let duration = Date().timeIntervalSince(startedAt)
+        guard phase == .recording, let screen, let recorder, let folder else { return }
+        let end = CaptureClock.now()
+        let duration = max(0, end - startHost)
         let marks = marks
+        let events = log.events
+        let startHost = startHost
+        let front = startFront
         stopRecording()
         phase = .finishing
-        let hiding = panels.recordingWindows
         panels.closeRecording()
-        let front = CaptureShot.frontmost()
+        panels.showFinishing(on: screen)
         let ink = Self.ink()
         let chip = Self.sheetChip()
         let screenSize = screen.frame.size
         let displayName = screen.localizedName
-        let display = CaptureShot.Display(screen)
-        let captures = ShepherdPaths.capturesDirectory()
+        let executable = Bundle.main.executablePath
         let generation = generation
+        let id = folder.deletingPathExtension().lastPathComponent
+        let speech = speech, speechStart = speechStart, locale = settings.captureLocale
+        self.speech = nil
+        self.speechStart = nil
         Task {
             do {
-                guard let display else { throw CaptureShotError.noDisplay }
-                let shot = try await CaptureShot.screenshot(of: display, hiding: hiding)
-                let id = Self.newID()
+                let first = try await recorder.value.stop(at: end)
+                let transcript = await Self.transcribe(speech, started: speechStart, locale: locale)
+                let target = CaptureManifest.Target(app: front.app, bundleID: front.bundleID, window: front.window, display: displayName,
+                                                    screenWidth: screenSize.width, screenHeight: screenSize.height)
+                let manifest = CaptureManifest(id: id, createdAt: Date(), duration: duration, target: target, frames: [],
+                                               strokes: marks.strokes, pins: marks.pins, video: CaptureManifest.videoFile,
+                                               videoOffset: max(0, first - startHost), fps: Double(CaptureRecorder.fps), events: events,
+                                               transcript: transcript)
                 let result = try await Task.detached(priority: .userInitiated) {
-                    let frame = CaptureShot.draw(marks, on: shot, screen: screenSize, ink: ink)
-                    let sheet = CaptureShot.contactSheet(frame, chip: chip)
-                    let target = CaptureManifest.Target(app: front.app, bundleID: front.bundleID, window: front.window, display: displayName,
-                                                        screenWidth: screenSize.width, screenHeight: screenSize.height,
-                                                        pixelWidth: shot.width, pixelHeight: shot.height)
-                    let manifest = CaptureManifest(id: id, createdAt: Date(), duration: duration, target: target,
-                                                   frames: [.init(number: 1, at: duration, file: "frames/frame-01.png")],
-                                                   strokes: marks.strokes, pins: marks.pins)
-                    let (folder, image) = try CaptureShot.write(frame: frame, sheet: sheet, manifest: manifest, into: captures)
-                    return CaptureResult(id: id, folder: folder, manifest: manifest, frame: frame, sheet: image)
+                    let output = try await CaptureBuilder.build(folder: folder, manifest: manifest, ink: ink, chip: chip, executable: executable)
+                    let marked = output.manifest.frames.filter { $0.reasons.contains(.mark) }
+                        .compactMap { frame in output.framePNGs[frame.number].map { (number: frame.number, png: $0) } }
+                    let images = try CaptureResult.images(sheet: output.sheetPNG, frames: marked)
+                    return CaptureResult(id: id, folder: folder, manifest: output.manifest, thumbnails: output.thumbnails,
+                                         sheetImage: CaptureVideo.scaled(output.sheet, longest: CaptureBuilder.thumbnailPixels * 2),
+                                         images: images, commands: output.commands, poster: output.poster)
                 }.value
                 // Cancelled, turned off or restarted meanwhile: keep nothing.
                 guard generation == self.generation else {
@@ -268,6 +442,7 @@ final class CaptureController {
             } catch {
                 guard generation == self.generation else { return }
                 phase = .idle
+                try? FileManager.default.removeItem(at: folder)
                 failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 panels.showFailure(on: screen)
             }
@@ -339,17 +514,43 @@ final class CaptureController {
         ticker?.invalidate()
         ticker = nil
         keyTap.stop()
+        log.stop()
         drawing = []
         shiftHeld = false
+        micLevel = nil
     }
 
     private func closeAll() {
+        review?.playback.stop()
+        // Closed while recording (cancel, the switch turned off): the video and its folder go.
+        if phase == .recording, let recorder {
+            let folder = folder
+            Task {
+                await (try? recorder.value)?.discard()
+                if let folder { try? FileManager.default.removeItem(at: folder) }
+            }
+        }
+        if let speech { Task { await speech.cancel() } }
+        speech = nil
+        speechStart = nil
+        heard = nil
+        recorder = nil
+        folder = nil
         generation += 1
         failure = nil
         stopRecording()
         panels.closeAll()
         review = nil
         phase = .idle
+    }
+
+    // MARK: Viewer
+
+    /// The review's Open in viewer: the recording with its timeline, over the review. The inline video pauses.
+    func openViewer() {
+        guard let review else { return }
+        if review.playback.playing { review.playback.toggle() }
+        CaptureViewerWindow.open(folder: review.result.folder, overPanels: true)
     }
 
     // MARK: Helpers
@@ -368,7 +569,7 @@ final class CaptureController {
     /// whatever the Mac's appearance, so the frame matches what was drawn on screen.
     static func ink() -> CaptureShot.Ink {
         resolvedLight {
-            CaptureShot.Ink(color: NSColor(Color.sh.lantern).cgColor, pinText: NSColor(Color.sh.textOnLantern),
+            CaptureShot.Ink(color: NSColor(Color.sh.lantern).cgColor, pinText: fixed(Color.sh.textOnLantern),
                             pinRing: NSColor(Color.sh.bgRaised).cgColor, lineWidth: AppLayout.captureInkWidth,
                             pinDiameter: AppLayout.capturePinDiameter, fontSize: AppLayout.capturePinText)
         }
@@ -376,10 +577,16 @@ final class CaptureController {
 
     static func sheetChip() -> CaptureSheetChip {
         resolvedLight {
-            CaptureSheetChip(fill: NSColor(Color.sh.bgRaised).cgColor, text: NSColor(Color.sh.textPrimary),
-                             inset: AppLayout.captureSheetChipInset, width: AppLayout.captureSheetChipWidth,
-                             height: AppLayout.captureSheetChipHeight, radius: SH.Radius.s, fontSize: AppLayout.captureSheetChipText)
+            CaptureSheetChip(fill: NSColor(Color.sh.bgRaised).cgColor, background: NSColor(Color.sh.bgSunken).cgColor,
+                             border: NSColor(Color.sh.lineSubtle).cgColor, text: fixed(Color.sh.textPrimary),
+                             inset: AppLayout.captureSheetChipInset, height: AppLayout.captureSheetChipHeight, radius: SH.Radius.s, fontSize: AppLayout.captureSheetChipText)
         }
+    }
+
+    /// `color` as the appearance being drawn now resolves it, no longer following the Mac's: text is
+    /// drawn later, off the main actor, where a dynamic color would turn white in Dark Mode.
+    private static func fixed(_ color: Color) -> NSColor {
+        NSColor(cgColor: NSColor(color).cgColor) ?? .black
     }
 
     private static func resolvedLight<T>(_ body: () -> T) -> T {
@@ -438,28 +645,27 @@ final class CaptureReviewModel {
         }
     }
 
-    /// "Capture", "0:14 · 1 frame · 2 marks".
-    var meta: String {
-        let manifest = result.manifest
-        let marks = manifest.strokes.count + manifest.pins.count
-        return NativeCaptureCard(duration: CaptureSummary.clock(manifest.duration), frames: manifest.frames.count, marks: marks, note: "")
-            .metaWithDuration
+    /// "0:33 · 6 frames · 2 marks".
+    var meta: String { CapturePlayback.meta(result.manifest) }
+
+    /// The video, played inline in the review.
+    @ObservationIgnored private(set) lazy var playback = CapturePlayback(folder: result.folder, manifest: result.manifest, poster: result.poster)
+
+    /// What happened, in a line: "Clicked “Apply”, drew 1 mark and 1 pin, said “…”".
+    var happened: String { result.manifest.happened }
+
+    /// Why the capture has no words, when it has none and the microphone was on.
+    var wordsNote: String? {
+        guard let transcript = result.manifest.transcript, transcript.words.isEmpty else { return nil }
+        return transcript.note ?? "Nothing was heard."
     }
 
-    /// "Safari, “Checkout · acme-web”", or the display when no app was in front.
+    /// "Safari, “Checkout · acme-web”, cropped to where you clicked and drew", or the display when no app was in front.
     var source: String {
         let target = result.manifest.target
-        guard let app = target.app else { return target.display ?? "Screen" }
-        return target.window.map { "\(app), “\($0)”" } ?? app
+        let place = target.app.map { app in target.window.map { "\(app), “\($0)”" } ?? app } ?? target.display ?? "Screen"
+        return place
     }
-
-    /// The frame's one line: "1 mark, 1 pin", or what to do when there are none.
-    var frameLine: String {
-        CaptureMarks.summary(strokes: result.manifest.strokes.count, pins: result.manifest.pins.count)
-            .map { "Drew \($0)." } ?? "No marks. Say what to look at in the note."
-    }
-
-    var frameTime: String { CaptureSummary.clock(result.manifest.frames.first?.at ?? result.manifest.duration) }
 
     /// The thread the capture is going to, as the To field shows it.
     var destinationTitle: String {
@@ -498,4 +704,29 @@ final class CaptureReviewModel {
 extension NativeCaptureCard {
     /// "0:14 · 1 frame · 2 marks": the review's header.
     var metaWithDuration: String { duration + " · " + meta }
+}
+
+/// The recorder's queue writes the microphone's level and the speech engine's words here; the
+/// capsule's ticker reads them on the main actor, so audio never hops to main per buffer.
+final class CaptureVoiceRelay: @unchecked Sendable {
+    private let lock = NSLock()
+    private var latestLevel: Double = 0
+    private var latestWords: String?
+
+    /// The words the capsule keeps: the last ones, at most this many characters.
+    static let heardLength = 44
+
+    func level(_ level: Double) { lock.withLock { latestLevel = level } }
+    func heard(_ words: String) {
+        let trimmed = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        lock.withLock { latestWords = Self.tail(trimmed) }
+    }
+    func read() -> (Double, String?) { lock.withLock { (latestLevel, latestWords) } }
+
+    /// "…sticks out of the card, right here": the end of what was heard, from a word boundary.
+    static func tail(_ words: String) -> String {
+        guard words.count > heardLength else { return words }
+        return "…" + words.suffix(heardLength).drop { $0 != " " }.dropFirst()
+    }
 }
