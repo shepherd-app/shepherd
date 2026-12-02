@@ -88,6 +88,10 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
             for picture in dialog.pictures ?? [] where options.indices.contains(picture.option - 1) {
                 options[picture.option - 1].picture = picture
             }
+            // An agent writes "Name: they appear…": its description reads as a sentence on the card.
+            if dialog.pictures?.isEmpty == false {
+                for index in options.indices { options[index].detail = options[index].detail.map(NativeQuestionOption.displayed) }
+            }
             allowsText = !options.isEmpty
             kind = allowsText ? .choice : .open
             let hints = (dialog.options ?? []).enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")

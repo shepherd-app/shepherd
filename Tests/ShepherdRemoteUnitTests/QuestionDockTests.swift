@@ -71,6 +71,34 @@ struct QuestionDockTests {
         #expect(!NativeQuestionPrompt(dialog: Self.select).hasPictures)
     }
 
+    /// QuestionAnswered: a picked option is kept in the thread's record as its name, as a select's is shown, never as the
+    /// text the dock offered it as; the person's own words are kept as typed.
+    @Test func aPickedOptionIsRecordedAsItsNameAndTypedWordsAsTyped() {
+        let offered = "Words in the box (Recommended)\nthey appear in the message as you talk"
+        let dialog = NativeThreadDialog(id: "pics", kind: .input, title: "How should the composer show dictation?",
+                                        options: [offered, "Floating pill"], placeholder: "Say anything",
+                                        pictures: [NativeQuestionPicture(option: 1)])
+        #expect(NativeQuestionOption.recorded(offered, for: dialog) == "Words in the box")
+        #expect(NativeQuestionOption.recorded("Floating pill", for: dialog) == "Floating pill")
+        #expect(NativeQuestionOption.recorded("Words in the box (Recommended)", for: dialog) == "Words in the box (Recommended)",
+                "typed words that only look like an option are kept as typed")
+        #expect(NativeQuestionOption.recorded("something with a waveform", for: dialog) == "something with a waveform")
+        // The bubble then shows the name.
+        let record = NativeQuestionRecord(kind: .input, question: dialog.title, answer: NativeQuestionOption.recorded(offered, for: dialog),
+                                          outcome: .answered, askedAt: 0)
+        #expect(NativeQuestionRecordRow(entryID: "q:pics", record: record, endedAt: 1).text == "Words in the box")
+    }
+
+    /// A description an agent wrote after its option's colon reads as a sentence on a card; without pictures, as written.
+    @Test func aPictureOptionsDescriptionStartsWithACapital() {
+        let options = ["Words in the box\nthey appear in the message as you talk", "Floating pill\n`npm` waits"]
+        let pictured = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "p", kind: .input, title: "Which?", options: options,
+                                                                       placeholder: "Say anything", pictures: [NativeQuestionPicture(option: 1)]))
+        #expect(pictured.options.map(\.detail) == ["They appear in the message as you talk", "`npm` waits"])
+        let plain = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "q", kind: .input, title: "Which?", options: options, placeholder: "Say anything"))
+        #expect(plain.options.first?.detail == "they appear in the message as you talk")
+    }
+
     /// Agents write paragraphs: the first is the headline, on one line; the rest folds under it.
     @Test func theTitlesFirstParagraphIsTheQuestionAndTheRestItsDetails() {
         let prompt = NativeQuestionPrompt(dialog: NativeThreadDialog(

@@ -515,6 +515,23 @@ public struct NativeQuestionOption: Equatable, Identifiable, Sendable {
     }
 }
 
+extension NativeQuestionOption {
+    /// What the thread's record of `dialog` keeps for the answer `value` (QuestionAnswered): an option the
+    /// asker offered as its title alone ("Words in the box", the name ask_user's agent hears), as a select's
+    /// record shows it; anything else (the person's own words) as sent.
+    public static func recorded(_ value: String, for dialog: NativeThreadDialog) -> String {
+        guard dialog.kind == .input, let offered = dialog.options, offered.contains(value),
+              let option = options([value]).first else { return value }
+        return option.title
+    }
+
+    /// A description as the dock draws it: its first letter capitalized ("they appear…" → "They appear…").
+    static func displayed(_ detail: String) -> String {
+        guard let first = detail.first, first.isLowercase else { return detail }
+        return first.uppercased() + detail.dropFirst()
+    }
+}
+
 /// Which of pi's questions the user hid (Hide the question: the Mac's panel, the iPad's card).
 /// Only that one stays hidden: the next question pi asks arrives open. Keys name a question in
 /// its thread ("<session>:<dialog id>").

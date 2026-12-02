@@ -1425,6 +1425,15 @@ struct ThreadEventTests {
                                                 dialogID: "pics", answer: .input(value: "Words in the box\nThey appear as you talk"))
         _ = await t.request(answer)
         try await eventually("the question to close") { try await t.snapshot().dialogs.isEmpty }
+        // The thread keeps the pick as the option's name, never the text the dock offered it as.
+        var recorded: NativeQuestionRecord?
+        try await eventually("the question's record") {
+            let shown = try await t.snapshot()
+            recorded = (shown.messages + shown.provisional).compactMap(\.question).last
+            return recorded != nil
+        }
+        #expect(recorded?.answer == "Words in the box")
+        #expect(recorded?.outcome == .answered)
         guard case .failure(let code, _) = await t.request(.image(expectedSessionID: s.piSessionID, imageID: id, offset: 0)) else {
             Issue.record("a closed question's picture is not served")
             return

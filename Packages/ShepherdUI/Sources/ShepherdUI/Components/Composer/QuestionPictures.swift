@@ -10,7 +10,14 @@ import SwiftUI
 /// An option's picture: still being drawn, or drawn.
 public enum SHQuestionPicture {
     case loading
-    case picture(Image)
+    /// The picture and its size (any unit: only its shape is read).
+    case picture(Image, size: CGSize)
+
+    /// Width over height, once drawn.
+    var aspect: CGFloat? {
+        guard case .picture(_, let size) = self, size.width > 0, size.height > 0 else { return nil }
+        return size.width / size.height
+    }
 }
 
 public enum SHQuestionPictureMetrics {
@@ -72,7 +79,8 @@ public struct SHQuestionPictureCard: View {
         let shape = RoundedRectangle(cornerRadius: Self.radius)
         Button(action: pick) {
             VStack(alignment: .leading, spacing: 0) {
-                SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture)
+                // The picture fills its box from its top-leading corner, as the boards draw it: no bands.
+                SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
                     .frame(maxWidth: .infinity)
                     .frame(height: Self.pictureHeight)
                     .clipped()
@@ -194,13 +202,20 @@ struct SHQuestionPictureField: View {
     let hasPicture: Bool
     /// Where a picture shorter than the field sits (full screen: at the top, as the board draws it).
     var alignment: Alignment = .center
+    /// The picture fills the field from its top-leading corner (cut at the far edges) instead of fitting it.
+    var fill = false
 
     var body: some View {
         let sh = Color.sh
         ZStack(alignment: alignment) {
             sh.bgSunken
             switch picture {
-            case .picture(let image)?:
+            case .picture(let image, _)? where fill:
+                Color.clear
+                    .overlay(alignment: .topLeading) { image.resizable().interpolation(.high).scaledToFill() }
+                    .clipped()
+                    .accessibilityHidden(true)
+            case .picture(let image, _)?:
                 image.resizable().interpolation(.high).scaledToFit()
                     .accessibilityHidden(true)
             case .loading?:
@@ -291,6 +306,17 @@ struct SHQuestionPictureCloser: View {
     let pick: (Int) -> Void
     let openBoard: ((Int) -> Void)?
     let back: () -> Void
+    /// The room across, measured: the picture's box takes the picture's shape within it.
+    @State private var width: CGFloat = 0
+
+    /// The large picture's box: the whole width at the picture's shape, no taller than `closerPicture` (a taller
+    /// picture is fitted, narrower); the full width at that height while it has no shape yet.
+    static func box(width: CGFloat, aspect: CGFloat?) -> CGSize {
+        let tallest = SHQuestionPictureMetrics.closerPicture
+        guard width > 0, let aspect else { return CGSize(width: max(width, 0), height: tallest) }
+        let height = width / aspect
+        return height <= tallest ? CGSize(width: width, height: height) : CGSize(width: tallest * aspect, height: tallest)
+    }
 
     var body: some View {
         let sh = Color.sh
@@ -317,14 +343,17 @@ struct SHQuestionPictureCloser: View {
                     .help("Back to the options")
             }
             Button { pick(option.number) } label: {
-                SHQuestionPictureField(picture: pictures[option.number], hasPicture: option.hasPicture)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: M.closerPicture)
+                let picture = pictures[option.number]
+                let box = Self.box(width: width, aspect: picture?.aspect)
+                SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
+                    .frame(width: box.width, height: box.height)
                     .clipShape(shape)
                     .shBorder(sh.lineSubtle, in: shape)
                     .contentShape(shape)
             }
             .buttonStyle(.plain)
+            .frame(maxWidth: .infinity)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .help("Pick \(option.title) (\(option.number))")
             .accessibilityLabel("Pick \(option.title)")
             if let detail = option.detail {
