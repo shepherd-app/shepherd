@@ -6,21 +6,66 @@ import UniformTypeIdentifiers
 import ShepherdProtocol
 import ShepherdRemote
 
-/// What finishing a capture made: its folder, its manifest, and the image the thread gets.
+/// What finishing a capture made: its folder, its manifest, the key frames for the review, and
+/// the images the thread gets.
 struct CaptureResult: Equatable {
     var id: String
     var folder: URL
     var manifest: CaptureManifest
-    /// The frame with the ink on it, for the review panel.
-    var frame: CGImage
-    /// `contact-sheet.png`, prepared for a send (`NativeImagePreparation`).
-    var sheet: NativeImage
+    /// Each key frame as the agent sees it (inked, cropped), small, for the review's grid.
+    var thumbnails: [CGImage]
+    /// The contact sheet, for the draft's chip.
+    var sheetImage: CGImage
+    /// The contact sheet then up to three key frames with marks, prepared for a send
+    /// (`NativeImagePreparation`), together within `NativeImage.maxBytesPerSend`.
+    var images: [NativeImage]
+    /// How the agent runs the `capture` command on this Mac; nil when it can't (no executable).
+    var commands: CaptureSummary.Commands?
 
     static func == (a: CaptureResult, b: CaptureResult) -> Bool { a.id == b.id && a.manifest == b.manifest }
 
     /// The text the thread gets, with `note` as its last paragraph.
     func text(note: String) -> String {
-        manifest.summary(folder: CaptureSummary.abbreviate(folder.path), note: note).text
+        manifest.summary(folder: CaptureSummary.abbreviate(folder.path), note: note, commands: commands).text
+    }
+
+    /// The capture's images that fit in a message already holding `existingCount` images of
+    /// `existingBytes`: the sheet first, then each frame that still fits both the count and
+    /// `NativeImage.maxBytesPerSend`. Nil when not even the sheet fits.
+    static func fitting(_ images: [NativeImage], existingCount: Int, existingBytes: Int) -> [NativeImage]? {
+        guard let sheet = images.first else { return nil }
+        var count = existingCount, bytes = existingBytes
+        func fits(_ image: NativeImage) -> Bool {
+            count < NativeImage.maxPerSend && bytes + image.data.count <= NativeImage.maxBytesPerSend
+        }
+        guard fits(sheet) else { return nil }
+        var chosen: [NativeImage] = []
+        for image in images where fits(image) {
+            chosen.append(image)
+            count += 1
+            bytes += image.data.count
+        }
+        return chosen
+    }
+
+    /// The key frames sent beside the sheet: those with marks, at most three.
+    static let markedFramesSent = 3
+
+    /// The sheet and up to `markedFramesSent` marked frames, each prepared, the whole within one send.
+    static func images(sheet: Data, frames: [(number: Int, png: Data)]) throws -> [NativeImage] {
+        var images = [try NativeImagePreparation.prepare(sheet, name: "contact-sheet.png")]
+        var used = images[0].data.count
+        let picked = frames.prefix(markedFramesSent)
+        for (offset, frame) in picked.enumerated() {
+            let left = picked.count - offset
+            let budget = min(NativeImage.maxBytes, (NativeImage.maxBytesPerSend - used) / max(1, left))
+            guard budget > 64 * 1024,
+                  let image = try? NativeImagePreparation.prepare(frame.png, name: String(format: "frame-%02d.png", frame.number), maxBytes: budget)
+            else { continue }
+            images.append(image)
+            used += image.data.count
+        }
+        return images
     }
 }
 
@@ -31,12 +76,12 @@ enum CaptureShotError: LocalizedError {
         switch self {
         case .noDisplay: "That screen went away before the capture finished."
         case .notAllowed: "Shepherd needs Screen Recording to take the capture. Allow it in System Settings, then try again."
-        case .failed(let why): "The screenshot didn't work: \(why)"
+        case .failed(let why): "The recording didn't work: \(why)"
         }
     }
 }
 
-/// The one screenshot P1 takes, the ink drawn onto it, and the capture folder.
+/// The screen a capture records, the app in front, and the ink drawn onto a frame.
 enum CaptureShot {
     /// A screen as the screenshot needs it, read from `NSScreen` on the main actor so the async
     /// work after never touches AppKit.
@@ -50,31 +95,6 @@ enum CaptureShot {
             id = CGDirectDisplayID(number.uint32Value)
             pixelWidth = Int(screen.frame.width * screen.backingScaleFactor)
             pixelHeight = Int(screen.frame.height * screen.backingScaleFactor)
-        }
-    }
-
-    /// The display, without the capture's own panels (`hiding`: the overlay and the capsule).
-    /// Shepherd's other windows stay in, so a capture can show Shepherd itself.
-    static func screenshot(of target: Display, hiding: Set<CGWindowID>) async throws -> CGImage {
-        guard CGPreflightScreenCaptureAccess() else { throw CaptureShotError.notAllowed }
-        let displayID = target.id
-        let content: SCShareableContent
-        do {
-            content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        } catch {
-            throw CaptureShotError.failed(error.localizedDescription)
-        }
-        guard let display = content.displays.first(where: { $0.displayID == displayID }) else { throw CaptureShotError.noDisplay }
-        let panels = content.windows.filter { hiding.contains($0.windowID) }
-        let filter = SCContentFilter(display: display, excludingWindows: panels)
-        let configuration = SCStreamConfiguration()
-        configuration.width = target.pixelWidth
-        configuration.height = target.pixelHeight
-        configuration.showsCursor = false
-        do {
-            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        } catch {
-            throw CaptureShotError.failed(error.localizedDescription)
         }
     }
 
@@ -94,7 +114,7 @@ enum CaptureShot {
     // MARK: Drawing the marks
 
     /// What the marks are drawn with: the ink color, and the pin's fill and number colors.
-    struct Ink {
+    struct Ink: @unchecked Sendable {
         var color: CGColor
         var pinText: NSColor
         var pinRing: CGColor
@@ -159,24 +179,6 @@ enum CaptureShot {
         context.restoreGState()
     }
 
-    /// The contact sheet: in P1 the one frame with its "#1" chip in the corner.
-    static func contactSheet(_ frame: CGImage, chip: CaptureSheetChip) -> CGImage {
-        let size = CGSize(width: frame.width, height: frame.height)
-        guard let context = CGContext(data: nil, width: frame.width, height: frame.height, bitsPerComponent: 8, bytesPerRow: 0,
-                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return frame }
-        context.draw(frame, in: CGRect(origin: .zero, size: size))
-        context.translateBy(x: 0, y: size.height)
-        context.scaleBy(x: 1, y: -1)
-        let unit = max(1, size.width / 1200)
-        let rect = CGRect(x: chip.inset * unit, y: chip.inset * unit, width: chip.width * unit, height: chip.height * unit)
-        context.setFillColor(chip.fill)
-        context.addPath(CGPath(roundedRect: rect, cornerWidth: chip.radius * unit, cornerHeight: chip.radius * unit, transform: nil))
-        context.fillPath()
-        drawLabel("#1", centeredIn: rect, fontSize: chip.fontSize * unit, color: chip.text, in: context)
-        return context.makeImage() ?? frame
-    }
-
     static func png(_ image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
@@ -184,32 +186,16 @@ enum CaptureShot {
         return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
-    /// Writes `<captures>/<id>.capture/` with the frame, the contact sheet, `capture.json` and
-    /// `summary.md` (the text without a note), and prepares the sheet for a send.
-    static func write(frame: CGImage, sheet: CGImage, manifest: CaptureManifest, into captures: URL) throws -> (URL, NativeImage) {
-        let folder = captures.appendingPathComponent("\(manifest.id).capture", isDirectory: true)
-        let frames = folder.appendingPathComponent("frames", isDirectory: true)
-        try FileManager.default.createDirectory(at: frames, withIntermediateDirectories: true)
-        guard let framePNG = png(frame), let sheetPNG = png(sheet) else { throw CaptureShotError.failed("couldn't encode the image") }
-        try framePNG.write(to: frames.appendingPathComponent("frame-01.png"))
-        try sheetPNG.write(to: folder.appendingPathComponent("contact-sheet.png"))
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        try encoder.encode(manifest).write(to: folder.appendingPathComponent("capture.json"))
-        let summary = manifest.summary(folder: CaptureSummary.abbreviate(folder.path), note: "").text
-        try Data((summary + "\n").utf8).write(to: folder.appendingPathComponent("summary.md"))
-        let prepared = try NativeImagePreparation.prepare(sheetPNG, name: "contact-sheet.png")
-        return (folder, prepared)
-    }
 }
 
-/// The contact sheet's "#1" chip, in points of a 1200-wide frame (scaled to the real one).
-struct CaptureSheetChip {
+/// The contact sheet's chips ("#3", "0:10") in points of a 1200-wide cell (scaled to the real
+/// one), and the sheet's background and frame borders.
+struct CaptureSheetChip: @unchecked Sendable {
     var fill: CGColor
+    var background: CGColor
+    var border: CGColor
     var text: NSColor
     var inset: CGFloat
-    var width: CGFloat
     var height: CGFloat
     var radius: CGFloat
     var fontSize: CGFloat

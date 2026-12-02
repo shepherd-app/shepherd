@@ -131,6 +131,7 @@ final class AppSettings {
         static let computerUseEnabled = "shepherd.experiments.computerUse"
         static let screenCaptureEnabled = "shepherd.experiments.screenCapture"
         static let captureSendTo = "shepherd.capture.sendTo"
+        static let captureKeepVideo = "shepherd.capture.keepVideo"
         static let fleetWeights = "shepherd.fleet.weights"
         static let fleetThreadsCanSend = "shepherd.fleet.threadsCanSend"
         static let fleetThreadCap = "shepherd.fleet.threadCap"
@@ -153,7 +154,7 @@ final class AppSettings {
             worktreeBaseMode, worktreeFetchBeforeCreate,
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
-            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, screenCaptureEnabled, captureSendTo, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
+            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
             filesWordWrap, filesMarkdownPreview,
         ]
 
@@ -755,6 +756,11 @@ final class AppSettings {
         didSet { store.set(captureSendTo.rawValue, forKey: Key.captureSendTo) }
     }
 
+    /// Screen capture's Keep ▸ Video and audio: how long a recording stays (frames stay 30 days).
+    var captureKeepVideo: CaptureKeep {
+        didSet { store.set(captureKeepVideo.rawValue, forKey: Key.captureKeepVideo) }
+    }
+
     /// Tells the capture controller to start or stop watching the shortcut.
     @ObservationIgnored var onScreenCaptureChange: ((Bool) -> Void)?
 
@@ -941,6 +947,7 @@ final class AppSettings {
         computerUseEnabled = store.bool(forKey: Key.computerUseEnabled)
         screenCaptureEnabled = store.bool(forKey: Key.screenCaptureEnabled)
         captureSendTo = store.string(forKey: Key.captureSendTo).flatMap(CaptureSendTo.init(rawValue:)) ?? .current
+        captureKeepVideo = store.string(forKey: Key.captureKeepVideo).flatMap(CaptureKeep.init(rawValue:)) ?? .week
         implementOpensThread = store.object(forKey: Key.implementOpensThread) as? Bool ?? true
     }
 
@@ -1049,6 +1056,7 @@ final class AppSettings {
         computerUseEnabled = false
         screenCaptureEnabled = false
         captureSendTo = .current
+        captureKeepVideo = .week
         implementOpensThread = true
         // Then clear the store, so an unset preference reads as "never
         // configured" and follows a future change of default.
@@ -1181,7 +1189,7 @@ final class AppSettings {
         take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
         take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled),
-        take(\.screenCaptureEnabled), take(\.captureSendTo),
+        take(\.screenCaptureEnabled), take(\.captureSendTo), take(\.captureKeepVideo),
         take(\.implementOpensThread), take(\.remoteListenerEnabled),
         // Settings ▸ Fleet: the host's dispatch and thread starts read these, so a change in the app must reach it.
         take(\.fleetWeights), take(\.fleetThreadsCanSend), take(\.fleetThreadCap), take(\.fleetAutoDispatch),

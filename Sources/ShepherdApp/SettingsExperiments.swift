@@ -182,11 +182,15 @@ private extension String {
 // MARK: Screen capture
 
 /// Settings ▸ Experiments ▸ Screen capture (CaptureSettings): the switch, the shortcut, the thread a
-/// capture offers first, and what macOS has allowed. Voice and Keep come with recording sound and video.
+/// capture offers first, what macOS has allowed, and how long recordings stay. Voice comes with sound.
 struct ScreenCaptureSettings: View {
     @Bindable var settings: AppSettings
     var permissions: ComputerUsePermissions
     var keys: KeybindingsStore = .shared
+    /// The captures folder; a preview passes its own.
+    var captures: URL = ShepherdPaths.capturesDirectory()
+    /// "23 captures, 412 MB", read off the main actor when the page opens.
+    @State private var stats: String?
 
     var body: some View {
         SettingsPage(title: "Screen capture") {
@@ -227,6 +231,29 @@ struct ScreenCaptureSettings: View {
                     }
                 }
             }
+            SettingsGroup(title: "Keep") {
+                SettingsRow(title: "Video and audio", subtitle: "For looking closer later. Images a thread was sent stay in it") {
+                    SHPopupMenu(settings.captureKeepVideo.title, minWidth: 0) {
+                        ForEach(CaptureKeep.allCases, id: \.self) { keep in
+                            Button(keep.title) { settings.captureKeepVideo = keep }
+                        }
+                    }
+                    .accessibilityLabel("Keep video and audio: \(settings.captureKeepVideo.title)")
+                }
+                SettingsRow(title: "Captures", subtitle: stats ?? " ") {
+                    Button("Show in Finder") {
+                        try? FileManager.default.createDirectory(at: captures, withIntermediateDirectories: true)
+                        NSWorkspace.shared.open(captures)
+                    }
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .accessibilityLabel("Show captures in Finder")
+                }
+            }
+        }
+        .task(id: settings.captureKeepVideo) {
+            let root = captures
+            let counted = await Task.detached(priority: .utility) { CaptureCleaner.stats(root: root) }.value
+            stats = CaptureCleaner.statsText(count: counted.count, bytes: counted.bytes)
         }
     }
 }

@@ -45,16 +45,24 @@ extension ShepherdViewModel {
         }
         let store = threadStores.store(for: id)
         let input = threadStores.input(for: id)
-        guard input.attachments.items.count < NativeImage.maxPerSend else {
-            throw AgentStartFailure(message: "That thread's draft already has \(NativeImage.maxPerSend) images. Send or remove one first.")
+        // Checked before the draft changes: the capture's images must fit beside what it holds, by count and bytes.
+        let held = input.attachments.items
+        guard let images = CaptureResult.fitting(result.images, existingCount: held.count,
+                                                 existingBytes: held.reduce(0) { $0 + $1.image.data.count }) else {
+            throw AgentStartFailure(message: "That thread's draft has no room for the capture's contact sheet. Send or remove an image first.")
         }
         let typed = store.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = result.text(note: note)
         store.draft = typed.isEmpty ? text : text + "\n\n" + typed
-        let thumbnail = Image(decorative: result.frame, scale: 1)
-        input.attachments.insertFirst(ImageAttachment(name: "Capture", image: result.sheet, thumbnail: thumbnail,
-                                                      source: result.folder.appendingPathComponent("contact-sheet.png"),
-                                                      pixels: CGSize(width: result.frame.width, height: result.frame.height)))
+        // The sheet first, then the marked frames that fit; inserted last-first.
+        for (index, image) in images.enumerated().reversed() {
+            let picture = index == 0 ? result.sheetImage : NSBitmapImageRep(data: image.data)?.cgImage ?? result.sheetImage
+            let file = index == 0 ? "contact-sheet.png" : "frames/" + (image.name ?? "")
+            input.attachments.insertFirst(ImageAttachment(name: index == 0 ? "Capture" : (image.name ?? "Frame"), image: image,
+                                                          thumbnail: Image(decorative: picture, scale: 1),
+                                                          source: result.folder.appendingPathComponent(file),
+                                                          pixels: CGSize(width: picture.width, height: picture.height)))
+        }
         bringForward(to: id)
         input.focus()
         return id
@@ -70,14 +78,14 @@ extension ShepherdViewModel {
             guard case .snapshot(let snapshot) = try await nativeThread(id, request: .snapshot()), !snapshot.piSessionID.isEmpty else {
                 throw AgentStartFailure(message: "The agent is not ready yet. Try again in a moment.")
             }
-            let images = snapshot.supportedActions.contains("sendImages") ? [result.sheet] : nil
+            let images = snapshot.supportedActions.contains("sendImages") ? result.images : nil
             let reply = try await nativeThread(id, request: .send(
                 expectedSessionID: snapshot.piSessionID, generation: snapshot.generation,
                 operationID: UUID(), text: text, delivery: .followUp, images: images))
             if case .failure(_, let message) = reply { throw AgentStartFailure(message: message) }
             return id
         case .newThread(let space):
-            return try await startCaptureThread(in: space, prompt: text, images: [result.sheet])
+            return try await startCaptureThread(in: space, prompt: text, images: result.images)
         }
     }
 

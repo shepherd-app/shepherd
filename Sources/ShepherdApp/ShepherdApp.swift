@@ -111,6 +111,7 @@ public struct ShepherdMacApp: App {
                 // Screen capture: watches its shortcut only while the experiment is on.
                 let capture = CaptureController(settings: vm.settings, vm: vm)
                 vm.capture = capture
+                CaptureController.live = capture
                 capture.start()
                 // The supervisor starts the host again; the store reconnects on its own.
                 HostSupervisor.agents = { [weak vm] in vm?.remoteHosts.localHost?.state.agents ?? [] }
@@ -242,6 +243,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        // A capture recording when Shepherd quits leaves no half-written movie behind.
+        MainActor.assumeIsolated { CaptureController.live?.terminate() }
         BoundedCommand.stopForAppTermination()
         HostSupervisor.shared?.stop()
     }

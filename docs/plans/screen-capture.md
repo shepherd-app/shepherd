@@ -1,6 +1,6 @@
 # Screen capture: show a thread what you see
 
-P1 (§5) is implemented: Settings › Experiments › Screen capture, one annotated screenshot per capture. The rest is plan. The boards are on the **macOS · Screen capture** page of the Shepherd chat UI design, exported to `docs/design/boards/Capture*.png` and `MobileCapture*.png`.
+P1 and P2 (§5) are implemented: Settings › Experiments › Screen capture records the screen to video with a timeline of what happened, boils it down to key frames, and gives the agent a command that pulls any moment of the recording as images, so it can look at the whole video, not only the key frames. Voice (P3) and the rest are plan. The boards are on the **macOS · Screen capture** page of the Shepherd chat UI design, exported to `docs/design/boards/Capture*.png` and `MobileCapture*.png`.
 
 The idea comes from [Scrawl](https://github.com/kitlangton/scrawl) (MIT): press a key in any app, talk, click and draw, press it again, and the agent gets the frames that matter with your words attached. Shepherd builds its own version so the capture goes straight to a thread, without the clipboard or another app. Where we reuse Scrawl's keyframe or crop rules, we credit it in the code.
 
@@ -56,45 +56,60 @@ A capture is a folder: `<support>/captures/<id>.capture/`.
 
 | File | Contents |
 | --- | --- |
-| `recording.mov` | ScreenCaptureKit stream with the mic (`captureMicrophone`), HEVC via `AVAssetWriter` |
-| `capture.json` | Manifest: target (mode, app, bundle id, window title, display), duration, events (clicks, keys, window changes), marks (id, strokes, box, time), keyframes, transcript words with times, crop, destination |
-| `frames/frame-NN.png` | Keyframes, cropped, with ink drawn on |
+| `recording.mov` | ScreenCaptureKit stream of the display under the pointer at 30 fps, HEVC via `AVAssetWriter`, without Shepherd's capture panels and without the ink. The mic (`captureMicrophone`) joins in P3. |
+| `capture.json` | Manifest: target (mode, app, bundle id, window title, display, screen size), duration, the video's offset, events (clicks, coarse scrolls, front window changes, ⌘ and ⌃ shortcuts, each with the window it happened in), strokes and pins with their start and end times, key frames with why each was taken and its crop. Older manifests still read. |
+| `frames/frame-NN.png` | Key frames, cropped, with the ink drawn on as it stood at that moment |
 | `frames-full/` | The same frames uncropped, kept only when a crop was applied |
-| `contact-sheet.png` | Keyframes in a grid, each with its number chip |
+| `contact-sheet.png` | Key frames in a grid, each with its number and time chips |
 | `summary.md` | The text the agent receives (below) |
+| `zoom/` | What the agent's `capture frames` and `capture zoom` commands wrote |
 
-**Keyframe rules.** These are pure functions, adapted from Scrawl. A frame is taken when an ink stroke ends, at a click, at a pin, at a flag word ("look", "now", "here" said as a sentence of its own), or when the screen changes (a different front window, or a large pixel difference). Frames less than 0.7 s apart merge. A capture has at most 12 frames. When there are more, the ones with marks win, then the ones with speech.
+**The timeline.** While recording, a global `NSEvent` monitor logs clicks (point, button, the window under it, and with Accessibility the clicked element's title or description, never a text field's value) and coarse scrolls; a half-second poll logs the front app and window title; with Accessibility, the key tap logs chords that hold ⌘ or ⌃. Plain typing is never logged, so a password can't land in a capture. Times are seconds from the start on the clock ScreenCaptureKit stamps frames with.
 
-**Crop.** In Screen mode, each frame is cropped to the windows you clicked or drew in around that moment. Window and Area captures are already tight, so they aren't cropped.
+**Keyframe rules.** These are pure functions, adapted from Scrawl. A frame is a candidate when an ink stroke ends, at a click, at a pin, when the front window changes, or when the screen changes a lot (the video sampled at 4 fps, downscaled, 3% of the pixels changed). The first and last moments are always frames. Candidates less than 0.7 s apart merge into the group's last moment. A capture has at most 12 frames. When there are more, the ones with marks win, then clicks, then window changes, then visual changes. A flag word ("look", "now", "here") and speech join the ranking in P3.
+
+**Crop.** In Screen mode, each frame is cropped to the windows you clicked or drew in around that moment (their bounds come from `CGWindowListCopyWindowInfo` when the click or mark happened), the ink, and what changed on screen since the frame before, padded. A crop that keeps almost the whole screen is dropped. Window and Area captures are already tight, so they aren't cropped.
 
 **Transcription.** `SpeechAnalyzer` with `SpeechTranscriber`, on the Mac, after recording ends. Each sentence is attached to the frame that was on screen when it started. Speech recognition mishears code terms, so the text tells the agent to trust the screen when the two disagree.
 
 ### What the agent receives
 
-Each message carries at most 4 images of up to 2 MB each (`NativeImage.maxPerSend`, `maxBytes`). A capture uses them for the contact sheet plus up to three frames that have marks or flags, run through `NativeImagePreparation`. The text:
+Each message carries at most 4 images of up to 2 MB each, 5 MB together (`NativeImage.maxPerSend`, `maxBytes`, `maxBytesPerSend`). A capture uses them for the contact sheet plus up to three key frames that have marks (flags in P3), run through `NativeImagePreparation`. The key frames are only the first look: the text tells the agent the whole recording is on disk and how to pull any part of it, frame by frame. The text:
 
 ```text
 [capture 0:33 · Browser “Checkout · acme-web” · ~/…/captures/7f3a.capture]
-Look at the contact sheet before changing anything: the marks and words only make sense on the images.
-Cropped to: the Browser window (full frames in frames-full/)
-- #1 (0:02) “So this is checkout with the window narrow.”
-- #2 (0:07) [clicked “Apply”] “Promo works.”
-- #3 (0:10) ✎① pin 1 “But the pay button sticks out of the card, right here.”
-- #4 (0:18) “And it jumps down when I make it narrower.”
-- #5 (0:24) ⚑ “Look, the total wraps too.”
-- #6 (0:31) “Wide is fine.”
-To look closer at a moment, run: shepherd-capture zoom '<folder>' --at <M:SS or "a phrase"> [--span 2] [--frames 12]
+Look at the contact sheet first: the marks and clicks only make sense on the images.
+Cropped to: where you clicked and drew in Browser (full frames in frames-full/)
+- #1 (0:00)
+- #2 (0:07) [clicked “Apply”]
+- #3 (0:10) ✎① pin 1
+- #4 (0:18)
+- #5 (0:33)
+Timeline:
+0:00 Browser “Checkout · acme-web” in front
+0:07 clicked “Apply”
+0:09 drew ✎①
+0:10 dropped pin 1
+0:14 scrolled down
+0:16 pressed ⌘R
+Key frames are only a first look. The whole recording is on disk; step through any part of it frame by frame, above all where something moves or changes between key frames:
+'/Applications/Shepherd.app/Contents/MacOS/Shepherd' capture frames '/Users/…/7f3a.capture' --from 0:08 --to 0:12 --fps 8
+'/Applications/Shepherd.app/Contents/MacOS/Shepherd' capture zoom '/Users/…/7f3a.capture' --at 0:10 --span 2 --frames 12
+# zoom also takes --at "a phrase from the timeline", or --mark 3 for key frame #3
+'/Applications/Shepherd.app/Contents/MacOS/Shepherd' capture timeline '/Users/…/7f3a.capture'
+Each prints the images' paths with their times and what happened then; read the images it names.
 
 Only on the narrow window. Wide is fine.
 ```
 
-The last paragraph is your note. The instructions travel inside the message, so threads that never receive a capture pay no tokens for them. There is no new tool and no new prompt line (`docs/context-budget.md`).
+The last paragraph is your note. The block has no blank line, so the card finds the note after the first one. The instructions travel inside the message, so threads that never receive a capture pay no tokens for them. There is no new tool and no new prompt line (`docs/context-budget.md`).
 
-**`shepherd-capture`** is the Shepherd executable run with a `capture` subcommand, linked into Shepherd's Claude Code `PATH` the same way other helpers are. It has two commands:
-- `zoom`: writes a dense sheet of frames around a time or phrase into `<folder>/zoom/` and prints its path, the time of each cell, and what was said.
-- `frames`: writes plain PNGs for a time range.
+**The `capture` command** is the Shepherd executable itself, named by the running app's absolute path (`Bundle.main.executablePath`, shell-quoted), so Dev, Nightly and release builds each name their own binary and the agent needs no `PATH` change. The launcher handles `capture …` before anything of the app starts: no window, no Dock icon, no host. It reads only `<id>.capture` folders directly inside this edition's captures folder (or `latest`) and writes only into the capture's `zoom/`.
+- `frames <capture> --from M:SS --to M:SS [--fps N] [--full]`: PNGs of every frame in the span (4 fps by default, at most 120; past that it says to narrow the span), ink drawn on as it stood then, cropped like the nearest key frame unless `--full`. It prints each path with its time and what happened within half a step of it.
+- `zoom <capture> (--at M:SS | --at "phrase" | --mark N) [--span S] [--frames N] [--full]`: one grid sheet of N frames (12 by default) over S seconds (2) around a time, the first timeline event a phrase matches, or key frame #N. It prints the sheet's path, each cell's time and what happened near it. Phrases search the timeline now and the transcript in P3.
+- `timeline <capture>`: every event and key frame with exact times, points and apps. `inspect <capture> [--json]`: the summary, or `capture.json`.
 
-Both decode `recording.mov` with AVFoundation, so ffmpeg isn't needed. The command only works on the Mac that recorded the capture. For a thread on another Fleet Mac, the zoom line is left out and the text says the frames are on another Mac.
+All of them decode `recording.mov` with AVFoundation, so ffmpeg isn't needed. Once Keep has deleted the video they say so and point at `frames/`. The command only works on the Mac that recorded the capture. For a thread on another Fleet Mac, the command lines are left out and the text says the frames are on another Mac (P4).
 
 ### Choosing the thread
 
@@ -114,12 +129,12 @@ The menu lists the suggestion, recent threads, "New thread in <space>" (the capt
 
 ### In the thread
 
-On Mac, iPhone and iPad, a user message whose text starts with `[capture …]` is drawn as a capture card: the contact sheet with a "▶ Capture 0:33 · 6 frames" label. The presentation model recognizes it once, never inside `body`. The rest of the text stays visible as your note. Clicking the card on the Mac opens the viewer. On the phone, it opens the frame pager over the images in the message. Getting every frame onto the phone needs a remote request; that's open question Q2.
+On Mac, iPhone and iPad, a user message whose text starts with `[capture …]` is drawn as a capture card: the contact sheet with a "▶ Capture 0:33 · 6 frames" label. The presentation model recognizes it once, never inside `body`. The rest of the text stays visible as your note. Clicking the card on the Mac opens the viewer when the capture's folder is in this Mac's captures folder, else the image viewer. The viewer plays the recording with the ink drawn over it as it was at each moment, a timeline with a tick per key frame (ink-colored where marks first show), and "Said and done": the key frames, the marks and the rest of the timeline, each row seeking there. Show in Finder and Export video… are in its header. Once the video is gone it pages through the key frames. On the phone, it opens the frame pager over the images in the message. Getting every frame onto the phone needs a remote request; that's open question Q2.
 
 ### Keeping and cleaning up
 
-- Video and audio are deleted after 7 days by default (1 day, 7 days, 30 days or Never), and frames after 30 days. The images sent to a thread live in its session no matter what.
-- Clean-up runs at launch and once a day, at low priority.
+- Video and audio are deleted after 7 days by default (1 day, 7 days, 30 days or Never delete), and the rest of the folder after 30 days (or the video's time, if longer). Never delete keeps everything. The images sent to a thread live in its session no matter what.
+- Clean-up runs at launch and once a day, at background priority, only while the experiment is on.
 - Settings shows how many captures there are and their total size, with Show in Finder.
 
 ## 3. Platforms
@@ -135,22 +150,22 @@ On Mac, iPhone and iPad, a user message whose text starts with `[capture …]` i
 ```mermaid
 flowchart TB
   subgraph App["Shepherd.app (holds the TCC grants)"]
-    HK["CaptureHotkey (Carbon)"] --> CS["CaptureSession (@Observable, main actor)"]
+    HK["CaptureHotkey (Carbon)"] --> CS["CaptureController (@Observable, main actor)"]
     CS --> OV["CaptureOverlay: NSPanel per screen + capsule"]
     CS --> RC["CaptureRecorder: SCStream → AVAssetWriter"]
-    CS --> EV["event log: clicks, ⇧, window changes"]
-    RC --> BU["CaptureBuilder (off main): keyframes, crop, ink, contact sheet, transcript"]
+    CS --> EV["CaptureEventLog: clicks, scrolls, front window, shortcuts"]
+    RC --> BU["CaptureBuilder (off main): keyframes, crop, ink, contact sheet"]
     EV --> BU
     BU --> RV["Review panel"] --> CM["Composer attachment / send"]
   end
   CM --> SS["SessionServer: existing prompt + images path"]
-  AG["agent bash: shepherd-capture zoom"] --> BU2["CaptureFrames (AVFoundation)"]
+  AG["agent bash: Shepherd capture frames / zoom / timeline"] --> BU2["CaptureCommand + CaptureVideo (AVFoundation)"]
 ```
 
-- **Logic with no UI** goes in a new target, `Sources/ShepherdCapture`: the manifest types, keyframe selection, crop, transcript-to-frame assignment, summary text, routing rank, contact-sheet layout, and the `zoom` and `frames` commands. It imports ScreenCaptureKit and AVFoundation only in files that record. The pure parts are unit-tested.
+- **Logic with no UI** lives beside the UI in `Sources/ShepherdApp/Capture/`, since the command runs from the app's own executable: the manifest and timeline (`CaptureCore`, `CaptureTimeline`), keyframe selection, crop, sheet layout and Keep rules (`CaptureKeyframes`), the recorder (`CaptureRecorder`), frame extraction and the builder (`CaptureVideo`), and the command (`CaptureCommand`). The summary text and the card parser are in `Sources/ShepherdRemote/CaptureText.swift`, shared with iOS. The pure parts are unit-tested; the command and the builder have an integration test on a movie written in the test.
 - **UI** goes in `Sources/ShepherdApp/Capture/`: hotkey, session, overlay, capsule, review panel and viewer, all built from ShepherdUI tokens. Ink takes its color from a ShepherdUI token (the boards draw it a deep orange; which token is settled in P1), and new glyphs (pen, pin, stop) become `SHGlyph` cases.
 - **No new remote or extension messages in v1.** A capture is a normal prompt with images. If Q2 adds a remote frame fetch, it gets the full contract: enum case, `Kind`, codec arms, round-trip row and `speaksFor`.
-- **Persisted settings** (enabled, hotkey, first-ranked rule, mic, language, retention) decode with defaults.
+- **Persisted settings** (enabled, hotkey, first-ranked rule, Keep, and in P3 mic and language) decode with defaults.
 - **The feature ships under Experiments, off by default.** Turning it off unregisters the hotkey and stops the clean-up timer.
 
 ## 5. Phases, one PR each into `nightly`
@@ -158,9 +173,10 @@ flowchart TB
 | # | Ships | Usable on its own as |
 | --- | --- | --- |
 | P1 | Experiment switch, hotkey, permissions sheet, overlay with ink and pins, capsule. Finishing takes **one screenshot** with the ink drawn on, then review and draft or send. iOS gets the capture card. | Annotated screenshots of any app, sent to a thread |
-| P2 | ScreenCaptureKit video, event log, keyframes, crop, contact sheet, `capture.json`, viewer, retention | Silent recordings boiled down to frames |
-| P3 | Microphone, `SpeechAnalyzer`, words per frame, flag words, Voice settings | The full Scrawl-style capture |
-| P4 | Localhost to thread routing, `shepherd-capture zoom` and `frames`, iOS frame pager, Fleet note | Agents that look closer on their own |
+| P2 | ScreenCaptureKit video, the timeline, keyframes, crop, contact sheet, `capture.json`, the `capture` command (`frames`, `zoom`, `timeline`, `inspect`), viewer, Keep | Silent recordings the agent can step through end to end, starting from key frames |
+| P3 | Microphone, `SpeechAnalyzer`, words per frame, flag words, phrase search over the transcript, Voice settings | The full Scrawl-style capture |
+| P4 | Localhost to thread routing, iOS frame pager, Fleet note | Captures routed to the right thread and readable everywhere |
+| Later | An optional "watch" pass that sends the video to a video model (Gemini) for a description. It sends the recording off the Mac, so it waits for the user's OK. | Agents that get a narrated summary as well |
 
 ## 6. Validation
 
@@ -173,7 +189,7 @@ flowchart TB
   - manifest decoding with missing fields
   - message image budget (4 images, 2 MB each)
 - **Integration:**
-  - `capture zoom` on a fixture `.mov` produces a sheet with the right cell times
+  - `capture frames` and `capture zoom` on a `.mov` the test writes produce the right count and times; the builder makes key frames, crops and the summary from it
   - a capture attachment sent through `SessionServer` arrives with its images and text
 - **Manual, Dev app**, because tests must never take focus or post input:
   - hotkey over a full-screen app and across two displays

@@ -23,26 +23,7 @@ struct CaptureInkLayer: View {
     let controller: CaptureController
 
     var body: some View {
-        let marks = controller.marks
-        let drawing = controller.drawing
-        Canvas { context, _ in
-            let ink = Color.sh.lantern
-            let style = StrokeStyle(lineWidth: AppLayout.captureInkWidth, lineCap: .round, lineJoin: .round)
-            for stroke in marks.strokes { context.stroke(Self.path(stroke.points), with: .color(ink), style: style) }
-            if drawing.count > 1, CaptureGesture.movedFar(drawing) {
-                context.stroke(Self.path(drawing), with: .color(ink), style: style)
-            }
-            for pin in marks.pins {
-                let d = AppLayout.capturePinDiameter
-                let rect = CGRect(x: pin.point.x - d / 2, y: pin.point.y - d / 2, width: d, height: d)
-                context.fill(Path(ellipseIn: rect), with: .color(ink))
-                context.stroke(Path(ellipseIn: rect), with: .color(Color.sh.bgRaised), lineWidth: d / 12)
-                context.draw(Text("\(pin.number)").font(.shSans(AppLayout.capturePinText, .semibold))
-                    .foregroundStyle(Color.sh.textOnLantern), at: pin.point)
-            }
-        }
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
+        CaptureInkCanvas(marks: controller.marks, drawing: controller.drawing)
     }
 
     static func path(_ points: [CGPoint]) -> Path {
@@ -321,6 +302,23 @@ struct CapturePermissionsCard: View {
     }
 }
 
+// MARK: Finishing
+
+/// Between Finish and the review: the recording is closed and its key frames are being made.
+struct CaptureFinishingNote: View {
+    var onSize: (CGSize) -> Void = { _ in }
+
+    var body: some View {
+        SHBusyLabel("Making key frames", font: .sh(.ui))
+            .padding(.horizontal, SH.Space.xl)
+            .frame(height: AppLayout.captureCapsuleHeight)
+            .background(Color.sh.bgRaised, in: Capsule())
+            .shPopover(radius: AppLayout.captureCapsuleHeight / 2)
+            .accessibilityLabel("Making key frames from the recording")
+            .captureSized(onSize)
+    }
+}
+
 // MARK: A failed finish
 
 struct CaptureFailureNote: View {
@@ -350,11 +348,14 @@ struct CaptureFailureNote: View {
 struct CaptureReviewPanel: View {
     let controller: CaptureController
     @Bindable var model: CaptureReviewModel
+    /// The card's tallest (`CapturePanels.reviewMaxHeight`).
+    var maxHeight: CGFloat = .infinity
     var onSize: (CGSize) -> Void = { _ in }
 
     var body: some View {
         CaptureReviewCard(model: model, sendNowChord: controller.keys.chord(for: .alternateSend),
-                          discard: controller.discard, sendNow: controller.sendNow, addToDraft: controller.addToDraft)
+                          discard: controller.discard, sendNow: controller.sendNow, addToDraft: controller.addToDraft,
+                          play: controller.openViewer, maxHeight: maxHeight)
             .captureSized(onSize)
     }
 }
@@ -365,19 +366,63 @@ struct CaptureReviewCard: View {
     var discard: () -> Void = {}
     var sendNow: () -> Void = {}
     var addToDraft: () -> Void = {}
+    /// ▶: the recording in the viewer.
+    var play: () -> Void = {}
     /// Opens the thread menu at once (the CaptureDestination preview).
     var menuOpen = false
+    /// The tallest the card may be (its screen's visible height, less the panel's margins): past
+    /// it the frames, lines and note scroll and the buttons stay in view.
+    var maxHeight: CGFloat = .infinity
     @State private var picking = false
+    @State private var contentHeight: CGFloat = 0
+    @State private var actionsHeight: CGFloat = 0
     @FocusState private var noteFocused: Bool
+
+    /// How tall the scrolling part may be: all of its content when that fits.
+    static func scrollHeight(content: CGFloat, actions: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        let room = maxHeight - SH.Space.xl * 2 - SH.Space.l - actions
+        return max(0, min(content, room))
+    }
 
     var body: some View {
         let sh = Color.sh
         VStack(alignment: .leading, spacing: SH.Space.l) {
+            // The content sits `xs` inside the scroll's clip, and the clip `xs` outside the card's
+            // padding, so the note's focus ring is never cut.
+            ScrollView {
+                content
+                    .padding(SH.Space.xs)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .frame(height: Self.scrollHeight(content: contentHeight, actions: actionsHeight, maxHeight: maxHeight + SH.Space.xs * 2))
+            .padding(-SH.Space.xs)
+            actions
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { actionsHeight = $0 }
+        }
+        .padding(SH.Space.xl)
+        .frame(width: AppLayout.captureReviewWidth)
+        .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xxl))
+        .shPopover(radius: SH.Radius.xxl)
+        .onAppear {
+            noteFocused = true
+            if menuOpen { picking = true }
+        }
+    }
+
+    /// Everything above the buttons: the header, the frames and their lines, the note, the thread.
+    private var content: some View {
+        let sh = Color.sh
+        return VStack(alignment: .leading, spacing: SH.Space.l) {
             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                     Text("Capture").font(.sh(.title)).foregroundStyle(sh.textPrimary)
                     Text(model.meta).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
                     Spacer(minLength: SH.Space.m)
+                    Button(action: play) { Image(systemName: "play.fill") }
+                        .buttonStyle(.shIcon)
+                        .accessibilityLabel("Play the recording")
+                        .help("Play the recording")
                     Button(action: discard) { Image(systemName: "xmark") }
                         .buttonStyle(.shIcon)
                         .accessibilityLabel("Discard the capture")
@@ -385,11 +430,8 @@ struct CaptureReviewCard: View {
                 }
                 Text(model.source).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
             }
-            frame
-            HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
-                Text("#1 " + model.frameTime).font(.sh(.mono)).foregroundStyle(sh.textTertiary)
-                Text(model.frameLine).font(.sh(.ui)).foregroundStyle(sh.textPrimary)
-            }
+            frames
+            lines
             VStack(alignment: .leading, spacing: SH.Space.s) {
                 Text("Note for the agent").font(.sh(.caption)).foregroundStyle(sh.textSecondary)
                 TextField("What to look at, what you expected", text: $model.note, axis: .vertical)
@@ -406,7 +448,13 @@ struct CaptureReviewCard: View {
             if let error = model.error {
                 Text(error).font(.sh(.caption)).foregroundStyle(sh.failed).fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: SH.Space.m) {
+        }
+    }
+
+    /// Discard, Send now and Add to draft: always in view.
+    private var actions: some View {
+        let sh = Color.sh
+        return HStack(spacing: SH.Space.m) {
                 Button(action: discard) {
                     HStack(spacing: SH.Space.s) {
                         Text("Discard")
@@ -425,31 +473,56 @@ struct CaptureReviewCard: View {
                     .clipShape(Capsule())
                     .keyboardShortcut(.defaultAction)
                     .disabled(!model.canSend)
-            }
-        }
-        .padding(SH.Space.xl)
-        .frame(width: AppLayout.captureReviewWidth)
-        .background(sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xxl))
-        .shPopover(radius: SH.Radius.xxl)
-        .onAppear {
-            noteFocused = true
-            if menuOpen { picking = true }
         }
     }
 
-    /// The one frame, its marks drawn in, with its number and time.
-    private var frame: some View {
-        let sh = Color.sh
-        let image = model.result.frame
-        return Image(decorative: image, scale: 1)
-            .resizable()
-            .aspectRatio(contentMode: .fit)
-            .frame(maxWidth: .infinity, maxHeight: AppLayout.captureReviewFrameHeight)
-            .clipShape(RoundedRectangle(cornerRadius: SH.Radius.m))
-            .shBorder(sh.lineSubtle, radius: SH.Radius.m)
-            .overlay(alignment: .topLeading) { chip("#1").padding(SH.Space.s) }
-            .overlay(alignment: .bottomTrailing) { chip(model.frameTime).padding(SH.Space.s) }
-            .accessibilityLabel("The captured frame, \(model.frameLine)")
+    /// The key frames in a grid (CaptureReview), each with its number and time, as the agent sees them.
+    private var frames: some View {
+        let lines = model.frameLines
+        let thumbnails = model.result.thumbnails
+        let columns = Array(repeating: GridItem(.flexible(), spacing: SH.Space.m), count: min(3, max(1, thumbnails.count)))
+        return LazyVGrid(columns: columns, spacing: SH.Space.m) {
+            ForEach(Array(thumbnails.enumerated()), id: \.offset) { index, image in
+                let line = index < lines.count ? lines[index] : nil
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: AppLayout.captureReviewThumbHeight)
+                    .background(Color.sh.bgSunken)
+                    .clipShape(RoundedRectangle(cornerRadius: SH.Radius.m))
+                    .shBorder(Color.sh.lineSubtle, radius: SH.Radius.m)
+                    .overlay(alignment: .topLeading) { chip("#\(line?.number ?? index + 1)").padding(SH.Space.xs) }
+                    .overlay(alignment: .bottomTrailing) { chip(CaptureSummary.clock(line?.at ?? 0)).padding(SH.Space.xs) }
+                    .accessibilityElement()
+                    .accessibilityLabel("Frame \(line?.number ?? index + 1) at \(CaptureSummary.clock(line?.at ?? 0)). \(line?.text ?? "")")
+            }
+        }
+    }
+
+    /// One line per key frame: its number and time, then what happened on it. Past a handful it scrolls.
+    @ViewBuilder private var lines: some View {
+        let list = VStack(alignment: .leading, spacing: SH.Space.s) {
+            ForEach(model.frameLines) { line in
+                HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
+                    Text(line.label)
+                        .font(.sh(.ui))
+                        .monospacedDigit()
+                        .foregroundStyle(Color.sh.textTertiary)
+                        .frame(width: AppLayout.captureLineLabelWidth, alignment: .leading)
+                    Text(line.text).font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        if model.frameLines.count > AppLayout.captureReviewLinesUnscrolled {
+            ScrollView { list }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: AppLayout.captureReviewLinesHeight)
+        } else {
+            list
+        }
     }
 
     private func chip(_ text: String) -> some View {

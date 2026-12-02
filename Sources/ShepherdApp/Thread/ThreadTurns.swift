@@ -143,7 +143,8 @@ struct UserTurn: View, Equatable {
     }
 }
 
-/// A capture's head in its bubble (CaptureThread): the contact sheet, which opens in the viewer, then
+/// A capture's head in its bubble (CaptureThread): the contact sheet, which opens the capture viewer
+/// on the Mac that recorded it (else the image viewer), then
 /// "▶ Capture 0:14 · 1 frame · 2 marks". The note is the bubble's text.
 struct CaptureCardHead: View {
     let capture: NativeCaptureCard
@@ -158,8 +159,13 @@ struct CaptureCardHead: View {
                                  size: SHThreadImageMetrics.box(width: sheet.width, height: sheet.height,
                                                                 widest: AppLayout.captureCardWidest, tallest: AppLayout.captureCardTallest),
                                  radius: SH.Radius.l) {
-                    view(ThreadImageSet(refs: refs, names: refs.indices.map { $0 == 0 ? "Contact sheet" : "Frame \($0)" },
-                                        origin: "Capture"), 0)
+                    // Recorded on this Mac and still here: the viewer, with the video and timeline. Else the images.
+                    if let folder = capture.folderPath(), CaptureViewerWindow.canOpen(folder) {
+                        CaptureViewerWindow.open(folder: URL(fileURLWithPath: folder), overPanels: false)
+                    } else {
+                        view(ThreadImageSet(refs: refs, names: refs.indices.map { $0 == 0 ? "Contact sheet" : "Frame \($0)" },
+                                            origin: "Capture"), 0)
+                    }
                 }
                 // The picture sits 8pt from the bubble's edges, as a sent image does.
                 .padding(.top, -SHThreadImageMetrics.sentInset.top)

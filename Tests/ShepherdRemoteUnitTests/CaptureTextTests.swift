@@ -15,7 +15,7 @@ struct CaptureTextTests {
     @Test func summaryTextIsExact() {
         #expect(Self.summary.text == """
             [capture 0:14 · Browser “Checkout · acme-web” · ~/captures/7f3a.capture]
-            Look at the contact sheet before changing anything: the marks and words only make sense on the images.
+            Look at the contact sheet first: the marks and clicks only make sense on the images.
             - #1 (0:14) ✎① pin 1 pin 2
 
             Only on the narrow window. Wide is fine.
@@ -27,9 +27,59 @@ struct CaptureTextTests {
                                   frames: [.init(number: 1, at: 75)], note: " ")
         #expect(bare.text == """
             [capture 1:15 · Screen · /tmp/a.capture]
-            Look at the contact sheet before changing anything: the marks and words only make sense on the images.
+            Look at the contact sheet first: the marks and clicks only make sense on the images.
             - #1 (1:15)
             """)
+    }
+
+    /// A recording's block: tags, the crop, the timeline (capped), and the command lines with the
+    /// executable and folder quoted for the shell.
+    @Test func aRecordingNamesItsTimelineAndTheCommand() {
+        let summary = CaptureSummary(
+            duration: 33.4, app: "Browser", window: "Checkout · acme-web", folder: "~/captures/7f3a.capture",
+            frames: [.init(number: 1, at: 0),
+                     .init(number: 2, at: 7.2, tags: ["clicked “Apply”"]),
+                     .init(number: 3, at: 10.1, strokes: 1, firstStroke: 1, pins: [1]),
+                     .init(number: 4, at: 18, strokes: 1, firstStroke: 2)],
+            note: "Only on the narrow window.",
+            cropped: "where you clicked and drew in Browser",
+            timeline: ["0:00 Browser “Checkout · acme-web” in front", "0:07 clicked “Apply”", "0:09 drew ✎①"], moreEvents: 2,
+            commands: .init(executable: "/Applications/Shepherd Nightly.app/Contents/MacOS/Shepherd", folder: "/Users/rosa/it's/7f3a.capture",
+                            from: 8.1, to: 12.1, at: 10.1, mark: 3))
+        #expect(summary.text == """
+            [capture 0:33 · Browser “Checkout · acme-web” · ~/captures/7f3a.capture]
+            Look at the contact sheet first: the marks and clicks only make sense on the images.
+            Cropped to: where you clicked and drew in Browser (full frames in frames-full/)
+            - #1 (0:00)
+            - #2 (0:07) [clicked “Apply”]
+            - #3 (0:10) ✎① pin 1
+            - #4 (0:18) ✎②
+            Timeline:
+            0:00 Browser “Checkout · acme-web” in front
+            0:07 clicked “Apply”
+            0:09 drew ✎①
+            … 2 more (run timeline for all)
+            Key frames are only a first look. The whole recording is on disk; step through any part of it frame by frame, \
+            above all where something moves or changes between key frames:
+            '/Applications/Shepherd Nightly.app/Contents/MacOS/Shepherd' capture frames '/Users/rosa/it'\\''s/7f3a.capture' \
+            --from 0:08 --to 0:12 --fps 8
+            '/Applications/Shepherd Nightly.app/Contents/MacOS/Shepherd' capture zoom '/Users/rosa/it'\\''s/7f3a.capture' \
+            --at 0:10 --span 2 --frames 12
+            # zoom also takes --at "a phrase from the timeline", or --mark 3 for key frame #3
+            '/Applications/Shepherd Nightly.app/Contents/MacOS/Shepherd' capture timeline '/Users/rosa/it'\\''s/7f3a.capture'
+            Each prints the images' paths with their times and what happened then; read the images it names.
+
+            Only on the narrow window.
+            """)
+        // Still a card: four frames, three marks (the timeline's ✎ is not counted), the note, the folder.
+        let card = NativeCaptureCard.parse(summary.text)
+        #expect(card == NativeCaptureCard(duration: "0:33", frames: 4, marks: 3, note: "Only on the narrow window.",
+                                          folder: "~/captures/7f3a.capture"))
+        #expect(card?.folderPath(home: "/Users/rosa") == "/Users/rosa/captures/7f3a.capture")
+        // Every line that names the executable is a whole shell command: nothing unquoted after its options.
+        for line in summary.text.split(separator: "\n") where line.hasPrefix("'/Applications") {
+            #expect(!line.contains("(") && !line.hasSuffix(")"), "\(line)")
+        }
     }
 
     @Test func clockAndHome() {
@@ -39,11 +89,14 @@ struct CaptureTextTests {
         #expect(CaptureSummary.abbreviate("/Users/rosa/Library/x.capture", home: "/Users/rosa") == "~/Library/x.capture")
         #expect(CaptureSummary.abbreviate("/Users/rosalind/x", home: "/Users/rosa") == "/Users/rosalind/x")
         #expect(CaptureSummary.circled(2) == "②")
+        #expect(CaptureSummary.preciseClock(65.257) == "1:05.26")
+        #expect(CaptureSummary.shellQuoted("a b'c") == #"'a b'\''c'"#)
     }
 
     @Test func aCaptureReadsBackAsACard() throws {
         let card = try #require(NativeCaptureCard.parse(Self.summary.text))
-        #expect(card == NativeCaptureCard(duration: "0:14", frames: 1, marks: 3, note: "Only on the narrow window. Wide is fine."))
+        #expect(card == NativeCaptureCard(duration: "0:14", frames: 1, marks: 3, note: "Only on the narrow window. Wide is fine.",
+                                          folder: "~/captures/7f3a.capture"))
         #expect(card.meta == "1 frame · 3 marks")
         #expect(card.shortMeta == "1 frame")
         let unmarked = try #require(NativeCaptureCard.parse(CaptureSummary(duration: 3, app: nil, window: nil, folder: "/f",

@@ -139,11 +139,13 @@ enum CarbonKeyCode {
 }
 
 /// Esc and ⌘Z while recording, from a key event tap: only with Accessibility. The two keys are
-/// taken (the app underneath never sees them); every other key passes.
+/// taken (the app underneath never sees them); every other key passes. A chord with ⌘ or ⌃ is
+/// also told to `onShortcut` for the timeline; plain typing never is (`CaptureKeyName`).
 @MainActor
 final class CaptureKeyTap {
     var onEscape: (() -> Void)?
     var onUndo: (() -> Void)?
+    var onShortcut: ((String) -> Void)?
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
 
@@ -168,6 +170,10 @@ final class CaptureKeyTap {
             if code == Int64(kVK_ANSI_Z), mods == .maskCommand {
                 MainActor.assumeIsolated { keyTap.onUndo?() }
                 return nil
+            }
+            if let name = CaptureKeyName.name(keyCode: Int(code), command: mods.contains(.maskCommand), shift: mods.contains(.maskShift),
+                                              option: mods.contains(.maskAlternate), control: mods.contains(.maskControl)) {
+                MainActor.assumeIsolated { keyTap.onShortcut?(name) }
             }
             return Unmanaged.passUnretained(event)
         }, userInfo: context) else { return }

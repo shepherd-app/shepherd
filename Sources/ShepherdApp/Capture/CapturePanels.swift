@@ -68,6 +68,7 @@ final class CapturePanels {
     private var capsule: CapturePanel?
     private var review: CapturePanel?
     private var failure: CapturePanel?
+    private var finishing: CapturePanel?
     private var screen: NSScreen?
 
     init(controller: CaptureController) {
@@ -106,17 +107,30 @@ final class CapturePanels {
     }
 
     func showReview(_ model: CaptureReviewModel, on screen: NSScreen) {
+        closeFinishing()
         closeReview()
-        let view = CaptureReviewPanel(controller: controller, model: model) { [weak self] size in self?.resize(self?.review, to: size) }
+        let maxHeight = Self.reviewMaxHeight(visibleHeight: screen.visibleFrame.height)
+        let view = CaptureReviewPanel(controller: controller, model: model, maxHeight: maxHeight) { [weak self] size in
+            self?.resize(self?.review, to: size)
+        }
         let panel = present(view, on: screen, takesKeys: true)
         panel.makeKeyAndOrderFront(nil)
         review = panel
     }
 
     func showFailure(on screen: NSScreen) {
+        closeFinishing()
         closeFailure()
         let view = CaptureFailureNote(controller: controller) { [weak self] size in self?.resize(self?.failure, to: size) }
         failure = present(view, on: screen, takesKeys: false)
+    }
+
+    func showFinishing(on screen: NSScreen) {
+        closeFinishing()
+        let view = CaptureFinishingNote { [weak self] size in self?.resize(self?.finishing, to: size) }
+        finishing = present(view, on: screen, takesKeys: false)
+        NSAccessibility.post(element: finishing as Any, notification: .announcementRequested,
+                             userInfo: [.announcement: "Making key frames", .priority: NSAccessibilityPriorityLevel.medium.rawValue])
     }
 
     func focusReview() { review?.makeKeyAndOrderFront(nil) }
@@ -137,6 +151,7 @@ final class CapturePanels {
     func closePermissions() { permissions?.orderOut(nil); permissions = nil }
     func closeReview() { review?.orderOut(nil); review = nil }
     func closeFailure() { failure?.orderOut(nil); failure = nil }
+    func closeFinishing() { finishing?.orderOut(nil); finishing = nil }
 
     func closeRecording() {
         overlay?.orderOut(nil)
@@ -150,6 +165,7 @@ final class CapturePanels {
         closeRecording()
         closeReview()
         closeFailure()
+        closeFinishing()
     }
 
     // MARK: Placing
@@ -170,11 +186,22 @@ final class CapturePanels {
         if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
 
+    /// The review card's tallest: the visible height less the inset at the top, the same at the
+    /// bottom, and the room `captureSized` leaves around the card for its shadow.
+    static func reviewMaxHeight(visibleHeight: CGFloat) -> CGFloat {
+        max(0, visibleHeight - AppLayout.captureTopInset * 2 - SH.Space.xl * 2)
+    }
+
     /// Centered at the top of `screen`, just under the menu bar.
     static func frame(for size: CGSize, on screen: NSScreen) -> NSRect {
-        let visible = screen.visibleFrame
-        return NSRect(x: (screen.frame.midX - size.width / 2).rounded(),
-                      y: (visible.maxY - AppLayout.captureTopInset - size.height).rounded(),
-                      width: size.width.rounded(.up), height: size.height.rounded(.up))
+        frame(for: size, screen: screen.frame, visible: screen.visibleFrame)
+    }
+
+    /// Centered at the top of the visible frame, just under the menu bar, never taller than it nor
+    /// below its bottom.
+    static func frame(for size: CGSize, screen: CGRect, visible: CGRect) -> NSRect {
+        let height = min(size.height.rounded(.up), visible.height)
+        let y = max(visible.minY, (visible.maxY - AppLayout.captureTopInset - height).rounded())
+        return NSRect(x: (screen.midX - size.width / 2).rounded(), y: y, width: size.width.rounded(.up), height: height)
     }
 }
