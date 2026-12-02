@@ -24,7 +24,7 @@ Mac schemes:
 | `Shepherd (Prod)` | Release | Shepherd | `~/Library/Application Support/Shepherd` |
 | `Shepherd (Nightly)` | Nightly | Shepherd Nightly | `~/Library/Application Support/Shepherd Nightly` |
 
-Dev's Run, Profile, and Archive actions all use Debug and its isolated identity. Use the Prod
+Dev's Run, Profile, and Archive actions all use Debug and a separate app identity. Its default data persists across runs; this scheme is not a disposable verification environment. Use the Prod
 or Nightly scheme to archive a shipping build. Dev profiling is unoptimized until a separately
 isolated optimized configuration is introduced.
 
