@@ -274,30 +274,39 @@ struct ImageViewerOverlay: View {
     }
 }
 
-/// A Mermaid diagram open over the window, in the image viewer; a click on the scrim, the close button or Esc closes it.
+/// A Mermaid diagram or an agent's page open over the window, in the image viewer; a click on the scrim, the close button
+/// or Esc closes it.
 struct DiagramViewerOverlay: View {
     var vm: ShepherdViewModel
     @FocusState private var focused: Bool
 
+    private var open: Bool { vm.diagramViewer != nil || vm.diagramPresentation.page != nil }
+
+    private var escape: some View {
+        Color.clear
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
+            .onAppear { focused = true }
+            .onKeyPress(.escape) { close(); return .handled }
+            .accessibilityHidden(true)
+    }
+
+    private func close() {
+        vm.diagramViewer = nil
+        vm.diagramPresentation.page = nil
+    }
+
     var body: some View {
         ZStack {
             if let source = vm.diagramViewer {
-                SHMermaidViewer(source) { vm.diagramViewer = nil }
-                    .id(source)
-                    .background {
-                        Color.clear
-                            .focusable()
-                            .focusEffectDisabled()
-                            .focused($focused)
-                            .onAppear { focused = true }
-                            .onKeyPress(.escape) { vm.diagramViewer = nil; return .handled }
-                            .accessibilityHidden(true)
-                    }
-                    .shTransition(.overlay)
+                SHMermaidViewer(source, close: close).id(source).background { escape }.shTransition(.overlay)
+            } else if let page = vm.diagramPresentation.page {
+                SHHTMLViewer(page, close: close).id(page).background { escape }.shTransition(.overlay)
             }
         }
-        .allowsHitTesting(vm.diagramViewer != nil)
-        .shAnimation(.overlay, value: vm.diagramViewer != nil)
+        .allowsHitTesting(open)
+        .shAnimation(.overlay, value: open)
     }
 }
 
