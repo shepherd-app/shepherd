@@ -71,6 +71,23 @@ struct QuestionDockTests {
         #expect(!NativeQuestionPrompt(dialog: Self.select).hasPictures)
     }
 
+    /// AskPics, AskPicsPhone: a question with pictures arrives with its recommended option picked, so Answer is ready;
+    /// one with no recommended option, and every question without pictures, arrives with nothing picked.
+    @Test func aPictureQuestionArrivesWithItsRecommendedOptionPicked() {
+        let options = ["Words in the box\nThey appear as you talk", "Floating pill (Recommended)\nThey wait in a pill"]
+        let pictured = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "p", kind: .input, title: "Which?", options: options,
+                                                                       placeholder: "Say anything", pictures: [NativeQuestionPicture(option: 1)]))
+        let picks = NativeQuestionPicks(pictured)
+        #expect(picks.picked == 2 && picks.text.isEmpty)
+        #expect(pictured.answer(picks) == .option(pictured.options[1]))
+        let none = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "n", kind: .input, title: "Which?", options: ["A", "B", "C"],
+                                                                   placeholder: "Say anything", pictures: [NativeQuestionPicture(option: 1)]))
+        #expect(NativeQuestionPicks(none).picked == nil)
+        let plain = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "q", kind: .input, title: "Which?", options: options, placeholder: "Say anything"))
+        #expect(NativeQuestionPicks(plain).picked == nil, "a question without pictures is never preselected")
+        #expect(NativeQuestionPicks(NativeQuestionPrompt(dialog: Self.select)).picked == nil)
+    }
+
     /// QuestionAnswered: a picked option is kept in the thread's record as its name, as a select's is shown, never as the
     /// text the dock offered it as; the person's own words are kept as typed.
     @Test func aPickedOptionIsRecordedAsItsNameAndTypedWordsAsTyped() {

@@ -17,7 +17,8 @@ extension ThreadPreviewTests {
     @Test func questionPicturesPicking() async throws {
         let (prompt, pictures) = QuestionPictureFixtures.prompt()
         try await Preview.render("question-pictures", size: CGSize(width: 1184, height: 420)) {
-            QuestionDock(prompt: prompt, enabled: true, hidden: false, focused: false, picks: NativeQuestionPicks(picked: 1),
+            // As it opens: the recommended option picked.
+            QuestionDock(prompt: prompt, enabled: true, hidden: false, focused: false,
                          pictures: pictures, answer: { _ in }, setHidden: { _ in })
                 .frame(width: 718)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -54,7 +55,8 @@ extension ThreadPreviewTests {
         }
     }
 
-    /// Edge states: pictures still being drawn and one that couldn't be (nothing picked yet), and five options that scroll.
+    /// Edge states: pictures still being drawn and one that couldn't be (the recommended one picked as it opens), and five
+    /// options that scroll.
     @Test func questionPicturesStates() async throws {
         let (drawing, drawingPictures) = QuestionPictureFixtures.prompt(drawn: [1], failed: [3])
         let (many, manyPictures) = QuestionPictureFixtures.prompt(count: 5)

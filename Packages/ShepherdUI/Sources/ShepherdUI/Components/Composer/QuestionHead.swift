@@ -39,9 +39,14 @@ public struct SHQuestionHead: View {
     let question: String
     let hideHelp: String
     let hide: () -> Void
+    /// The Mac head's inset in the card: the board's own, or a picture question's (AskPics), flush with its cards.
+    let leading: CGFloat?
 
-    /// `hideHelp`: Hide the question's tooltip, with its key when it has one.
-    public init(count: Int = 1, question: String, hideHelp: String = "Hide the question", hide: @escaping () -> Void) {
+    /// `hideHelp`: Hide the question's tooltip, with its key when it has one. `leading`: the Mac head's leading inset
+    /// when it is not the dock's usual one.
+    public init(count: Int = 1, question: String, hideHelp: String = "Hide the question", leading: CGFloat? = nil,
+                hide: @escaping () -> Void) {
+        self.leading = leading
         self.count = count
         self.question = question
         self.hideHelp = hideHelp
@@ -63,6 +68,7 @@ public struct SHQuestionHead: View {
                 .accessibilityLabel("Hide the question")
         }
         .padding(B.headInset)
+        .padding(.leading, leading.map { $0 - B.headInset.leading } ?? 0)
         .accessibilityElement(children: .contain)
         #else
         HStack(alignment: .top, spacing: SHQuestionHeadMetrics.spacing) {

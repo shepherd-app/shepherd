@@ -156,9 +156,10 @@ public struct NativeQuestionPicks: Equatable, Sendable {
         self.text = text
     }
 
-    /// Nothing picked, the open question's field holding what the asker put there.
+    /// Nothing picked, the open question's field holding what the asker put there; a question with pictures
+    /// arrives with its recommended option picked (AskPics, AskPicsPhone), so Answer takes it at once.
     public init(_ prompt: NativeQuestionPrompt) {
-        self.init(text: prompt.prefill)
+        self.init(picked: prompt.hasPictures ? prompt.options.first(where: \.recommended)?.number : nil, text: prompt.prefill)
     }
 }
 

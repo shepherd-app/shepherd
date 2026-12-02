@@ -281,7 +281,8 @@ public struct SHQuestionDock: View {
     @ViewBuilder private var dockContent: some View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 0) {
-            SHQuestionHead(count: content.count, question: content.question, hideHelp: "Hide the question (\(keys.hide))", hide: hide)
+            SHQuestionHead(count: content.count, question: content.question, hideHelp: "Hide the question (\(keys.hide))",
+                           leading: content.hasPictures ? SHQuestionPictureMetrics.macInset : nil, hide: hide)
             if let details = content.details {
                 SHQuestionDetails(details).padding(SHQuestionBoardMetrics.headInset).padding(.top, SH.Space.s)
             }

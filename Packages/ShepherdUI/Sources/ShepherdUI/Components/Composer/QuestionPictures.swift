@@ -21,6 +21,9 @@ public enum SHQuestionPicture {
 }
 
 public enum SHQuestionPictureMetrics {
+    /// Mac: a picture question's headline and cards sit 4pt inside the card's 8pt padding (12pt from its edge), as AskPics
+    /// draws them; a question without pictures keeps the dock's usual inset.
+    public static let macInset: CGFloat = SH.Space.xs
     /// Mac cards: the picture 110pt tall, cards 8pt apart, the label 10pt in, a 2pt ink line once picked.
     public static let cardPicture: CGFloat = 110
     public static let cardSpacing: CGFloat = SH.Space.m
@@ -79,7 +82,7 @@ public struct SHQuestionPictureCard: View {
         let shape = RoundedRectangle(cornerRadius: Self.radius)
         Button(action: pick) {
             VStack(alignment: .leading, spacing: 0) {
-                // The picture fills its box from its top-leading corner, as the boards draw it: no bands.
+                // The picture fills its box around its centre, as the boards draw it: no bands.
                 SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
                     .frame(maxWidth: .infinity)
                     .frame(height: Self.pictureHeight)
@@ -202,7 +205,7 @@ struct SHQuestionPictureField: View {
     let hasPicture: Bool
     /// Where a picture shorter than the field sits (full screen: at the top, as the board draws it).
     var alignment: Alignment = .center
-    /// The picture fills the field from its top-leading corner (cut at the far edges) instead of fitting it.
+    /// The picture fills the field from its centre (cut evenly at the edges, as the boards draw it) instead of fitting it.
     var fill = false
 
     var body: some View {
@@ -212,7 +215,7 @@ struct SHQuestionPictureField: View {
             switch picture {
             case .picture(let image, _)? where fill:
                 Color.clear
-                    .overlay(alignment: .topLeading) { image.resizable().interpolation(.high).scaledToFill() }
+                    .overlay { image.resizable().interpolation(.high).scaledToFill() }
                     .clipped()
                     .accessibilityHidden(true)
             case .picture(let image, _)?:
@@ -296,14 +299,13 @@ public struct SHQuestionPictureRow: View {
 // MARK: The Mac's closer look
 
 /// AskPicsCloser: a row of tabs (key and name, the one in view outlined) with Open whole board and Back on
-/// the right, the large picture (a click picks it), and the option's description.
+/// the right, the large picture, and the option's description. Tabs switch the picture; nothing here picks.
 struct SHQuestionPictureCloser: View {
     let options: [SHQuestionDockOption]
     let pictures: [Int: SHQuestionPicture]
     let looking: Int
     let picked: Int?
     let view: (Int) -> Void
-    let pick: (Int) -> Void
     let openBoard: ((Int) -> Void)?
     let back: () -> Void
     /// The room across, measured: the picture's box takes the picture's shape within it.
@@ -342,20 +344,18 @@ struct SHQuestionPictureCloser: View {
                     .buttonStyle(.sh(.ghost, size: .s))
                     .help("Back to the options")
             }
-            Button { pick(option.number) } label: {
-                let picture = pictures[option.number]
-                let box = Self.box(width: width, aspect: picture?.aspect)
-                SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
-                    .frame(width: box.width, height: box.height)
-                    .clipShape(shape)
-                    .shBorder(sh.lineSubtle, in: shape)
-                    .contentShape(shape)
-            }
-            .buttonStyle(.plain)
-            .frame(maxWidth: .infinity)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
-            .help("Pick \(option.title) (\(option.number))")
-            .accessibilityLabel("Pick \(option.title)")
+            // A picture to look at: the number keys, the cards (after Back) and Answer pick.
+            let picture = pictures[option.number]
+            let box = Self.box(width: width, aspect: picture?.aspect)
+            SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture, fill: true)
+                .frame(width: box.width, height: box.height)
+                .clipShape(shape)
+                .shBorder(sh.lineSubtle, in: shape)
+                .frame(maxWidth: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Picture of \(option.title)")
+                .accessibilityAddTraits(.isImage)
             if let detail = option.detail {
                 Text(detail).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -389,13 +389,12 @@ struct SHQuestionPictureCloser: View {
 extension SHQuestionDock {
     /// The options as cards (AskPics), or one of them closer (AskPicsCloser); then Something else….
     @ViewBuilder var pictureChoice: some View {
-        let inset = SHQuestionBoardMetrics.headInset.leading
+        let inset = SHQuestionPictureMetrics.macInset
         VStack(alignment: .leading, spacing: SH.Space.s) {
             Group {
                 if let looking = selection.looking, content.options.contains(where: { $0.number == looking }) {
                     SHQuestionPictureCloser(options: content.options, pictures: pictures, looking: looking, picked: selection.picked,
                                             view: { selection.looking = $0 },
-                                            pick: { number in if enabled { selection.picked = number } },
                                             openBoard: openBoard, back: { selection.looking = nil })
                 } else {
                     SHQuestionPictureRow(options: content.options, pictures: pictures, picked: selection.picked,
@@ -424,10 +423,13 @@ public struct SHQuestionPictureCarousel: View {
     let wide: Bool
     let pick: (Int) -> Void
     let look: (Int) -> Void
+    /// The row's frame reaches the sheet's edges; the first card starts `margin` in, and the rest are cut at the edge.
+    let margin: CGFloat
     @State private var page: Int?
 
-    public init(options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], picked: Int?, wide: Bool,
+    public init(options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], picked: Int?, wide: Bool, margin: CGFloat = 0,
                 pick: @escaping (Int) -> Void, look: @escaping (Int) -> Void) {
+        self.margin = margin
         self.options = options
         self.pictures = pictures
         self.picked = picked
@@ -447,7 +449,7 @@ public struct SHQuestionPictureCarousel: View {
                         ForEach(options) { option in
                             SHQuestionPictureCard(option, picture: pictures[option.number], picked: picked == option.number,
                                                   pick: { pick(option.number) }, look: { look(option.number) })
-                                .containerRelativeFrame(.horizontal) { width, _ in width * M.touchCardShare }
+                                .containerRelativeFrame(.horizontal) { width, _ in (width - margin) * M.touchCardShare }
                                 .frame(maxHeight: .infinity)
                                 .id(option.number)
                         }
@@ -458,7 +460,7 @@ public struct SHQuestionPictureCarousel: View {
                 .scrollTargetBehavior(.viewAligned)
                 .scrollPosition(id: $page)
                 .scrollIndicators(.hidden)
-                .scrollClipDisabled()
+                .contentMargins(.horizontal, margin, for: .scrollContent)
                 dots
             }
         }

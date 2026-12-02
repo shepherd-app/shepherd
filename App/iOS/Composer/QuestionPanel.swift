@@ -39,9 +39,12 @@ struct QuestionPanel: View {
 
     var body: some View {
         let sh = Color.sh
-        SHQuestionCard(count: count, question: prompt.question, hide: hide) {
+        // A picture question's sheet has no hide chevron (AskPicsPhone).
+        SHQuestionCard(count: count, question: prompt.question, hide: prompt.hasPictures ? nil : hide) {
             // The details and answers scroll inside a panel too tall for the screen (long
-            // details, a large text size); Answer stays in reach under them.
+            // details, a large text size); Answer stays in reach under them. A picture question with nothing
+            // more to say goes straight from its headline to its cards (AskPicsPhone).
+            if !prompt.hasPictures || prompt.details != nil || prompt.message != nil || notice != nil {
             VStack(alignment: .leading, spacing: SH.Space.xs) {
                 if let details = prompt.details { SHQuestionDetails(details, maxHeight: nil).padding(.horizontal, SHTouchQuestionMetrics.headInset) }
                 if let message = prompt.message {
@@ -54,12 +57,14 @@ struct QuestionPanel: View {
                         .padding(.horizontal, SHTouchQuestionMetrics.headInset)
                 }
                 choices.disabled(!enabled || prompt.blocked != nil)
-                if let notice = prompt.blocked ?? (prompt.mayTimeOut ? QuestionPanel.timeoutNotice : nil) {
+                if let notice {
                     Text(notice).font(.sh(.caption)).foregroundStyle(sh.textTertiary).padding(.horizontal, SHTouchQuestionMetrics.headInset)
                 }
             }
             .fittedScroll(maxHeight: maxHeight * MobileLayout.questionScrollShare)
+            }
             if prompt.hasPictures {
+                pictureCards
                 pictureFooter
             } else if prompt.showsAnswer {
                 buttons
@@ -110,6 +115,22 @@ struct QuestionPanel: View {
         picks = NativeQuestionPicks.exclusive(picks, next)
     }
 
+    /// AskPicsPhone: cards to swipe, running to the sheet's edge where the next one is cut; on iPad with room, the Mac's row.
+    @ViewBuilder private var pictureCards: some View {
+        let M = SHTouchQuestionMetrics.self
+        if sizeClass == .regular {
+            SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: true,
+                                      pick: pick, look: { looking = $0 })
+                .padding(.horizontal, M.headInset)
+                .disabled(!enabled || prompt.blocked != nil)
+        } else {
+            SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked, wide: false,
+                                      margin: M.cardPadding.leading + M.headInset, pick: pick, look: { looking = $0 })
+                .padding(.horizontal, -M.cardPadding.leading)
+                .disabled(!enabled || prompt.blocked != nil)
+        }
+    }
+
     /// AskPicsPhone's foot: "Something else…" beside Answer.
     private var pictureFooter: some View {
         let ready = enabled && prompt.answer(picks) != nil
@@ -142,14 +163,17 @@ struct QuestionPanel: View {
 
     static let timeoutNotice = "The agent may stop waiting for this answer"
 
+    /// Why it can't be answered here, or that it may time out.
+    private var notice: String? {
+        prompt.blocked ?? (prompt.mayTimeOut ? Self.timeoutNotice : nil)
+    }
+
     /// The asker's answers: radio rows, a yes and a no, or the field.
     @ViewBuilder private var choices: some View {
         switch prompt.kind {
         case .choice where prompt.hasPictures:
-            // AskPicsPhone: cards to swipe; on iPad with room, the Mac's row.
-            SHQuestionPictureCarousel(options: pictureOptions, pictures: drawnPictures, picked: picks.picked,
-                                      wide: sizeClass == .regular, pick: pick, look: { looking = $0 })
-                .padding(.horizontal, SHTouchQuestionMetrics.headInset)
+            // Drawn outside the scrolling part (`pictureCards`), so they can run to the sheet's edge.
+            EmptyView()
         case .choice:
             VStack(spacing: SH.Space.xxs) {
                 ForEach(prompt.options) { option in
