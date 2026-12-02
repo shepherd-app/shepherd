@@ -6,8 +6,8 @@ import SwiftUI
 /// One phase of tool work (ActivityHeadlines › B): a headline and its quiet meta, "Found where rows name their Mac · 6 files ·
 /// 4 thoughts · 48s". 26pt, the label in 12.5 `textSecondary`, the meta in mono 11 `textTertiary`, a 10pt chevron; a real button
 /// with a hover fill that expands the burst into its calls. A failed burst turns `failed` and
-/// stays visible. A live one is the thread's live indicator (ActivityHeadlines › B): the still progress ring (`SHProgressRing`), the description
-/// and the command in `textSecondary`, its elapsed time in `textTertiary`, and its last output lines.
+/// stays visible. A live one is the thread's live indicator (ActivityHeadlines › B): no glyph and nothing spinning, the description
+/// and the command shimmering (`shShimmer(active:)`), its elapsed time in `textTertiary`, and its last output lines.
 public struct SHActivityLine: View {
     /// Which glyph leads the line: the tool's own, live or done.
     /// `drew` and `checked` are the design agent's verbs ("Drew 4 boards", "Checked against
@@ -198,22 +198,22 @@ public struct SHActivityLine: View {
         .frame(minHeight: SHThreadMetrics.activityHeight)
     }
 
-    /// The running call (ActivityHeadlines › B, the live line): the progress ring in the chevron's place, the description (or the
-    /// verb) and the command in `textSecondary`, the clock ticking beside them in tertiary. Nothing shimmers or spins.
+    /// The running call (ActivityHeadlines › B, the live line): no glyph and nothing spins; the description (or the verb) and the
+    /// command shimmer, the clock ticking beside them in tertiary.
     private func liveHeader(since: Date?) -> some View {
         let sh = Color.sh
         return HStack(spacing: SH.Space.m) {
-            SHProgressRing()
             SHActivityWords(metaMinimum: SHThreadMetrics.activityMetaMinimum * ThemeStore.shared.textScale) {
                 Text(label).font(.sh(.ui, weight: .regular))
-                    .foregroundStyle(sh.textSecondary)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     .truncationMode(.tail)
                     .fixedSize(horizontal: false, vertical: true)
                 if !meta.isEmpty {
-                    Text(meta).font(.sh(.mono)).foregroundStyle(sh.textSecondary).lineLimit(1).truncationMode(.tail)
+                    Text(meta).font(.sh(.mono)).lineLimit(1).truncationMode(.tail)
                 }
             }
+            // One band over the description and the command together: one layer per live line.
+            .shShimmer(active: true)
             if received != nil || since != nil {
                 HStack(spacing: 0) {
                     if let received { Text(received + (since == nil ? "" : " · ")) }

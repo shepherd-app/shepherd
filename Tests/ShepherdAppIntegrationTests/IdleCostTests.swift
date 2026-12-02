@@ -107,7 +107,7 @@ struct IdleCostTests {
             await store.send(text: "slow")
             try await eventuallyOnMain("\(agent.agent.name)'s turn to hold mid-tool", timeout: .seconds(30)) {
                 ListPerf.settle(window)
-                return store.running && store.snapshot?.provisional.contains { $0.toolName != nil && $0.status == "running" } == true
+                return store.running && Self.shimmers(in: window.host).moving >= 1
             }
         }
         vm.selectAgent(agents[0].agent.id)
@@ -119,8 +119,8 @@ struct IdleCostTests {
         #expect(frames == 0, "\(frames) clock frames")
         let shimmers = Self.shimmers(in: window.host)
         #expect(shimmers.moving == 0, "\(shimmers)")
-        // A live tool line is a still ring and its words (ActivityHeadlines › B): it draws no shimmer in any layout.
-        #expect(shimmers.all == 0, "no shimmer on a live tool line: \(shimmers)")
+        // Each hidden turn's live line wears one shimmer (ActivityHeadlines › B); in a hidden layout it rests.
+        #expect(shimmers.all == agents.count - 1, "one shimmer per hidden live line: \(shimmers)")
     }
 
     /// A paused shimmer moves again as its layout comes back on screen. Between tools the
@@ -142,9 +142,10 @@ struct IdleCostTests {
         #expect(shown.moving == shown.all, "\(shown)")
     }
 
-    /// ActivityHeadlines › B: a running thread's live tool line is a still ring and its words, and a steering message in "Up next"
-    /// waits still (waiting isn't working): nothing in the thread shimmers, on screen or hidden.
-    @Test func aRunningThreadWithASteerShimmersNowhere() async throws {
+    /// ActivityHeadlines › B: a running thread's one live line shimmers, and a steering message in "Up next"
+    /// waits still (waiting isn't working), so that shimmer is the thread's only one. It rests
+    /// while the layout is hidden and moves again on screen.
+    @Test func aRunningThreadWithASteerShimmersOnce() async throws {
         var snapshot = ThreadFixture.snapshot(ThreadFixture.history(2) + [ThreadFixture.user("u", "Go")],
                                               provisional: [ThreadFixture.streaming("Working on it.")], running: true)
         snapshot.provisional = [NativeThreadMessage(entryID: "provisional:tool:b", role: "toolResult", blocks: [], toolName: "bash",
@@ -156,17 +157,17 @@ struct IdleCostTests {
         try await thread.waitUntilReady()
         ListPerf.settle(thread.window)
         let shown = Self.shimmers(in: thread.window.host)
-        #expect(shown.all == 0, "the live line draws no shimmer: \(shown)")
+        #expect(shown.all == 1 && shown.moving == 1, "only the live line's shimmer moves: \(shown)")
 
         thread.visibility.motionPaused = true
         ListPerf.settle(thread.window)
         let hidden = Self.shimmers(in: thread.window.host)
-        #expect(hidden.all == 0 && hidden.moving == 0, "\(hidden)")
+        #expect(hidden.all == shown.all && hidden.moving == 0, "\(hidden)")
 
         thread.visibility.motionPaused = false
         ListPerf.settle(thread.window)
         let back = Self.shimmers(in: thread.window.host)
-        #expect(back.all == 0 && back.moving == 0, "\(back)")
+        #expect(back.all == 1 && back.moving == 1, "\(back)")
     }
 
     /// A shimmer on screen costs the app no frames: its band slides on the render server, in

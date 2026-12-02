@@ -151,8 +151,8 @@ public struct SHStateGlyph: View {
     }
 }
 
-/// The in-progress ring: a circle open for a quarter of its turn at three o'clock, in `textSecondary`. A plan's current step and a live
-/// activity line draw it (ActivityHeadlines, ProjectLead). It is still: nothing in Shepherd spins.
+/// The in-progress ring: a circle open for a quarter of its turn at three o'clock, in `textSecondary`. A plan's current step
+/// (ProjectLead) draws it. It is still: nothing in Shepherd spins.
 public struct SHProgressRing: View {
     public static let size: CGFloat = 11
     public static let stroke: CGFloat = 1.5

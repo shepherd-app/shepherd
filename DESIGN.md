@@ -48,7 +48,7 @@ Every decision has to pass one test: does this help one person supervise ten wor
    the calls' own arguments and results. Every tool has its own words, never "Used <tool>". Thinking between a
    phase's calls folds into its line; the pictures a call returned stand where they happened and end the line
    before them. Pictures stack in one column, one per row.
-4. **One thing moves at a time.** The live line is a still progress ring (`SHProgressRing`), its words and a ticking clock: the clock is the only motion in the thread. Nothing in Shepherd spins: busy work is a still ring or words that shimmer (`SHBusyLabel` where a place has none).
+4. **One thing moves at a time.** The live line's shimmering words are the only motion in the thread. Nothing in Shepherd spins: busy work is words that shimmer (`SHBusyLabel` where a place has none).
 5. **Nothing in the default view that isn't useful.** No key-hint rows (the question dock's
    footer is the one exception: its 1–N and ↩ hints, QuestionDockRadio), no repeated status text,
    no footers in menus, nothing under the composer but its controls.
