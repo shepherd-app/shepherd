@@ -96,4 +96,57 @@ struct PiAccountsTests {
         #expect(try accounts.rotate("anthropic", now: later)?.to == "Account 2")
         #expect(accounts.lists()["anthropic"]?.active == b)
     }
+
+    @Test("Adding an Anthropic account that is already saved leaves one copy once usage names it")
+    func sameAnthropicAccountTwice() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let window = [PiUsageWindow(name: "Weekly", usedPercent: 4, resetsAt: nil)]
+        let (a, b) = try twoAccounts()
+        try accounts.saveUsage("anthropic", a, window, email: "dev@acme.test")
+        try accounts.rename("anthropic", a, to: "Work")
+        try accounts.saveUsage("anthropic", b, window, email: "other@acme.test")
+        #expect(accounts.lists()["anthropic"]?.accounts.count == 2)
+
+        // A signs in again through Add account; its token says nothing about who it is.
+        try accounts.beginAdding("anthropic")
+        try signIn("A2")
+        let again = try #require(try accounts.landed("anthropic", adding: true))
+        #expect(accounts.lists()["anthropic"]?.accounts.count == 3)
+
+        // The usage reading names it, and the older copy goes; the new sign-in stays active.
+        try accounts.saveUsage("anthropic", nil, window, email: "Dev@acme.test")
+        let list = try #require(accounts.lists()["anthropic"])
+        #expect(list.accounts.map(\.id) == [b, again])
+        #expect(list.active == again)
+        #expect(list.activeAccount?.name == "Work")
+        #expect(try activeToken() == "A2")
+    }
+
+    @Test("Adding an account whose token names one already saved updates that account")
+    func sameTokenAccountTwice() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func token(_ email: String, _ refresh: String) throws {
+            let claims = try JSONSerialization.data(withJSONObject: ["email": email])
+            let payload = claims.base64EncodedString().replacingOccurrences(of: "=", with: "")
+            _ = try PiSettingsFile(url: dir.appendingPathComponent("auth.json")).update { auth in
+                auth["anthropic"] = ["type": "oauth", "access": "h.\(payload).s", "refresh": refresh]
+                return []
+            }
+        }
+        try token("dev@acme.test", "A1")
+        try accounts.beginAdding("anthropic")
+        try token("other@acme.test", "B1")
+        let b = try #require(try accounts.landed("anthropic", adding: true))
+        let a = try #require(accounts.lists()["anthropic"]?.accounts.first?.id)
+
+        try accounts.beginAdding("anthropic")
+        try token("dev@acme.test", "A2")
+        #expect(try accounts.landed("anthropic", adding: true) == a)
+        let list = try #require(accounts.lists()["anthropic"])
+        #expect(list.accounts.map(\.id) == [a, b])
+        #expect(list.active == a)
+        #expect(try activeToken() == "A2")
+        try accounts.activate("anthropic", b)
+        #expect(try activeToken() == "B1")
+    }
 }
