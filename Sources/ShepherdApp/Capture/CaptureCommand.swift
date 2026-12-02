@@ -79,9 +79,9 @@ enum CaptureCommand {
               Every frame in a span as PNGs, ink drawn on (default 4 fps, at most 120 frames).
           zoom <capture> (--at M:SS | --at "phrase" | --mark N) [--span S] [--frames N] [--full]
               One grid sheet of N frames (default 12) over S seconds (default 2) around a moment,
-              a time, the first timeline event matching a phrase, or key frame #N.
+              a time, the first sentence said or timeline event matching a phrase, or key frame #N.
           timeline <capture>
-              Every click, scroll, window change, shortcut and mark, with times.
+              Every click, scroll, window change, shortcut, mark and sentence said, with times.
           inspect <capture> [--json]
               The summary the thread got, or capture.json.
         Frames are cropped like the key frames; --full keeps the whole screen.
@@ -207,10 +207,12 @@ enum CaptureCommand {
         return (0..<count).map { from + Double($0) * step }
     }
 
-    /// The first moment a phrase names: a timeline event, else a key frame's line.
+    /// The first moment a phrase names: a sentence of the transcript, else a timeline event, else a key frame's line.
     static func find(_ phrase: String, in manifest: CaptureManifest) -> TimeInterval? {
         let needle = phrase.trimmingCharacters(in: .whitespaces)
         guard !needle.isEmpty else { return nil }
+        // What was said first: "the total wraps" finds the moment it was said.
+        if let sentence = manifest.sentences.first(where: { $0.text.localizedCaseInsensitiveContains(needle) }) { return sentence.start }
         if let event = manifest.timeline.first(where: { $0.searchText.localizedCaseInsensitiveContains(needle) }) { return event.at }
         return manifest.frameLines().first { $0.text.localizedCaseInsensitiveContains(needle) }?.at
     }
@@ -299,7 +301,7 @@ enum CaptureCommand {
                 let folder = try resolve(name, root: root)
                 let manifest = try CaptureStore.read(folder)
                 let header = "Capture \(manifest.id), \(CaptureSummary.clock(manifest.duration)) long, times from its start:"
-                let lines = CaptureTimelineText.detailed(manifest.timeline, frames: manifest.frames)
+                let lines = CaptureTimelineText.detailed(manifest.timeline, frames: manifest.frames, sentences: manifest.sentences)
                 return Outcome(code: 0, out: ([header] + (lines.isEmpty ? ["Nothing happened but the screen."] : lines)).joined(separator: "\n") + "\n",
                                err: "")
             case .inspect(let name, let json):

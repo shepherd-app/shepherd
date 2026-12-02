@@ -34,6 +34,7 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     private let queue = DispatchQueue(label: "shepherd.capture.recorder", qos: .userInitiated)
     private var stream: SCStream?
     private var movie: CaptureMovieWriter?
+    private var onAudio: (@Sendable (AVAudioPCMBuffer, TimeInterval) -> Void)?
     private var failure: Error?
 
     private init(url: URL) {
@@ -41,7 +42,24 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     }
 
     /// Starts recording `target` without the windows in `hiding`.
-    static func start(_ target: CaptureShot.Display, hiding: Set<CGWindowID>, to url: URL) async throws -> CaptureRecorder {
+    /// The microphone a recording takes: its unique ID (nil for the system default), and who gets
+    /// its audio as PCM with its host-clock time (the level meter and the transcriber), on the
+    /// recorder's queue.
+    struct Microphone: Sendable {
+        var uid: String?
+        var onAudio: @Sendable (AVAudioPCMBuffer, TimeInterval) -> Void
+    }
+
+    /// AAC, mono, 48 kHz: speech, small.
+    static let audioSettings: [String: Any] = [
+        AVFormatIDKey: kAudioFormatMPEG4AAC,
+        AVSampleRateKey: 48_000,
+        AVNumberOfChannelsKey: 1,
+        AVEncoderBitRateKey: 96_000,
+    ]
+
+    static func start(_ target: CaptureShot.Display, hiding: Set<CGWindowID>, to url: URL,
+                      microphone: Microphone? = nil) async throws -> CaptureRecorder {
         guard CGPreflightScreenCaptureAccess() else { throw CaptureShotError.notAllowed }
         let content: SCShareableContent
         do {
@@ -68,6 +86,11 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         configuration.colorSpaceName = CGColorSpace.sRGB
         configuration.showsCursor = true
         configuration.queueDepth = 6
+        // The microphone joins the same stream, on the same host clock as the frames.
+        if let microphone {
+            configuration.captureMicrophone = true
+            configuration.microphoneCaptureDeviceID = microphone.uid
+        }
 
         try? FileManager.default.removeItem(at: url)
         let writer: AVAssetWriter
@@ -89,15 +112,26 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         input.expectsMediaDataInRealTime = true
         guard writer.canAdd(input) else { throw CaptureShotError.failed("the video writer refused its input") }
         writer.add(input)
+        var audio: AVAssetWriterInput?
+        if microphone != nil {
+            let input = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+            input.expectsMediaDataInRealTime = true
+            if writer.canAdd(input) {
+                writer.add(input)
+                audio = input
+            }
+        }
 
         let recorder = CaptureRecorder(url: url)
         let stream = SCStream(filter: filter, configuration: configuration, delegate: recorder)
         recorder.queue.sync {
-            recorder.movie = CaptureMovieWriter(writer: writer, input: input)
+            recorder.movie = CaptureMovieWriter(writer: writer, input: input, audio: audio)
+            recorder.onAudio = microphone?.onAudio
             recorder.stream = stream
         }
         do {
             try stream.addStreamOutput(recorder, type: .screen, sampleHandlerQueue: recorder.queue)
+            if microphone != nil { try stream.addStreamOutput(recorder, type: .microphone, sampleHandlerQueue: recorder.queue) }
             try await stream.startCapture()
         } catch {
             throw CaptureShotError.failed(error.localizedDescription)
@@ -138,7 +172,13 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     // MARK: SCStreamOutput
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen, sampleBuffer.isValid, let movie, Self.isComplete(sampleBuffer) else { return }
+        guard sampleBuffer.isValid, let movie else { return }
+        if type == .microphone {
+            movie.appendAudio(sampleBuffer)
+            if let onAudio, let pcm = CaptureAudioBuffer.pcm(sampleBuffer) { onAudio(pcm, sampleBuffer.presentationTimeStamp.seconds) }
+            return
+        }
+        guard type == .screen, Self.isComplete(sampleBuffer) else { return }
         if let error = movie.append(sampleBuffer) { failure = failure ?? error }
     }
 
@@ -160,13 +200,23 @@ final class CaptureRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
 final class CaptureMovieWriter: @unchecked Sendable {
     let writer: AVAssetWriter
     let input: AVAssetWriterInput
+    /// The microphone's track, when there is one.
+    let audio: AVAssetWriterInput?
     private(set) var first: CMTime?
     private(set) var last: CMTime?
     private var lastSample: CMSampleBuffer?
 
-    init(writer: AVAssetWriter, input: AVAssetWriterInput) {
+    init(writer: AVAssetWriter, input: AVAssetWriterInput, audio: AVAssetWriterInput? = nil) {
         self.writer = writer
         self.input = input
+        self.audio = audio
+    }
+
+    /// Microphone audio from the first frame on: what came before the video started is dropped.
+    func appendAudio(_ sample: CMSampleBuffer) {
+        guard let audio, let first, writer.status == .writing, CMTimeCompare(sample.presentationTimeStamp, first) >= 0,
+              audio.isReadyForMoreMediaData else { return }
+        audio.append(sample)
     }
 
     /// Writes `sample`; the session starts at the first. Returns the writer's error if it couldn't start.
@@ -218,6 +268,7 @@ final class CaptureMovieWriter: @unchecked Sendable {
             if input.isReadyForMoreMediaData, input.append(copy) { self.last = tail }
         }
         input.markAsFinished()
+        audio?.markAsFinished()
         writer.endSession(atSourceTime: CMTimeMaximum(end, self.last ?? last))
         await writer.finishWriting()
         if writer.status != .completed { throw CaptureShotError.failed(writer.error?.localizedDescription ?? "the video didn't finish") }

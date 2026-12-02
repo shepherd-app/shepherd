@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import ShepherdRemote
 
 // Which moments of a recording become key frames, what each is cropped to, and how the contact
 // sheet lays them out. Pure: the builder feeds them times and rectangles. The rules are adapted
@@ -9,18 +10,19 @@ import CoreGraphics
 enum CaptureKeyframes {
     /// Why a moment is a candidate, best first when the cap bites.
     enum Reason: String, Codable, Sendable, Comparable {
-        case start, mark, click, window, visual, end
+        case start, mark, flag, click, window, visual, end
 
-        /// Lower wins: marks, then clicks, then window changes, then visual changes (the start and
+        /// Lower wins: marks, then flag words, then clicks, then window changes, then visual changes (the start and
         /// the end are always kept; they rank first only so a list of reasons sorts the same every time).
         var rank: Int {
             switch self {
             case .start: 0
             case .end: 1
             case .mark: 2
-            case .click: 3
-            case .window: 4
-            case .visual: 5
+            case .flag: 3
+            case .click: 4
+            case .window: 5
+            case .visual: 6
             }
         }
 
@@ -187,15 +189,8 @@ enum CaptureSheetLayout {
         var rects: [CGRect]
     }
 
-    /// Columns for `count` frames: 1, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, then 4.
-    static func columns(_ count: Int) -> Int {
-        switch count {
-        case ...1: 1
-        case 2...4: 2
-        case 5...9: 3
-        default: 4
-        }
-    }
+    /// Columns for `count` frames (`CaptureSheetGeometry`, which the clients cut posters with).
+    static func columns(_ count: Int) -> Int { CaptureSheetGeometry.columns(count) }
 
     /// `count` cells of `aspect` (width over height) in a sheet `width` wide, `gap` between and around them.
     static func grid(count: Int, aspect: CGFloat, width: CGFloat, gap: CGFloat, columns fixed: Int? = nil) -> Grid {

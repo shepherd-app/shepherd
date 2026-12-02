@@ -1,4 +1,5 @@
 import SwiftUI
+import AVFoundation
 import AppKit
 import ApplicationServices
 import CoreGraphics
@@ -191,11 +192,18 @@ struct ScreenCaptureSettings: View {
     var captures: URL = ShepherdPaths.capturesDirectory()
     /// "23 captures, 412 MB", read off the main actor when the page opens.
     @State private var stats: String?
+    /// Voice: this Mac's microphones, the languages speech recognition knows, the chosen one's model state.
+    @State private var microphones: [CaptureMicrophone] = []
+    @State private var defaultMicrophone: String?
+    @State private var languages: [SpeechLanguage] = []
+    @State private var model: SpeechModelState?
+    @State private var downloading = false
+    @State private var meter = CaptureMicMonitor()
 
     var body: some View {
         SettingsPage(title: "Screen capture") {
             SettingsGroup(title: "") {
-                SettingsRow(title: "Screen capture", subtitle: "Click and draw over any app, then send it to a thread") {
+                SettingsRow(title: "Screen capture", subtitle: "Record any app while you talk and draw, then send it to a thread") {
                     SettingsSwitch(label: "Screen capture", isOn: $settings.screenCaptureEnabled)
                 }
                 SettingsRow(title: "Shortcut", subtitle: "Starts and finishes a capture from any app. Change it in Keyboard") {
@@ -231,6 +239,11 @@ struct ScreenCaptureSettings: View {
                     }
                 }
             }
+            SettingsGroup(title: "Voice",
+                          footnote: "Microphone is granted in System Settings ▸ Privacy & Security. Screen Recording is already allowed for Computer use.") {
+                microphoneRow
+                languageRow
+            }
             SettingsGroup(title: "Keep") {
                 SettingsRow(title: "Video and audio", subtitle: "For looking closer later. Images a thread was sent stay in it") {
                     SHPopupMenu(settings.captureKeepVideo.title, minWidth: 0) {
@@ -250,10 +263,86 @@ struct ScreenCaptureSettings: View {
                 }
             }
         }
+        .task(id: settings.captureLanguage ?? "") {
+            let engine = SpeechToText.engine()
+            if languages.isEmpty { languages = await engine.languages() }
+            model = await engine.modelState(for: settings.captureLocale)
+        }
+        .onAppear {
+            permissions.refresh()
+            let found = CaptureMicrophone.available()
+            microphones = found.devices
+            defaultMicrophone = found.defaultName
+            meter.start(uid: choice.uid)
+        }
+        .onDisappear { meter.stop() }
+        .onChange(of: settings.captureMicrophone) { meter.start(uid: choice.uid) }
+        .onChange(of: permissions.microphone) { meter.start(uid: choice.uid) }
         .task(id: settings.captureKeepVideo) {
             let root = captures
             let counted = await Task.detached(priority: .utility) { CaptureCleaner.stats(root: root) }.value
             stats = CaptureCleaner.statsText(count: counted.count, bytes: counted.bytes)
+        }
+    }
+}
+
+extension ScreenCaptureSettings {
+    var choice: CaptureMicrophone.Choice {
+        CaptureMicrophone.choose(saved: settings.captureMicrophone, available: microphones, defaultName: defaultMicrophone)
+    }
+
+    /// Voice ▸ Microphone: Allow… until it is allowed; then the level and which microphone.
+    @ViewBuilder var microphoneRow: some View {
+        if permissions.microphone {
+            SettingsRow(title: "Microphone", subtitle: choice.fellBack ? CaptureMicrophone.fellBackNote : "Recorded with the screen and transcribed on this Mac") {
+                HStack(spacing: SH.Space.l) {
+                    CaptureLevelMeter(level: meter.level, bars: AppLayout.captureSettingsMeterBars)
+                    SHPopupMenu(settings.captureMicrophone == nil || choice.fellBack ? CaptureMicrophone.systemDefault : choice.name, minWidth: 0) {
+                        Button(CaptureMicrophone.systemDefault) { settings.captureMicrophone = nil }
+                        ForEach(microphones) { microphone in
+                            Button(microphone.name) { settings.captureMicrophone = microphone.uid }
+                        }
+                    }
+                    .accessibilityLabel("Microphone: \(choice.name)")
+                }
+            }
+        } else {
+            SettingsRow(title: "Microphone", subtitle: "Not allowed yet. Without it, captures have frames and clicks but no words") {
+                Button("Allow…", action: permissions.requestMicrophone)
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .accessibilityLabel("Allow the microphone")
+            }
+        }
+    }
+
+    /// Voice ▸ Transcribe in: this Mac's language or one speech recognition knows, and its model's state.
+    var languageRow: some View {
+        let current = SpeechLanguage(settings.captureLocale)
+        let title = settings.captureLanguage == nil ? "This Mac's language" : current.name
+        return SettingsRow(title: "Transcribe in", subtitle: downloading ? SpeechModelState.downloading.note ?? "" : model?.note ?? "On this Mac. Audio never leaves it") {
+            HStack(spacing: SH.Space.l) {
+                if model == .downloadable, !downloading {
+                    Button("Download") {
+                        downloading = true
+                        let locale = settings.captureLocale
+                        Task {
+                            let engine = SpeechToText.engine()
+                            try? await engine.downloadModel(for: locale)
+                            model = await engine.modelState(for: locale)
+                            downloading = false
+                        }
+                    }
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .accessibilityLabel("Download the speech model for \(current.name)")
+                }
+                SHPopupMenu(title, minWidth: 0) {
+                    Button("This Mac's language") { settings.captureLanguage = nil }
+                    ForEach(languages) { language in
+                        Button(language.name) { settings.captureLanguage = language.identifier }
+                    }
+                }
+                .accessibilityLabel("Transcribe in: \(title)")
+            }
         }
     }
 }
@@ -366,10 +455,24 @@ private struct ProjectsExperimentCard: View {
 final class ComputerUsePermissions {
     private(set) var accessibility = false
     private(set) var screenRecording = false
+    /// Screen capture's voice. Computer use never asks for it.
+    private(set) var microphone = false
 
     func refresh() {
         accessibility = AXIsProcessTrusted()
         screenRecording = CGPreflightScreenCaptureAccess()
+        microphone = CaptureMicrophone.allowed
+    }
+
+    /// The first time, macOS asks; after a refusal only System Settings can change it.
+    func requestMicrophone() {
+        if CaptureMicrophone.undetermined {
+            AVCaptureDevice.requestAccess(for: .audio) { _ in
+                Task { @MainActor [weak self] in self?.refresh() }
+            }
+        } else {
+            open("Privacy_Microphone")
+        }
     }
 
     func requestAccessibility() {

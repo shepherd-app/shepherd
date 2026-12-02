@@ -138,7 +138,7 @@ enum CaptureVideo {
     /// The sheet the agent reads: `images` in a grid, each with its label chip at the top left and
     /// its time chip at the bottom right (CaptureSheet).
     static let sheetWidth: CGFloat = 2000
-    static let sheetGap: CGFloat = 16
+    static let sheetGap: CGFloat = sheetWidth * CaptureSheetGeometry.gapShare
 
     static func sheet(_ images: [CGImage], labels: [String], times: [String], chip: CaptureSheetChip, columns: Int? = nil) -> CGImage? {
         guard !images.isEmpty else { return nil }
@@ -213,7 +213,13 @@ enum CaptureBuilder {
         /// The marked key frames' PNGs as written, by number (the ones sent beside the sheet).
         var framePNGs: [Int: Data]
         var commands: CaptureSummary.Commands?
+        /// The video's first frame: what the person sees before pressing play (`poster.jpg`).
+        var poster: CGImage
     }
+
+    static let posterFile = "poster.jpg"
+    /// The poster's longer side at most this many pixels.
+    static let posterPixels = 1600
 
     static let thumbnailPixels = 720
     /// The longest side a key frame keeps for the contact sheet: its cell's width, no more.
@@ -221,8 +227,8 @@ enum CaptureBuilder {
         Int(CaptureVideo.sheetWidth) / CaptureSheetLayout.columns(frames)
     }
 
-    /// The moments that could be key frames: marks finished, clicks, the front window changing
-    /// after the start, and big visual changes.
+    /// The moments that could be key frames: marks finished, flag words said, clicks, the front
+    /// window changing after the start, and big visual changes.
     static func candidates(_ manifest: CaptureManifest, visual: [TimeInterval]) -> [CaptureKeyframes.Candidate] {
         var candidates = manifest.strokes.map { CaptureKeyframes.Candidate(at: $0.at, reason: .mark) }
             + manifest.pins.map { CaptureKeyframes.Candidate(at: $0.at, reason: .mark) }
@@ -233,6 +239,7 @@ enum CaptureBuilder {
             default: break
             }
         }
+        candidates += CaptureSpeech.flagTimes(manifest.sentences).map { .init(at: $0, reason: .flag) }
         return candidates + visual.map { .init(at: $0, reason: .visual) }
     }
 
@@ -244,6 +251,9 @@ enum CaptureBuilder {
         let changes = CaptureKeyframes.changes((try? await CaptureVideo.samples(asset, manifest: manifest)) ?? [])
         let picks = CaptureKeyframes.select(candidates(manifest, visual: changes.map(\.at)), duration: manifest.duration)
         let reader = try await CaptureVideo.FrameReader(asset, manifest: manifest)
+        // The person's poster: the first frame as it was recorded, no ink, never sent to the agent.
+        let poster = CaptureVideo.scaled(try await reader.frame(at: 0), longest: posterPixels)
+        if let jpeg = CaptureShot.jpeg(poster) { try CapturePaths.write(jpeg, as: posterFile, in: folder) }
         let framesDir = try CapturePaths.directory("frames", in: folder)
         let events = manifest.timeline
         var frames: [CaptureManifest.Frame] = []
@@ -293,7 +303,7 @@ enum CaptureBuilder {
         let summary = manifest.summary(folder: CaptureSummary.abbreviate(folder.path), note: "", commands: commands).text
         try CapturePaths.write(Data((summary + "\n").utf8), as: CaptureStore.summaryFile, in: folder)
         return Output(manifest: manifest, thumbnails: thumbnails,
-                      sheet: sheet, sheetPNG: sheetPNG, framePNGs: pngs, commands: commands)
+                      sheet: sheet, sheetPNG: sheetPNG, framePNGs: pngs, commands: commands, poster: poster)
     }
 
     /// The example span and moment the command lines name: around the first frame with marks,

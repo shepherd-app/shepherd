@@ -127,7 +127,8 @@ struct CapturePreviewTests {
             events: [.init(at: 0, kind: .front, text: "Checkout · acme-web", app: "Browser", window: window),
                      .init(at: 4.2, kind: .click, x: 1040, y: 330, text: "Apply", app: "Browser", window: window),
                      .init(at: 6, kind: .scroll, x: 600, y: 400, text: "down", app: "Browser", window: window),
-                     .init(at: 11.6, kind: .key, text: "⌘R", app: "Browser")])
+                     .init(at: 11.6, kind: .key, text: "⌘R", app: "Browser")],
+            transcript: CaptureTranscript(locale: "en-US", words: Self.spoken()))
         let output = try await CaptureBuilder.build(folder: folder, manifest: manifest, ink: CaptureController.ink(),
                                                     chip: CaptureController.sheetChip(),
                                                     executable: "/Applications/Shepherd.app/Contents/MacOS/Shepherd")
@@ -136,7 +137,19 @@ struct CapturePreviewTests {
         }
         return CaptureResult(id: id, folder: folder, manifest: output.manifest, thumbnails: output.thumbnails,
                              sheetImage: output.sheet, images: try CaptureResult.images(sheet: output.sheetPNG, frames: marked),
-                             commands: output.commands)
+                             commands: output.commands, poster: output.poster)
+    }
+
+    /// What the person said while recording, word by word.
+    static func spoken() -> [SpeechWord] {
+        let lines: [(String, TimeInterval)] = [("So this is checkout with the window narrow.", 0.6), ("Promo works.", 4.4),
+                                               ("But the pay button sticks out of the card, right here.", 8.2), ("Look.", 12.2),
+                                               ("It jumps down when I make it narrower.", 12.8)]
+        return lines.flatMap { text, start in
+            text.split(separator: " ").enumerated().map { index, word in
+                SpeechWord(text: String(word), start: start + Double(index) * 0.22, end: start + Double(index) * 0.22 + 0.18)
+            }
+        }
     }
 
     static func review(note: String = "Only on the narrow window. Wide is fine.") async throws -> CaptureReviewModel {
@@ -166,7 +179,9 @@ struct CapturePreviewTests {
             Self.backdrop(size) {
                 VStack(spacing: SH.Space.s) {
                     CaptureCapsule(state: .init(startedAt: started, showsModes: state == "start", marks: marks,
-                                                canUndo: marks != nil, shortcut: KeyChord.bothCommand.display),
+                                                canUndo: marks != nil, shortcut: KeyChord.bothCommand.display,
+                                                level: state == "keys" ? nil : 0.62,
+                                                heard: state == "start" ? nil : CaptureVoiceRelay.tail("But the pay button sticks out of the card, right here")),
                                    now: started.addingTimeInterval(state == "start" ? 1 : 14), undo: {}, cancel: {}, finish: {})
                     CaptureHints(shortcut: KeyChord.bothCommand.display, keysAvailable: state == "keys")
                 }
@@ -183,10 +198,11 @@ struct CapturePreviewTests {
 
     @Test(arguments: ["allowed", "needed"])
     func permissions(_ state: String) async throws {
-        let size = CGSize(width: 560, height: 360)
+        let size = CGSize(width: 560, height: 440)
         try await Preview.renderMatrix("capture-permissions-\(state)", size: size) {
             Self.backdrop(size) {
-                CapturePermissionsCard(screenRecording: state == "allowed", accessibility: false, computerUse: state == "allowed")
+                CapturePermissionsCard(screenRecording: state == "allowed", microphone: false, accessibility: false,
+                                       computerUse: state == "allowed")
             }
         }
     }
@@ -194,7 +210,7 @@ struct CapturePreviewTests {
     @Test(arguments: ["note", "empty"])
     func review(_ state: String) async throws {
         let model = try await Self.review(note: state == "empty" ? "" : "Only on the narrow window. Wide is fine.")
-        let size = CGSize(width: 640, height: 980)
+        let size = CGSize(width: 640, height: 760)
         try await Preview.renderMatrix("capture-review-\(state)", size: size) {
             Self.backdrop(size) { CaptureReviewCard(model: model) }
         }
@@ -206,6 +222,24 @@ struct CapturePreviewTests {
         let size = CGSize(width: 640, height: 560)
         try await Preview.renderMatrix("capture-review-short-screen", size: size) {
             Self.backdrop(size) { CaptureReviewCard(model: model, maxHeight: CapturePanels.reviewMaxHeight(visibleHeight: 560)) }
+        }
+    }
+
+    /// The capture waiting in the composer (CaptureDraft): one chip above the note.
+    @Test func draftChip() async throws {
+        let draft = CaptureDraft(try await Self.result())
+        let size = CGSize(width: 760, height: 150)
+        try await Preview.renderMatrix("capture-draft-chip", size: size) {
+            Self.backdrop(size) {
+                VStack(alignment: .leading, spacing: SH.Space.m) {
+                    CaptureDraftChip(draft: draft) {}
+                    Text("Only on the narrow window. Wide is fine.").font(.sh(.body)).foregroundStyle(Color.sh.textPrimary)
+                }
+                .padding(SH.Space.l)
+                .frame(width: 700, alignment: .leading)
+                .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xl))
+                .shBorder(Color.sh.lineStrong, radius: SH.Radius.xl)
+            }
         }
     }
 
@@ -233,25 +267,28 @@ struct CapturePreviewTests {
         }
     }
 
-    /// The thread's card (CaptureThread): the text a capture sends, read back by `nativeUserBubbles`, with its contact sheet.
-    @Test func threadCard() async throws {
-        let result = try await Self.result()
+    /// The thread's card (CaptureThread) as the person sees it: a video card, read back from the text a
+    /// capture sends. "here": recorded on this Mac (the poster is the video's first frame); "elsewhere": the
+    /// poster cut from the images the message carries. The images and the block are never drawn.
+    @Test(arguments: ["here", "elsewhere"])
+    func threadCard(_ place: String) async throws {
+        let result = try await Self.result(captures: place == "here" ? ShepherdPaths.capturesDirectory() : nil)
         let text = result.text(note: "Only on the narrow window. Wide is fine.")
         let message = NativeThreadMessage(entryID: "u1", role: "user", blocks: [NativeThreadBlock(kind: .text, text: text)])
         let capture = try #require(nativeUserBubbles(message).first?.capture)
         let images = NativeThreadImages()
-        let id = NativeThreadImages.localID(UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, 0)
-        let sheet = result.images[0]
-        images.hold(local: id, sheet.data)
-        let rep = NSBitmapImageRep(data: sheet.data)
-        let ref = NativeImageRef(id: id, mimeType: sheet.mimeType, width: rep?.pixelsWide, height: rep?.pixelsHigh,
-                                 byteCount: sheet.data.count)
-        let size = CGSize(width: 880, height: 520)
-        try await Preview.renderMatrix("capture-thread-card", size: size, ready: { images.heldBytes >= 0 }) {
+        let refs = result.images.enumerated().map { index, image -> NativeImageRef in
+            let id = NativeThreadImages.localID(UUID(uuidString: "00000000-0000-0000-0000-000000000002")!, index)
+            images.hold(local: id, image.data)
+            let rep = NSBitmapImageRep(data: image.data)
+            return NativeImageRef(id: id, mimeType: image.mimeType, width: rep?.pixelsWide, height: rep?.pixelsHigh, byteCount: image.data.count)
+        }
+        let size = CGSize(width: 880, height: 560)
+        try await Preview.renderMatrix("capture-thread-card-\(place)", size: size, ready: { images.heldBytes >= 0 }) {
             VStack(alignment: .leading, spacing: 18) {
                 Text("The card now has a fixed width of 360 and the button fills it. Can you check a narrow window too?").font(.sh(.body))
-                UserTurn(bubbles: [UserTurn.Bubble(text: capture.note, images: 1, caption: "3:14 PM", pending: false,
-                                                   imageRefs: [ref], capture: capture)], hover: MessageHover(hovering: true))
+                UserTurn(bubbles: [UserTurn.Bubble(text: capture.note, images: refs.count, caption: "3:14 PM", pending: false,
+                                                   imageRefs: refs, capture: capture)], hover: MessageHover(hovering: true))
             }
             .environment(\.threadImages, images)
             .frame(width: 820, alignment: .leading)
@@ -261,15 +298,18 @@ struct CapturePreviewTests {
         }
     }
 
-    /// The viewer (CaptureViewer) at the key frame with the marks. The video itself is an AVKit layer
-    /// that a cached display doesn't draw, so the second state, a capture past its video's Keep
-    /// time, shows the key frames as written.
+    /// The viewer (CaptureViewer): the video, the timeline with its ticks, and what was said and done, the
+    /// sentence being spoken highlighted. "video" is paused on its poster (an AVKit layer a cached display
+    /// doesn't draw once playing); "no-video" is a capture past its video's Keep time.
     @Test(arguments: ["video", "no-video"])
     func viewer(_ state: String) async throws {
         let result = try await Self.result()
         if state == "no-video" { try FileManager.default.removeItem(at: result.folder.appendingPathComponent(CaptureManifest.videoFile)) }
         let model = try CaptureViewerModel(folder: result.folder)
-        if let marked = model.lines.first(where: \.marked) { model.seek(marked.at) }
+        if state == "video", let said = model.rows.first(where: { $0.text.contains("sticks out") }) {
+            model.playback.seek(said.at)
+            if model.playback.playing { model.playback.toggle() }
+        }
         let size = CGSize(width: 1400, height: 860)
         try await Preview.renderMatrix("capture-viewer-\(state)", size: size) {
             CaptureViewer(model: model).frame(width: size.width, height: size.height)

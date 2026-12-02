@@ -61,6 +61,10 @@ struct CaptureCapsule: View {
         var marks: String?
         var canUndo: Bool
         var shortcut: String
+        /// The microphone's level, 0 to 1; nil when the capture is silent (no meter).
+        var level: Double?
+        /// The last words heard.
+        var heard: String?
 
         @MainActor init(_ controller: CaptureController) {
             startedAt = controller.startedAt
@@ -68,14 +72,18 @@ struct CaptureCapsule: View {
             marks = controller.marks.summary
             canUndo = !controller.marks.isEmpty
             shortcut = controller.shortcutDisplay
+            level = controller.micLevel
+            heard = controller.heard
         }
 
-        init(startedAt: Date, showsModes: Bool, marks: String?, canUndo: Bool, shortcut: String) {
+        init(startedAt: Date, showsModes: Bool, marks: String?, canUndo: Bool, shortcut: String, level: Double? = nil, heard: String? = nil) {
             self.startedAt = startedAt
             self.showsModes = showsModes
             self.marks = marks
             self.canUndo = canUndo
             self.shortcut = shortcut
+            self.level = level
+            self.heard = heard
         }
     }
 
@@ -106,6 +114,18 @@ struct CaptureCapsule: View {
             .monospacedDigit()
             .foregroundStyle(sh.textPrimary)
             .accessibilityElement(children: .combine)
+            if let level = state.level {
+                CaptureLevelMeter(level: level, bars: AppLayout.captureMeterBars)
+            }
+            if let heard = state.heard, !state.showsModes {
+                Text(heard)
+                    .font(.sh(.ui))
+                    .foregroundStyle(sh.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.head)
+                    .frame(maxWidth: AppLayout.captureHeardWidth, alignment: .leading)
+                    .accessibilityLabel("Heard: \(heard)")
+            }
             if state.showsModes {
                 // P1 records the screen under the pointer; Area and Window come with video.
                 Text("Screen")
@@ -149,6 +169,29 @@ struct CaptureCapsule: View {
         .shPopover(radius: AppLayout.captureCapsuleHeight / 2)
         .onHover(perform: hover)
         .shAnimation(.disclosure, value: state.showsModes)
+    }
+}
+
+/// The microphone's level as bars (CaptureRecording): taller to the middle, lit up to the level.
+struct CaptureLevelMeter: View {
+    let level: Double
+    let bars: Int
+
+    var body: some View {
+        let lit = CaptureAudioLevel.lit(level, bars: bars)
+        HStack(alignment: .center, spacing: SH.Space.xxs) {
+            ForEach(0..<bars, id: \.self) { index in
+                let middle = Double(bars - 1) / 2
+                let share = 1 - abs(Double(index) - middle) / (middle + 1)
+                Capsule()
+                    .fill(index < lit ? Color.sh.textPrimary : Color.sh.lineStrong)
+                    .frame(width: AppLayout.captureMeterBarWidth, height: AppLayout.captureMeterHeight * max(0.35, share))
+            }
+        }
+        .frame(height: AppLayout.captureMeterHeight)
+        .accessibilityElement()
+        .accessibilityLabel("Microphone level")
+        .accessibilityValue("\(Int((level * 100).rounded())) percent")
     }
 }
 
@@ -205,9 +248,11 @@ struct CapturePermissionsSheet: View {
 
     var body: some View {
         CapturePermissionsCard(screenRecording: controller.permissions.screenRecording,
+                               microphone: controller.permissions.microphone,
                                accessibility: controller.permissions.accessibility,
                                computerUse: controller.settings.computerUseEnabled,
                                allowScreenRecording: controller.permissions.requestScreenRecording,
+                               allowMicrophone: controller.permissions.requestMicrophone,
                                allowAccessibility: controller.permissions.requestAccessibility,
                                notNow: controller.dismissPermissions, start: controller.startFromPermissions)
             .captureSized(onSize)
@@ -223,9 +268,11 @@ struct CapturePermissionsSheet: View {
 
 struct CapturePermissionsCard: View {
     let screenRecording: Bool
+    var microphone = false
     let accessibility: Bool
     let computerUse: Bool
     var allowScreenRecording: () -> Void = {}
+    var allowMicrophone: () -> Void = {}
     var allowAccessibility: () -> Void = {}
     var notNow: () -> Void = {}
     var start: () -> Void = {}
@@ -236,7 +283,7 @@ struct CapturePermissionsCard: View {
             Text("Show a thread what you see")
                 .font(.sh(.title))
                 .foregroundStyle(sh.textPrimary)
-            Text("Click and draw over any app, then send what you see to a thread. Nothing records until you allow it.")
+            Text("Talk, click and draw over any app. Shepherd records it, with what you said, and sends it to a thread. Nothing records until you allow it.")
                 .font(.sh(.ui))
                 .foregroundStyle(sh.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -247,6 +294,12 @@ struct CapturePermissionsCard: View {
                 if screenRecording { allowed } else {
                     Button("Allow…", action: allowScreenRecording).buttonStyle(.sh(.ghost, size: .s))
                         .accessibilityLabel("Allow Screen Recording")
+                }
+            }
+            row(title: "Microphone", optional: false, subtitle: "For what you say, transcribed on this Mac. Without it, frames and clicks only") {
+                if microphone { allowed } else {
+                    Button("Allow…", action: allowMicrophone).buttonStyle(.sh(.ghost, size: .s))
+                        .accessibilityLabel("Allow the microphone")
                 }
             }
             row(title: "Accessibility", optional: true, subtitle: "So ⌘Z and esc work while you record") {
@@ -366,7 +419,7 @@ struct CaptureReviewCard: View {
     var discard: () -> Void = {}
     var sendNow: () -> Void = {}
     var addToDraft: () -> Void = {}
-    /// ▶: the recording in the viewer.
+    /// The recording in the viewer, with its timeline.
     var play: () -> Void = {}
     /// Opens the thread menu at once (the CaptureDestination preview).
     var menuOpen = false
@@ -419,10 +472,10 @@ struct CaptureReviewCard: View {
                     Text("Capture").font(.sh(.title)).foregroundStyle(sh.textPrimary)
                     Text(model.meta).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
                     Spacer(minLength: SH.Space.m)
-                    Button(action: play) { Image(systemName: "play.fill") }
+                    Button(action: play) { Image(systemName: "arrow.up.left.and.arrow.down.right") }
                         .buttonStyle(.shIcon)
-                        .accessibilityLabel("Play the recording")
-                        .help("Play the recording")
+                        .accessibilityLabel("Open in the viewer")
+                        .help("Open in the viewer, with what was said and done")
                     Button(action: discard) { Image(systemName: "xmark") }
                         .buttonStyle(.shIcon)
                         .accessibilityLabel("Discard the capture")
@@ -430,8 +483,16 @@ struct CaptureReviewCard: View {
                 }
                 Text(model.source).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
             }
-            frames
-            lines
+            CaptureVideoStage(playback: model.playback)
+                .aspectRatio(Self.aspect(model.result.manifest), contentMode: .fit)
+                .frame(maxWidth: .infinity, maxHeight: AppLayout.captureReviewVideoHeight)
+            VStack(alignment: .leading, spacing: SH.Space.xs) {
+                Text(model.happened).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let note = model.wordsNote {
+                    Text(note).font(.sh(.caption)).foregroundStyle(sh.textTertiary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
             VStack(alignment: .leading, spacing: SH.Space.s) {
                 Text("Note for the agent").font(.sh(.caption)).foregroundStyle(sh.textSecondary)
                 TextField("What to look at, what you expected", text: $model.note, axis: .vertical)
@@ -476,64 +537,11 @@ struct CaptureReviewCard: View {
         }
     }
 
-    /// The key frames in a grid (CaptureReview), each with its number and time, as the agent sees them.
-    private var frames: some View {
-        let lines = model.frameLines
-        let thumbnails = model.result.thumbnails
-        let columns = Array(repeating: GridItem(.flexible(), spacing: SH.Space.m), count: min(3, max(1, thumbnails.count)))
-        return LazyVGrid(columns: columns, spacing: SH.Space.m) {
-            ForEach(Array(thumbnails.enumerated()), id: \.offset) { index, image in
-                let line = index < lines.count ? lines[index] : nil
-                Image(decorative: image, scale: 1)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: AppLayout.captureReviewThumbHeight)
-                    .background(Color.sh.bgSunken)
-                    .clipShape(RoundedRectangle(cornerRadius: SH.Radius.m))
-                    .shBorder(Color.sh.lineSubtle, radius: SH.Radius.m)
-                    .overlay(alignment: .topLeading) { chip("#\(line?.number ?? index + 1)").padding(SH.Space.xs) }
-                    .overlay(alignment: .bottomTrailing) { chip(CaptureSummary.clock(line?.at ?? 0)).padding(SH.Space.xs) }
-                    .accessibilityElement()
-                    .accessibilityLabel("Frame \(line?.number ?? index + 1) at \(CaptureSummary.clock(line?.at ?? 0)). \(line?.text ?? "")")
-            }
-        }
-    }
-
-    /// One line per key frame: its number and time, then what happened on it. Past a handful it scrolls.
-    @ViewBuilder private var lines: some View {
-        let list = VStack(alignment: .leading, spacing: SH.Space.s) {
-            ForEach(model.frameLines) { line in
-                HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
-                    Text(line.label)
-                        .font(.sh(.ui))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.sh.textTertiary)
-                        .frame(width: AppLayout.captureLineLabelWidth, alignment: .leading)
-                    Text(line.text).font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .accessibilityElement(children: .combine)
-            }
-        }
-        if model.frameLines.count > AppLayout.captureReviewLinesUnscrolled {
-            ScrollView { list }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: AppLayout.captureReviewLinesHeight)
-        } else {
-            list
-        }
-    }
-
-    private func chip(_ text: String) -> some View {
-        Text(text)
-            .font(.shSans(AppLayout.captureChipSize, .semibold))
-            .monospacedDigit()
-            .foregroundStyle(Color.sh.textPrimary)
-            .padding(.horizontal, SH.Space.s)
-            .padding(.vertical, SH.Space.xxs)
-            .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xs))
-            .shBorder(Color.sh.lineSubtle, radius: SH.Radius.xs)
+    /// The recording's shape (its pixels), for the video's frame.
+    static func aspect(_ manifest: CaptureManifest) -> CGFloat {
+        let target = manifest.target
+        guard target.pixelWidth > 0, target.pixelHeight > 0 else { return 16.0 / 10.0 }
+        return CGFloat(target.pixelWidth) / CGFloat(target.pixelHeight)
     }
 
     private var destinationButton: some View {

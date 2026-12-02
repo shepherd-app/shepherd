@@ -1,82 +1,112 @@
 import SwiftUI
 import UIKit
-import ImageIO
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 
-// A screen capture sent from the Mac (MobileCapture): its contact sheet in the bubble, then
-// "▶ Capture 0:14 · 1 frame", and the note under it. The phone shows captures; it doesn't record.
+// A screen capture sent from the Mac (MobileCapture), as the person sees it: a video card, its
+// poster with ▶ and "Capture 0:33", the note under it. The contact sheet and frames the message
+// carries are the agent's and never drawn. The phone doesn't record, and the video stays on the
+// Mac that recorded it: tapping shows the poster large and says so.
 
 extension MobileLayout {
-    /// The capture card's triangle before "Capture".
+    /// The card's small triangle before "Capture", and the ▶ disc over the poster.
     static let captureGlyph: CGFloat = 10
-    /// The contact sheet is decoded no larger than this many pixels on its long side.
-    static let captureThumbnailPixels: CGFloat = 1200
+    static let capturePlay: CGFloat = 44
+    static let capturePlayGlyph: CGFloat = 16
+    /// The poster is decoded no larger than this many pixels on its long side.
+    static let capturePosterPixels = 1600
 }
 
-// The capture card reads `threadImages` (declared in ThreadImages.swift) for its contact sheet.
+// The capture card reads `threadImages` (declared in ThreadImages.swift) for its poster.
 
-/// The head of a capture's bubble: the contact sheet, then its label.
+/// The head of a capture's bubble: the poster with ▶, then its label.
 struct CaptureCardHead: View {
     let capture: NativeCaptureCard
-    let sheet: NativeImageRef?
+    let refs: [NativeImageRef]
+    @Environment(\.threadImages) private var images
+    @State private var poster: UIImage?
+    @State private var showing = false
 
     var body: some View {
         let sh = Color.sh
         VStack(alignment: .leading, spacing: SH.Space.m) {
-            if let sheet { CaptureSheetImage(ref: sheet) }
+            Button { showing = true } label: {
+                ZStack {
+                    if let poster {
+                        Image(uiImage: poster).resizable().aspectRatio(contentMode: .fit)
+                    } else {
+                        Rectangle().fill(sh.bgSunken).aspectRatio(16.0 / 10.0, contentMode: .fit)
+                    }
+                    SHGlyph.capture.image
+                        .font(.shSans(MobileLayout.capturePlayGlyph))
+                        .foregroundStyle(sh.textPrimary)
+                        .frame(width: MobileLayout.capturePlay, height: MobileLayout.capturePlay)
+                        .background(sh.bgRaised, in: Circle())
+                        .shPopover(radius: MobileLayout.capturePlay / 2)
+                }
+                .aspectRatio(poster.map { $0.size.width / max(1, $0.size.height) } ?? 16.0 / 10.0, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
+                .shBorder(sh.lineSubtle, radius: SH.Radius.l)
+            }
+            .buttonStyle(.plain)
+            .disabled(poster == nil)
+            .accessibilityLabel("Capture poster")
+            .accessibilityHint("Shows it large. The video plays on the Mac that recorded it.")
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
                 SHGlyph.capture.image
                     .font(.shSans(MobileLayout.captureGlyph))
                     .foregroundStyle(sh.textSecondary)
                     .accessibilityHidden(true)
                 Text("Capture").font(.sh(.headline)).foregroundStyle(sh.textPrimary)
-                Text(capture.duration + " · " + capture.shortMeta).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                Text(capture.duration).font(.sh(.ui)).monospacedDigit().foregroundStyle(sh.textSecondary)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Screen capture, \(capture.duration)")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Screen capture, \(capture.shortMeta)")
+        .task(id: refs.first?.id) {
+            guard poster == nil, let pick = CapturePoster.source(images: refs.count), pick.index < refs.count, let images,
+                  case .image(let data) = await images.image(refs[pick.index]) else { return }
+            let frames = capture.frames
+            let decoded = await Task.detached(priority: .userInitiated) {
+                CapturePoster.image(data, cut: pick.cut, frames: frames, longest: MobileLayout.capturePosterPixels)
+            }.value
+            if !Task.isCancelled, let decoded { poster = UIImage(cgImage: decoded) }
+        }
+        .fullScreenCover(isPresented: $showing) {
+            CapturePosterView(poster: poster, duration: capture.duration) { showing = false }
+        }
     }
 }
 
-/// The contact sheet, fetched from the thread's host as it comes on screen; a quiet box until then
-/// and where the host doesn't serve it.
-struct CaptureSheetImage: View {
-    let ref: NativeImageRef
-    @Environment(\.threadImages) private var images
-    @State private var picture: UIImage?
-
-    private var aspect: CGFloat {
-        guard let width = ref.width, let height = ref.height, width > 0, height > 0 else { return 16.0 / 10.0 }
-        return CGFloat(width) / CGFloat(height)
-    }
+/// The poster large, on its own: the phone can't play the video, which is on the recording Mac.
+struct CapturePosterView: View {
+    let poster: UIImage?
+    let duration: String
+    let close: () -> Void
 
     var body: some View {
         let sh = Color.sh
-        Group {
-            if let picture {
-                Image(uiImage: picture).resizable().aspectRatio(contentMode: .fit)
-            } else {
-                Rectangle().fill(sh.bgSunken).aspectRatio(aspect, contentMode: .fit)
+        VStack(spacing: SH.Space.l) {
+            HStack {
+                Text("Capture").font(.sh(.headline)).foregroundStyle(sh.textPrimary)
+                Text(duration).font(.sh(.ui)).monospacedDigit().foregroundStyle(sh.textSecondary)
+                Spacer()
+                Button("Done", action: close).font(.sh(.ui)).frame(minHeight: SH.Height.touch)
             }
+            Spacer(minLength: 0)
+            if let poster {
+                Image(uiImage: poster).resizable().aspectRatio(contentMode: .fit)
+                    .clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
+                    .accessibilityLabel("Capture poster")
+            }
+            Text("The video plays on the Mac that recorded it.")
+                .font(.sh(.caption))
+                .foregroundStyle(sh.textTertiary)
+            Spacer(minLength: 0)
         }
-        .clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
-        .shBorder(sh.lineSubtle, radius: SH.Radius.l)
-        .accessibilityLabel("Contact sheet")
-        .task(id: ref.id) {
-            guard picture == nil, let images, case .image(let data) = await images.image(ref) else { return }
-            let pixels = MobileLayout.captureThumbnailPixels
-            let decoded = await Task.detached(priority: .userInitiated) { Self.decode(data, longestSide: pixels) }.value
-            if !Task.isCancelled { picture = decoded }
-        }
-    }
-
-    nonisolated static func decode(_ data: Data, longestSide: CGFloat) -> UIImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-                                        kCGImageSourceThumbnailMaxPixelSize: Int(longestSide)]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
+        .padding(SH.Space.xl)
+        .background(sh.bgWindow)
     }
 }

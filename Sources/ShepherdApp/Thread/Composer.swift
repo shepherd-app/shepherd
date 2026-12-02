@@ -185,7 +185,7 @@ struct Composer: View, Equatable {
     private var dialogs: [NativeThreadDialog] { errored ? [] : store.dialogs }
     /// While pi starts, a send waits for it ("Sending…" stands in for Send).
     private var canSend: Bool {
-        active && store.acceptsSend && (store.hasDraft || !input.attachments.isEmpty) && input.attachments.oversize == nil
+        active && store.acceptsSend && (store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && input.attachments.oversize == nil
             && input.preparingImages == 0
     }
     private var fadeHeight: CGFloat { projectSend != nil || workerStyle != nil ? SHLeadMetrics.turnGap : AppLayout.composerFade }
@@ -538,7 +538,7 @@ struct Composer: View, Equatable {
             // else is left to the window (the review pane's ⌘⏎).
             keyMonitor.accepts = { [store, input, focusedRow = $focusedRow] in
                 focusedRow.wrappedValue != nil
-                    || ((store.hasDraft || !input.attachments.isEmpty) && store.acceptsSend && !store.busy
+                    || ((store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && store.acceptsSend && !store.busy
                         && store.dialogs.isEmpty)
             }
             keyMonitor.watch(focused)
@@ -801,6 +801,12 @@ struct Composer: View, Equatable {
                                readOnly: projectUpNext != nil, heldReason: projectUpNext?.paused)
             }
         } top: {
+            // A capture waiting to send (CaptureDraft): one chip, ahead of the images.
+            if let capture = input.capture {
+                CaptureDraftChip(draft: capture, open: { CaptureViewerWindow.open(folder: capture.folder, overPanels: false) },
+                                 remove: { input.capture = nil })
+                    .shTransition(.list, edge: .leading)
+            }
             // The images waiting to send, first in the card (GXImagesComposer); what keeps Send held is said under them.
             ForEach(input.attachments.items) { attachment in
                 attachment.chip(open: { openAttachment(attachment) }, remove: { input.attachments.remove(attachment.id) })
@@ -967,7 +973,7 @@ struct Composer: View, Equatable {
     /// The card shows only while no question waits (the question dock takes its place).
     private var controlsModel: ComposerControlsModel {
         let working = running
-        let draftEmpty = !store.hasDraft && input.attachments.isEmpty
+        let draftEmpty = !store.hasDraft && input.attachments.isEmpty && input.capture == nil
         let stops = NativeSendChoice.stopsInPlaceOfSend(running: working, hasInput: !draftEmpty)
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,

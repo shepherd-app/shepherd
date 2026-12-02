@@ -273,14 +273,19 @@ struct CaptureManifest: Codable, Equatable, Sendable {
     var fps: Double = 0
     /// Clicks, scrolls, front-window changes and shortcuts, in time order. Marks are in `strokes` and `pins`.
     var events: [CaptureEvent] = []
+    /// What was said, word by word; nil when the microphone was off.
+    var transcript: CaptureTranscript?
 
     init(id: String, createdAt: Date, duration: TimeInterval, target: Target, frames: [Frame],
          strokes: [CaptureMarks.Stroke], pins: [CaptureMarks.Pin], video: String? = nil, videoOffset: TimeInterval = 0,
-         fps: Double = 0, events: [CaptureEvent] = []) {
+         fps: Double = 0, events: [CaptureEvent] = [], transcript: CaptureTranscript? = nil) {
         self.id = id; self.createdAt = createdAt; self.duration = duration; self.target = target
         self.frames = frames; self.strokes = strokes; self.pins = pins
-        self.video = video; self.videoOffset = videoOffset; self.fps = fps; self.events = events
+        self.video = video; self.videoOffset = videoOffset; self.fps = fps; self.events = events; self.transcript = transcript
     }
+
+    /// The words as sentences.
+    var sentences: [CaptureSentence] { CaptureSpeech.sentences(transcript?.words ?? []) }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -296,6 +301,7 @@ struct CaptureManifest: Codable, Equatable, Sendable {
         videoOffset = try c.decodeIfPresent(TimeInterval.self, forKey: .videoOffset) ?? 0
         fps = try c.decodeIfPresent(Double.self, forKey: .fps) ?? 0
         events = (try? c.decodeIfPresent([CaptureEvent].self, forKey: .events)) ?? []
+        transcript = try? c.decodeIfPresent(CaptureTranscript.self, forKey: .transcript)
     }
 
     /// Every event with the marks in it, in time order: what the timeline, the viewer and the command show.
@@ -316,6 +322,7 @@ struct CaptureManifest: Codable, Equatable, Sendable {
     /// timeline, and the command lines when `commands` is given.
     func summary(folder: String, note: String, commands: CaptureSummary.Commands? = nil) -> CaptureSummary {
         let events = timeline
+        let said = CaptureSpeech.assign(sentences, to: frames)
         var previous = -Double.infinity
         var strokeNumber = 1
         let frames = frames.map { frame -> CaptureSummary.Frame in
@@ -334,7 +341,8 @@ struct CaptureManifest: Codable, Equatable, Sendable {
                 }
             }
             return CaptureSummary.Frame(number: frame.number, at: frame.at, strokes: newStrokes, firstStroke: first,
-                                        pins: pins.filter { new($0.at) }.map(\.number), tags: Array(tags.suffix(2)))
+                                        pins: pins.filter { new($0.at) }.map(\.number), tags: Array(tags.suffix(2)),
+                                        flagged: frame.reasons.contains(.flag), said: (said[frame.number] ?? []).map(\.text))
         }
         let lines = CaptureTimelineText.compact(events)
         return CaptureSummary(duration: duration, app: target.app, window: target.window, folder: folder, frames: frames, note: note,
@@ -348,6 +356,33 @@ struct CaptureManifest: Codable, Equatable, Sendable {
             CaptureFrameLine(number: frame.number, at: frame.at, text: CaptureFrameLine.text(line, reasons: frame.reasons),
                              marked: line.strokes > 0 || !line.pins.isEmpty)
         }
+    }
+
+    /// What happened, for the person: "Clicked “Apply”, drew 1 mark and 1 pin, said “…sticks out of the card.”".
+    var happened: String {
+        var parts: [String] = []
+        let clicks = events.filter { $0.kind == .click }
+        if let labeled = clicks.first(where: { $0.text?.isEmpty == false }) {
+            parts.append(clicks.count == 1 ? "clicked “\(labeled.text!)”" : "clicked “\(labeled.text!)” and \(clicks.count - 1) more")
+        } else if !clicks.isEmpty {
+            parts.append(clicks.count == 1 ? "clicked once" : "clicked \(clicks.count) times")
+        }
+        if let marks = CaptureMarks.summary(strokes: strokes.count, pins: pins.count) {
+            parts.append("drew " + marks.replacingOccurrences(of: ", ", with: " and "))
+        }
+        if let quote = Self.lastWords(sentences) { parts.append("said “\(quote)”") }
+        guard let first = parts.first else { return transcript?.note ?? "Nothing clicked, drawn or said." }
+        parts[0] = first.prefix(1).uppercased() + first.dropFirst()
+        return parts.joined(separator: ", ")
+    }
+
+    /// The last sentence, at most `quoteLength` characters from its end: "…sticks out of the card."
+    static let quoteLength = 48
+
+    static func lastWords(_ sentences: [CaptureSentence]) -> String? {
+        guard let last = sentences.last(where: { !CaptureSpeech.isFlag($0.text) }) ?? sentences.last else { return nil }
+        guard last.text.count > quoteLength else { return last.text }
+        return "…" + last.text.suffix(quoteLength).drop { $0 != " " }.dropFirst()
     }
 
     /// "where you clicked and drew in Browser" when any frame was cropped.

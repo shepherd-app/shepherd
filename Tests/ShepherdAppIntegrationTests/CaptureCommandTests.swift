@@ -163,6 +163,9 @@ struct CaptureCommandTests {
         let cropped = try #require(frames.first { $0.crop != nil })
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent(try #require(cropped.full)).path))
         #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("contact-sheet.png").path))
+        // The person's poster: the video's first frame, written beside the agent's sheet and never among its images.
+        let poster = try CapturePaths.file(CaptureBuilder.posterFile, in: folder)
+        #expect(CGImageSourceCreateWithURL(poster as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }?.width == Self.size.width)
         let summary = try String(contentsOf: folder.appendingPathComponent("summary.md"), encoding: .utf8)
         #expect(summary.hasPrefix("[capture 0:02 · Browser “Checkout” · "))
         #expect(summary.contains("'/Apps/Shepherd.app/Contents/MacOS/Shepherd' capture zoom"))

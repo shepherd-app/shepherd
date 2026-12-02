@@ -6,59 +6,37 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
-// The capture viewer (CaptureViewer): the recording with the ink drawn over it as it was at each
-// moment, a timeline with a tick per key frame, and "Said and done": the key frames, the marks and
-// the rest of the timeline. Opened from the review's ▶ and from a capture card in a thread.
+// A capture as the person sees it: a video. The review plays it inline, the viewer (CaptureViewer)
+// plays it with the timeline of what was said and done beside it. The ink is drawn over the video
+// as it was at each moment. Key frames and the contact sheet are the agent's alone.
 
-/// One row of the viewer's side column: a moment and what happened.
-struct CaptureViewerRow: Identifiable, Equatable {
-    /// Unique across the column's sections ("mark-3", "event-7"): they share one lazy stack.
-    var id: String
-    var at: TimeInterval
-    var label: String
-    var text: String
-}
+// MARK: Playback
 
+/// One capture's video, its time and whether it plays, shared by the review and the viewer.
 @MainActor
 @Observable
-final class CaptureViewerModel {
+final class CapturePlayback {
     let folder: URL
     let manifest: CaptureManifest
-    let lines: [CaptureFrameLine]
-    let marks: [CaptureViewerRow]
-    let events: [CaptureViewerRow]
     /// The recording; nil when there is none (`unavailable` says why).
     let player: AVPlayer?
     let unavailable: String?
+    /// The video's first frame (`poster.jpg`), shown until it plays.
+    let poster: NSImage?
     let duration: TimeInterval
     /// Capture time shown now.
     private(set) var time: TimeInterval = 0
     private(set) var playing = false
-    /// Without a video, the key frames as written (ink and crop included).
-    private(set) var stills: [Int: NSImage] = [:]
+    /// It has played since it opened: the poster gives way to the video.
+    private(set) var started = false
     @ObservationIgnored private var observer: Any?
     @ObservationIgnored private var ended: NSObjectProtocol?
 
     static let tick: TimeInterval = 1.0 / 30
 
-    init(folder: URL) throws {
+    init(folder: URL, manifest: CaptureManifest, poster: CGImage? = nil) {
         self.folder = folder
-        let manifest = try CaptureStore.read(folder)
         self.manifest = manifest
-        lines = manifest.frameLines()
-        let timeline = manifest.timeline
-        let frames = manifest.frames
-        func frameNumber(_ at: TimeInterval) -> Int? { (frames.first { $0.at >= at - 0.01 } ?? frames.last)?.number }
-        marks = timeline.enumerated().filter { [.stroke, .pin].contains($0.element.kind) }.map { index, event in
-            let words = event.kind == .stroke ? "Drew ✎" + CaptureSummary.circled(event.mark ?? 1) : "Pin \(event.mark ?? 1)"
-            return CaptureViewerRow(id: "mark-\(index)", at: event.at, label: CaptureSummary.clock(event.at),
-                                    text: words + (frameNumber(event.at).map { " on #\($0)" } ?? ""))
-        }
-        events = timeline.enumerated().filter { ![.stroke, .pin].contains($0.element.kind) }.map { index, event in
-            let words = event.describe()
-            return CaptureViewerRow(id: "event-\(index)", at: event.at, label: CaptureSummary.clock(event.at),
-                                    text: words.prefix(1).uppercased() + words.dropFirst())
-        }
         do {
             let asset = try CaptureVideo.asset(folder: folder, manifest: manifest)
             player = AVPlayer(playerItem: AVPlayerItem(asset: asset))
@@ -67,19 +45,20 @@ final class CaptureViewerModel {
             player = nil
             unavailable = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
-        duration = max(manifest.duration, frames.last?.at ?? 0)
-        if player == nil {
-            for frame in frames {
-                // The manifest's name for it, checked like any capture path: inside the folder, no symlink.
-                if let file = try? CapturePaths.file(frame.file.split(separator: "/").map(String.init), in: folder) {
-                    stills[frame.number] = NSImage(contentsOf: file)
-                }
-            }
+        if let poster {
+            self.poster = NSImage(cgImage: poster, size: .zero)
+        } else {
+            self.poster = (try? CapturePaths.file(CaptureBuilder.posterFile, in: folder)).flatMap(NSImage.init(contentsOf:))
         }
-        start()
+        duration = max(manifest.duration, manifest.frames.last?.at ?? 0)
+        observe()
     }
 
-    private func start() {
+    convenience init(folder: URL) throws {
+        self.init(folder: folder, manifest: try CaptureStore.read(folder))
+    }
+
+    private func observe() {
         guard let player else { return }
         player.actionAtItemEnd = .pause
         let offset = manifest.videoOffset
@@ -96,7 +75,6 @@ final class CaptureViewerModel {
                 self?.time = self?.duration ?? 0
             }
         }
-        seek(0)
     }
 
     func stop() {
@@ -110,6 +88,7 @@ final class CaptureViewerModel {
 
     func toggle() {
         guard let player else { return }
+        started = true
         if playing {
             player.pause()
             playing = false
@@ -120,31 +99,159 @@ final class CaptureViewerModel {
         }
     }
 
-    /// To `at` (capture time). Without a video, to the key frame showing then.
+    /// To `at` (capture time); the video shows from then on.
     func seek(_ at: TimeInterval) {
         let target = min(max(0, at), duration)
         time = target
         guard let player else { return }
+        if target > 0 { started = true }
         let video = CMTime(seconds: max(0, target - manifest.videoOffset), preferredTimescale: 600)
         player.seek(to: video, toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    /// The key frame on screen now: the last one at or before `time`.
-    var currentFrame: CaptureFrameLine? {
-        lines.last { $0.at <= time + Self.tick } ?? lines.first
-    }
-
     var marksDrawn: CaptureMarks { manifest.ink(at: time) }
 
-    /// "0:33 · 6 frames · 2 marks".
-    var meta: String {
-        NativeCaptureCard(duration: CaptureSummary.clock(manifest.duration), frames: manifest.frames.count,
-                          marks: manifest.strokes.count + manifest.pins.count, note: "").metaWithDuration
+    var videoURL: URL? { try? CapturePaths.file(CaptureManifest.videoFile, in: folder) }
+
+    /// "0:33 · 2 marks": what a capture is to the person, never its frames.
+    static func meta(_ manifest: CaptureManifest) -> String {
+        let duration = CaptureSummary.clock(manifest.duration)
+        return CaptureMarks.summary(strokes: manifest.strokes.count, pins: manifest.pins.count)
+            .map { duration + " · " + $0.replacingOccurrences(of: ", ", with: " · ") } ?? duration
     }
+}
+
+/// The video with its ink: the poster and ▶ until it plays, then the player. Clicking it plays or pauses.
+struct CaptureVideoStage: View {
+    let playback: CapturePlayback
+
+    var body: some View {
+        let sh = Color.sh
+        let target = playback.manifest.target
+        let pixels = CGSize(width: max(1, target.pixelWidth), height: max(1, target.pixelHeight))
+        GeometryReader { proxy in
+            let fitted = CaptureVideo.fit(pixels, in: CGRect(origin: .zero, size: proxy.size))
+            ZStack(alignment: .topLeading) {
+                if let player = playback.player, playback.started {
+                    CapturePlayerView(player: player).frame(width: fitted.width, height: fitted.height)
+                    CaptureInkCanvas(marks: playback.marksDrawn, scale: target.screenWidth > 0 ? fitted.width / target.screenWidth : 1)
+                        .frame(width: fitted.width, height: fitted.height)
+                } else if let poster = playback.poster {
+                    Image(nsImage: poster).resizable().frame(width: fitted.width, height: fitted.height)
+                } else {
+                    sh.bgSunken.frame(width: fitted.width, height: fitted.height)
+                }
+                if playback.player != nil, !playback.playing {
+                    playButton.frame(width: fitted.width, height: fitted.height)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: SH.Radius.m))
+            .shBorder(sh.lineSubtle, radius: SH.Radius.m)
+            .contentShape(Rectangle())
+            .onTapGesture { playback.toggle() }
+            .offset(x: fitted.minX, y: fitted.minY)
+        }
+        .accessibilityElement()
+        .accessibilityLabel(playback.player == nil ? (playback.unavailable ?? "No video")
+                            : "The recording, \(CaptureSummary.clock(playback.time)) of \(CaptureSummary.clock(playback.duration))")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityHint(playback.player == nil ? "" : (playback.playing ? "Pauses it" : "Plays it"))
+        .accessibilityAction { playback.toggle() }
+    }
+
+    /// The ▶ over the paused video.
+    private var playButton: some View {
+        Button(action: playback.toggle) {
+            SHGlyph.capture.image
+                .font(.shSans(AppLayout.captureStagePlayGlyph))
+                .foregroundStyle(Color.sh.textPrimary)
+                .frame(width: AppLayout.captureStagePlay, height: AppLayout.captureStagePlay)
+                .background(Color.sh.bgRaised, in: Circle())
+                .shPopover(radius: AppLayout.captureStagePlay / 2)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Play the recording")
+    }
+}
+
+// MARK: The viewer
+
+/// One row of the viewer's "Said and done": a sentence, or something done, at a moment.
+struct CaptureViewerRow: Identifiable, Equatable {
+    enum Kind: Equatable { case said, flag, done, mark }
+    var id: String
+    var at: TimeInterval
+    var kind: Kind
+    var text: String
+
+    var label: String { CaptureSummary.clock(at) }
+}
+
+/// A tick on the viewer's timeline: ink-colored for marks and flags.
+struct CaptureViewerTick: Identifiable, Equatable {
+    var id: String
+    var at: TimeInterval
+    var emphasized: Bool
+}
+
+@MainActor
+@Observable
+final class CaptureViewerModel {
+    let playback: CapturePlayback
+    let rows: [CaptureViewerRow]
+    let ticks: [CaptureViewerTick]
+
+    init(folder: URL) throws {
+        let playback = try CapturePlayback(folder: folder)
+        self.playback = playback
+        rows = Self.rows(playback.manifest)
+        ticks = Self.ticks(playback.manifest)
+    }
+
+    /// What was said and done, in time order: each sentence (⚑ when it is a flag word), each
+    /// click, mark, shortcut and window change.
+    static func rows(_ manifest: CaptureManifest) -> [CaptureViewerRow] {
+        var rows = manifest.sentences.enumerated().map { index, sentence in
+            let flag = CaptureSpeech.isFlag(sentence.text)
+            return CaptureViewerRow(id: "said-\(index)", at: sentence.start, kind: flag ? .flag : .said, text: "“\(sentence.text)”")
+        }
+        for (index, event) in manifest.timeline.enumerated() {
+            let words = event.describe()
+            let kind: CaptureViewerRow.Kind = [.stroke, .pin].contains(event.kind) ? .mark : .done
+            rows.append(CaptureViewerRow(id: "done-\(index)", at: event.at, kind: kind, text: words.prefix(1).uppercased() + words.dropFirst()))
+        }
+        return rows.enumerated().sorted { $0.element.at == $1.element.at ? $0.offset < $1.offset : $0.element.at < $1.element.at }.map(\.element)
+    }
+
+    /// Marks and flags (ink-colored), and clicks.
+    static func ticks(_ manifest: CaptureManifest) -> [CaptureViewerTick] {
+        var ticks = manifest.timeline.enumerated().compactMap { index, event -> CaptureViewerTick? in
+            switch event.kind {
+            case .stroke, .pin: CaptureViewerTick(id: "mark-\(index)", at: event.at, emphasized: true)
+            case .click: CaptureViewerTick(id: "click-\(index)", at: event.at, emphasized: false)
+            default: nil
+            }
+        }
+        ticks += manifest.sentences.enumerated().filter { CaptureSpeech.isFlag($0.element.text) }.map {
+            CaptureViewerTick(id: "flag-\($0.offset)", at: $0.element.start, emphasized: true)
+        }
+        return ticks
+    }
+
+    /// The sentence being spoken now: started, and the next not yet.
+    static func speaking(at time: TimeInterval, rows: [CaptureViewerRow]) -> String? {
+        let said = rows.filter { $0.kind == .said || $0.kind == .flag }
+        guard let index = said.lastIndex(where: { $0.at <= time + CapturePlayback.tick }) else { return nil }
+        return said[index].id
+    }
+
+    var speaking: String? { Self.speaking(at: playback.time, rows: rows) }
+
+    var meta: String { CapturePlayback.meta(playback.manifest) }
 
     /// "Browser, “Checkout · acme-web”, Today at 3:14 PM".
     var source: String {
-        let target = manifest.target
+        let target = playback.manifest.target
         var parts: [String] = []
         if let app = target.app { parts.append(target.window.map { "\(app), “\($0)”" } ?? app) } else if let display = target.display {
             parts.append(display)
@@ -153,11 +260,9 @@ final class CaptureViewerModel {
         formatter.dateStyle = .medium
         formatter.timeStyle = .short
         formatter.doesRelativeDateFormatting = true
-        parts.append(formatter.string(from: manifest.createdAt))
+        parts.append(formatter.string(from: playback.manifest.createdAt))
         return parts.joined(separator: ", ")
     }
-
-    var videoURL: URL? { try? CapturePaths.file(CaptureManifest.videoFile, in: folder) }
 }
 
 // MARK: The window
@@ -206,7 +311,7 @@ enum CaptureViewerWindow {
 
     static func close() {
         guard let window else { return }
-        (window.contentView as? NSHostingView<CaptureViewer>)?.rootView.model.stop()
+        (window.contentView as? NSHostingView<CaptureViewer>)?.rootView.model.playback.stop()
         window.orderOut(nil)
         self.window = nil
         openFolder = nil
@@ -214,9 +319,9 @@ enum CaptureViewerWindow {
 
     /// Export video…: a copy of the recording where the person chooses.
     static func export(_ model: CaptureViewerModel) {
-        guard let source = model.videoURL, let window else { return }
+        guard let source = model.playback.videoURL, let window else { return }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Capture \(model.manifest.id).mov"
+        panel.nameFieldStringValue = "Capture \(model.playback.manifest.id).mov"
         panel.allowedContentTypes = [.quickTimeMovie]
         panel.beginSheetModal(for: window) { response in
             guard response == .OK, let url = panel.url else { return }
@@ -239,7 +344,15 @@ struct CaptureViewer: View {
             SHHairline()
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    stage
+                    ZStack {
+                        sh.bgSunken
+                        if model.playback.player == nil, model.playback.poster == nil {
+                            Text(model.playback.unavailable ?? "Nothing to show.").font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                        } else {
+                            CaptureVideoStage(playback: model.playback).padding(SH.Space.xxxl)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     SHHairline()
                     CaptureViewerBar(model: model)
                 }
@@ -259,9 +372,9 @@ struct CaptureViewer: View {
             Text(model.meta).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
             Text(model.source).font(.sh(.ui)).foregroundStyle(sh.textTertiary).lineLimit(1)
             Spacer(minLength: SH.Space.l)
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.folder]) }
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([model.playback.folder]) }
                 .buttonStyle(.sh(.ghost))
-            if model.videoURL != nil {
+            if model.playback.videoURL != nil {
                 Button("Export video…") { CaptureViewerWindow.export(model) }
                     .buttonStyle(.sh(.ghost))
             }
@@ -274,45 +387,9 @@ struct CaptureViewer: View {
         .padding(.horizontal, SH.Space.xxl)
         .padding(.vertical, SH.Space.l)
     }
-
-    /// The picture: the video with the ink over it, or the key frame when there is no video.
-    private var stage: some View {
-        let sh = Color.sh
-        return ZStack {
-            sh.bgSunken
-            if let player = model.player {
-                let target = model.manifest.target
-                let pixels = CGSize(width: max(1, target.pixelWidth), height: max(1, target.pixelHeight))
-                GeometryReader { proxy in
-                    let fitted = CaptureVideo.fit(pixels, in: CGRect(origin: .zero, size: proxy.size))
-                    ZStack(alignment: .topLeading) {
-                        CapturePlayerView(player: player)
-                            .frame(width: fitted.width, height: fitted.height)
-                        CaptureInkCanvas(marks: model.marksDrawn, scale: target.screenWidth > 0 ? fitted.width / target.screenWidth : 1)
-                            .frame(width: fitted.width, height: fitted.height)
-                    }
-                    .shBorder(sh.lineSubtle, radius: 0)
-                    .offset(x: fitted.minX, y: fitted.minY)
-                }
-                .padding(SH.Space.xxxl)
-                .accessibilityElement()
-                .accessibilityLabel("The recording at \(CaptureSummary.clock(model.time))")
-            } else if let frame = model.currentFrame, let image = model.stills[frame.number] {
-                Image(nsImage: image)
-                    .resizable()
-                    .aspectRatio(contentMode: .fit)
-                    .shBorder(sh.lineSubtle, radius: 0)
-                    .padding(SH.Space.xxxl)
-                    .accessibilityLabel("Frame \(frame.number) at \(CaptureSummary.clock(frame.at)). \(frame.text)")
-            } else {
-                Text(model.unavailable ?? "Nothing to show.").font(.sh(.ui)).foregroundStyle(sh.textSecondary)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
 }
 
-/// The video, through AVKit's player view without its own controls (the bar below is the viewer's).
+/// The video, through AVKit's player view without its own controls (the viewer and the review draw theirs).
 struct CapturePlayerView: NSViewRepresentable {
     let player: AVPlayer
 
@@ -359,17 +436,18 @@ struct CaptureInkCanvas: View {
     }
 }
 
-/// Play, the time, and the scrubber with a tick per key frame (ink-colored where marks first show).
+/// Play, the time, and the scrubber with a tick per mark, flag and click.
 struct CaptureViewerBar: View {
     let model: CaptureViewerModel
 
     var body: some View {
         let sh = Color.sh
+        let playback = model.playback
         HStack(spacing: SH.Space.l) {
-            Button(action: model.toggle) {
+            Button(action: playback.toggle) {
                 ZStack {
-                    Image(systemName: "play.fill").opacity(model.playing ? 0 : 1)
-                    Image(systemName: "pause.fill").opacity(model.playing ? 1 : 0)
+                    Image(systemName: "play.fill").opacity(playback.playing ? 0 : 1)
+                    Image(systemName: "pause.fill").opacity(playback.playing ? 1 : 0)
                 }
                 .frame(width: AppLayout.captureViewerPlay, height: AppLayout.captureViewerPlay)
                 .background(sh.bgRaised, in: Circle())
@@ -378,14 +456,14 @@ struct CaptureViewerBar: View {
             }
             .buttonStyle(.plain)
             .keyboardShortcut(.space, modifiers: [])
-            .disabled(model.player == nil)
-            .help(model.player == nil ? (model.unavailable ?? "No video") : (model.playing ? "Pause" : "Play"))
-            .accessibilityLabel(model.playing ? "Pause" : "Play")
-            Text(CaptureSummary.clock(model.time) + " / " + CaptureSummary.clock(model.duration))
+            .disabled(playback.player == nil)
+            .help(playback.player == nil ? (playback.unavailable ?? "No video") : (playback.playing ? "Pause" : "Play"))
+            .accessibilityLabel(playback.playing ? "Pause" : "Play")
+            Text(CaptureSummary.clock(playback.time) + " / " + CaptureSummary.clock(playback.duration))
                 .font(.sh(.ui))
                 .monospacedDigit()
                 .foregroundStyle(sh.textSecondary)
-            CaptureScrubber(time: model.time, duration: model.duration, ticks: model.lines, seek: model.seek)
+            CaptureScrubber(time: playback.time, duration: playback.duration, ticks: model.ticks, seek: playback.seek)
         }
         .padding(.horizontal, SH.Space.xxl)
         .frame(height: AppLayout.captureViewerBarHeight)
@@ -396,7 +474,7 @@ struct CaptureViewerBar: View {
 struct CaptureScrubber: View {
     let time: TimeInterval
     let duration: TimeInterval
-    let ticks: [CaptureFrameLine]
+    let ticks: [CaptureViewerTick]
     let seek: (TimeInterval) -> Void
 
     var body: some View {
@@ -410,7 +488,7 @@ struct CaptureScrubber: View {
                 Capsule().fill(sh.lineStrong).frame(width: width * share, height: AppLayout.captureViewerTrack)
                 ForEach(ticks) { tick in
                     Rectangle()
-                        .fill(tick.marked ? sh.lantern : sh.textTertiary)
+                        .fill(tick.emphasized ? sh.lantern : sh.textTertiary)
                         .frame(width: AppLayout.captureViewerTickWidth, height: AppLayout.captureViewerTick)
                         .offset(x: duration > 0 ? width * tick.at / duration - AppLayout.captureViewerTickWidth / 2 : 0)
                 }
@@ -441,67 +519,81 @@ struct CaptureScrubber: View {
     }
 }
 
-/// The side column: the key frames ("Said and done"), the marks, and the rest of the timeline. A row seeks there.
+/// The side column: what was said and done, in time order. The sentence being spoken is
+/// highlighted; a row seeks there.
 struct CaptureSaidAndDone: View {
     let model: CaptureViewerModel
 
     var body: some View {
-        let current = model.currentFrame?.number
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: SH.Space.xxs) {
-                section("Said and done")
-                ForEach(model.lines, id: \.rowID) { line in
-                    row(label: line.label, text: line.text, selected: line.number == current) { model.seek(line.at) }
-                }
-                if !model.marks.isEmpty {
-                    section("Marks")
-                    ForEach(model.marks) { mark in
-                        row(label: mark.label, text: mark.text, selected: false) { model.seek(mark.at) }
+        let speaking = model.speaking
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: SH.Space.xxs) {
+                    Text("Said and done")
+                        .font(.sh(.ui))
+                        .foregroundStyle(Color.sh.textTertiary)
+                        .padding(.horizontal, SH.Space.m)
+                        .padding(.top, SH.Space.l)
+                        .padding(.bottom, SH.Space.xs)
+                        .accessibilityAddTraits(.isHeader)
+                    if model.rows.isEmpty {
+                        Text(model.playback.manifest.transcript?.note ?? "Nothing was clicked, drawn or said.")
+                            .font(.sh(.ui))
+                            .foregroundStyle(Color.sh.textSecondary)
+                            .padding(.horizontal, SH.Space.m)
+                    }
+                    ForEach(model.rows) { row in
+                        CaptureSaidAndDoneRow(row: row, speaking: row.id == speaking) { model.playback.seek(row.at) }
+                            .id(row.id)
+                    }
+                    if let note = model.playback.manifest.transcript?.note, !model.rows.isEmpty {
+                        Text(note).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .padding(SH.Space.m)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                if !model.events.isEmpty {
-                    section("Timeline")
-                    ForEach(model.events) { event in
-                        row(label: event.label, text: event.text, selected: false) { model.seek(event.at) }
-                    }
-                }
+                .padding(SH.Space.l)
             }
-            .padding(SH.Space.l)
+            .onChange(of: speaking) { _, id in
+                guard let id, model.playback.playing else { return }
+                reader.scrollTo(id, anchor: .center)
+            }
         }
         .background(Color.sh.bgWindow)
     }
+}
 
-    private func section(_ title: String) -> some View {
-        Text(title)
-            .font(.sh(.ui))
-            .foregroundStyle(Color.sh.textTertiary)
-            .padding(.horizontal, SH.Space.m)
-            .padding(.top, SH.Space.l)
-            .padding(.bottom, SH.Space.xs)
-            .accessibilityAddTraits(.isHeader)
-    }
+struct CaptureSaidAndDoneRow: View {
+    let row: CaptureViewerRow
+    let speaking: Bool
+    let seek: () -> Void
 
-    private func row(label: String, text: String, selected: Bool, action: @escaping () -> Void) -> some View {
+    var body: some View {
         let sh = Color.sh
-        return Button(action: action) {
+        Button(action: seek) {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
-                Text(label)
+                Text(row.label)
                     .font(.sh(.ui))
                     .monospacedDigit()
                     .foregroundStyle(sh.textTertiary)
                     .frame(width: AppLayout.captureLineLabelWidth, alignment: .leading)
-                Text(text)
-                    .font(.sh(.ui))
-                    .foregroundStyle(sh.textPrimary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Group {
+                    switch row.kind {
+                    case .flag: Text("Flagged. ").foregroundStyle(sh.textSecondary) + Text(row.text).foregroundStyle(sh.textPrimary)
+                    case .said: Text(row.text).foregroundStyle(sh.textPrimary)
+                    case .done, .mark: Text(row.text).foregroundStyle(sh.textSecondary)
+                    }
+                }
+                .font(.sh(.ui))
+                .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, SH.Space.m)
             .padding(.vertical, SH.Space.s)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.shRow(selected: selected))
-        .accessibilityLabel("\(label), \(text)")
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .buttonStyle(.shRow(selected: speaking))
+        .accessibilityLabel("\(row.label), \(row.kind == .flag ? "flagged, " : "")\(row.text)")
+        .accessibilityAddTraits(speaking ? .isSelected : [])
     }
 }

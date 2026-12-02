@@ -21,6 +21,8 @@ struct CaptureResult: Equatable {
     var images: [NativeImage]
     /// How the agent runs the `capture` command on this Mac; nil when it can't (no executable).
     var commands: CaptureSummary.Commands?
+    /// The video's first frame: what the person sees of it before it plays.
+    var poster: CGImage
 
     static func == (a: CaptureResult, b: CaptureResult) -> Bool { a.id == b.id && a.manifest == b.manifest }
 
@@ -177,6 +179,13 @@ enum CaptureShot {
         context.textPosition = .zero
         CTLineDraw(line, context)
         context.restoreGState()
+    }
+
+    static func jpeg(_ image: CGImage, quality: Double = 0.85) -> Data? {
+        let data = NSMutableData()
+        guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(destination, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        return CGImageDestinationFinalize(destination) ? data as Data : nil
     }
 
     static func png(_ image: CGImage) -> Data? {

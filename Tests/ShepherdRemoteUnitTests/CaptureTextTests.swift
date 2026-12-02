@@ -124,4 +124,44 @@ struct CaptureTextTests {
         let plain = NativeThreadMessage(entryID: "u2", role: "user", blocks: [NativeThreadBlock(kind: .text, text: "Fix the pay button")])
         #expect(nativeUserBubbles(plain)[0].capture == nil)
     }
+
+    /// With speech: the trust-the-screen line, ⚑ on a flagged frame, each frame's words quoted; the card
+    /// counts no "pin" or ✎ that was said or clicked.
+    @Test func speechJoinsTheFrameLinesAndIsNeverCountedAsAMark() throws {
+        let summary = CaptureSummary(
+            duration: 33, app: "Browser", window: nil, folder: "~/c/a.capture",
+            frames: [.init(number: 1, at: 2, said: ["So this is checkout."]),
+                     .init(number: 2, at: 7, tags: ["clicked “pin it”"], said: ["Promo works."]),
+                     .init(number: 3, at: 10, strokes: 1, pins: [1], said: ["But the pay button sticks out, see ✎ there."]),
+                     .init(number: 4, at: 24, flagged: true, said: ["Look.", "The total wraps too, pin 2 is it."])],
+            note: "")
+        #expect(summary.text == """
+            [capture 0:33 · Browser · ~/c/a.capture]
+            Look at the contact sheet first: the marks and clicks only make sense on the images.
+            The words are speech recognition and mishear code terms: where they and the screen disagree, trust the screen.
+            - #1 (0:02) “So this is checkout.”
+            - #2 (0:07) [clicked “pin it”] “Promo works.”
+            - #3 (0:10) ✎① pin 1 “But the pay button sticks out, see ✎ there.”
+            - #4 (0:24) ⚑ “Look. The total wraps too, pin 2 is it.”
+            """)
+        let card = try #require(NativeCaptureCard.parse(summary.text))
+        #expect(card.frames == 4 && card.marks == 2)
+    }
+
+    @Test func upNextShowsACaptureAsACapture() {
+        #expect(NativeCaptureCard.queuePreview(Self.summary.text) == "Capture 0:14 · Only on the narrow window. Wide is fine.")
+        #expect(NativeCaptureCard.queuePreview("[capture 0:05 · Screen · /f]\n- #1 (0:05)") == "Capture 0:05")
+        #expect(NativeCaptureCard.queuePreview("Fix the pay button") == "Fix the pay button")
+    }
+
+    /// Away from the recording Mac, the poster is the first marked frame, else the sheet's first cell.
+    @Test func thePosterComesFromAMarkedFrameElseTheSheetsFirstCell() {
+        #expect(CapturePoster.source(images: 0) == nil)
+        #expect(CapturePoster.source(images: 1).map { [$0.index, $0.cut ? 1 : 0] } == [0, 1])
+        #expect(CapturePoster.source(images: 3).map { [$0.index, $0.cut ? 1 : 0] } == [1, 0])
+        // A 2000-wide sheet of 6 frames: 3 columns, 2 rows, a 16-pixel gap.
+        let cell = CaptureSheetGeometry.firstCell(width: 2000, height: 860, count: 6)
+        #expect(cell.minX == 16 && cell.minY == 16)
+        #expect(abs(cell.width - 645.33) < 0.01 && abs(cell.height - 406) < 0.01)
+    }
 }

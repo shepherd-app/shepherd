@@ -91,10 +91,11 @@ enum CaptureTimelineText {
         return (Array(lines.prefix(limit)), lines.count - limit)
     }
 
-    /// Every event with its exact time, where and in which app, and the key frames among them.
-    static func detailed(_ events: [CaptureEvent], frames: [CaptureManifest.Frame]) -> [String] {
+    /// Every event with its exact time, where and in which app, what was said, and the key frames among them.
+    static func detailed(_ events: [CaptureEvent], frames: [CaptureManifest.Frame], sentences: [CaptureSentence] = []) -> [String] {
         let rows = events.map { (at: $0.at, order: 1, text: $0.describe(detailed: true)) }
             + frames.map { (at: $0.at, order: 0, text: "key frame #\($0.number) (\($0.file))") }
+            + sentences.map { (at: $0.start, order: 2, text: (CaptureSpeech.isFlag($0.text) ? "⚑ " : "") + "said “\($0.text)”") }
         return rows.sorted { $0.at == $1.at ? $0.order < $1.order : $0.at < $1.at }
             .map { CaptureSummary.preciseClock($0.at) + "  " + $0.text }
     }

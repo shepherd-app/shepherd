@@ -30,10 +30,9 @@ extension ShepherdViewModel {
         visibleSpaces.filter { !$0.holdsDesigns }.map { CaptureReviewModel.Space(id: $0.id, name: $0.name) }
     }
 
-    /// Add to draft: the capture's text and note lead the thread's draft (anything already typed
-    /// stays after them), its contact sheet goes first among the composer's images (the card reads
-    /// the first image as the sheet), and Shepherd comes forward
-    /// to that thread. A new thread starts empty and gets the draft. Returns the thread.
+    /// Add to draft: the capture waits above that thread's composer as one chip (CaptureDraft), the
+    /// note leads the words (anything already typed stays after it), and Shepherd comes forward to
+    /// that thread. A new thread starts empty and gets the draft. Returns the thread.
     func addCaptureToDraft(_ result: CaptureResult, note: String, to destination: CaptureReviewModel.Destination) async throws -> AgentID {
         let id: AgentID
         switch destination {
@@ -45,24 +44,18 @@ extension ShepherdViewModel {
         }
         let store = threadStores.store(for: id)
         let input = threadStores.input(for: id)
-        // Checked before the draft changes: the capture's images must fit beside what it holds, by count and bytes.
+        // Checked before the draft changes: at least the capture's contact sheet must fit beside the
+        // draft's images, by count and bytes (the send takes the frames that still fit).
         let held = input.attachments.items
-        guard let images = CaptureResult.fitting(result.images, existingCount: held.count,
-                                                 existingBytes: held.reduce(0) { $0 + $1.image.data.count }) else {
-            throw AgentStartFailure(message: "That thread's draft has no room for the capture's contact sheet. Send or remove an image first.")
+        guard CaptureResult.fitting(result.images, existingCount: held.count,
+                                    existingBytes: held.reduce(0) { $0 + $1.image.data.count }) != nil else {
+            throw AgentStartFailure(message: "That thread's draft has no room for the capture. Send or remove an image first.")
         }
+        // One chip above the words; the note leads what is typed. The agent's text and images join at send.
+        input.capture = CaptureDraft(result)
         let typed = store.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let text = result.text(note: note)
-        store.draft = typed.isEmpty ? text : text + "\n\n" + typed
-        // The sheet first, then the marked frames that fit; inserted last-first.
-        for (index, image) in images.enumerated().reversed() {
-            let picture = index == 0 ? result.sheetImage : NSBitmapImageRep(data: image.data)?.cgImage ?? result.sheetImage
-            let file = index == 0 ? "contact-sheet.png" : "frames/" + (image.name ?? "")
-            input.attachments.insertFirst(ImageAttachment(name: index == 0 ? "Capture" : (image.name ?? "Frame"), image: image,
-                                                          thumbnail: Image(decorative: picture, scale: 1),
-                                                          source: result.folder.appendingPathComponent(file),
-                                                          pixels: CGSize(width: picture.width, height: picture.height)))
-        }
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        store.draft = [note, typed].filter { !$0.isEmpty }.joined(separator: "\n\n")
         bringForward(to: id)
         input.focus()
         return id
