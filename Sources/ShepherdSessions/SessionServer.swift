@@ -10487,6 +10487,17 @@ public final class SessionServer: @unchecked Sendable {
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("Agent is gone."); return }
                 server.sendChildCommand(agentID: agentID, runID: runID, action: action, text: text, mode: mode, completion: done)
             }
+            thread.drawQuestionPictures = { [weak serverWeak, weak thread] specs, done in
+                guard let server = serverWeak, let thread else { return done([:]) }
+                // The thread's own folders: where its pi runs, its pane's folder, its worktree.
+                var folders = [thread.session.cwd]
+                if let agentID = server.agentID(forSession: sid), let agent = server.store.state.agents.first(where: { $0.id == agentID }) {
+                    let state = server.store.state
+                    if let pane = state.tabs.first(where: { $0.id == agent.tabID })?.layout.firstLeaf.cwd { folders.append(pane) }
+                    if let worktree = agent.worktreePath { folders.append(worktree) }
+                }
+                server.drawQuestionPictures(specs, folders: folders, done: done)
+            }
             thread.onGoalChanged = { [weak serverWeak, weak thread] goal in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
                       let index = server.store.state.agents.firstIndex(where: { $0.id == agentID }) else { return }
@@ -10608,6 +10619,8 @@ public final class SessionServer: @unchecked Sendable {
             }
             session.onExit = { [weak serverWeak, weak thread] code in
                 thread?.cancelPreparingPrompts()
+                // A question pi can no longer take keeps no pictures, and a drawing under way lands nowhere.
+                thread?.questionPicturesEnd()
                 serverWeak?.sessionDidExit(sid, code: code)
             }
             thread.beforePrompt = { [weak serverWeak] completion in

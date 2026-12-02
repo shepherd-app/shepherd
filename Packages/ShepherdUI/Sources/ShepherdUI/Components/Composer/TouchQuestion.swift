@@ -92,8 +92,6 @@ public struct SHQuestionCardHiddenLine: View {
     public var body: some View {
         let sh = Color.sh
         HStack(spacing: SH.Space.l) {
-            SHStatusDot(.attention, size: SHTouchQuestionMetrics.dot)
-                .accessibilityHidden(true)
             Text(question).font(.sh(.headline)).foregroundStyle(sh.textPrimary)
                 .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)

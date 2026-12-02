@@ -486,6 +486,8 @@ public struct NativeQuestionOption: Equatable, Identifiable, Sendable {
     public var title: String
     public var detail: String?
     public var recommended: Bool
+    /// Its picture (AskPics), drawn or still being drawn; nil for an option without one.
+    public var picture: NativeQuestionPicture?
 
     /// The options of `dialog`, parsed. An option is recommended only when the asker said so:
     /// "(Recommended)" (any case) at the end of its first line, which the title drops.

@@ -356,6 +356,11 @@ final class RPCThreadState {
         didSet {
             dialogsHash = dialogs.hashValue
             dialogBytes = nil
+            if !questionPictureData.isEmpty || !questionPictureDrawings.isEmpty {
+                let open = Set(dialogs.map(\.id))
+                questionPictureData = questionPictureData.filter { open.contains($0.key) }
+                questionPictureDrawings = questionPictureDrawings.filter { open.contains($0.key) }
+            }
             if dialogReasons.count > dialogs.count {
                 let open = Set(dialogs.map(\.id))
                 dialogReasons = dialogReasons.filter { open.contains($0.key) }
@@ -368,6 +373,15 @@ final class RPCThreadState {
             updateBootstrapDeadline()
         }
     }
+    /// The drawn pictures of open questions' options (AskPics), by dialog id, then image id: served like
+    /// the thread's images while their question is open, and gone with it.
+    private var questionPictureData: [String: [String: Data]] = [:]
+    /// Each open question's drawing, by dialog id: a finished drawing lands only on the question it was started
+    /// for, never on one that replaced it under the same id, nor after pi exited.
+    private var questionPictureDrawings: [String: UUID] = [:]
+    /// Draws an `ask_user` question's pictures (the server's renderer), off this queue: each option
+    /// number's picture, none for one that couldn't be drawn. Nil leaves every option without one.
+    var drawQuestionPictures: (([QuestionPictureSpec?], @escaping @Sendable ([Int: QuestionPictureDrawn]) -> Void) -> Void)?
     /// Called on the session queue when the question the thread asks first changes (nil once
     /// none is open): the sidebar's Needs you says why without reading the thread.
     var onQuestionChanged: ((AgentQuestion?) -> Void)?
@@ -1521,6 +1535,12 @@ final class RPCThreadState {
     /// is still the one asked about.
     private func serveImage(_ imageID: String, offset: Int, completion: @escaping (NativeThreadResult) -> Void) {
         let notHere = NativeThreadResult.failure(code: NativeImageCode.unknown, message: "That image is not in this thread.")
+        // An open question's picture, held here rather than in pi's history.
+        if let data = questionPictureData.values.lazy.compactMap({ $0[imageID] }).first {
+            completion(ThreadImages.chunk(imageID, mimeType: "image/png", data: data, offset: offset).map { .imageChunk(value: $0) }
+                       ?? .failure(code: NativeImageCode.unknown, message: "That part of the image is past its end."))
+            return
+        }
         guard let want = ThreadImages.parse(imageID), offset >= 0,
               history.contains(where: { $0.blocks.contains { $0.imageID == imageID } }) else {
             completion(notHere)
@@ -3095,6 +3115,15 @@ final class RPCThreadState {
                 id: request.id, kind: kind, title: request.title ?? "", options: request.options,
                 message: request.message, placeholder: request.placeholder, prefill: request.prefill, timeout: request.timeout
             )
+            // ask_user's pictures (AskPics) trail its options: one spec (or null) per option.
+            var pictureSpecs: [QuestionPictureSpec?] = []
+            if kind == .input, dialog.placeholder == "Say anything",
+               let trailer = dialog.title.range(of: "\n\nPictures:\n", options: .backwards),
+               let specs = try? JSONDecoder().decode([QuestionPictureSpec?].self, from: Data(dialog.title[trailer.upperBound...].utf8)),
+               specs.count <= 16 {
+                pictureSpecs = specs
+                dialog.title = String(dialog.title[..<trailer.lowerBound])
+            }
             if kind == .input, Self.bytes(dialog) <= Self.dialogBytes, dialog.placeholder == "Say anything",
                       let suffix = dialog.title.range(of: "\n\nOptions:\n", options: .backwards),
                       let choices = try? JSONDecoder().decode([String].self, from: Data(dialog.title[suffix.upperBound...].utf8)),
@@ -3107,6 +3136,12 @@ final class RPCThreadState {
                 dialog.title = String(dialog.title[..<suffix.lowerBound])
                 // Older clients still draw the offered hints above their ordinary input field.
                 dialog.message = choices.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+                // Each picture waits for its drawing; the dock draws a placeholder meanwhile.
+                pictureSpecs = Array(pictureSpecs.prefix(choices.count))
+                let pending = pictureSpecs.enumerated().compactMap { index, spec in
+                    spec.map { NativeQuestionPicture(option: index + 1, design: $0.design, board: $0.board) }
+                }
+                dialog.pictures = pending.isEmpty || drawQuestionPictures == nil ? nil : pending
             }
             if Self.bytes(dialog) > Self.dialogBytes {
                 dialog = NativeThreadDialog(id: request.id, kind: kind, title: "Dialog too large for native thread", unavailable: "payload-limit")
@@ -3117,7 +3152,18 @@ final class RPCThreadState {
             next.append(dialog)
             dialogReasons[request.id] = askingCalls.last?.reason ?? nil
             askedAt[request.id] = Date().timeIntervalSince1970 * 1000
+            // A question asked again under the same id is a new one: the old one's pictures and drawing go.
+            questionPictureData[request.id] = nil
+            questionPictureDrawings[request.id] = nil
             dialogs = next
+            if dialog.pictures != nil, let draw = drawQuestionPictures {
+                let dialogID = request.id
+                let drawing = UUID()
+                questionPictureDrawings[dialogID] = drawing
+                draw(pictureSpecs) { [weak self] drawn in
+                    self?.queue.async { self?.questionPicturesDrawn(dialogID, drawing: drawing, drawn) }
+                }
+            }
             if let delay = Self.dialogTimeout(request.timeout) {
                 // pi auto-resolves on its side; we only stop showing it, and the thread says it
                 // went unanswered.
@@ -3173,6 +3219,45 @@ final class RPCThreadState {
             // chrome there), not conversation content; setTitle / set_editor_text likewise.
             break
         }
+    }
+
+    /// An open question's pictures, drawn: each takes its image id (served by `serveImage`); one that
+    /// couldn't be drawn leaves its option without a picture.
+    private func questionPicturesDrawn(_ dialogID: String, drawing: UUID, _ drawn: [Int: QuestionPictureDrawn]) {
+        guard questionPictureDrawings[dialogID] == drawing else { return }
+        questionPictureDrawings[dialogID] = nil
+        guard let index = dialogs.firstIndex(where: { $0.id == dialogID }), let pictures = dialogs[index].pictures else { return }
+        var data: [String: Data] = [:]
+        let kept = pictures.compactMap { picture -> NativeQuestionPicture? in
+            guard let image = drawn[picture.option] else { return nil }
+            var picture = picture
+            let id = "q:\(dialogID)|\(picture.option - 1)|\(image.sha256)"
+            data[id] = image.png
+            picture.imageID = id
+            picture.width = image.width
+            picture.height = image.height
+            picture.byteCount = image.png.count
+            return picture
+        }
+        var next = dialogs
+        next[index].pictures = kept.isEmpty ? nil : kept
+        questionPictureData[dialogID] = data
+        dialogs = next
+        commit()
+    }
+
+    /// pi exited (on its own or stopped): its questions keep their words, which the thread still shows, but
+    /// their pictures go and any drawing under way is dropped when it finishes.
+    func questionPicturesEnd() {
+        questionPictureDrawings.removeAll()
+        questionPictureData.removeAll()
+        guard dialogs.contains(where: { $0.pictures != nil }) else { return }
+        dialogs = dialogs.map { dialog in
+            var dialog = dialog
+            dialog.pictures = nil
+            return dialog
+        }
+        commit()
     }
 
     /// The most characters of a hook's status the live line carries.

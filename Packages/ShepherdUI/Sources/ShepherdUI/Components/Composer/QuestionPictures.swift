@@ -1,0 +1,553 @@
+import SwiftUI
+
+// Questions with pictures (AskPics, AskPicsCloser, AskPicsPhone, AskPicsPhoneCloser): when the asker
+// gives its options pictures, they stand side by side as cards (the picture, "Recommended" over its
+// top left, ↗ at its top right, then the option's key or radio, its name and one line of description),
+// and ↗ looks closer: inside the Mac's dock, tabs over a large picture; on iPhone and iPad, a full-screen
+// view with a segmented control and "Pick <name>". Clicking a card's picture picks it; only ↗ enlarges.
+// Pictures arrive as values: nothing here fetches one.
+
+/// An option's picture: still being drawn, or drawn.
+public enum SHQuestionPicture {
+    case loading
+    case picture(Image)
+}
+
+public enum SHQuestionPictureMetrics {
+    /// Mac cards: the picture 110pt tall, cards 8pt apart, the label 10pt in, a 2pt ink line once picked.
+    public static let cardPicture: CGFloat = 110
+    public static let cardSpacing: CGFloat = SH.Space.m
+    public static let cardLabelPadding = EdgeInsets(top: 10, leading: 10, bottom: SH.Space.l, trailing: 10)
+    public static let pickedLine: CGFloat = 2
+    /// The description under a card's name: one line on the board, two before it truncates.
+    public static let descriptionLines = 2
+    /// "Recommended" and ↗ sit 8pt in from the picture's corners; ↗ is a 24pt square holding a 10pt glyph.
+    public static let cornerInset: CGFloat = SH.Space.m
+    public static let lookButton: CGFloat = SH.Height.controlS
+    public static let lookGlyph: CGFloat = 10
+    public static let tagHeight: CGFloat = 22
+    /// Up to four cards share the row; more scroll, three and a half in view so names stay readable.
+    public static let cardsAcross = 4
+    public static let scrollCount = 7
+    public static let scrollSpan = 2
+    /// The closer look: 30pt tabs, the picture 340pt tall, a 1.5pt ink line round the tab in view.
+    public static let tabHeight: CGFloat = 30
+    public static let tabLine: CGFloat = 1.5
+    public static let closerPicture: CGFloat = 340
+    /// Touch: a card takes 62% of the row so the next one shows; its picture is 118pt; ↗ a 30pt circle.
+    public static let touchCardShare: CGFloat = 0.62
+    public static let touchPicture: CGFloat = 118
+    public static let touchLookButton: CGFloat = 30
+    public static let touchLookGlyph: CGFloat = 12
+    /// The page dots under the cards.
+    public static let pageDot: CGFloat = 6
+    /// Full screen: the picture's field and Pick's pill.
+    public static let viewerRadius: CGFloat = SH.Radius.xxl
+    public static let pickHeight: CGFloat = 50
+}
+
+// MARK: A card
+
+/// One option as a card. A click on the card picks it; ↗ (`look`) enlarges it.
+public struct SHQuestionPictureCard: View {
+    let option: SHQuestionDockOption
+    let picture: SHQuestionPicture?
+    let picked: Bool
+    let pick: () -> Void
+    let look: (() -> Void)?
+    @State private var hovering = false
+
+    public init(_ option: SHQuestionDockOption, picture: SHQuestionPicture?, picked: Bool, pick: @escaping () -> Void,
+                look: (() -> Void)?) {
+        self.option = option
+        self.picture = picture
+        self.picked = picked
+        self.pick = pick
+        self.look = look
+    }
+
+    public var body: some View {
+        let sh = Color.sh
+        let M = SHQuestionPictureMetrics.self
+        let shape = RoundedRectangle(cornerRadius: Self.radius)
+        Button(action: pick) {
+            VStack(alignment: .leading, spacing: 0) {
+                SHQuestionPictureField(picture: picture, hasPicture: option.hasPicture)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: Self.pictureHeight)
+                    .clipped()
+                    .overlay(alignment: .topLeading) {
+                        if option.recommended { SHQuestionPictureTag().padding(M.cornerInset) }
+                    }
+                SHHairline()
+                label
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            .background(sh.bgRaised)
+            .clipShape(shape)
+            .shBorder(picked ? sh.primary : hovering ? sh.lineStrong : sh.lineSubtle, in: shape, width: picked ? M.pickedLine : nil)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .topTrailing) {
+            if let look, option.hasPicture { lookButton(look).padding(M.cornerInset) }
+        }
+        .onHover { hovering = $0 }
+        .shAnimation(.hover, value: hovering)
+        .shAnimation(.hover, value: picked)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(option.title)
+        .accessibilityValue(option.detail ?? "")
+        .accessibilityHint(option.recommended ? "Recommended" : "")
+        .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
+        #if os(macOS)
+        .help("\(option.title) (\(option.number))")
+        #endif
+    }
+
+    private static var radius: CGFloat {
+        #if os(macOS)
+        SH.Radius.m
+        #else
+        SH.Radius.xxl
+        #endif
+    }
+
+    private static var pictureHeight: CGFloat {
+        #if os(macOS)
+        SHQuestionPictureMetrics.cardPicture
+        #else
+        SHQuestionPictureMetrics.touchPicture
+        #endif
+    }
+
+    @ViewBuilder private var label: some View {
+        let sh = Color.sh
+        let M = SHQuestionPictureMetrics.self
+        #if os(macOS)
+        let B = SHQuestionBoardMetrics.self
+        HStack(alignment: .top, spacing: SH.Space.m) {
+            SHQuestionKeyChip(number: option.number, on: picked)
+            VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                Text(option.title).font(.sh(.body, weight: .medium)).foregroundStyle(sh.textPrimary).lineLimit(1)
+                if let detail = option.detail {
+                    Text(detail).font(.shSans(B.descriptionSize)).lineSpacing(B.descriptionLineSpacing).foregroundStyle(sh.textSecondary)
+                        .lineLimit(M.descriptionLines)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, B.bodyTop)
+            .multilineTextAlignment(.leading)
+        }
+        .padding(M.cardLabelPadding)
+        #else
+        HStack(alignment: .top, spacing: SH.Space.l) {
+            SHQuestionRadio(picked: picked).padding(.top, SH.Space.xxs)
+            VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                Text(option.title).font(.sh(.title)).foregroundStyle(sh.textPrimary).lineLimit(1)
+                if let detail = option.detail {
+                    Text(detail).font(.sh(.body)).foregroundStyle(sh.textSecondary)
+                        .lineLimit(M.descriptionLines)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .multilineTextAlignment(.leading)
+        }
+        .padding(SH.Space.l)
+        #endif
+    }
+
+    private func lookButton(_ look: @escaping () -> Void) -> some View {
+        let sh = Color.sh
+        let M = SHQuestionPictureMetrics.self
+        #if os(macOS)
+        let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
+        let side = M.lookButton
+        let glyph = M.lookGlyph
+        #else
+        let shape = Circle()
+        let side = M.touchLookButton
+        let glyph = M.touchLookGlyph
+        #endif
+        return Button(action: look) {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.system(size: glyph, weight: .medium))
+                .foregroundStyle(sh.textSecondary)
+                .frame(width: side, height: side)
+                .background(sh.bgRaised, in: shape)
+                .shBorder(sh.lineSubtle, in: shape)
+                #if os(iOS)
+                .shTouchTarget(height: SH.Height.touch, width: SH.Height.touch)
+                #endif
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Look closer at \(option.title)")
+        .accessibilityLabel("Look closer at \(option.title)")
+    }
+}
+
+/// The picture's field: the picture fitted on `bgSunken`, a shimmering word while it is drawn, or a quiet
+/// "No picture" for an option whose picture couldn't be drawn.
+struct SHQuestionPictureField: View {
+    let picture: SHQuestionPicture?
+    let hasPicture: Bool
+    /// Where a picture shorter than the field sits (full screen: at the top, as the board draws it).
+    var alignment: Alignment = .center
+
+    var body: some View {
+        let sh = Color.sh
+        ZStack(alignment: alignment) {
+            sh.bgSunken
+            switch picture {
+            case .picture(let image)?:
+                image.resizable().interpolation(.high).scaledToFit()
+                    .accessibilityHidden(true)
+            case .loading?:
+                SHBusyLabel("Drawing…").foregroundStyle(sh.textTertiary)
+            case nil:
+                if !hasPicture {
+                    Text("No picture").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                }
+            }
+        }
+    }
+}
+
+/// "Recommended" over a picture's top left: a small raised tag.
+struct SHQuestionPictureTag: View {
+    var body: some View {
+        let sh = Color.sh
+        let shape = RoundedRectangle(cornerRadius: SH.Radius.xs)
+        Text("Recommended").font(.sh(.caption)).foregroundStyle(sh.textSecondary)
+            .lineLimit(1).fixedSize()
+            .padding(.horizontal, SH.Space.s)
+            .frame(minHeight: SHQuestionPictureMetrics.tagHeight)
+            .background(sh.bgRaised, in: shape)
+            .shBorder(sh.lineSubtle, in: shape)
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: The row (Mac, and iPad when wide)
+
+/// The cards side by side at equal widths, up to four; more scroll sideways.
+public struct SHQuestionPictureRow: View {
+    let options: [SHQuestionDockOption]
+    let pictures: [Int: SHQuestionPicture]
+    let picked: Int?
+    let pick: (Int) -> Void
+    let look: (Int) -> Void
+
+    public init(options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], picked: Int?, pick: @escaping (Int) -> Void,
+                look: @escaping (Int) -> Void) {
+        self.options = options
+        self.pictures = pictures
+        self.picked = picked
+        self.pick = pick
+        self.look = look
+    }
+
+    public var body: some View {
+        let M = SHQuestionPictureMetrics.self
+        if options.count <= M.cardsAcross {
+            HStack(alignment: .top, spacing: M.cardSpacing) { cards(scrolling: false) }
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: M.cardSpacing) { cards(scrolling: true) }
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .scrollIndicators(.automatic)
+        }
+    }
+
+    @ViewBuilder private func cards(scrolling: Bool) -> some View {
+        let M = SHQuestionPictureMetrics.self
+        ForEach(options) { option in
+            let card = SHQuestionPictureCard(option, picture: pictures[option.number], picked: picked == option.number,
+                                             pick: { pick(option.number) }, look: { look(option.number) })
+            if scrolling {
+                card.containerRelativeFrame(.horizontal, count: M.scrollCount, span: M.scrollSpan, spacing: M.cardSpacing)
+                    .frame(maxHeight: .infinity)
+            } else {
+                card.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
+#if os(macOS)
+// MARK: The Mac's closer look
+
+/// AskPicsCloser: a row of tabs (key and name, the one in view outlined) with Open whole board and Back on
+/// the right, the large picture (a click picks it), and the option's description.
+struct SHQuestionPictureCloser: View {
+    let options: [SHQuestionDockOption]
+    let pictures: [Int: SHQuestionPicture]
+    let looking: Int
+    let picked: Int?
+    let view: (Int) -> Void
+    let pick: (Int) -> Void
+    let openBoard: ((Int) -> Void)?
+    let back: () -> Void
+
+    var body: some View {
+        let sh = Color.sh
+        let M = SHQuestionPictureMetrics.self
+        let B = SHQuestionBoardMetrics.self
+        let option = options.first { $0.number == looking } ?? options[0]
+        let shape = RoundedRectangle(cornerRadius: SH.Radius.m)
+        VStack(alignment: .leading, spacing: SH.Space.m) {
+            HStack(spacing: SH.Space.s) {
+                ScrollView(.horizontal) {
+                    HStack(spacing: SH.Space.s) {
+                        ForEach(options) { tab($0) }
+                    }
+                    .padding(M.tabLine)
+                }
+                .scrollIndicators(.never)
+                if option.opensBoard, let openBoard {
+                    Button("Open whole board") { openBoard(option.number) }
+                        .buttonStyle(.sh(.ghost, size: .s))
+                        .help("Open \(option.title)'s board in its design")
+                }
+                Button("Back", action: back)
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .help("Back to the options")
+            }
+            Button { pick(option.number) } label: {
+                SHQuestionPictureField(picture: pictures[option.number], hasPicture: option.hasPicture)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: M.closerPicture)
+                    .clipShape(shape)
+                    .shBorder(sh.lineSubtle, in: shape)
+                    .contentShape(shape)
+            }
+            .buttonStyle(.plain)
+            .help("Pick \(option.title) (\(option.number))")
+            .accessibilityLabel("Pick \(option.title)")
+            if let detail = option.detail {
+                Text(detail).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, B.chip + B.rowSpacing)
+            }
+        }
+    }
+
+    private func tab(_ option: SHQuestionDockOption) -> some View {
+        let sh = Color.sh
+        let M = SHQuestionPictureMetrics.self
+        let current = option.number == looking
+        let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
+        return Button { view(option.number) } label: {
+            HStack(spacing: SH.Space.m) {
+                SHQuestionKeyChip(number: option.number, on: picked == option.number)
+                Text(option.title).font(.sh(.ui)).foregroundStyle(current ? sh.textPrimary : sh.textSecondary).lineLimit(1)
+            }
+            .padding(.leading, SH.Space.xs)
+            .padding(.trailing, SH.Space.m)
+            .frame(height: M.tabHeight)
+            .shBorder(current ? sh.primary : sh.lineSubtle, in: shape, width: current ? M.tabLine : nil)
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option.title)
+        .accessibilityAddTraits(current ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+extension SHQuestionDock {
+    /// The options as cards (AskPics), or one of them closer (AskPicsCloser); then Something else….
+    @ViewBuilder var pictureChoice: some View {
+        let inset = SHQuestionBoardMetrics.headInset.leading
+        VStack(alignment: .leading, spacing: SH.Space.s) {
+            Group {
+                if let looking = selection.looking, content.options.contains(where: { $0.number == looking }) {
+                    SHQuestionPictureCloser(options: content.options, pictures: pictures, looking: looking, picked: selection.picked,
+                                            view: { selection.looking = $0 },
+                                            pick: { number in if enabled { selection.picked = number } },
+                                            openBoard: openBoard, back: { selection.looking = nil })
+                } else {
+                    SHQuestionPictureRow(options: content.options, pictures: pictures, picked: selection.picked,
+                                         pick: { number in if enabled { selection.picked = number } },
+                                         look: { selection.looking = $0 })
+                }
+            }
+            .padding(.horizontal, inset)
+            if content.allowsText {
+                SHQuestionTextRow(text: $selection.text, focus: focus, number: content.lastNumber)
+            }
+        }
+    }
+}
+#endif
+
+// MARK: Touch
+
+#if os(iOS)
+/// AskPicsPhone: the cards in a row you swipe, a page at a time with the next one showing, and page dots
+/// under them; `wide` (iPad with room) lays them out as the Mac's row instead.
+public struct SHQuestionPictureCarousel: View {
+    let options: [SHQuestionDockOption]
+    let pictures: [Int: SHQuestionPicture]
+    let picked: Int?
+    let wide: Bool
+    let pick: (Int) -> Void
+    let look: (Int) -> Void
+    @State private var page: Int?
+
+    public init(options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], picked: Int?, wide: Bool,
+                pick: @escaping (Int) -> Void, look: @escaping (Int) -> Void) {
+        self.options = options
+        self.pictures = pictures
+        self.picked = picked
+        self.wide = wide
+        self.pick = pick
+        self.look = look
+    }
+
+    public var body: some View {
+        let M = SHQuestionPictureMetrics.self
+        if wide {
+            SHQuestionPictureRow(options: options, pictures: pictures, picked: picked, pick: pick, look: look)
+        } else {
+            VStack(spacing: SH.Space.m) {
+                ScrollView(.horizontal) {
+                    HStack(alignment: .top, spacing: M.cardSpacing) {
+                        ForEach(options) { option in
+                            SHQuestionPictureCard(option, picture: pictures[option.number], picked: picked == option.number,
+                                                  pick: { pick(option.number) }, look: { look(option.number) })
+                                .containerRelativeFrame(.horizontal) { width, _ in width * M.touchCardShare }
+                                .frame(maxHeight: .infinity)
+                                .id(option.number)
+                        }
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $page)
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+                dots
+            }
+        }
+    }
+
+    private var dots: some View {
+        let sh = Color.sh
+        let current = page ?? options.first?.number
+        let index = options.firstIndex { $0.number == current } ?? 0
+        return HStack(spacing: SH.Space.m) {
+            ForEach(options) { option in
+                Circle().fill(option.number == current ? sh.textPrimary : sh.lineStrong)
+                    .frame(width: SHQuestionPictureMetrics.pageDot, height: SHQuestionPictureMetrics.pageDot)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Option \(index + 1) of \(options.count)")
+    }
+}
+
+/// AskPicsPhoneCloser: full screen over the thread. × closes it; the question is its title; a segmented
+/// control switches between the options; the picture fits the width; its description; "Pick <name>" picks it
+/// and closes.
+public struct SHQuestionPictureViewer: View {
+    let question: String
+    let options: [SHQuestionDockOption]
+    let pictures: [Int: SHQuestionPicture]
+    @Binding var looking: Int
+    let pick: (Int) -> Void
+    let close: () -> Void
+
+    public init(question: String, options: [SHQuestionDockOption], pictures: [Int: SHQuestionPicture], looking: Binding<Int>,
+                pick: @escaping (Int) -> Void, close: @escaping () -> Void) {
+        self.question = question
+        self.options = options
+        self.pictures = pictures
+        _looking = looking
+        self.pick = pick
+        self.close = close
+    }
+
+    public var body: some View {
+        let sh = Color.sh
+        let M = SHQuestionPictureMetrics.self
+        let option = options.first { $0.number == looking } ?? options[0]
+        let shape = RoundedRectangle(cornerRadius: M.viewerRadius)
+        VStack(spacing: SH.Space.l) {
+            HStack(alignment: .center, spacing: SH.Space.m) {
+                Button(action: close) {
+                    Image(systemName: "xmark").font(.system(size: SHTouchQuestionMetrics.hideGlyph, weight: .medium))
+                        .foregroundStyle(sh.textPrimary)
+                        .frame(width: SH.Height.touch, height: SH.Height.touch)
+                        .background(sh.bgRaised, in: Circle())
+                        .shBorder(sh.lineSubtle, in: Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+                Text(SHProseInline.attributed(question)).font(.sh(.title)).foregroundStyle(sh.textPrimary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityAddTraits(.isHeader)
+                // Balances the close button so the title centers on the screen.
+                Color.clear.frame(width: SH.Height.touch, height: SH.Height.touch).accessibilityHidden(true)
+            }
+            Picker("Option", selection: $looking) {
+                ForEach(options) { Text($0.title).tag($0.number) }
+            }
+            .pickerStyle(.segmented)
+            SHQuestionPictureField(picture: pictures[option.number], hasPicture: option.hasPicture, alignment: .top)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(shape)
+                .shBorder(sh.lineSubtle, in: shape)
+            if let detail = option.detail {
+                Text(detail).font(.sh(.body)).foregroundStyle(sh.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, SH.Space.s)
+            }
+            Button { pick(option.number) } label: {
+                Text("Pick \(option.title)").lineLimit(1).frame(maxWidth: .infinity).frame(height: M.pickHeight)
+            }
+            .buttonStyle(.shTouchPill(.primary))
+        }
+        .padding(.horizontal, SH.Space.l)
+        .padding(.vertical, SH.Space.m)
+        .background(sh.bgWindow)
+    }
+}
+#endif
+
+// MARK: Previews
+
+#if DEBUG
+private enum SHQuestionPicturePreviewData {
+    static let options = [
+        SHQuestionDockOption(number: 1, title: "Words in the box", detail: "They appear in the message as you talk", recommended: true,
+                             hasPicture: true, opensBoard: true),
+        SHQuestionDockOption(number: 2, title: "Floating pill", detail: "They wait in a pill until you let go", hasPicture: true, opensBoard: true),
+        SHQuestionDockOption(number: 3, title: "Talk mode", detail: "The composer becomes a voice panel", hasPicture: true, opensBoard: true),
+    ]
+    static let pictures: [Int: SHQuestionPicture] = [1: .loading, 3: .loading]
+}
+
+#Preview("Question pictures") {
+    SHQuestionPictureRow(options: SHQuestionPicturePreviewData.options, pictures: SHQuestionPicturePreviewData.pictures, picked: 1,
+                         pick: { _ in }, look: { _ in })
+        .padding()
+        .frame(width: 700)
+        .background(Color.sh.bgRaised)
+}
+
+#Preview("Question pictures · dark") {
+    SHQuestionPictureRow(options: SHQuestionPicturePreviewData.options, pictures: SHQuestionPicturePreviewData.pictures, picked: 2,
+                         pick: { _ in }, look: { _ in })
+        .padding()
+        .frame(width: 700)
+        .background(Color.sh.bgRaised)
+        .preferredColorScheme(.dark)
+}
+#endif

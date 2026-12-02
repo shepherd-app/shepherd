@@ -1009,11 +1009,16 @@ public struct NativeThreadDialog: Codable, Hashable, Sendable {
     public var prefill: String?
     public var timeout: Double?
     public var unavailable: String?
+    /// `ask_user`'s pictures of its options (AskPics), one per option that has one; absent from older hosts
+    /// and for every other question.
+    public var pictures: [NativeQuestionPicture]?
 
     public init(
         id: String, kind: Kind, title: String, options: [String]? = nil, message: String? = nil,
-        placeholder: String? = nil, prefill: String? = nil, timeout: Double? = nil, unavailable: String? = nil
+        placeholder: String? = nil, prefill: String? = nil, timeout: Double? = nil, unavailable: String? = nil,
+        pictures: [NativeQuestionPicture]? = nil
     ) {
+        self.pictures = pictures
         self.id = id
         self.kind = kind
         self.title = title
@@ -1023,6 +1028,37 @@ public struct NativeThreadDialog: Codable, Hashable, Sendable {
         self.prefill = prefill
         self.timeout = timeout
         self.unavailable = unavailable
+    }
+}
+
+/// The picture of one option of a question (AskPics): the board it shows, and the picture once the host has
+/// drawn it, served like a thread image (`NativeThreadRequest.image` with `imageID`, PNG). While the host draws
+/// it `imageID` is nil and the option shows a placeholder; a picture that can't be drawn is dropped.
+public struct NativeQuestionPicture: Codable, Hashable, Sendable {
+    /// The option's number, from 1.
+    public var option: Int
+    /// The design and board it was drawn from (Open whole board); nil for an image file.
+    public var design: String?
+    public var board: String?
+    public var imageID: String?
+    public var width: Int?
+    public var height: Int?
+    public var byteCount: Int?
+
+    public init(option: Int, design: String? = nil, board: String? = nil, imageID: String? = nil,
+                width: Int? = nil, height: Int? = nil, byteCount: Int? = nil) {
+        self.option = option
+        self.design = design
+        self.board = board
+        self.imageID = imageID
+        self.width = width
+        self.height = height
+        self.byteCount = byteCount
+    }
+
+    /// The drawn picture to fetch; nil while it is being drawn.
+    public var image: NativeImageRef? {
+        imageID.map { NativeImageRef(id: $0, mimeType: "image/png", width: width, height: height, byteCount: byteCount) }
     }
 }
 

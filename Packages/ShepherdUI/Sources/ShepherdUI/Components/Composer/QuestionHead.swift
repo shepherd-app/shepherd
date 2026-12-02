@@ -1,7 +1,7 @@
 import SwiftUI
 
-// The head every Mac question starts with (QuestionDockRadio): "AGENT IS ASKING" in lantern over
-// the question, then Hide the question. Hidden, a question shrinks to one line
+// The head every Mac question starts with (QuestionDockRadio): the question, with no dot before it
+// (AskPics), then Hide the question. Hidden, a question shrinks to one line
 // (QuestionStates › hidden, in `SHQuestionDockHidden`) that still holds the composer's place.
 
 public enum SHQuestionHeadMetrics {
@@ -52,7 +52,6 @@ public struct SHQuestionHead: View {
         #if os(macOS)
         let B = SHQuestionBoardMetrics.self
         HStack(alignment: .top, spacing: B.headSpacing) {
-            SHStatusDot(.attention, size: B.dot).padding(.top, B.dotTop)
             title
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityAddTraits(.isHeader)
@@ -109,9 +108,7 @@ public struct SHQuestionHiddenLine: View {
 
     public var body: some View {
         HStack(spacing: SHQuestionHeadMetrics.hiddenSpacing) {
-            #if os(macOS)
-            SHStatusDot(.attention, size: SHQuestionBoardMetrics.dot)
-            #else
+            #if !os(macOS)
             SHQuestionAskerGlyph(size: SHQuestionHeadMetrics.hiddenGlyph)
             #endif
             Text(SHProseInline.attributed(question)).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary)

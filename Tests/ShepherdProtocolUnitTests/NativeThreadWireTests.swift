@@ -24,6 +24,25 @@ struct NativeThreadWireTests {
         #expect(fields["fleetResultID"] as? String == Self.op.uuidString)
     }
 
+    /// AskPics: a question's pictures ride on its dialog through the wire; a dialog from an older host has none.
+    @Test func aQuestionsPicturesRoundTripAndOlderDialogsHaveNone() throws {
+        let dialog = NativeThreadDialog(id: "pics", kind: .input, title: "How should the composer show dictation?",
+                                        options: ["Words in the box", "Floating pill"], placeholder: "Say anything", pictures: [
+                                            NativeQuestionPicture(option: 1, design: "d-1", board: "A.dc.html", imageID: "q:pics|0|" + String(repeating: "a", count: 64),
+                                                                  width: 1120, height: 440, byteCount: 52_000),
+                                            NativeQuestionPicture(option: 2, design: "d-1", board: "B.dc.html"),
+                                        ])
+        let decoded = try JSONDecoder().decode(NativeThreadDialog.self, from: JSONEncoder().encode(dialog))
+        #expect(decoded == dialog)
+        #expect(decoded.pictures?[0].image == NativeImageRef(id: "q:pics|0|" + String(repeating: "a", count: 64), mimeType: "image/png",
+                                                             width: 1120, height: 440, byteCount: 52_000))
+        #expect(decoded.pictures?[1].image == nil, "still being drawn")
+        let older = try JSONDecoder().decode(NativeThreadDialog.self, from: Data(#"{"id":"d","kind":"input","title":"Name?"}"#.utf8))
+        #expect(older.pictures == nil)
+        let snapshot = try Self.snapshot(adding: ["dialogs": [try JSONSerialization.jsonObject(with: JSONEncoder().encode(dialog))]])
+        #expect(snapshot.dialogs == [dialog])
+    }
+
     @Test func aMalformedFleetResultIDDoesNotDropTheMessage() throws {
         let json = Data(#"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"Result"}],"truncated":false,"fleetResultID":"not-a-uuid"}"#.utf8)
         let row = try JSONDecoder().decode(NativeThreadMessage.self, from: json)

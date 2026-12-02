@@ -84,6 +84,10 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
             reply = .input
             // An input's offered choices are hints, not limits: buttons over its field.
             options = NativeQuestionOption.options(dialog)
+            // ask_user's pictures (AskPics): each on its option, which the dock then draws as a card.
+            for picture in dialog.pictures ?? [] where options.indices.contains(picture.option - 1) {
+                options[picture.option - 1].picture = picture
+            }
             allowsText = !options.isEmpty
             kind = allowsText ? .choice : .open
             let hints = (dialog.options ?? []).enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
@@ -114,6 +118,11 @@ public struct NativeQuestionPrompt: Equatable, Sendable {
 
     static func blockedText(_ reason: String) -> String {
         reason == "external-editor" ? "An external editor is open · finish it before answering here" : "This question is too large to show here"
+    }
+
+    /// Some option has a picture: the dock draws its options as cards side by side (AskPics).
+    public var hasPictures: Bool {
+        options.contains { $0.picture != nil }
     }
 
     /// Answer is drawn: for a choice or an open question. A yes or a no answers on click.
