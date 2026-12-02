@@ -420,9 +420,9 @@ struct ActivityLineView: View, Equatable {
         VStack(alignment: .leading, spacing: 0) {
             SHActivityLine(kind: kind, label: burst.label, meta: burst.meta, status: status, isExpanded: expanded,
                            accessibilityLabel: burst.accessibilityLabel,
-                           action: burst.expandable ? toggle : nil, received: burst.received)
+                           action: burst.expandable ? toggle : nil, received: burst.received, headline: Self.headline(burst))
             if expanded {
-                SHActivityCalls(burst.calls.map(row), onSelect: select, onShowAll: showOutput) { row in
+                SHActivityCalls(steps: Self.listing(burst, row: row), onSelect: select, onShowAll: showOutput) { row in
                     if let call = burst.calls.first(where: { $0.id == row.id }) { menu(call) }
                 }
                 .padding(.vertical, SH.Space.xxs)
@@ -430,6 +430,22 @@ struct ActivityLineView: View, Equatable {
             }
         }
         .sheet(item: $sheet.whenActive(detailActive)) { ToolOutputSheet(output: $0) }
+    }
+
+    /// A finished phase's headline and meta, with an edit's lines changed in the diff colours (the Mac's line says the same).
+    static func headline(_ burst: NativeActivityBurst) -> SHActivityLine.Headline? {
+        guard burst.state == .done, burst.calls.last?.stopped != true else { return nil }
+        return SHActivityLine.Headline(diff: burst.diff.map { SHCallDiff(added: $0.added, removed: $0.removed) }, meta: burst.metaRest)
+    }
+
+    /// What the open line lists: its calls, with the phase's thoughts between them where they happened.
+    static func listing(_ burst: NativeActivityBurst, row: (NativeActivityCall) -> SHActivityCallRow) -> [SHActivityStep] {
+        burst.steps.map { step in
+            switch step {
+            case .call(let call): .call(row(call))
+            case .thought(let thought): .thought(SHActivityThought(id: thought.id, blocks: ProseView.proseBlocks(thought.blocks)))
+            }
+        }
     }
 
     private var kind: SHActivityLine.Kind {
@@ -463,7 +479,9 @@ struct ActivityLineView: View, Equatable {
     private func row(_ call: NativeActivityCall) -> SHActivityCallRow {
         let open = expandedCalls.contains(call.id)
         return SHActivityCallRow(
-            id: call.id, label: call.label, detail: call.detail, isPath: call.isPath, stat: call.stat, failed: call.failed,
+            id: call.id, label: call.rowVerb, detail: call.detail, isPath: call.isPath, stat: call.stat,
+            diff: call.kind == .edit && !call.failed ? SHCallDiff(added: call.added, removed: call.removed) : nil,
+            failed: call.failed, settled: call.failed && call.id != burst.calls.last?.id,
             output: open ? call.outputHead : [], moreLines: max(0, call.outputLineCount - call.outputHead.count),
             truncated: call.truncated, isExpanded: open,
             accessibilityLabel: [call.label, call.detail, call.stat, call.failed ? "failed" : nil].compactMap { $0 }.joined(separator: ", "))

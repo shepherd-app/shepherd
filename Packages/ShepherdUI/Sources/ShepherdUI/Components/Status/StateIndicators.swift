@@ -151,6 +151,28 @@ public struct SHStateGlyph: View {
     }
 }
 
+/// The in-progress ring: a circle open for a quarter of its turn at three o'clock, in `textSecondary`. A plan's current step and a live
+/// activity line draw it (ActivityHeadlines, ProjectLead). It is still: nothing in Shepherd spins.
+public struct SHProgressRing: View {
+    public static let size: CGFloat = 11
+    public static let stroke: CGFloat = 1.5
+    let size: CGFloat
+    let stroke: CGFloat
+
+    public init(size: CGFloat = SHProgressRing.size, stroke: CGFloat = SHProgressRing.stroke) {
+        self.size = size
+        self.stroke = stroke
+    }
+
+    public var body: some View {
+        // `border-right-color: transparent` on a circle leaves a 90 degree gap centred on 3 o'clock.
+        Circle().trim(from: 0.125, to: 0.875)
+            .stroke(Color.sh.textSecondary, style: StrokeStyle(lineWidth: stroke, lineCap: .butt))
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Run steps, one segment per step in its state's color; pending steps are
 /// `lineStrong` (Status board).
 public struct SHStepStrip: View {

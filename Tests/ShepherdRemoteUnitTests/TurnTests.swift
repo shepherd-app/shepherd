@@ -243,7 +243,7 @@ struct TurnTests {
     }
 
     /// A long live turn (a computer-use run: a screenshot after each click) reads in the order it happened: thinking, words, each call
-    /// with its own pictures under it, more thinking, the next call, and the call still running last.
+    /// with its own pictures under it, the thinking before the next call folded into that call's line, and the call still running last.
     @Test func aLiveTurnWithPicturesFollowsTheSessionsOrder() {
         func shot(_ id: String, _ name: String) -> NativeThreadMessage {
             var result = F.tool("computer_use", args: #"{"action":"click"}"#, id: "e-\(id)", callID: id)
@@ -267,7 +267,9 @@ struct TurnTests {
             default: "other"
             }
         }
-        #expect(kinds == ["thinking", "prose", "lines:1", "images:1", "thinking", "lines:1", "images:1", "lines:1", "images:1", "lines:running"], "\(kinds)")
+        #expect(kinds == ["thinking", "prose", "lines:1", "images:1", "lines:1", "images:1", "lines:1", "images:1", "lines:running"], "\(kinds)")
+        guard case .activity(_, let second) = items[4] else { Issue.record("no second line"); return }
+        #expect(second.flatMap(\.thoughts).map(\.text) == ["It moved."])
     }
 
     // MARK: The neutral count (ThreadImagesSent, ThreadImagesReceived)

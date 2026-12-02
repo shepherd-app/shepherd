@@ -719,6 +719,41 @@ struct ThreadPreviewTests {
         try await render("thread-prose", snapshot, ready: { fences.allSatisfy { CodeHighlightCache.cached($0) != nil } })
     }
 
+    /// ActivityHeadlines › B: one line per phase of work with a headline over it, the prose that ends them, and the described command
+    /// that is running now; thinking folds into the lines instead of standing between them.
+    @Test func threadActivityHeadlines() async throws {
+        try await render("thread-activity-headlines", ActivityThreads.headlines, size: CGSize(width: 1180, height: 900))
+    }
+
+    /// The same turn's lines in a column: each phase collapsed, and the one that ran twice opened to its thoughts and calls.
+    @Test func activityHeadlinesLines() async throws {
+        let turn = nativeTurnPresentation(Array(ActivityThreads.headlineMessages.dropFirst()), live: false)
+        let size = CGSize(width: 900, height: 760)
+        try await Preview.render("activity-headlines", size: size) {
+            VStack(alignment: .leading, spacing: AppLayout.turnItemSpacing) {
+                ForEach(turn.items) { item in
+                    switch item {
+                    case .prose(_, _, let prose):
+                        Prose(prose: prose)
+                    case .activity(_, let bursts):
+                        VStack(alignment: .leading, spacing: AppLayout.activitySpacing) {
+                            ForEach(bursts) { burst in
+                                ActivityLineView(burst: burst, review: { _ in }, expanded: burst.label == "Rendered the iPhone Home screen")
+                            }
+                        }
+                    default:
+                        EmptyView()
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(width: 720, alignment: .leading)
+            .padding(32)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(Color.sh.bgWindow)
+        }
+    }
+
     /// The "Activity line states" board (ToolRows): done lines (the edit expanded into its
     /// calls), a failed line, and a live one; one quiet line per burst, nothing folding them.
     @Test func activityLineStates() async throws {
@@ -1173,6 +1208,65 @@ enum ActivityThreads {
             provisional.append(call)
         }
         return snapshot(messages, provisional: provisional, running: true)
+    }
+
+    /// ActivityHeadlines › B · Headline per stretch, turn for turn: an agent that writes little prose. Its thinking and calls
+    /// alternate with no words between them, so each phase of work is one line (exploring, editing, a described command), the prose
+    /// that follows ends them, and the turn is running: a described command is the live line. Every number the board draws is here:
+    /// "6 files · 4 thoughts · 48s", "+24 −31 · 5 thoughts · 1m 40s", "9 passed · 1 retry · 1m 28s", "1 failed, then done · 3 thoughts · 1m 08s".
+    static var headlineMessages: [NativeThreadMessage] {
+        let t = now - 700_000
+        func thought(_ id: String, _ text: String, _ seconds: Double, at: Double) -> NativeThreadMessage {
+            assistant(id, "", thinking: text, seconds: seconds, at: at)
+        }
+        func run(_ id: String, _ command: String, _ description: String?, output: String = "", error: Bool = false, from: Double, to: Double?) -> NativeThreadMessage {
+            var args: [String: Any] = ["command": command]
+            if let description { args["description"] = description }
+            return tool(id, "bash", args, output: output, error: error, start: t + from, end: to.map { t + $0 }, status: to == nil ? "running" : "complete")
+        }
+        var messages: [NativeThreadMessage] = [
+            user("h-u", "The phone sidebar shows which Mac each thread runs on. It’s useless there, remove it.", at: t),
+            thought("h-t0", "Rows name the Mac somewhere in the sidebar and the Overview. Start with where the name is drawn.", 3, at: t + 100),
+            tool("h-g1", "grep", ["pattern": "hostName", "path": "App/iOS", "description": "Finding where rows name their Mac"],
+                 output: "App/iOS/Home/SidebarPaired.swift:41\nApp/iOS/Home/HomeOverview.swift:88", start: t, end: t + 3_000),
+        ]
+        let files = ["SidebarRows.swift", "SidebarPaired.swift", "HomeOverview.swift", "ThreadRowLine.swift", "FleetNames.swift"]
+        for (index, file) in files.enumerated() {
+            let at = t + 10_000 + Double(index) * 9_250
+            if index < 2 { messages.append(thought("h-t\(index + 1)", "Check how \(file) builds its rows before changing it.", 2, at: at - 1_500)) }
+            messages.append(tool("h-r\(index)", "read", ["path": "App/iOS/Home/\(file)"], output: "import SwiftUI\nstruct \(file.dropLast(6)) {}", start: at, end: at + 1_000))
+        }
+        // A thought stays with the work it follows: the first edit's belongs to the exploring line (its fourth), the rest to the edits.
+        let edits: [(String, Int, Int)] = [("SidebarPaired.swift", 10, 12), ("SidebarPaired.swift", 6, 9), ("ThreadRowLine.swift", 5, 6), ("HomeOverview.swift", 3, 4)]
+        for (index, entry) in edits.enumerated() {
+            let at = t + 60_000 + Double(index) * 33_000
+            messages.append(thought("h-e\(index)", "The \(entry.0) row has a host tag. Take it out and keep the spacing.", 4, at: at - 3_000))
+            messages.append(tool("h-ed\(index)", "edit", ["path": "App/iOS/Home/\(entry.0)",
+                                                         "edits": [["oldText": (0..<entry.2).map { "old \($0)" }.joined(separator: "\n"),
+                                                                    "newText": (0..<entry.1).map { "new \($0)" }.joined(separator: "\n")]]],
+                                 output: "Successfully replaced 1 block(s) in \(entry.0).", start: t + 60_000 + Double(index) * 33_000,
+                                 end: t + (index == 3 ? 160_000 : 63_000 + Double(index) * 33_000)))
+        }
+        messages += [
+            thought("h-t8", "That is every row. Check the diff once.", 2, at: t + 161_000),
+            thought("h-t9", "Tests next.", 3, at: t + 165_000),
+            run("h-b1", "swift test --filter SidebarTests", "Running the sidebar tests", output: "error: 1 test failed\nCommand exited with code 1", error: true, from: 170_000, to: 190_000),
+            run("h-b2", "swift test --filter SidebarTests", "Running the sidebar tests", output: "✔ Test run with 9 tests passed after 3.1 seconds.", from: 192_000, to: 258_000),
+            assistant("h-p1", "The phone’s sidebar and its Overview both tag rows with their Mac. Both are gone, and the sidebar tests pass. Rendering the screens to check.", at: t + 260_000),
+            thought("h-t10", "The fixture app builds into a shared folder. Start with the iPhone.", 4, at: t + 263_000),
+            run("h-b3", "run-simulator.sh --platform iphone home", "Rendering the iPhone Home screen", output: "error: package checkout missing\nCommand exited with code 1", error: true, from: 270_000, to: 280_000),
+            thought("h-t11", "Another agent shares that build folder. Use my own.", 3, at: t + 282_000),
+            run("h-b4", "SHEPHERD_IOS_DERIVED_DATA=/tmp/dd-own run-simulator.sh home", "Rendering the iPhone Home screen", output: "wrote home-iphone-light.png", from: 285_000, to: 337_000),
+            tool("h-r5", "read", ["path": "home-iphone-light.png"], start: t + 337_700, end: t + 338_000),
+            thought("h-t12", "No tags on the iPhone. The iPad Overview is the other place that names a Mac.", 3, at: t + 339_000),
+        ]
+        return messages
+    }
+
+    static var headlines: NativeThreadSnapshot {
+        let live = tool("h-live", "bash", ["command": "run-simulator.sh --platform ipad home-fleet", "description": "Rendering the iPad Overview"],
+                        start: now - 353_000, end: nil, status: "running")
+        return snapshot(headlineMessages, provisional: [live], running: true)
     }
 
     static let swiftTestFailure = """

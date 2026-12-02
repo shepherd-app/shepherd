@@ -46,10 +46,7 @@ public struct SHLeadStepsCard: View {
     @ViewBuilder private func glyph(_ state: State) -> some View {
         switch state {
         case .current:
-            // `border-right-color: transparent` on a circle leaves a 90 degree gap centred on 3 o'clock.
-            Circle().trim(from: 0.125, to: 0.875)
-                .stroke(Color.sh.textSecondary, style: StrokeStyle(lineWidth: SHLeadMetrics.stepsCurrentStroke, lineCap: .butt))
-                .frame(width: SHLeadMetrics.stepsRing, height: SHLeadMetrics.stepsRing)
+            SHProgressRing(size: SHLeadMetrics.stepsRing, stroke: SHLeadMetrics.stepsCurrentStroke)
         case .pending:
             Circle().stroke(Color.sh.textTertiary, style: StrokeStyle(lineWidth: SHLeadMetrics.stepsPendingStroke, dash: SHLeadMetrics.stepsPendingDash))
                 .frame(width: SHLeadMetrics.stepsRing, height: SHLeadMetrics.stepsRing)

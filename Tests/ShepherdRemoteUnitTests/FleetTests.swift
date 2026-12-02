@@ -55,7 +55,8 @@ struct FleetTests {
     @Test(arguments: [
         (#"{"command":"python3 scripts/render.py --all"}"#, "bash", "Running python3"),
         (#"{"command":"cd tools && python fetch.py"}"#, "bash", "Running python"),
-        (#"{"command":"swift test --filter Fleet"}"#, "bash", "Running tests"),
+        (#"{"command":"swift test --filter Fleet"}"#, "bash", "Running the Fleet tests"),
+        (#"{"command":"swift test"}"#, "bash", "Running tests"),
         (#"{"command":"swift build"}"#, "bash", "Building"),
         (#"{"path":"App/iOS/ThreadView.swift","oldText":"a","newText":"b"}"#, "edit", "Editing ThreadView.swift"),
         (#"{"path":"Sources/Fleet.swift"}"#, "read", "Reading Fleet.swift"),
