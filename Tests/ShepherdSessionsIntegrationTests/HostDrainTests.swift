@@ -87,6 +87,67 @@ struct HostDrainTests {
         try await app.drain()
     }
 
+    /// An update doesn't wait for a working agent to finish: once the host drains, its status connection hears so, a park at a
+    /// boundary its recovery resumes is held (never answered) and counts as quiet, so the drained host exits; Stop's idle
+    /// report takes the park back. The pi that holds is the status extension's to stop (update-park.test.mjs).
+    @Test func aDrainingHostParksAWorkingAgentAndExitsWithIt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let idle = try await pi.ready()
+        _ = try await pi.send("slow", from: idle)
+        let working = try await pi.snapshot { $0.running && !$0.provisional.isEmpty }
+        let piSessionID = try #require(working.piSessionID)
+        let agentID = pi.agent.id
+        // The agent's status extension: it reports work, then offers a boundary.
+        let status = try ExtensionClient(path: h.socketPath)
+        defer { status.closeConnection() }
+        try status.send(.setAgentStatus(agentID: agentID, status: .working))
+        try await eventually("the agent to read working") { h.server.state.agents.first { $0.id == agentID }?.status == .working }
+        // A host that isn't draining answers at once.
+        try status.send(.parkForUpdate(id: 1, agentID: agentID, piSessionID: piSessionID))
+        #expect(try status.readReply() == .ok(id: 1))
+
+        let exited = Locked(false)
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) { exited.withValue { $0 = true } }
+        await drain.begin("bundle version 965 is now 970")
+        #expect(try status.readReply() == .drainingForUpdate)
+        #expect(await !h.server.quietForDrain, "a working agent that hasn't parked holds the drain")
+
+        try status.send(.parkForUpdate(id: 2, agentID: agentID, piSessionID: piSessionID))
+        // A stale boundary is answered in order behind it: the park before it got no answer.
+        try status.send(.nativeQueueBoundary(id: 3, agentID: agentID, piSessionID: "stale", expiresAt: 0))
+        guard case .error(3, "stale_boundary", _) = try status.readReply() else { Issue.record("the park was answered"); return }
+        try await eventually("the parked host to exit") { exited.current }
+        #expect(h.server.state.agents.first { $0.id == agentID }?.status == .working, "parked, not finished")
+        #expect(try AgentRecoveryStore(directory: h.dir.appendingPathComponent("agent-recovery")).checkpoint(for: agentID)?.active == true,
+                "the next build resumes the turn")
+
+        try status.send(.setAgentStatus(agentID: agentID, status: .idle))
+        try status.send(.setAgentStatus(agentID: agentID, status: .working))
+        try await eventually("Stop's idle to take the park back") { await !h.server.quietForDrain }
+    }
+
+    /// A park is only for a turn the next build resumes: one with a helper still running (it would end with its parent's pi) is
+    /// answered, and the agent carries on.
+    @Test func aDrainingHostAnswersAParkItCannotResume() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h)
+        let idle = try await pi.ready()
+        _ = try await pi.send("slow", from: idle)
+        let working = try await pi.snapshot { $0.running && !$0.provisional.isEmpty }
+        let status = try ExtensionClient(path: h.socketPath)
+        defer { status.closeConnection() }
+        try status.send(.setAgentChildren(agentID: pi.agent.id, children: [ChildRun(runID: "r1", label: "reviewer", state: "running")]))
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) {}
+        await drain.begin("test")
+        try status.send(.parkForUpdate(id: 1, agentID: pi.agent.id, piSessionID: try #require(working.piSessionID)))
+        #expect(try status.readReply() == .ok(id: 1))
+        try status.send(.parkForUpdate(id: 2, agentID: pi.agent.id, piSessionID: "another-session"))
+        #expect(try status.readReply() == .ok(id: 2))
+    }
+
     @Test func onlyTheLocalAppMayAskTheHostToDrain() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

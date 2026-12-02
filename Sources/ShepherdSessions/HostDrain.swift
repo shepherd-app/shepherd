@@ -6,9 +6,11 @@ import ShepherdRemote
 
 /// The background host's handoff to another build: once its bundle on disk changes (an update, a
 /// downgrade, or the app moved to the Trash) or a newer app asks (`drain`), the host keeps
-/// serving and running turns, and exits once no agent is working, blocked or starting, or at the
-/// cap. launchd's KeepAlive then starts the bundle that is there now; interrupted interactive
-/// turns resume there through `AgentRecoveryStore`.
+/// serving, and each working agent holds before its next model request once its tool calls are
+/// done (`parkForUpdate`), without a word to the model. The host exits once every agent is idle or
+/// parked and none is blocked or starting, or at the cap. launchd's KeepAlive then starts the
+/// bundle that is there now; parked and interrupted interactive turns resume there through
+/// `AgentRecoveryStore`.
 @MainActor
 public final class HostDrain {
     /// How long a drain waits for agents before the host exits anyway (plan #460, C5).
@@ -35,6 +37,9 @@ public final class HostDrain {
         guard !draining else { return }
         draining = true
         ShepherdLog.info("host draining (build \(server.hostBuild ?? "?")): \(reason)")
+        // From now on each agent holds at its next clean boundary (`parkForUpdate`) rather than the host waiting for every
+        // one to finish: the next build resumes the parked turns.
+        server.queue.async { [server] in server.beginParkingForUpdate() }
         let deadline = ContinuousClock.now.advanced(by: cap)
         // ponytail: polls every few seconds; a state observer if exits need to be prompter.
         task = Task { [weak self] in
@@ -54,10 +59,10 @@ public final class HostDrain {
 }
 
 extension SessionServer {
-    /// No agent working, blocked or starting: what a draining host waits for.
+    /// No agent working (unless parked at a boundary for the update), blocked or starting: what a draining host waits for.
     @MainActor var quietForDrain: Bool {
         spawningAgents == 0 && startingAutomationRuns.isEmpty
-            && !state.agents.contains { $0.status == .working || $0.status == .blocked }
+            && !state.agents.contains { $0.status == .working && !parkedAgents.contains($0.id) || $0.status == .blocked }
     }
 }
 

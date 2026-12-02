@@ -48,6 +48,10 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// Awaited turn-end barrier: the host queues at most one native batch before pi continues.
     /// `expiresAt` is an epoch-millisecond deadline; stale barriers must never deliver input.
     case nativeQueueBoundary(id: Int, agentID: AgentID, piSessionID: String, expiresAt: Double)
+    /// Awaited before each model request: a host draining for an update (`HostDrain`) holds the agent here, at a point its
+    /// restart recovery can continue from, by never answering; pi is stopped there and the next build resumes the turn. Any
+    /// other host answers `ok` at once.
+    case parkForUpdate(id: Int, agentID: AgentID, piSessionID: String)
     /// A custom system notification from the notify extension's tool.
     /// Fire-and-forget, like status: never persisted, dies with the app.
     case notify(agentID: AgentID, title: String, body: String)
@@ -284,7 +288,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
 
     private enum Kind: String, Codable {
         case app
-        case setAgentStatus, setAgentName, setAgentSession, setAgentChildren, notify, helloAgent, responseTiming, nativeQueueBoundary
+        case setAgentStatus, setAgentName, setAgentSession, setAgentChildren, notify, helloAgent, responseTiming, nativeQueueBoundary, parkForUpdate
         case helloChildren, stopBashProcesses, childCommandResult, childScope, prepareProjectConfiguration
         case listPanes, openPane, closePane, focusPane, sendPaneInput, readPane, requestReview
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
@@ -337,6 +341,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case .nativeQueueBoundary:
             self = .nativeQueueBoundary(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                 piSessionID: try c.decode(String.self, forKey: .piSessionID), expiresAt: try c.decode(Double.self, forKey: .expiresAt))
+        case .parkForUpdate:
+            self = .parkForUpdate(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                piSessionID: try c.decode(String.self, forKey: .piSessionID))
         case .responseTiming:
             self = .responseTiming(
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
@@ -754,6 +761,11 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(agentID, forKey: .agentID)
             try c.encode(piSessionID, forKey: .piSessionID)
             try c.encode(expiresAt, forKey: .expiresAt)
+        case .parkForUpdate(let id, let agentID, let piSessionID):
+            try c.encode(Kind.parkForUpdate, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(piSessionID, forKey: .piSessionID)
         case .responseTiming(let agentID, let seq, let mark, let at):
             try c.encode(Kind.responseTiming, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
@@ -1470,6 +1482,9 @@ public struct PaneInfo: Codable, Hashable, Sendable {
 public enum ExtensionReply: Codable, Hashable, Sendable {
     /// Accepted host-queued user input: stop waiting in the parent, without stopping children.
     case parentInput
+    /// Pushed on an agent's status connection: the host drains for an update, so from now on the status extension asks
+    /// `parkForUpdate` before each model request it may hold at. Until then it never asks.
+    case drainingForUpdate
     /// Only an explicit Stop may sweep the attempts it aborts.
     case stopManagedBash(sweepChildren: Bool? = nil)
     /// Sent on a `helloChildren` connection; answered by `ExtensionMessage.childCommandResult`.
@@ -1578,7 +1593,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     }
 
     private enum Kind: String, Codable {
-        case parentInput, stopManagedBash, childCommand, childStart, childScope, projectChildren, agentRequest, agentResult, agentRenamed
+        case parentInput, drainingForUpdate, stopManagedBash, childCommand, childStart, childScope, projectChildren, agentRequest, agentResult, agentRenamed
         case projectResult
         case ok, error, panes, paneOpened, paneContent, reviewResult, appResult, automations, agents, message
         case suggestion
@@ -1599,6 +1614,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             self = .projectChildren(id: try c.decode(Int.self, forKey: .id), scope: try c.decode(ProjectChildScope.self, forKey: .scope), action: try c.decode(ProjectChildAction.self, forKey: .action), sweepChildren: try c.decodeIfPresent(Bool.self, forKey: .sweepChildren))
         case .parentInput:
             self = .parentInput
+        case .drainingForUpdate:
+            self = .drainingForUpdate
         case .stopManagedBash: self = .stopManagedBash(sweepChildren: try c.decodeIfPresent(Bool.self, forKey: .sweepChildren))
         case .childStart:
             self = .childStart(id: try c.decode(Int.self, forKey: .id), requestID: try c.decode(String.self, forKey: .requestID),
@@ -1803,6 +1820,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         switch self {
         case .parentInput:
             try c.encode(Kind.parentInput, forKey: .type)
+        case .drainingForUpdate:
+            try c.encode(Kind.drainingForUpdate, forKey: .type)
         case .stopManagedBash(let sweepChildren):
             try c.encode(Kind.stopManagedBash, forKey: .type)
             try c.encodeIfPresent(sweepChildren, forKey: .sweepChildren)

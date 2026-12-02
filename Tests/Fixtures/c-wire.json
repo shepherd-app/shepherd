@@ -94,6 +94,9 @@
         "{\"id\":23,\"result\":{\"boardCount\":1,\"changed\":true,\"created\":true,\"revision\":5,\"sha256\":\"9c0d\",\"title\":\"Checkout funnel\",\"warnings\":[\"inner_html\",\"missing_preview\"]},\"type\":\"designWritten\"}\n",
         "{\"id\":37,\"result\":{\"boardCount\":2,\"changed\":true,\"created\":false,\"report\":{\"bytes\":31204,\"created\":false,\"delta\":212,\"diff\":{\"added\":1,\"lines\":[\"-14 <p>old</p>\",\"+14 <p>new</p>\"],\"more\":0,\"removed\":1},\"frame\":{\"height\":810,\"width\":1280},\"imbalance\":{\"kind\":\"unclosed\",\"line\":12,\"reached\":\"div\",\"reachedLine\":14,\"tag\":\"span\"},\"missingImports\":[\"Card\"],\"offSystem\":[{\"count\":2,\"lines\":[14,30],\"nearest\":\"--accent #3056d3\",\"value\":\"#3a56d4\"}],\"preview\":{\"height\":800,\"width\":1280},\"root\":{\"height\":800,\"width\":1280},\"roots\":2,\"snapped\":[{\"from\":\"13px\",\"line\":20,\"to\":\"var(--space-3)\",\"token\":\"12px\"}],\"tokenSource\":\"shepherd-design\"},\"revision\":8,\"sha256\":\"3f2a\",\"title\":\"Checkout funnel\",\"warnings\":[]},\"type\":\"designWritten\"}\n"
       ],
+      "drainingForUpdate": [
+        "{\"type\":\"drainingForUpdate\"}\n"
+      ],
       "error": [
         "{\"code\":\"no_such_pane\",\"id\":2,\"message\":\"pane is not in this agent's layout\",\"type\":\"error\"}\n"
       ],
@@ -345,6 +348,9 @@
       ],
       "openPane": [
         "{\"agentID\":\"a1\",\"axis\":\"horizontal\",\"command\":\"npm run dev\",\"cwd\":\"/tmp\",\"id\":2,\"relativeTo\":\"p1\",\"type\":\"openPane\"}\n"
+      ],
+      "parkForUpdate": [
+        "{\"agentID\":\"a1\",\"id\":79,\"piSessionID\":\"session\",\"type\":\"parkForUpdate\"}\n"
       ],
       "peerMessageReceived": [
         "{\"agentID\":\"a1\",\"deliveryID\":42,\"type\":\"peerMessageReceived\"}\n"

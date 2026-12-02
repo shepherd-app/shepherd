@@ -14,6 +14,37 @@ type Status = "working" | "blocked" | "idle" | "done";
 // Retired synthetic retry command. Old hosts get a visible refusal, never invented input.
 export const RETRY_COMMAND = "shepherd-retry";
 
+// Whether the engine's restart recovery (`restartRecoveryState`) would continue a session whose branch ends here, so a host
+// draining for an update may hold pi at this point (`parkForUpdate`). It mirrors the engine's own checks: the turn is unfinished,
+// every tool call has its result, the latest batch has no failure (a failure there reads like an interrupted call), and no
+// summary or extension message ends the branch. Anything else is not offered, and the agent carries on to its next boundary.
+export function resumableAfterRestart(branch: readonly any[]): boolean {
+  const messages: any[] = [];
+  for (const entry of branch ?? []) {
+    if (entry?.type === "message") { if (entry.message?.role !== "system") messages.push(entry.message); }
+    else if (["custom_message", "compaction", "branch_summary"].includes(entry?.type)) messages.push({ role: entry.type });
+  }
+  const last = messages.at(-1);
+  if (!last || !["user", "toolResult", "assistant"].includes(last.role)) return false;
+  if (last.role === "assistant" && !["error", "aborted"].includes(last.stopReason)) return false;
+  const turn = messages.slice(messages.findLastIndex((m) => m.role === "assistant" && m.stopReason === "stop") + 1);
+  const lastDecision = turn.findLastIndex((m) => m.role === "assistant" && m.stopReason === "toolUse");
+  const pending = new Map<string, string>();
+  for (const [index, message] of turn.entries()) {
+    if (message.role === "assistant") {
+      for (const call of (message.content ?? []).filter((part: any) => part?.type === "toolCall")) {
+        if (pending.has(call.id)) return false;
+        pending.set(call.id, call.name);
+      }
+    } else if (message.role === "toolResult") {
+      if (pending.get(message.toolCallId) !== message.toolName || message.isError && index > lastDecision
+        || message.nestedCalls && (!message.nestedCalls.complete || message.nestedCalls.calls?.some((c: any) => c.status !== "ok"))) return false;
+      pending.delete(message.toolCallId);
+    }
+  }
+  return pending.size === 0;
+}
+
 // pi expands only a leading "/skill:name"; the rest of the message is that skill's arguments. Shepherd's composer lets a
 // message carry several skills, so every later "/skill:name" (at the start of a word, up to whitespace, like the composer's
 // chips) becomes the block pi builds for the leading one. An unknown skill or an unreadable file stays text, as in pi, and a
@@ -224,6 +255,10 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   let sentSession: string | undefined;
   const pendingWaits = new Set<string>();
   const pendingBoundaries = new Map<number, () => void>();
+  // Parks outlive a dropped connection: a host that drains for an update stops pi where it holds, and a reconnect asks again.
+  const pendingParks = new Map<number, { piSessionID: string; finish: () => void }>();
+  // The host said it drains for an update (`drainingForUpdate`): only then is a boundary offered. It stays said; a pi talks to one host.
+  let drainingForUpdate = false;
   let boundaryID = 0;
 
   // Pi awaits turn_end before it dequeues steering. The host acknowledges only after the
@@ -248,6 +283,30 @@ export default function shepherdStatus(pi: ExtensionAPI) {
       } catch { finish(); }
     });
   }
+  // Before a model request, at a point restart recovery continues from: a host draining for an update (HostDrain) holds pi
+  // here by never answering, then stops it, and the next build resumes the turn from the session as it stands. Nothing is said
+  // to the model. A host that won't hold this agent answers at once; Stop (the abort signal) releases a held one.
+  async function parkForUpdate(piSessionID: string, signal?: AbortSignal): Promise<void> {
+    if (!connected || !socket || signal?.aborted) return;
+    const id = ++boundaryID;
+    await new Promise<void>((resolve) => {
+      const finish = () => {
+        pendingParks.delete(id);
+        signal?.removeEventListener("abort", finish);
+        resolve();
+      };
+      pendingParks.set(id, { piSessionID, finish });
+      signal?.addEventListener("abort", finish, { once: true });
+      if (!askPark(id, piSessionID)) finish();
+    });
+  }
+  function askPark(id: number, piSessionID: string): boolean {
+    try {
+      socket!.write(JSON.stringify({ type: "parkForUpdate", id, agentID, piSessionID }) + "\n");
+      return true;
+    } catch { return false; }
+  }
+
   // Asking tools whose schema carries the `short` added here (a tool with its
   // own `short` keeps it, and receives it).
   const shortTools = new Set<string>();
@@ -399,11 +458,16 @@ export default function shepherdStatus(pi: ExtensionAPI) {
         connected = true;
         retryDelay = 500;
         flush();
+        for (const [id, park] of pendingParks) if (!askPark(id, park.piSessionID)) park.finish();
       });
       const read = textLines(line => {
         try {
           const reply = JSON.parse(line);
-          if (reply.type === "ok" || reply.type === "error") pendingBoundaries.get(reply.id)?.();
+          if (reply.type === "drainingForUpdate") drainingForUpdate = true;
+          else if (reply.type === "ok" || reply.type === "error") {
+            pendingBoundaries.get(reply.id)?.();
+            pendingParks.get(reply.id)?.finish();
+          }
         } catch {}
       }, { limit: 1024 * 1024, measure: Buffer.byteLength, onOverflow: () => s.destroy() });
       s.on("data", chunk => read(chunk.toString()));
@@ -423,6 +487,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
 
   function disconnect() {
     for (const finish of pendingBoundaries.values()) finish();
+    for (const park of pendingParks.values()) park.finish();
     if (retryTimer) {
       clearTimeout(retryTimer);
       retryTimer = undefined;
@@ -475,6 +540,15 @@ export default function shepherdStatus(pi: ExtensionAPI) {
       if (sessionID) await queueBoundary(sessionID, ctx.signal);
     } catch {
       // A missing host never fails a completed tool batch or throws into pi.
+    }
+  });
+
+  pi.on("context", async (_event, ctx) => {
+    try {
+      const sessionID = ctx.sessionManager.getSessionId();
+      if (drainingForUpdate && sessionID && resumableAfterRestart(ctx.sessionManager.getBranch())) await parkForUpdate(sessionID, ctx.signal);
+    } catch {
+      // A missing host never holds a request or throws into pi.
     }
   });
 
