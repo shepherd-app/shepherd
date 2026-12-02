@@ -115,7 +115,16 @@ public struct PiAccounts: Sendable {
         var landedID: String?
         try edit(provider) { entry, auth in
             guard let current = auth[provider] else { return }
-            if adding {
+            // Signing in again as an account already saved updates that account instead of adding a copy.
+            let accounts = entry["accounts"] as? [[String: Any]] ?? []
+            if adding, let email = Self.tokenEmail(current),
+               let index = accounts.firstIndex(where: { Self.sameEmail(Self.email(of: $0), email) }),
+               let id = accounts[index]["id"] as? String {
+                Self.setAccount(&entry, index, "credential", current)
+                Self.setAccount(&entry, index, "limitedUntil", nil)
+                entry["active"] = id
+                landedID = id
+            } else if adding {
                 let id = UUID().uuidString
                 let count = (entry["accounts"] as? [Any])?.count ?? 0
                 Self.append(&entry, ["id": id, "name": "Account \(count + 1)", "credential": current])
@@ -187,7 +196,10 @@ public struct PiAccounts: Sendable {
                     return saved
                 })
                 Self.setAccount(&entry, index, "usageAt", at.timeIntervalSince1970)
-                if let email { Self.setAccount(&entry, index, "email", email) }
+                if let email {
+                    Self.setAccount(&entry, index, "email", email)
+                    Self.mergeDuplicates(of: index, email: email, in: &entry)
+                }
                 root[provider] = entry
                 return []
             }
@@ -252,6 +264,34 @@ public struct PiAccounts: Sendable {
                 return []
             }
         }
+    }
+
+    /// The account's email: saved from a usage reading, or in its token.
+    private static func email(of account: [String: Any]) -> String? {
+        account["email"] as? String ?? tokenEmail(account["credential"])
+    }
+
+    private static func sameEmail(_ a: String?, _ b: String?) -> Bool {
+        guard let a, let b else { return false }
+        return a.caseInsensitiveCompare(b) == .orderedSame
+    }
+
+    /// The account at `index` just learned its email, and another saved account has the same one: the
+    /// same login added twice (Anthropic's token carries no email, so Add account can't tell at sign-in).
+    /// One copy stays: the active one, which is auth.json's, else the one at `index`. A name the user
+    /// gave a dropped copy carries over when the kept one still has Shepherd's "Account N".
+    private static func mergeDuplicates(of index: Int, email: String, in entry: inout [String: Any]) {
+        var accounts = entry["accounts"] as? [[String: Any]] ?? []
+        let copies = accounts.indices.filter { $0 == index || sameEmail(Self.email(of: accounts[$0]), email) }
+        guard copies.count > 1 else { return }
+        let keep = copies.first { accounts[$0]["id"] as? String == entry["active"] as? String } ?? index
+        let given = { (name: Any?) in (name as? String).map { $0.wholeMatch(of: #/Account \d+/#) == nil } ?? false }
+        if !given(accounts[keep]["name"]), let name = copies.map({ accounts[$0]["name"] }).first(where: given) {
+            accounts[keep]["name"] = name
+        }
+        accounts[keep]["email"] = email
+        let dropped = Set(copies.filter { $0 != keep })
+        entry["accounts"] = accounts.indices.filter { !dropped.contains($0) }.map { accounts[$0] }
     }
 
     private static func activeIndex(_ entry: [String: Any]) -> Int? {

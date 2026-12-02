@@ -69,6 +69,8 @@ struct ExtensionMessageTests {
         .requestReview(id: 9, agentID: agent, cwd: "/tmp/repo", reference: "master..HEAD"),
         .app(id: 10, agentID: agent, action: .list, name: nil, lines: nil),
         .app(id: 11, agentID: agent, action: .logs, name: "Web app", lines: 40),
+        .app(id: 12, agentID: agent, action: .save, name: "Web app", lines: nil,
+             edit: AppToolEdit(rename: "Web", command: "pnpm dev", folder: "web", opens: .browser, address: "http://localhost:5173", quickAction: true)),
         .listAgents(id: 16, agentID: agent),
         .listAgents(id: 17, agentID: agent, details: true),
         .peerMessageReceived(agentID: agent, deliveryID: 42),

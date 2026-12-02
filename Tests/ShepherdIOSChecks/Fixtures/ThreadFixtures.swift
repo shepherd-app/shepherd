@@ -67,6 +67,14 @@ extension FixtureCatalog {
             // Thinking the model kept back: a plain "Thought for 10s" line, then thinking it shared.
             FixtureScreen(name: "thinking-unshared", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.unsharedThinking()),
                           routes: [.thread(preview)]),
+            // ActivityHeadlines: one line per phase of work with a headline and its meta (thoughts counted), the described command
+            // running now as the live line; then the same thread with its last finished phase opened to its thoughts and calls.
+            FixtureScreen(name: "thread-headlines", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.headlines()), routes: [.thread(preview)]),
+            FixtureScreen(name: "thread-headlines-open", hosts: ThreadFixtures.hosts(preview: ThreadFixtures.headlines()), routes: [.thread(preview)],
+                          prepare: { _ in
+                              SidebarAutomationsCheck.enableAccessibility()
+                              await TriggerFlowCheck.press("Rendering the iPhone Home screen", prefix: true)
+                          }),
             // MobileApproval: a running command's live output, Stop, "Queue a follow-up…".
             FixtureScreen(name: "running", hosts: ThreadFixtures.refunds(ThreadFixtures.hosts()), routes: [.thread(running)]),
             // MobileGoal: the goal card above the composer while the agent works toward it.
@@ -458,6 +466,57 @@ enum ThreadFixtures {
             F.assistant("k6", "The row moves because finished agents sort by their last activity. Sorting by creation keeps it still.",
                         at: 20_000),
         ]))
+    }
+
+    /// ActivityHeadlines › B: an agent that writes little prose. Its thinking and calls fold into one line per phase of work
+    /// (exploring, editing, running a described command), the prose ends them, and the described command running now is the live line.
+    static func headlines() -> NativeThreadSnapshot {
+        typealias F = FixtureData
+        func call(_ id: String, _ name: String, _ args: [String: Any], output: String = "", error: Bool = false, from: Double, to: Double?) -> NativeThreadMessage {
+            let data = try! JSONSerialization.data(withJSONObject: args, options: [.sortedKeys])
+            return NativeThreadMessage(entryID: id, role: "toolResult", blocks: output.isEmpty ? [] : [NativeThreadBlock(kind: .text, text: output)],
+                                       toolName: name, toolCallID: "call-" + id, argumentsText: String(data: data, encoding: .utf8),
+                                       status: to == nil ? "running" : "complete", isError: error, timestamp: to.map { F.start + $0 }, startedAt: F.start + from)
+        }
+        func edit(_ id: String, _ path: String, added: Int, removed: Int, at: Double) -> NativeThreadMessage {
+            let old = (0..<removed).map { "old \($0)" }.joined(separator: "\n"), new = (0..<added).map { "new \($0)" }.joined(separator: "\n")
+            return call(id, "edit", ["path": path, "edits": [["oldText": old, "newText": new]]], output: "Edited \(path)", from: at, to: at + 300)
+        }
+        func thought(_ id: String, _ text: String, _ seconds: Double, at: Double) -> NativeThreadMessage {
+            F.assistant(id, "", thinking: text, seconds: seconds, at: at)
+        }
+        var messages: [NativeThreadMessage] = [
+            F.user("h1", "The phone sidebar shows which Mac each thread runs on. It’s useless there, remove it.", at: 0),
+            thought("h2", "Rows name the Mac in the sidebar and the Overview. Start with where the name is drawn.", 3, at: 1_000),
+            call("h3", "grep", ["pattern": "hostName", "path": "App/iOS"], output: "App/iOS/Home/SidebarPaired.swift:41", from: 4_000, to: 4_600),
+        ]
+        for (index, file) in ["SidebarRows.swift", "SidebarPaired.swift", "HomeOverview.swift", "ThreadRowLine.swift", "FleetNames.swift"].enumerated() {
+            let at = 8_000 + Double(index) * 9_000
+            messages.append(thought("h-t\(index)", "Check how \(file) builds its rows before changing it.", 2, at: at - 1_500))
+            messages.append(call("h-r\(index)", "read", ["path": "App/iOS/Home/\(file)"], output: "import SwiftUI", from: at, to: at + 700))
+        }
+        for (index, entry) in [("SidebarPaired.swift", 10, 12), ("SidebarPaired.swift", 6, 9), ("ThreadRowLine.swift", 5, 6), ("HomeOverview.swift", 3, 4)].enumerated() {
+            let at = 60_000 + Double(index) * 22_000
+            messages.append(thought("h-e\(index)", "The \(entry.0) row has a host tag. Take it out and keep the spacing.", 4, at: at - 3_000))
+            messages.append(edit("h-ed\(index)", "App/iOS/Home/\(entry.0)", added: entry.1, removed: entry.2, at: at))
+        }
+        messages += [
+            call("h-b1", "bash", ["command": "swift test --filter SidebarTests", "description": "Running the sidebar tests"],
+                 output: "error: 1 test failed\nCommand exited with code 1", error: true, from: 150_000, to: 170_000),
+            call("h-b2", "bash", ["command": "swift test --filter SidebarTests", "description": "Running the sidebar tests"],
+                 output: "✔ Test run with 9 tests passed after 3.1 seconds.", from: 172_000, to: 238_000),
+            F.assistant("h-p", "The phone’s sidebar and its Overview both tag rows with their Mac. Both are gone, and the sidebar tests pass. Rendering the screens to check.", at: 240_000),
+            thought("h-t8", "The fixture app builds into a shared folder. Start with the iPhone.", 4, at: 243_000),
+            call("h-b3", "bash", ["command": "scripts/run-simulator.sh --platform iphone home", "description": "Rendering the iPhone Home screen"],
+                 output: "error: package checkout missing\nCommand exited with code 1", error: true, from: 245_000, to: 262_000),
+            thought("h-t9", "Another agent shares that build folder. Use my own.", 3, at: 264_000),
+            call("h-b4", "bash", ["command": "SHEPHERD_IOS_DERIVED_DATA=/tmp/dd-own scripts/run-simulator.sh home", "description": "Rendering the iPhone Home screen"],
+                 output: "wrote home-iphone-light.png", from: 266_000, to: 400_000),
+            thought("h-t10", "No tags on the iPhone. The iPad Overview is the other place that names a Mac.", 3, at: 402_000),
+            call("h-b5", "bash", ["command": "scripts/run-simulator.sh --platform ipad home-fleet", "description": "Rendering the iPad Overview"],
+                 output: "Building Shepherd iOS…", from: 405_000, to: nil),
+        ]
+        return rpc(F.snapshot(messages, running: true))
     }
 
     /// MobileApproval: committed, and a push streaming its output.

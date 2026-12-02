@@ -207,6 +207,19 @@ public func nativeCommandHead(_ command: String) -> String {
     return decisive?.head ?? command.split(whereSeparator: \.isNewline).first.map(String.init) ?? command
 }
 
+/// The suite a test command was narrowed to with `--filter` ("swift test --filter NativeActivityTests/aStretch" names
+/// "NativeActivity"), so its line reads "Ran the NativeActivity tests". A module prefix and a test name after `/` are dropped,
+/// and so is a trailing "Tests". nil with no filter, or one that is a pattern rather than a name ("A|B", "^x").
+public func nativeTestTarget(_ command: String) -> String? {
+    guard let found = matches(OutputPattern.filterFlag, in: command).first else { return nil }
+    let raw = [found[1], found[2], found[3]].first { !$0.isEmpty } ?? ""
+    var name = raw.split(separator: "/").first.map(String.init) ?? ""
+    name = name.split(separator: ".").last.map(String.init) ?? name
+    guard !name.isEmpty, name.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else { return nil }
+    let trimmed = name.hasSuffix("Tests") ? String(name.dropLast("Tests".count)) : name
+    return trimmed.isEmpty ? name : trimmed
+}
+
 // MARK: Output parsing
 
 private func regex(_ pattern: String) -> NSRegularExpression {
@@ -221,6 +234,9 @@ private enum OutputPattern {
     static let passed = regex(#"(\d+) (?:tests? |checks? |specs? |examples?, )?passed"#)
     static let failed = regex(#"(\d+) (?:tests? |checks? |specs? )?(?:failed|failures?)"#)
     static let filesChanged = regex(#"(\d+) files? changed"#)
+    static let errorWord = regex(#"(?i)\b(?:error|err|fatal|failed|failure|cannot|can't|couldn't|unable|denied|not found|no such|missing|invalid|unknown|exception|panic)\b"#)
+    static let errorPrefix = regex(#"(?i)^(?:npm )?(?:\S+?:\d+(?::\d+)?: )?(?:error|err|fatal(?: error)?|failed|exception|panic)(?:: |:|! | - )\s*"#)
+    static let filterFlag = regex(#"--filter(?:=|\s+)(?:"([^"]+)"|'([^']+)'|(\S+))"#)
 }
 
 private func matches(_ pattern: NSRegularExpression, in text: String) -> [[String]] {
@@ -261,10 +277,40 @@ public func nativeExitCode(_ output: String) -> Int? {
     matches(OutputPattern.exitCode, in: outputTail(output, limit: 4096)).last.flatMap { Int($0[1]) }
 }
 
+/// Why a command failed, in its output's own last words: the last line that names an error (else the last line that says
+/// anything), with its "error:" prefix and any trailing full stop dropped and clipped to a short phrase ("package checkout missing"
+/// for "error: package checkout missing"). pi's own "Command exited with code N" line is not a reason. nil when the output says
+/// nothing else; the line then falls back to the exit code.
+public func nativeFailureReason(_ output: String) -> String? {
+    let lines = outputTail(output, limit: 4096).split(whereSeparator: \.isNewline)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { line in
+            line.contains { $0.isLetter } && !line.hasPrefix("Command exited with code") && !line.hasPrefix("at ")
+                && !line.hasPrefix("Command aborted")
+        }
+    guard let line = lines.last(where: { !matches(OutputPattern.errorWord, in: $0).isEmpty }) ?? lines.last else { return nil }
+    var reason = line
+    if let prefix = matches(OutputPattern.errorPrefix, in: line).first?[0] { reason = String(line.dropFirst(prefix.count)) }
+    reason = nativeFirstSentence(reason, limit: 56).trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+    return reason.isEmpty ? nil : reason
+}
+
 // MARK: Calls
 
 /// One tool call as the activity line and its calls list read it. Built once per message.
 public struct NativeActivityCall: Equatable, Sendable, Identifiable {
+    /// The open line's row word, as the boards draw it on every platform: "Read", "Edited", "Wrote", "Ran"; any other
+    /// tool by its own label, capitalised.
+    public var rowVerb: String {
+        switch label {
+        case "read": "Read"
+        case "edit": "Edited"
+        case "write": "Wrote"
+        case "bash": "Ran"
+        default: label.prefix(1).uppercased() + String(label.dropFirst())
+        }
+    }
+
     public enum Kind: String, Equatable, Hashable, Sendable {
         /// read, grep, find, ls: merges into "Explored N files".
         case explore
@@ -316,6 +362,14 @@ public struct NativeActivityCall: Equatable, Sendable, Identifiable {
     public var removed: Int
     public var commandClasses: [NativeCommandClass]
     public var commandHead: String?
+    /// What the agent said a call does (the optional `description` argument Shepherd's engine adds to bash, read, grep, find, ls, edit and
+    /// write: "Rendering the iPad Overview", "Finding where rows name their Mac"), one line, as written. nil from an older engine, which
+    /// does not offer the argument, and for every other tool. See `nativeActivityBurst` for how a line uses it.
+    public var description: String?
+    /// A command's whole text, as the agent wrote it (bash): what makes a later call the same command again, "a retry".
+    public var command: String?
+    /// The suite a test run was narrowed to by `--filter` ("NativeActivity" for `--filter NativeActivityTests`), for "Ran the NativeActivity tests".
+    public var testTarget: String?
     public var testsPassed: Int?
     public var testsFailed: Int?
     public var filesChanged: Int?
@@ -381,6 +435,10 @@ public struct NativeActivityCall: Equatable, Sendable, Identifiable {
 }
 
 extension NativeActivityCall {
+    /// The tools whose schema Shepherd's engine extends with `description` (Extensions/shepherd-bash.mjs `described`); another
+    /// tool's `description` argument means something else.
+    static let describedTools: Set<String> = ["bash", "powershell", "read", "grep", "find", "ls", "edit", "write"]
+
     public init(_ message: NativeThreadMessage) {
         let name = message.toolName ?? "result"
         let args = message.argumentsText.flatMap { $0.data(using: .utf8) }
@@ -412,6 +470,9 @@ extension NativeActivityCall {
         self.removed = 0
         self.commandClasses = []
         self.commandHead = nil
+        self.description = nil
+        self.command = nil
+        self.testTarget = nil
         self.testsPassed = nil
         self.testsFailed = nil
         self.filesChanged = nil
@@ -447,6 +508,10 @@ extension NativeActivityCall {
         self.arguments = message.argumentsText
         self.argumentBytes = message.status == "streaming" ? message.argumentBytes : nil
 
+        if Self.describedTools.contains(name) {
+            description = string("description").flatMap { $0.split(whereSeparator: \.isNewline).first }
+                .map { String($0).trimmingCharacters(in: .whitespaces).prefix(120) }.flatMap { $0.isEmpty ? nil : String($0) }
+        }
         switch name {
         case "read":
             kind = .explore
@@ -502,6 +567,8 @@ extension NativeActivityCall {
             detail = command.split(whereSeparator: \.isNewline).first.map(String.init) ?? firstLine
             commandClasses = nativeCommandClasses(command)
             commandHead = command.isEmpty ? nil : nativeCommandHead(command)
+            self.command = command.isEmpty ? nil : command
+            testTarget = commandClasses.contains(.tests) ? nativeTestTarget(command) : nil
             if !running {
                 let counts: (passed: Int?, failed: Int?) = commandClasses.contains(.tests) ? nativeTestCounts(output) : (nil, nil)
                 testsPassed = counts.passed
@@ -515,7 +582,8 @@ extension NativeActivityCall {
                     state = .failed
                     stat = "\(testsFailed) failed"
                 } else if failed {
-                    stat = exitCode.map { "exit \($0)" } ?? "failed"
+                    // Why it failed, in the output's own last words; else the exit code.
+                    stat = nativeFailureReason(output).map { "failed \u{00B7} \($0)" } ?? exitCode.map { "exit \($0)" } ?? "failed"
                 } else if let testsPassed {
                     stat = "\(testsPassed) passed"
                 } else if commandClasses.contains(.build) {
@@ -729,10 +797,50 @@ extension NativeActivityCall {
 
 // MARK: Bursts
 
-/// One activity line: the calls between two pieces of prose (ToolFeed › A · One live line). While one of them runs it is the
-/// thread's live line, saying what that call is doing; when they finish it is their recap, built from the calls' own arguments
-/// and results. A call that failed before the work went on is counted ("1 retry") and drawn red among the calls; a stretch that
-/// ends on a failure is a failed line.
+/// A thought the agent had while a line's work went on: folded into that line instead of standing as a row of its own. `after` is
+/// how many of the line's calls came before it, which places it among them when the line opens.
+public struct NativeActivityThought: Equatable, Sendable, Identifiable {
+    public var id: String
+    /// What the reader can read, normalized; "" when the model shared none (then it only counts).
+    public var text: String
+    public var blocks: [NativeMarkdownBlock]
+    public var seconds: Double?
+    public var after: Int
+
+    /// Whether the line counts it ("4 thoughts"): it has words to read, or it was timed at half a second or more.
+    public var counts: Bool { !text.isEmpty || nativeThoughtIsTimed(seconds) }
+
+    public init(id: String, text: String, blocks: [NativeMarkdownBlock], seconds: Double?, after: Int = 0) {
+        self.id = id
+        self.text = text
+        self.blocks = blocks
+        self.seconds = seconds
+        self.after = after
+    }
+}
+
+/// What a line's calls and thoughts add up to in `+24 −31`.
+public struct NativeActivityDiff: Equatable, Sendable {
+    public var added: Int
+    public var removed: Int
+    public init(added: Int, removed: Int) { self.added = added; self.removed = removed }
+}
+
+/// One activity line: one phase of work between two pieces of prose (ActivityHeadlines › B · Headline per stretch). While one of
+/// its calls runs it is the thread's live line, saying what that call is doing; when they finish it is a headline over the phase
+/// with a quiet meta (counts, retries, thoughts, wall time), built from the calls' own arguments and results. A call that failed
+/// before the work went on is counted ("1 retry" when the same command ran again, else "1 failed, then done") and says why among the
+/// calls ("failed · package checkout missing"); a phase that ends on a failure is a failed line, red.
+///
+/// The headline: a live line says the running call's `description` as written ("Rendering the iPad Overview"), and a finished line
+/// says the description of the phase's last described call in the past tense ("Rendered the iPad Overview", `nativePastTense`). A
+/// call with no description (an older engine, another tool) falls back to the rule words: "Explored 6 files", "Edited A.swift and 2
+/// more", "Ran the NativeActivity tests".
+///
+/// What a phase is: exploring, editing, or running (a call of any other tool), by the kind of its first call. A call of the same
+/// kind joins it, except that a run phase is toward one thing, so a command described in other words than the phase's starts the
+/// next. A single read, search or listing beside a run phase's commands is a glance and stays in it ("Ran, Ran, Read" is one
+/// line); the phase takes one glance for each command it has, so a stretch that is mostly reading is a phase of its own.
 public struct NativeActivityBurst: Equatable, Sendable, Identifiable {
     public enum State: Equatable, Sendable { case done, failed, running }
 
@@ -742,16 +850,34 @@ public struct NativeActivityBurst: Equatable, Sendable, Identifiable {
     public var kind: NativeActivityCall.Kind
     public var state: State
     public var calls: [NativeActivityCall]
-    /// "Explored 7 files", "Explored 3 files and edited 2 files", "Running tests".
+    /// The thoughts folded into this line, each placed among the calls by `after`.
+    public var thoughts: [NativeActivityThought] = []
+    /// How many of them the line counts in its meta.
+    public var thoughtCount: Int { thoughts.count { $0.counts } }
+    /// The headline: the agent's description, else "Explored 7 files", "Edited A.swift and 2 more", "Running tests".
     public var label: String
-    /// "read 5 · search 2 · 0.9s", "5 actions · 1 retry · 5.2s"; for a running line, the call's command or path and its step.
+    /// "6 files · 4 thoughts · 48s", "+24 −31 · 5 thoughts · 1m 40s"; for a running line, the call's command or path and its step.
     public var meta: String
-    /// "Explored 7 files, read 5, search 2, 0.9s, done"
+    /// What an edit phase changed, drawn in the diff colours in place of the leading "+24 −31" of `meta`; nil for any other line.
+    public var diff: NativeActivityDiff?
+    /// `meta` without its diff, for a view that draws the diff itself.
+    public var metaRest: String
+    /// "Explored 7 files, 6 files, 4 thoughts, 48s, done"
     public var accessibilityLabel: String
-    /// A finished line's wall time ("2m 12s"; nil when the host stamped none, or it was instant): the Mac's "Worked for 2m 12s".
-    public var duration: String?
-    /// What the finished stretch did, in the boards' short words ("Explored 7 files, edited 5, ran 3 commands, 47 tests passed").
-    public var summary: String?
+
+    /// The calls and the thoughts that have words, in the order they happened: what the open line lists. A thought the model kept
+    /// back (it only counts) is left out.
+    public var steps: [NativeActivityStep] {
+        var result: [NativeActivityStep] = []
+        var next = 0
+        let shown = thoughts.filter { !$0.blocks.isEmpty }
+        for (index, call) in calls.enumerated() {
+            while next < shown.count, shown[next].after <= index { result.append(.thought(shown[next])); next += 1 }
+            result.append(.call(call))
+        }
+        result += shown[next...].map(NativeActivityStep.thought)
+        return result
+    }
 
     /// The call that is running now, when one is.
     public var runningCall: NativeActivityCall? { state == .running ? calls.last(where: \.running) : nil }
@@ -773,49 +899,143 @@ public struct NativeActivityBurst: Equatable, Sendable, Identifiable {
     }
 }
 
-/// The calls of one stretch as lines: every call joins one line, except that a call with a card of its own (a typed Project
-/// reference, a plan, a board card) stands alone, and reads of a design piece keep their own "Looked at" line.
+/// What a stretch of calls and thoughts becomes: its lines, and the thoughts that no line took in (a stretch with nothing but
+/// calls that own a card, which draw as their cards and have no line to hold a thought).
+public struct NativeActivityLines: Equatable, Sendable {
+    public var bursts: [NativeActivityBurst]
+    public var orphans: [NativeActivityThought]
+}
+
+/// One step of a stretch, in the order it happened.
+public enum NativeActivityStep: Equatable, Sendable {
+    case call(NativeActivityCall)
+    case thought(NativeActivityThought)
+}
+
+/// The calls of one stretch as lines, one per phase of work: a call with a card of its own (a typed Project reference, a plan, a
+/// board card) stands alone, reads of a design piece keep their own "Looked at" line, and otherwise a new phase starts when the kind
+/// of work changes: exploring (read, grep, find, ls, searches), editing (edit, write), then running (bash and every other tool).
 public func nativeActivityBursts(_ calls: [NativeActivityCall]) -> [NativeActivityBurst] {
+    nativeActivityLines(calls.map(NativeActivityStep.call)).bursts
+}
+
+/// The phase of work a call belongs to; calls of one phase share a line, however many thoughts come between them. Running is
+/// everything that is not exploring or editing.
+private func phaseOf(_ call: NativeActivityCall) -> Int {
+    switch call.kind {
+    case .explore: 0
+    case .edit: 1
+    default: 2
+    }
+}
+
+/// A stretch's calls and thoughts as lines. Thoughts fold into the line they sit in, so they split nothing: one stays with the line
+/// before it, and one that opens the stretch leads into its first line. A thought is never held by a card.
+public func nativeActivityLines(_ steps: [NativeActivityStep]) -> NativeActivityLines {
     // A board written again later in the run keeps one card, the last write's: an earlier write's card gives way to its line.
-    var calls = calls
-    for index in calls.indices where calls[index].designBoard != nil && calls[index].board != nil {
-        if calls[(index + 1)...].contains(where: { $0.board == calls[index].board && $0.designBoard != nil }) { calls[index].designBoard = nil }
+    var steps = steps
+    func call(at index: Int) -> NativeActivityCall? { if case .call(let value) = steps[index] { value } else { nil } }
+    for index in steps.indices {
+        guard var value = call(at: index), value.designBoard != nil, value.board != nil else { continue }
+        if steps[(index + 1)...].indices.contains(where: { call(at: $0).map { $0.board == value.board && $0.designBoard != nil } ?? false }) {
+            value.designBoard = nil
+            steps[index] = .call(value)
+        }
     }
     // The iPad design chat draws markup proposals as cards of their own (`NativeMarkupProposals`), so their call keeps its line.
     func ownsCard(_ call: NativeActivityCall) -> Bool {
         call.projectAction != nil || call.projectPlan != nil || call.designBoard != nil || call.name == "markup_propose"
     }
-    var groups: [[NativeActivityCall]] = []
-    for call in calls {
-        if !ownsCard(call), let last = groups.last?.last, !ownsCard(last),
-           (call.kind == .lookedAt) == (last.kind == .lookedAt), call.kind != .lookedAt || last.designRef == call.designRef {
-            groups[groups.count - 1].append(call)
-        } else {
-            groups.append([call])
+    struct Group {
+        var calls: [NativeActivityCall] = []
+        var thoughts: [NativeActivityThought] = []
+        var plain: Bool { !(calls.count == 1 && ownsCard(calls[0])) }
+        /// The phase of work the line is: its first call's.
+        var phase: Int { calls.isEmpty ? 0 : phaseOf(calls[0]) }
+        /// What the agent last said this line is doing; a glance's own words (see `joins`) are not the line's.
+        var description: String? { described(calls) }
+        /// A call that is not the line's kind of work but a glance beside it: one read, search or listing among commands. The line
+        /// takes one for each command it has run, so a read of what a command produced stays with it, while a stretch of reading
+        /// that outgrows the commands is a phase of its own.
+        func glances(_ call: NativeActivityCall) -> Bool {
+            phase == 2 && call.kind == .explore && calls.count { $0.kind == .explore } < calls.count { phaseOf($0) == 2 }
+        }
+        mutating func add(_ thoughts: [NativeActivityThought]) {
+            for var thought in thoughts {
+                thought.after = calls.count
+                self.thoughts.append(thought)
+            }
         }
     }
-    return groups.map(nativeActivityBurst)
+    var groups: [Group] = []
+    var pending: [NativeActivityThought] = []
+    /// A thought is the work before it reflected on: it stays with the line it follows, and leads into the first line of a stretch
+    /// that has none yet.
+    func settlePending() {
+        guard !pending.isEmpty, let index = groups.lastIndex(where: \.plain) else { return }
+        groups[index].add(pending)
+        pending = []
+    }
+    for step in steps {
+        switch step {
+        case .thought(let thought):
+            pending.append(thought)
+        case .call(let call):
+            // One phase is one kind of work toward one thing: exploring, editing, or running (a call of any other tool). A run phase
+            // is toward one thing, so a command the agent describes in other words than the phase's is the next thing; reads and
+            // edits are described one by one ("Reading the row files"), and describe no new phase. A lone glance at a file or a
+            // search among commands stays in the run phase (`Group.glances`): "Ran, Ran, Read" is one line.
+            func joins(_ last: Group, _ tail: NativeActivityCall) -> Bool {
+                guard last.plain, (call.kind == .lookedAt) == (tail.kind == .lookedAt),
+                      call.kind != .lookedAt || tail.designRef == call.designRef else { return false }
+                if phaseOf(call) != last.phase { return last.glances(call) }
+                return last.phase != 2 || call.description == nil || last.description == nil || call.description == last.description
+            }
+            if !ownsCard(call), let last = groups.last, let tail = last.calls.last, joins(last, tail) {
+                groups[groups.count - 1].add(pending)
+                groups[groups.count - 1].calls.append(call)
+                pending = []
+            } else {
+                settlePending()
+                // Its card draws no line: what is still pending waits for the next plain one.
+                var group = Group()
+                if !ownsCard(call) {
+                    group.add(pending)
+                    pending = []
+                }
+                group.calls.append(call)
+                groups.append(group)
+            }
+        }
+    }
+    // What the stretch ends on stays with the last line that can hold it.
+    settlePending()
+    let orphans = pending
+    return NativeActivityLines(bursts: groups.map { nativeActivityBurst($0.calls, thoughts: $0.thoughts) }, orphans: orphans)
 }
 
-/// One line's words, from its calls.
-public func nativeActivityBurst(_ calls: [NativeActivityCall]) -> NativeActivityBurst {
+/// One line's words, from its calls and the thoughts among them.
+public func nativeActivityBurst(_ calls: [NativeActivityCall], thoughts: [NativeActivityThought] = []) -> NativeActivityBurst {
     let first = calls[0]
     let running = calls.lastIndex(where: \.running)
     let last = calls[calls.count - 1]
+    let thoughtCount = thoughts.count { $0.counts }
     let state: NativeActivityBurst.State = running != nil ? .running : last.failed ? .failed : .done
     let label: String
     var meta: [String] = []
-    var kind = last.kind
+    // The phase's own kind of work, not a glance's beside it.
+    var kind = state == .failed ? last.kind : calls.last(where: { phaseOf($0) == phaseOf(first) })?.kind ?? last.kind
+    var diff: NativeActivityDiff?
     switch state {
     case .running:
         let index = running ?? 0
         let call = calls[index]
         kind = call.kind
-        label = nativeRunningLabel(call)
+        label = call.description ?? nativeRunningLabel(call)
         meta = [call.detail]
         if calls.count > 1 { meta.append("step \(index + 1)") }
     case .failed:
-        label = failedLabel(last)
+        label = described(calls).map(nativePastTense) ?? failedLabel(last)
         if last.kind == .run {
             meta = [last.commandHead ?? last.detail, last.stat ?? "failed"]
         } else if last.kind == .subagents {
@@ -825,15 +1045,22 @@ public func nativeActivityBurst(_ calls: [NativeActivityCall]) -> NativeActivity
             meta = [last.isPath ? (last.detail as NSString).lastPathComponent : last.detail, last.failure ?? "failed"]
         }
         if calls.count > 1 { meta.append(nativeCount(calls.count, "action")) }
+        meta += thoughtWords(thoughtCount)
         if let seconds = wallSeconds(calls) { meta.append(nativeDurationText(seconds)) }
     case .done where last.stopped:
         label = stoppedLabel(last)
         meta = [last.kind == .run ? last.commandHead ?? last.detail
                 : last.isPath ? (last.detail as NSString).lastPathComponent : last.detail, "stopped"]
         if calls.count > 1 { meta.append(nativeCount(calls.count, "action")) }
+        meta += thoughtWords(thoughtCount)
         if let seconds = wallSeconds(calls) { meta.append(nativeDurationText(seconds)) }
     case .done:
-        (label, meta) = stretchWords(calls)
+        (label, meta) = stretchWords(calls, thoughts: thoughtCount)
+        // An edit phase's meta leads with its lines changed, which a view draws in the diff colours.
+        let finished = calls.filter { !$0.failed && !$0.stopped }
+        if !finished.isEmpty, finished.allSatisfy({ $0.kind == .edit }) {
+            diff = NativeActivityDiff(added: finished.reduce(0) { $0 + $1.added }, removed: finished.reduce(0) { $0 + $1.removed })
+        }
     }
     meta = meta.filter { !$0.isEmpty }
     let word = switch state {
@@ -841,64 +1068,93 @@ public func nativeActivityBurst(_ calls: [NativeActivityCall]) -> NativeActivity
     case .failed: "failed"
     case .running: "running"
     }
-    var burst = NativeActivityBurst(id: first.id, kind: kind, state: state, calls: calls, label: label,
-                                    meta: meta.joined(separator: " · "),
-                                    accessibilityLabel: ([label] + meta + [word]).joined(separator: ", "))
-    if state == .done, !last.stopped {
-        burst.duration = wallSeconds(calls).map { nativeDurationText($0) }
-        burst.summary = workedSummary(calls) ?? label
-    }
-    return burst
+    return NativeActivityBurst(id: first.id, kind: kind, state: state, calls: calls, thoughts: thoughts, label: label,
+                               meta: meta.joined(separator: " · "), diff: diff,
+                               metaRest: (diff == nil ? meta : Array(meta.dropFirst())).joined(separator: " · "),
+                               accessibilityLabel: ([label] + meta + [word]).joined(separator: ", "))
 }
 
-/// A finished stretch of reading, editing and commands in the boards' words: "Explored 7 files, edited 5, ran 3 commands, 47 tests
-/// passed". The first part names what it counted ("Edited 1 file, ran 1 command"), the others keep to a number for edits. Nil when the
-/// stretch did anything else (a board, a browser, subagents), whose own words say it.
-func workedSummary(_ calls: [NativeActivityCall]) -> String? {
-    let finished = calls.filter { !$0.failed && !$0.stopped }
-    guard !finished.isEmpty, finished.allSatisfy({ [.explore, .edit, .run].contains($0.kind) }) else { return nil }
-    var parts: [String] = []
-    func add(_ text: String) { parts.append(parts.isEmpty ? capitalizedFirst(text) : text) }
-    let explores = finished.filter { $0.kind == .explore }
-    if !explores.isEmpty {
-        let reads = Set(explores.filter { $0.explore == .read }.map(\.detail)).count
-        add("explored " + nativeCount(reads + explores.count { $0.explore != .read }, "file"))
-    }
-    let edits = finished.filter { $0.kind == .edit }
-    if !edits.isEmpty {
-        let files = Set(edits.map { $0.path ?? $0.detail }).count
-        add(parts.isEmpty ? "edited " + nativeCount(files, "file") : "edited \(files)")
-    }
-    let runs = finished.filter { $0.kind == .run }
-    if !runs.isEmpty {
-        let classes = Set(runs.flatMap(\.commandClasses))
-        let commands = runs.count { $0.commandClasses.contains { $0 == .tests || $0 == .build || $0 == .other } || $0.commandClasses.isEmpty }
-        if commands > 0 { add("ran " + (commands == 1 ? "a command" : "\(commands) commands")) }
-        if classes.contains(.commit) { add("committed") }
-        if classes.contains(.push) { add("pushed") }
-        if classes.contains(.tests) {
-            let passed = runs.compactMap(\.testsPassed).reduce(0, +)
-            add(passed > 0 ? nativeCount(passed, "test") + " passed" : "tests passed")
+/// The irregular verbs a description leads with ("Running the tests"), in the past tense a finished line reads.
+private let irregularPastTense: [String: String] = [
+    "running": "ran", "finding": "found", "building": "built", "writing": "wrote", "reading": "read", "making": "made",
+    "getting": "got", "setting": "set", "seeing": "saw", "trying": "tried", "doing": "did", "sending": "sent", "taking": "took",
+    "giving": "gave", "keeping": "kept", "putting": "put", "telling": "told", "bringing": "brought", "thinking": "thought",
+    "leaving": "left", "splitting": "split", "cutting": "cut",
+]
+
+/// A finished line says what the agent did, not what it was doing: a description that leads with an -ing word ("Rendering the iPad
+/// Overview") reads in the past tense ("Rendered the iPad Overview"). The irregular verbs above are looked up ("Running" is "Ran",
+/// "Finding" "Found", also behind "re" and "over"); any other drops "ing" and adds "ed" ("Creating" is "Created", "Stopping" "Stopped", "Using" "Used"), with a
+/// stem that ends in a consonant and "y" taking "ied" ("Copying" is "Copied"). The first letter keeps its case and the rest of the
+/// description is left as written, as is one that does not lead with an -ing word ("Sidebar tests", "Ran it") or whose first word is
+/// only an -ing ending ("Bring", "Thing": no vowel before it).
+public func nativePastTense(_ description: String) -> String {
+    let word = description.prefix { $0.isLetter }
+    let lower = word.lowercased()
+    guard lower.hasSuffix("ing"), word.count > 4 else { return description }
+    var past: String
+    if let irregular = irregularPastTense[lower] {
+        past = irregular
+    } else if let prefix = ["re", "over"].first(where: { lower.hasPrefix($0) && irregularPastTense[String(lower.dropFirst($0.count))] != nil }) {
+        // "Rerunning" is "Reran", "Rebuilding" "Rebuilt", "Overwriting" "Overwrote".
+        past = prefix + irregularPastTense[String(lower.dropFirst(prefix.count))]!
+    } else {
+        let stem = String(lower.dropLast(3))
+        guard stem.contains(where: { "aeiouy".contains($0) }) else { return description }
+        if stem.hasSuffix("y"), stem.count > 1, !"aeiou".contains(stem[stem.index(stem.endIndex, offsetBy: -2)]) {
+            past = String(stem.dropLast()) + "ied"
+        } else {
+            past = stem + "ed"
         }
     }
-    let failures = calls.count { $0.failed || $0.stopped }
-    if failures > 0 { parts.append("\(failures) failed") }
-    return parts.joined(separator: ", ")
+    if word.first?.isUppercase == true { past = past.prefix(1).uppercased() + past.dropFirst() }
+    return past + description.dropFirst(word.count)
 }
 
-/// A finished stretch: each kind of work it did in the order it began, joined ("Explored 3 files and edited 2 files"); one kind
-/// keeps that kind's own words and meta. Calls that failed along the way are left out of the words and counted: a retry when the
-/// same tool (and, for a command, the same kind of command) ran again after it, else a failure.
-private func stretchWords(_ calls: [NativeActivityCall]) -> (String, [String]) {
-    let finished = calls.filter { !$0.failed && !$0.stopped }
+/// "4 thoughts"; nothing when there were none.
+private func thoughtWords(_ count: Int) -> [String] {
+    count == 0 ? [] : [nativeCount(count, "thought")]
+}
+
+/// The headline the agent gave the phase: its last described call's, as written (a finished line reads it in the past tense). A
+/// glance beside a run phase's commands is not the phase.
+private func described(_ calls: [NativeActivityCall]) -> String? {
+    guard let first = calls.first else { return nil }
+    return calls.last(where: { $0.description != nil && phaseOf($0) == phaseOf(first) })?.description
+}
+
+/// "Edited SidebarPaired.swift and 2 more": the first file the calls edited, and how many others.
+private func editedWords(_ calls: [NativeActivityCall]) -> String {
+    var files: [String] = []
+    for call in calls {
+        let file = call.path ?? call.detail
+        if !files.contains(file) { files.append(file) }
+    }
+    guard let first = files.first else { return "Edited 0 files" }
+    let name = (first as NSString).lastPathComponent
+    return "Edited " + (files.count == 1 ? name : "\(name) and \(files.count - 1) more")
+}
+
+/// A finished phase: each kind of work it did in the order it began, joined ("Ran tests and 2 pages read"); one kind keeps that
+/// kind's own words and meta. The agent's own description of the phase, when it gave one, is the headline instead, in the past
+/// tense (`nativePastTense`), and the meta says what the rule words would have ("6 files"). A glance beside the commands (one read
+/// among them) is part of the phase and left out of its words. Calls that failed along the way are left out of the words and
+/// counted: "1 retry" when the same command (the same call, for another tool) ran again after it, and, for the rest, "1 failed, then
+/// done", the phase having gone on to finish. The meta ends with the thoughts folded in and the wall time.
+private func stretchWords(_ calls: [NativeActivityCall], thoughts: Int) -> (String, [String]) {
+    let headline = described(calls).map(nativePastTense)
+    // A glance among a phase's commands (a read, a search) is not a kind of work of its own: the open line lists it.
+    let own = calls.filter { phaseOf($0) == phaseOf(calls[0]) }
+    let finished = own.filter { !$0.failed && !$0.stopped }
     var setbacks: [String] = []
     let failures = calls.indices.filter { calls[$0].failed || calls[$0].stopped }
-    // A command retries a command of its class ("swift test" after a failed "swift test"), not any shell call.
     let retries = failures.count { index in
-        calls[(index + 1)...].contains { $0.name == calls[index].name && $0.commandClasses == calls[index].commandClasses }
+        calls[(index + 1)...].contains { nativeSameCall($0, calls[index]) }
     }
     if retries > 0 { setbacks.append(nativeCount(retries, "retry", "retries")) }
-    if failures.count > retries { setbacks.append("\(failures.count - retries) failed") }
+    if failures.count > retries { setbacks.append("\(failures.count - retries) failed, then done") }
+    if thoughts > 0 { setbacks.append(nativeCount(thoughts, "thought")) }
+    let duration = wallSeconds(calls).map { nativeDurationText($0) }
 
     // Calls of one kind group wherever they fall; other tools group by tool, since their words name it.
     var order: [String] = []
@@ -908,17 +1164,24 @@ private func stretchWords(_ calls: [NativeActivityCall]) -> (String, [String]) {
         if groups[key] == nil { order.append(key) }
         groups[key, default: []].append(call)
     }
-    let words = order.compactMap { groups[$0] }.map(doneWords)
+    let words = order.compactMap { groups[$0] }.map { doneWords($0, duration: duration, described: headline != nil) }
     guard words.count > 1 else {
         let (label, meta) = words.first ?? ("Worked", [])
         // The duration stays last.
-        if !setbacks.isEmpty, let duration = wallSeconds(calls).map({ nativeDurationText($0) }), meta.last == duration {
-            return (label, meta.dropLast() + setbacks + [duration])
-        }
-        return (label, meta + setbacks)
+        if let duration, meta.last == duration { return (headline ?? label, meta.dropLast() + setbacks + [duration]) }
+        return (headline ?? label, meta + setbacks)
     }
     let labels = words.enumerated().map { $0.offset == 0 ? $0.element.0 : lowercasedFirst($0.element.0) }
-    return (nativeJoinedList(labels), [nativeCount(calls.count, "action")] + setbacks + [wallSeconds(calls).map { nativeDurationText($0) }].compactMap { $0 })
+    return (headline ?? nativeJoinedList(labels), [nativeCount(calls.count, "action")] + setbacks + [duration].compactMap { $0 })
+}
+
+/// Whether `call` is `earlier` again: the same command (whitespace aside) for a command, else the same tool on the same thing (a
+/// path, a pattern). A command that is only like it (another `swift test`, or one the agent describes the same way) is not.
+func nativeSameCall(_ call: NativeActivityCall, _ earlier: NativeActivityCall) -> Bool {
+    guard call.name == earlier.name else { return false }
+    func words(_ text: String?) -> [Substring]? { text?.split(whereSeparator: \.isWhitespace) }
+    if call.kind == .run { return words(call.command) != nil && words(call.command) == words(earlier.command) }
+    return call.detail == earlier.detail
 }
 
 private func lowercasedFirst(_ text: String) -> String {
@@ -945,7 +1208,7 @@ func nativeRunningLabel(_ call: NativeActivityCall) -> String {
     case .edit: return call.name == "write" ? "Writing" : "Editing"
     case .run:
         switch call.commandClasses.first ?? .other {
-        case .tests: return "Running tests"
+        case .tests: return call.testTarget.map { "Running the \($0) tests" } ?? "Running tests"
         case .build: return "Building"
         case .commit: return "Committing"
         case .push: return "Pushing"
@@ -975,7 +1238,7 @@ private func failedLabel(_ call: NativeActivityCall) -> String {
     case .edit: return call.name == "write" ? "Write failed" : "Edit failed"
     case .run:
         switch call.commandClasses.first ?? .other {
-        case .tests: return "Ran tests"
+        case .tests: return call.testTarget.map { "Ran the \($0) tests" } ?? "Ran tests"
         case .build: return "Ran a build"
         case .commit: return "Commit failed"
         case .push: return "Push failed"
@@ -1041,9 +1304,10 @@ private func wallSeconds(_ calls: [NativeActivityCall]) -> Double? {
     return seconds >= 0.5 ? seconds : nil
 }
 
-private func doneWords(_ calls: [NativeActivityCall]) -> (String, [String]) {
+/// One kind of work's words and meta. `duration` is the whole phase's wall time, failed calls included, so it still ends the meta
+/// when the finished calls alone started later.
+private func doneWords(_ calls: [NativeActivityCall], duration: String?, described: Bool = false) -> (String, [String]) {
     let first = calls[0]
-    let duration = wallSeconds(calls).map { nativeDurationText($0) }
     switch first.kind {
     case .explore:
         let reads = calls.filter { $0.explore == .read }
@@ -1054,13 +1318,13 @@ private func doneWords(_ calls: [NativeActivityCall]) -> (String, [String]) {
         if !reads.isEmpty { meta.append("read \(reads.count)") }
         if searches > 0 { meta.append("search \(searches)") }
         if lists > 0 { meta.append("list \(lists)") }
-        return ("Explored " + nativeCount(files, "file"), meta + [duration].compactMap { $0 })
+        // Under the agent's own headline the meta carries the count the rule words would have said.
+        return ("Explored " + nativeCount(files, "file"), (described ? [nativeCount(files, "file")] : meta) + [duration].compactMap { $0 })
     case .edit:
-        let files = Set(calls.map { $0.path ?? $0.detail }).count
         let added = calls.reduce(0) { $0 + $1.added }, removed = calls.reduce(0) { $0 + $1.removed }
-        return ("Edited " + nativeCount(files, "file"), [nativeDiffText(added: added, removed: removed)])
+        return (editedWords(calls), [nativeDiffText(added: added, removed: removed)] + [duration].compactMap { $0 })
     case .run:
-        return runWords(calls, duration: duration)
+        return runWords(calls, duration: duration, described: described)
     case .subagents:
         let names = calls.compactMap(\.subagent)
         return ("Started " + nativeCount(calls.count, "subagent"), [names.joined(separator: " · ")])
@@ -1094,7 +1358,7 @@ private func doneWords(_ calls: [NativeActivityCall]) -> (String, [String]) {
 
 /// "Ran tests and a build", "Committed and pushed", "Ran 2 commands"; meta "17 passed ·
 /// build ok · 1m 02s".
-private func runWords(_ calls: [NativeActivityCall], duration: String?) -> (String, [String]) {
+private func runWords(_ calls: [NativeActivityCall], duration: String?, described: Bool) -> (String, [String]) {
     var order: [NativeCommandClass] = []
     var counts: [NativeCommandClass: Int] = [:]
     for call in calls {
@@ -1106,7 +1370,11 @@ private func runWords(_ calls: [NativeActivityCall], duration: String?) -> (Stri
     func noun(_ value: NativeCommandClass) -> String? {
         let n = counts[value] ?? 0
         switch value {
-        case .tests: return "tests"
+        case .tests:
+            // One suite named with `--filter`: "the NativeActivity tests".
+            let targets = Set(calls.filter { $0.commandClasses.contains(.tests) }.map(\.testTarget))
+            if targets.count == 1, let target = targets.first ?? nil { return "the \(target) tests" }
+            return "tests"
         case .build: return n == 1 ? "a build" : "\(n) builds"
         case .other: return n == 1 ? "a command" : "\(n) commands"
         case .commit, .push: return nil
@@ -1140,7 +1408,8 @@ private func runWords(_ calls: [NativeActivityCall], duration: String?) -> (Stri
             break
         case .other:
             let others = calls.filter { $0.commandClasses == [.other] }
-            if others.count == 1, let head = others[0].commandHead { meta.append(head) }
+            // The agent's own headline already says what the command is for; the rule words name it by its program.
+            if !described, others.count == 1, let head = others[0].commandHead { meta.append(head) }
         }
     }
     return (label, meta + [duration].compactMap { $0 })

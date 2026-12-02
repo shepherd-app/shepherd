@@ -161,7 +161,8 @@
       ],
       "app": [
         "{\"action\":\"list\",\"agentID\":\"a1\",\"id\":10,\"type\":\"app\"}\n",
-        "{\"action\":\"logs\",\"agentID\":\"a1\",\"id\":11,\"lines\":40,\"name\":\"Web app\",\"type\":\"app\"}\n"
+        "{\"action\":\"logs\",\"agentID\":\"a1\",\"id\":11,\"lines\":40,\"name\":\"Web app\",\"type\":\"app\"}\n",
+        "{\"action\":\"save\",\"agentID\":\"a1\",\"appEdit\":{\"address\":\"http://localhost:5173\",\"command\":\"pnpm dev\",\"folder\":\"web\",\"opens\":\"browser\",\"quickAction\":true,\"rename\":\"Web\"},\"id\":12,\"name\":\"Web app\",\"type\":\"app\"}\n"
       ],
       "browser": [
         "{\"agentID\":\"a1\",\"id\":40,\"request\":{\"action\":\"open\",\"note\":\"opening the checkout\",\"url\":\"http://localhost:5173/checkout\"},\"type\":\"browser\"}\n",

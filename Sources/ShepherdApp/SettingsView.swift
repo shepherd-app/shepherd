@@ -169,8 +169,11 @@ struct SettingsView: View {
     }
 
     /// The page: every Settings page is this host's own; Fleet shares the content that crosses hosts.
+    /// The "‹ Parent" link's words, on a sub-page or a drill-in; nil on a page in the nav.
+    private var backTitle: String? { drill?.parent ?? vm.settingsSection.parent?.title }
+
     @ViewBuilder private var page: some View {
-        if let back = drill?.parent ?? vm.settingsSection.parent?.title {
+        if let back = backTitle {
             VStack(alignment: .leading, spacing: 0) {
                 Button { goBack() } label: {
                     HStack(spacing: SH.Space.xs) {
@@ -184,11 +187,11 @@ struct SettingsView: View {
                 .buttonStyle(.plain)
                 .shFocusRing(radius: SH.Radius.xs, color: .sh.running)
                 .accessibilityLabel("Back to \(back)")
-                // The board lifts the link into the column's top margin and the page up under it: the link draws
-                // `settingsUpLinkLift` above the column's top, and the page starts `settingsUpLinkDrop` below it.
-                // (A negative frame collapses to nothing, so the link keeps a little height and an offset does the lift.)
-                .padding(.bottom, -(AppLayout.settingsGroupHeaderHeight - AppLayout.settingsUpLinkDrop))
-                .offset(y: -AppLayout.settingsUpLinkLift)
+                // The board lifts the link into the column's top margin: it sits `settingsUpLinkLift` above the
+                // column's top, and the page starts `settingsUpLinkDrop` below it. `detail` takes the lift off its
+                // top margin so the link is laid out there, not offset: an offset link draws outside the column's
+                // content shape, and a click on it hits nothing.
+                .padding(.bottom, AppLayout.settingsUpLinkLift + AppLayout.settingsUpLinkDrop - AppLayout.settingsGroupHeaderHeight)
                 localPage
             }
         } else {
@@ -264,7 +267,7 @@ struct SettingsView: View {
                         .contentShape(Rectangle())
                         .accessibilityElement(children: .contain)
                         .accessibilityIdentifier("SettingsPageContent")
-                        .padding(.top, AppLayout.settingsTop)
+                        .padding(.top, AppLayout.settingsTop - (backTitle == nil ? 0 : AppLayout.settingsUpLinkLift))
                         .padding(.bottom, AppLayout.settingsBottom)
                         .padding(.horizontal, SH.Space.xxxl)
                         // The one column, centered; a page picked in the nav cross-fades in place and

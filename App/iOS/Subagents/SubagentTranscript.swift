@@ -289,13 +289,14 @@ struct SubagentActivityLine: View {
             SHActivityLine(kind: kind, label: burst.label, meta: burst.meta, status: status, isExpanded: expanded,
                            accessibilityLabel: burst.accessibilityLabel,
                            action: burst.expandable ? { withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) { expanded.toggle() } } : nil,
-                           received: burst.received)
+                           received: burst.received, headline: ActivityLineView.headline(burst))
             if expanded {
-                SHActivityCalls(burst.calls.map { call in
-                    SHActivityCallRow(id: call.id, label: call.label, detail: call.detail, isPath: call.isPath, stat: call.stat,
-                                      failed: call.failed, output: [], moreLines: 0, truncated: call.truncated, isExpanded: false,
+                SHActivityCalls(steps: ActivityLineView.listing(burst) { call in
+                    SHActivityCallRow(id: call.id, label: call.rowVerb, detail: call.detail, isPath: call.isPath, stat: call.stat,
+                                      diff: call.kind == .edit && !call.failed ? SHCallDiff(added: call.added, removed: call.removed) : nil,
+                                      failed: call.failed, settled: call.failed && call.id != burst.calls.last?.id, output: [], moreLines: 0, truncated: call.truncated, isExpanded: false,
                                       accessibilityLabel: [call.label, call.detail, call.stat].compactMap { $0 }.joined(separator: ", "))
-                }, onSelect: { _ in }, onShowAll: { _ in })
+                }, onSelect: { _ in }, onShowAll: { _ in }) { _ in EmptyView() }
                 .padding(.vertical, SH.Space.xxs)
             }
         }

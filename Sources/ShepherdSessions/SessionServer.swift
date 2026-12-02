@@ -4897,7 +4897,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Server queue: an agent's app tool. Its space and folder are read here; the apps files and
     /// processes off the queue (`AppTools`), and the answer comes back to the queue.
-    private func appTool(id: Int, agentID: AgentID, action: AppToolAction, name: String?, lines: Int?, client: ExtensionConnection) {
+    private func appTool(id: Int, agentID: AgentID, action: AppToolAction, name: String?, lines: Int?, edit: AppToolEdit?, client: ExtensionConnection) {
         let state = store.state
         guard let agent = state.agents.first(where: { $0.id == agentID }) else {
             reply(.error(id: id, code: "no_such_agent", message: "no such agent"), to: client)
@@ -4912,10 +4912,13 @@ public final class SessionServer: @unchecked Sendable {
         let place = AppTools.Place(space: space, cwd: cwd, home: home, unattended: Self.unattendedAgentIDs(in: state).contains(agentID))
         let apps = self.apps
         Task.detached { [weak self] in
-            let result = await AppTools.serve(action, name: name, lines: lines, place: place, apps: apps)
+            let result = await AppTools.serve(action, name: name, lines: lines, edit: edit, place: place, apps: apps)
             self?.queue.async {
                 switch result {
-                case .success(let text): self?.reply(.appResult(id: id, text: text), to: client)
+                case .success(let text):
+                    // Settings and the thread header read the space's apps again.
+                    if action == .save || action == .remove { self?.pushSettingsChanged(.apps) }
+                    self?.reply(.appResult(id: id, text: text), to: client)
                 case .failure(let refusal): self?.reply(.error(id: id, code: refusal.code, message: refusal.message), to: client)
                 }
             }
@@ -6358,8 +6361,8 @@ public final class SessionServer: @unchecked Sendable {
             )
         case .readPane(let id, let agentID, let paneID):
             routePaneRequest(.read(agentID: agentID, paneID: paneID), requestID: id, client: client)
-        case .app(let id, let agentID, let action, let name, let lines):
-            appTool(id: id, agentID: agentID, action: action, name: name, lines: lines, client: client)
+        case .app(let id, let agentID, let action, let name, let lines, let edit):
+            appTool(id: id, agentID: agentID, action: action, name: name, lines: lines, edit: edit, client: client)
         case .requestReview(let id, let agentID, let cwd, let reference):
             routeReviewRequest(.start(agentID: agentID, cwd: cwd, reference: reference), requestID: id, client: client)
         case .suggestInstruction(let id, let agentID, let line, let reason, let file):

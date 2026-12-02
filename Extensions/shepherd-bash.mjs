@@ -67,6 +67,35 @@ export function managedBash(sweep) {
   };
 }
 
+// The optional `description` of a tool call (bash, read, grep, find, ls, edit, write): what the agent says it does, in a few
+// words. The thread's activity line says it ("Rendering the iPad Overview", "Finding where rows name their Mac") instead of a
+// generic "Ran a command". It is read from the call's arguments (the thread never needs it from the result), so it is dropped
+// before the built-in tool runs: execution, output and rendering are pi's own.
+export const DESCRIBE = "Five to eight words on what this does, e.g. 'Rendering the iPad Overview'";
+export function described(tool) {
+  try {
+    const parameters = tool?.parameters;
+    if (typeof tool?.execute !== "function" || !parameters?.properties || "description" in parameters.properties) return tool;
+    const execute = tool.execute;
+    return {
+      ...tool,
+      // Optional: left out of `required`. Spreading keeps the schema's own markers.
+      parameters: { ...parameters, properties: { ...parameters.properties, description: { type: "string", description: DESCRIBE } } },
+      execute(id, params, ...rest) {
+        const { description: _description, ...own } = params && typeof params === "object" ? params : {};
+        return execute.call(this, id, own, ...rest);
+      },
+    };
+  } catch { return tool; }
+}
+
+// Registers the built-in tools that have no override of Shepherd's own, each with the optional description. Never throws into pi.
+export function registerDescribed(pi, tools) {
+  for (const tool of tools) {
+    try { pi.registerTool(described(tool)); } catch { /* the built-in stays as pi has it */ }
+  }
+}
+
 function complete(group, stream, read) {
   return new Promise((resolve, reject) => {
     let status = "";
