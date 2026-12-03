@@ -179,7 +179,9 @@ public struct SHGoalCard: View {
             .padding(.horizontal, SHGoalMetrics.textInset)
         }
         .shBorder(framed ? Color.sh.lineSubtle : .clear, radius: size.radius)
-        .shLift(RoundedRectangle(cornerRadius: size.radius), fill: framed ? Color.sh.bgRaised : .clear)
+        // Unframed, the dock draws the card: no lift of its own, since on the Mac a lift's shadow is cast from a
+        // path and shows through a clear fill as a grey band behind the goal.
+        .background { if framed { Color.clear.shLift(RoundedRectangle(cornerRadius: size.radius)) } }
         .contentShape(RoundedRectangle(cornerRadius: size.radius))
         .contextMenu {
             if size == .touch {
