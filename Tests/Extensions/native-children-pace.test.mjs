@@ -85,6 +85,20 @@ test("a helper whose first model request fails is reported as a model problem, w
   });
 });
 
+test("a helper whose later request fails hands over what it had said, without blaming its setup", { timeout: 120000 }, async () => {
+  await withParent("midrun", ({ last }) => last.role === "user"
+    ? { text: "I looked around and found the config", toolCalls: [{ name: "ls", args: {} }] }
+    : { status: 400, error: "overloaded" }, async (h) => {
+    const run = await h.call("start", { task: "look around", agent: "scout" });
+    assert.equal((await settle(h, run.id)).state, "failed");
+    await until(() => h.messages.some((m) => m.message.content.includes(run.id)));
+    const notice = h.messages.find((m) => m.message.content.includes(run.id)).message.content;
+    assert.match(notice, /overloaded/);
+    assert.match(notice, /Its last message before that:\nI looked around and found the config/);
+    assert.doesNotMatch(notice, /before doing any work/);
+  });
+});
+
 test("start, resume and cancel hand back the task cut short; the result keeps it whole", { timeout: 120000 }, async () => {
   const task = `LONG_TASK ${"detail ".repeat(800)}`;
   await withParent("brief", ({ text }) => ({ text: `reply:${text}` }), async (h) => {
@@ -134,6 +148,12 @@ test("sleep detection, and wait on a file's pattern, a process and plain seconds
   assert.equal(children.sleepSeconds("sleep 30; sleep 40"), 70);
   assert.equal(children.sleepSeconds("python3 sleeper.py --sleep=900"), 0);
   assert.equal(children.sleepSeconds("sleep 5"), 5);
+  assert.equal(children.sleepSeconds("sleep 1e2"), 100);
+  assert.equal(children.sleepSeconds("sleep infinity"), Infinity);
+  assert.equal(children.sleepSeconds("(sleep 90; echo x) > log &"), 0, "a backgrounded sleep returns at once");
+  assert.equal(children.sleepSeconds("nohup sleep 90 >/dev/null 2>&1 &\necho started"), 0);
+  assert.equal(children.sleepSeconds('git commit -m "fix sleep 90 loop"'), 0, "quoted text is not a command");
+  assert.equal(children.sleepSeconds("make 2>&1 | tee log; sleep 120"), 120, "a redirect is not a background job");
   const dir = tempDir("waitfile"), log = path.join(dir, "job.log");
   try {
     const tool = children.waitTool({ tick: 20 });

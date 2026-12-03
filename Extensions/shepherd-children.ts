@@ -547,11 +547,16 @@ export const WAIT_TOOL = "wait";
 export const MAX_WAIT_SECONDS = 3600;
 const WAIT_TICK_MS = 1000;
 const WAIT_SCAN_BYTES = 4 * 1024 * 1024;
-// The seconds a `sleep` in a bash command asks for, or 0. `sleep 2m`, `sleep 1.5h` and chains like `sleep 30; sleep 40` count.
+// The seconds a bash command spends in `sleep` before it returns, or 0. `sleep 2m`, `sleep 1e2`, `sleep infinity` and
+// chains like `sleep 30; sleep 40` count. Quoted text (a commit message) doesn't, nor a sleep on a line that puts a job
+// in the background (`(sleep 90; kill $pid) &`), which returns at once.
 export function sleepSeconds(command) {
   let total = 0;
-  for (const match of String(command ?? "").matchAll(/(?:^|[\s;&|(])sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=$|[\s;&|)])/g)) {
-    total += Number(match[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 })[match[2]];
+  for (const line of String(command ?? "").replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").split("\n")) {
+    if (/(^|[^&])&(?!&)/.test(line.replace(/[<>]&|&[<>]|\d>&\d/g, ""))) continue;
+    for (const match of line.matchAll(/(?:^|[\s;&|(])sleep\s+(infinity|\d+(?:\.\d+)?(?:e\d+)?)([smhd]?)(?=$|[\s;&|)])/g)) {
+      total += match[1] === "infinity" ? Infinity : Number(match[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 })[match[2]];
+    }
   }
   return total;
 }
@@ -1040,7 +1045,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.cancelled) run.state = "stopped";
     else if (!run.settled || run.error || (code !== 0 && code !== null) || signal) {
       run.state = "failed";
-      run.error ||= `Child exited before clean settlement (${signal ?? code}): ${run.stderr}`;
+      run.error ||= `Child exited before clean settlement (${signal ?? code})${run.stderr.trim() ? `: ${run.stderr}` : ""}`;
     } else run.state = "complete";
     for (const pending of run.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error(run.error || "Child exited")); }
     run.pending.clear();
@@ -1110,7 +1115,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       }
     } else if (event.type === "message_end" && event.message?.role === "assistant") {
       const message = event.message;
-      run.output = clip((message.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n"));
+      const text = (message.content ?? []).filter((p) => p.type === "text").map((p) => p.text).join("\n");
+      // A request that failed or was aborted says nothing; what the helper said before it stays its last message.
+      if (text || !["error", "aborted"].includes(message.stopReason)) run.output = clip(text);
       // A stop gave its own reason ("Child requested unsupported human interaction…"); the abort it caused is not the cause.
       if (!run.cancelled) run.error = ["error", "aborted"].includes(message.stopReason) ? clip(message.errorMessage || message.stopReason) : undefined;
       run.lastStop = message.stopReason;
