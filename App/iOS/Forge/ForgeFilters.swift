@@ -74,9 +74,12 @@ struct ForgeFilterMenu: View {
     }
 
     @ViewBuilder private var filterItems: some View {
-        Picker("State", selection: edit(\.state)) {
-            ForEach(ForgeFilter.State.allCases.filter { store.kind == .pullRequest || $0 != .merged }, id: \.self) { state in
-                Text(state.rawValue.capitalized).tag(state)
+        // A submenu, as Author and Label are, so the whole menu fits a phone's height with Refresh at its end.
+        Menu("State") {
+            Picker("State", selection: edit(\.state)) {
+                ForEach(ForgeFilter.State.allCases.filter { store.kind == .pullRequest || $0 != .merged }, id: \.self) { state in
+                    Text(state.rawValue.capitalized).tag(state)
+                }
             }
         }
         Menu("Author") { people(\.author, ask: .author) }
