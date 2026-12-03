@@ -75,7 +75,7 @@ async function harness(dir) {
   mod.default(pi, { setInterval, clearInterval }, { SHEPHERD_AGENT_ID: "" });
   await events.get("session_start")({}, ctx);
   const card = (id) => projections.at(-1).children.find((c) => c.runID === id);
-  return { tools, events, messages, projections, entries, ctx, card,
+  return { tools, events, messages, projections, entries, ctx, card, activeTools,
     call: async (name, p) => (await tools.get(`shepherd_child_${name}`).execute("call", p, undefined, undefined, ctx)).details,
     tool: async (name, p) => (await tools.get(name).execute("call", p, undefined, undefined, ctx)).details,
     shutdown: () => events.get("session_shutdown")() };
@@ -222,6 +222,28 @@ test("a message to a child that has finished continues its session instead of fa
   await until(async () => /reply:second pass/.test((await h.call("result", { id: child.id })).output ?? ""));
   const transcript = fs.readFileSync(child.sessionFile, "utf8");
   assert(transcript.includes("first pass") && transcript.includes("second pass"), "the same session continued");
+});
+
+test("a parent with codemode hands a helper a tool it reaches only from scripts, as it could once tool_search had loaded it", async () => {
+  // The helper's profile brings the tool's own extension; the parent has the same tool deferred, never loaded.
+  const pager = path.join(dir, "page-read.ts");
+  fs.writeFileSync(pager, `export default function(pi) {
+    pi.registerTool({ name: "page_read", label: "page", description: "Read a page.", parameters: { type: "object", properties: {} },
+      async execute() { return { content: [{ type: "text", text: "page" }] }; } });
+  }`);
+  fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "agents", "pager.md"), `---\nname: pager\ndescription: reads pages\ntools: read, page_read\nextensions: ${pager}\n---\nRead pages.\n`);
+  h.tools.set("page_read", { name: "page_read", exposure: "deferred", namespace: { name: "shepherd_browser", description: "pages" }, description: "Read a page.", parameters: {} });
+  try {
+    const without = await h.call("start", { task: "just work", role: "pager" });
+    assert.deepEqual(without.tools, ["read"], "without codemode the parent cannot reach it, so neither can the helper");
+    h.activeTools.push("codemode");
+    const child = await h.call("start", { task: "just work", role: "pager" });
+    assert.deepEqual(child.tools, ["read", "page_read"]);
+    await askingState(child.id);
+  } finally {
+    h.tools.delete("page_read");
+    h.activeTools.splice(h.activeTools.indexOf("codemode"), 1);
+  }
 });
 
 test("an answer that comes while the child is still finishing the turn it asked in waits for it, and is not lost with it", async () => {

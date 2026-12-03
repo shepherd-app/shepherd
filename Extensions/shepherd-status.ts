@@ -7,7 +7,7 @@ import { textLines } from "./shepherd-lines.mjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
-import { createCodemodeExtension, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createCodemodeExtension, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Status = "working" | "blocked" | "idle" | "done";
 
@@ -135,6 +135,41 @@ const SHEPHERD_NAMESPACE = /^shepherd_/;
 // eight, in an audit of 50 threads). Pi's prompt does not say to batch, so this rule does.
 export const BATCH_RULE = "Make independent tool calls in the same response (several reads, searches or fetches at once) instead of one per turn.";
 
+/** Whether an enabled server in pi's mcp.json leaves its tools, or some of them, to codemode scripts. Unreadable: no. */
+export function mcpConfigLeavesToolsToScripts(file: string): boolean {
+  try {
+    const servers = JSON.parse(fs.readFileSync(file, "utf8"))?.mcpServers ?? {};
+    return Object.values(servers).some((server: any) => server?.enabled !== false
+      && (server?.exposure === "codemode" || Object.values(server?.toolExposure ?? {}).includes("codemode")));
+  } catch {
+    return false;
+  }
+}
+
+// Images from a script's nested calls that reach the model with its result. A loop of screenshots stays bounded.
+export const MAX_SCRIPT_IMAGES = 8;
+
+/** The deadline boundedCodemodeSource wrote into the script's options line. */
+export function scriptTimeoutMs(boundedCode: string): number {
+  const newline = boundedCode.indexOf("\n");
+  const first = newline < 0 ? boundedCode : boundedCode.slice(0, newline);
+  return JSON.parse(first.slice("// @options:".length)).timeout_ms;
+}
+
+/**
+ * A nested call's arguments, fitted to the script that makes it. A script stops at its deadline and takes its calls with it,
+ * so a wait is shortened to end first (it reports its target unfinished, as any timed-out wait does), and a workflow asked
+ * to block runs in the background instead, reporting back when it ends rather than being stopped half way.
+ */
+export function nestedArguments(name: unknown, args: unknown, leftMs: number): unknown {
+  if (!args || typeof args !== "object" || Array.isArray(args)) return args;
+  const given = args as Record<string, unknown>;
+  if (name === "shepherd_workflow") return given.async === false ? { ...given, async: true } : args;
+  if (typeof given.timeoutSeconds !== "number") return args;
+  const fits = Math.max(1, Math.floor(leftMs / 1000) - 10);
+  return given.timeoutSeconds > fits ? { ...given, timeoutSeconds: fits } : args;
+}
+
 export function boundedCodemodeSource(code: string): string {
   const newline = code.indexOf("\n");
   const first = (newline < 0 ? code : code.slice(0, newline)).trimStart();
@@ -186,6 +221,10 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   });
   const deferTools = process.env.SHEPHERD_DEFER_TOOLS === "1";
   let codemodeEnabled = false;
+  // Whether pi's mcp.json leaves some server's tools to scripts (Shepherd writes a server on Search as `codemode`).
+  let mcpServersForScripts = false;
+  // The Shepherd families whose rules a script was given (unbriefedRules), for this pi.
+  const briefed = new Set<string>();
   // Direct, not deferred (docs/context-budget.md). Deferred, it cost ~1,080 fewer tokens a request, but agents stopped
   // reaching for it: sessions that used it fell from 300 of 397 to 17 of 857 the month after it was deferred.
 
@@ -194,6 +233,8 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   pi.on("session_start", () => {
     const settings = pi.getSettings().codemode as { enabled?: unknown } | undefined;
     codemodeEnabled = settings?.enabled === true;
+    briefed.clear();
+    mcpServersForScripts = mcpConfigLeavesToolsToScripts(path.join(getAgentDir(), "mcp.json"));
     if (!codemodeEnabled) {
       // A hand-edited project may still load the bare built-in. Off wins for this host.
       const active = pi.getActiveTools();
@@ -209,16 +250,28 @@ export default function shepherdStatus(pi: ExtensionAPI) {
           async execute(id, input, signal, update, ctx) {
             let calls = 0, remaining = 32 * 1024;
             const outputs = new Map<string, { output: string; outputTruncated: boolean; startedAt: number; timestamp: number }>();
+            const code = boundedCodemodeSource(input.code);
+            const deadline = Date.now() + scriptTimeoutMs(code);
+            const images: { type: "image"; data: string; mimeType: string }[] = [];
+            let imagesLeftOut = 0, stop = false;
             // The context's tools are non-enumerable getters; spreading it loses them.
             const boundedContext = Object.create(ctx, { executeTool: { async value(...args: Parameters<typeof ctx.executeTool>) {
               if (++calls > 128) throw Error("Shepherd codemode limit reached: 128 tool calls per script");
+              const rules = unbriefedRules(args[0]);
+              if (rules) throw Error(rules);
+              args[1] = nestedArguments(args[0], args[1], deadline - Date.now());
               const startedAt = Date.now();
               const outcome = await ctx.executeTool(...args);
               // Pi retains call metadata but not output. Save bounded text in display-only details,
-              // never model content. Images and other non-text blocks are not copied.
+              // never model content. A script receives only a nested call's text, so its images are kept
+              // here and handed to the model with the script's result, as a direct call would have.
               let output = "", outputTruncated = false;
               let budget = Math.min(8 * 1024, remaining);
-              for (const block of outcome.result.content) {
+              for (const block of outcome.result.content ?? []) {
+                if (block.type === "image" && typeof block.data === "string") {
+                  if (images.length < MAX_SCRIPT_IMAGES) images.push({ type: "image", data: block.data, mimeType: block.mimeType });
+                  else imagesLeftOut++;
+                }
                 if (block.type !== "text") { outputTruncated = true; continue; }
                 const text = (output ? "\n" : "") + block.text;
                 const bytes = Buffer.from(text.slice(0, budget + 1));
@@ -229,10 +282,13 @@ export default function shepherdStatus(pi: ExtensionAPI) {
                 outputTruncated ||= head.length < text.length;
               }
               outputs.set(outcome.toolCall.id, { output, outputTruncated, startedAt, timestamp: Date.now() });
+              // Pi drops a nested result's terminate (a hook's stop, a wait the person interrupted); called directly it ends the turn.
+              stop ||= outcome.result?.terminate === true;
               return outcome;
             } } });
-            const result = await tool.execute(id, { ...input, code: boundedCodemodeSource(input.code) }, signal, update, boundedContext);
-            return { ...result, details: { ...result.details,
+            const result = await tool.execute(id, { ...input, code }, signal, update, boundedContext);
+            const leftOut = imagesLeftOut ? [{ type: "text" as const, text: `${imagesLeftOut} more image${imagesLeftOut === 1 ? "" : "s"} from nested calls left out (at most ${MAX_SCRIPT_IMAGES} per script).` }] : [];
+            return { ...result, ...(stop ? { terminate: true } : {}), content: [...(result.content ?? []), ...leftOut, ...images], details: { ...result.details,
               calls: result.details.calls.map((call) => ({ ...call, ...outputs.get(call.id) })),
             } };
           },
@@ -331,6 +387,24 @@ export default function shepherdStatus(pi: ExtensionAPI) {
     }
   }
 
+  // A family loaded with tool_search brought its rules into the prompt before its first call (agent_send only when the user
+  // asks, computer use's background-first rules). A script reaches it unloaded, so its first call in a thread is refused with
+  // those rules instead, nothing run, and the next one goes ahead: the same one extra step a search was.
+  function unbriefedRules(name: unknown): string | undefined {
+    const tool = pi.getAllTools().find((candidate) => candidate.name === name);
+    const family = tool?.namespace?.name;
+    if (tool?.exposure !== "deferred" || !family || !SHEPHERD_NAMESPACE.test(family) || briefed.has(family)) return undefined;
+    briefed.add(family);
+    // Declared already (a search loaded it before codemode was on): its rules are in the prompt.
+    if (pi.getActiveTools().includes(tool.name)) return undefined;
+    const members = deferredTools().filter((candidate) => candidate.namespace.name === family);
+    const rules = [...new Set([tool.namespace.instructions, ...members.flatMap((candidate) => candidate.promptGuidelines ?? [])]
+      .map((rule) => typeof rule === "string" ? rule.trim() : "").filter(Boolean))];
+    if (rules.length === 0) return undefined;
+    return `Not run: this is the first call to ${family} in this thread, and its rules come first (a direct load would have put them in your prompt). `
+      + `Follow them, then call ${tool.name} again.\n${rules.map((rule) => `- ${rule}`).join("\n")}`;
+  }
+
   const deferredTools = () =>
     pi.getAllTools().filter((tool) => tool.exposure === "deferred" && SHEPHERD_NAMESPACE.test(tool.namespace?.name ?? ""));
 
@@ -339,12 +413,25 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   // loaded stay loaded across a restart: pi 1.0 restores them in some modes and not in the RPC one Shepherd runs (measured), where a
   // thread that opened the browser would lose it at every relaunch. The transcript says what was loaded: the tools that system
   // messages after the first one added (the first is the launch's own set, so a thread from before deferral starts deferred).
+  //
+  // With codemode on there is no tool_search: a script calls every deferred tool, and the tools of MCP servers on Search, without
+  // loading them, so agents batch those calls instead of loading tools one search at a time. A server whose own config asks for
+  // `deferred` still has pi's MCP turn tool_search on, and keeps it.
   function keepDeferredToolsReachable(ctx?: { sessionManager?: { getBranch?: () => any[] } }) {
-    if (!deferTools) return;
     try {
-      const deferred = deferredTools();
-      if (deferred.length === 0) return;
       let active = pi.getActiveTools();
+      if (codemodeEnabled) {
+        if (active.includes("tool_search")) pi.setActiveTools(active.filter((name) => name !== "tool_search"));
+        return;
+      }
+      const deferred = deferTools ? deferredTools() : [];
+      // Codemode off: tool_search also loads the MCP tools Shepherd's mcp.json leaves to scripts (pi searches `codemode` tools too).
+      if (deferred.length === 0) {
+        if (mcpServersForScripts && pi.getAllTools().some((tool) => tool.name === "tool_search") && !active.includes("tool_search")) {
+          pi.setActiveTools([...active, "tool_search"]);
+        }
+        return;
+      }
       if (pi.getAllTools().some((tool) => tool.name === "tool_search")) {
         if (!active.includes("tool_search")) pi.setActiveTools((active = [...active, "tool_search"]));
       } else {
@@ -369,11 +456,13 @@ export default function shepherdStatus(pi: ExtensionAPI) {
 
   // One rule line says which of them exist: a deferred tool is in no request, so the model could not otherwise know to look.
   // Without tool_search there is nothing to load them with, and keepDeferredToolsReachable declared them instead.
+  // With codemode on the line says to call them from scripts instead: pi's codemode lists no deferred tool, and a family's
+  // rules, which joined the prompt when tool_search loaded it, come from describeNamespace and describeTool.
   function deferredToolsLine(): string | undefined {
-    if (!pi.getAllTools().some((tool) => tool.name === "tool_search")) return undefined;
-    const families = new Map<string, { names: string[]; description: string }>();
+    if (!codemodeEnabled && !pi.getAllTools().some((tool) => tool.name === "tool_search")) return undefined;
+    const families = new Map<string, { names: string[]; description: string; namespace: string }>();
     for (const tool of deferredTools()) {
-      const family = families.get(tool.namespace.name) ?? { names: [], description: tool.namespace.description ?? "" };
+      const family = families.get(tool.namespace.name) ?? { names: [], description: tool.namespace.description ?? "", namespace: tool.namespace.name };
       family.names.push(tool.name);
       families.set(tool.namespace.name, family);
     }
@@ -382,8 +471,18 @@ export default function shepherdStatus(pi: ExtensionAPI) {
       const prefix = names[0].split("_")[0];
       return names.length > 1 && names.every((name) => name.startsWith(`${prefix}_`)) ? `${prefix}_*` : names.join(", ");
     };
+    if (codemodeEnabled) {
+      const parts = [...families.values()].map((family) => `${label(family.names)} [${family.namespace}] (${family.description})`);
+      return `Shepherd tools you call from codemode scripts, with no loading: ${parts.join("; ")}. Before a family's first call, read its rules with describeNamespace("<name in brackets>") and a tool's arguments with describeTool(name).`;
+    }
     const parts = [...families.values()].map((family) => `${label(family.names)} (${family.description})`);
     return `Shepherd tools you load with tool_search when you need them: ${parts.join("; ")}.`;
+  }
+
+  // Codemode off, pi's MCP still lists the servers on Search as `codemode` (Shepherd's mcp.json marks them so); tool_search is the way.
+  function mcpFallbackLine(): string | undefined {
+    if (codemodeEnabled || !mcpServersForScripts || !pi.getActiveTools().includes("tool_search")) return undefined;
+    return "Codemode is off in this thread: load the tools of MCP servers listed as `codemode` with tool_search instead.";
   }
 
   function flush() {
@@ -554,7 +653,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
     try {
       const rules = event?.systemPromptOptions?.promptGuidelines;
       if (!Array.isArray(rules)) return;
-      for (const line of [BATCH_RULE, deferTools ? deferredToolsLine() : undefined]) {
+      for (const line of [BATCH_RULE, deferTools ? deferredToolsLine() : undefined, mcpFallbackLine()]) {
         if (line && !rules.includes(line)) rules.push(line);
       }
     } catch {

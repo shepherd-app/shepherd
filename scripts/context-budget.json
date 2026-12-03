@@ -10,17 +10,17 @@
   },
   "tokens": {
     "pi.prompt": 648,
-    "shepherd.prompt": 706,
+    "shepherd.prompt": 764,
     "tools.terminal": 684,
     "tools.automation": 119,
     "tools.children": 1841,
-    "tools.mcp": 206,
+    "tools.mcp": 46,
     "tools.mcp_direct": 1605,
     "tools.other": 681,
     "skills": 546,
     "ctx.append_system": 88,
     "ctx.global_agents": 891
   },
-  "total": 8015,
-  "toolCount": 28
+  "total": 7913,
+  "toolCount": 27
 }

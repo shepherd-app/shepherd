@@ -57,8 +57,8 @@ export const MCP_TOOLS = [
 ];
 
 // Three stdio stand-ins (fixtures/fake-mcp-stdio.mjs) in the file the app derives into the pi home (`<home>/mcp.json`, pi's
-// format): two on Search (pi's `deferred`) and one on Direct serving the tools above, so the budget measures pi's own
-// `tool_search`, its `<mcp_servers>` section and the tools of a Direct server on a real pi.
+// format): two on Search (pi's `codemode`, as MCPPiConfig writes it) and one on Direct serving the tools above, so the budget
+// measures its `<mcp_servers>` section, the tools of a Direct server and, with codemode off, `tool_search`, on a real pi.
 export const MCP_SERVERS = ["docs", "notes", "github"];
 function mcpFixture(dir, home) {
   const stdio = path.join(here, "fixtures", "fake-mcp-stdio.mjs");
@@ -69,8 +69,8 @@ function mcpFixture(dir, home) {
   }))));
   const server = (extra) => ({ command: process.execPath, args: [stdio], ...extra });
   fs.writeFileSync(path.join(home, "mcp.json"), JSON.stringify({ mcpServers: {
-    docs: server({ exposure: "deferred" }),
-    notes: server({ exposure: "deferred" }),
+    docs: server({ exposure: "codemode" }),
+    notes: server({ exposure: "codemode" }),
     github: server({ exposure: "direct", env: { FAKE_MCP_CATALOG_FILE: catalog } }),
   } }));
 }

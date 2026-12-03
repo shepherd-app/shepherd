@@ -1350,7 +1350,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         context: params.context ?? profile.context ?? defaults.context, delivery: params.delivery ?? "continue",
         profileSource: profile.source, systemPromptMode: profile.systemPromptMode, inheritProjectContext: profile.inheritProjectContext,
         extensions: profile.extensions ?? [], skills, workflowId,
-        tools: requestedTools.filter((name) => cli ? ctx.tools.some(tool => tool.name === name) : parentAllows(name, pi.getActiveTools())),
+        tools: requestedTools.filter((name) => cli ? ctx.tools.some(tool => tool.name === name) : parentAllows(name, parentReach())),
         ...(cli ? { cliCommand: params.task, localToolExtensions: requestedTools.filter(name => ["codemode", "tool_search"].includes(name)).map(name => name === "tool_search" ? "tool-search" : name) } : {}), state: "queued", startedAt: Date.now(), sessionFile: path.join(dir, "session.jsonl"), output: "",
         queueRequestID: queueInput?.requestID,
         toolCallID: typeof toolCallID === "string" ? toolCallID : undefined, stepIndex, turns: 0, toolCalls: 0, tokens: 0, added: 0, removed: 0, files: new Map() };
@@ -1484,6 +1484,12 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       if (p.questionID && (!run.needsReply || p.questionID !== run.questionID)) throw Error("Child question changed; read its current result before answering");
       return result(p.questionID ? await answerChild(run, p.message, undefined, signal, ctx) : await resume(run, p.message, signal, ctx));
     } });
+  // What the parent can call: its active tools and, with codemode active, the deferred ones its scripts call without loading
+  // (where tool_search loaded them before, so a helper could be handed them then too).
+  const parentReach = () => {
+    const active = pi.getActiveTools();
+    return active.includes("codemode") ? [...active, ...pi.getAllTools().filter((tool) => tool.exposure === "deferred").map((tool) => tool.name)] : active;
+  };
   async function resume(run, message, signal, ctx) {
     if (run.cliCommand) throw Error("Pi subprocess authority ended with its calling Bash command. Run the command again after answering the question.");
     const projectScope = projectWorker ? await authorizeScope() : undefined;
@@ -1496,7 +1502,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     checkScope(projectScope);
     run.projectScope = projectScope;
     run.workflowId = undefined;
-    run.tools = run.tools.filter((name) => parentAllows(name, pi.getActiveTools()));
+    run.tools = run.tools.filter((name) => parentAllows(name, parentReach()));
     run.state = "queued";
     try { run.starting = launch(run, message, signal, { parentTool: !!signal }); return await run.starting; }
     catch (error) { if (!run.proc) { run.state = "failed"; run.endedAt = Date.now(); run.error = clip(error.message); save(run); } throw error; }

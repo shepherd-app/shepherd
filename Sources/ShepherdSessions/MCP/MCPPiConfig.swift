@@ -223,8 +223,9 @@ public enum MCPPiConfig {
         }
         var common: [String: JSONValue] = [:]
         if !settings.enabled { common["enabled"] = .bool(false) }
-        // Always written: pi's own default, `codemode`, is unreachable while its codemode is off.
-        let mode: JSONValue = .string(settings.exposure == .direct ? "direct" : "deferred")
+        // Search is `codemode`: scripts call the tools without loading them, so agents have no tool_search to go through. Where
+        // codemode is off, shepherd-status.ts turns tool_search on, which loads `codemode` tools as well (docs/pi-engine.md).
+        let mode: JSONValue = .string(settings.exposure == .direct ? "direct" : "codemode")
         if let chosen = settings.tools {
             common["exposure"] = .string("hidden")
             common["toolExposure"] = .object(Dictionary(chosen.map { ($0, mode) }, uniquingKeysWith: { first, _ in first }))

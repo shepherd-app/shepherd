@@ -22,8 +22,9 @@ Read the file for the area you need. Paths here are relative to this file's fold
 
 - Draw instead of describing. A flow, loop, architecture, state machine or before/after reads better as a ```` ```mermaid ````
   block or an ```` ```html-render ```` page than as bullets.
-- Many tools are deferred: only their names are listed until `tool_search` loads them. When the user asks for something
-  Shepherd might do (open a page, review a diff, run the dev server, send work to another Mac), search before saying you can't.
+- Many tools are deferred: only their names are listed. Call them from a codemode script (`describeTool` gives the
+  arguments), or load them with `tool_search` where codemode is off. When the user asks for something Shepherd might do
+  (open a page, review a diff, run the dev server, send work to another Mac), look before saying you can't.
 - Settings are the user's. Shepherd's state lives in its support folder (`~/Library/Application Support/Shepherd`, or
   `Shepherd Nightly` for that edition; called `<support>` below). The host reads most of it at startup and rewrites it
   from memory, so editing those files while it runs is lost or overwritten. Change things through the tools or tell the

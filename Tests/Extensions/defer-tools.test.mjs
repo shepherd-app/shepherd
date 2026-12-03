@@ -59,25 +59,39 @@ async function run(options, steps, message = "do it") {
 
 // MARK: what a thread starts with
 
-test("a thread's first request carries none of the deferred tools or their lines, and one rule line says they exist", { timeout: 120000 }, async () => {
+test("a thread's first request carries none of the deferred tools or their lines, no tool_search, and one rule line says scripts call them", { timeout: 120000 }, async () => {
   const first = await capture("thread", { pkg });
   const sent = first.body.tools.map((tool) => tool.name);
-  for (const name of DEFERRED) assert.ok(!sent.includes(name), `${name} is not sent before a search`);
-  for (const name of [...DIRECT, "tool_search"]) assert.ok(sent.includes(name), `${name} is sent`);
+  for (const name of DEFERRED) assert.ok(!sent.includes(name), `${name} is not sent`);
+  for (const name of DIRECT) assert.ok(sent.includes(name), `${name} is sent`);
+  assert.ok(!sent.includes("tool_search"), "codemode reaches them: there is no tool_search");
+  assert.ok(!sent.some((name) => name.startsWith("mcp__docs__")), "nor are the tools of a server on Search declared");
   const system = JSON.stringify(first.body.input) + String(first.body.instructions ?? "");
   for (const name of DEFERRED) assert.ok(!system.includes(`- ${name}:`), `${name} has no line in the tool list`);
   assert.equal(first.activeTools.includes("browser_open"), false);
   assert.equal(first.toolSources.shepherd_child_wait, undefined, "the standalone wait tool is not registered");
   assert.ok(first.toolSources.browser_open.endsWith("shepherd-browser.ts"), "the tool is registered, only not declared");
   // One line, naming each family, and the rule about what arrives, written once.
-  const lines = system.split("\\n- ").filter((line) => line.startsWith("Shepherd tools you load with tool_search"));
+  const lines = system.split("\\n- ").filter((line) => line.startsWith("Shepherd tools you call from codemode scripts"));
   assert.equal(lines.length, 1, "one line");
-  assert.match(lines[0], /agent_\* \(other agent threads, only when the user explicitly asks you to\); fleet_\* \(send separate work to another Mac\); automation_\* \(Shepherd automations, the saved watch tasks\); review_diff \(.*\); shepherd_\* \(more native helper tools.*\); browser_\* \(this thread's Browser page/);
-  assert.ok(!lines[0].includes("codemode"), "codemode is direct, so the line does not name it");
+  assert.match(lines[0], /agent_\* \[shepherd_agents\] \(other agent threads, only when the user explicitly asks you to\); fleet_\* \[\w+\] \(send separate work to another Mac\); automation_\* \[\w+\] \(Shepherd automations, the saved watch tasks\); review_diff \[\w+\] \(.*\); shepherd_\* \[\w+\] \(more native helper tools.*\); browser_\* \[shepherd_browser\] \(this thread's Browser page/);
+  assert.match(lines[0], /read its rules with describeNamespace/, "and where a family's rules are");
+  assert.ok(!system.includes("Shepherd tools you load with tool_search"), "nothing says to search");
+  assert.match(system, /mcp__docs \(codemode\)/, "pi lists the servers on Search as called from scripts");
   assert.ok(system.includes("Make independent tool calls in the same response"), "the batching rule is in the prompt");
   assert.equal(system.split("A message that begins with [from: <name>]").length, 2);
   assert.ok(!system.includes("Use agent_send, agent_steer"), "the rule about using the tools joins when they load");
   assert.ok(!system.includes("browser_* tools drive"), "and the browser's own rules too");
+});
+
+test("with codemode off a thread keeps tool_search, its line, and a word on the MCP servers pi lists for scripts", { timeout: 120000 }, async () => {
+  const first = await capture("thread", { pkg, codemode: false });
+  const sent = first.body.tools.map((tool) => tool.name);
+  assert.ok(sent.includes("tool_search") && !sent.includes("codemode"));
+  for (const name of DEFERRED) assert.ok(!sent.includes(name), `${name} is not sent before a search`);
+  const system = JSON.stringify(first.body.input) + String(first.body.instructions ?? "");
+  assert.ok(system.includes("Shepherd tools you load with tool_search when you need them: "));
+  assert.ok(system.includes("Codemode is off in this thread: load the tools of MCP servers listed as `codemode` with tool_search instead."));
 });
 
 test("a thread with every tool direct is what it was: the switch off sends all of them, and no line", { timeout: 120000 }, async () => {
@@ -89,12 +103,12 @@ test("a thread with every tool direct is what it was: the switch off sends all o
   assert.ok(JSON.stringify(off.body.input).includes("- browser_open: Open a URL in the thread's Browser page"), "with its line in the tool list");
 });
 
-test("without tool_search in the launch the deferred tools are declared like any other rather than left unreachable", { timeout: 120000 }, async () => {
-  const { thread, requests } = await run({ mcp: false, toolSearch: false }, []);
+test("with codemode off and no tool_search in the launch the deferred tools are declared like any other rather than left unreachable", { timeout: 120000 }, async () => {
+  const { thread, requests } = await run({ mcp: false, toolSearch: false, codemode: false }, []);
   try {
     const sent = names(requests[0]);
-    for (const name of [...DEFERRED, ...DIRECT]) assert.ok(sent.includes(name), `${name} is sent`);
-    assert.ok(!sent.includes("tool_search"));
+    for (const name of [...DEFERRED, ...DIRECT].filter((name) => name !== "codemode")) assert.ok(sent.includes(name), `${name} is sent`);
+    assert.ok(!sent.includes("tool_search") && !sent.includes("codemode"));
     assert.ok(!systemText(requests[0]).includes("Shepherd tools you load with tool_search"), "and no line says to search for them");
   } finally { await thread.stop(); }
 });
@@ -102,7 +116,7 @@ test("without tool_search in the launch the deferred tools are declared like any
 test("with MCP off the launch still starts pi's tool_search by name, over the home's switch that turns it off, and it loads a family", { timeout: 120000 }, async () => {
   // PiHome.install writes these three to the home's settings.json: an explicit `-e builtin:tool-search` is what wins over them.
   const OFF = ["-builtin:mcp", "-builtin:codemode", "-builtin:tool-search"];
-  const { thread, requests } = await run({ mcp: false, settings: { extensions: OFF } }, [search("open a web page"), call("browser_open", { url: "https://example.com/" })]);
+  const { thread, requests } = await run({ mcp: false, codemode: false, settings: { extensions: OFF } }, [search("open a web page"), call("browser_open", { url: "https://example.com/" })]);
   try {
     assert.ok(names(requests[0]).includes("tool_search") && !names(requests[0]).includes("mcp__docs__echo"), "tool_search without any MCP");
     for (const name of BROWSER) assert.ok(names(requests[1]).includes(name), name);
@@ -122,7 +136,7 @@ const FAMILIES = [
 
 for (const [label, query, family, use, answer] of FAMILIES) {
   test(`${label}: a search for "${query}" loads the family, the next request declares it, and a call to it answers`, { timeout: 120000 }, async () => {
-    const { thread, requests, events } = await run({}, [search(query), use]);
+    const { thread, requests, events } = await run({ codemode: false }, [search(query), use]);
     try {
       assert.equal(requests.length, 3, "the search, the call, the answer");
       for (const name of family) assert.ok(!names(requests[0]).includes(name), `${name} is not in the first request`);
@@ -146,8 +160,34 @@ for (const [label, query, family, use, answer] of FAMILIES) {
   });
 }
 
+for (const [label, , family, use, answer] of FAMILIES) {
+  test(`${label}: with codemode on a script calls the family with no search, its rules come before its first call, and nothing gets declared`, { timeout: 120000 }, async () => {
+    const args = JSON.stringify(use.tool.arguments ?? {});
+    const script = call("codemode", { code: `return await tools.${use.tool.name}(${args});` });
+    const { thread, requests, events } = await run({}, [script, script]);
+    try {
+      assert.equal(requests.length, 3, "the refused script, the script again, the answer");
+      for (const request of requests) for (const name of [...family, "tool_search"]) assert.ok(!names(request).includes(name), `${name} is never declared`);
+      const first = outputs(requests[1]).at(-1);
+      assert.match(first, /Not run: this is the first call to shepherd_\w+ in this thread, and its rules come first/, first.slice(0, 300));
+      assert.doesNotMatch(first, new RegExp(answer.source.replace(/^\^/, "").replace(/\$$/, "")), "nothing ran");
+      assert.match(outputs(requests[2]).at(-1), new RegExp(answer.source.replace(/^\^/, "").replace(/\$$/, "")), "the second call answered");
+      if (family === PEERS) assert.match(first, /only when the user explicitly asks you to/, "the other-thread rule is among them");
+      assert.ok(!events.some((event) => event.type === "extension_error"), JSON.stringify(events.filter((event) => event.type === "extension_error")));
+    } finally { await thread.stop(); }
+  });
+}
+
+test("with codemode on a script calls a tool of an MCP server on Search, which is never declared", { timeout: 120000 }, async () => {
+  const { thread, requests } = await run({}, [call("codemode", { code: 'return await tools.mcp__docs__echo({ text: "from a script" });' })]);
+  try {
+    assert.match(outputs(requests[1]).at(-1), /from a script/);
+    for (const request of requests) assert.ok(!names(request).some((name) => name.startsWith("mcp__docs__") || name === "tool_search"));
+  } finally { await thread.stop(); }
+});
+
 test("a search for something an MCP server offers loads the weaker matches it always did, but not their families", { timeout: 120000 }, async () => {
-  const { thread, requests } = await run({ env: { FAKE_MCP_TOOLS: "20" } }, [search("create an issue")]);
+  const { thread, requests } = await run({ codemode: false, env: { FAKE_MCP_TOOLS: "20" } }, [search("create an issue")]);
   try {
     const loaded = names(requests[1]).filter((name) => !names(requests[0]).includes(name));
     assert.ok(loaded.some((name) => /^mcp__\w+__create_issue$/.test(name)), `the servers' tools load: ${loaded}`);
@@ -166,7 +206,7 @@ test("clearing the search result out of the request does not unload the tools, a
   const BULK = 24;
   const steps = [search("open a web page"), call("browser_open", { url: "https://example.com/before" }),
     ...Array.from({ length: BULK }, (_, i) => ({ call: bulk(i) })), call("browser_open", { url: "https://example.com/after" })];
-  const { thread, requests } = await run({ contextWindow: 60_000, usage: (entry) => ({ input: Math.ceil(JSON.stringify(entry.body).length / 4), output: 40 }) }, steps, "search the tools, use one, then read a lot");
+  const { thread, requests } = await run({ codemode: false, contextWindow: 60_000, usage: (entry) => ({ input: Math.ceil(JSON.stringify(entry.body).length / 4), output: 40 }) }, steps, "search the tools, use one, then read a lot");
   try {
     const last = requests.at(-1);
     const [searchOutput] = outputs(last);
@@ -179,8 +219,8 @@ test("clearing the search result out of the request does not unload the tools, a
 test("loading changes the request from its head on a model that cannot take a tool in place, and appends it on one that can, until something is cleared", { timeout: 240000 }, async () => {
   const anchored = { supportsAdditionalTools: true, supportsMidConvoSystemMessages: true };
   const tail = (request) => request.body.input.map((item) => item.type ?? item.role);
-  const plain = await run({ trim: false }, [search("open a web page"), call("browser_open", { url: "https://example.com/" })]);
-  const placed = await run({ trim: false, compat: anchored }, [search("open a web page"), call("browser_open", { url: "https://example.com/" })]);
+  const plain = await run({ trim: false, codemode: false }, [search("open a web page"), call("browser_open", { url: "https://example.com/" })]);
+  const placed = await run({ trim: false, codemode: false, compat: anchored }, [search("open a web page"), call("browser_open", { url: "https://example.com/" })]);
   try {
     // Plain: the tool list sent is longer, so a cached prefix of the request ends at the first difference, in the tools.
     assert.equal(names(plain.requests[0]).length + BROWSER.length, names(plain.requests[1]).length);
@@ -202,7 +242,7 @@ test("a compaction keeps what a search loaded declared", { timeout: 240000 }, as
   // pi compacts when the window fills, which is what this change is for: a thread that opened the browser must not lose it then.
   const row = (turn, call) => `awk 'BEGIN{for(i=1;i<=${call === 1 ? 800 : 220};i++) printf "%d.${call}.%d ${"x".repeat(call === 1 ? 50 : 45)} %d\\n", ${turn}, i, i}'`;
   const plan = (turn) => turn === 0 ? [search("open a web page"), call("browser_open", { url: "https://example.com/" })] : [row(turn, 1), row(turn, 2)];
-  const thread = await startThread({ needsName: false, onFrame: app, onRequest: scriptedBashCalls(plan), usage: (entry) => ({ input: Math.ceil(JSON.stringify(entry.body).length / 4), output: 40 }) });
+  const thread = await startThread({ needsName: false, codemode: false, onFrame: app, onRequest: scriptedBashCalls(plan), usage: (entry) => ({ input: Math.ceil(JSON.stringify(entry.body).length / 4), output: 40 }) });
   try {
     for (let turn = 0; turn < 5; turn++) await thread.turn(`turn ${turn}`, 120000);
     const compacted = await thread.request({ type: "compact" });
@@ -223,12 +263,12 @@ test("a restart keeps what a search loaded, and a thread from before deferral re
   // (checked on an MCP tool too): the status extension reads it off the transcript.
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "defer-resume-"));
   try {
-    const first = await startThread({ dir: folder, keepDir: true, needsName: false, onFrame: app, onRequest: script([search("open a web page")]) });
+    const first = await startThread({ dir: folder, keepDir: true, needsName: false, codemode: false, onFrame: app, onRequest: script([search("open a web page")]) });
     await first.turn("open a page");
     const before = first.mainRequests();
     assert.ok(!names(before[0]).includes("browser_open") && names(before[1]).includes("browser_open"));
     await first.stop();
-    const resumed = await startThread({ dir: folder, keepDir: true, needsName: false, onFrame: app });
+    const resumed = await startThread({ dir: folder, keepDir: true, needsName: false, codemode: false, onFrame: app });
     await resumed.turn("and now?");
     const [request] = resumed.mainRequests();
     assert.ok(request.body.input.some((item) => item.type === "function_call"), "the session was resumed, not started over");
@@ -240,11 +280,11 @@ test("a restart keeps what a search loaded, and a thread from before deferral re
     // deferral applies to new threads (pi 1.0 resumed it deferred).
     fs.rmSync(folder, { recursive: true, force: true });
     fs.mkdirSync(folder);
-    const old = await startThread({ dir: folder, keepDir: true, needsName: false, defer: false });
+    const old = await startThread({ dir: folder, keepDir: true, needsName: false, codemode: false, defer: false });
     await old.turn("hello");
     assert.ok(names(old.mainRequests()[0]).includes("browser_open"));
     await old.stop();
-    const next = await startThread({ dir: folder, keepDir: true, needsName: false });
+    const next = await startThread({ dir: folder, keepDir: true, needsName: false, codemode: false });
     await next.turn("hello again");
     assert.ok(next.mainRequests()[0].body.input.length > 2, "the session was resumed, not started over");
     assert.ok(names(next.mainRequests()[0]).includes("browser_open"), "the session's own active tools come back");
@@ -259,12 +299,13 @@ test("a restart keeps what a search loaded, and a thread from before deferral re
 test("a watch agent keeps agent_send, terminals and notify direct and defers the browser and the review", { timeout: 120000 }, async () => {
   const run1 = await capture("automation", { pkg });
   const sent = run1.body.tools.map((tool) => tool.name);
-  for (const name of ["agent_send", "notify", "terminal_open", "shepherd_child_start", "tool_search", "codemode"]) assert.ok(sent.includes(name), name);
+  for (const name of ["agent_send", "notify", "terminal_open", "shepherd_child_start", "codemode"]) assert.ok(sent.includes(name), name);
+  assert.ok(!sent.includes("tool_search"), "codemode reaches the deferred tools");
   for (const name of [...BROWSER, "review_diff"]) assert.ok(!sent.includes(name), `${name} is deferred`);
   for (const name of [...PEERS.filter((name) => name !== "agent_send"), ...AUTOMATIONS]) assert.ok(!run1.toolSources[name], `${name} is not registered for a watch agent`);
   const system = JSON.stringify(run1.body.input);
-  const line = /Shepherd tools you load with tool_search when you need them: ([^"\\]*)/.exec(system)[1];
-  assert.match(line, /^review_diff \(.*\); shepherd_\* \(more native helper tools.*\); browser_\* \(/, line);
+  const line = /Shepherd tools you call from codemode scripts, with no loading: ([^"\\]*)/.exec(system)[1];
+  assert.match(line, /^review_diff \[\w+\] \(.*\); shepherd_\* \[\w+\] \(more native helper tools.*\); browser_\* \[\w+\] \(/, line);
   assert.ok(!/agent_\*|automation_\*/.test(line), "the line names only what it can load");
   assert.ok(system.includes("Use agent_send, agent_steer"), "agent_send carries the rules it always did");
 });

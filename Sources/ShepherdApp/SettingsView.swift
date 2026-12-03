@@ -504,7 +504,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "Compact at": ["compaction", "compacting", "context window", "percent", "full", "tokens", "auto-compact"],
                        "Trim old tool output": ["tool results", "clear", "clipping", "context", "tokens", "compaction",
                                                 "screenshots", "cache"],
-                       "Load rarely used tools on demand": ["tool search", "tool_search", "deferred", "defer", "tokens"],
+                       "Load rarely used tools on demand": ["tool search", "tool_search", "deferred", "defer", "tokens", "codemode"],
                        "Codemode": ["javascript", "script", "batch", "tools", "space"],
                        "Native subagents": ["children", "workflows"], "Run at most": ["parallel", "limit", "concurrency"],
                        "Profiles": ["children", "helpers", "agents", "scout", "reviewer", "planner", "worker"]]
@@ -525,7 +525,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                       "Import…": ["claude desktop", "cursor", "vs code", "paste json", "mcpServers"],
                       "Also use a repo’s .mcp.json": ["project", "repository", ".mcp.json"],
                       "Terminals and agent tools": ["panes", "notifications", "automations"],
-                      "Diff review": ["review_diff"], "MCP servers": ["tool search"], "Browser": ["screenshots"],
+                      "Diff review": ["review_diff"], "MCP servers": ["tool search", "codemode"], "Browser": ["screenshots"],
                       "Subscription usage": ["limits", "anthropic", "codex"],
                       "Design references": ["design_get"],
                       "Commands in the / menu": ["slash", "/ menu", "command", "composer"]]

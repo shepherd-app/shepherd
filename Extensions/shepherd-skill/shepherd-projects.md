@@ -36,7 +36,8 @@ a folder. `app_list` first, then `app_run` or `app_stop`, which work only for ap
 - Servers for every thread: Settings ▸ MCP servers. A space's own: Settings ▸ Projects ▸ the space ▸ MCP servers, saved in
   `<space>/.shepherd/mcp.json` or `.pi/mcp.json`. A repo's `.mcp.json` loads only with Also use a repo's .mcp.json on.
   Child spaces inherit their parents' servers; their own entry of the same name wins.
-- Most servers are searched: `tool_search` loads their tools. One set to Direct lists `mcp__<server>__<tool>` up front.
+- Most servers are on Search: codemode scripts call their tools (`tool_search` loads them where codemode is off). One set
+  to Direct lists `mcp__<server>__<tool>` up front.
 - Sign-ins happen in Settings. Never put credentials in a repo's config or print secret values.
 
 ## Skills

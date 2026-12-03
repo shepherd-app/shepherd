@@ -314,9 +314,9 @@ final class AppSettings {
         }
     }
 
-    /// Settings ▸ Agents ▸ Defer rarely used tools: agents get `SHEPHERD_DEFER_TOOLS=1` and pi's
-    /// `tool_search`, so the browser, other-thread, automation and review tools stay out of every
-    /// request until the model loads them with a search (docs/context-budget.md, Deferred tools).
+    /// Settings ▸ Agents ▸ Defer rarely used tools: agents get `SHEPHERD_DEFER_TOOLS=1`, so the browser,
+    /// other-thread, automation and review tools stay out of every request. Codemode scripts call them;
+    /// where codemode is off, pi's `tool_search` loads them (docs/context-budget.md, Deferred tools).
     /// Off sends them all, as before. Agents launched after a change follow it.
     var deferTools: Bool {
         didSet {

@@ -37,7 +37,7 @@ struct ExtensionsSettings: View {
             SettingsRow(title: "Diff review") {
                 SettingsSwitch(label: "Diff review tool", isOn: $settings.piReviewExtension)
             }
-            SettingsRow(title: "MCP servers", subtitle: "Tool search for the servers above") {
+            SettingsRow(title: "MCP servers", subtitle: "Codemode scripts or tool search for the servers above") {
                 SettingsSwitch(label: "MCP servers", isOn: $settings.piMCPExtension)
             }
             SettingsRow(title: "Browser", subtitle: "Screenshots and clicks") {

@@ -38,14 +38,19 @@ tails the user should see; use `bash` for one-off commands. Close the ones you o
 
 ## Deferred tools and codemode
 
-With Settings ▸ Agents ▸ Context ▸ Defer rarely used tools on (the default), these families are listed by name only
-until `tool_search` loads them: browser, other threads (`agent_*`), Fleet, automations, `review_diff`, spaces
-(`project_*`), apps (`app_*`), design, MCP servers, and the rarer helper tools. A search for one tool of a
-Shepherd family loads the whole family.
+With Settings ▸ Agents ▸ Context ▸ Defer rarely used tools on (the default), these families are listed by name only:
+browser, other threads (`agent_*`), Fleet, automations, `review_diff`, spaces (`project_*`), apps (`app_*`), design,
+MCP servers on Search, and the rarer helper tools.
 
-`codemode` is always loaded. It runs a JavaScript script that calls many tools in one step (loops, batches), including
-deferred tools, which a script can call without loading them first. Limits: 5 minutes, 128 tool calls,
-8 KiB of text per call and 32 KiB in all. It can't call classifier or image-model APIs.
+`codemode` is always loaded and is how you reach them: a script calls any of them without loading it
+(`await tools.browser_open({ url })`). Read a family's rules with `describeNamespace(name)` and a tool's arguments with
+`describeTool(name)` before its first call. Images the tools return (screenshots, board renders) come back with the
+script's result, at most 8 per script. Limits: 5 minutes, 128 tool calls, 8 KiB of text per call and 32 KiB in all; a
+wait inside a script is shortened to end before it, and a workflow started from one runs in the background. It can't
+call classifier or image-model APIs.
+
+Where a space turns codemode off, `tool_search` loads them instead, and a search for one tool of a Shepherd family
+loads the whole family.
 
 ## The Browser page
 
