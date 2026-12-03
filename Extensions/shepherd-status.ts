@@ -131,6 +131,10 @@ const SHORT_REASON = {
 // (docs/context-budget.md). What keeps them reachable is here, since this extension is in every agent's launch.
 const SHEPHERD_NAMESPACE = /^shepherd_/;
 
+// Agents often made one independent read or search per turn where one turn could carry them all (about one Opus turn in
+// eight, in an audit of 50 threads). Pi's prompt does not say to batch, so this rule does.
+export const BATCH_RULE = "Make independent tool calls in the same response (several reads, searches or fetches at once) instead of one per turn.";
+
 export function boundedCodemodeSource(code: string): string {
   const newline = code.indexOf("\n");
   const first = (newline < 0 ? code : code.slice(0, newline)).trimStart();
@@ -182,13 +186,8 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   });
   const deferTools = process.env.SHEPHERD_DEFER_TOOLS === "1";
   let codemodeEnabled = false;
-  // Deferred with the rest (docs/context-budget.md): its definition and pi's script-writing guidelines cost ~875
-  // tokens in every request for a tool a minority of turns use; tool_search loads it when a script is the way.
-  const CODEMODE = {
-    name: "shepherd_codemode",
-    description: "codemode, a script that calls several tools at once",
-    instructions: "codemode: run a JavaScript script that calls many tools in one step (loops over files, batches of reads or edits).",
-  };
+  // Direct, not deferred (docs/context-budget.md). Deferred, it cost ~1,080 fewer tokens a request, but agents stopped
+  // reaching for it: sessions that used it fell from 300 of 397 to 17 of 857 the month after it was deferred.
 
   // Use Pi's executor, loadout and discovery unchanged. Its standalone defaults have no
   // deadline and allow calls to other providers, which are not part of Shepherd's tool toggle.
@@ -206,7 +205,6 @@ export default function shepherdStatus(pi: ExtensionAPI) {
       registerTool(tool) {
         pi.registerTool({
           ...tool,
-          ...(deferTools ? { exposure: "deferred" as const, namespace: CODEMODE } : {}),
           promptGuidelines: [...(tool.promptGuidelines ?? []), "Shepherd limits each script to 5 minutes and 128 tool calls. Direct classifier and image-model APIs are disabled."],
           async execute(id, input, signal, update, ctx) {
             let calls = 0, remaining = 32 * 1024;
@@ -241,8 +239,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
         });
       },
     });
-    // A deferred codemode is activated by tool_search, not here.
-    if (!deferTools) pi.setActiveTools([...new Set([...pi.getActiveTools(), "codemode"])]);
+    pi.setActiveTools([...new Set([...pi.getActiveTools(), "codemode"])]);
   });
 
   let socket: net.Socket | undefined;
@@ -554,11 +551,12 @@ export default function shepherdStatus(pi: ExtensionAPI) {
 
   pi.on("before_agent_start", (event) => {
     offerShortReason();
-    if (!deferTools) return;
     try {
       const rules = event?.systemPromptOptions?.promptGuidelines;
-      const line = deferredToolsLine();
-      if (Array.isArray(rules) && line && !rules.includes(line)) rules.push(line);
+      if (!Array.isArray(rules)) return;
+      for (const line of [BATCH_RULE, deferTools ? deferredToolsLine() : undefined]) {
+        if (line && !rules.includes(line)) rules.push(line);
+      }
     } catch {
       // The line is never worth a failed turn.
     }

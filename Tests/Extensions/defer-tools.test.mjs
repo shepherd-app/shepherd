@@ -23,9 +23,9 @@ const PEERS = ["agent_list", "agent_send", "agent_read", "agent_steer", "agent_i
 const FLEET = ["fleet_hosts", "fleet_dispatch", "fleet_read", "fleet_wait", "fleet_send", "fleet_cancel", "fleet_close"];
 const AUTOMATIONS = ["automation_create", "automation_list", "automation_update", "automation_delete", "automation_start", "automation_stop"];
 const CHILDREN_EXTRAS = ["shepherd_child_agents", "shepherd_child_cancel", "shepherd_workflow"];
-const DEFERRED = [...BROWSER, ...PEERS, ...FLEET, ...AUTOMATIONS, "review_diff", ...CHILDREN_EXTRAS, "codemode"];
+const DEFERRED = [...BROWSER, ...PEERS, ...FLEET, ...AUTOMATIONS, "review_diff", ...CHILDREN_EXTRAS];
 const DIRECT = ["read", "bash", "edit", "write", "terminal_list", "terminal_open", "terminal_run", "terminal_read", "terminal_focus", "terminal_close", "notify",
-  "shepherd_child_start", "shepherd_child_message", "shepherd_child_result", "shepherd_child_resume", "ask_user"];
+  "shepherd_child_start", "shepherd_child_message", "shepherd_child_result", "shepherd_child_resume", "ask_user", "codemode"];
 
 const names = (request) => request.body.tools.map((tool) => tool.name);
 const outputs = (request) => request.body.input.filter((item) => item.type === "function_call_output").map((item) => String(item.output));
@@ -73,7 +73,8 @@ test("a thread's first request carries none of the deferred tools or their lines
   const lines = system.split("\\n- ").filter((line) => line.startsWith("Shepherd tools you load with tool_search"));
   assert.equal(lines.length, 1, "one line");
   assert.match(lines[0], /agent_\* \(other agent threads, only when the user explicitly asks you to\); fleet_\* \(send separate work to another Mac\); automation_\* \(Shepherd automations, the saved watch tasks\); review_diff \(.*\); shepherd_\* \(more native helper tools.*\); browser_\* \(this thread's Browser page/);
-  assert.match(lines[0], /codemode \(codemode, a script that calls several tools at once\); /);
+  assert.ok(!lines[0].includes("codemode"), "codemode is direct, so the line does not name it");
+  assert.ok(system.includes("Make independent tool calls in the same response"), "the batching rule is in the prompt");
   assert.equal(system.split("A message that begins with [from: <name>]").length, 2);
   assert.ok(!system.includes("Use agent_send, agent_steer"), "the rule about using the tools joins when they load");
   assert.ok(!system.includes("browser_* tools drive"), "and the browser's own rules too");
@@ -258,12 +259,12 @@ test("a restart keeps what a search loaded, and a thread from before deferral re
 test("a watch agent keeps agent_send, terminals and notify direct and defers the browser and the review", { timeout: 120000 }, async () => {
   const run1 = await capture("automation", { pkg });
   const sent = run1.body.tools.map((tool) => tool.name);
-  for (const name of ["agent_send", "notify", "terminal_open", "shepherd_child_start", "tool_search"]) assert.ok(sent.includes(name), name);
+  for (const name of ["agent_send", "notify", "terminal_open", "shepherd_child_start", "tool_search", "codemode"]) assert.ok(sent.includes(name), name);
   for (const name of [...BROWSER, "review_diff"]) assert.ok(!sent.includes(name), `${name} is deferred`);
   for (const name of [...PEERS.filter((name) => name !== "agent_send"), ...AUTOMATIONS]) assert.ok(!run1.toolSources[name], `${name} is not registered for a watch agent`);
   const system = JSON.stringify(run1.body.input);
   const line = /Shepherd tools you load with tool_search when you need them: ([^"\\]*)/.exec(system)[1];
-  assert.match(line, /^codemode \(.*\); review_diff \(.*\); shepherd_\* \(more native helper tools.*\); browser_\* \(/, line);
+  assert.match(line, /^review_diff \(.*\); shepherd_\* \(more native helper tools.*\); browser_\* \(/, line);
   assert.ok(!/agent_\*|automation_\*/.test(line), "the line names only what it can load");
   assert.ok(system.includes("Use agent_send, agent_steer"), "agent_send carries the rules it always did");
 });
@@ -363,14 +364,14 @@ async function statusWith(env, registry, options) {
   return { ...fake, fire, close: () => fire("session_shutdown") };
 }
 
-test("without SHEPHERD_DEFER_TOOLS the status extension does nothing about tools", async () => {
+test("without SHEPHERD_DEFER_TOOLS the status extension adds only the batching rule", async () => {
   const s = await statusWith({}, REGISTRY, { active: ["read"] });
   await s.fire("session_start");
   assert.deepEqual(s.state.active, ["read"], "tool_search is not activated");
   assert.equal(s.handlers.tool_result, undefined, "and it listens for no tool result");
   const options = { promptGuidelines: [] };
   await s.fire("before_agent_start", { systemPromptOptions: options });
-  assert.deepEqual(options.promptGuidelines, []);
+  assert.deepEqual(options.promptGuidelines, [status.BATCH_RULE], "no deferred-tools line");
   await s.close();
 });
 
@@ -412,13 +413,13 @@ test("the rule line names each family by its prefix, with the namespace's words,
   const options = { promptGuidelines: ["Be kind"] };
   await s.fire("before_agent_start", { systemPromptOptions: options });
   await s.fire("before_agent_start", { systemPromptOptions: options });
-  assert.deepEqual(options.promptGuidelines, ["Be kind",
+  assert.deepEqual(options.promptGuidelines, ["Be kind", status.BATCH_RULE,
     "Shepherd tools you load with tool_search when you need them: agent_* (other agent threads, only when the user explicitly asks you to); " +
     "review_diff (a diff review); browser_* (this thread's Browser page: open, read)."]);
   const none = { promptGuidelines: [] };
   const bare = await statusWith({ SHEPHERD_DEFER_TOOLS: "1" }, REGISTRY.filter((t) => !t.namespace || t.name.startsWith("mcp__")), { active: ["read"] });
   await bare.fire("before_agent_start", { systemPromptOptions: none });
-  assert.deepEqual(none.promptGuidelines, [], "no Shepherd tool deferred, no line");
+  assert.deepEqual(none.promptGuidelines, [status.BATCH_RULE], "no Shepherd tool deferred, no line");
   await assert.doesNotReject(s.fire("before_agent_start", {}), "an event without options is not a failure");
   await s.close(); await bare.close();
 });
