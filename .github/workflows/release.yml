@@ -40,6 +40,14 @@ name: Release
 #                         Team API key with the Admin role, for the TestFlight upload;
 #                         _P8 is the AuthKey_<id>.p8 file's text pasted as-is (not base64)
 #
+# Where the jobs run (docs/releases.md): the Mac release path runs on the maintainer's release Mac
+# (runner label shepherd-release) from plan to appcasts, with no hop to a hosted runner between the
+# build and the feeds: the build leaves its package on the runner and the publish job verifies and
+# publishes it from there. Repository variable SHEPHERD_RELEASE_RUNNER=hosted moves every one of
+# those jobs back to GitHub's runners, where the package travels as a workflow artifact. A tag's
+# plan job stays hosted either way: it also runs the release tests, which have no business on the
+# signing machine.
+#
 # No swift test step: CI already ran `swift test` on the commit being tagged.
 on:
   push:
@@ -65,11 +73,22 @@ concurrency:
 jobs:
   plan:
     name: plan
-    runs-on: ubuntu-24.04
+    # A nightly push plans on the release Mac, which already holds the checkout. A tag or a manual run
+    # elsewhere stays on GitHub's runner: tags run the release tests here, and the release Mac's guard
+    # accepts only nightly and v* refs anyway.
+    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER != 'hosted' && github.ref == 'refs/heads/nightly' && 'shepherd-release' || 'ubuntu-24.04' }}
+    # The plan only reads the repository (git ls-remote of a public repo needs no token at all).
+    permissions:
+      contents: read
     outputs:
       plan: ${{ steps.plan.outputs.plan }}
+    env:
+      SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
     steps:
+      # The release Mac keeps build/ and .build/ in this workspace for the build job: never git clean it.
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - name: Test the release rules
         if: github.ref != 'refs/heads/nightly'
         run: python3 -m unittest discover -s Tests/Release -v
@@ -130,7 +149,13 @@ jobs:
   release:
     name: publish selected package
     needs: [plan, build]
-    runs-on: ubuntu-24.04
+    # On the release Mac, straight after the build there: the package is already on the runner (no artifact
+    # upload and download between the jobs), and verify below checks it against the same manifest.
+    # Hosted, the job fetches the artifact the hosted build uploaded. Publishing is a separate job from
+    # the build so the build, which compiles repository code beside the signing keys, never holds the
+    # repository write token (permissions below, versus contents: read in release-build.yml).
+    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'ubuntu-24.04' || 'shepherd-release' }}
+    timeout-minutes: 30
     permissions:
       contents: write
       actions: read
@@ -147,21 +172,39 @@ jobs:
       SOURCE_SHA: ${{ github.sha }}
       BUILD_NUMBER: ${{ github.run_number }}
       RELEASE_PLAN: ${{ needs.plan.outputs.plan }}
+      SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
     steps:
+      # The release Mac's workspace holds the package the build kept: a cleaning checkout would
+      # delete it. Hosted VMs start empty, so they clean as before.
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - name: Fetch the selected package
+        if: runner.environment == 'github-hosted'
         uses: actions/download-artifact@v4
         with:
           name: release-package-${{ github.run_id }}-${{ github.run_attempt }}
           github-token: ${{ github.token }}
+      # Where the package is: the workspace root after an artifact download, or the directory the
+      # release Mac's build named for this run and attempt (so no other run's build can replace it).
+      - name: Locate the package
+        run: |
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            echo "PACKAGE_DIR=." >> "$GITHUB_ENV"
+          else
+            echo "PACKAGE_DIR=.build/release-packages/$PARENT_RUN-$PARENT_ATTEMPT" >> "$GITHUB_ENV"
+          fi
+      # The manifest binds the DMG's checksum to this run and attempt, the source SHA, the build number
+      # and the planned tag and version, so a package left by any other run (or an edited DMG) fails here,
+      # before any tag or release is touched. A missing package fails too: nothing rebuilds.
       - name: Verify package provenance
-        run: python3 scripts/release_runner.py verify
+        run: python3 scripts/release_runner.py verify --directory "$PACKAGE_DIR"
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          test -f "$DMG"
-          test -f shepherd-appcast.json
+          test -f "$PACKAGE_DIR/$DMG"
+          test -f "$PACKAGE_DIR/shepherd-appcast.json"
           ARGS=(--title "$TITLE" --notes "$NOTES" --draft)
           # beta and nightly are GitHub prereleases; feed membership is by tag
           # NAME (release.py route), never by the prerelease flag — so the
@@ -170,15 +213,21 @@ jobs:
             ARGS+=(--prerelease)
           fi
           if [[ "$CHANNEL" == "nightly" ]]; then
-            git tag "$TAG" && git push origin "$TAG"
+            # -f: the release Mac's checkout persists, so a tag a failed earlier attempt made locally may
+            # still be there. The remote refuses a push that would move an existing tag.
+            git tag -f "$TAG" && git push origin "$TAG"
           fi
-          gh release create "$TAG" "$DMG" shepherd-appcast.json "${ARGS[@]}"
-          if [[ -f "$DSYMS" ]]; then
-            gh release upload "$TAG" "$DSYMS" \
+          gh release create "$TAG" "$PACKAGE_DIR/$DMG" "$PACKAGE_DIR/shepherd-appcast.json" "${ARGS[@]}"
+          if [[ -f "$PACKAGE_DIR/$DSYMS" ]]; then
+            gh release upload "$TAG" "$PACKAGE_DIR/$DSYMS" \
               || echo "::warning::Could not attach dSYMs to $TAG."
           fi
           # Publish last: nobody may consume a partly uploaded release.
           gh release edit "$TAG" --draft=false
+      # Only after the release is public: a failed publish keeps its package for a re-run of the failed job.
+      - name: Remove the published package
+        if: runner.environment == 'self-hosted'
+        run: rm -rf ".build/release-packages/$PARENT_RUN-$PARENT_ATTEMPT"
 
   publish-appcasts:
     name: publish appcasts
@@ -208,6 +257,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          # The release Mac keeps the archives it downloaded (public release assets, never the key) in its
+          # persistent workspace, and uses one again only while it is still the exact release asset
+          # (release.py cached-archive). A hosted VM starts empty, so it has no cache and downloads as ever.
+          APPCAST_ARCHIVE_CACHE: ${{ runner.environment == 'self-hosted' && format('{0}/.build/appcast-archives', github.workspace) || '' }}
         run: |
           if [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
             echo "No SPARKLE_PRIVATE_KEY secret; skipping appcast." && exit 0
@@ -279,6 +332,22 @@ jobs:
           echo "Appcast snapshot/selection: $((SECONDS - phase))s"
           while read -r dir channel; do mkdir -p "casts/$dir"; done < "$RUNNER_TEMP/feeds"
           phase=$SECONDS
+          # One archive: from the release Mac's cache when it still matches the release asset, else
+          # downloaded (and then checked against the asset's size and digest and cached).
+          cached=0
+          fetch_archive() {
+            local tag=$1 asset=$2 dest=$3
+            if [[ -n "${APPCAST_ARCHIVE_CACHE:-}" ]]; then
+              if [[ "$(python3 scripts/release.py cached-archive "$APPCAST_ARCHIVE_CACHE" "$RUNNER_TEMP/appcast-inputs.jsonl" "$tag" "$dest")" == hit ]]; then
+                cached=$((cached + 1))
+                return 0
+              fi
+            fi
+            gh release download "$tag" -p "$asset" -O "$dest" </dev/null
+            if [[ -n "${APPCAST_ARCHIVE_CACHE:-}" ]]; then
+              python3 scripts/release.py cache-archive "$APPCAST_ARCHIVE_CACHE" "$RUNNER_TEMP/appcast-inputs.jsonl" "$tag" "$dest"
+            fi
+          }
           while read -r tag asset archive feeds; do
             IFS=, read -r -a dirs <<<"$feeds"
             first=""
@@ -286,13 +355,17 @@ jobs:
               if ! grep -q "^$dir " "$RUNNER_TEMP/feeds"; then continue; fi
               if [[ -z "$first" ]]; then
                 first="casts/$dir"
-                gh release download "$tag" -p "$asset" -O "$first/$archive" </dev/null
+                fetch_archive "$tag" "$asset" "$first/$archive"
               else
                 cp "$first/$archive" "casts/$dir/"
               fi
             done
           done < "$RUNNER_TEMP/eligible-routes"
-          echo "Appcast archive downloads: $((SECONDS - phase))s"
+          if [[ -n "${APPCAST_ARCHIVE_CACHE:-}" ]]; then
+            # Keep only the releases this snapshot is built from (feeds that did not change keep theirs too).
+            python3 scripts/release.py prune-archives "$APPCAST_ARCHIVE_CACHE" "$RUNNER_TEMP/appcast-inputs.jsonl" >/dev/null
+          fi
+          echo "Appcast archive downloads: $((SECONDS - phase))s ($cached from the runner cache)"
 
           # generate_appcast errors on an empty directory (e.g. no stable
           # releases yet); an empty channel keeps an empty feed instead.

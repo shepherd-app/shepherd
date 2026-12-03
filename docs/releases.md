@@ -16,7 +16,7 @@ and pushes to `master`; its daily run also tests `master` (docs/testing.md).
 ## Releases
 
 The Release workflow (`.github/workflows/release.yml`) ships two Mac apps and the iOS client's TestFlight builds.
-Its build-only helper (`.github/workflows/release-build.yml`) packages the Mac app, in the same run that publishes it, on the maintainer's self-hosted release Mac or, as a fallback, a GitHub-hosted runner. Its rules live in
+Its build-only helper (`.github/workflows/release-build.yml`) packages the Mac app, in the same run that publishes it, on the maintainer's self-hosted release Mac or, as a fallback, a GitHub-hosted runner. On the release Mac the whole Mac release runs there, from `plan` to the appcasts, with no hosted job in between. Its rules live in
 `scripts/release.py` (tested in `Tests/Release`); the YAML only runs them. A `plan` job decides
 from the pushed ref what to build, and the build job is skipped when the answer is nothing.
 Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
@@ -185,9 +185,15 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   missing or edited outputs regenerate their feed (including beta's aliases). Changes to the
   release script/workflow, Sparkle's pin or source public key also invalidate the record;
   unrelated package pins and plist fields do not.
-  There is no archive or private-key cache. Snapshot selection, downloads and per-feed
-  generation/delta upload durations are logged separately; hosted measurements must establish
-  any speed improvement. `--maximum-deltas 1` builds only the previous-to-newest delta; older
+  The private key is never cached. On the release Mac only, downloaded archives are kept in
+  `.build/appcast-archives/<tag>/` of the persistent workspace and reused while they are still the exact
+  release asset: `release.py cached-archive` compares the asset's id, size, update time and digest from this
+  run's `gh release view` with what the entry recorded, then the file's size and SHA-256 (against the
+  recorded checksum, and against GitHub's digest when it reports one). Anything that differs drops the
+  entry and downloads again. A fresh download is checked against the asset's size and digest before it is
+  cached or used (`cache-archive`; a mismatch stops publication), and entries for releases outside the
+  snapshot are pruned. A hosted run has no cache. Snapshot selection, downloads (with the number served
+  from the cache) and per-feed generation/delta upload durations are logged separately. `--maximum-deltas 1` builds only the previous-to-newest delta; older
   installs download the full archive. Each changed directory is written to a fixed name (`-o`; left alone it names the file after the app's
   `SUFeedURL`). Deltas go to the feed's newest release, renamed without spaces
   (`Shepherd Nightly63-61.delta` → `Shepherd-Nightly63-61.delta`), because GitHub rewrites
@@ -195,21 +201,44 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   prune older completed nightlies from its frozen snapshot; drafts and releases completed during
   publication are never pruned. Failed acquisition, metadata validation, generation or pushing
   prunes nothing. A skipped publisher (no Sparkle key) prunes nothing either.
-- **CI and TestFlight use GitHub's standard runners; Release's Mac jobs run on the release Mac.** CI uses
+- **CI and TestFlight use GitHub's standard runners; Release's Mac path runs on the release Mac.** CI uses
   `ubuntu-24.04` and `macos-26`, TestFlight `xcode-27`; these are free for the public Shepherd repo and each job gets a
-  fresh VM. Release's `build` job and its two appcast publishers (`publish-appcasts`,
-  `publish-appcasts-retry`) run on the self-hosted release Mac, with the runner label `shepherd-release`; every other job, and
-  every job in `ci.yml`, stays on GitHub's runners.
+  fresh VM. Release's `plan` job (for a push to `nightly`), `build` job, `release` job ("publish selected package")
+  and its two appcast publishers (`publish-appcasts`, `publish-appcasts-retry`) run on the self-hosted release Mac, with the
+  runner label `shepherd-release`; every other job, and every job in `ci.yml`, stays on GitHub's runners.
+  - **Why the jobs stay separate.** A nightly run is `plan` → `build` → `release` → `publish-appcasts`, all on the
+    release Mac, so no job waits for a hosted runner and nothing travels through GitHub's artifact store. They are not
+    one job because the build compiles repository code beside the signing keys and keeps `contents: read`, while
+    `release` is the only job (with the appcast publishers) holding the repository write token. The `release` job
+    is the build's package handoff: the build moves its DMG, eligibility metadata, manifest and dSYMs into
+    `.build/release-packages/<run>-<attempt>/` in the persistent workspace (a directory no other run's build
+    clears, even a tag build of the same app), and `release` runs `release_runner.py verify --directory` on it,
+    the same check the artifact path made: the manifest binds the DMG's SHA-256 to this run and attempt, the source
+    SHA, the build number and the planned tag and version, so a stale or edited package, or none, fails before any
+    tag or release is touched. After the release is public, `release` deletes the directory; builds drop directories
+    older than two days. Re-running only a failed `release` job works while its directory exists; once another build
+    pruned it, re-run the whole workflow (a nightly re-run whose commit has no `nightly-*` tag builds again).
+  - **A tag's `plan` job stays on GitHub's runner**, because it also runs the release tests (nightly skips them), which
+    do not belong on the signing machine. So does a manual run on any ref but `nightly`, which the release Mac's guard
+    would refuse. The `release` job's checkout never cleans the persistent workspace, like the build's and publishers'.
+  - **While Apple notarizes**, the build's "Notarize, zip dSYMs and upload symbols" step zips the dSYMs and runs the
+    optional Sentry symbol upload in the background of `notarytool submit --wait`, joins both before it staples, and
+    replays their output. The two steps after it report their results exactly as the old ones did: both are
+    `continue-on-error` (a failed zip or upload never fails a release), and Sentry's own warning still reaches the log.
+    A failed zip removes its partial archive. A rejected notarization fails the step after the join.
   - **The release Mac's runner** is a repository-level self-hosted runner on `shepherd-app/shepherd` with that one custom
     label (no `self-hosted`/`macOS`/`ARM64` labels), run as a dedicated macOS user's launchd daemon defined in the
     maintainer's own machine configuration (not in this repository).
     Its work directory, the workspace (`build/` DerivedData, SwiftPM checkouts, `.build/pi-engine-cache`) and the
     runner's state live on the Storage volume, never the startup disk; a job refuses to start if its workspace is on
     the startup disk or the volume has under 20 GB free.
-  - **The variable:** repository variable `SHEPHERD_RELEASE_RUNNER` set to `hosted` runs those three jobs on
-    `macos-26` instead. Anything else, or unset, means the release Mac. The three `runs-on` lines hold the same expression
-    (`Tests/Release/test_ci_runner.py` holds them, and holds `shepherd-release` out of `ci.yml` and every job that
-    runs for a pull request: neither Release workflow listens for one).
+  - **The variable:** repository variable `SHEPHERD_RELEASE_RUNNER` set to `hosted` moves the release Mac's jobs back to
+    GitHub's runners: `build` and the publishers to `macos-26`, `plan` and `release` to `ubuntu-24.04` (the old shape, with the
+    package travelling as a workflow artifact). Anything else, or unset, means the release Mac. The `build`, `publish-appcasts` and
+    `publish-appcasts-retry` `runs-on` lines hold the same expression; `plan` and `release` have their own
+    (`Tests/Release/test_ci_runner.py` holds them all, and holds `shepherd-release` out of `ci.yml` and every job that
+    runs for a pull request: neither Release workflow listens for one). The jobs now on the release Mac satisfy its guard
+    below without a change: they are all Release's own jobs on a push or manual run of `nightly` or a `v*` tag.
   - **The guard lives on the release Mac, not here.** This repository is public, so a fork's pull request could name
     `shepherd-release` in a workflow it edits. A job-started hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, a script in
     the machine's own configuration, which this repository cannot change) refuses any job unless `GITHUB_REPOSITORY` is
@@ -221,7 +250,7 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
     change here without the maintainer: it is the only thing between a fork and the release Mac's signing keychain.
   - **A persistent machine.** The release Mac keeps its workspace between runs. The Mac build's checkout does not `git clean`
     there (`clean:` is true only on a hosted runner), so `build/` and `.build/pi-engine-cache` survive. The same
-    holds for the publishers, which share that workspace. Actions caches are skipped on the release Mac (they would only
+    holds for `plan`, `release` and the publishers, which share that workspace. Actions caches are skipped on the release Mac (they would only
     upload what already sits in the workspace); SwiftPM checkouts, the pi engine's downloads and Nightly's compiler
     results simply persist. The "Start over when shared build inputs changed" marker still discards products when the
     Xcode/SDK/Swift versions or the shared library inputs change, keeping `SourcePackages` and
@@ -229,19 +258,23 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
     commits). Each run deletes the previous run's signed app, dSYMs, DMG and provenance files first, so the app is
     reassembled from kept compiler output and nothing stale is uploaded. The signing keychain, certificate and
     notary key are removed by the `always()` cleanup, which also removes a keychain a killed job left behind; the
-    Sparkle key and the publisher's `casts/` archives are removed the same way.
+    Sparkle key and the publisher's `casts/` archives are removed the same way. The publisher's archive cache
+    (`.build/appcast-archives`) is deliberately kept.
   - **The machine name** appears in a public job log ("Machine name"). The optional secret `SELFHOSTED_HOSTNAME`
-    (set to the machine's hostname) is passed into the three jobs so GitHub masks it. It is a log-masking value,
+    (set to the machine's hostname) is passed into each job that runs there so GitHub masks it. It is a log-masking value,
     not a credential, and logs from before it was set are not rewritten.
   - **When the release Mac is down** (offline, disk full, runner too old): a queued job waits for the label for up to 24
     hours. Set `SHEPHERD_RELEASE_RUNNER=hosted` (`gh variable set SHEPHERD_RELEASE_RUNNER --body hosted`), cancel
     the waiting run and start a new one (`gh workflow run release.yml --ref nightly`, or `--ref vX.Y.Z` for a tag whose
     release was never created), because a run already queued for `shepherd-release` keeps waiting for it.
     Delete the variable (`gh variable delete SHEPHERD_RELEASE_RUNNER`) once the release Mac is back. A queued publisher holds
-    the `appcast-publication` slot, so cancel it too. A hosted fallback build ships the same
+    the `appcast-publication` slot, so cancel it too. A manual TestFlight run's `plan` also waits for the release Mac, so use
+    the variable for that run as well. A hosted fallback build ships the same
     signed artifacts, but compiles without the release Mac's kept products. The runner does not update itself (its version is pinned by the machine's configuration), so
     that configuration must be kept current: GitHub stops sending jobs to a runner that is far behind.
-  - The release Mac runs one job at a time, so a publisher waits behind a build already running there (and the reverse).
+  - The release Mac runs one job at a time, so a publisher waits behind a build already running there (and the reverse), and
+    so does a TestFlight run's `plan`. Runs of one ref never overlap (the workflow's concurrency group), but a tag's build can
+    start between a nightly's `build` and `release`; that is why each run's package has its own directory.
   - Release's `build` job calls the build-only helper `release-build.yml` (`workflow_call` only)
     for every build-producing plan. It checks out the exact Release source SHA and uses
     the Release run's number, plan, signing identities, entitlements and notarization policy.
@@ -256,10 +289,11 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   - The build uses a temporary signing keychain with a random password, preserves/restores the
     exact existing user keychain search list and removes imported certificate/notary files in
     an `always()` cleanup step, including after failure/cancellation.
-  - Each build uploads a required DMG, eligibility metadata and a manifest
+  - Each build produces a required DMG, eligibility metadata and a manifest
     (`scripts/release_runner.py manifest`) binding its checksum to the run/attempt, source SHA,
-    build number and planned tag/version, plus optional dSYMs. The `release` job downloads
-    that artifact from its own run and verifies the manifest (`release_runner.py verify`)
+    build number and planned tag/version, plus optional dSYMs. On GitHub's runners it uploads them as an
+    artifact, which the `release` job downloads from its own run; on the release Mac it keeps them in the run's
+    package directory (see above). Either way `release` verifies the manifest (`release_runner.py verify`)
     before any tag/release mutation. Publication failure never rebuilds: existing draft-first
     release publication, immutable tags and the serialized appcast job remain the boundary.
     The appcast job requires a successful `release` and checks cancellation explicitly;

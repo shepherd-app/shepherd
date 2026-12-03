@@ -226,7 +226,7 @@ class ReleaseFilesTests(unittest.TestCase):
         names = re.findall(r"\n      - name: (.*)", workflow)
         self.assertLess(names.index("Embed the iCloud provisioning profile"), names.index("Sign"))
         self.assertLess(names.index("Sign"), names.index("Verify the iCloud entitlements"))
-        self.assertLess(names.index("Verify the iCloud entitlements"), names.index("Notarize"))
+        self.assertLess(names.index("Verify the iCloud entitlements"), names.index("Notarize, zip dSYMs and upload symbols"))
         sign = workflow.split("      - name: Sign\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("${{ steps.icloud.outputs.entitlements }}", sign)
         self.assertNotIn("App/Shepherd.entitlements", sign, "the entitlements to sign with come from the embed step")

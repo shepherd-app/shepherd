@@ -81,29 +81,32 @@ if os.environ.get('FAKE_MANIFEST_FAIL'): sys.exit(23)
 Path(args[args.index('-o')+1]).write_text('// fixture manifest at the locked revision')
 ''')
         self.program("gh", '''#!/usr/bin/env python3
-import json, os, sys
+import hashlib, json, os, sys
 from pathlib import Path
 args=sys.argv[1:]; state=Path(os.environ['FAKE_RELEASES']); releases=json.loads(state.read_text())
 with open(os.environ['FAKE_LOG'],'a') as f: f.write(json.dumps(args)+'\\n')
 if args[:2]==['release','list']:
  print('\\n'.join(r['tag'] for r in releases if not r.get('draft')))
 elif args[:2]==['release','view']:
- r=next(r for r in releases if r['tag']==args[2]); assets=[{'name':r.get('asset','Shepherd.dmg'),
-  'id':r.get('assetID','RA_kwDOFixture1'), 'size':123, 'updatedAt':'2026-10-10T00:00:00Z',
-  'digest':'sha256:'+'a'*64}]
+ r=next(r for r in releases if r['tag']==args[2]); size,digest=123,'sha256:'+'a'*64
+ if os.environ.get('FAKE_REAL_ASSETS'):
+  body=r.get('content',r['tag']).encode(); size,digest=len(body),'sha256:'+hashlib.sha256(body).hexdigest()
+ assets=[{'name':r.get('asset','Shepherd.dmg'),
+  'id':r.get('assetID','RA_kwDOFixture1'), 'size':size, 'updatedAt':'2026-10-10T00:00:00Z',
+  'digest':digest}]
  if 'policy' in r: assets.append({'name':'shepherd-appcast.json'})
  print(json.dumps({'isDraft':r.get('draft',False),'assets':assets}))
 elif args[:2]==['release','download']:
  r=next(r for r in releases if r['tag']==args[2]); asset=args[args.index('-p')+1]
  if r.get('downloadFails'): sys.exit(23)
- content=json.dumps(r['policy']) if asset=='shepherd-appcast.json' else r['tag']
+ content=json.dumps(r['policy']) if asset=='shepherd-appcast.json' else r.get('downloads',r['tag'])
  Path(args[args.index('-O')+1]).write_text(content)
 elif args[:2]==['release','delete']:
  releases=[r for r in releases if r['tag']!=args[2]]; state.write_text(json.dumps(releases))
 elif args[:2]==['release','create']:
  archive=os.environ['DMG']
- if archive not in args[3:] or not Path(archive).is_file(): sys.exit(24)
- policy=json.loads(Path('shepherd-appcast.json').read_text())
+ if not any(Path(a).name==archive and Path(a).is_file() for a in args[3:]): sys.exit(24)
+ policy=json.loads(next(Path(a) for a in args[3:] if Path(a).name=='shepherd-appcast.json').read_text())
  releases.append({'tag':args[2],'draft':'--draft' in args,'policy':policy}); state.write_text(json.dumps(releases))
 elif args[:2]==['release','edit']:
  r=next(r for r in releases if r['tag']==args[2]); r['draft']=False; state.write_text(json.dumps(releases))
@@ -239,6 +242,47 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         self.assertFalse(any(c[0] == "generate" or c[:2] in (["release", "download"], ["release", "upload"])
                              for c in self.calls()))
 
+    def archive_downloads(self):
+        return [c[2] for c in self.calls() if c[:2] == ["release", "download"] and "-O" in c and "shepherd-appcast.json" not in c]
+
+    def test_the_release_macs_archive_cache_downloads_only_what_is_new_and_never_serves_a_stale_archive(self):
+        self.env.update({"FAKE_REAL_ASSETS": "1", "APPCAST_ARCHIVE_CACHE": str(self.root / "archives")})
+        first = {"tag": "nightly-202610010001", "asset": "Shepherd-Nightly.dmg"}
+        second = {**first, "tag": "nightly-202610010002"}
+        third = {**first, "tag": "nightly-202610010003"}
+        self.publish([first])
+        self.assertEqual(self.archive_downloads(), [first["tag"]])
+        # A warm cache: the next run downloads only the release it has not seen.
+        self.log.write_text("")
+        self.publish([second, first])
+        self.assertEqual(self.archive_downloads(), [second["tag"]])
+        self.assertIn(second["tag"], self.published_files()["appcast-shepherd-nightly.xml"])
+        self.assertIn(first["tag"], self.published_files()["appcast-shepherd-nightly.xml"])
+        self.assertEqual(sorted(os.listdir(self.root / "archives")), [first["tag"], second["tag"]])
+        # An archive replaced on GitHub (new asset id) or damaged on disk is downloaded again, and what
+        # leaves the cache is exactly what the release asset says.
+        self.log.write_text("")
+        (self.root / "archives" / first["tag"] / "archive").write_bytes(b"x" * len(first["tag"]))
+        self.publish([third, {**second, "assetID": "RA_kwDOFixture2"}, first])
+        self.assertEqual(sorted(self.archive_downloads()), sorted([third["tag"], second["tag"], first["tag"]]))
+        # A download that is not the release asset stops publication before any feed changes.
+        before = self.published_files()
+        self.publish([{**third, "tag": "nightly-202610010004", "downloads": "corrupt!"}, third, second, first], expected=1)
+        self.assertEqual(self.published_files(), before)
+        self.assertNotIn("nightly-202610010004", os.listdir(self.root / "archives"))
+        # Releases that drop out of the snapshot leave the cache.
+        self.publish([{**third, "tag": "nightly-202610010005"}, third])
+        self.assertEqual(sorted(os.listdir(self.root / "archives")), ["nightly-202610010003", "nightly-202610010005"])
+
+    def test_without_the_cache_the_archives_download_as_before(self):
+        releases = [{"tag": "nightly-202610010002", "asset": "Shepherd-Nightly.dmg"},
+                    {"tag": "nightly-202610010001", "asset": "Shepherd-Nightly.dmg"}]
+        self.publish(releases[1:])
+        self.log.write_text("")
+        self.publish(releases)
+        self.assertEqual(self.archive_downloads(), ["nightly-202610010002", "nightly-202610010001"])
+        self.assertFalse((self.root / "archives").exists())
+
     def test_unchanged_history_is_skipped_even_when_sparkle_truncates_items(self):
         releases = [{"tag": f"v1.{n}.0"} for n in range(5, 0, -1)]
         self.publish(releases)
@@ -356,22 +400,47 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
                 self.assertEqual(json.loads(self.state.read_text()), releases)
 
     def test_release_upload_is_draft_first_and_records_signing_eligibility(self):
-        (self.root / "Shepherd.dmg").write_bytes(b"fixture archive")
-        for identity, eligible in [("-", False), ("", False), ("Developer ID Application: Fixture", True)]:
-            with self.subTest(identity=identity):
-                self.state.write_text("[]")
-                (self.root / "shepherd-appcast.json").write_text(json.dumps(
-                    {"version": 1, "tag": "v1.1.0", "eligible": eligible}))
-                result = subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=self.root,
-                    env={**self.env, "SIGNING_IDENTITY": identity, "TAG": "v1.1.0", "TITLE": "Fixture", "NOTES": "fixture",
-                         "PRERELEASE": "false", "CHANNEL": "stable", "DMG": "Shepherd.dmg", "DSYMS": "absent.zip"},
-                    capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(json.loads(self.state.read_text()), [{"tag": "v1.1.0", "draft": False,
-                    "policy": {"version": 1, "tag": "v1.1.0", "eligible": eligible}}])
-                calls = [json.loads(line) for line in self.log.read_text().splitlines()]
-                self.assertIn("--draft", calls[-2])
-                self.assertEqual(calls[-1], ["release", "edit", "v1.1.0", "--draft=false"])
+        # The release Mac publishes from the run's own package directory; a hosted run from the workspace root.
+        for package in (".", ".build/release-packages/10-1"):
+            directory = self.root / package
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "Shepherd.dmg").write_bytes(b"fixture archive")
+            for identity, eligible in [("-", False), ("", False), ("Developer ID Application: Fixture", True)]:
+                with self.subTest(package=package, identity=identity):
+                    self.state.write_text("[]")
+                    (directory / "shepherd-appcast.json").write_text(json.dumps(
+                        {"version": 1, "tag": "v1.1.0", "eligible": eligible}))
+                    result = subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=self.root,
+                        env={**self.env, "SIGNING_IDENTITY": identity, "TAG": "v1.1.0", "TITLE": "Fixture", "NOTES": "fixture",
+                             "PRERELEASE": "false", "CHANNEL": "stable", "DMG": "Shepherd.dmg", "DSYMS": "absent.zip",
+                             "PACKAGE_DIR": package},
+                        capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(self.state.read_text()), [{"tag": "v1.1.0", "draft": False,
+                        "policy": {"version": 1, "tag": "v1.1.0", "eligible": eligible}}])
+                    calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+                    self.assertIn("--draft", calls[-2])
+                    self.assertEqual(calls[-1], ["release", "edit", "v1.1.0", "--draft=false"])
+
+    def test_a_nightly_tag_is_pushed_even_when_an_earlier_attempt_left_it_in_the_persistent_checkout(self):
+        directory = self.root / "package"
+        directory.mkdir()
+        (directory / "Shepherd-Nightly.dmg").write_bytes(b"fixture archive")
+        (directory / "shepherd-appcast.json").write_text(json.dumps({"version": 1, "tag": "nightly-1", "eligible": True}))
+        checkout = self.root / "checkout"
+        self.git("clone", str(self.remote), str(checkout))
+        for config in (("user.email", "fixture@example.invalid"), ("user.name", "fixture")):
+            self.git("config", *config, cwd=checkout)
+        self.git("commit", "--allow-empty", "-m", "fixture", cwd=checkout)
+        self.git("tag", "nightly-1", cwd=checkout)  # left by a failed earlier attempt, never pushed
+        self.state.write_text("[]")
+        result = subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=checkout,
+            env={**self.env, "TAG": "nightly-1", "TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "true",
+                 "CHANNEL": "nightly", "DMG": "Shepherd-Nightly.dmg", "DSYMS": "absent.zip",
+                 "PACKAGE_DIR": str(directory)},
+            capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nightly-1", self.git("--git-dir", str(self.remote), "tag", "--list"))
 
     def test_a_missing_required_archive_never_publishes_a_release(self):
         self.state.write_text("[]")
@@ -380,7 +449,7 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         result = subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=self.root,
             env={**self.env, "SIGNING_IDENTITY": "Developer ID Application: Fixture", "TAG": "v1.1.0",
                  "TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "false", "CHANNEL": "stable",
-                 "DMG": "missing.dmg", "DSYMS": "absent.zip"},
+                 "DMG": "missing.dmg", "DSYMS": "absent.zip", "PACKAGE_DIR": "."},
             capture_output=True, text=True, timeout=5)
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertEqual(json.loads(self.state.read_text()), [])

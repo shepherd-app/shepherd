@@ -1114,14 +1114,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_notarization_acceptance_and_stapling_precede_release_package_provenance(self):
         names = [title for title, _ in self.steps()]
-        for title, target in (("Notarize", "$APP"), ("Package DMG", "$DMG")):
+        for title, target in (("Notarize, zip dSYMs and upload symbols", "$APP"), ("Package DMG", "$DMG")):
             body = self.step(title)
             self.assertIn("--wait", body)
             self.assertIn(f'xcrun stapler staple "{target}"', body)
             self.assertLess(names.index(title), names.index("Record package provenance"))
         # Only Nightly skips the DMG's own ticket; its app is still notarized and stapled.
         self.assertIn('"$CHANNEL" != nightly', self.step("Package DMG"))
-        self.assertNotIn("CHANNEL", self.step("Notarize"))
+        self.assertNotIn("CHANNEL", self.step("Notarize, zip dSYMs and upload symbols"))
 
     def test_the_verified_app_is_the_one_signed_and_node_is_never_stripped(self):
         names = [title for title, _ in self.steps()]
@@ -1133,7 +1133,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_the_shipped_sdk_is_smoke_tested_after_signing_before_notarization(self):
         names = [title for title, _ in self.steps()]
         self.assertLess(names.index("Sign"), names.index("Smoke test the shipped SDK"))
-        self.assertLess(names.index("Smoke test the shipped SDK"), names.index("Notarize"))
+        self.assertLess(names.index("Smoke test the shipped SDK"), names.index("Notarize, zip dSYMs and upload symbols"))
         smoke = self.step("Smoke test the shipped SDK")
         self.assertIn('SHEPHERD_ENGINE_SMOKE="$PRODUCTS/$PRODUCT"', smoke)
         self.assertIn("test_pi_engine_sdk.py", smoke)

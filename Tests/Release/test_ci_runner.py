@@ -36,10 +36,19 @@ def metadata(event="pull_request"):
 
 
 HOSTED_LABEL = r"^(ubuntu-24\.04|macos-26|xcode-27)$"
-# The release Mac: one self-hosted runner labelled only `shepherd-release`. Release's build job and its
-# two appcast publishers may run there, unless the repository variable SHEPHERD_RELEASE_RUNNER is `hosted`.
+# The release Mac: one self-hosted runner labelled only `shepherd-release`. Release's Mac path may run there
+# from plan to appcasts, unless the repository variable SHEPHERD_RELEASE_RUNNER is `hosted`. The macOS jobs
+# fall back to macos-26; the plan and publish jobs, which need no macOS, to ubuntu-24.04.
 RELEASE_RUNS_ON = "${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}"
-RELEASE_MAC_JOBS = {"release-build.yml": {"build"}, "release.yml": {"publish-appcasts", "publish-appcasts-retry"}}
+PUBLISH_RUNS_ON = "${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'ubuntu-24.04' || 'shepherd-release' }}"
+# Only a nightly push plans on the release Mac: a tag's plan also runs the release tests and stays hosted.
+PLAN_RUNS_ON = ("${{ vars.SHEPHERD_RELEASE_RUNNER != 'hosted' && github.ref == 'refs/heads/nightly' "
+                "&& 'shepherd-release' || 'ubuntu-24.04' }}")
+RELEASE_MAC_JOBS = {
+    "release-build.yml": {"build": RELEASE_RUNS_ON},
+    "release.yml": {"plan": PLAN_RUNS_ON, "release": PUBLISH_RUNS_ON,
+                    "publish-appcasts": RELEASE_RUNS_ON, "publish-appcasts-retry": RELEASE_RUNS_ON},
+}
 
 
 def code(text):
@@ -58,7 +67,7 @@ def label_of(job):
 
 
 class CIRunnerTests(unittest.TestCase):
-    def test_ci_and_every_job_but_the_release_macs_three_run_on_github_hosted_runners(self):
+    def test_ci_and_every_job_but_the_release_macs_run_on_github_hosted_runners(self):
         job = JOBS["tests"]
         self.assertIn("    runs-on: macos-26\n", job)
         self.assertIn("timeout-minutes: 60", job)
@@ -79,7 +88,7 @@ class CIRunnerTests(unittest.TestCase):
                     if "\n    uses: " in job:
                         continue  # a call into a reusable workflow, which names the runner itself
                     if job_name in RELEASE_MAC_JOBS.get(name, ()):
-                        self.assertEqual(label_of(job), RELEASE_RUNS_ON)
+                        self.assertEqual(label_of(job), RELEASE_MAC_JOBS[name][job_name])
                     else:
                         self.assertRegex(label_of(job), HOSTED_LABEL)
             # The label appears only in those expressions, and no other self-hosted selector exists.
@@ -111,11 +120,28 @@ class CIRunnerTests(unittest.TestCase):
                              ("hosted", "macos-26"), ("Hosted", "macos-26"), ("HOSTED", "macos-26")):
             with self.subTest(value=value):
                 self.assertEqual(select(expression, {"vars.SHEPHERD_RELEASE_RUNNER": value}), label)
-        # The three jobs and their retry share one expression, so the variable moves them together.
+        # The macOS jobs and their retry share one expression, so the variable moves them together.
         for name, jobs in RELEASE_MAC_JOBS.items():
-            for job_name in jobs:
+            for job_name, expression in jobs.items():
                 text = RELEASE if name == "release.yml" else RELEASE_BUILD
-                self.assertEqual(label_of(jobs_of(text)[job_name]), RELEASE_RUNS_ON)
+                self.assertEqual(label_of(jobs_of(text)[job_name]), expression)
+
+    def test_the_jobs_that_need_no_macos_fall_back_to_ubuntu_and_a_tags_plan_never_visits_the_release_mac(self):
+        publish = re.fullmatch(r"\$\{\{ (.*) \}\}", PUBLISH_RUNS_ON).group(1)
+        plan = re.fullmatch(r"\$\{\{ (.*) \}\}", PLAN_RUNS_ON).group(1)
+        for value, label in (("", "shepherd-release"), ("other", "shepherd-release"), ("hosted", "ubuntu-24.04"),
+                             ("HOSTED", "ubuntu-24.04")):
+            with self.subTest(value=value):
+                self.assertEqual(select(publish, {"vars.SHEPHERD_RELEASE_RUNNER": value}), label)
+                for ref, expected in (("refs/heads/nightly", "ubuntu-24.04" if value.lower() == "hosted" else label),
+                                      ("refs/tags/v1.2.3", "ubuntu-24.04"), ("refs/tags/v1.2.3-beta.1", "ubuntu-24.04"),
+                                      ("refs/heads/feature", "ubuntu-24.04")):
+                    self.assertEqual(select(plan, {"vars.SHEPHERD_RELEASE_RUNNER": value, "github.ref": ref}),
+                                     expected, (value, ref))
+        # Every label either expression can produce is one the release Mac's guard or GitHub's fleet takes.
+        for text in (PUBLISH_RUNS_ON, PLAN_RUNS_ON):
+            for label in re.findall(r"'([^']+)'", text):
+                self.assertRegex(label, r"^(shepherd-release|ubuntu-24\.04|hosted|refs/heads/nightly)$")
 
     def test_cache_writes_are_pr_scoped_or_trusted_branch_events_only(self):
         save = ACTION.split("- name: Save the hosted build", 1)[1]

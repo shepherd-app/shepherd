@@ -26,6 +26,14 @@ usage:
                                        stage/skip a completed release (invalid metadata fails)
   release.py changed-feeds <snapshot.jsonl> <casts> <pages>
                                        select changed inputs/outputs; stage publication record
+  release.py cached-archive <cache> <snapshot.jsonl> <tag> <dest>
+                                        copy <tag>'s archive from the runner's cache to <dest> when the cached
+                                        file still matches the release asset's id, size, timestamp and digest;
+                                        prints hit, or miss (and drops a stale or corrupt entry)
+  release.py cache-archive <cache> <snapshot.jsonl> <tag> <file>
+                                        check a downloaded archive against its release asset, then keep it
+  release.py prune-archives <cache> <snapshot.jsonl>
+                                        drop cached archives of releases no longer in the snapshot
   release.py fix-urls <appcast> <dir>   point a feed's archives at their per-tag release assets
   release.py deltas <dir> <tag>         name a feed's deltas for upload to <tag> and point the
                                         feed at them; prints the files to upload
@@ -342,7 +350,8 @@ def changed_feeds(snapshot: str, casts: str, pages: str) -> list[Feed]:
     """Compare all eligible inputs, not the trigger tag or Sparkle's truncated item list.
 
     The record and feed byte hashes are committed together. Missing/old bookkeeping rebuilds
-    all feeds; a missing or edited output rebuilds its feed and aliases. No archives/keys cached.
+    all feeds; a missing or edited output rebuilds its feed and aliases. The private key is
+    never kept; archives are kept only by the release Mac's cache (cached_archive).
     """
     with open(snapshot, encoding="utf-8") as f:
         inputs = [json.loads(line) for line in f]
@@ -390,6 +399,98 @@ def changed_feeds(snapshot: str, casts: str, pages: str) -> list[Feed]:
     os.makedirs(casts, exist_ok=True)
     _write(os.path.join(casts, APPCAST_STATE), json.dumps(state, sort_keys=True) + "\n")
     return changed
+
+
+ARCHIVE_CACHE_ENTRY = "entry.json"
+ARCHIVE_CACHE_FILE = "archive"
+
+
+def _snapshot_row(snapshot: str, tag: str) -> dict:
+    """The one validated `archive_input` row the snapshot holds for `tag`."""
+    with open(snapshot, encoding="utf-8") as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    for row in rows:
+        validate_archive_input(row)
+    matching = [row for row in rows if row["tag"] == tag]
+    if len(matching) != 1:
+        raise ValueError(f"expected exactly one snapshot row for {tag}")
+    return matching[0]
+
+
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _matches_asset(path: str, row: dict) -> str:
+    """The file's SHA-256, once its size (and its digest, when GitHub reports one) match the asset."""
+    if os.path.islink(path) or not os.path.isfile(path) or os.path.getsize(path) != row["size"]:
+        raise ValueError(f"{row['tag']}: archive does not match the release asset's size")
+    sha256 = _file_sha256(path)
+    if row["digest"] is not None and row["digest"] != "sha256:" + sha256:
+        raise ValueError(f"{row['tag']}: archive does not match the release asset's digest")
+    return sha256
+
+
+def cached_archive(cache: str, snapshot: str, tag: str, dest: str) -> bool:
+    """Copy a cached archive to `dest` only when it is exactly the release asset this run sees:
+    the entry recorded the asset's id, size, update time and digest, and all four must still be
+    the asset's now (a replaced DMG changes them), the file must still have the asset's size and
+    hash to what was recorded and, when GitHub reports a digest, to that digest. Anything else
+    drops the entry and reports a miss, so the caller downloads the archive again."""
+    row = _snapshot_row(snapshot, tag)
+    entry_dir = os.path.join(cache, tag)
+    try:
+        with open(os.path.join(entry_dir, ARCHIVE_CACHE_ENTRY), encoding="utf-8") as f:
+            entry = json.load(f)
+        path = os.path.join(entry_dir, ARCHIVE_CACHE_FILE)
+        if (not isinstance(entry, dict) or set(entry) != {"row", "sha256"} or entry["row"] != row
+                or not isinstance(entry["sha256"], str) or _matches_asset(path, row) != entry["sha256"]):
+            raise ValueError("stale")
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        shutil.rmtree(entry_dir, ignore_errors=True)
+        return False
+    partial = dest + ".partial"
+    shutil.copyfile(path, partial)
+    os.replace(partial, dest)
+    return True
+
+
+def cache_archive(cache: str, snapshot: str, tag: str, path: str) -> None:
+    """Keep a freshly downloaded archive for later runs. It must already be the release asset
+    (size and digest), or this raises and the publisher stops before signing a feed with it."""
+    row = _snapshot_row(snapshot, tag)
+    sha256 = _matches_asset(path, row)
+    os.makedirs(cache, exist_ok=True)
+    staging = tempfile.mkdtemp(prefix=".partial-", dir=cache)
+    try:
+        shutil.copyfile(path, os.path.join(staging, ARCHIVE_CACHE_FILE))
+        _write(os.path.join(staging, ARCHIVE_CACHE_ENTRY), json.dumps({"row": row, "sha256": sha256}, sort_keys=True) + "\n")
+        entry_dir = os.path.join(cache, tag)
+        shutil.rmtree(entry_dir, ignore_errors=True)
+        os.rename(staging, entry_dir)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def prune_archive_cache(cache: str, snapshot: str) -> list[str]:
+    """Remove every cached entry whose release is not in this run's snapshot (and leftovers of an
+    interrupted store), so the cache never outgrows the releases the feeds are built from."""
+    with open(snapshot, encoding="utf-8") as f:
+        keep = {json.loads(line)["tag"] for line in f if line.strip()}
+    removed = []
+    if os.path.isdir(cache):
+        for name in sorted(os.listdir(cache)):
+            if name not in keep:
+                shutil.rmtree(os.path.join(cache, name), ignore_errors=True)
+                removed.append(name)
+    return removed
 
 
 def staged_archive(asset: str, tag: str) -> str:
@@ -1390,6 +1491,12 @@ def main(argv: list[str]) -> int:
     elif command == "changed-feeds" and len(args) == 3:
         for feed in changed_feeds(*args):
             print(feed.dir, feed.channel or "-")
+    elif command == "cached-archive" and len(args) == 4:
+        print("hit" if cached_archive(*args) else "miss")
+    elif command == "cache-archive" and len(args) == 4:
+        cache_archive(*args)
+    elif command == "prune-archives" and len(args) == 2:
+        print("\n".join(prune_archive_cache(*args)))
     elif command == "latest" and len(args) == 1:
         tag = latest(args[0], _tags_from_stdin())
         if tag:

@@ -1,6 +1,8 @@
 name: Release build
 
-# Build-only: release.yml calls it, then publishes the package it uploads.
+# Build-only: release.yml calls it, then publishes the package it leaves. On GitHub's runners the
+# package travels as a workflow artifact; on the release Mac it stays on the runner, in
+# .build/release-packages/<run>-<attempt>, for the publish job that runs next on the same machine.
 on:
   workflow_call:
     inputs:
@@ -104,6 +106,10 @@ jobs:
         run: |
           rm -rf "${PRODUCTS:?}/$PRODUCT" "${PRODUCTS:?}"/*.dSYM
           rm -f "$DMG" "$DSYMS" shepherd-appcast.json release-package.json notarize.zip
+          # Packages of earlier runs wait in their own directories for their publish job. A run that
+          # failed before publishing leaves one behind: drop those after two days, never a pending one.
+          mkdir -p .build/release-packages
+          find .build/release-packages -mindepth 1 -maxdepth 1 -mtime +2 -exec rm -rf {} +
       - name: Xcode version
         id: xcode
         run: |
@@ -250,23 +256,6 @@ jobs:
       - name: Verify the app's identity
         run: python3 scripts/release.py verify-app "$PRODUCTS/$PRODUCT" "$APP_KEY" "$VERSION"
 
-      # The dSYMs ship zipped on the GitHub release (the only copy; the workflow artifact they
-      # also went to expired first anyway). Never fails a release.
-      - name: Zip dSYMs
-        continue-on-error: true
-        working-directory: ${{ env.PRODUCTS }}
-        run: zip -qr "$GITHUB_WORKSPACE/$DSYMS" ./*.dSYM
-
-      - name: Upload optional Sentry symbols
-        continue-on-error: true
-        timeout-minutes: 5
-        env:
-          SHEPHERD_SENTRY_DSN: ${{ vars.SHEPHERD_SENTRY_DSN }}
-          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
-          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
-          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: python3 scripts/upload-sentry-symbols.py "$PRODUCTS"
-
       # `xcodebuild build` never strips, so the app binary would ship a debug
       # map of runner object-file paths. -S -x drops debug and local symbols
       # and keeps global ones, so crash logs stay partly readable; the dSYMs
@@ -307,23 +296,98 @@ jobs:
           SHEPHERD_ENGINE_SMOKE="$PRODUCTS/$PRODUCT" \
             python3 -m unittest discover -s Tests/Release -p test_pi_engine_sdk.py
 
-      - name: Notarize
-        if: steps.cert.outputs.identity != '-'
+      # Apple's notarization takes minutes of waiting, so the work that needs only the dSYMs (not the
+      # stapled app) runs while `notarytool submit --wait` does: zipping them for the GitHub release and
+      # the optional Sentry symbol upload. They start first, the step joins them before it staples, and
+      # each one's exit status and output are kept for the two steps after this one, which report them with
+      # the failure semantics these tasks always had: the dSYM zip and the Sentry upload both stay
+      # `continue-on-error` (a release never fails on either), and the Sentry script's own
+      # ::warning:: still reaches the log. A notarization failure fails this step, after the join.
+      # The dSYMs are not touched by stripping, signing or stapling; the app is read only by ditto.
+      - name: Notarize, zip dSYMs and upload symbols
         env:
+          IDENTITY: ${{ steps.cert.outputs.identity }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
           NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+          SHEPHERD_SENTRY_DSN: ${{ vars.SHEPHERD_SENTRY_DSN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: |
           APP="$PRODUCTS/$PRODUCT"
-          umask 077
-          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" notarize.zip
-          xcrun notarytool submit notarize.zip \
-            --key "$RUNNER_TEMP/notary.p8" \
-            --key-id "$NOTARY_KEY_ID" \
-            --issuer "$NOTARY_ISSUER_ID" \
-            --wait
-          xcrun stapler staple "$APP"
+          side="$RUNNER_TEMP/release-side-tasks"
+          rm -rf "$side" && mkdir -p "$side"
+
+          # A side task records its status and output, and never stops this step on its own.
+          side_task() {
+            local name=$1 status=0
+            shift
+            "$@" >"$side/$name.log" 2>&1 </dev/null || status=$?
+            echo "$status" >"$side/$name.status"
+          }
+          zip_dsyms() {
+            (cd "$PRODUCTS" && zip -qr "$GITHUB_WORKSPACE/$DSYMS" ./*.dSYM) || {
+              status=$?
+              rm -f "$GITHUB_WORKSPACE/$DSYMS"  # never ship a half-written archive
+              return "$status"
+            }
+          }
+          # Without notary credentials in its environment, and bounded to five minutes as its own step was.
+          upload_symbols() {
+            env -u NOTARY_KEY -u NOTARY_KEY_ID -u NOTARY_ISSUER_ID \
+              perl -e 'alarm shift; exec @ARGV' 300 python3 scripts/upload-sentry-symbols.py "$PRODUCTS"
+          }
+          # errexit is off inside a function called from `||`, so each command returns on failure itself.
+          notarize() {
+            umask 077
+            printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8" || return $?
+            ditto -c -k --sequesterRsrc --keepParent "$APP" notarize.zip || return $?
+            env -u SENTRY_AUTH_TOKEN xcrun notarytool submit notarize.zip \
+              --key "$RUNNER_TEMP/notary.p8" \
+              --key-id "$NOTARY_KEY_ID" \
+              --issuer "$NOTARY_ISSUER_ID" \
+              --wait
+          }
+
+          side_task dsyms zip_dsyms &
+          side_task sentry upload_symbols &
+          notary=0
+          if [[ "$IDENTITY" != "-" ]]; then
+            notarize || notary=$?
+          fi
+          wait  # join: the side tasks end before anything is stapled, or before this step fails
+          for name in dsyms sentry; do
+            echo "::group::$name (ran while notarization waited)"
+            cat "$side/$name.log"
+            echo "::endgroup::"
+          done
+          if [[ "$notary" != 0 ]]; then
+            echo "::error::Notarization failed (exit $notary)."
+            exit "$notary"
+          fi
+          if [[ "$IDENTITY" != "-" ]]; then
+            xcrun stapler staple "$APP"
+          fi
+
+      # The dSYMs ship zipped on the GitHub release (the only copy; the workflow artifact they
+      # also went to expired first anyway). Never fails a release.
+      - name: Zip dSYMs
+        continue-on-error: true
+        run: |
+          status=$(cat "$RUNNER_TEMP/release-side-tasks/dsyms.status")
+          if [[ "$status" != 0 ]]; then
+            echo "::error::Zipping the dSYMs failed (exit $status); the output is in the Notarize step."
+            exit "$status"
+          fi
+      - name: Upload optional Sentry symbols
+        continue-on-error: true
+        run: |
+          status=$(cat "$RUNNER_TEMP/release-side-tasks/sentry.status")
+          if [[ "$status" != 0 ]]; then
+            echo "::error::The Sentry symbol upload failed (exit $status); the output is in the Notarize step."
+            exit "$status"
+          fi
 
       - name: Package DMG
         env:
@@ -358,6 +422,7 @@ jobs:
           python3 -c 'import json,os; print(json.dumps({"version":1,"tag":os.environ["TAG"],"eligible":bool(os.environ["SIGNING_IDENTITY"] and os.environ["SIGNING_IDENTITY"] != "-")}))' > shepherd-appcast.json
           python3 scripts/release_runner.py manifest
       - name: Keep the complete release package
+        if: runner.environment == 'github-hosted'
         uses: actions/upload-artifact@v4
         with:
           name: release-package-${{ inputs.parent_run }}-${{ inputs.parent_attempt }}
@@ -368,6 +433,22 @@ jobs:
             ${{ env.DSYMS }}
           if-no-files-found: error
           retention-days: 7
+      # A VM's files vanish with it, so GitHub's runners hand the package over as an artifact (above).
+      # On the release Mac the publish job runs next on the same machine, so there is no upload and
+      # download: the package moves into a directory named for this run and attempt, which no other
+      # build there (a different tag, a re-run) touches, and which release_runner.py verify checks
+      # against the same manifest as the artifact.
+      - name: Keep the complete release package on the runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          package=".build/release-packages/$PARENT_RUN-$PARENT_ATTEMPT"
+          rm -rf "$package" && mkdir -p "$package"
+          for file in "$DMG" shepherd-appcast.json release-package.json; do
+            test -f "$file" || { echo "::error::The release package is missing $file."; exit 1; }
+            mv "$file" "$package/"
+          done
+          if [[ -f "$DSYMS" ]]; then mv "$DSYMS" "$package/"; fi
+          ls -l "$package"
       - name: Restore keychains and remove signing credentials
         if: always()
         run: |
