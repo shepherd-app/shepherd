@@ -71,9 +71,17 @@ struct ForgeLayoutTests {
                     expectInside(window, place)
                     let nodes = AccessibilityNode.all(under: window.host)
                     // A native menu button names itself by its tooltip.
-                    let repository = nodes.first { $0.role == ControlRole.menuButton && help($0) == "Repository: All repositories" }
-                    #expect(repository?.isEnabled == true, "the repository picker is an enabled menu button at \(place)")
-                    #expect(nodes.contains { $0.role == ControlRole.menuButton && help($0) == "More" }, "More at \(place)")
+                    // The repository, Refresh and Open on GitHub are in the field's Filter (IssueSidebarA3).
+                    let filter = nodes.first { $0.role == ControlRole.menuButton && help($0) == "Filter, repository and refresh" }
+                    #expect(filter?.isEnabled == true, "Filter is an enabled menu button at \(place))")
+                    // Pull requests have no New issue; Issues do.
+                    #expect(!ControlPress.controls(in: window.host).contains { $0.label == "New issue" }, "no New issue on pull requests at \(place)")
+                    try ControlPress.press("Issues, 0", under: window.host)
+                    try await eventuallyOnMain("New issue on the Issues tab at \(place)") {
+                        window.layout()
+                        return ControlPress.controls(in: window.host).contains { $0.label == "New issue" }
+                    }
+                    vm.forgeStore.kind = .pullRequest
                     let kinds = ControlPress.controls(in: window.host).compactMap(\.label)
                     #expect(kinds.contains("Issues, 0") && kinds.contains("Pull requests, 0"), "both kinds at \(place): \(kinds)")
                     try ControlPress.press("Back to threads", under: window.host)

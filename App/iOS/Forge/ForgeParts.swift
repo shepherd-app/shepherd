@@ -21,19 +21,15 @@ struct ForgeRowView: View, Equatable {
                 Text(row.title)
                     .font(.shSans(MobileLayout.touchBodyFont, .medium))
                     .foregroundStyle(sh.textPrimary)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 Text(row.byline)
                     .font(.shSans(MobileLayout.touchDetailFont))
                     .foregroundStyle(sh.textSecondary)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(row.word)
-                .font(.shSans(MobileLayout.touchDetailFont, row.tone == .attention ? .medium : .regular))
-                .foregroundStyle(wordColor)
-                .lineLimit(1)
-                .fixedSize()
+            ForgeRowMarkView(mark: row.mark)
             if chevron {
                 Image(systemName: "chevron.right")
                     .font(.shSans(MobileLayout.touchDetailFont, .medium))
@@ -51,13 +47,27 @@ struct ForgeRowView: View, Equatable {
         .accessibilityValue(row.byline)
         .accessibilityAddTraits(selected ? [.isSelected, .isButton] : .isButton)
     }
+}
 
-    /// Attention in its orange, a failure in red; everything else set back.
-    private var wordColor: Color {
-        switch row.tone {
-        case .attention: Color.sh.lanternText
-        case .failed: Color.sh.failed
-        case .running, .done, .idle, .merged: Color.sh.textTertiary
+/// A row's trailing mark (IssueSidebarA3): the tone's dot, the pull request an issue waits on, or a word.
+struct ForgeRowMarkView: View {
+    let mark: ForgeRowMark
+
+    var body: some View {
+        switch mark {
+        case .none: EmptyView()
+        case .dot(let tone):
+            Circle().fill(tone.color).frame(width: SH.Space.m, height: SH.Space.m).accessibilityHidden(true)
+        case .pullRequest(let number):
+            HStack(spacing: SH.Space.xxs) {
+                Image(systemName: "arrow.triangle.pull").accessibilityHidden(true)
+                Text("#\(number)")
+            }
+            .font(.shSans(MobileLayout.touchDetailFont))
+            .foregroundStyle(Color.sh.textTertiary)
+            .fixedSize()
+        case .word(let word):
+            Text(word).font(.shSans(MobileLayout.touchDetailFont)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).fixedSize()
         }
     }
 }
@@ -76,35 +86,6 @@ struct ForgeTag: View {
             .padding(.vertical, SH.Space.xs + SH.Space.xxs)
             .background(Color.sh.bgSelected, in: Capsule())
             .fixedSize()
-    }
-}
-
-/// The repository picker ("All"): the hosts' repositories, under each host's name when there are
-/// several, and Refresh.
-struct ForgeRepoPicker: View {
-    let store: ForgeStore
-
-    var body: some View {
-        let sh = Color.sh
-        Menu {
-            ForgeRepoMenuItems(store: store)
-            Divider()
-            Button("Refresh", systemImage: "arrow.clockwise") {
-                Task { await store.loadRepos(); await store.loadLists() }
-            }
-        } label: {
-            Text(store.allRepos ? "All" : store.repo?.repo.name ?? "Repository")
-                .font(.shSans(MobileLayout.touchBodyFont, .medium))
-                .foregroundStyle(sh.textPrimary)
-                .lineLimit(1)
-                .padding(.horizontal, SH.Space.m)
-                .frame(minHeight: SH.Height.touch)
-                .contentShape(Rectangle())
-        }
-        .menuIndicator(.hidden)
-        .disabled(store.repos.isEmpty)
-        .accessibilityLabel("Repository")
-        .accessibilityValue(store.allRepos ? "All repositories" : store.repo?.repo.nameWithOwner ?? "none")
     }
 }
 

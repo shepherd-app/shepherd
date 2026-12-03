@@ -33,9 +33,9 @@ struct ForgeRowsCheck {
         check(model.sections.map(\.id) == ForgeSectionID.all(for: .pullRequest), "every section in order")
         check(model.sections.first { $0.id == .teamReview }?.loaded == false, "team review waits to be opened")
         let refunds = model.sections[0].rows[0]
-        check(refunds.byline == "#31 · avery · 2h" && refunds.word == "Changes requested" && refunds.tone == .attention, "a pull request row: \(refunds)")
+        check(refunds.byline == "#31 · avery · 2h" && refunds.word == "Changes requested" && refunds.mark == .dot(.attention), "a pull request row: \(refunds)")
         let agentRow = model.sections.first { $0.id == .openedByAgents }!.rows[0]
-        check(agentRow.byline == "#26 · build-01 · 20m" && agentRow.word == "Draft", "an agent's pull request names its host: \(agentRow.byline)")
+        check(agentRow.byline == "#26 · 20m" && agentRow.mark == .word("Draft"), "an agent's pull request goes without an author: \(agentRow.byline)")
 
         // A section GitHub didn't answer carries why; the list isn't "nothing waiting".
         let partial = ForgeRows.list(ForgeList(kind: .pullRequest, repo: "acme/payments", sections: [
@@ -52,9 +52,12 @@ struct ForgeRowsCheck {
         let watched = IssueSummary(ref: ref(.issue, 33), title: "FX", author: "sentry-bot", updatedAt: now - 6 * hour, state: .open, thread: thread,
                                    automationName: "Triage Sentry")
         let rows = [new, linked, watched].map { ForgeRows.issueRow($0, host: host, now: now) }
-        check(rows[0].byline == "#34 · mara · 1h · bug" && rows[0].word == "New" && rows[0].tone == .attention, "a new issue: \(rows[0])")
-        check(rows[1].byline == "#28 · avery · 3d · linked #31" && rows[1].word == "In PR" && rows[1].tone == .running, "a linked issue: \(rows[1])")
-        check(rows[2].byline == "#33 · Triage Sentry · 6h" && rows[2].word == "Thread" && rows[2].tone == .running, "an automation's issue: \(rows[2])")
+        // Quiet rows (IssueSidebarA3): number and age, and a mark only when it says something.
+        check(rows[0].byline == "#34 · 1h" && rows[0].word == "New" && rows[0].mark == .dot(.attention), "a new issue: \(rows[0])")
+        check(rows[1].byline == "#28 · 3d" && rows[1].word == "In PR" && rows[1].mark == .pullRequest(31), "a linked issue: \(rows[1])")
+        check(rows[2].byline == "#33 · 6h" && rows[2].word == "Thread" && rows[2].mark == .dot(.running), "an automation's issue: \(rows[2])")
+        let everywhere = ForgeRows.issueRow(new, host: host, showsRepo: true, now: now)
+        check(everywhere.byline == "payments #34 · 1h", "across every repository a row names its own: \(everywhere.byline)")
 
         // Labels take the nearest status role; grays stay neutral.
         check(ForgeRows.tone(hex: "d73a4a") == .failed, "bug is red")

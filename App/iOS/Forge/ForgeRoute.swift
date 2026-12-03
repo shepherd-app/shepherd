@@ -60,8 +60,6 @@ extension MobileLayout {
     static let forgePadInset: CGFloat = SH.Space.xxxl
     /// The review and comment sheets' text box before it grows.
     static let forgeEditorMinHeight: CGFloat = 120
-    /// The list's title on the phone (the boards' 28pt).
-    static let forgeListTitle: CGFloat = 28
     /// An item's title (the boards' 22pt).
     static let forgeItemTitle: CGFloat = 22
     /// A review or merge sheet's share of the screen's height under the status bar, the page showing above it: the boards' sheets start

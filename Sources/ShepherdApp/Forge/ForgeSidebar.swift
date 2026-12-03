@@ -8,9 +8,9 @@ import ShepherdSidebar
 
 // MARK: The destination's list
 
-/// The sidebar while Issues & PRs is on screen (PRReview, IssueReview, PRReviewEmpty,
-/// PRReviewTeam): back, the title, the repository picker and More; the Issues | Pull requests
-/// switch; Search or paste a link; then the sections, one lazy list.
+/// The sidebar while Issues & PRs is on screen (IssueSidebarA3): back, Issues | Pull requests as
+/// text tabs and New issue; one field that searches (or opens a pasted link) and holds Filter;
+/// the active filters' chips; then the sections, one lazy list.
 struct ForgeSidebarPanel: View {
     var vm: ShepherdViewModel
 
@@ -18,15 +18,10 @@ struct ForgeSidebarPanel: View {
         let store = vm.forgeStore
         VStack(alignment: .leading, spacing: 0) {
             ForgeSidebarHeader(vm: vm, store: store)
-            ForgeKindSwitch(store: store)
-                .padding(.horizontal, AppLayout.forgeSidebarControlInset)
-                .padding(.top, SH.Space.m)
             ForgeSearchField(store: store)
                 .padding(.horizontal, AppLayout.forgeSidebarControlInset)
-                .padding(.top, SH.Space.m)
-            ForgeFilterBar(store: store)
-                .padding(.horizontal, SH.Space.s)
                 .padding(.top, SH.Space.s)
+            ForgeFilterChips(store: store)
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if store.items.isEmpty, !store.loadingKinds.isEmpty || store.searching {
@@ -48,140 +43,62 @@ struct ForgeSidebarPanel: View {
     }
 }
 
-/// The board's one row (back, title, repository, More) while it fits; in a narrower sidebar, or
-/// at a larger text size, the repository and More take their own row under the title.
+/// Back, Issues | Pull requests with their counts, and New issue on the Issues tab. A narrow sidebar
+/// (or a larger text size) shortens "Pull requests" to "PRs" rather than clipping it.
 private struct ForgeSidebarHeader: View {
     var vm: ShepherdViewModel
-    let store: ForgeStore
+    @Bindable var store: ForgeStore
     @State private var newIssue = false
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: SH.Space.xs) {
-                back
-                title
-                Spacer(minLength: SH.Space.s)
-                repository.fixedSize()
-                more
+        HStack(spacing: SH.Space.xs) {
+            Button { vm.leaveForge() } label: { Image(systemName: "chevron.left") }
+                .buttonStyle(.shIcon(size: SH.Height.controlS))
+                .help("Back to threads")
+                .accessibilityLabel("Back to threads")
+            ViewThatFits(in: .horizontal) {
+                tabs(pullRequests: "Pull requests")
+                tabs(pullRequests: "PRs")
             }
-            // More acts on the repository (Refresh, Open on GitHub), so it moves down beside it and
-            // the title keeps its whole width at the larger text size.
-            VStack(alignment: .leading, spacing: SH.Space.s) {
-                HStack(spacing: SH.Space.xs) {
-                    back
-                    title
-                }
-                HStack(spacing: SH.Space.xs) {
-                    repository
-                    more
-                }
-            }
+            Spacer(minLength: 0)
+            // Pull requests open from a thread or on GitHub, so their tab has no +.
+            Button { newIssue = true } label: { Image(systemName: "plus") }
+                .buttonStyle(.shIcon(size: SH.Height.controlS))
+                .help("New issue")
+                .accessibilityLabel("New issue")
+                .disabled(store.repos.isEmpty)
+                .opacity(store.kind == .issue ? 1 : 0)
+                .accessibilityHidden(store.kind != .issue)
         }
-        .padding(.leading, SH.Space.xs)
-        .padding(.trailing, SH.Space.xs)
+        .padding(.horizontal, SH.Space.xs)
         .frame(minHeight: AppLayout.forgeSidebarHeaderHeight)
         .sheet(isPresented: $newIssue) { ForgeNewIssueSheet(store: store) { newIssue = false } }
     }
 
-    private var back: some View {
-        Button { vm.leaveForge() } label: { Image(systemName: "chevron.left") }
-            .buttonStyle(.shIcon(size: SH.Height.controlS))
-            .help("Back to threads")
-            .accessibilityLabel("Back to threads")
-    }
-
-    private var title: some View {
-        Text("Issues & PRs")
-            .font(.sh(.body, weight: .semibold))
-            .foregroundStyle(Color.sh.textPrimary)
-            .lineLimit(1)
-            .layoutPriority(1)
-            .accessibilityAddTraits(.isHeader)
-    }
-
-    @ViewBuilder private var repository: some View {
-        if !store.repos.isEmpty {
-            // SHPopupMenu always sizes to its value; the stacked row needs a label that fills it.
-            Menu {
-                Button("All repositories") { Task { await store.selectRepo(nil) } }
-                Divider()
-                ForEach(store.repos) { repo in
-                    Button(repo.nameWithOwner) { Task { await store.selectRepo(repo.nameWithOwner) } }
-                }
-            } label: {
-                ForgeMenuLabel(title: store.repo == nil ? "All" : store.repoName, mono: store.repo != nil)
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            // A native menu button names itself by its tooltip.
-            .help("Repository: \(store.repo ?? "All repositories")")
-            .accessibilityLabel("Repository")
-            .accessibilityValue(store.repo ?? "All repositories")
+    private func tabs(pullRequests: String) -> some View {
+        HStack(spacing: SH.Space.l) {
+            tab(.issue, "Issues", spoken: "Issues")
+            tab(.pullRequest, pullRequests, spoken: "Pull requests")
         }
-    }
-
-    private var more: some View {
-        Menu {
-            Button("New Issue…") { newIssue = true }.disabled(store.repos.isEmpty)
-            Button("Refresh") { Task { await store.refresh() } }
-            if let repo = store.repo, let url = URL(string: "https://github.com/\(repo)") {
-                Button("Open \(store.repoName) on GitHub") { NSWorkspace.shared.open(url) }
-            }
-        } label: {
-            Image(systemName: "ellipsis")
-        }
-        .menuStyle(.button)
-        .buttonStyle(.shIcon(size: SH.Height.controlS))
-        .menuIndicator(.hidden)
         .fixedSize()
-        .help("More")
-        .accessibilityLabel("More")
-    }
-}
-
-/// Issues | Pull requests, each with its count: the sidebar's own wide segmented track. A narrow
-/// sidebar shortens "Pull requests" to "PRs" rather than wrapping or clipping it.
-private struct ForgeKindSwitch: View {
-    @Bindable var store: ForgeStore
-
-    var body: some View {
-        ViewThatFits(in: .horizontal) {
-            track(pullRequests: "Pull requests")
-            track(pullRequests: "PRs")
-        }
+        .accessibilityElement(children: .contain)
     }
 
-    private func track(pullRequests: String) -> some View {
-        HStack(spacing: SH.Space.xxs) {
-            segment(.issue, "Issues", spoken: "Issues")
-            segment(.pullRequest, pullRequests, spoken: "Pull requests")
-        }
-        .padding(SH.Space.xxs)
-        .background(Color.sh.bgHover, in: RoundedRectangle(cornerRadius: SH.Radius.m))
-        .frame(height: AppLayout.forgeSwitchHeight)
-    }
-
-    private func segment(_ kind: ForgeKind, _ title: String, spoken: String) -> some View {
+    private func tab(_ kind: ForgeKind, _ title: String, spoken: String) -> some View {
         let selected = store.kind == kind
         let count = store.counts[kind]
-        let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
         return Button { store.kind = kind } label: {
-            HStack(spacing: SH.Space.s) {
-                Text(title).font(.sh(.ui, weight: selected ? .medium : .regular))
-                    .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textSecondary)
+            HStack(alignment: .firstTextBaseline, spacing: SH.Space.xs) {
+                Text(title).font(.sh(.ui, weight: .semibold))
+                    .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textTertiary)
                 if let count { Text("\(count)").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary) }
             }
-            .fixedSize()
-            .padding(.horizontal, SH.Space.s)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { if selected { Color.clear.shLift(shape) } }
             .contentShape(Rectangle())
             .shFocusRing(radius: SH.Radius.s)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(count.map { "\(spoken), \($0)" } ?? spoken)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityAddTraits(selected ? [.isSelected, .isHeader] : [])
     }
 }
 
@@ -209,22 +126,21 @@ struct ForgeMenuLabel: View {
     }
 }
 
+/// "Search all repos" (or "Search payments"): searches the list, opens a pasted GitHub link, and
+/// holds Filter at its trailing end. A narrow field says "Search".
 private struct ForgeSearchField: View {
     @Bindable var store: ForgeStore
 
-    private static let full = "Search or paste a link"
+    private var full: String { store.repo == nil ? "Search all repos" : "Search \(store.repoName)" }
 
-    /// The board's placeholder while the field can show all of it; a narrower field (or a larger
-    /// text size) says "Search" rather than cutting the words off. The hidden copy is what's measured.
     var body: some View {
         ViewThatFits(in: .horizontal) {
             ZStack {
-                Text(Self.full).font(.sh(.ui)).padding(.horizontal, AppLayout.forgeSearchChrome).fixedSize().hidden()
-                field(Self.full)
+                Text(full).font(.sh(.ui)).padding(.horizontal, AppLayout.forgeSearchChrome).fixedSize().hidden()
+                field(full)
             }
             field("Search")
         }
-        .help("Search issues and pull requests, or paste a GitHub link")
         .onSubmit { Task { await store.submitSearch() } }
     }
 
@@ -241,7 +157,9 @@ private struct ForgeSearchField: View {
                 .foregroundStyle(Color.sh.textPrimary)
                 .tint(Color.sh.lantern)
                 .focused($focused)
-                .accessibilityLabel(Self.full)
+                .accessibilityLabel("Search or paste a link")
+                // On the field alone: on the row it would name Filter's menu too.
+                .help("Search issues and pull requests, or paste a GitHub link")
             if !store.query.isEmpty {
                 Button { store.query = "" } label: {
                     Image(systemName: "xmark.circle.fill").font(.shSans(SHDesignsHomeMetrics.filterGlyph)).foregroundStyle(Color.sh.textTertiary)
@@ -249,8 +167,10 @@ private struct ForgeSearchField: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
             }
+            ForgeFilterMenu(store: store)
         }
-        .padding(.horizontal, AppLayout.forgeSearchPadding)
+        .padding(.leading, AppLayout.forgeSearchPadding)
+        .padding(.trailing, SH.Space.xxs)
         .frame(height: SH.Height.controlM)
         .background(Color.sh.bgHover, in: shape)
         .overlay { Color.clear.shFocusRing(focused, radius: SH.Radius.m).allowsHitTesting(false) }
@@ -336,8 +256,8 @@ private struct ForgeListItemView: View, Equatable {
     }
 }
 
-/// A pull request's or issue's row (the boards' `.gch-fr`): its title (two lines at most) over
-/// where, who and when, with how it stands at the trailing edge ("Changes", "Passed", "Draft").
+/// A pull request's or issue's row (IssueSidebarA3): its title on one line over "payments #34 · 1h",
+/// with its mark at the trailing edge: a dot, the linked pull request, or Draft.
 private struct ForgeListRowView: View {
     let row: ForgeRow
     let open: () -> Void
@@ -350,14 +270,14 @@ private struct ForgeListRowView: View {
                     .shText(.ui)
                     .fontWeight(row.selected ? .medium : .regular)
                     .foregroundStyle(sh.textPrimary)
-                    .lineLimit(2)
-                    .multilineTextAlignment(.leading)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
                 HStack(spacing: SH.Space.m) {
                     Text(row.byline)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Text(row.word).lineLimit(1).fixedSize().foregroundStyle(wordColor)
+                    ForgeRowMarkView(mark: row.mark).help(row.word)
                 }
                 .shText(.caption)
                 .foregroundStyle(sh.textTertiary)
@@ -369,20 +289,31 @@ private struct ForgeListRowView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.shRow(selected: row.selected, radius: SH.Radius.m))
-        .accessibilityLabel("\(row.title), #\(row.ref.number), \(row.word), \(row.byline)")
+        .help(row.title)
+        .accessibilityLabel("\(row.title), \(row.word), \(row.byline)")
         .accessibilityAddTraits(row.selected ? .isSelected : [])
         .contextMenu {
             Button("Open on GitHub") { ShepherdViewModel.openForgeURL(row.ref) }
             Button("Copy Link") { ShepherdViewModel.copyForgeLink(row.ref) }
         }
     }
+}
 
-    private var wordColor: Color {
-        switch row.wordTone {
-        case .attention: Color.sh.lanternText
-        case .failed: Color.sh.failed
-        case .secondary: Color.sh.textSecondary
-        case .quiet: Color.sh.textTertiary
+/// A row's trailing mark: the tone's dot, "⇡ #31" for the pull request an issue waits on, or a word.
+private struct ForgeRowMarkView: View {
+    let mark: ForgeRowMark
+
+    var body: some View {
+        switch mark {
+        case .none: EmptyView()
+        case .dot(let tone): ForgeDot(tone: tone)
+        case .pullRequest(let number):
+            HStack(spacing: SH.Space.xxs) {
+                Image(systemName: ForgeSymbol.pullRequest).accessibilityHidden(true)
+                Text("#\(number)")
+            }
+            .fixedSize()
+        case .word(let word): Text(word).lineLimit(1).fixedSize()
         }
     }
 }

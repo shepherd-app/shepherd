@@ -9,6 +9,40 @@ public enum ForgeTone: String, Hashable, Sendable, CaseIterable {
     case running, attention, done, failed, idle, merged
 }
 
+/// What a list row shows at its trailing edge (IssueSidebarA3): a dot only when the item asks
+/// something of you or something is happening, the linked pull request, or a word for a state a
+/// dot can't say. An open issue or a passing pull request shows nothing.
+public enum ForgeRowMark: Hashable, Sendable {
+    case none
+    /// New or changes requested (`attention`), failing (`failed`), an agent or checks running (`running`).
+    case dot(ForgeTone)
+    /// An issue a pull request will close: "#31".
+    case pullRequest(Int)
+    /// Draft, Merged, Closed.
+    case word(String)
+
+    public init(_ pull: PullRequestSummary) {
+        switch PullRequestRowState(pull) {
+        case .changesRequested: self = .dot(.attention)
+        case .failing: self = .dot(.failed)
+        case .running: self = .dot(.running)
+        case .draft: self = .word("Draft")
+        case .merged: self = .word("Merged")
+        case .closed: self = .word("Closed")
+        case .passed, .open: self = .none
+        }
+    }
+
+    public init(_ issue: IssueSummary) {
+        switch issue.progress {
+        case .new: self = .dot(.attention)
+        case .running: self = .dot(.running)
+        case .inPullRequest: self = issue.linkedPullRequests.first.map(ForgeRowMark.pullRequest) ?? .none
+        case .open, .closed: self = .none
+        }
+    }
+}
+
 /// A pull request row's dot and word: merged, closed and draft first, then the review, then the
 /// checks.
 public enum PullRequestRowState: String, Hashable, Sendable, CaseIterable {
@@ -203,6 +237,14 @@ public enum ForgePresentation {
     /// "baily · 2h"; "mara · Triage Sentry · 30m" for an automation's issue.
     public static func byline(author: String, updatedAt: Date, automation: String? = nil, now: Date = Date()) -> String {
         [author, automation, age(updatedAt, now: now)].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// A list row's quiet byline (IssueSidebarA3): "payments #34 · 1h", "#29 · devon · 5h". The
+    /// repository only across every repository; the author only when it says something (a pull
+    /// request someone else wrote).
+    public static func rowByline(_ ref: ForgeItemRef, author: String?, updatedAt: Date, showsRepo: Bool, now: Date = Date()) -> String {
+        let number = showsRepo ? "\(ref.repoName) #\(ref.number)" : "#\(ref.number)"
+        return [number, author, age(updatedAt, now: now)].compactMap { $0 }.joined(separator: " · ")
     }
 
     /// "#29 · devon · 5h" (a mobile row).
