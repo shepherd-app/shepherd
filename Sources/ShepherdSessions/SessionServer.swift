@@ -6186,8 +6186,8 @@ public final class SessionServer: @unchecked Sendable {
         case .responseTiming(let agentID, let seq, let mark, let at):
             // Display-only: the thread's response timing (RPCThreadState.recordResponseMark).
             rpcThread(forAgent: agentID)?.recordResponseMark(mark, seq: seq, at: at)
-        case .setAgentName(let agentID, let name, let sessionID):
-            applyAgentName(agentID: agentID, name: name, sessionID: sessionID)
+        case .setAgentName(let agentID, let name, let sessionID, let provisional):
+            applyAgentName(agentID: agentID, name: name, sessionID: sessionID, provisional: provisional)
         case .setAgentSession(let agentID, let piSessionID):
             applyAgentSession(agentID: agentID, piSessionID: piSessionID)
         case .setAgentChildren(let agentID, let children):
@@ -7869,8 +7869,9 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Apply a namer-proposed title. Provisional names only: a user rename (or
-    /// a title that already landed) marks the agent final and wins forever.
-    private func applyAgentName(agentID: AgentID, name: String, sessionID: String?) {
+    /// a final title that already landed) marks the agent final and wins forever. A
+    /// `provisional` title (the namer's first pass) leaves the name open for its second.
+    private func applyAgentName(agentID: AgentID, name: String, sessionID: String?, provisional: Bool = false) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         let owner = rpcThread(forAgent: agentID)
@@ -7882,7 +7883,7 @@ public final class SessionServer: @unchecked Sendable {
                   !state.agents[index].nameIsFinal else { return }
             if let sessionID, sessionID != state.agents[index].effectivePiSessionID { return }
             state.agents[index].name = trimmed
-            state.agents[index].nameIsFinal = true
+            state.agents[index].nameIsFinal = !provisional
         })
     }
 

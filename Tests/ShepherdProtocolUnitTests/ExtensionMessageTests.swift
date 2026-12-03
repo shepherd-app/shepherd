@@ -48,6 +48,7 @@ struct ExtensionMessageTests {
         .responseTiming(agentID: agent, seq: 3, mark: .firstEvent, at: 1_790_744_356_172),
         .responseTiming(agentID: agent, seq: 3, mark: .message, at: 1_790_744_354_770),
         .setAgentName(agentID: agent, name: "Title with \"quotes\" and ünicode", sessionID: "session-a"),
+        .setAgentName(agentID: agent, name: "Quick title", sessionID: "session-a", provisional: true),
         .setAgentSession(agentID: agent, piSessionID: "01a026dd-ce9a-7ea2-b1bb-195d958cca0c"),
         .setAgentChildren(agentID: agent, children: [
             ChildRun(runID: "r1", childIndex: 2, label: "src/jobs", state: "failed", startedAt: 1, endedAt: 2,
@@ -262,6 +263,8 @@ struct ExtensionMessageTests {
          .setAgentName(agentID: agent, name: "Fix plan mode over SSH")),
         (#"{"type":"setAgentName","agentID":"a1","name":"Current title","sessionID":"session-b"}"#,
          .setAgentName(agentID: agent, name: "Current title", sessionID: "session-b")),
+        (#"{"type":"setAgentName","agentID":"a1","name":"Quick title","sessionID":"session-b","provisional":true}"#,
+         .setAgentName(agentID: agent, name: "Quick title", sessionID: "session-b", provisional: true)),
         (#"{"type":"setAgentSession","agentID":"a1","piSessionID":"sess-9"}"#,
          .setAgentSession(agentID: agent, piSessionID: "sess-9")),
         (#"{"type":"notify","agentID":"a1","title":"Done"}"#,
