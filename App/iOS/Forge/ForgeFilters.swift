@@ -3,9 +3,9 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 
-/// Under the search field, on a host that browses: Waiting on me or Everything, the filter menu
-/// (state, author, assignee, label, sort), and a chip per active filter that removes it.
-struct ForgeFilterBar: View {
+/// The search field's Filter (IssueSidebarA3): Waiting on me or Everything, the repository, the
+/// browse's filters (state, author, assignee, label, sort) on a host that browses, and Refresh.
+struct ForgeFilterMenu: View {
     @Bindable var store: ForgeStore
     @State private var asking: Ask?
     @State private var draft = ""
@@ -23,52 +23,35 @@ struct ForgeFilterBar: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.s) {
-            HStack(spacing: SH.Space.m) {
-                Menu {
+        Menu {
+            if store.canBrowse {
+                Section("Show") {
                     Picker("Show", selection: Binding(get: { store.browsing }, set: { if $0 { store.everything = true } else { store.clearFilters() } })) {
                         Text("Waiting on me").tag(false)
                         Text(store.allRepos ? "Everything involving me" : "Everything in \(store.repo?.repo.name ?? "the repository")").tag(true)
                     }
-                } label: {
-                    pill(store.browsing ? "Everything" : "Waiting on me", symbol: "chevron.down")
-                }
-                .accessibilityLabel("Show")
-                .accessibilityValue(store.browsing ? "Everything" : "Waiting on me")
-                Menu { filterItems } label: { pill("Filter", symbol: "line.3.horizontal.decrease") }
-                    .accessibilityLabel("Filter")
-                Spacer(minLength: 0)
-                if store.browsing {
-                    Button("Clear") { store.clearFilters() }
-                        .font(.shSans(MobileLayout.touchBodyFont))
-                        .foregroundStyle(Color.sh.textSecondary)
-                        .frame(minHeight: SH.Height.touch)
-                        .accessibilityHint("Back to what's waiting on you")
                 }
             }
-            if !chips.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: SH.Space.s) {
-                        ForEach(chips, id: \.title) { chip in
-                            Button(action: chip.remove) {
-                                HStack(spacing: SH.Space.s) {
-                                    Text(chip.title).font(.shSans(MobileLayout.touchDetailFont + 1, .medium)).lineLimit(1)
-                                    Image(systemName: "xmark").font(.shSans(MobileLayout.touchDetailFont - 2, .semibold))
-                                }
-                                .foregroundStyle(Color.sh.textPrimary)
-                                .padding(.horizontal, SH.Space.l)
-                                .frame(minHeight: MobileLayout.touchPillHeight - SH.Space.s)
-                                .shBorder(Color.sh.lineStrong, in: Capsule())
-                                .contentShape(Capsule())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Remove \(chip.title)")
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
+            if !store.repos.isEmpty {
+                Section("Repository") { ForgeRepoMenuItems(store: store) }
             }
+            if store.canBrowse { Section { filterItems } }
+            Section {
+                Button("Refresh", systemImage: "arrow.clockwise") {
+                    Task { await store.loadRepos(); await store.loadLists() }
+                }
+            }
+        } label: {
+            // Filled while the list is a browse, so a filter that's on never hides.
+            Image(systemName: store.browsing ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+                .font(.shSans(MobileLayout.touchBodyFont, .medium))
+                .foregroundStyle(store.browsing ? Color.sh.textPrimary : Color.sh.textSecondary)
+                .frame(width: SH.Height.touch, height: SH.Height.touch)
+                .contentShape(Rectangle())
         }
+        .accessibilityLabel("Filter")
+        .accessibilityValue([store.browsing ? "Everything" : "Waiting on me",
+                             store.allRepos ? "All repositories" : store.repo?.repo.nameWithOwner ?? ""].joined(separator: ", "))
         .task(id: store.repo?.id) {
             if let repo = store.repo { await store.loadPeople(host: repo.host, repo: repo.repo.nameWithOwner) }
         }
@@ -124,17 +107,6 @@ struct ForgeFilterBar: View {
         Button("Other…") { ask(kind) }
     }
 
-    private func pill(_ title: String, symbol: String) -> some View {
-        HStack(spacing: SH.Space.s) {
-            Text(title).font(.shSans(MobileLayout.touchBodyFont, .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-            Image(systemName: symbol).font(.shSans(MobileLayout.touchDetailFont - 1, .semibold)).foregroundStyle(Color.sh.textSecondary)
-        }
-        .padding(.horizontal, SH.Space.xl)
-        .frame(minHeight: MobileLayout.touchPillHeight + SH.Space.s)
-        .background(Color.sh.bgSelected, in: Capsule())
-        .contentShape(Capsule())
-    }
-
     /// A filter field; setting it browses Everything.
     private func edit<Value>(_ path: WritableKeyPath<ForgeFilter, Value>) -> Binding<Value> {
         Binding(get: { store.filter[keyPath: path] }, set: { value in
@@ -146,6 +118,43 @@ struct ForgeFilterBar: View {
     private func ask(_ kind: Ask) {
         draft = ""
         asking = kind
+    }
+
+}
+
+/// Under the field while the list is a browse: a chip per active filter that removes it
+/// ("Everything" when none is set), and Clear, back to what's waiting on you.
+struct ForgeFilterChips: View {
+    @Bindable var store: ForgeStore
+
+    var body: some View {
+        if store.browsing {
+            SHFlowLayout(spacing: SH.Space.s) {
+                ForEach(chips, id: \.title) { chip in
+                    Button(action: chip.remove) {
+                        HStack(spacing: SH.Space.s) {
+                            Text(chip.title).font(.shSans(MobileLayout.touchDetailFont + 1, .medium)).lineLimit(1)
+                            Image(systemName: "xmark").font(.shSans(MobileLayout.touchDetailFont - 2, .semibold))
+                        }
+                        .foregroundStyle(Color.sh.textPrimary)
+                        .padding(.horizontal, SH.Space.l)
+                        .frame(minHeight: MobileLayout.touchPillHeight - SH.Space.s)
+                        .shBorder(Color.sh.lineStrong, in: Capsule())
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Remove \(chip.title)")
+                }
+                // As tall as a chip so the row lines up; the target still reaches 44pt.
+                Button("Clear") { store.clearFilters() }
+                    .font(.shSans(MobileLayout.touchBodyFont))
+                    .foregroundStyle(Color.sh.textSecondary)
+                    .frame(minHeight: MobileLayout.touchPillHeight - SH.Space.s)
+                    .padding(.horizontal, SH.Space.s)
+                    .contentShape(Rectangle().inset(by: -SH.Space.s))
+                    .accessibilityHint("Back to what's waiting on you")
+            }
+        }
     }
 
     private var chips: [(title: String, remove: () -> Void)] {
@@ -162,6 +171,7 @@ struct ForgeFilterBar: View {
         case .comments: chips.append(("Most commented", { store.filter.sort = .updated }))
         case .updated: break
         }
+        if chips.isEmpty { chips.append(("Everything", { store.clearFilters() })) }
         return chips
     }
 }

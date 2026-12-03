@@ -171,21 +171,24 @@ public struct SHSearchResultRow: View, Equatable {
 
 /// The touch search field: a glass, the field, and a clear button once there is text, on a
 /// filled capsule (`large` is the palette's plain 56pt row). Focus stays with the caller, so it
-/// can focus the field on appear and read keys (`.onKeyPress`) while it is focused.
-public struct SHTouchSearchField: View {
+/// can focus the field on appear and read keys (`.onKeyPress`) while it is focused. `trailing`
+/// sits at the field's end, after Clear (Issues & PRs' Filter).
+public struct SHTouchSearchField<Trailing: View>: View {
     let placeholder: String
     @Binding var text: String
     let focus: FocusState<Bool>.Binding
     let large: Bool
     let submit: () -> Void
+    let trailing: Trailing
 
     public init(_ placeholder: String, text: Binding<String>, focus: FocusState<Bool>.Binding, large: Bool = false,
-                submit: @escaping () -> Void = {}) {
+                submit: @escaping () -> Void = {}, @ViewBuilder trailing: () -> Trailing) {
         self.placeholder = placeholder
         _text = text
         self.focus = focus
         self.large = large
         self.submit = submit
+        self.trailing = trailing()
     }
 
     public var body: some View {
@@ -220,6 +223,7 @@ public struct SHTouchSearchField: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
             }
+            trailing
         }
         if large {
             row.padding(.horizontal, SH.Space.xl)
@@ -229,6 +233,13 @@ public struct SHTouchSearchField: View {
                 .frame(minHeight: SHSearchMetrics.fieldHeight)
                 .background(sh.bgSelected, in: Capsule())
         }
+    }
+}
+
+extension SHTouchSearchField where Trailing == EmptyView {
+    public init(_ placeholder: String, text: Binding<String>, focus: FocusState<Bool>.Binding, large: Bool = false,
+                submit: @escaping () -> Void = {}) {
+        self.init(placeholder, text: text, focus: focus, large: large, submit: submit) { EmptyView() }
     }
 }
 
