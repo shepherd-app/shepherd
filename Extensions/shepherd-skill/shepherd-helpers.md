@@ -11,7 +11,7 @@ search, a long log, a review, a parallel lane. Only its answer comes back, which
   the result without starting a turn; read it with `shepherd_child_result`.
 - A helper can't reach the user. When it's blocked it asks you (`needsReply`, with a `questionID`). Answer with
   `shepherd_child_resume` and that `questionID`; if only the user knows, ask them and pass the answer down.
-- `shepherd_child_message` steers a running helper; `shepherd_child_cancel` stops one.
+- `shepherd_child_message` steers a running helper, or continues one that has finished; `shepherd_child_cancel` stops one.
 - Limits: 4 running at once by default (Settings ▸ Subagents, 1 to 16); a start past that is refused. 64 kept per thread;
   past that the oldest finished one whose result was read is dropped. Results are capped at 16 KiB; the full transcript
   is in the session file.
