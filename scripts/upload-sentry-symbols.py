@@ -37,9 +37,25 @@ def upload(products, environment):
     print("Sentry release symbols uploaded.")
 
 
+def failure_reason(error, environment):
+    """What went wrong, without any credential: sentry-cli's last lines of output, or the error."""
+    if isinstance(error, subprocess.CalledProcessError):
+        output = b"\n".join(part for part in (error.stderr, error.stdout) if part).decode(errors="replace")
+        lines = [line.strip() for line in output.splitlines() if line.strip()][-8:]
+        reason = f"sentry-cli exited {error.returncode}" + (": " + " | ".join(lines) if lines else "")
+    else:
+        reason = f"{type(error).__name__}: {error}"
+    for key in ("SENTRY_AUTH_TOKEN", "SHEPHERD_SENTRY_DSN"):
+        value = environment.get(key, "").strip()
+        if value:
+            reason = reason.replace(value, "***")
+    return reason[:1000]
+
+
 if __name__ == "__main__":
     try:
         upload(sys.argv[1], os.environ)
-    except Exception:
-        print("::warning::Sentry symbol upload failed; use the release dSYM archive to retry.")
+    except Exception as error:
+        print("::warning::Sentry symbol upload failed (" + failure_reason(error, os.environ)
+              + "); use the release dSYM archive to retry.")
         sys.exit(1)
