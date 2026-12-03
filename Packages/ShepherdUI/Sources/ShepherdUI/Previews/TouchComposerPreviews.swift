@@ -49,6 +49,29 @@ import SwiftUI
     }
 }
 
+#Preview("Capsule composer, stacked") {
+    // DuoComposerA: iPhone Duo's front screen, the words over the buttons.
+    SHPreviewBoth {
+        VStack(spacing: SH.Space.xl) {
+            ForEach(["", "Tag 2.4 once the checklist passes, then post the notes in releases"], id: \.self) { draft in
+                SHCapsuleComposer {
+                    Image(systemName: "plus").frame(width: SHTouchComposerMetrics.attachSize, height: SHTouchComposerMetrics.attachSize)
+                } field: {
+                    Text(draft.isEmpty ? "Follow up…" : draft).font(.sh(.body))
+                        .foregroundStyle(draft.isEmpty ? Color.sh.textTertiary : Color.sh.textPrimary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } trailing: {
+                    Text("claude-opus-5-5 Medium").font(.shSans(SHTouchComposerMetrics.chipSize)).foregroundStyle(Color.sh.textSecondary)
+                } action: {
+                    SHComposerActionButton(.send, enabled: !draft.isEmpty) {}
+                }
+                .stacked(true)
+            }
+        }
+        .frame(width: 332)
+    }
+}
+
 #Preview("Command list") {
     SHPreviewBoth {
         VStack(spacing: SH.Space.xl) {

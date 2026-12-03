@@ -181,8 +181,9 @@ enum ComposerFieldFixture {
         let chipLong = await look("skill-chip-long", field)
         expect(chipLong.height == most && chipLong.scrolls, "a long draft led by a skill chip stands at the ceiling")
 
-        // The width changes with a turn: the same draft is laid out again at the new width.
-        store.draft = String(repeating: sentence, count: 6)
+        // The width changes with a turn: the same draft is laid out again at the new width. Past the ceiling at a phone's portrait
+        // field (iPhone Duo's front screen gives the words the card's whole width, 301pt), and under it turned to landscape (333pt).
+        store.draft = String(repeating: sentence, count: 6) + "It gives up after five tries."
         let portrait = await look("wrapped-portrait", field)
         expect(portrait.height == most && portrait.scrolls, "ten wrapped lines stand at the ceiling and scroll")
         if let scene = field.window?.windowScene {

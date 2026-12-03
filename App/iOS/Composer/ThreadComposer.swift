@@ -12,7 +12,8 @@ import ShepherdSpeech
 /// - **Every size** (the Mobile, iPad and Duo thread boards): one pill, the + beside the field, the
 ///   model chip (and its thinking level where there is room), the context ring and Send. The + opens
 ///   Photos, Files and Commands; the model chip opens the model picker, which also holds the thinking
-///   level and the speed. On iPhone Duo's narrow column the chip steps aside while a draft is typed.
+///   level and the speed. A narrow column (iPhone Duo's front screen, a phone with dictation) draws the words over a row of
+///   the buttons instead (DuoComposerA), so the field and the model's name are both read whole.
 /// - **A design's chat on iPad** (iPadDesign): the same pill with no "/" (typing / still opens the
 ///   commands), the model's name and thinking level kept whole, no context ring, and no goal or
 ///   subagents card above it.
@@ -290,22 +291,23 @@ struct ThreadComposer: View {
         // change once drawn: a thread opened while its agent starts, or on a host that takes no images, shows what it will end with.
         let plus = ComposerAttachPlan.decide(settled: store.ready && store.snapshot != nil, agentTakesImages: acceptsImages(store),
                                              hostTakesImages: host?.takesImages, offersCommands: offersCommands, decidedByThread: designChat)
-        // A narrow column (iPhone Duo's, beside its rail, or beside its side pane) keeps the model's name whole and drops the thinking level
-        // (DuoOpenSidePane's "claude-opus"), and gives a typed draft the chip's room.
-        // With dictation's mic beside it, a phone-width pill gives a typed draft the chip's room as well (DictationAPhoneInserted).
-        let showsModel = !((narrow || (dictates && compact)) && store.hasDraft)
+        // A narrow column (iPhone Duo's, beside its rail), or a phone-width one with dictation's mic, has no room for the words beside
+        // the buttons: the words take the whole width over a row of them (DuoComposerA), the + and the mic at the left, the model with
+        // its thinking level, the ring and the action at the right. It stays two rows while empty, so the first keystroke moves nothing.
+        let stacked = narrow || (dictates && compact)
         // A command draft shows in mono while its list is open (iPadPortrait).
         let listening = dictates ? MobileDictation.shared.live(for: dictationKey) : nil
         let fieldView = field(store: store, state: state, live: live, placeholder: placeholder, command: state.matches != nil,
                               dictation: listening?.display)
+        let micView = SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
+        // Stacked, the mic sits beside the + (DuoComposerA); otherwise inside the field, before the model (DictationAPhoneIdle).
+        let micLeads = stacked && plus.drawn
         let trailingView = HStack(spacing: 0) {
-            // DictationAPhoneIdle: the mic inside the field, before the model.
-            if dictates {
-                SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
-            }
-            if showsModel, store.model != nil || store.supportedActions.contains("setModel") {
-                // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign).
-                ModelChip(model: store.model, thinking: wide && !compact ? store.thinking.map(NativeThinkingLevel.title) : nil,
+            if dictates && !micLeads { micView }
+            if store.model != nil || store.supportedActions.contains("setModel") {
+                // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
+                // stacked card's row of buttons (DuoComposerA).
+                ModelChip(model: store.model, thinking: (wide && !compact) || stacked ? store.thinking.map(NativeThinkingLevel.title) : nil,
                           canChange: live && store.supportedActions.contains("setModel")) {
                     presentation.choosingModel = true
                 }
@@ -338,13 +340,18 @@ struct ThreadComposer: View {
                 }
             } else if plus.drawn {
                 SHCapsuleComposer {
-                    AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
-                        if store.draft.isEmpty { store.draft = "/" }
-                        focused = true
-                    } : nil)
+                    HStack(spacing: 0) {
+                        AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
+                            if store.draft.isEmpty { store.draft = "/" }
+                            focused = true
+                        } : nil)
+                        if dictates && micLeads { micView }
+                    }
                 } field: { fieldView } trailing: { trailingView } action: { actionView }
+                .stacked(stacked)
             } else {
                 SHCapsuleComposer { fieldView } trailing: { trailingView } action: { actionView }
+                    .stacked(stacked)
             }
         }
         .onGeometryChange(for: Bool.self) { $0.size.width < MobileLayout.narrowPillWidth } action: { narrow = $0 }
