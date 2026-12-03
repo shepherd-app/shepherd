@@ -28,6 +28,10 @@ public final class NativeQuestionPictures {
     /// Pictures the host no longer serves (or the connection lost): their options show without one.
     public private(set) var missing: Set<String> = []
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    /// Fetches started again after the thread's images cancelled them under the dock, by id: bounded, so a store that keeps
+    /// cancelling can't keep the dock asking.
+    @ObservationIgnored private var retries: [String: Int] = [:]
+    static let maxRetries = 3
 
     public init() {}
 
@@ -52,7 +56,21 @@ public final class NativeQuestionPictures {
                 }
                 guard let self else { return }
                 self.tasks[ref.id] = nil
-                if let image { self.drawn[ref.id] = image } else if outcome != .cancelled { self.missing.insert(ref.id) }
+                if let image {
+                    self.drawn[ref.id] = image
+                } else if outcome != .cancelled {
+                    self.missing.insert(ref.id)
+                } else if !Task.isCancelled {
+                    // The thread's images stopped this fetch (a new session, the thread's pieces let go) while the dock still
+                    // wants it. Nothing else asks again until the picture's id changes, so without this it stays "Drawing…".
+                    let tries = self.retries[ref.id, default: 0]
+                    if tries < Self.maxRetries {
+                        self.retries[ref.id] = tries + 1
+                        self.load(prompt, from: images)
+                    } else {
+                        self.missing.insert(ref.id)
+                    }
+                }
             }
         }
     }
