@@ -30,7 +30,11 @@ public final class DictationPreferences {
     public func editVocabulary(_ words: [String]) {
         settings.vocabulary = DictationVocabulary.normalized(words)
         settings.vocabularySentTo = []
+        edits += 1
     }
+
+    /// Edits made here this run: a sync that an edit overtook while it waited for the host leaves the edit alone.
+    @ObservationIgnored private var edits = 0
 
     /// Brings `host`'s list and this device's together through `call` (the host's `RemoteRequest.dictation`): an edit
     /// made here that hasn't reached the host goes to it; otherwise the host's list comes here. A host that can't be
@@ -40,8 +44,11 @@ public final class DictationPreferences {
                                call: (RemoteDictationRequest) async throws -> DictationVocabulary) async {
         let waiting = settings.vocabularySentTo.map { !$0.contains(host) } ?? false
         let request: RemoteDictationRequest = waiting ? .setWords(settings.vocabulary) : .fetch
+        let before = edits
         guard let answer = try? await call(request) else { return }
         settings.hostVocabularies[host] = answer.words
+        // Edited here while the host answered: the edit stands, still waiting for this host; send it now.
+        guard edits == before else { return await syncVocabulary(host: host, primary: primary, call: call) }
         if waiting { settings.vocabularySentTo?.append(host) }
         // A host that has this device's edit is the truth from then on: a later change from another client comes here.
         if primary { settings.vocabulary = answer.words }
@@ -199,4 +206,61 @@ public final class ParakeetDownload {
 
 private extension ParakeetDownload.State {
     var isFailure: Bool { if case .failed = self { true } else { false } }
+}
+
+/// Apple Speech's model for dictation's language on this device, as Settings shows it and as pressing the shortcut or the
+/// mic checks it: there, downloadable (Settings offers Download; the composer never downloads), downloading, or not a
+/// language Apple transcribes. Read with `refresh`, which the app calls when the language or engine changes; `nil` until
+/// read, when a press goes ahead and a missing model found at start opens Settings instead.
+@MainActor @Observable
+public final class AppleSpeechModel {
+    /// The app's; a fixture puts in one with the state it draws.
+    public static var shared = AppleSpeechModel()
+
+    public private(set) var state: SpeechModelState?
+    /// The language `state` is for (nil: this device's).
+    public private(set) var language: String?
+    public private(set) var problem: String?
+
+    @ObservationIgnored private let status: @Sendable (Locale) async -> SpeechModelState
+    @ObservationIgnored private let fetch: @Sendable (Locale) async throws -> Void
+    @ObservationIgnored private var generation = 0
+
+    public init(status: (@Sendable (Locale) async -> SpeechModelState)? = nil, fetch: (@Sendable (Locale) async throws -> Void)? = nil) {
+        self.status = status ?? { await AppleSpeechEngine().modelState(for: $0) }
+        self.fetch = fetch ?? { try await AppleSpeechEngine().downloadModel(for: $0) }
+    }
+
+    /// Whether dictation in `language` may listen now with Apple Speech: false once the model is known to be missing.
+    public func ready(for language: String?) -> Bool? {
+        guard self.language == language, let state else { return nil }
+        return state == .installed
+    }
+
+    /// Reads the model's state for `language` (nil: this device's).
+    public func refresh(_ language: String?) async {
+        generation += 1
+        let mine = generation
+        let found = await status(language.map(Locale.init(identifier:)) ?? .current)
+        guard mine == generation else { return }
+        self.language = language
+        state = found
+    }
+
+    /// Settings' Download: asks Apple for the model, then reads its state again.
+    public func download(_ language: String?) async {
+        generation += 1
+        let mine = generation
+        self.language = language
+        state = .downloading
+        problem = nil
+        do {
+            try await fetch(language.map(Locale.init(identifier:)) ?? .current)
+        } catch {
+            guard mine == generation else { return }
+            problem = "Apple's speech model didn't download: \(error.localizedDescription)"
+        }
+        guard mine == generation else { return }
+        await refresh(language)
+    }
 }

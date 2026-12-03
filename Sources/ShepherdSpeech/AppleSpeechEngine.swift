@@ -15,7 +15,13 @@ public final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
     private var analyzer: SpeechAnalyzer?
     private var collector: Task<SpeechResult, Error>?
 
-    public init() {}
+    /// Whether a session whose model isn't on this device asks Apple for it in the background (a screen capture does, so
+    /// the next capture has words). Dictation never downloads from the composer: Settings does.
+    private let downloadsMissingModel: Bool
+
+    public init(downloadsMissingModel: Bool = false) {
+        self.downloadsMissingModel = downloadsMissingModel
+    }
 
     private static func transcriber(_ locale: Locale) -> SpeechTranscriber {
         SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])
@@ -51,7 +57,9 @@ public final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
         let state = await modelState(for: supported)
         guard state == .installed else {
             // Not on this device: ask for it now, so the next session has words.
-            if state == .downloadable { Task.detached(priority: .utility) { try? await self.downloadModel(for: supported) } }
+            if state == .downloadable, downloadsMissingModel {
+                Task.detached(priority: .utility) { try? await self.downloadModel(for: supported) }
+            }
             throw SpeechToTextError.modelMissing(state, name)
         }
         let transcriber = Self.transcriber(supported)

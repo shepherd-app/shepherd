@@ -49,6 +49,8 @@ public final class DictationDriver {
     @ObservationIgnored public let preferences: DictationPreferences
     /// The model's state (the app's `ParakeetDownload.shared`, which a fixture may replace).
     @ObservationIgnored public var parakeet: () -> ParakeetDownload
+    /// Apple Speech's model state (the app's `AppleSpeechModel.shared`).
+    @ObservationIgnored public var appleModel: () -> AppleSpeechModel = { .shared }
     /// Opens Settings ▸ Experiments ▸ Dictation.
     @ObservationIgnored public var openSettings: () -> Void = {}
     /// The composer the hold-to-talk key talks into now, if any.
@@ -87,7 +89,8 @@ public final class DictationDriver {
     @discardableResult
     public func begin(_ composer: DictationComposer, mode: DictationKeyGesture.Mode?) -> Bool {
         let settings = preferences.settings
-        switch DictationStart.decide(settings, parakeetInstalled: parakeet().isInstalled) {
+        switch DictationStart.decide(settings, parakeetInstalled: parakeet().isInstalled,
+                                     appleReady: appleModel().ready(for: settings.language)) {
         case .ignore: return false
         case .openSettings:
             openSettings()
@@ -121,6 +124,12 @@ public final class DictationDriver {
                 // The names are worked out while the microphone already records: the start never waits on them.
                 try await run.start(locale: settings.locale) { listed + (await names?() ?? []) }
             } catch is CancellationError {
+            } catch DictationSession.Problem.modelMissing {
+                // The model went missing (or wasn't known yet): the draft goes back and Settings offers the download.
+                guard self.run === run else { return }
+                self.cancel()
+                if settings.engine == .apple { await self.appleModel().refresh(settings.language) }
+                self.openSettings()
             } catch {
                 guard self.run === run else { return }
                 self.cancel()
@@ -184,6 +193,26 @@ public final class DictationDriver {
         }
     }
 
+    @ObservationIgnored private var followingLanguage = false
+
+    /// Keeps Apple Speech's model state read for the chosen language while dictation uses Apple Speech: now, and each time
+    /// the engine, language or switch changes. Off the main actor's way: the read is async.
+    public func followLanguage() {
+        guard !followingLanguage else { return }
+        followingLanguage = true
+        readAppleModel()
+    }
+
+    private func readAppleModel() {
+        let settings = withObservationTracking { preferences.settings } onChange: { [weak self] in
+            Task { @MainActor in self?.readAppleModel() }
+        }
+        guard settings.enabled, settings.engine == .apple else { return }
+        let model = appleModel()
+        guard model.language != settings.language || model.state == nil else { return }
+        Task { await model.refresh(settings.language) }
+    }
+
     // MARK: The hold-to-talk key
 
     /// The modifier keys changed: whether the hold key is down, and whether any other modifier is.
@@ -198,6 +227,12 @@ public final class DictationDriver {
     public func key() {
         guard enabled else { return }
         perform(gesture.key())
+    }
+
+    /// A click, drag or scroll: spoils a press of the hold key (⌘-click a link never starts the microphone).
+    public func pointer() {
+        guard enabled else { return }
+        perform(gesture.pointer())
     }
 
     /// Esc: true when dictation took it (it was listening).

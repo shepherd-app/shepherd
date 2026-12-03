@@ -74,6 +74,7 @@ struct MobileRoot: View {
             // front; a window leaving the foreground stops listening and lets the model's memory go.
             if phase == .active {
                 MobileDictation.shared.openSettings = { [navigator] in navigator.open(.settings(.dictation)) }
+                MobileDictation.shared.driver.followLanguage()
             } else if phase == .background {
                 MobileDictation.shared.interrupt()
                 Task { await ParakeetEngine.unloadModels() }

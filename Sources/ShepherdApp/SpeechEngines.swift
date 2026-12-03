@@ -13,11 +13,11 @@ enum SpeechToText {
         if settings.enabled, settings.engine == .parakeet, ParakeetEngine.supports(locale), ParakeetModel.isInstalled(in: parakeet.root) {
             return ParakeetEngine(timedWords: true)
         }
-        return AppleSpeechEngine()
+        return AppleSpeechEngine(downloadsMissingModel: true)
     }
 
     /// Apple Speech, for the capture page's language row and its model download.
-    static func apple() -> any SpeechToTextEngine { AppleSpeechEngine() }
+    static func apple() -> any SpeechToTextEngine { AppleSpeechEngine(downloadsMissingModel: true) }
 }
 
 extension SpeechModelState {

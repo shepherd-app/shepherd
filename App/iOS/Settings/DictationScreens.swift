@@ -7,6 +7,7 @@ import ShepherdSpeech
 /// and its language; the vocabulary. Pressing the mic before Parakeet is on this device opens this page.
 struct DictationScreen: View {
     var preferences: DictationPreferences = .shared
+    var apple: AppleSpeechModel = .shared
     @Environment(MobileHosts.self) private var hosts
     var parakeet: ParakeetDownload = .shared
     @State private var languages: [SpeechLanguage] = []
@@ -28,7 +29,7 @@ struct DictationScreen: View {
                 if let callout { DictationCallout(text: callout).shTransition(.content) }
                 SettingsCard {
                     parakeetRow
-                    engineRow(.apple, note: "Built in, nothing to download")
+                    appleRow
                     SettingsControlRow("Language") {
                         SettingsPicker("Language", selection: settings.language ?? "", options: [""] + languages.map(\.identifier),
                                        title: { id in id.isEmpty ? "Automatic" : languages.first { $0.identifier == id }?.name ?? id }) {
@@ -52,14 +53,22 @@ struct DictationScreen: View {
         }
         .shAnimation(.content, value: parakeet.state)
         .task { await MobileDictation.shared.syncVocabulary(hosts.hosts) }
-        .task(id: settings.engine) {
+        .task(id: "\(settings.engine.rawValue)/\(settings.language ?? "")") {
             parakeet.refresh()
+            await apple.refresh(settings.language)
             languages = await DictationEngines.engine(for: settings.engine).languages()
         }
     }
 
     private var callout: String? {
-        guard settings.engine == .parakeet else { return nil }
+        if settings.engine == .apple {
+            switch apple.state {
+            case .downloadable?: return "Dictation needs Apple's speech model for this language on this \(Self.device) first. Download it, or pick Parakeet."
+            case .downloading?: return "Dictation works as soon as the download finishes."
+            case .unsupported?: return "Apple Speech doesn't transcribe this language. Pick another language, or Parakeet."
+            default: return nil
+            }
+        }
         switch parakeet.state {
         case .notDownloaded, .failed: return "Dictation needs Parakeet on this \(Self.device) first. Download it, or pick Apple Speech to start now."
         case .downloading: return "Dictation works as soon as the download finishes."
@@ -112,15 +121,32 @@ struct DictationScreen: View {
         .accessibilityAddTraits(settings.engine == .parakeet ? .isSelected : [])
     }
 
-    private func engineRow(_ engine: DictationEngineChoice, note: String) -> some View {
-        Button { preferences.settings.engine = engine } label: {
+    /// Apple Speech with its model's real state for the language: Download while it isn't here (DictationPhoneSettingsNeeded's
+    /// shape), its progress while it comes.
+    private var appleRow: some View {
+        let state = apple.state
+        return Button { preferences.settings.engine = .apple } label: {
             HStack(spacing: SH.Space.l) {
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text(engine.title).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
-                    Text(note).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.textSecondary)
+                    Text(DictationEngineChoice.apple.title).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
+                    Text(state == .downloadable || state == .downloading ? "Built in. Apple's model for this language downloads first"
+                         : state == .unsupported ? "Built in. Doesn't transcribe this language" : "Built in, nothing to download")
+                        .font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.textSecondary)
+                    if let problem = apple.problem {
+                        Text(problem).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.failed)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if state == .downloadable {
+                        Button("Download") { Task { await apple.download(settings.language) } }
+                            .buttonStyle(.settingsPill(.dark))
+                            .padding(.top, SH.Space.s)
+                            .accessibilityLabel("Download Apple's speech model")
+                    } else if state == .downloading {
+                        SHBusyLabel("Getting it from Apple…").padding(.top, SH.Space.xs)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if settings.engine == engine { chosenMark }
+                if settings.engine == .apple { chosenMark }
             }
             .padding(.horizontal, MobileLayout.settingsRowInset)
             .padding(.vertical, MobileLayout.settingsRowPadding)
@@ -128,7 +154,7 @@ struct DictationScreen: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.shRow(radius: 0))
-        .accessibilityAddTraits(settings.engine == engine ? .isSelected : [])
+        .accessibilityAddTraits(settings.engine == .apple ? .isSelected : [])
     }
 
     private var chosenMark: some View {

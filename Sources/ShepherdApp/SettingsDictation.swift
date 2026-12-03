@@ -11,8 +11,7 @@ struct DictationSettingsPage: View {
     var parakeet: ParakeetDownload = .shared
     var keys: KeybindingsStore = .shared
     /// Apple Speech's own model for the chosen language, read when the page opens.
-    @State private var appleModel: SpeechModelState?
-    @State private var appleDownloading = false
+    var apple: AppleSpeechModel = .shared
     @State private var languages: [SpeechLanguage] = []
     @State private var editingWords = false
 
@@ -60,7 +59,7 @@ struct DictationSettingsPage: View {
             parakeet.refresh()
             let engine = DictationEngines.engine(for: settings.engine)
             languages = await engine.languages()
-            appleModel = await AppleSpeechEngine().modelState(for: settings.locale ?? .current)
+            await apple.refresh(settings.language)
         }
         .sheet(isPresented: $editingWords) {
             DictationWordsSheet(words: settings.vocabulary) { words in
@@ -93,7 +92,15 @@ struct DictationSettingsPage: View {
 
     /// The note over the models while Parakeet is chosen and not on this Mac, or downloading.
     private var callout: String? {
-        guard settings.engine == .parakeet else { return nil }
+        if settings.engine == .apple {
+            switch apple.state {
+            case .downloadable?:
+                return "Dictation needs Apple's speech model for this language on this Mac before it can listen. Download it here, or pick Parakeet."
+            case .downloading?: return "Downloading Apple's speech model. Dictation works as soon as it finishes; you can close Settings."
+            case .unsupported?: return "Apple Speech doesn't transcribe this language. Pick another language, or Parakeet."
+            default: return nil
+            }
+        }
         switch parakeet.state {
         case .notDownloaded, .failed:
             return "Dictation needs Parakeet on this Mac before it can listen. Download it here, or pick Apple Speech to start now."
@@ -137,34 +144,25 @@ struct DictationSettingsPage: View {
     }
 
     private var appleRow: some View {
-        DictationEngineRow(title: DictationEngineChoice.apple.title,
-                           subtitle: appleModel == .downloadable || appleModel == .downloading
-                               ? "Built in. Apple's model for this language downloads first. Weaker on code names"
-                               : "Built in, nothing to download. Weaker on code names",
-                           chosen: settings.engine == .apple, choose: { preferences.settings.engine = .apple }) {
-            EmptyView()
+        let state = apple.state
+        return DictationEngineRow(title: DictationEngineChoice.apple.title,
+                                  subtitle: state == .downloadable || state == .downloading
+                                      ? "Built in. Apple's model for this language downloads first. Weaker on code names"
+                                      : "Built in, nothing to download. Weaker on code names",
+                                  chosen: settings.engine == .apple, choose: { preferences.settings.engine = .apple }) {
+            if let problem = apple.problem {
+                Text(problem).font(.sh(.caption)).foregroundStyle(Color.sh.failed).fixedSize(horizontal: false, vertical: true)
+            }
         } trailing: {
-            switch appleModel {
+            switch state {
             case .downloadable?:
-                if appleDownloading {
-                    SHBusyLabel("Getting it from Apple…")
-                } else {
-                    Button("Download") {
-                        appleDownloading = true
-                        let locale = settings.locale ?? .current
-                        Task {
-                            let engine = AppleSpeechEngine()
-                            try? await engine.downloadModel(for: locale)
-                            appleModel = await engine.modelState(for: locale)
-                            appleDownloading = false
-                        }
-                    }
+                Button("Download") { Task { await apple.download(settings.language) } }
                     .buttonStyle(.sh(.secondary, size: .s))
                     .accessibilityLabel("Download Apple's speech model")
-                }
             case .unsupported?: SettingsValue(text: "Not for this language")
             case .downloading?: SHBusyLabel("Getting it from Apple…")
-            default: SettingsValue(text: "Ready")
+            case .installed?: SettingsValue(text: "Ready")
+            case nil: EmptyView()
             }
         }
     }

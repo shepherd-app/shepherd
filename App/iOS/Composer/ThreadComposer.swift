@@ -325,8 +325,17 @@ struct ThreadComposer: View {
                 }
                 let controls = DictationTouchControls(cancel: { MobileDictation.shared.cancel() }, insert: { MobileDictation.shared.stop() })
                     .padding(.vertical, SH.Space.s)
-                // The words take the pill's width while it listens; the + comes back with them.
-                SHCapsuleComposer { words } trailing: { controls } action: { EmptyView() }
+                // The + stays where it is (DictationAPhone keeps it at the left while listening).
+                if plus.drawn {
+                    SHCapsuleComposer {
+                        AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
+                            if store.draft.isEmpty { store.draft = "/" }
+                            focused = true
+                        } : nil)
+                    } field: { words } trailing: { controls } action: { EmptyView() }
+                } else {
+                    SHCapsuleComposer { words } trailing: { controls } action: { EmptyView() }
+                }
             } else if plus.drawn {
                 SHCapsuleComposer {
                     AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {

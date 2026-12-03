@@ -360,6 +360,25 @@ public struct DictationKeyGesture: Equatable, Sendable {
         }
     }
 
+    /// The pointer did something (a click, a drag, a scroll) while keys may be down: with the hold key held it is a
+    /// ⌘-click or ⌘-scroll, never talking, so it spoils the press as a key does and cancels a hold. Hands-free with the
+    /// key up, a click (in the composer, say) leaves listening alone.
+    public mutating func pointer() -> Action {
+        switch phase {
+        case .pressed:
+            phase = .spoiled
+            return .none
+        case .tapped:
+            phase = .idle
+            return .none
+        case .holding, .handsFree(.starting), .handsFree(.stopping):
+            phase = .spoiled
+            return .cancel
+        case .handsFree(.up), .idle, .spoiled:
+            return .none
+        }
+    }
+
     /// Esc: cancels while listening.
     public mutating func escape() -> Action {
         switch phase {
@@ -397,10 +416,14 @@ public enum DictationStart: Equatable, Sendable {
     /// Dictation is off: nothing.
     case ignore
 
-    public static func decide(_ settings: DictationSettings, parakeetInstalled: Bool) -> DictationStart {
+    /// `appleReady`: whether Apple Speech's model for the language is on this device (nil: not known yet; the start then
+    /// finds out and opens Settings if it is missing).
+    public static func decide(_ settings: DictationSettings, parakeetInstalled: Bool, appleReady: Bool? = nil) -> DictationStart {
         guard settings.enabled else { return .ignore }
-        if settings.engine == .parakeet, !parakeetInstalled { return .openSettings }
-        return .listen
+        switch settings.engine {
+        case .parakeet: return parakeetInstalled ? .listen : .openSettings
+        case .apple: return appleReady == false ? .openSettings : .listen
+        }
     }
 }
 

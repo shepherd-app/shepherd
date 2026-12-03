@@ -119,14 +119,18 @@ public struct SHDictationWaveform: View {
         .accessibilityHidden(true)
     }
 
-    /// The last `count` levels, quiet ones before them; standing still, every bar is the latest level shaped by a fixed contour.
+    /// `count` bars from the levels: the newest `count` when there are that many, else the whole history stretched across
+    /// every bar, so a wide row (iPad, Duo open) is never mostly flat. Standing still, every bar is the latest level shaped
+    /// by a fixed contour.
     static func shown(_ levels: [Float], count: Int, still: Bool) -> [Float] {
+        guard count > 0 else { return [] }
         if still {
             let latest = levels.last ?? 0
             return (0..<count).map { index in latest * Float(0.55 + 0.45 * abs(sin(Double(index) * 1.7))) }
         }
-        let tail = Array(levels.suffix(count))
-        return Array(repeating: 0, count: count - tail.count) + tail
+        guard !levels.isEmpty else { return Array(repeating: 0, count: count) }
+        if levels.count >= count { return Array(levels.suffix(count)) }
+        return (0..<count).map { index in levels[min(levels.count - 1, index * levels.count / count)] }
     }
 }
 

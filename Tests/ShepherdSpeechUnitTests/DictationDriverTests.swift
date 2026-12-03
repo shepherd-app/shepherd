@@ -373,3 +373,109 @@ final class FetchGates: @unchecked Sendable {
         gate?.resume(returning: failing)
     }
 }
+
+@Suite("Dictation vocabulary sync")
+@MainActor
+struct DictationVocabularyRaceTests {
+    /// The host answers only when the test says, so an edit can land while a sync waits.
+    @MainActor final class SlowHost {
+        var words = ["Old"]
+        var requests: [RemoteDictationRequest] = []
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        var pending: Int { waiting.count }
+
+        func call(_ request: RemoteDictationRequest) async -> DictationVocabulary {
+            requests.append(request)
+            await withCheckedContinuation { waiting.append($0) }
+            if case .setWords(let new) = request { words = new }
+            return DictationVocabulary(words: words, revision: requests.count)
+        }
+
+        func answer() { if !waiting.isEmpty { waiting.removeFirst().resume() } }
+    }
+
+    @Test func anEditMadeWhileASyncWaitsIsKeptAndSent() async {
+        let preferences = DictationPreferences(store: ScratchDefaults())
+        let host = SlowHost()
+        let sync = Task { await preferences.syncVocabulary(host: "studio") { await host.call($0) } }
+        await settle("the fetch to be asked") { host.pending == 1 }
+        preferences.editVocabulary(["Shepherd", "webhook_retry"])
+        host.answer()
+        await settle("the edit to be sent") { host.pending == 1 }
+        #expect(host.requests.last == .setWords(["Shepherd", "webhook_retry"]))
+        // Meanwhile the edit stands.
+        #expect(preferences.settings.vocabulary == ["Shepherd", "webhook_retry"])
+        host.answer()
+        await sync.value
+        #expect(host.words == ["Shepherd", "webhook_retry"])
+        #expect(preferences.settings.vocabulary == ["Shepherd", "webhook_retry"])
+        #expect(preferences.settings.vocabularySentTo == ["studio"])
+    }
+}
+
+@Suite("Apple Speech's model")
+@MainActor
+struct AppleSpeechModelTests {
+    @Test func aMissingAppleModelOpensSettingsBeforeListening() async {
+        var settings = DictationSettings(enabled: true, engine: .apple)
+        #expect(DictationStart.decide(settings, parakeetInstalled: false, appleReady: false) == .openSettings)
+        #expect(DictationStart.decide(settings, parakeetInstalled: false, appleReady: true) == .listen)
+        #expect(DictationStart.decide(settings, parakeetInstalled: false, appleReady: nil) == .listen)
+        settings.engine = .parakeet
+        #expect(DictationStart.decide(settings, parakeetInstalled: true, appleReady: false) == .listen)
+
+        let preferences = DictationPreferences(store: ScratchDefaults())
+        preferences.settings = DictationSettings(enabled: true, engine: .apple)
+        let apple = AppleSpeechModel(status: { _ in .downloadable }, fetch: { _ in })
+        await apple.refresh(nil)
+        let driver = DictationDriver(preferences: preferences, parakeet: { ParakeetDownload(root: URL(fileURLWithPath: "/none"), state: .notDownloaded) })
+        driver.appleModel = { apple }
+        var opened = 0
+        driver.openSettings = { opened += 1 }
+        let draft = DraftBox()
+        let composer = DictationComposer(id: "c", read: { draft.text }, write: { draft.text = $0 }, selection: { nil }, send: {})
+        #expect(!driver.begin(composer, mode: .hold))
+        #expect(opened == 1)
+        #expect(driver.listening == nil)
+    }
+
+    @Test func anEngineThatFindsItsModelMissingOpensSettingsAndNeverDownloads() async {
+        let preferences = DictationPreferences(store: ScratchDefaults())
+        preferences.settings = DictationSettings(enabled: true, engine: .apple)
+        let fetched = Locked(0)
+        let apple = AppleSpeechModel(status: { _ in .downloadable }, fetch: { _ in fetched.withValue { $0 += 1 } })
+        let driver = DictationDriver(preferences: preferences, parakeet: { ParakeetDownload(root: URL(fileURLWithPath: "/none"), state: .notDownloaded) })
+        driver.appleModel = { apple }
+        driver.makeEngine = { _ in MissingModelEngine() }
+        driver.makeMicrophone = { FakeMicrophone() }
+        driver.watchesDrafts = false
+        var opened = 0
+        driver.openSettings = { opened += 1 }
+        let draft = DraftBox()
+        draft.text = "As it was"
+        let composer = DictationComposer(id: "c", read: { draft.text }, write: { draft.text = $0 }, selection: { nil }, send: {})
+        // Not read yet: the press goes ahead, and the start finds the model missing.
+        #expect(driver.begin(composer, mode: .hold))
+        await settle("Settings to open") { opened == 1 }
+        #expect(driver.listening == nil)
+        #expect(driver.problems["c"] == nil)
+        #expect(draft.text == "As it was")
+        #expect(apple.state == .downloadable)
+        #expect(fetched.current == 0)
+        // Settings' Download is the one way it comes.
+        await apple.download(nil)
+        #expect(fetched.current == 1)
+    }
+
+    final class MissingModelEngine: SpeechToTextEngine, @unchecked Sendable {
+        func languages() async -> [SpeechLanguage] { [] }
+        func modelState(for locale: Locale) async -> SpeechModelState { .downloadable }
+        func downloadModel(for locale: Locale) async throws { Issue.record("the composer downloaded") }
+        func start(locale: Locale?, vocabulary: [String], heard: @escaping @Sendable (SpeechTranscript) -> Void) async throws {
+            throw SpeechToTextError.modelMissing(.downloadable, "English")
+        }
+        func append(_ buffer: AVAudioPCMBuffer, at time: TimeInterval) {}
+        func finish(timed: Bool) async throws -> SpeechResult { SpeechResult(text: "", words: []) }
+        func cancel() async {}
+    }
+}

@@ -23,6 +23,8 @@ extension FixtureCatalog {
                           setup: { DictationFixture.on(.installed(bytes: ParakeetModel.downloadBytes)) }),
             FixtureScreen(name: "dictation-settings-needed", routes: [.settings(.dictation)], tab: .settings,
                           setup: { DictationFixture.on(.notDownloaded) }),
+            FixtureScreen(name: "dictation-settings-apple-needed", routes: [.settings(.dictation)], tab: .settings,
+                          setup: { DictationFixture.appleNeeded() }),
             FixtureScreen(name: "dictation-settings-downloading", routes: [.settings(.dictation)], tab: .settings,
                           setup: { DictationFixture.on(.downloading(done: 240_000_000, total: ParakeetModel.downloadBytes, secondsLeft: 70)) }),
         ]
@@ -41,6 +43,13 @@ enum DictationFixture {
         preferences.settings = DictationSettings(enabled: true, vocabulary: ["Shepherd", "pi", "SwiftUI", "Sentry", "webhook_retry",
                                                                               "RetryPolicy", "Parakeet", "FluidAudio", "payments-api",
                                                                               "Stripe", "idempotency", "backoff"])
+    }
+
+    /// Apple Speech chosen, its model for the language not on the device: the Apple row offers Download.
+    @MainActor static func appleNeeded() {
+        on(.installed(bytes: ParakeetModel.downloadBytes))
+        AppleSpeechModel.shared = AppleSpeechModel(status: { _ in .downloadable }, fetch: { _ in })
+        DictationPreferences.shared.settings.engine = .apple
     }
 
     /// The board's thread: the ask and the reply that asks back.

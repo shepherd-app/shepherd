@@ -107,4 +107,27 @@ struct DictationControllerTests {
         #expect(draft == "Cap it at five")
         #expect(sent == 0)
     }
+
+    @Test func aComposerBehindTheFrontPageNeverTakesTheKey() {
+        let controller = DictationController(driver: DictationDriver(preferences: DictationPreferences(store: ScratchDefaults())))
+        let thread = DictationTarget(), newThread = DictationTarget(kind: .newThread)
+        for target in [thread, newThread] {
+            target.active = true
+            target.inKeyWindow = { true }
+            controller.register(target)
+        }
+        newThread.lastActive = Date()
+        // New thread is behind the thread (kept mounted, still "active"): the thread takes the key.
+        var showsNewThread = false
+        controller.showsNewThread = { showsNewThread }
+        #expect(controller.keyTarget === thread)
+        #expect(!controller.isAvailable(newThread))
+        // New thread in front: the thread's composer behind it is not a target.
+        showsNewThread = true
+        #expect(controller.keyTarget === newThread)
+        #expect(!controller.isAvailable(thread))
+        // Not the key window: nothing.
+        newThread.inKeyWindow = { false }
+        #expect(controller.keyTarget == nil)
+    }
 }

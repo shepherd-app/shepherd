@@ -33,7 +33,7 @@ struct NewThreadPage: View {
     @State private var dismissedQuery: String?
     @State private var slash = SlashMatchCache()
     /// The page's composer as dictation's target (Settings ▸ Experiments ▸ Dictation), and its window.
-    @State private var dictation = DictationTarget()
+    @State private var dictation = DictationTarget(kind: .newThread)
     @State private var window = ComposerKeyMonitor()
     private var dictates: Bool { DictationPreferences.shared.settings.enabled }
 

@@ -96,6 +96,8 @@ public final class DictationSession {
         case microphoneDenied
         /// The engine couldn't start: why.
         case engine(String)
+        /// The chosen engine's model for the language isn't on this device: Settings offers it.
+        case modelMissing
 
         public var message: String {
             switch self {
@@ -105,6 +107,7 @@ public final class DictationSession {
             case .microphoneDenied: "Shepherd can't use the microphone. Allow it in Settings ▸ Privacy & Security ▸ Microphone."
             #endif
             case .engine(let reason): reason
+            case .modelMissing: "The speech model isn't on this device yet. Download it in Settings › Experiments › Dictation."
             }
         }
     }
@@ -173,6 +176,7 @@ public final class DictationSession {
             relay.detach()
             if phase == .ended { throw CancellationError() }
             phase = .ended
+            if case SpeechToTextError.modelMissing = error { throw Problem.modelMissing }
             throw Problem.engine((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
         }
         guard phase != .ended else {

@@ -702,6 +702,11 @@ private final class Corpus {
             try await refuse("\(kind)/refused", on: client, rejected)
             try await refuse("\(kind)/before-hello", on: unauthenticated(), fetch)
         }
+        // Dictation's shared vocabulary: any client reads it; before hello, neither a read nor a write is served, and the
+        // file is never written.
+        try await refuse("dictation/fetch", on: client) { .dictation(id: $0, request: .fetch) }
+        try await refuse("dictation/before-hello", on: unauthenticated()) { .dictation(id: $0, request: .fetch) }
+        try await refuse("dictation/setWords-before-hello", on: unauthenticated()) { .dictation(id: $0, request: .setWords(["Shepherd"])) }
     }
 
     private func recordSeed() async throws {

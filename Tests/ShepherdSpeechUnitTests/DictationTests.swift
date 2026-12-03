@@ -301,3 +301,29 @@ struct DictationRunTests {
     }
 
 }
+
+@Suite("Dictation key and pointer")
+struct DictationPointerTests {
+    @Test func aClickOrScrollWithTheKeyDownNeverStartsTheMicrophone() {
+        var gesture = DictationKeyGesture()
+        _ = gesture.modifiers(held: true, others: false, at: 0)
+        // ⌘-click a link before the hold delay.
+        #expect(gesture.pointer() == .none)
+        #expect(gesture.elapsed(at: 0.5) == .none)
+        #expect(gesture.modifiers(held: false, others: false, at: 0.6) == .none)
+        #expect(gesture.phase == .idle)
+
+        // A drag or scroll after listening began: cancelled, and nothing until the key is up.
+        _ = gesture.modifiers(held: true, others: false, at: 1)
+        #expect(gesture.elapsed(at: 1.3) == .start(.hold))
+        #expect(gesture.pointer() == .cancel)
+        #expect(gesture.pointer() == .none)
+        #expect(gesture.modifiers(held: false, others: false, at: 2) == .none)
+        #expect(gesture.phase == .idle)
+
+        // Hands-free with the key up: a click in the composer leaves listening alone.
+        gesture.listeningHandsFree()
+        #expect(gesture.pointer() == .none)
+        #expect(gesture.listening)
+    }
+}

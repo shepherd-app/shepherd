@@ -14,7 +14,15 @@ import ShepherdRemote
 /// draft and whether it is on screen; `DictationController.live(for:)` says what it draws while it listens.
 @MainActor
 final class DictationTarget {
+    /// Where the composer is: a thread's (or another page's conversation), or the New thread page's.
+    enum Kind { case thread, newThread }
+
     let id = UUID().uuidString
+    let kind: Kind
+
+    init(kind: Kind = .thread) {
+        self.kind = kind
+    }
     var draft: () -> String = { "" }
     var setDraft: (String) -> Void = { _ in }
     /// The selection in UTF-16 offsets of the draft, while the field has one.
@@ -27,8 +35,8 @@ final class DictationTarget {
     var active = false
     /// Its window, so the key talks only into the window in front.
     var window: () -> NSWindow? = { nil }
-    /// On screen in the key window.
-    var available: Bool { active && window()?.isKeyWindow == true }
+    /// Its window is the key window (a test stands in for the window).
+    lazy var inKeyWindow: () -> Bool = { [weak self] in self?.window()?.isKeyWindow == true }
     /// Its field has the keyboard.
     var focused = false
     /// When it was last focused or shown, to choose among several on screen.
@@ -55,6 +63,10 @@ final class DictationController {
 
     /// Saves an edited vocabulary: to this Mac's host, which shares it (the view model's; the device's list alone until set).
     var saveVocabulary: ([String]) -> Void = { DictationPreferences.shared.editVocabulary($0) }
+
+    /// The page the main column shows (the view model's): New thread's composer is on screen only while New thread is shown,
+    /// and a thread's composer is behind it then.
+    var showsNewThread: () -> Bool = { false }
 
     private var targets: [WeakTarget] = []
     private var monitor: Any?
@@ -84,7 +96,8 @@ final class DictationController {
     /// interrupts a run.
     func install(center: NotificationCenter = .default) {
         if monitor == nil {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown]) { [weak self] event in
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged, .keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                                                  .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]) { [weak self] event in
                 let taken = MainActor.assumeIsolated { self?.handle(event) ?? false }
                 return taken ? nil : event
             }
@@ -120,10 +133,24 @@ final class DictationController {
         targets.removeAll { $0.target == nil || $0.target === target }
     }
 
+    /// Whether `target` is on screen to talk into: its layout shown, its page the one in front, its window the key one. A
+    /// page kept mounted behind another never is.
+    func isAvailable(_ target: DictationTarget) -> Bool {
+        let pageShown = (target.kind == .newThread) == showsNewThread()
+        return target.active && pageShown && target.inKeyWindow()
+    }
+
     /// The composer the key talks into: the one with the keyboard, else the one on screen last active.
-    private var keyTarget: DictationTarget? {
-        let live = targets.compactMap(\.target).filter(\.available)
+    var keyTarget: DictationTarget? {
+        let live = targets.compactMap(\.target).filter(isAvailable)
         return live.first(where: \.focused) ?? live.max { $0.lastActive < $1.lastActive }
+    }
+
+    /// The page in front changed: a composer listening behind it stops (its words stay).
+    func pageChanged() {
+        guard let listening = driver.listening,
+              let target = targets.compactMap(\.target).first(where: { $0.id == listening }), !isAvailable(target) else { return }
+        driver.interrupt()
     }
 
     func toggle(_ target: DictationTarget) { driver.toggle(target.composer) }
@@ -146,6 +173,8 @@ final class DictationController {
             driver.key()
             return false
         default:
+            // A click, drag or scroll with the key down is a ⌘-click, not talking.
+            driver.pointer()
             return false
         }
     }
@@ -249,8 +278,21 @@ extension ShepherdViewModel {
         controller.openSettings = { [weak self] in self?.openDictationSettings() }
         controller.covered = { [weak self] in self?.showSettings ?? false }
         controller.saveVocabulary = { [weak self] words in self?.saveDictationVocabulary(words) }
+        controller.showsNewThread = { [weak self] in self?.shownDestination == .newThread }
+        watchPageForDictation()
         controller.install()
+        controller.driver.followLanguage()
         watchSettingsForDictation()
+    }
+
+    /// Another page coming to the front stops a composer listening behind it.
+    private func watchPageForDictation() {
+        withObservationTracking { _ = shownDestination } onChange: { [weak self] in
+            Task { @MainActor in
+                DictationController.shared.pageChanged()
+                self?.watchPageForDictation()
+            }
+        }
     }
 
     /// Settings opening over the composers interrupts a run (the words stay, nothing is sent).
