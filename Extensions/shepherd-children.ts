@@ -548,13 +548,17 @@ export const MAX_WAIT_SECONDS = 3600;
 const WAIT_TICK_MS = 1000;
 const WAIT_SCAN_BYTES = 4 * 1024 * 1024;
 // The seconds a bash command spends in `sleep` before it returns, or 0. `sleep 2m`, `sleep 1e2`, `sleep infinity` and
-// chains like `sleep 30; sleep 40` count. Quoted text (a commit message) doesn't, nor a sleep on a line that puts a job
-// in the background (`(sleep 90; kill $pid) &`), which returns at once.
+// chains like `sleep 30; sleep 40` count. Quoted text (a commit message) doesn't, nor a sleep in a job put in the
+// background (`sleep 90 &`, `(sleep 90; kill $pid) &`), which returns at once. `sleep $N` can't be read, so it passes.
 export function sleepSeconds(command) {
   let total = 0;
-  for (const line of String(command ?? "").replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''").split("\n")) {
-    if (/(^|[^&])&(?!&)/.test(line.replace(/[<>]&|&[<>]|\d>&\d/g, ""))) continue;
-    for (const match of line.matchAll(/(?:^|[\s;&|(])sleep\s+(infinity|\d+(?:\.\d+)?(?:e\d+)?)([smhd]?)(?=$|[\s;&|)])/g)) {
+  const text = String(command ?? "").replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, "''")
+    .replace(/\d*[<>]&\d*|&[<>]/g, " ")              // redirections (2>&1, &>), not background jobs
+    .replace(/\([^()]*\)[^;&|()\n]*&(?!&)/g, " ");    // a backgrounded subshell
+  const parts = text.split(/(&&|\|\||;|\||&|\n)/);
+  for (let i = 0; i < parts.length; i += 2) {
+    if (parts[i + 1] === "&") continue;
+    for (const match of parts[i].matchAll(/(?:^|[\s(])sleep\s+(infinity|\d+(?:\.\d+)?(?:e\d+)?)([smhd]?)(?=$|[\s)])/g)) {
       total += match[1] === "infinity" ? Infinity : Number(match[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 })[match[2]];
     }
   }

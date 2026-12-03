@@ -76,9 +76,9 @@ test("a run whose end-of-run frame passes 8 MiB completes and hands over its ans
 test("a helper whose first model request fails is reported as a model problem, with what it had said", { timeout: 120000 }, async () => {
   await withParent("setup", () => ({ status: 400, error: "this client version does not support this model" }), async (h) => {
     const run = await h.call("start", { task: "anything", agent: "scout" });
-    const done = await settle(h, run.id);
-    assert.equal(done.state, "failed");
+    // Wait on the notice itself: reading the result takes a notice that hasn't gone out yet.
     await until(() => h.messages.some((m) => m.message.content.includes(run.id)));
+    assert.equal((await result(h, run.id)).state, "failed");
     const notice = h.messages.find((m) => m.message.content.includes(run.id)).message.content;
     assert.match(notice, /does not support this model/);
     assert.match(notice, /failed before doing any work, so the cause is its model or provider/);
@@ -88,12 +88,12 @@ test("a helper whose first model request fails is reported as a model problem, w
 test("a helper whose later request fails hands over what it had said, without blaming its setup", { timeout: 120000 }, async () => {
   await withParent("midrun", ({ last }) => last.role === "user"
     ? { text: "I looked around and found the config", toolCalls: [{ name: "ls", args: {} }] }
-    : { status: 400, error: "overloaded" }, async (h) => {
+    : { status: 400, error: "invalid tool schema" }, async (h) => {
     const run = await h.call("start", { task: "look around", agent: "scout" });
-    assert.equal((await settle(h, run.id)).state, "failed");
     await until(() => h.messages.some((m) => m.message.content.includes(run.id)));
+    assert.equal((await result(h, run.id)).state, "failed");
     const notice = h.messages.find((m) => m.message.content.includes(run.id)).message.content;
-    assert.match(notice, /overloaded/);
+    assert.match(notice, /invalid tool schema/);
     assert.match(notice, /Its last message before that:\nI looked around and found the config/);
     assert.doesNotMatch(notice, /before doing any work/);
   });
@@ -154,6 +154,9 @@ test("sleep detection, and wait on a file's pattern, a process and plain seconds
   assert.equal(children.sleepSeconds("nohup sleep 90 >/dev/null 2>&1 &\necho started"), 0);
   assert.equal(children.sleepSeconds('git commit -m "fix sleep 90 loop"'), 0, "quoted text is not a command");
   assert.equal(children.sleepSeconds("make 2>&1 | tee log; sleep 120"), 120, "a redirect is not a background job");
+  assert.equal(children.sleepSeconds("sleep 90 & sleep 100"), 100, "only the backgrounded sleep returns at once");
+  assert.equal(children.sleepSeconds("sleep 100; sleep 2 &"), 100);
+  assert.equal(children.sleepSeconds("cd /tmp && sleep 70 | cat"), 70);
   const dir = tempDir("waitfile"), log = path.join(dir, "job.log");
   try {
     const tool = children.waitTool({ tick: 20 });
