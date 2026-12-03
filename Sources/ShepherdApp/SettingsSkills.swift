@@ -60,6 +60,8 @@ struct SkillsSettings: View {
 
     private func list(_ hosts: [SkillsHost]) -> some View {
         let rows = model.rows(in: hosts, filter: filter, query: query)
+        let installed = model.groups(in: hosts, filter: filter, query: query)
+        let recordsUnavailable = model.recordsProblem(in: hosts) != nil
         let groups = model.piGroups(in: hosts, filter: filter, query: query)
         let updates = model.count(.updates, in: hosts)
         return SettingsPage(title: "Skills") {
@@ -83,9 +85,16 @@ struct SkillsSettings: View {
                 if rows.isEmpty {
                     SettingsRow(title: emptyMessage(hosts)) { EmptyView() }
                 }
-                ForEach(rows) { row in
-                    SkillListRow(row: row, toggle: { model.setOn(row.name, $0, in: vm.skillsHosts) }, open: { vm.skillsOpenSkill = row.id })
-                        .equatable()
+                // By repository, each under a header naming it (SettingsSkillsGroupedA), when they come from more than one.
+                ForEach(installed) { group in
+                    if group.isTitled {
+                        SkillSourceHeader(title: SkillsPresentation.groupTitle(group, recordsUnavailable: recordsUnavailable),
+                                          mono: group.repo != nil, count: SkillsPresentation.skillCount(group.rows.count))
+                    }
+                    ForEach(group.rows) { row in
+                        SkillListRow(row: row, toggle: { model.setOn(row.name, $0, in: vm.skillsHosts) }, open: { vm.skillsOpenSkill = row.id })
+                            .equatable()
+                    }
                 }
             }
             outsideGroups(outsideItems(hosts, groups: groups))
@@ -248,6 +257,32 @@ private struct SkillListRow: View, Equatable {
             Toggle(row.skill.name, isOn: Binding(get: { row.skill.isOn }, set: toggle))
                 .toggleStyle(.shSwitch).labelsHidden()
         }
+    }
+}
+
+/// A header inside the Installed card: where the skills under it came from (a repository in mono,
+/// or Local) and how many there are, on a faint band so it reads apart from the rows.
+private struct SkillSourceHeader: View {
+    let title: String
+    let mono: Bool
+    let count: String
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
+            Text(title)
+                .font(mono ? .shMono(SHTextStyle.caption.size, .semibold) : .shSans(SHTextStyle.caption.size, .semibold))
+                .foregroundStyle(Color.sh.textSecondary)
+                .lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            Text(count).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+        }
+        .padding(.horizontal, SHCardRowMetrics.settingsHorizontalPadding)
+        .padding(.top, SH.Space.l)
+        .padding(.bottom, SH.Space.s)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.sh.bgHover)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
     }
 }
 
