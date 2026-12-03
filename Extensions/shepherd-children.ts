@@ -8,7 +8,7 @@ import { textLines } from "./shepherd-lines.mjs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
-import { SessionManager, createBashTool, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, getPackageDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
+import { SessionManager, createBashTool, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, getAgentDir, getPackageDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { bundledAgents as ROLES, childDefaults, discoverChildAgents, childSkills, childTargetContext, defaultChildTools, childUserExtensions, thinkingLevels, parentAllows, designRelayedTools as DESIGN_RELAYED, designTools as DESIGN_TOOLS } from "./shepherd-children-config.ts";
 import { executeWorkflow, lifecycleWaiters } from "./shepherd-workflow.ts";
@@ -20,6 +20,8 @@ const EVENT = "shepherd:children:v1";
 const MAX_RUNS = 64;
 const MAX_TEXT = 16 * 1024;
 const MAX_FRAME = 8 * 1024 * 1024;
+// The child frames receive() acts on; an oversized frame of any other type (agent_end, turn_end) is dropped.
+const RECEIVED_FRAMES = new Set(["response", "tool_execution_start", "tool_execution_end", "message_end", "extension_ui_request", "agent_settled"]);
 // User-started queued helpers use the existing tick and Stop path, without a new scheduler.
 export function queuedChildLimit(run, now = Date.now()) {
   if (!run.queueRequestID || !["running", "queued"].includes(run.state)) return;
@@ -38,6 +40,10 @@ const result = (data) => ({ content: [{ type: "text", text: JSON.stringify(data)
 // A child never reaches the user. What it is told about questions (its prompt, and the guideline of its tool) and
 // what its parent is told when one arrives: the parent answers it or asks the user itself, then passes the answer down.
 export const CHILD_ASK_RULE = "You never talk to the user: nothing you write reaches them. When you are blocked on a question, or on a decision that is not yours to make, ask your parent, never the user: call shepherd_parent_message with needsReply: true and your question (options: when it has a few possible answers), then finish your turn. Your parent answers it, or asks the user and passes the answer down, and your work continues with the answer. A question inside your final answer is read as a result, not as a question. Don't guess when the answer matters, and don't ask what you can find out yourself.";
+// How a helper keeps its round trips few and stays reachable. Helpers made one tool call per model request in more than
+// nine requests out of ten, and re-read a file they already had in one read out of five.
+export const CHILD_PACE_RULE = "Work in few round trips: put independent reads, searches and commands in one message so they run together, and don't read a file again unless it changed.";
+export const CHILD_WAIT_RULE = "Your parent's messages reach you only between tool calls, so keep each call short: never wait with sleep. Run a long job in the background with its output in a file, then call wait.";
 export const CHILD_UI_REFUSAL = "A child never reaches the user: ask your parent with shepherd_parent_message (needsReply: true) and finish your turn.";
 export const PARENT_QUESTION_GUIDE = "Each child above that needs a reply asked you, its parent, a question it cannot settle itself. It never reaches the user, so it is waiting on you.\n"
   + "- Answer it yourself if you can, from what you know, the files or your tools: call shepherd_child_resume with the child's id, your answer as message and its questionID (shepherd_child_message takes the same arguments).\n"
@@ -86,7 +92,7 @@ const signalPID = (pid, signal) => { try { process.kill(pid, signal); } catch (e
 // A descendant that leads its own group is enough to identify that group, even if Bash
 // already returned and its jobs were reparented. Never signal the child's shared PTY group.
 function descendantTargets(pid) {
-  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 2000, maxBuffer: 4 * 1024 * 1024 })
+  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8", timeout: 10_000, maxBuffer: 4 * 1024 * 1024 })
     .trim().split("\n").map((line) => line.trim().split(/\s+/).map(Number));
   const owned = new Map([[pid, pid]]);
   for (let changed = true; changed;) {
@@ -101,9 +107,13 @@ function descendantTargets(pid) {
   return [...owned.values()].reverse();
 }
 
-export function jsonLines(onEvent, onError) {
+// `skip(type)` names the frames a reader can do without: one of those over the cap is dropped, not fatal. A child's pi
+// ends every run with an `agent_end` frame that repeats the whole run's messages, which passes 8 MiB in a long run
+// with screenshots; nothing here reads it, and failing on it stopped helpers that had already written their answer.
+const FRAME_TYPE = /^\s*\{\s*"type"\s*:\s*"([^"]{1,64})"/;
+export function jsonLines(onEvent, onError, { skip } = {}) {
   const decoder = new StringDecoder("utf8");
-  let parts = [], bytes = 0, failed = false;
+  let parts = [], bytes = 0, head = "", failed = false, skipping = false;
   const fail = (error) => { failed = true; parts = []; bytes = 0; onError(error); };
   return (chunk) => {
     if (failed) return;
@@ -112,13 +122,26 @@ export function jsonLines(onEvent, onError) {
     let start = 0;
     while (start < text.length) {
       const end = text.indexOf("\n", start);
+      if (skipping) {
+        if (end < 0) return;
+        skipping = false; start = end + 1;
+        continue;
+      }
       const part = text.slice(start, end < 0 ? text.length : end);
+      if (head.length < 128) head += part.slice(0, 128 - head.length);
       bytes += Buffer.byteLength(part);
-      if (bytes > MAX_FRAME) { fail(new Error("RPC frame exceeds 8 MiB")); return; }
+      if (bytes > MAX_FRAME) {
+        const type = FRAME_TYPE.exec(head)?.[1];
+        if (!skip || !type || !skip(type)) { fail(new Error(`RPC frame exceeds 8 MiB${type ? ` (${type})` : ""}`)); return; }
+        parts = []; bytes = 0; head = "";
+        if (end < 0) { skipping = true; return; }
+        start = end + 1;
+        continue;
+      }
       parts.push(part);
       if (end < 0) return;
       const line = parts.join("");
-      parts = []; bytes = 0;
+      parts = []; bytes = 0; head = "";
       start = end + 1;
       if (!line.trim()) continue;
       try { onEvent(JSON.parse(line)); }
@@ -175,12 +198,22 @@ export function childLaunch({ run, bridge, inherited = [], parentEnv = process.e
     env.SHEPHERD_OWNED_BASH = run.attempt;
   }
   env.SHEPHERD_CHILD = "1"; env.PI_OFFLINE = "1";
-  env.SHEPHERD_CHILD_TOOLS = JSON.stringify([...run.tools, "shepherd_parent_message"]);
+  // A helper that can start jobs (bash) can wait on them without blocking its parent's messages. A Pi subprocess
+  // (run.cliCommand) runs inside its parent's own bash call, where no message reaches it anyway.
+  const own = ["shepherd_parent_message", ...(run.tools.includes("bash") && !run.cliCommand ? [WAIT_TOOL] : [])];
+  if (own.includes(WAIT_TOOL)) env.SHEPHERD_CHILD_WAIT = "1";
+  env.SHEPHERD_CHILD_TOOLS = JSON.stringify([...run.tools, ...own]);
+  // Settings ▸ Agents ▸ Trim old tool output applies to helpers as to their parent: the same extension and limits.
+  const trim = parentEnv.SHEPHERD_EXT_CONTEXT;
+  if (trim) {
+    env.SHEPHERD_EXT_CONTEXT = trim;
+    for (const [key, value] of Object.entries(parentEnv)) if (key.startsWith("SHEPHERD_CONTEXT_")) env[key] = value;
+  }
   if (relay.length) env.SHEPHERD_CHILD_RELAY = JSON.stringify(relay);
   if (run.cliCommand) env.SHEPHERD_CHILD_CLI = "1";
   const args = ["--mode", "rpc", "--no-extensions", "--no-skills", "--no-prompt-templates", "--no-themes", childTargetContext({}, run.cwd).isProjectTrusted() ? "--approve" : "--no-approve",
     "-e", bridge, "--session", run.sessionFile, "--model", run.model, "--thinking", run.thinking,
-    "--tools", [...run.tools, "shepherd_parent_message"].join(","),
+    "--tools", [...run.tools, ...own].join(","),
     run.systemPromptMode === "replace" ? "--system-prompt" : "--append-system-prompt", path.join(run.dir, "prompt.md")];
   if (run.inheritProjectContext === false) args.push("--no-context-files");
   for (const skill of run.skills ?? []) args.push("--skill", skill);
@@ -190,6 +223,7 @@ export function childLaunch({ run, bridge, inherited = [], parentEnv = process.e
     if (loaded.has(real)) return;
     loaded.add(real); args.push("-e", extension);
   };
+  if (trim && fs.existsSync(trim)) load(trim);
   // Resolved at each launch, including resume, so Pi resource enable/disable changes apply.
   for (const extension of new Set([...inherited, ...(run.extensions ?? [])])) load(extension);
   for (const name of run.localToolExtensions ?? []) args.push("-e", `builtin:${name}`);
@@ -434,8 +468,161 @@ function registerDescribedBuiltins(pi) {
   return () => {
     try {
       const active = new Set(pi.getActiveTools());
-      registerDescribed(pi, [createGrepToolDefinition(cwd), createFindToolDefinition(cwd), createLsToolDefinition(cwd)].filter((tool) => active.has(tool.name)));
+      const operations = helperFindOperations();
+      registerDescribed(pi, [createGrepToolDefinition(cwd), createFindToolDefinition(cwd, operations ? { operations } : undefined), createLsToolDefinition(cwd)].filter((tool) => active.has(tool.name)));
     } catch { /* they stay as pi has them */ }
+  };
+}
+
+// An executable on PATH or in pi's own bin folder, where pi keeps the fd and rg it downloads.
+export function commandPath(name, env = process.env) {
+  const dirs = [...String(env.PATH ?? "").split(path.delimiter), path.join(getAgentDir(), "bin")].filter(Boolean);
+  for (const dir of dirs) {
+    const file = path.join(dir, name);
+    try { fs.accessSync(file, fs.constants.X_OK); if (fs.statSync(file).isFile()) return file; } catch {}
+  }
+}
+
+// A glob as fd reads one, as a regular expression: `*` and `?` stay within a folder and match dotfiles, `**` crosses
+// folders, `{a,b}` is either, `[...]` a class; an all-lowercase pattern ignores case (fd's smart case).
+export function globRegex(pattern) {
+  let source = "", i = 0;
+  while (i < pattern.length) {
+    const c = pattern[i];
+    if (pattern.startsWith("**/", i)) { source += "(?:.*/)?"; i += 3; }
+    else if (pattern.startsWith("**", i)) { source += ".*"; i += 2; }
+    else if (c === "*") { source += "[^/]*"; i++; }
+    else if (c === "?") { source += "[^/]"; i++; }
+    else if (c === "{") { const close = pattern.indexOf("}", i); if (close < 0) { source += "\\{"; i++; } else { source += `(?:${pattern.slice(i + 1, close).split(",").map((part) => part.replace(/[.+^$()|\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")).join("|")})`; i = close + 1; } }
+    else if (c === "[") { const close = pattern.indexOf("]", i + 1); if (close < 0) { source += "\\["; i++; } else { source += pattern.slice(i, close + 1).replace(/^\[!/, "[^"); i = close + 1; } }
+    else { source += c.replace(/[.+^$()|\\\]]/g, "\\$&"); i++; }
+  }
+  return new RegExp(`^${source}$`, pattern === pattern.toLowerCase() ? "i" : "");
+}
+
+// pi's find runs fd and downloads it the first time, but a helper runs offline (PI_OFFLINE), so without an installed
+// fd every find failed. Then find lists files with ripgrep, which pi's grep needs anyway (hidden files included,
+// .gitignore honored), and matches them as fd would: a pattern without a slash against the file name, one with a
+// slash against the path, anywhere below the folder.
+export function helperFindOperations(lookup = commandPath) {
+  if (lookup("fd") || lookup("fdfind")) return undefined;
+  const rg = lookup("rg");
+  if (!rg) return undefined;
+  return {
+    exists: async (file) => fs.existsSync(file),
+    glob: (pattern, root, { ignore = [], limit = 1000 } = {}) => new Promise((resolve, reject) => {
+      const byPath = pattern.includes("/");
+      const matcher = globRegex(byPath && !pattern.startsWith("/") && !pattern.startsWith("**/") ? `**/${pattern}` : pattern);
+      const args = ["--files", "--hidden", "--no-require-git", "--glob", "!.git", ...ignore.map((glob) => `--glob=!${glob}`), "."];
+      const proc = spawn(rg, args, { cwd: root, stdio: ["ignore", "pipe", "pipe"] });
+      const found = []; let rest = "", errors = "";
+      const take = (line) => {
+        const relative = line.replace(/^\.\//, "");
+        if (relative && found.length < limit && matcher.test(byPath ? relative : path.basename(relative))) found.push(path.join(root, relative));
+      };
+      proc.stdout.setEncoding("utf8");
+      proc.stdout.on("data", (text) => {
+        const lines = (rest + text).split("\n"); rest = lines.pop();
+        for (const line of lines) take(line);
+        if (found.length >= limit) proc.kill();
+      });
+      proc.stderr.on("data", (text) => { errors = (errors + text).slice(-2000); });
+      proc.once("error", reject);
+      // rg exits 1 when it lists nothing, and is killed once enough matched.
+      proc.once("close", (code) => {
+        if (rest) take(rest);
+        code === 2 && !found.length ? reject(new Error(errors.trim() || "rg failed")) : resolve(found);
+      });
+    }),
+  };
+}
+
+// ---- Waiting without going deaf ----
+//
+// A parent's message reaches a helper only between tool calls (pi delivers a steer after the running tools end), and
+// helpers waited for builds and timers with `sleep 1500; tail log` in bash: about 40% of all helper time, during which
+// a correction sat queued for up to an hour. `wait` watches a file or a process instead, and returns within a second
+// of a parent's message arriving.
+export const WAIT_TOOL = "wait";
+export const MAX_WAIT_SECONDS = 3600;
+const WAIT_TICK_MS = 1000;
+const WAIT_SCAN_BYTES = 4 * 1024 * 1024;
+// The seconds a `sleep` in a bash command asks for, or 0. `sleep 2m`, `sleep 1.5h` and chains like `sleep 30; sleep 40` count.
+export function sleepSeconds(command) {
+  let total = 0;
+  for (const match of String(command ?? "").matchAll(/(?:^|[\s;&|(])sleep\s+(\d+(?:\.\d+)?)([smhd]?)(?=$|[\s;&|)])/g)) {
+    total += Number(match[1]) * ({ "": 1, s: 1, m: 60, h: 3600, d: 86400 })[match[2]];
+  }
+  return total;
+}
+export const LONG_SLEEP_SECONDS = 60;
+export const SLEEP_REFUSAL = `This command sleeps for a minute or more. While a command runs, your parent's messages can't reach you. Start the long job in the background with its output in a file (cmd > /tmp/job.log 2>&1 &), then call ${WAIT_TOOL} with that file and a pattern, or its pid; ${WAIT_TOOL} also takes plain seconds. It returns as soon as the condition holds or your parent writes.`;
+
+// Whether the condition holds: the file exists or (with a pattern) has the pattern, or the process is gone.
+export function waitCheck({ file, pattern, pid }, state = {}) {
+  if (pid !== undefined) {
+    try { process.kill(pid, 0); return false; } catch (error) { return error.code === "ESRCH"; }
+  }
+  if (!file) return false;
+  let size;
+  try { size = fs.statSync(file).size; } catch { return false; }
+  if (!pattern) return true;
+  // Only what was appended since the last look, with an overlap so a match across two reads is seen.
+  state.offset ??= 0;
+  if (size < state.offset) state.offset = 0;
+  const from = Math.max(0, state.offset - 4096, size - WAIT_SCAN_BYTES);
+  if (size <= from) return false;
+  const buffer = Buffer.alloc(size - from);
+  const fd = fs.openSync(file, "r");
+  try { fs.readSync(fd, buffer, 0, buffer.length, from); } finally { fs.closeSync(fd); }
+  state.offset = size;
+  state.regex ??= new RegExp(pattern, "m");
+  return state.regex.test(buffer.toString("utf8"));
+}
+
+function tailOf(file, lines = 15) {
+  try {
+    const size = fs.statSync(file).size, length = Math.min(size, 16 * 1024), buffer = Buffer.alloc(length);
+    const fd = fs.openSync(file, "r");
+    try { fs.readSync(fd, buffer, 0, length, size - length); } finally { fs.closeSync(fd); }
+    return buffer.toString("utf8").split("\n").slice(-lines - 1).join("\n").trimEnd();
+  } catch { return undefined; }
+}
+
+export function waitTool({ tick = WAIT_TICK_MS } = {}) {
+  return {
+    name: WAIT_TOOL, label: "wait",
+    description: `Wait for a background job without going deaf to your parent: until a file exists, a file contains a pattern (a regular expression, e.g. "Test run with|error:"), a process exits, or the seconds pass, at most ${MAX_WAIT_SECONDS}. Returns within a second when your parent sends you a message, so you can read it and decide whether to keep waiting. With a file it ends with the file's last lines. Use it instead of sleep in bash.`,
+    promptSnippet: "Wait for a background job (file, pattern, pid or seconds); returns early when your parent writes",
+    parameters: Type.Object({
+      seconds: Type.Number({ minimum: 1, maximum: MAX_WAIT_SECONDS, description: "The most to wait, in seconds." }),
+      file: Type.Optional(Type.String({ minLength: 1, maxLength: 4096, description: "Wait until this file exists, or contains pattern." })),
+      pattern: Type.Optional(Type.String({ minLength: 1, maxLength: 500, description: "A regular expression to wait for in file." })),
+      pid: Type.Optional(Type.Integer({ minimum: 2, description: "Wait until this process exits." })),
+    }),
+    async execute(_id, params, signal, _update, ctx) {
+      if (params.pattern && !params.file) throw Error("pattern needs file: the file to look for it in.");
+      if (params.pattern) try { new RegExp(params.pattern, "m"); } catch (error) { throw Error(`pattern isn't a regular expression: ${error.message}`); }
+      const file = params.file ? path.resolve(ctx?.cwd ?? process.cwd(), params.file) : undefined;
+      const condition = { file, pattern: params.pattern, pid: params.pid }, state = {};
+      const watching = file !== undefined || params.pid !== undefined;
+      const started = Date.now(), deadline = started + params.seconds * 1000;
+      let outcome;
+      for (;;) {
+        if (signal?.aborted) throw Error("Wait cancelled");
+        if (watching && waitCheck(condition, state)) { outcome = "met"; break; }
+        if (ctx?.hasPendingMessages?.()) { outcome = "message"; break; }
+        if (Date.now() >= deadline) { outcome = "timeout"; break; }
+        await new Promise((resolve) => setTimeout(resolve, Math.min(tick, Math.max(0, deadline - Date.now()))));
+      }
+      const waited = Math.round((Date.now() - started) / 1000);
+      const what = params.pid !== undefined ? `process ${params.pid} exited` : params.pattern ? `${params.file} has /${params.pattern}/` : file ? `${params.file} exists` : undefined;
+      const text = outcome === "met" ? `Done after ${waited}s: ${what}.`
+        : outcome === "message" ? `Stopped after ${waited}s: your parent sent you a message, which you'll read next. Decide from it whether to wait again.`
+        : what ? `Timed out after ${waited}s; not yet: ${what}.` : `Waited ${waited}s.`;
+      const tail = file ? tailOf(file) : undefined;
+      return { content: [{ type: "text", text: tail ? `${text}\nLast lines of ${params.file}:\n${tail}` : text }], details: { outcome, waited } };
+    },
   };
 }
 
@@ -476,6 +663,15 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         }
       } catch {}
     });
+    if (process.env.SHEPHERD_CHILD_WAIT === "1") {
+      pi.registerTool(waitTool());
+      pi.on("tool_call", (event) => {
+        try {
+          if (event.toolName === "bash" && sleepSeconds(event.input?.command) >= LONG_SLEEP_SECONDS) return { block: true, reason: SLEEP_REFUSAL };
+        } catch {}
+        return undefined;
+      });
+    }
     if (process.env.SHEPHERD_CHILD_CLI !== "1") {
       pi.registerTool(described(createBashTool(process.cwd(), { operations: childBashOperations() })));
       pi.on("session_start", registerDescribedBuiltins(pi));
@@ -612,6 +808,10 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     turns: run.turns, toolCalls: run.toolCalls, tokens: run.tokens, contextPercent: run.contextPercent, files: fileChanges(run), added: run.added, removed: run.removed, lastActivity: run.lastActivity, questionOptions: run.questionOptions, questionText: run.questionText, questionShort: run.questionShort,
     projectScope: run.projectScope, attempt: run.attempt, questionID: run.questionID, exitCode: run.exitCode, toolCallID: run.toolCallID, stepIndex: run.stepIndex,
     relaying: run.relays?.size || undefined });
+  // What start, resume and cancel hand back: the record with the task the parent just wrote cut short and at most a
+  // little of the output. Returning both whole put about 10 KB into the parent's context on every call.
+  const brief = (run) => ({ ...summary(run), task: clip(run.task, 200), output: run.output ? clip(run.output, 1000) : run.output,
+    ...(Buffer.byteLength(run.output ?? "") > 1000 ? { outputNote: "Cut short here; shepherd_child_result has the whole output." } : {}) });
   // A result as the parent model reads it: a child that asked also says what to do about it.
   const forParent = (run, extra = {}) => ({ ...summary(run), ...extra, ...(run.needsReply && run.questionID ? { parentAction: parentAction(run) } : {}) });
   // Card projection for the native thread. Every field
@@ -823,6 +1023,14 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     } catch (error) { if (error.code !== "ENOENT") return; }
     try { fs.rmdirSync(dir); } catch {}
   }
+  // A stopped or failed helper's last answer goes with its error: a run that wrote its answer and then failed (its
+  // process died, the parent stopped it) still hands that answer over. One whose first model request failed failed on
+  // its model or provider, which a second start with the same model repeats.
+  function noticeBody(run) {
+    const body = run.error && run.output && run.output !== run.error ? `${run.error}\nIts last message before that:\n${run.output}` : run.error || run.output || "No text result";
+    const idle = run.state === "failed" && run.lastStop === "error" && run.toolCalls === run.launchCounts?.toolCalls && (run.turns ?? 0) - (run.launchCounts?.turns ?? 0) <= 1;
+    return idle ? `${body}\nIt failed before doing any work, so the cause is its model or provider (sign-in, version, model id), not the task. Starting it again with the same model fails the same way: tell the user, or use another model they named.` : body;
+  }
   function finish(run, code, signal) {
     if (run.exited) return;
     run.exited = true;
@@ -841,7 +1049,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     releaseWriter(run);
     run.proc = undefined;
     save(run); run.resolveClosed();
-    const notice = `${run.state}\n${run.error || run.output || "No text result"}\nSession: ${run.sessionFile}`;
+    const notice = `${run.state}\n${noticeBody(run)}\nSession: ${run.sessionFile}`;
     if (run.state === "complete" && run.needsReply && run.questionNotified) return;
     if (!cliRuns.has(run.id)) notify(run, notice);
   }
@@ -949,7 +1157,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     pendingNotices.delete(run.id);
     run.questionNotified = false; run.attempt = randomUUID(); run.questionID = undefined;
     run.needsReply = false; run.questionOptions = undefined; run.questionText = undefined; run.questionShort = undefined; run.exitCode = undefined; run.endedAt = undefined; run.startedAt = Date.now(); run.state = "running";
-    run.toolArgs = new Map(); run.files ??= new Map();
+    run.toolArgs = new Map(); run.files ??= new Map(); run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 };
     run.closed = new Promise((resolve) => { run.resolveClosed = resolve; });
     // A design agent's helper gets a proxy for each design tool its profile listed (the parent's tool
     // allowlist already narrowed run.tools), and the parent's allowlist for what it may relay.
@@ -990,7 +1198,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.proc.pid) atomic(path.join(leaseDir, "owner.json"), { pid: run.proc.pid, token: run.token });
     const proc = run.proc;
     proc.stdin.on("error", () => {});
-    proc.stdout.on("data", jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`); }));
+    proc.stdout.on("data", jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`); },
+      { skip: (type) => !RECEIVED_FRAMES.has(type) }));
     proc.stderr.on("data", (chunk) => { run.stderr = (run.stderr + chunk.toString("utf8")).slice(-MAX_TEXT); });
     proc.once("error", (error) => { run.error = clip(error.message); finish(run, 1, null); });
     proc.once("exit", () => {
@@ -1022,7 +1231,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       await stop(run, clip(error.message)); throw error;
     }
     finally { signal?.removeEventListener("abort", abort); stopWithParent.delete(run); }
-    return summary(run);
+    return brief(run);
   }
   function get(id) {
     const run = runs.get(id);
@@ -1362,7 +1571,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           const sm = SessionManager.inMemory(cwd);
           fs.writeFileSync(run.sessionFile, JSON.stringify(sm.getHeader()) + "\n", { mode: 0o600 });
         }
-        fs.writeFileSync(path.join(dir, "prompt.md"), `You are a Shepherd child, not the parent. ${profile.prompt}\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n${CHILD_ASK_RULE}\n`, { mode: 0o600 });
+        fs.writeFileSync(path.join(dir, "prompt.md"), `You are a Shepherd child, not the parent. ${profile.prompt}\nWork only on the delegated task. No nested helpers, workflows, schedules, or worktree management. Routine progress stays in your child record; do not send a separate completion message, your final answer is delivered automatically.\n${CHILD_PACE_RULE}${run.tools.includes("bash") && !run.cliCommand ? ` ${CHILD_WAIT_RULE}` : ""}\n${CHILD_ASK_RULE}\n`, { mode: 0o600 });
         const { dir: _dir, output: _output, files: _files, ...descriptor } = run;
         pi.appendEntry("shepherd-child", descriptor);
         run.starting = launch(run, cli?.prompt ?? queueInput?.text ?? params.task, signal, {
@@ -1477,7 +1686,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         ...(r.needsReply ? { needsReply: true, questionID: r.questionID, question: r.questionText } : {}) })));
     } });
   pi.registerTool({ name: "shepherd_child_cancel", label: "cancel child", ...later, description: "Clear queued work, abort, and terminate an owned child. Returns only after its process exits. Session history remains available for explicit continuation.",
-    parameters: Type.Object({ id: idSchema }), async execute(_id, p) { const run = get(p.id); await cancel(run); dismissQuestion(run); pendingNotices.delete(run.id); return result(summary(run)); } });
+    parameters: Type.Object({ id: idSchema }), async execute(_id, p) { const run = get(p.id); await cancel(run); dismissQuestion(run); pendingNotices.delete(run.id); return result(brief(run)); } });
   pi.registerTool({ name: "shepherd_child_resume", label: "continue child", description: "Continue a completed, failed, or stopped child session with a new task or answer. This is how you answer a child's question (needsReply): pass its questionID. Keeps its role, model, cwd, and history. Rejects concurrent writers and missing transcripts. Does not replay interrupted work automatically.",
     parameters: Type.Object({ id: idSchema, message: textSchema, questionID: Type.Optional(Type.String({ description: "Question identity returned by child_result or its notice; refuses stale answers." })) }), async execute(_id, p, signal, _update, ctx) {
       const run = get(p.id);
@@ -1624,6 +1833,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
         }
         const run = w.keys.get(args.key); if (!run) throw Error("Unknown workflow child key");
         guard();
+        // send() would point at shepherd_child_resume, which a workflow's own child can't take while the workflow runs.
+        if (method === "steer" && (!run.proc || run.exited || run.cancelled || run.settled)) throw Error(`Child ${args.key} has finished (${run.state}) and takes no more messages. Its result is what runs.run returned; for more work, start another key with the follow-up task.`);
         if (method === "steer") return send(run, args.message, ["follow_up", "followUp"].includes(args.options.mode) ? "followUp" : "steer");
         if (method === "cancel") await cancel(run);
         return { key: args.key, id: run.id, state: run.state, output: run.output, error: run.error };

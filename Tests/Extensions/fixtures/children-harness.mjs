@@ -67,8 +67,12 @@ export function providerServer(respond) {
       response.write(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 1, model: body.model, choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`);
       response.end(`data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", choices: [{ index: 0, delta: {}, finish_reason: finish }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } })}\n\ndata: [DONE]\n\n`);
     };
-    if (answer.toolCalls) {
-      say({ tool_calls: answer.toolCalls.map((call, index) => ({ index, id: call.id ?? `call-${requests.length}-${index}`, type: "function",
+    if (answer.status) {
+      // A provider that refuses the request (a sign-in or version problem), as pi sees one.
+      response.writeHead(answer.status, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { type: "invalid_request_error", message: answer.error ?? "refused" } }));
+    } else if (answer.toolCalls) {
+      say({ ...(answer.text ? { content: answer.text } : {}), tool_calls: answer.toolCalls.map((call, index) => ({ index, id: call.id ?? `call-${requests.length}-${index}`, type: "function",
         function: { name: call.name, arguments: JSON.stringify(call.args ?? {}) } })) }, "tool_calls");
     } else {
       say({ content: answer.text ?? "ok" }, "stop");
@@ -82,12 +86,12 @@ export function providerServer(respond) {
 }
 
 /** A scratch pi home with a models.json naming one OpenAI-compatible provider. */
-export function scratchHome(dir, { provider = "fixture", port, models = ["fixture"] } = {}) {
+export function scratchHome(dir, { provider = "fixture", port, models = ["fixture"], contextWindow } = {}) {
   const home = path.join(dir, "config");
   fs.mkdirSync(home, { recursive: true });
   if (port) {
     fs.writeFileSync(path.join(home, "models.json"), JSON.stringify({ providers: { [provider]: {
-      baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "local-fixture-not-secret", models: models.map(modelEntry),
+      baseUrl: `http://127.0.0.1:${port}/v1`, api: "openai-completions", apiKey: "local-fixture-not-secret", models: models.map((id) => ({ ...modelEntry(id), ...(contextWindow ? { contextWindow } : {}) })),
     } } }));
   }
   return home;

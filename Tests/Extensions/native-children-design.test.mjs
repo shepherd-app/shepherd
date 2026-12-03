@@ -191,7 +191,8 @@ test("a design agent's helpers read and edit its boards through it, with no iden
     const toolsOf = (marker) => helperRequests.find((request) => JSON.stringify(request.body.messages).includes(marker))
       .body.tools.map((tool) => tool.function.name).sort();
     const editorTools = toolsOf("HELPER_A");
-    assert.deepEqual(editorTools, ["bash", "board_edit", "design_check", "design_read", "read", "shepherd_parent_message"]);
+    // (wait rides with bash: a helper that can start a job can wait on it.)
+    assert.deepEqual(editorTools, ["bash", "board_edit", "design_check", "design_read", "read", "shepherd_parent_message", "wait"]);
     assert(!editorTools.some((name) => ["board_write", "canvas_update", "comment_reply", "system_write", "markup_propose"].includes(name)), "nothing the profile didn't list");
     // (The bundled scout's tools, narrowed to what this parent has active: read, and pi's search built-ins that ride with it.)
     assert.deepEqual(toolsOf("SCOUT"), ["find", "grep", "ls", "read", "shepherd_parent_message"], "a helper whose profile lists no design tool has none");
@@ -205,7 +206,7 @@ test("a design agent's helpers read and edit its boards through it, with no iden
     // Cut off from the host: the only SHEPHERD_* a helper has are the bridge's own.
     for (const marker of ["HELPER_A", "HELPER_B"]) {
       const names = fs.readFileSync(path.join(dir, `env-${marker}.txt`), "utf8").trim().split("\n").map((line) => line.split("=")[0]).sort();
-      assert.deepEqual(names, ["SHEPHERD_CHILD", "SHEPHERD_CHILD_RELAY", "SHEPHERD_CHILD_TOOLS"], `${marker}: no agent id, socket, design or extension path`);
+      assert.deepEqual(names, ["SHEPHERD_CHILD", "SHEPHERD_CHILD_RELAY", "SHEPHERD_CHILD_TOOLS", "SHEPHERD_CHILD_WAIT"], `${marker}: no agent id, socket, design or extension path`);
     }
     // The helpers settle and report back without the parent issuing a blocking tool.
     assert.deepEqual(completed.map((run) => run.state), ["complete", "complete", "complete"]);

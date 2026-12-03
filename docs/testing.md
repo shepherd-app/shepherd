@@ -47,7 +47,8 @@ Use the staged Node locally: older Node versions may lack the TypeScript transfo
 `scripts/check.py <TestTarget> [filter]` builds only that test target (its folder under `Tests/`)
 and its dependencies, then runs it with the filter. `swift test --filter` builds every test target
 first: about twice the CPU of the app unit target alone, cold. The script holds a per-user lock,
-so builds from several worktrees queue instead of competing for every core, and it prints errors,
+so builds from several worktrees queue instead of competing for every core; a whole integration or
+preview suite (no filter) queues the same way while it runs. It prints errors,
 failing tests and the run summary (`--verbose` prints everything). Validate once edits settle, not
 after each one. Check that the summary counts the tests you meant to run.
 Use [Xcode](build-and-run.md) when the change needs app-level validation, not as a test prerequisite.

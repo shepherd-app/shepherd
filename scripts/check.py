@@ -5,7 +5,9 @@
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
 dependencies. Builds from every worktree take one lock, so a second agent waits instead of
-competing for cores and memory. Output keeps errors, failing tests and the summary.
+competing for cores and memory. A whole integration or preview suite (no filter) takes a second
+lock while it runs, so helpers working in parallel run those one at a time.
+Output keeps errors, failing tests and the summary.
 """
 
 import argparse
@@ -21,6 +23,8 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
 LOCK = Path(f"/tmp/shepherd-swift-build-{os.getuid()}.lock")
+SUITE_LOCK = Path(f"/tmp/shepherd-swift-suite-{os.getuid()}.lock")
+HEAVY = re.compile(r"(Integration|Preview)Tests$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # Swift Testing starts each event with an SF Symbol (Private Use plane); arguments can span lines.
 EVENT_START = re.compile("^[\U000F0000-\U0010FFFF]|^\\d{4}-\\d\\d-\\d\\dT")  # or an app log line
@@ -85,15 +89,23 @@ def main():
     extra = [arg for arg in extra if arg != "--"]
 
     with LOCK.open("w") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            print("Waiting for another Shepherd build to finish...", flush=True)
-            fcntl.flock(lock, fcntl.LOCK_EX)
+        wait(lock, "build")
         status = build(args.target, args.verbose)
     if status or args.build_only:
         return status
+    if HEAVY.search(args.target) and args.filter in (None, "", ".*"):
+        with SUITE_LOCK.open("w") as lock:
+            wait(lock, "full integration or preview suite")
+            return run(args.target, args.filter, extra, args.verbose)
     return run(args.target, args.filter, extra, args.verbose)
+
+
+def wait(lock, what):
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"Waiting for another Shepherd {what} to finish...", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
 
 
 if __name__ == "__main__":
