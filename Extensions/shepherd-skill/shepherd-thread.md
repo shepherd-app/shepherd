@@ -32,7 +32,8 @@ tails the user should see; use `bash` for one-off commands. Close the ones you o
 
 ## Asking and telling the user
 
-- `ask_user`: when you're blocked on the user's decision. One short question (300 bytes), optional details (1,600) and up
+- `ask_user`: whenever your next step depends on the user's decision, even at the end of your work, instead of a
+  question in your reply. One short question (300 bytes), optional details (1,600, for background and tradeoffs) and up
   to 6 options; the user can still answer in their own words. It waits.
 - `notify`: a system notification, for a result or condition the user asked to hear about.
 

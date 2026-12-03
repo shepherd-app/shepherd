@@ -29,20 +29,21 @@ export default function shepherdAsk(pi: ExtensionAPI) {
     name: "ask_user",
     label: "Ask the user",
     description:
-      "Ask the person using this thread a question and wait for their answer. Use it when you are blocked on a " +
-      "decision that is theirs; do not guess. Give options when the question has a few possible answers (they can " +
-      "still answer in their own words); omit them for free text. One question per call.",
+      "Ask the person using this thread a question and wait for their answer. Use it whenever your next step " +
+      "depends on a decision that is theirs, even at the end of your work, rather than ending your reply with the " +
+      "question; do not guess. Give options when the question has a few possible answers (they can still answer " +
+      "in their own words), with their tradeoffs in details; omit them for free text. One question per call.",
     promptSnippet: "Ask the person a question and wait for the answer",
     parameters: Type.Object({
       question: Type.String({ minLength: 1, maxLength: MAX_QUESTION_BYTES, description: "One short sentence: the decision you need." }),
-      details: Type.Optional(Type.String({ maxLength: MAX_DETAILS_BYTES, description: "Background needed to decide, a few sentences, shown folded under the question." })),
+      details: Type.Optional(Type.String({ maxLength: MAX_DETAILS_BYTES, description: "Background needed to decide, including each option's tradeoff, a few sentences, shown folded under the question." })),
       options: Type.Optional(Type.Array(Type.String({ minLength: 1, maxLength: MAX_OPTION_BYTES }), {
         minItems: 1, maxItems: MAX_OPTIONS, description: "A few possible answers, when it has them.",
       })),
       pictures: Type.Optional(Type.Array(Type.String(), {
         description: "Per option (\"\" if none): \"<design>/<board>.dc.html@x,y,w,h\" (crop optional, CSS px) or image path; options then \"Name: description\"",
       })),
-      recommended: Type.Optional(Type.String()),
+      recommended: Type.Optional(Type.String({ description: "The option you recommend." })),
       short: Type.Optional(Type.String({ maxLength: MAX_SHORT, description: "What you need in 1-3 words, shown beside the thread while you wait." })),
     }, { additionalProperties: false }),
     async execute(_id, params, signal, _update, ctx) {
