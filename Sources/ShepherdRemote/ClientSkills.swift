@@ -76,6 +76,23 @@ public struct SkillRow: Identifiable, Equatable, Sendable {
     public var name: String { skill.name }
 }
 
+/// Installed skills from one repository (`repo`), or the ones from none (nil: Local).
+public struct SkillGroup: Identifiable, Equatable, Sendable {
+    public var repo: String?
+    public var rows: [SkillRow]
+    /// Whether the list draws the group's header: only when the installed skills come from more
+    /// than one place, so a list of one source looks as it always did.
+    public var isTitled: Bool
+
+    public init(repo: String?, rows: [SkillRow], isTitled: Bool) {
+        self.repo = repo
+        self.rows = rows
+        self.isTitled = isTitled
+    }
+
+    public var id: String { repo ?? "" }
+}
+
 /// A skill pi loads from outside Shepherd's folder, as the list draws it: read-only.
 public struct PiSkillRow: Identifiable, Equatable, Sendable {
     public var skill: PiSkill
@@ -239,6 +256,20 @@ public final class ClientSkills {
             case .updates: guard row.skill.update != nil else { return false }
             }
             return words.isEmpty || row.name.lowercased().contains(words) || row.skill.summary.lowercased().contains(words)
+                || (row.skill.source?.repo ?? "").lowercased().contains(words)
+        }
+    }
+
+    /// The rows `filter` and `query` keep, by repository A–Z, then the ones from none. A group
+    /// with no row left is dropped; whether groups are titled depends on every installed skill,
+    /// so filtering never makes the headers come and go.
+    public func groups(in hosts: [SkillsHost], filter: Filter, query: String = "") -> [SkillGroup] {
+        let titled = Set(rows(in: hosts).map(\.skill.source?.repo)).count > 1
+        let kept = rows(in: hosts, filter: filter, query: query)
+        let byRepo = Dictionary(grouping: kept, by: \.skill.source?.repo)
+        let repos = byRepo.keys.compactMap { $0 }.sorted { $0.lowercased() < $1.lowercased() }
+        return (repos + (byRepo[nil] == nil ? [] : [nil])).map {
+            SkillGroup(repo: $0, rows: byRepo[$0] ?? [], isTitled: titled)
         }
     }
 

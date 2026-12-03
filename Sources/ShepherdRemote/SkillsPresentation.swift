@@ -27,6 +27,17 @@ public enum SkillsPresentation {
         skill.source?.repo ?? (skill.copiedFrom != nil ? "From your pi" : recordsUnavailable ? "Source unavailable" : "Local")
     }
 
+    /// An installed group's header: its repository, or Local for the skills from none (Source
+    /// unavailable while the records that would say otherwise can't be read).
+    public static func groupTitle(_ group: SkillGroup, recordsUnavailable: Bool = false) -> String {
+        group.repo ?? (recordsUnavailable ? "Source unavailable" : "Local")
+    }
+
+    /// "1 skill", "5 skills".
+    public static func skillCount(_ count: Int) -> String {
+        count == 1 ? "1 skill" : "\(count) skills"
+    }
+
     /// A skill with no repository, in its Source tooltip and its detail: where it came from, and
     /// that it never updates on its own (unless the records that would say otherwise can't be read).
     public static func unmanagedNote(_ skill: InstalledSkill, recordsUnavailable: Bool = false) -> String {

@@ -119,17 +119,25 @@ private struct InstalledSkills: View {
                 if rows.isEmpty {
                     SettingsFootnote("No skills yet. Search skills.sh above, or add a repository with +.")
                 } else {
-                    LazyVStack(spacing: 0) {
-                        ForEach(Array(rows.enumerated()), id: \.element.id) { index, row in
-                            SkillListRow(row: row, first: index == 0) {
-                                open(row.name)
-                            } toggle: { on in
-                                model.setOn(row.name, on, in: hosts)
-                            }
-                            .equatable()
+                    // A caption and card per repository (MobileSkillsGrouped) when they come from more than one.
+                    let recordsUnavailable = model.recordsProblem(in: hosts) != nil
+                    ForEach(model.groups(in: hosts, filter: .all)) { group in
+                        if group.isTitled {
+                            SettingsCaption("\(SkillsPresentation.groupTitle(group, recordsUnavailable: recordsUnavailable)) · \(group.rows.count)")
+                                .padding(.top, SH.Space.s)
                         }
+                        LazyVStack(spacing: 0) {
+                            ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, row in
+                                SkillListRow(row: row, first: index == 0) {
+                                    open(row.name)
+                                } toggle: { on in
+                                    model.setOn(row.name, on, in: hosts)
+                                }
+                                .equatable()
+                            }
+                        }
+                        .shCard(radius: MobileLayout.settingsCardRadius, lift: true)
                     }
-                    .shCard(radius: MobileLayout.settingsCardRadius, lift: true)
                 }
             }
             .shAnimation(.list, value: rows.map(\.id))

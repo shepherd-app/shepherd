@@ -295,6 +295,39 @@ struct ClientSkillsTests {
         #expect(SkillsPresentation.settingsValue(model.rows(in: hosts)) == "3 · 1 update")
     }
 
+    /// Installed skills group by repository A–Z, then the ones from none; filters drop empty groups
+    /// but never the headers, and a list from one source draws none.
+    @Test func installedSkillsGroupByRepositoryThenLocal() async {
+        let kit = SkillSource(repo: "northwind/agent-kit", path: "skills/nk-check", commit: "a")
+        let first = FakeSkillsClient([
+            Self.skill("ponytail"),
+            Self.skill("nk-mode", on: false, source: kit),
+            Self.skill("pdf", source: Self.anthropic, update: SkillUpdate(commit: "new", filesChanged: 1)),
+            Self.skill("nk-check", source: kit),
+        ])
+        let hosts = [Self.host("This Mac", first)]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        let all = model.groups(in: hosts, filter: .all)
+        #expect(all.map(\.repo) == ["anthropics/skills", "northwind/agent-kit", nil])
+        #expect(all.map { $0.rows.map(\.name) } == [["pdf"], ["nk-check", "nk-mode"], ["ponytail"]])
+        #expect(all.allSatisfy { $0.isTitled })
+        #expect(all.map { SkillsPresentation.groupTitle($0) } == ["anthropics/skills", "northwind/agent-kit", "Local"])
+        #expect(SkillsPresentation.groupTitle(all[2], recordsUnavailable: true) == "Source unavailable")
+        #expect(all.map { SkillsPresentation.skillCount($0.rows.count) } == ["1 skill", "2 skills", "1 skill"])
+
+        let updates = model.groups(in: hosts, filter: .updates)
+        #expect(updates.map(\.repo) == ["anthropics/skills"] && updates[0].isTitled)
+        #expect(model.groups(in: hosts, filter: .on).map { $0.rows.map(\.name) } == [["pdf"], ["nk-check"], ["ponytail"]])
+        // A repository's name finds its skills.
+        #expect(model.groups(in: hosts, filter: .all, query: "agent-kit").map(\.repo) == ["northwind/agent-kit"])
+
+        let local = [Self.host("This Mac", FakeSkillsClient([Self.skill("grilling"), Self.skill("ponytail")]))]
+        await model.refresh(local)
+        let one = model.groups(in: local, filter: .all)
+        #expect(one.count == 1 && one[0].repo == nil && !one[0].isTitled)
+    }
+
     @Test func autoUpdateAndChecksGoToTheEditedHost() async {
         let first = FakeSkillsClient([Self.skill("pdf")])
         let hosts = [Self.host("This Mac", first)]
