@@ -1,0 +1,59 @@
+import Foundation
+import Testing
+import ShepherdProtocol
+@testable import ShepherdRemote
+
+/// The question dock's pictures (`NativeQuestionPictures`) fetched through the thread's images: a fetch the thread's images stop
+/// under the dock is asked for again, so the picture doesn't stay on "Drawing…"; one the dock itself stops is not.
+@MainActor
+@Suite("Question pictures", .timeLimit(.minutes(1)))
+struct NativeQuestionPicturesTests {
+    typealias Images = NativeThreadImagesTests
+
+    static let id = "q:q|0|x"
+    static let png = Images.image(side: 100)
+
+    static func prompt() -> NativeQuestionPrompt {
+        NativeQuestionPrompt(dialog: NativeThreadDialog(id: "q", kind: .input, title: "Which?", options: ["A", "B"], placeholder: "Say anything",
+                                                        pictures: [NativeQuestionPicture(option: 1, imageID: id, width: 100, height: 100,
+                                                                                         byteCount: png.count)]))
+    }
+
+    static func isDrawn(_ picture: NativeQuestionPictures.Picture?) -> Bool {
+        if case .drawn? = picture { return true }
+        return false
+    }
+
+    @Test func aFetchTheThreadsImagesStopIsAskedForAgain() async throws {
+        let host = Images.Host([Self.id: Self.png]), gate = Images.Gate()
+        host.gate = gate
+        let images = Images.store(host)
+        let pictures = NativeQuestionPictures()
+        let prompt = Self.prompt()
+        defer { pictures.cancel(); gate.releaseAll(); images.cancelAll() }
+        pictures.load(prompt, from: images)
+        try await Images.registered("the first fetch is held") { host.active == 1 }
+        // What a new session, or the thread letting go of its pieces, does while the question is open.
+        images.cancelAll()
+        try await Images.registered("the dock asked again") { images.started == 2 }
+        gate.releaseAll()
+        try await Images.registered("the picture is drawn") { Self.isDrawn(pictures.picture(prompt.options[0])) }
+    }
+
+    @Test func aFetchTheDockStopsIsNotAskedForAgain() async throws {
+        let host = Images.Host([Self.id: Self.png]), gate = Images.Gate()
+        host.gate = gate
+        let images = Images.store(host)
+        let pictures = NativeQuestionPictures()
+        let prompt = Self.prompt()
+        defer { gate.releaseAll(); images.cancelAll() }
+        pictures.load(prompt, from: images)
+        try await Images.registered("the first fetch is held") { host.active == 1 }
+        // The dock left the screen.
+        pictures.cancel()
+        try await Images.registered("the fetch let go") { images.inFlight == 0 }
+        for _ in 0..<100 { await Task.yield() }
+        #expect(images.started == 1, "nothing asked again for a dock that is gone")
+        #expect(!Self.isDrawn(pictures.picture(prompt.options[0])))
+    }
+}
