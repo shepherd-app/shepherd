@@ -44,6 +44,18 @@ class SentrySymbolsTests(unittest.TestCase):
                     uploader.upload(directory, environment)
             run.assert_not_called()
 
+    def test_a_failure_says_why_without_credentials(self):
+        environment = {"SENTRY_AUTH_TOKEN": "sntrys_secret", "SHEPHERD_SENTRY_DSN": "https://key@example.invalid/1"}
+        error = uploader.subprocess.CalledProcessError(
+            1, ["sentry-cli"], output=b"",
+            stderr=b"error: API request failed\n  caused by: token sntrys_secret is invalid\n")
+        reason = uploader.failure_reason(error, environment)
+        self.assertIn("sentry-cli exited 1", reason)
+        self.assertIn("API request failed", reason)
+        self.assertNotIn("sntrys_secret", reason)
+        self.assertIn("RuntimeError: Sentry CLI checksum mismatch",
+                      uploader.failure_reason(RuntimeError("Sentry CLI checksum mismatch"), environment))
+
     def test_public_configuration_and_private_upload_credentials_stay_separate(self):
         plist = (ROOT / "App/Info.plist").read_text()
         build = (ROOT / ".github/workflows/release-build.yml").read_text()
