@@ -558,7 +558,7 @@ final class ForgeStore {
             if let error = section.error {
                 // Unread, not empty: "Nothing waiting" would be a guess.
                 if !id.loadsOnDemand { anyDefault = true } else if emptyAt == nil { emptyAt = items.count }
-                items.append(.header(id: id.rawValue, title: ForgePresentation.title(section, kind: kind), count: 0,
+                items.append(.header(id: id.rawValue, title: ForgePresentation.title(section, kind: kind), count: nil,
                                      section: id.loadsOnDemand ? id : nil))
                 items.append(.failed(id, message: error.message, loading: loading.contains(id)))
                 continue
@@ -588,7 +588,7 @@ struct ForgeNotice: Equatable {
 /// One element of the destination's sidebar list.
 enum ForgeListItem: Identifiable, Equatable {
     /// A section's caption and count; `section` is set for one that loads on demand (it folds).
-    case header(id: String, title: String, count: Int, section: ForgeSectionID? = nil)
+    case header(id: String, title: String, count: Int?, section: ForgeSectionID? = nil)
     case row(ForgeRow)
     /// A section that loads on demand, folded: "Needs my team's review ›".
     case more(ForgeSectionID, title: String, loading: Bool)

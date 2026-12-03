@@ -289,7 +289,7 @@ private struct ForgeListBody: View {
 
     private func header(_ section: ForgeSectionRows, symbol: String?) -> some View {
         HStack(spacing: SH.Space.s) {
-            ReviewSectionHead(title: section.title, count: section.loaded ? "\(section.rows.count)" : nil)
+            ReviewSectionHead(title: section.title, count: section.loaded && section.error == nil ? "\(section.rows.count)" : nil)
             if let symbol {
                 Image(systemName: symbol).font(.shSans(MobileLayout.touchDetailFont, .medium)).foregroundStyle(Color.sh.textTertiary)
                     .accessibilityHidden(true)
