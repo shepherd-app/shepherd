@@ -330,6 +330,9 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     /// The files that host reads hooks from, and the Claude Code and Codex readers.
     case hookSources
     case experiments
+    /// Experiments ▸ Dictation on this device: the switch, the speech model (Parakeet's download) and the vocabulary.
+    /// Pressing the mic before Parakeet is here opens it.
+    case dictation
     /// General: what to send, to which device, and from which hosts. Named for what it was; the
     /// thread menu's link to background alerts opens it.
     case notifications

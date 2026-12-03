@@ -116,6 +116,7 @@ public struct MessageSpec: Hashable, Sendable {
         .logicalProjectRuntime: MessageSpec(.authenticated),
         .instructions: MessageSpec(.authenticated),
         .suggestions: MessageSpec(.authenticated),
+        .dictation: MessageSpec(.authenticated, requires: .offered(.dictationVocabulary, "Update Shepherd on the host to share dictation's vocabulary.")),
         .hostSettings: MessageSpec(.authenticated, requires: .offered(.hostSettings, "The host does not take this request.")),
         .hostInventory: MessageSpec(.authenticated),
         .hostUpdate: MessageSpec(.authenticated),

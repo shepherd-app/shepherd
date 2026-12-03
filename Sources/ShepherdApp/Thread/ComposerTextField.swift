@@ -3,6 +3,7 @@ import SwiftUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
+import ShepherdSpeech
 
 /// The three image-capable composers own their field editor. SwiftUI's plain field editor
 /// consumes native Paste before `onPasteCommand` can receive an image. Keep AppKit's editing,
@@ -17,6 +18,8 @@ struct ComposerTextField: NSViewRepresentable {
     var lineSpacing: CGFloat = 0
     /// The words' size: `body`, or New thread's larger 15pt (the boards' hero `.ta`).
     var size: CGFloat = SHTextStyle.body.size
+    /// While dictation listens: the words still settling (drawn `textTertiary`) and where the caret stays.
+    var dictation: Dictation?
     private var keys: [KeyEquivalent: (Press) -> KeyPress.Result] = [:]
     private var referencePaste: (([DesignReference]) -> Void)?
     @Environment(\.isEnabled) private var enabled
@@ -46,6 +49,16 @@ struct ComposerTextField: NSViewRepresentable {
         self.focus = focus
         self.attach = attach
         self.lineSpacing = lineSpacing
+    }
+
+    /// Dictation's words in the draft (`DictationInsertion`), in UTF-16 offsets of the draft.
+    typealias Dictation = DictationDisplay
+
+    /// Shows dictation's settling words lighter and keeps the caret after the heard words.
+    func dictating(_ dictation: Dictation?) -> Self {
+        var copy = self
+        copy.dictation = dictation
+        return copy
     }
 
     func onComposerKey(_ key: KeyEquivalent, perform: @escaping (Press) -> KeyPress.Result) -> Self {
@@ -155,6 +168,11 @@ struct ComposerTextField: NSViewRepresentable {
         if !replaced, let range = caret?.range {
             let native = field.editorRange(range)
             if field.currentEditor() != nil, field.editor.selectedRange() != native { field.editor.setSelectedRange(native) }
+        }
+        if let dictation {
+            field.showDictation(dictation)
+        } else if field.dictationShown {
+            field.showDictation(nil)
         }
         if field.wantsFocus != focus.wrappedValue {
             field.wantsFocus = focus.wrappedValue
@@ -394,6 +412,37 @@ struct ComposerTextField: NSViewRepresentable {
             showsChips = true
             attributedStringValue = chips
             if currentEditor() != nil { editor.textStorage?.setAttributedString(chips) }
+        }
+
+        /// Whether dictation's colors are on the words.
+        private(set) var dictationShown = false
+
+        /// Colors the settling words `textTertiary` and the rest as they are, and puts the caret after the heard words;
+        /// nil puts every word back in its own color.
+        func showDictation(_ dictation: ComposerTextField.Dictation?) {
+            dictationShown = dictation != nil
+            let primary = textColor ?? .textColor
+            let settling = appliedStyle.map { NSColor($0.placeholderColor) } ?? .tertiaryLabelColor
+            let target: NSMutableAttributedString
+            if currentEditor() != nil, let storage = editor.textStorage {
+                target = storage
+            } else {
+                target = NSMutableAttributedString(attributedString: attributedStringValue)
+            }
+            let whole = NSRange(location: 0, length: target.length)
+            target.addAttribute(.foregroundColor, value: primary, range: whole)
+            if let range = dictation?.settling {
+                let shown = editorRange(range)
+                if NSMaxRange(shown) <= target.length { target.addAttribute(.foregroundColor, value: settling, range: shown) }
+            }
+            if currentEditor() != nil {
+                if let caret = dictation?.caret {
+                    let at = editorRange(NSRange(location: caret, length: 0))
+                    if NSMaxRange(at) <= target.length, editor.selectedRange() != at { editor.setSelectedRange(at) }
+                }
+            } else {
+                attributedStringValue = target
+            }
         }
 
         override func viewDidUnhide() { super.viewDidUnhide(); applyStyle() }

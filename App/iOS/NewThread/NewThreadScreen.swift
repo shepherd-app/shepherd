@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdCore
 import ShepherdRemote
+import ShepherdSpeech
 
 /// New thread (MobileNewThread, DuoClosedNewThread, iPadNewThread boards): Cancel, the title and Send in the bar, then one raised
 /// card holding the prompt and, under it, one row: Attach, "repo on host" and the model with its thinking level. Under the card,
@@ -69,6 +70,11 @@ private struct NewThreadForm: View {
     @State private var rowWidth: CGFloat = .infinity
     /// Popovers widen with the text size, so a host's name still fits at accessibility sizes.
     @ScaledMetric(relativeTo: .body) private var popoverWidth = MobileLayout.newThreadPopoverWidth
+    /// New thread's prompt as dictation's: the words go at the end of the prompt (its field reports no caret).
+    @State private var dictationCaret = DictationCaret()
+    /// The prompt's selection, so dictation's words go in at the cursor.
+    @State private var promptSelection: TextSelection?
+    private static let dictationKey = "newThread"
 
     var body: some View {
         ScrollView {
@@ -110,16 +116,25 @@ private struct NewThreadForm: View {
         }
         .shAnimation(.disclosure, value: model.attachments.count)
         .shAnimation(.content, value: model.errorText)
+        .onDisappear { MobileDictation.shared.leave(Self.dictationKey) }
     }
 
     private var promptField: some View {
-        TextField("What should the agent do?", text: $model.prompt, axis: .vertical)
+        TextField("What should the agent do?", text: $model.prompt, selection: $promptSelection, axis: .vertical)
             .font(.shSans(MobileLayout.newThreadPromptSize))
             .lineSpacing(SH.Space.xs)
             .foregroundStyle(Color.sh.textPrimary)
             .focused($promptFocused)
             .accessibilityLabel("Prompt")
             .frame(maxWidth: .infinity, alignment: .leading)
+            .onChange(of: promptSelection) { _, selection in dictationCaret.range = Self.range(selection, in: model.prompt) }
+    }
+
+    /// A text field's selection as UTF-16 offsets of `text`; nil when there is none or it no longer fits the text.
+    static func range(_ selection: TextSelection?, in text: String) -> NSRange? {
+        guard let selection, case .selection(let range) = selection.indices,
+              range.lowerBound >= text.startIndex, range.upperBound <= text.endIndex else { return nil }
+        return NSRange(range, in: text)
     }
 
     /// The raised card (the boards' `.gt-field`): images waiting to go, the prompt (a tap anywhere above the row types), the row.
@@ -131,7 +146,21 @@ private struct NewThreadForm: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .contentShape(Rectangle())
                 .onTapGesture { promptFocused = true }
-            row.padding(.top, SH.Space.l)
+            if let live = dictationLive {
+                // Listening (DictationAPhone's line): the dot, the waveform and the time, then × and ✓.
+                HStack(spacing: SH.Space.l) {
+                    DictationListeningRow(live: live)
+                    HStack(spacing: SH.Space.s) {
+                        Button { MobileDictation.shared.cancel() } label: { Image(systemName: "xmark").font(.sh(.ui, weight: .semibold)) }
+                            .buttonStyle(.shIcon(bordered: true, size: SHComposerMetrics.actionSize, round: true, exact: true))
+                            .accessibilityLabel("Cancel dictation")
+                        SHDictationButton(listening: true) { MobileDictation.shared.stop() }
+                    }
+                }
+                .padding(.top, SH.Space.l)
+            } else {
+                row.padding(.top, SH.Space.l)
+            }
         }
         .padding(EdgeInsets(top: SH.Space.xl, leading: SH.Space.xl, bottom: SH.Space.m, trailing: SH.Space.xl))
         .frame(maxWidth: .infinity, minHeight: MobileLayout.newThreadCardHeight, alignment: .topLeading)
@@ -159,7 +188,22 @@ private struct NewThreadForm: View {
             workplace(stacked: stacked)
             if !stacked { Spacer(minLength: SH.Space.s) }
             modelChip
+            if MobileDictation.shared.enabled {
+                SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer) }
+            }
         }
+    }
+
+    // MARK: Dictation
+
+    private var dictationLive: DictationLive? {
+        MobileDictation.shared.enabled ? MobileDictation.shared.live(for: Self.dictationKey) : nil
+    }
+
+    private var dictationComposer: DictationComposer {
+        let model = model, caret = dictationCaret
+        return DictationComposer(id: Self.dictationKey, read: { model.prompt }, write: { model.prompt = $0 }, selection: { caret.range },
+                                 send: { if model.canSend { model.start() } }, host: model.host?.id.uuidString)
     }
 
     /// "shepherd on Studio ⌄". On iPhone one button opens Where it runs; on iPad the repo and the host each open a popover.

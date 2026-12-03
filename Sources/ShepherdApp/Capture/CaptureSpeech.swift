@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdSpeech
 
 // What was said during a capture, as the key frames, the agent's text and the viewer use it
 // (docs/plans/screen-capture.md › Transcription). Pure: the words come from `SpeechToTextEngine`.

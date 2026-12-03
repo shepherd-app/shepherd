@@ -1,4 +1,5 @@
 import ShepherdRemote
+import ShepherdSpeech
 import ShepherdUI
 import SwiftUI
 import UIKit
@@ -15,12 +16,18 @@ struct ComposerTextView: View {
     let label: String
     /// Takes the images pasted into the field; nil where the thread takes none.
     var pasteImages: (([NSItemProvider]) -> Void)?
+    /// While dictation listens: the settling words (drawn `textTertiary`) and the caret after the heard words.
+    var dictation: DictationDisplay? = nil
+    /// Where the caret is, for dictation to put the words there.
+    var caret: DictationCaret? = nil
+    /// A hardware keyboard's key going down or up (iPad's hold-to-talk key); true when it was taken.
+    var presses: ((UIKeyboardHIDUsage, Bool) -> Bool)? = nil
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         Field(text: $text, focused: $focused, font: .sh(style, category: UIContentSizeCategory(dynamicTypeSize)),
-              dark: colorScheme == .dark, label: label, pasteImages: pasteImages)
+              dark: colorScheme == .dark, label: label, pasteImages: pasteImages, dictation: dictation, caret: caret, presses: presses)
             .overlay(alignment: .topLeading) {
                 if text.isEmpty {
                     Text(placeholder).font(.sh(style)).foregroundStyle(Color.sh.textTertiary)
@@ -36,6 +43,9 @@ struct ComposerTextView: View {
         let dark: Bool
         let label: String
         let pasteImages: (([NSItemProvider]) -> Void)?
+        let dictation: DictationDisplay?
+        let caret: DictationCaret?
+        let presses: ((UIKeyboardHIDUsage, Bool) -> Bool)?
 
         func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -54,6 +64,7 @@ struct ComposerTextView: View {
             let coordinator = context.coordinator
             coordinator.parent = self
             view.pasteImages = pasteImages
+            view.presses = presses
             view.tintColor = UIColor(Color.sh.lantern)
             view.accessibilityLabel = label
             let restyled = coordinator.drawn != Drawn(font: font, dark: dark)
@@ -70,6 +81,7 @@ struct ComposerTextView: View {
                 coordinator.revision += 1
                 view.invalidateIntrinsicContentSize()
             }
+            if dictation != nil || coordinator.dictationShown { showDictation(view, coordinator: coordinator) }
             view.typingAttributes = coordinator.attributes
             // First responder follows `focused` after this update, never during it.
             if focused != view.isFirstResponder {
@@ -78,6 +90,23 @@ struct ComposerTextView: View {
                     if focused { view.becomeFirstResponder() } else { view.resignFirstResponder() }
                 }
             }
+        }
+
+        /// Colors the settling words `textTertiary` (the rest as they are) and keeps the caret after the heard words; with
+        /// dictation over, every word goes back to its own color.
+        private func showDictation(_ view: ComposerPasteTextView, coordinator: Coordinator) {
+            coordinator.dictationShown = dictation != nil
+            guard !text.contains(ComposerSkillToken.prefix) else { return }
+            let shown = NSMutableAttributedString(attributedString: view.attributedText)
+            let whole = NSRange(location: 0, length: shown.length)
+            shown.addAttribute(.foregroundColor, value: UIColor(Color.sh.textPrimary), range: whole)
+            if let range = dictation?.settling, NSMaxRange(range) <= shown.length {
+                shown.addAttribute(.foregroundColor, value: UIColor(Color.sh.textTertiary), range: range)
+            }
+            coordinator.updating = true
+            view.attributedText = shown
+            if let caret = dictation?.caret, caret <= shown.length { view.selectedRange = NSRange(location: caret, length: 0) }
+            coordinator.updating = false
         }
 
         /// A layout pass asks for the field's size several times per edit: at its width, and at no width limit, where a stack
@@ -124,6 +153,8 @@ struct ComposerTextView: View {
             /// Bumped by every change to the words the field holds, by the reader's edits and by code's.
             var revision = 0
             var fits = SHComposerFitCache<Fit, Fit.Answer>()
+            /// Dictation's colors are on the words.
+            var dictationShown = false
             init(_ parent: Field) { self.parent = parent }
 
             var attributes: [NSAttributedString.Key: Any] {
@@ -137,6 +168,7 @@ struct ComposerTextView: View {
             }
 
             func textViewDidChangeSelection(_ view: UITextView) {
+                parent.caret?.range = view.selectedRange
                 // Words typed after a chip are words, not another chip.
                 if !updating, view.markedTextRange == nil { view.typingAttributes = attributes }
             }

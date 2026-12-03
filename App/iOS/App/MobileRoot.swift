@@ -1,4 +1,5 @@
 import SwiftUI
+import ShepherdSpeech
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
@@ -69,6 +70,15 @@ struct MobileRoot: View {
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
+            // Dictation (Settings ▸ Experiments ▸ Dictation): the mic before Parakeet is here opens its page in the window in
+            // front; a window leaving the foreground stops listening and lets the model's memory go.
+            if phase == .active {
+                MobileDictation.shared.openSettings = { [navigator] in navigator.open(.settings(.dictation)) }
+                MobileDictation.shared.driver.followLanguage()
+            } else if phase == .background {
+                MobileDictation.shared.interrupt()
+                Task { await ParakeetEngine.unloadModels() }
+            }
             // The first phase can arrive before onAppear: the window counts only once registered.
             app.windows.register(window, navigator: navigator)
             app.windows.setPhase(window.id, phase, hosts: app.hosts)

@@ -732,6 +732,8 @@ public final class SessionServer: @unchecked Sendable {
     /// `instructions/`): remote clients read and save them through the server, and the Mac's
     /// Settings page through this store directly.
     public let instructions: InstructionsStore
+    /// Dictation's vocabulary, shared with every client of this host (`RemoteRequest.dictation`).
+    public let dictationVocabulary: DictationVocabularyStore
     /// Settings ▸ Experiments ▸ Suggested instructions on this host (`instructions/suggestions.json`):
     /// agents suggest through the extension socket, remote clients act through the server, and
     /// the Mac's Settings page through this store directly.
@@ -1546,6 +1548,7 @@ public final class SessionServer: @unchecked Sendable {
                                                      source: triggerSource ?? .gh())
         let instructions = InstructionsStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("instructions", isDirectory: true))
         self.instructions = instructions
+        self.dictationVocabulary = DictationVocabularyStore(url: stateURL.deletingLastPathComponent().appendingPathComponent("dictation-vocabulary.json"))
         self.suggestions = SuggestionsStore(url: instructions.directory.appendingPathComponent("suggestions.json"), instructions: instructions)
         let skillsState = stateURL.deletingLastPathComponent().appendingPathComponent("skills", isDirectory: true)
         let imports = YourPiImport(home: pi.files, yourPi: nil, userHome: pi.userHome,
@@ -3733,6 +3736,7 @@ public final class SessionServer: @unchecked Sendable {
         .skills: { _, input in switch input.request { case .skills(let id, let request): input.remoteSkills(id, request); default: break } },
         .hooks: { _, input in switch input.request { case .hooks(let id, let request): input.remoteHooks(id, request); default: break } },
         .apps: { _, input in switch input.request { case .apps(let id, let request): input.remoteApps(id, request); default: break } },
+        .dictation: { $0.remoteDictation($1) },
         // Add new families above this line.
     ]
 
@@ -3769,6 +3773,7 @@ public final class SessionServer: @unchecked Sendable {
             , .skills
             , .hooks
             , .apps
+            , .dictation
             // Add new families above this line.
             : missingRoute()
         case .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
@@ -4831,6 +4836,25 @@ public final class SessionServer: @unchecked Sendable {
             send(.error(id: id, code: "no_such_revision", message: InstructionsStore.StoreError.noSuchRevision.description), to: client)
         } catch {
             send(.error(id: id, code: "write_failed", message: String(describing: error)), to: client)
+        }
+    }
+
+    /// Dictation's vocabulary: read it, or replace it and tell this Mac's apps (each reads it again; other clients read it
+    /// when they next look).
+    private func remoteDictation(_ input: RouteInput) {
+        guard case .dictation(let id, let request) = input.request else { return }
+        switch request {
+        case .fetch:
+            input.send(.dictation(id: id, vocabulary: dictationVocabulary.vocabulary()))
+        case .setWords(let words):
+            do {
+                let before = dictationVocabulary.vocabulary().revision
+                let vocabulary = try dictationVocabulary.setWords(words)
+                if vocabulary.revision != before { pushSettingsChanged(.dictation) }
+                input.send(.dictation(id: id, vocabulary: vocabulary))
+            } catch {
+                input.send(.error(id: id, code: "write_failed", message: "Couldn't save dictation's vocabulary: \(error.localizedDescription)"))
+            }
         }
     }
 

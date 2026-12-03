@@ -1452,5 +1452,5 @@ final class ShepherdViewModel {
 
 /// An Experiments drill-in.
 enum ExperimentsPage: String {
-    case waiting, apps, screenCapture
+    case waiting, apps, screenCapture, dictation
 }

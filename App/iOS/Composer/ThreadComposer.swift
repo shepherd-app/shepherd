@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSpeech
 
 /// The composer slot at the bottom of `ThreadScreen` (thread track): a question in the field's
 /// place while pi asks one (or a subagent's, once its row's Answer is tapped); otherwise the
@@ -44,6 +45,8 @@ struct ThreadComposer: View {
     @State private var narrow = false
     /// The pill is narrower than `MobileLayout.thinkingPillWidth`.
     @State private var compact = false
+    /// Where the field's caret is, for dictation's words.
+    @State private var dictationCaret = DictationCaret()
 
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
 
@@ -92,6 +95,9 @@ struct ThreadComposer: View {
             }
             if let error = state.attachmentError {
                 banner(error, failed: true)
+            }
+            if dictates, let problem = MobileDictation.shared.problems[dictationKey] {
+                banner(problem, failed: true)
             }
             ForEach(store.widgets) { widget in
                 ComposerWidget(title: widget.title, text: widget.text)
@@ -180,7 +186,16 @@ struct ThreadComposer: View {
             do { try await Task.sleep(for: ComposerState.draftSaveDelay) } catch { return }
             state.saveDraft(store)
         }
-        .onDisappear { state.saveDraft(store) }
+        .onDisappear {
+            state.saveDraft(store)
+            MobileDictation.shared.leave(dictationKey)
+        }
+        // iPad keeps a thread mounted behind the one shown: one no longer shown stops listening (its words stay).
+        .onChange(of: detailActive) { _, active in if !active { MobileDictation.shared.leave(dictationKey) } }
+        // This host's shared vocabulary, for the next dictation here (never waited on).
+        .task(id: host?.phase.isConnected == true && dictates) {
+            if let host, host.phase.isConnected, dictates { await MobileDictation.shared.syncVocabulary([host]) }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { state.saveDraft(store) }
         }
@@ -277,10 +292,17 @@ struct ThreadComposer: View {
                                              hostTakesImages: host?.takesImages, offersCommands: offersCommands, decidedByThread: designChat)
         // A narrow column (iPhone Duo's, beside its rail, or beside its side pane) keeps the model's name whole and drops the thinking level
         // (DuoOpenSidePane's "claude-opus"), and gives a typed draft the chip's room.
-        let showsModel = !(narrow && store.hasDraft)
+        // With dictation's mic beside it, a phone-width pill gives a typed draft the chip's room as well (DictationAPhoneInserted).
+        let showsModel = !((narrow || (dictates && compact)) && store.hasDraft)
         // A command draft shows in mono while its list is open (iPadPortrait).
-        let fieldView = field(store: store, state: state, live: live, placeholder: placeholder, command: state.matches != nil)
+        let listening = dictates ? MobileDictation.shared.live(for: dictationKey) : nil
+        let fieldView = field(store: store, state: state, live: live, placeholder: placeholder, command: state.matches != nil,
+                              dictation: listening?.display)
         let trailingView = HStack(spacing: 0) {
+            // DictationAPhoneIdle: the mic inside the field, before the model.
+            if dictates {
+                SHDictationButton(listening: false) { MobileDictation.shared.toggle(dictationComposer(store: store, state: state)) }
+            }
             if showsModel, store.model != nil || store.supportedActions.contains("setModel") {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign).
                 ModelChip(model: store.model, thinking: wide && !compact ? store.thinking.map(NativeThinkingLevel.title) : nil,
@@ -295,7 +317,26 @@ struct ThreadComposer: View {
         }
         let actionView = sendButton(store: store, state: state, live: live)
         Group {
-            if plus.drawn {
+            if let listening {
+                // DictationAPhone: the words over the dot, the waveform and the time; × above ✓.
+                let words = VStack(alignment: .leading, spacing: SH.Space.m) {
+                    fieldView
+                    DictationListeningRow(live: listening)
+                }
+                let controls = DictationTouchControls(cancel: { MobileDictation.shared.cancel() }, insert: { MobileDictation.shared.stop() })
+                    .padding(.vertical, SH.Space.s)
+                // The + stays where it is (DictationAPhone keeps it at the left while listening).
+                if plus.drawn {
+                    SHCapsuleComposer {
+                        AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
+                            if store.draft.isEmpty { store.draft = "/" }
+                            focused = true
+                        } : nil)
+                    } field: { words } trailing: { controls } action: { EmptyView() }
+                } else {
+                    SHCapsuleComposer { words } trailing: { controls } action: { EmptyView() }
+                }
+            } else if plus.drawn {
                 SHCapsuleComposer {
                     AttachButton(state: state, enabled: live, offersImages: plus.offersImages, commands: offersCommands ? {
                         if store.draft.isEmpty { store.draft = "/" }
@@ -317,11 +358,31 @@ struct ThreadComposer: View {
     // MARK: Parts
 
     private func field(store: NativeThreadStore, state: ComposerState, live: Bool, placeholder: String, command: Bool = false,
-                       style: SHTextStyle = .body) -> some View {
+                       style: SHTextStyle = .body, dictation: DictationDisplay? = nil) -> some View {
         @Bindable var bindable = store
         let paste: (([NSItemProvider]) -> Void)? = live && acceptsImages(store) ? { providers in state.attach(providers: providers) } : nil
+        let composer = dictationComposer(store: store, state: state)
         return ComposerTextView(text: $bindable.draft, placeholder: placeholder, focused: $focused, style: command ? .code : style,
-                                label: "Message to agent", pasteImages: paste)
+                                label: "Message to agent", pasteImages: paste, dictation: dictation, caret: dictationCaret,
+                                presses: dictates ? { key, down in MobileDictation.shared.press(key, down: down, in: composer) } : nil)
+    }
+
+    // MARK: Dictation
+
+    /// Dictation's experiment is on here (never a design's chat).
+    private var dictates: Bool { MobileDictation.shared.enabled && !designChat }
+
+    private var dictationKey: String { "\(ref.host.uuidString)/\(ref.agent.rawValue)" }
+
+    /// This composer as dictation's: its draft, its caret, the keyboard, Send, and its host's vocabulary.
+    private func dictationComposer(store: NativeThreadStore, state: ComposerState) -> DictationComposer {
+        let caret = dictationCaret, focus = $focused
+        let send = {
+            guard store.acceptsSend, !store.busy else { return }
+            Self.send(NativeSendChoice.wait.delivery, store: store, state: state)
+        }
+        return DictationComposer(id: dictationKey, read: { store.draft }, write: { store.draft = $0 }, selection: { caret.range },
+                                 focus: { focus.wrappedValue = true }, send: { send() }, host: ref.host.uuidString)
     }
 
     /// The context ring (no ring from a host that reports no context). Its own equatable view:

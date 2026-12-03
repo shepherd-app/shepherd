@@ -166,18 +166,8 @@ public struct SHRadioGroup<Value: Hashable>: View {
                 let on = option.value == selection
                 Button { selection = option.value } label: {
                     HStack(spacing: SH.Space.m) {
-                        ZStack {
-                            Circle().fill(on ? sh.primary : sh.bgRaised)
-                            if on {
-                                Circle().fill(sh.textOnPrimary).frame(width: 6, height: 6)
-                            } else {
-                                Circle().strokeBorder(sh.lineStrong, lineWidth: 1.5)
-                            }
-                        }
-                        .frame(width: 14, height: 14)
-                        // Only the circle animates; the label never moves.
-                        .shComponentAnimation(.content, value: on)
-                        .shFocusRingCircle()
+                        SHRadioCircle(on: on)
+                            .shFocusRingCircle()
                         Text(option.title)
                             .font(.sh(.ui))
                             .foregroundStyle(sh.textPrimary)
@@ -198,6 +188,30 @@ public struct SHRadioGroup<Value: Hashable>: View {
             .pickerStyle(.inline)
             #endif
         }
+    }
+}
+
+/// `SHRadioGroup`'s circle on its own (Controls board): 14pt, off `bgRaised` with a 1.5pt `lineStrong` ring, on the ink fill with a 6pt
+/// center. For a row that is itself the choice (Dictation's speech models), where `SHRadioGroup`'s labels don't fit.
+public struct SHRadioCircle: View {
+    let on: Bool
+
+    public init(on: Bool) { self.on = on }
+
+    public var body: some View {
+        let sh = Color.sh
+        ZStack {
+            Circle().fill(on ? sh.primary : sh.bgRaised)
+            if on {
+                Circle().fill(sh.textOnPrimary).frame(width: 6, height: 6)
+            } else {
+                Circle().strokeBorder(sh.lineStrong, lineWidth: 1.5)
+            }
+        }
+        .frame(width: 14, height: 14)
+        // Only the circle animates; the label never moves.
+        .shComponentAnimation(.content, value: on)
+        .accessibilityHidden(true)
     }
 }
 

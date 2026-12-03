@@ -326,4 +326,9 @@ extension AppLayout {
     static let toolOutputIdealWidth: CGFloat = 860
     static let toolOutputMinHeight: CGFloat = 480
     static let toolOutputIdealHeight: CGFloat = 620
+    /// Settings ▸ Experiments ▸ Dictation (DictationSettingsDownloading): Parakeet's progress bar under its name, and the
+    /// vocabulary's sheet and how tall its list grows before it scrolls.
+    static let dictationProgressWidth: CGFloat = 220
+    static let dictationWordsSheetWidth: CGFloat = 420
+    static let dictationWordsListHeight: CGFloat = 240
 }

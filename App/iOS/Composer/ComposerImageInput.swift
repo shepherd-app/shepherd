@@ -163,6 +163,24 @@ struct ComposerImageDrop: ViewModifier {
 final class ComposerPasteTextView: UITextView {
     /// Set while the thread can take images.
     var pasteImages: (([NSItemProvider]) -> Void)?
+    /// A hardware keyboard's keys, for dictation's hold-to-talk key (iPad): true when a press was taken.
+    var presses: ((UIKeyboardHIDUsage, Bool) -> Bool)?
+
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        let taken = presses.filter { press in press.key.map { self.presses?($0.keyCode, true) ?? false } ?? false }
+        let rest = presses.subtracting(taken)
+        if !rest.isEmpty { super.pressesBegan(rest, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        for press in presses { if let key = press.key { _ = self.presses?(key.keyCode, false) } }
+        super.pressesEnded(presses, with: event)
+    }
+
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        for press in presses { if let key = press.key { _ = self.presses?(key.keyCode, false) } }
+        super.pressesCancelled(presses, with: event)
+    }
 
     private var pastesImages: Bool {
         pasteImages != nil && UIPasteboard.general.hasImages && !UIPasteboard.general.hasStrings

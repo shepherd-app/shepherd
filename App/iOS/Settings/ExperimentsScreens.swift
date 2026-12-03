@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSpeech
 
 // Settings ▸ Experiments on iPhone and iPad (MobileExperiments; home track): features still
 // being tried, each off until turned on. Goals, Projects and the Design tool are per-host
@@ -42,6 +43,18 @@ struct ExperimentsScreen: View {
                         SettingsFootnote(settingsHosts.contains(where: \.isConnected)
                             ? "Your hosts' Shepherd is too old for suggested instructions. Update it to try them here."
                             : "No host is online. Suggested instructions appears once one is back.")
+                    }
+                }
+                // This device's own: dictation listens here, whichever host the thread is on.
+                SettingsSection("On this device") {
+                    SettingsCard {
+                        NavigationLink {
+                            DictationScreen()
+                        } label: {
+                            SettingsRow("Dictation", subtitle: "Talk into the composer, turned into text here",
+                                        trailing: .value(DictationPreferences.shared.settings.enabled ? "On" : "Off"))
+                        }
+                        .buttonStyle(.shRow(radius: 0))
                     }
                 }
                 ForEach(store.experimentHosts) { host in

@@ -33,6 +33,10 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan the code a Shepherd Mac shows to pair this device with it.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Shepherd turns what you say into text in the composer when you dictate. It is transcribed on this device and never leaves it.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Shepherd uses Apple's on-device speech recognition to turn what you say into text in the composer, when you choose Apple Speech for dictation.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsLocalNetworking</key>

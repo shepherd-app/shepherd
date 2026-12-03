@@ -6,6 +6,7 @@ import CoreGraphics
 import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSpeech
 
 /// Settings ▸ Experiments (SettingsExperiments): features still being tried, each off until the
 /// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects and Computer use each
@@ -66,6 +67,8 @@ struct ExperimentsSettings: View {
                 }
             case .screenCapture?:
                 ScreenCaptureSettings(settings: settings, permissions: permissions)
+            case .dictation?:
+                DictationSettingsPage()
             case nil:
                 list
             }
@@ -164,6 +167,8 @@ struct ExperimentsSettings: View {
                 }
                 SettingsDrillRow(title: "Screen capture", subtitle: "Show a thread what you see in any app",
                                  value: settings.screenCaptureEnabled ? "On" : "Off", action: { page = .screenCapture })
+                SettingsDrillRow(title: "Dictation", subtitle: "Talk into the composer, turned into text on this Mac",
+                                 value: DictationPreferences.shared.settings.enabled ? "On" : "Off", action: { page = .dictation })
             }
         }
         .shAnimation(.disclosure, value: model.settings.enabled)
@@ -264,7 +269,7 @@ struct ScreenCaptureSettings: View {
             }
         }
         .task(id: settings.captureLanguage ?? "") {
-            let engine = SpeechToText.engine()
+            let engine = SpeechToText.apple()
             if languages.isEmpty { languages = await engine.languages() }
             model = await engine.modelState(for: settings.captureLocale)
         }
@@ -326,7 +331,7 @@ extension ScreenCaptureSettings {
                         downloading = true
                         let locale = settings.captureLocale
                         Task {
-                            let engine = SpeechToText.engine()
+                            let engine = SpeechToText.apple()
                             try? await engine.downloadModel(for: locale)
                             model = await engine.modelState(for: locale)
                             downloading = false

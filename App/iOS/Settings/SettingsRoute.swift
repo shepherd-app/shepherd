@@ -35,6 +35,7 @@ struct SettingsDestination: View {
         case .hooks: HooksScreen()
         case .hookSources: HookSourcesScreen()
         case .experiments: ExperimentsScreen()
+        case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
         case .diagnostics: DiagnosticsScreen()
         case .suggestion(let id): SuggestionScreen(id: id)

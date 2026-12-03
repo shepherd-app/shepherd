@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import ShepherdUI
+import ShepherdSpeech
 
 /// The app shortcuts a user may rebind (`newAgent` keeps its stored name; it opens the New thread
 /// page). Fixed chords (⌘1–9 Recents,
@@ -49,6 +50,10 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// Answered by the system, not by a window (`CaptureHotkey`): both ⌘ keys by default, or a
     /// chord Carbon registers.
     case screenCapture
+    /// Settings ▸ Experiments ▸ Dictation: a key held alone to talk into the composer, double-pressed to keep
+    /// listening (`DictationKeyGesture`). One of the right-hand modifiers (`KeyChord.holdKey`), never a chord, so it has
+    /// no menu item and nothing in a terminal answers it; only while Shepherd is in front.
+    case dictate
 
     var id: String { rawValue }
 
@@ -89,6 +94,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .saveProjectFile: return "Save Space File"
         case .quitAndStopAgents: return "Quit and Stop Agents"
         case .screenCapture: return "Start or Finish Screen Capture"
+        case .dictate: return "Hold to Talk"
         }
     }
 
@@ -104,7 +110,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
 
     var scope: Scope {
         switch self {
-        case .alternateSend, .cycleThinkingLevel: .composer
+        case .alternateSend, .cycleThinkingLevel, .dictate: .composer
         case .implementInThread, .copyDesignReference, .designJumpBack: .canvas
         case .focusAddressBar, .selectElement, .browserNewTab: .browser
         case .screenCapture: .global
@@ -175,6 +181,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .quitAndStopAgents: return KeyChord(key: "q", command: true, option: true)
         // The user's choice over the boards' ⌥⇧C: both ⌘ keys together.
         case .screenCapture: return .bothCommand
+        case .dictate: return KeyChord(holdKey: .rightCommand)
         }
     }
 }
@@ -249,10 +256,18 @@ struct KeyChord: Codable, Hashable {
     static let bothCommand = KeyChord(key: bothCommandKey, command: true)
     var isBothCommand: Bool { key == Self.bothCommandKey }
 
+    /// A right-hand modifier held alone (Dictation's hold to talk), stored as its name with its modifier set.
+    init(holdKey: DictationHoldKey) {
+        self.init(key: holdKey.rawValue, command: holdKey == .rightCommand, shift: holdKey == .rightShift,
+                  option: holdKey == .rightOption, control: holdKey == .rightControl)
+    }
+    var holdKey: DictationHoldKey? { DictationHoldKey(rawValue: key) }
+
     // MARK: Display (⌃⌥⇧⌘ in Apple's canonical order)
 
     var display: String {
         if isBothCommand { return "⌘ ⌘" }
+        if let holdKey { return holdKey.display }
         var s = ""
         if control { s += "⌃" }
         if option { s += "⌥" }
@@ -489,6 +504,12 @@ final class KeybindingsStore {
         // Both ⌘ keys is Screen capture's alone; its other chords need a key Carbon can register.
         if chord.isBothCommand, action != .screenCapture { return .reservedChord }
         if action == .screenCapture, !chord.isBothCommand, CarbonKeyCode.code(for: chord.key) == nil { return .reservedChord }
+        // Hold to talk is one key held alone, and only it is.
+        if (chord.holdKey != nil) != (action == .dictate) { return .reservedChord }
+        if chord.holdKey != nil {
+            for other in ShortcutAction.allCases where other != action && self.chord(for: other) == chord { return .conflict(other) }
+            return nil
+        }
         guard chord.command || (action == .cycleThinkingLevel && chord == action.defaultChord) else { return .missingCommand }
         if let first = chord.key.first, first.isNumber { return .reservedChord }
         if chord.key == "tab", chord.command, !chord.option && !chord.control { return .reservedChord }

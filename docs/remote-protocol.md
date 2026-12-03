@@ -51,7 +51,7 @@
   `focusThread` (the thread it shows, so phone pushes for it stay quiet, and the pane with its
   keyboard, which `terminal_list` marks focused; cleared when it disconnects), and while it lists `local.threads.v1` the notify tool's banners go to it as an
   `agentNotify` push instead of posting on the host, and a `settingsChanged` push names the
-  Settings page (instructions, suggestions, skills, hooks, slash commands, remote) whose data changed on the
+  Settings page (instructions, suggestions, dictation, skills, hooks, slash commands, remote) whose data changed on the
   host, for the app to read again. `toolFinished` (a thread's finished tool call, for the sidebar's
   activity) and `threadNotice` (a line the host says in a thread, such as an account rotation) go to
   it the same way, as do `automationNotify` (an automation's banner, which the host then doesn't
@@ -299,6 +299,10 @@
   - `suggestions` (`suggestions.v1`): Settings ▸ Experiments ▸ Suggested instructions on the host
     (fetch, configure, add as edited and retargeted, add all, dismiss, undo), answered with the
     experiment's settings and its lines
+  - `dictation` (`dictation.vocabulary.v1`): Settings ▸ Experiments ▸ Dictation's vocabulary, kept by the host in
+    `dictation-vocabulary.json` beside `state.json` and shared with every client (fetch, or replace the list), answered
+    with the normalized list and its revision. A replacement that changes it pushes `settingsChanged(dictation)` to this
+    Mac's app; other clients read it when they next look, and keep their last copy for offline dictation
   - `pushRegistration` / `pushUnregister` (`push.notifications.v1`): an opted-in mobile client
     registers or removes a relay destination over its authenticated device connection. A device can
     hold up to two of the host's 16 registrations. At the same capacity, the single reply for

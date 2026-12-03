@@ -1,4 +1,5 @@
 import CoreGraphics
+import ShepherdSpeech
 import Foundation
 import Testing
 import ShepherdRemote

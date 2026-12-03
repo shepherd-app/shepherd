@@ -6,6 +6,7 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
+import ShepherdSpeech
 
 extension EnvironmentValues {
     /// The app's recent models; offscreen fixtures use their own scratch preferences.
@@ -54,6 +55,8 @@ struct Composer: View, Equatable {
     var queueState: QueueStackState? = nil
     /// Previews: open with the context ring's details showing.
     var contextDetailsOpen = false
+    /// Previews: draw dictation listening as this says, without a microphone.
+    var dictationPreview: DictationLive? = nil
     /// Opens a subagent in the inspector; nil hides the tray (a thread with no inspector). The
     /// composer takes the thread's own closures, never ones built per render, so a revision the
     /// thread adopts leaves the composer alone.
@@ -133,6 +136,12 @@ struct Composer: View, Equatable {
     @State private var keyMonitor = ComposerKeyMonitor()
     /// Holding Send opened its menu: the press that did is not a send.
     @State private var sendHeld = false
+    /// This composer as dictation's target (Settings ▸ Experiments ▸ Dictation): its draft, and while it listens, what it shows.
+    @State private var dictation = DictationTarget()
+    /// Dictation's experiment is on: the card puts its words over the line, with the mic and the hold-to-talk hint.
+    private var dictates: Bool { DictationPreferences.shared.settings.enabled && !designChat }
+    /// What this composer shows of dictation listening, if it is.
+    private var dictationLive: DictationLive? { dictationPreview ?? DictationController.shared.live(for: dictation) }
     /// Motion starts once the thread has caught up since it came on screen: what arrives with
     /// that pull (a widget, a waiting question, the model) is simply there, whether the thread
     /// just opened or an agent switched back to is catching up.
@@ -360,6 +369,7 @@ struct Composer: View, Equatable {
             && lhs.agentName == rhs.agentName && lhs.hasTurns == rhs.hasTurns && lhs.gutter == rhs.gutter
             && lhs.hookDirectory == rhs.hookDirectory && lhs.modelSettingsOpen == rhs.modelSettingsOpen
             && lhs.commandKey == rhs.commandKey && lhs.contextDetailsOpen == rhs.contextDetailsOpen
+            && lhs.dictationPreview === rhs.dictationPreview
             && lhs.inspectedRunID == rhs.inspectedRunID && lhs.designChat == rhs.designChat
             && lhs.hidesNotSignedIn == rhs.hidesNotSignedIn && lhs.projectUpNext == rhs.projectUpNext
             && (lhs.listModels == nil) == (rhs.listModels == nil) && (lhs.jumpToLatest == nil) == (rhs.jumpToLatest == nil)
@@ -559,6 +569,23 @@ struct Composer: View, Equatable {
             if let inputOwner { input.setAvailable(false, for: inputOwner) }
             dismissal.watch(false)
             keyMonitor.watch(false)
+            DictationController.shared.unregister(dictation)
+        }
+        // Dictation talks into this composer while its layout is on screen and no question has the card.
+        .onChange(of: dictates, initial: true) { _, on in
+            guard on else { return DictationController.shared.unregister(dictation) }
+            configureDictation()
+            DictationController.shared.register(dictation)
+        }
+        .onChange(of: active && questionKey == nil, initial: true) { _, available in
+            dictation.active = available
+            if available { dictation.lastActive = Date() }
+            // Off screen, or a question took the card: a run here stops, keeping its words.
+            if !available { DictationController.shared.driver.leave(dictation.id) }
+        }
+        .onChange(of: composing, initial: true) { _, focused in
+            dictation.focused = focused
+            if focused { dictation.lastActive = Date() }
         }
         // Let any deferred AppKit focus release finish before claiming the field (again once a
         // question gives the card back).
@@ -635,6 +662,19 @@ struct Composer: View, Equatable {
                           stopAll: { confirmingStopAll = false; Task { await store.abortAll() } },
                           cancel: { confirmingStopAll = false })
         }
+    }
+
+    /// What dictation reads and writes here: the draft at the caret, the keyboard, Send, and the thread's names.
+    private func configureDictation() {
+        let (store, caret, composing, window) = (store, caret, $composing, keyMonitor)
+        dictation.draft = { store.draft }
+        dictation.setDraft = { store.draft = $0 }
+        dictation.selection = { caret.range }
+        dictation.focus = { composing.wrappedValue = true }
+        dictation.window = { window.window }
+        dictation.threadNames = DictationTarget.threadNames(store)
+        let send = { sendDraft(.primary) }
+        dictation.send = { if store.acceptsSend, !store.busy { send() } }
     }
 
     /// The command center's menu commands; the thread handles the rest.
@@ -793,7 +833,7 @@ struct Composer: View, Equatable {
         // The context details float over the thread without the card taking focus's look.
         let focused = composing || (active && input.dropTargeted) || (menuOpen && menu != .context)
         let catchingUp = catchUp.catchingUp(caughtUpAt: store.catchUp?.chrome, version: store.chromeVersion)
-        return SHComposer(isFocused: focused, layout: .inline, joined: joinsQueue) {
+        return SHComposer(isFocused: focused, layout: dictates ? .split : .inline, joined: joinsQueue) {
             // Up next shares the card, above its line (the boards' `.cmp` with `.qh`), unless a question has taken the card's place.
             if joinsQueue {
                 QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: false,
@@ -829,13 +869,19 @@ struct Composer: View, Equatable {
             }
         } leading: {
             ComposerControls(model: controlsModel, actions: controlsActions, store: store, part: .leading).equatable()
+            if dictates {
+                // DictationAIdle and DictationA: the hint, or while listening the dot, the waveform and the time.
+                ComposerDictationStrip(live: dictationLive, hint: !store.hasDraft && input.attachments.isEmpty && input.capture == nil)
+                // The line's own gaps (`lineGap`) part the words from the controls.
+                Spacer(minLength: 0)
+            }
         } field: {
             ComposerFieldHost(store: store) { field }.shEntrance(.content)
         } controls: {
             ComposerControls(model: controlsModel, actions: controlsActions, store: store,
                              dismissal: dismissal, part: .trailing).equatable()
         }
-        .environment(\.shComposerNotice, input.attachments.error)
+        .environment(\.shComposerNotice, input.attachments.error ?? (dictates ? DictationController.shared.problem(for: dictation) : nil))
         .coordinateSpace(.named(Self.cardSpace))
     }
 
@@ -853,6 +899,7 @@ struct Composer: View, Equatable {
         ComposerTextField(text: $store.draft, caret: caret, placeholder: placeholder,
                           label: "Message the agent", focus: $composing, attach: attach,
                           lineSpacing: max(0, SHTextStyle.body.lineSpacing - 1))
+            .dictating(dictates ? dictationLive?.display : nil)
             .onReferencePaste(designsAvailable ? { references in for reference in references { attachReference(reference) } } : nil)
             .onComposerKey(.return) { press in
                 // ⌘↩ reaches here when a key press brings it; the key monitor usually takes it first.
@@ -986,7 +1033,8 @@ struct Composer: View, Equatable {
             sendRinged: menu == .send, contextOpen: menu == .context,
             actionEnabled: stops ? active && store.supports("abort") : canSend,
             actionHelp: stops ? stopHelp : sendHelp(working: working),
-            hooks: hookPresenter?.indicator(cwd: hookDirectory))
+            hooks: hookPresenter?.indicator(cwd: hookDirectory),
+            dictation: dictates ? (dictationLive != nil) : nil)
     }
 
     /// What the row's controls do. Each reads the store and the composer's own state as it runs,
@@ -1004,7 +1052,8 @@ struct Composer: View, Equatable {
             },
             context: { menu = menu == .context ? nil : .context },
             meterInset: { meterInset = max(0, $0) },
-            hooks: { [hookPresenter, hookDirectory] in hookPresenter?.settings(spaceRoot: hookPresenter?.indicator(cwd: hookDirectory)?.spaceRoot) })
+            hooks: { [hookPresenter, hookDirectory] in hookPresenter?.settings(spaceRoot: hookPresenter?.indicator(cwd: hookDirectory)?.spaceRoot) },
+            dictate: { [dictation] in DictationController.shared.toggle(dictation) })
     }
 
     private var stopHelp: String {
@@ -1401,6 +1450,8 @@ struct ComposerControlsModel: Equatable {
     var actionHelp: String
     /// Hooks run in the thread's space: the hook glyph.
     var hooks: HookIndicator? = nil
+    /// Dictation's mic beside Send, and whether it listens; nil while the experiment is off.
+    var dictation: Bool? = nil
 }
 
 /// What the control row's controls do, kept apart from the model so they never count as a change.
@@ -1414,6 +1465,7 @@ struct ComposerControlsActions {
     var context: () -> Void
     var meterInset: (CGFloat) -> Void
     var hooks: () -> Void = {}
+    var dictate: () -> Void = {}
 }
 
 /// The composer's control row: attach · model settings · worktree, then the context ring and
@@ -1481,6 +1533,11 @@ struct ComposerControls: View, Equatable {
 
     private var meterAndPrimary: some View {
         HStack(spacing: SH.Space.s) {
+            // Dictation's mic (DictationA): after the chips, before the ring and Send.
+            if let listening = model.dictation {
+                SHDictationButton(listening: listening, action: actions.dictate)
+                    .help(listening ? "Stop and insert" : "Dictate (hold \(KeybindingsStore.shared.display(.dictate)))")
+            }
             ContextMeterButton(store: store, expanded: model.contextOpen, toggle: actions.context)
                 .equatable()
                 .background { if let dismissal { ComposerMenuRegion(dismissal: dismissal) } }
