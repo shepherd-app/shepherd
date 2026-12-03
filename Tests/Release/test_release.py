@@ -1100,7 +1100,10 @@ class ContractTests(unittest.TestCase):
                                 "NSSpeechRecognitionUsageDescription": "Shepherd uses Apple's on-device speech recognition to turn what you "
                                                                        "say into text in the composer, when you choose Apple Speech for dictation.",
                                 # Empty unless the TestFlight job supplies the public DSN.
-                                "ShepherdSentryDSN": "$(SHEPHERD_SENTRY_DSN)"})
+                                "ShepherdSentryDSN": "$(SHEPHERD_SENTRY_DSN)",
+                                # The launch screen is the app's background color, so the first frame
+                                # matches the app instead of flashing white (#975).
+                                "UILaunchScreen": {"UIColorName": "LaunchBackground"}})
 
     def test_every_ios_marketing_version_is_one_testflight_accepts(self):
         for block in self.ios_configurations():
