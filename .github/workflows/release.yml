@@ -193,7 +193,7 @@ jobs:
       cancel-in-progress: false
     env:
       TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}
-    steps:
+    steps: &publish-appcasts-steps
       - uses: actions/checkout@v4
       - name: Update appcasts
         env:
@@ -339,6 +339,25 @@ jobs:
           while IFS= read -r old; do
             gh release delete "$old" --cleanup-tag --yes </dev/null
           done < "$RUNNER_TEMP/prune-tags"
+
+  # GitHub sometimes finds no macOS runner for the publisher and drops it after about 15
+  # minutes ("not acquired by Runner of type hosted even after multiple attempts", the job
+  # concluding cancelled), leaving a built release out of the feeds until the next push.
+  # Sparkle's generate_appcast needs macOS, so try once more: the same steps in the same
+  # slot. Publication is a snapshot of every completed release, so running again is safe,
+  # and a publisher replaced in its slot by a newer run's is covered by that one.
+  publish-appcasts-retry:
+    name: publish appcasts (retry)
+    needs: [plan, release, publish-appcasts]
+    if: ${{ !cancelled() && needs.release.result == 'success' && (needs.publish-appcasts.result == 'cancelled' || needs.publish-appcasts.result == 'failure') }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    concurrency:
+      group: appcast-publication
+      cancel-in-progress: false
+    env:
+      TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}
+    steps: *publish-appcasts-steps
 
   # The iOS client, archived unsigned and signed only at export with the team's
   # cloud-managed Apple Distribution certificate: no .p12, no keychain. Signing
