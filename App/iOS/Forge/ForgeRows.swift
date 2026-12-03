@@ -16,9 +16,12 @@ struct ForgeItemKey: Hashable, Codable, Sendable {
 struct ForgeRow: Identifiable, Equatable {
     let key: ForgeItemKey
     let title: String
+    /// "payments #34 · 1h" (IssueSidebarA3).
     let byline: String
+    /// How it stands in words, for VoiceOver ("Changes requested", "In PR").
     let word: String
-    let tone: ForgeTone
+    /// What the row shows at its trailing edge: a dot, the linked pull request, or a word.
+    let mark: ForgeRowMark
 
     var id: String { key.ref.id }
 }
@@ -185,7 +188,7 @@ enum ForgeRows {
     // MARK: Lists
 
     /// `title` names a browse's one section ("Open pull requests"). Across every repository each
-    /// row names its own ("payments #31 · baily · 2h").
+    /// row names its own ("payments #31 · 2h").
     static func list(_ list: ForgeList, host: UUID, hostName: String, title: String? = nil, now: Date = Date()) -> ForgeListModel {
         let everywhere = list.repo == ForgeList.allRepos
         let read = Dictionary(list.sections.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
@@ -195,9 +198,8 @@ enum ForgeRows {
             guard let section = read[id] else {
                 return ForgeSectionRows(id: id, title: ForgePresentation.title(id, kind: list.kind), rows: [], loaded: false)
             }
-            let rows = (section.pullRequests.map { pullRow($0, section: id, host: host, hostName: hostName, now: now) }
-                + section.issues.map { issueRow($0, host: host, now: now) })
-                .map { everywhere ? ForgeRow(key: $0.key, title: $0.title, byline: "\($0.key.ref.repoName) \($0.byline)", word: $0.word, tone: $0.tone) : $0 }
+            let rows = section.pullRequests.map { pullRow($0, section: id, host: host, viewer: list.viewer, showsRepo: everywhere, now: now) }
+                + section.issues.map { issueRow($0, host: host, showsRepo: everywhere, now: now) }
             if id != .closed { count += rows.count }
             return ForgeSectionRows(id: id, title: id == .results ? title ?? ForgePresentation.title(section, kind: list.kind)
                                         : ForgePresentation.title(section, kind: list.kind), rows: rows, loaded: true,
@@ -206,27 +208,21 @@ enum ForgeRows {
         return ForgeListModel(kind: list.kind, sections: sections, count: count)
     }
 
-    static func pullRow(_ pull: PullRequestSummary, section: ForgeSectionID, host: UUID, hostName: String, now: Date) -> ForgeRow {
+    static func pullRow(_ pull: PullRequestSummary, section: ForgeSectionID, host: UUID, viewer: String?, showsRepo: Bool = false,
+                        now: Date) -> ForgeRow {
         let state = PullRequestRowState(pull)
-        // An agent's pull request names the host whose thread opened it (MobileIPList's "build-01").
-        let author = section == .openedByAgents && pull.thread != nil ? hostName : pull.author
-        // The boards' words: changes requested is the one a row asks you about, in attention; a closed pull request is quiet.
-        let (word, tone): (String, ForgeTone) = switch state {
-        case .changesRequested: ("Changes requested", .attention)
-        case .closed: (state.label, .idle)
-        default: (state.label, state.tone)
-        }
+        // Your own pull request's author, and an agent's, go without saying.
+        let yours = viewer.map { $0.caseInsensitiveCompare(pull.author) == .orderedSame } ?? false
+        let author = yours || (section == .openedByAgents && pull.thread != nil) ? nil : pull.author
         return ForgeRow(key: ForgeItemKey(host: host, ref: pull.ref), title: pull.title,
-                        byline: ForgePresentation.numberedByline(number: pull.ref.number, author: author, updatedAt: pull.updatedAt, now: now),
-                        word: word, tone: tone)
+                        byline: ForgePresentation.rowByline(pull.ref, author: author, updatedAt: pull.updatedAt, showsRepo: showsRepo, now: now),
+                        word: state == .changesRequested ? "Changes requested" : state.label, mark: ForgeRowMark(pull))
     }
 
-    static func issueRow(_ issue: IssueSummary, host: UUID, now: Date) -> ForgeRow {
-        // MobileIssueList: "#34 · mara · 1h · bug", "#28 · baily · 3d · linked #31", "#35 · Triage Sentry · 30m".
-        var parts = ["#\(issue.ref.number)", issue.automationName ?? issue.author, ForgePresentation.age(issue.updatedAt, now: now)]
-        if let pull = issue.linkedPullRequests.first { parts.append("linked #\(pull)") } else if let label = issue.labels.first { parts.append(label.name) }
-        return ForgeRow(key: ForgeItemKey(host: host, ref: issue.ref), title: issue.title, byline: parts.joined(separator: " · "),
-                        word: label(issue.progress), tone: tone(issue.progress))
+    static func issueRow(_ issue: IssueSummary, host: UUID, showsRepo: Bool = false, now: Date) -> ForgeRow {
+        ForgeRow(key: ForgeItemKey(host: host, ref: issue.ref), title: issue.title,
+                 byline: ForgePresentation.rowByline(issue.ref, author: nil, updatedAt: issue.updatedAt, showsRepo: showsRepo, now: now),
+                 word: label(issue.progress), mark: ForgeRowMark(issue))
     }
 
     /// An issue row's dot as MobileIssueList draws it: New in lantern, a thread or a linked pull

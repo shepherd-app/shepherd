@@ -48,12 +48,9 @@ struct ForgeListScreen: View {
                         Task { await store.loadRepos(); await store.loadLists() }
                     }
                 }
-            } else if !pad {
-                // The repository and New issue in the bar's own capsule (MobileIPList).
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    ForgeRepoPicker(store: store)
-                    ForgeNewIssueButton(store: store)
-                }
+            } else if !pad, store.kind == .issue {
+                // New issue in the bar (IssueSidebarA3 · phone); the repository is in Filter.
+                ToolbarItem(placement: .topBarTrailing) { ForgeNewIssueButton(store: store) }
             }
         }
     }
@@ -82,16 +79,15 @@ struct ForgeListColumn: View {
         @Bindable var store = store
         ScrollView {
             LazyVStack(alignment: .leading, spacing: MobileLayout.blockSpacing) {
-                head
-                ReviewSegmented(selection: kind, options: [
-                    .init(value: .issue, title: "Issues", note: store.list(.issue)?.value.map { "\($0.count)" }),
-                    .init(value: .pullRequest, title: "Pull requests", note: store.list(.pullRequest)?.value.map { "\($0.count)" }),
-                ])
-                SHTouchSearchField("Search or paste a link", text: $query, focus: $searching) {
+                head(kind)
+                SHTouchSearchField(store.allRepos ? "Search all repos" : "Search \(store.repo?.repo.name ?? "")", text: $query, focus: $searching) {
                     Task { if let key = await store.submit(query) { query = ""; open(key) } }
+                } trailing: {
+                    ForgeFilterMenu(store: store)
                 }
+                .accessibilityHint("Or paste a GitHub link to open it")
                 .onChange(of: query) { _, text in if text.isEmpty { store.clearSearch() } }
-                if store.canBrowse { ForgeFilterBar(store: store) }
+                ForgeFilterChips(store: store)
                 ForgeListBody(store: store, chosen: chosen, plain: !controlsInBar, open: open)
             }
             .padding(.horizontal, MobileLayout.gutter)
@@ -106,8 +102,9 @@ struct ForgeListColumn: View {
         .sheet(isPresented: $store.composingIssue) { ForgeNewIssueSheet(store: store, opened: open) }
     }
 
-    /// The title (MobileIPList's 28pt); on iPad, with Back and the capsule of the repository and New issue.
-    private var head: some View {
+    /// Issues | Pull requests as the title (IssueSidebarA3 · phone), with their counts; on iPad,
+    /// with Back and New issue. Too narrow for both words, "Pull requests" reads "PRs".
+    private func head(_ kind: Binding<ForgeKind>) -> some View {
         HStack(spacing: SH.Space.m) {
             if let back {
                 Button(action: back) {
@@ -120,27 +117,53 @@ struct ForgeListColumn: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Back")
             }
-            Text("Issues & PRs")
-                .font(.shSans(controlsInBar ? MobileLayout.forgeListTitle : MobileLayout.touchTitleFont, .bold))
-                .foregroundStyle(Color.sh.textPrimary)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .accessibilityAddTraits(.isHeader)
-            Spacer(minLength: SH.Space.m)
+            ViewThatFits(in: .horizontal) {
+                tabs(kind, pullRequests: "Pull requests")
+                tabs(kind, pullRequests: "PRs")
+            }
+            Spacer(minLength: 0)
             if !controlsInBar {
-                HStack(spacing: 0) {
-                    ForgeRepoPicker(store: store)
-                    ForgeNewIssueButton(store: store)
-                }
-                .padding(.horizontal, SH.Space.xs)
-                .glassEffect(.regular, in: Capsule())
+                // Pull requests open from a thread or on GitHub; their tab keeps the room so the tabs don't shift.
+                ForgeNewIssueButton(store: store)
+                    .font(.sh(.headline))
+                    .frame(width: SH.Height.touch, height: SH.Height.touch)
+                    .opacity(store.kind == .issue ? 1 : 0)
+                    .disabled(store.kind != .issue)
+                    .accessibilityHidden(store.kind != .issue)
             }
         }
         .padding(.horizontal, SH.Space.xs)
     }
+
+    private func tabs(_ kind: Binding<ForgeKind>, pullRequests: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: SH.Space.xl) {
+            tab(kind, .issue, "Issues", spoken: "Issues")
+            tab(kind, .pullRequest, pullRequests, spoken: "Pull requests")
+        }
+        .fixedSize()
+    }
+
+    private func tab(_ kind: Binding<ForgeKind>, _ value: ForgeKind, _ title: String, spoken: String) -> some View {
+        let selected = kind.wrappedValue == value
+        let count = store.list(value)?.value?.count
+        return Button { kind.wrappedValue = value } label: {
+            HStack(alignment: .firstTextBaseline, spacing: SH.Space.xs) {
+                Text(title).font(.shSans(MobileLayout.touchTitleFont, .bold))
+                    .foregroundStyle(selected ? Color.sh.textPrimary : Color.sh.textTertiary)
+                if let count {
+                    Text("\(count)").font(.shSans(MobileLayout.touchBodyFont)).foregroundStyle(Color.sh.textTertiary)
+                }
+            }
+            .frame(minHeight: SH.Height.touch)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(count.map { "\(spoken), \($0)" } ?? spoken)
+        .accessibilityAddTraits(selected ? [.isSelected, .isHeader] : [])
+    }
 }
 
-/// New issue: the capsule's second button.
+/// New issue, in the bar or the iPad column's head.
 struct ForgeNewIssueButton: View {
     let store: ForgeStore
     /// In a menu it is a titled item; in the bar, its glyph.

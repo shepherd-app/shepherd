@@ -252,6 +252,25 @@ final class PaneContentFlows: FlowCase {
         tapStep("back", FlowElement(name: "back") { $0.buttons["BackButton"].firstMatch }, settle: 2)
     }
 
+    /// The list's top (IssueSidebarA3): Pull requests and back by their tabs, then Filter opened, Everything picked from it,
+    /// and the chip's Clear back to what's waiting on you.
+    func testForgeListControls() throws {
+        launch("forge-issues", settle: 6, watching: [])
+        dump("launched")
+        XCTAssertTrue(tapStep("tab-pulls", prefix("tab-pulls", "Pull requests", type: .button), settle: 2), "no Pull requests tab")
+        XCTAssertTrue(has(prefix("authored", "Authored by me")), "Pull requests' sections did not show")
+        XCTAssertTrue(tapStep("tab-issues", prefix("tab-issues", "Issues", type: .button), settle: 2), "no Issues tab")
+        XCTAssertTrue(tapStep("filter-open", button("filter", "Filter"), settle: 1.5), "no Filter in the search field")
+        for item in ["Waiting on me", "All repositories"] {
+            XCTAssertTrue(has(button(item, item)), "Filter has no \(item)")
+        }
+        // The system caps a menu's height and scrolls the rest, so Refresh, last, may be below the fold.
+        XCTAssertTrue(app.buttons["Refresh"].waitForExistence(timeout: 3), "Filter has no Refresh")
+        XCTAssertTrue(tapStep("everything", prefix("everything", "Everything", type: .button), settle: 2), "no Everything in Filter")
+        XCTAssertTrue(tapStep("clear", button("clear", "Clear"), settle: 2), "no Clear beside the filter chips")
+        XCTAssertTrue(has(prefix("assigned", "Assigned to me")), "Clear did not return to what's waiting on you")
+    }
+
     // MARK: Line comments
 
     /// A pull request's file with two line comments under it, scrolled.

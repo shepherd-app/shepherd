@@ -35,6 +35,31 @@ struct ForgePresentationTests {
         #expect(PullRequestRowState(pull) == state && state.tone == tone)
     }
 
+    /// A list row stays quiet: a dot only when something asks or runs, the linked pull request, or
+    /// the word a dot can't say; nothing for an open issue or a passing pull request.
+    @Test(arguments: [
+        (pull(decision: .changesRequested), ForgeRowMark.dot(.attention)), (pull(checks: .failing), .dot(.failed)),
+        (pull(checks: .running), .dot(.running)), (pull(), .none), (pull(checks: .none), .none),
+        (pull(.draft), .word("Draft")), (pull(.merged), .word("Merged")), (pull(.closed), .word("Closed")),
+    ])
+    func aPullRequestRowMarksOnlyWhatMatters(_ pull: PullRequestSummary, _ mark: ForgeRowMark) {
+        #expect(ForgeRowMark(pull) == mark)
+    }
+
+    @Test func anIssueRowMarksNewRunningOrItsPullRequest() {
+        let ref = ForgeItemRef(kind: .issue, repo: "acme/payments", number: 34)
+        func issue(assigned: Bool = false, linked: [Int] = [], thread: ForgeThreadLink? = nil, state: IssueState = .open) -> IssueSummary {
+            IssueSummary(ref: ref, title: "t", author: "mara", updatedAt: Self.now, state: state, assignedToViewer: assigned,
+                         linkedPullRequests: linked, thread: thread)
+        }
+        #expect(ForgeRowMark(issue(assigned: true)) == .dot(.attention))
+        #expect(ForgeRowMark(issue(thread: Self.thread)) == .dot(.running))
+        #expect(ForgeRowMark(issue(linked: [31])) == .pullRequest(31))
+        #expect(ForgeRowMark(issue()) == .none && ForgeRowMark(issue(state: .closed)) == .none)
+        #expect(ForgePresentation.rowByline(ref, author: nil, updatedAt: Self.now - 3_600, showsRepo: true, now: Self.now) == "payments #34 · 1h")
+        #expect(ForgePresentation.rowByline(Self.ref, author: "devon", updatedAt: Self.now - 3_600, showsRepo: false, now: Self.now) == "#31 · devon · 1h")
+    }
+
     @Test(arguments: [
         (detail(.open), ForgePrimaryAction?.some(.merge)), (detail(.draft), .markReady), (detail(.closed), .reopen),
         (detail(.merged, thread: thread), .cleanUp), (detail(.merged), .deleteBranch), (detail(.merged, deleted: true), nil),

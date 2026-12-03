@@ -40,7 +40,8 @@ struct ForgeStoreTests {
             Issue.record("unexpected items"); return
         }
         #expect(title == "Needs my review" && count == 1)
-        #expect(failing.tone == .failed && failing.byline == "baily · 2h" && failing.viewerIsAuthor)
+        // Your own pull request: no author, and only its failing checks marked.
+        #expect(failing.mark == .dot(.failed) && failing.byline == "#31 · 2h")
         #expect(picked.selected && !failing.selected)
         #expect(ForgeStore.count(list) == 3)
     }

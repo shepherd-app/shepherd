@@ -1,12 +1,14 @@
+import AppKit
 import SwiftUI
 import ShepherdUI
 import ShepherdProtocol
+import ShepherdSidebar
 
-// MARK: The filter bar
+// MARK: Filter
 
-/// Under the search field: Waiting on me or Everything, the Filter menu (state, author, assignee,
-/// label, sort), and a chip per active filter that removes it. Any filter browses Everything.
-struct ForgeFilterBar: View {
+/// The search field's Filter (IssueSidebarA3): what to show (Waiting on me or Everything), the
+/// repository, the browse's filters, Refresh and Open on GitHub. Any filter browses Everything.
+struct ForgeFilterMenu: View {
     @Bindable var store: ForgeStore
     @State private var asking: Ask?
     @State private var draft = ""
@@ -24,76 +26,35 @@ struct ForgeFilterBar: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.xxs) {
-            // A narrow sidebar (or a larger text size) drops the words: Clear first, then the Filter menu's name.
-            ViewThatFits(in: .horizontal) {
-                showRow(clear: true, compact: false)
-                showRow(clear: false, compact: false)
-                showRow(clear: false, compact: true)
-            }
-            .frame(height: SH.Height.controlM)
-            if !chips.isEmpty {
-                ScrollView(.horizontal) {
-                    HStack(spacing: SH.Space.xs) {
-                        ForEach(chips, id: \.title) { chip in ForgeFilterChip(title: chip.title, remove: chip.remove) }
-                    }
-                    .padding(.horizontal, SH.Space.s)
-                }
-                .scrollIndicators(.hidden)
-            }
-        }
-        .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { ask in
-            TextField(ask == .label ? "Label" : "GitHub login", text: $draft)
-            Button("Filter") {
-                let value = draft.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-                if !value.isEmpty { set(ask, value) }
-            }
-            Button("Cancel", role: .cancel) {}
-        }
-    }
-
-    private func showRow(clear: Bool, compact: Bool) -> some View {
-        HStack(spacing: SH.Space.xs) {
-            scope
-            Spacer(minLength: 0)
-            if clear, store.browsing {
-                Button("Clear") { store.clearFilters() }
-                    .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
-                    .padding(.horizontal, SH.Space.s)
-                    .help("Back to what's waiting on you")
-            }
-            filterMenu(compact: compact)
-        }
-    }
-
-    private var scope: some View {
-        Menu {
-            Picker("Show", selection: Binding(get: { store.browsing }, set: { if $0 { store.everything = true } else { store.clearFilters() } })) {
-                Text("Waiting on me").tag(false)
-                Text(store.repo == nil ? "Everything involving me" : "Everything in \(store.repoName)").tag(true)
-            }
-            .pickerStyle(.inline)
-        } label: {
-            ForgeMenuLabel(title: store.browsing ? "Everything" : "Waiting on me", dim: false, weight: .medium)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Show what's waiting on you, or browse everything")
-        .accessibilityLabel("Show")
-        .accessibilityValue(store.browsing ? "Everything" : "Waiting on me")
-    }
-
-    private func filterMenu(compact: Bool) -> some View {
         let kind = store.kind
-        return Menu {
-            Picker("State", selection: edit(\.state)) {
-                ForEach(ForgeFilter.State.allCases.filter { kind == .pullRequest || $0 != .merged }, id: \.self) { state in
-                    Text(state.rawValue.capitalized).tag(state)
+        Menu {
+            Section("Show") {
+                Picker("Show", selection: Binding(get: { store.browsing }, set: { if $0 { store.everything = true } else { store.clearFilters() } })) {
+                    Text("Waiting on me").tag(false)
+                    Text(store.repo == nil ? "Everything involving me" : "Everything in \(store.repoName)").tag(true)
+                }
+                .pickerStyle(.inline)
+                .labelsHidden()
+            }
+            if !store.repos.isEmpty {
+                Section("Repository") {
+                    Picker("Repository", selection: Binding(get: { store.repo }, set: { name in Task { await store.selectRepo(name) } })) {
+                        Text("All repositories").tag(String?.none)
+                        ForEach(store.repos) { repo in Text(repo.nameWithOwner).tag(String?.some(repo.nameWithOwner)) }
+                    }
+                    .pickerStyle(.inline)
+                    .labelsHidden()
                 }
             }
-            .pickerStyle(.inline)
+            Divider()
+            Menu("State") {
+                Picker("State", selection: edit(\.state)) {
+                    ForEach(ForgeFilter.State.allCases.filter { kind == .pullRequest || $0 != .merged }, id: \.self) { state in
+                        Text(state.rawValue.capitalized).tag(state)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
             Menu("Author") { people(\.author, ask: .author) }
             Menu("Assignee") { people(\.assignee, ask: .assignee) }
             Menu("Label") {
@@ -112,23 +73,34 @@ struct ForgeFilterBar: View {
                 }
                 .pickerStyle(.inline)
             }
-            Divider()
             Toggle("Only involving me", isOn: edit(\.mine))
-        } label: {
-            if compact {
-                Image(systemName: "line.3.horizontal.decrease")
-                    .frame(width: SH.Height.controlM, height: SH.Height.controlS)
-                    .foregroundStyle(Color.sh.textSecondary)
-            } else {
-                ForgeMenuLabel(title: "Filter")
+            Divider()
+            Button("Refresh") { Task { await store.refresh() } }
+            if let repo = store.repo, let url = URL(string: "https://github.com/\(repo)") {
+                Button("Open \(store.repoName) on GitHub") { NSWorkspace.shared.open(url) }
             }
+        } label: {
+            // Filled while the list is a browse, so a filter that's on never hides.
+            Image(systemName: store.browsing ? "line.3.horizontal.decrease.circle.fill" : ForgeSymbol.filter)
+                .foregroundStyle(store.browsing ? Color.sh.textPrimary : Color.sh.textSecondary)
+                .frame(width: SH.Height.controlS, height: SH.Height.controlS)
+                .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Filter")
+        .help("Filter, repository and refresh")
         .accessibilityLabel("Filter")
+        .accessibilityValue([store.browsing ? "Everything" : "Waiting on me", store.repo ?? "All repositories"].joined(separator: ", "))
+        .alert(asking?.title ?? "", isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }), presenting: asking) { ask in
+            TextField(ask == .label ? "Label" : "GitHub login", text: $draft)
+            Button("Filter") {
+                let value = draft.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+                if !value.isEmpty { set(ask, value) }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
     }
 
     @ViewBuilder private func people(_ path: WritableKeyPath<ForgeFilter, String?>, ask kind: Ask) -> some View {
@@ -162,8 +134,30 @@ struct ForgeFilterBar: View {
         case .label: store.filter.label = value
         }
     }
+}
 
-    private var chips: [(title: String, remove: () -> Void)] {
+/// Under the field while the list is a browse: a chip per active filter that removes it ("Everything"
+/// when none is set), and Clear, back to what's waiting on you.
+struct ForgeFilterChips: View {
+    @Bindable var store: ForgeStore
+
+    var body: some View {
+        if store.browsing {
+            // The chips wrap rather than scroll, so none hides behind Clear in a narrow sidebar.
+            SHFlowLayout(spacing: SH.Space.xs) {
+                ForEach(ForgeFilterChips.chips(store), id: \.title) { chip in ForgeFilterChip(title: chip.title, remove: chip.remove) }
+                Button("Clear") { store.clearFilters() }
+                    .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.caption, weight: .regular)))
+                    .frame(height: SH.Height.controlS)
+                    .padding(.horizontal, SH.Space.xs)
+                    .help("Back to what's waiting on you")
+            }
+            .padding(.horizontal, SH.Space.s)
+            .padding(.top, SH.Space.s)
+        }
+    }
+
+    static func chips(_ store: ForgeStore) -> [(title: String, remove: () -> Void)] {
         let filter = store.filter
         func person(_ login: String) -> String { login == "@me" ? "me" : login }
         var chips: [(String, () -> Void)] = []
@@ -177,6 +171,7 @@ struct ForgeFilterBar: View {
         case .comments: chips.append(("Most commented", { store.filter.sort = .updated }))
         case .updated: break
         }
+        if chips.isEmpty { chips.append(("Everything", { store.clearFilters() })) }
         return chips
     }
 }

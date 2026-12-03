@@ -186,9 +186,10 @@ enum IssuesPRsFixture {
     nonisolated static func answer(_ request: RemoteForgeRequest, state: PullRequestState, empty: Bool) -> RemoteForgeResult? {
         switch request {
         case .repos: return .repos([ForgeRepo(nameWithOwner: repo, path: root)])
-        case .list(let kind, _, let sections):
+        case .list(let kind, let scope, let sections):
             let ids = sections ?? ForgeSectionID.defaults(for: kind)
-            return .list(ForgeList(kind: kind, repo: repo, viewer: "avery",
+            // As the host does: the list names the scope it was asked for ("" across every repository).
+            return .list(ForgeList(kind: kind, repo: scope, viewer: "avery",
                                    sections: ForgeSectionID.all(for: kind).filter(ids.contains).map { empty ? ForgeSection(id: $0) : section($0) }))
         case .search(let kind, _, let query):
             let rows = ForgeSectionID.all(for: kind).map(section)

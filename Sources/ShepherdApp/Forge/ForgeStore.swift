@@ -613,55 +613,34 @@ enum ForgeListItem: Identifiable, Equatable {
     }
 }
 
-/// A pull request's or issue's row: its title, the author's initial and "baily · 2h", and its dot.
+/// A pull request's or issue's row (IssueSidebarA3): its title on one line over "payments #34 · 1h",
+/// with a mark at the trailing edge only when it says something.
 struct ForgeRow: Equatable, Identifiable {
     let ref: ForgeItemRef
     let title: String
-    let author: String
     let byline: String
-    let tone: ForgeTone
-    /// The dot's word, for VoiceOver ("Failing", "In PR").
+    let mark: ForgeRowMark
+    /// How it stands in words, for VoiceOver and the mark's tooltip ("Failing", "In PR").
     let word: String
-    /// The author is the signed-in gh user (the avatar is lantern).
-    let viewerIsAuthor: Bool
-    /// How the word reads in the list (the boards' `.gch-fw`): asking, failing, going, or quiet.
-    let wordTone: WordTone
     var selected = false
-
-    enum WordTone: Equatable { case quiet, secondary, attention, failed }
 
     var id: String { ref.id }
 
     init(_ pull: PullRequestSummary, viewer: String?, now: Date, showsRepo: Bool = false) {
-        let state = PullRequestRowState(pull)
         ref = pull.ref
         title = pull.title
-        author = pull.author
-        byline = (showsRepo ? "\(pull.ref.repoName) · " : "") + ForgePresentation.byline(author: pull.author, updatedAt: pull.updatedAt, now: now)
-        tone = state.tone
-        word = state.label
-        wordTone = switch state {
-        case .changesRequested: .attention
-        case .failing, .closed: .failed
-        case .running: .secondary
-        case .merged, .draft, .passed, .open: .quiet
-        }
-        viewerIsAuthor = viewer.map { $0.caseInsensitiveCompare(pull.author) == .orderedSame } ?? false
+        // Your own pull request's author goes without saying.
+        let yours = viewer.map { $0.caseInsensitiveCompare(pull.author) == .orderedSame } ?? false
+        byline = ForgePresentation.rowByline(pull.ref, author: yours ? nil : pull.author, updatedAt: pull.updatedAt, showsRepo: showsRepo, now: now)
+        mark = ForgeRowMark(pull)
+        word = PullRequestRowState(pull).label
     }
 
     init(_ issue: IssueSummary, viewer: String?, now: Date, showsRepo: Bool = false) {
         ref = issue.ref
         title = issue.title
-        author = issue.author
-        byline = (showsRepo ? "\(issue.ref.repoName) · " : "")
-            + ForgePresentation.byline(author: issue.author, updatedAt: issue.updatedAt, automation: issue.automationName, now: now)
-        tone = ForgePresentation.tone(issue.progress)
+        byline = ForgePresentation.rowByline(issue.ref, author: nil, updatedAt: issue.updatedAt, showsRepo: showsRepo, now: now)
+        mark = ForgeRowMark(issue)
         word = ForgePresentation.label(issue.progress)
-        wordTone = switch issue.progress {
-        case .new: .attention
-        case .running: .secondary
-        case .open, .inPullRequest, .closed: .quiet
-        }
-        viewerIsAuthor = viewer.map { $0.caseInsensitiveCompare(issue.author) == .orderedSame } ?? false
     }
 }
