@@ -113,8 +113,9 @@ escalates to SIGKILL.
   A server start is the host's start: login, a drain, Quit and Stop Agents, a crash, or the
   launch of the app's own child host. Relaunching the app while launchd's host runs is not one:
   the host keeps its shells, terminals and runs.
-- Agent names settle once: `setAgentName` never overwrites a final name, naming never blocks pi,
-  and moving an agent to a different pi session clears `nameIsFinal`.
+- Agent names settle once: `setAgentName` never overwrites a final name, a `provisional` one (the
+  namer's quick title from the opening message) leaves it open for the namer's second, naming never
+  blocks pi, and moving an agent to a different pi session clears `nameIsFinal`.
 - Dropped images are resized to 2000 px on the way in and the user's own file is never rewritten.
 
 ## Agents drive their own terminals

@@ -62,38 +62,44 @@ test("only the current session's detached naming result is reported, including s
   try {
     handlers.get("session_start")({ reason: "startup" }, ctx("a"));
     handlers.get("before_agent_start")({ prompt: "Task a" }, ctx("a"));
-    // Naming waits for the first run to settle, then reads the agent's reply too.
-    assert.equal(completions.length, 0);
+    // The opening message names the thread at once, from the prompt alone, and provisionally.
+    await called(1);
+    assert.doesNotMatch(contexts[0], /<reply>/);
+    finish(0, "Quick A");
+    await waitFrames(1);
+    assert.deepEqual(frames, [{ type: "setAgentName", agentID: "fixture", name: "Quick A", sessionID: "a", provisional: true }]);
+    // The second title waits for the run to settle, then reads the agent's reply too.
     handlers.get("agent_settled")({ aborted: false }, ctx("a", "Fixed the sidebar badge"));
     handlers.get("before_agent_start")({ prompt: "Second" }, ctx("a"));
     handlers.get("agent_settled")({ aborted: false }, ctx("a", "Again"));
-    await called(1);
-    assert.match(contexts[0], /Task a[\s\S]*Fixed the sidebar badge/);
-    // Other threads' names go along so the title doesn't repeat one; its own row is left out.
-    assert.match(contexts[0], /<titles>\nFix cart total calculation\n<\/titles>/);
-    assert.doesNotMatch(contexts[0], /Own provisional name/);
-    handlers.get("session_start")({ reason: "resume" }, ctx("b"));
     await called(2);
-    assert.equal(completions.length, 2);
-    assert.match(contexts[1], /Task b[\s\S]*Reply b/);
-    finish(0, "Stale A"); await turn();
-    finish(1, "Current B");
-    await waitFrames(1);
-    assert.deepEqual(frames, [{ type: "setAgentName", agentID: "fixture", name: "Current B", sessionID: "b" }]);
+    assert.match(contexts[1], /Task a[\s\S]*Fixed the sidebar badge/);
+    // Other threads' names go along so the title doesn't repeat one; its own row is left out.
+    assert.match(contexts[1], /<titles>\nFix cart total calculation\n<\/titles>/);
+    assert.doesNotMatch(contexts[1], /Own provisional name/);
+    handlers.get("session_start")({ reason: "resume" }, ctx("b"));
+    await called(3);
+    assert.equal(completions.length, 3);
+    assert.match(contexts[2], /Task b[\s\S]*Reply b/);
+    finish(1, "Stale A"); await turn();
+    finish(2, "Current B");
+    await waitFrames(2);
+    assert.deepEqual(frames.at(-1), { type: "setAgentName", agentID: "fixture", name: "Current B", sessionID: "b" });
+    assert.equal(frames.length, 2);
     handlers.get("session_start")({ reason: "resume" }, ctx("c"));
     handlers.get("session_start")({ reason: "resume" }, ctx("b"));
     handlers.get("session_start")({ reason: "resume" }, ctx("c"));
-    await called(3);
-    finish(2, "Earlier C generation"); await turn();
-    handlers.get("session_info_changed")({ name: "Named C" }, ctx("c"));
-    await waitFrames(2);
-    assert.deepEqual(frames.at(-1), { type: "setAgentName", agentID: "fixture", name: "Named C", sessionID: "c" });
-    assert.equal(frames.length, 2);
-    handlers.get("session_start")({ reason: "resume" }, ctx("d"));
     await called(4);
+    finish(3, "Earlier C generation"); await turn();
+    handlers.get("session_info_changed")({ name: "Named C" }, ctx("c"));
+    await waitFrames(3);
+    assert.deepEqual(frames.at(-1), { type: "setAgentName", agentID: "fixture", name: "Named C", sessionID: "c" });
+    assert.equal(frames.length, 3);
+    handlers.get("session_start")({ reason: "resume" }, ctx("d"));
+    await called(5);
     handlers.get("session_shutdown")();
-    finish(3, "After shutdown"); await turn(); await turn();
-    assert.equal(frames.length, 2);
+    finish(4, "After shutdown"); await turn(); await turn();
+    assert.equal(frames.length, 3);
   } finally {
     handlers.get("session_shutdown")?.();
     for (const s of sockets) s.destroy();
@@ -177,6 +183,15 @@ async function namerFixture(complete) {
   return {
     calls, frames, text,
     failed: { role: "assistant", content: [], stopReason: "error", errorMessage: "503 model overloaded" },
+    // A relaunched pi whose session already holds this conversation.
+    preload(messages) { entries.push(...messages.map((message) => ({ type: "message", message }))); },
+    start(prompt) { handlers.get("before_agent_start")({ prompt }, ctx); },
+    // One turn of the run: the assistant's message (text or tool calls) lands, then turn_end.
+    turn(assistant) {
+      entries.push({ type: "message", message: assistant });
+      handlers.get("turn_end")?.({ message: assistant, toolResults: [] }, ctx);
+    },
+    settle() { handlers.get("agent_settled")?.({ aborted: false }, ctx); },
     run(prompt, assistant) {
       handlers.get("before_agent_start")({ prompt }, ctx);
       const messages = [{ role: "user", content: prompt }, assistant];
@@ -204,36 +219,88 @@ async function namerFixture(complete) {
 }
 const proposes = (title) => ({ content: [{ type: "toolCall", name: "propose_title", arguments: { title } }] });
 
-test("a run that failed does not name the thread, and the next run that settles does", { timeout: 5000 }, async () => {
-  const f = await namerFixture(() => Promise.resolve(proposes("Fix sidebar badge")));
+const quick = (name) => ({ type: "setAgentName", agentID: "fixture", name, sessionID: "a", provisional: true });
+const final = (name) => ({ type: "setAgentName", agentID: "fixture", name, sessionID: "a" });
+const reads = (file) => ({ role: "assistant", content: [{ type: "toolCall", id: file, name: "read", arguments: { path: file } }], stopReason: "toolUse" });
+
+test("a run that failed does not give the second title, and the next run that settles does", { timeout: 5000 }, async () => {
+  const f = await namerFixture((n) => Promise.resolve(proposes(n === 0 ? "Fix the badge" : "Fix sidebar badge")));
   try {
     f.run("Fix the badge", f.failed);
-    f.run("Try again", f.text("Fixed the sidebar badge"));
     await f.named(1);
-    // One call, on the opening prompt and the reply that worked: none for the failed run.
-    assert.equal(f.calls.length, 1);
-    assert.match(f.calls[0], /Fix the badge[\s\S]*Fixed the sidebar badge/);
-    assert.deepEqual(f.frames, [{ type: "setAgentName", agentID: "fixture", name: "Fix sidebar badge", sessionID: "a" }]);
-    // Named once: a later run asks for nothing (the fence is the only other call).
+    f.run("Try again", f.text("Fixed the sidebar badge"));
+    await f.named(2);
+    // The quick call on the opening prompt alone, then one on it and the reply that worked: none for the failed run.
+    assert.equal(f.calls.length, 2);
+    assert.doesNotMatch(f.calls[0], /<reply>/);
+    assert.match(f.calls[1], /Fix the badge[\s\S]*Fixed the sidebar badge/);
+    assert.deepEqual(f.frames, [quick("Fix the badge"), final("Fix sidebar badge")]);
+    // Named twice: a later run asks for nothing (the fence is the only other call).
     f.run("More", f.text("Done"));
     await f.fence();
-    assert.equal(f.calls.length, 2);
+    assert.equal(f.calls.length, 3);
+  } finally { await f.close(); }
+});
+
+test("a long first run gets its second title a few turns in, from the tools it called", { timeout: 5000 }, async () => {
+  const f = await namerFixture((n) => Promise.resolve(proposes(n === 0 ? "Read namer files" : "Name threads twice")));
+  try {
+    f.start("Read /Users/fixture/Shepherd/Extensions/shepherd-namer.ts and the server's naming, then fix naming");
+    await f.named(1);
+    for (const file of ["shepherd-namer.ts", "SessionServer.swift", "NewAgent.swift"]) f.turn(reads(file));
+    assert.equal(f.calls.length, 1, "no second call before the fourth turn");
+    f.turn(reads("namer.test.mjs"));
+    await f.named(2);
+    assert.match(f.calls[1], /<work>\nread \{"path":"shepherd-namer.ts"\}[\s\S]*namer.test.mjs/);
+    assert.deepEqual(f.frames, [quick("Read namer files"), final("Name threads twice")]);
+    // The run settling later asks for nothing more.
+    f.turn(f.text("Done"));
+    f.settle();
+    await f.fence();
+    assert.equal(f.calls.length, 3);
+  } finally { await f.close(); }
+});
+
+test("a quick title that comes back after the second one is dropped", { timeout: 5000 }, async () => {
+  const gates = [];
+  const f = await namerFixture((n) => n === 0 ? new Promise((resolve) => gates.push(resolve)) : Promise.resolve(proposes("Fix sidebar badge")));
+  try {
+    f.run("Fix the badge", f.text("Fixed the sidebar badge"));
+    await f.named(1);
+    gates[0](proposes("Fix the badge"));
+    await turn(); await turn(); await new Promise((resolve) => setTimeout(resolve, 20));
+    await f.fence();
+    // The fence names its own session; only this one's names matter.
+    assert.deepEqual(f.frames.filter((frame) => frame.sessionID === "a"), [final("Fix sidebar badge")]);
+  } finally { await f.close(); }
+});
+
+test("a relaunched pi keeps its first title and names again from the opening message, not the follow-up", { timeout: 5000 }, async () => {
+  const f = await namerFixture(() => Promise.resolve(proposes("Fix sidebar badge")));
+  try {
+    f.preload([{ role: "user", content: "Fix the sidebar badge count" }, f.text("Looking")]);
+    f.run("continue", f.text("Fixed the sidebar badge"));
+    await f.named(1);
+    assert.equal(f.calls.length, 1, "no quick call for a follow-up");
+    assert.match(f.calls[0], /<task>\nFix the sidebar badge count\n<\/task>/);
+    assert.deepEqual(f.frames, [final("Fix sidebar badge")]);
   } finally { await f.close(); }
 });
 
 test("a naming call that fails is tried again after the next run that settles, three times in all", { timeout: 5000 }, async () => {
   const f = await namerFixture(() => Promise.reject(new Error("503 model overloaded")));
   try {
-    for (const n of [1, 2, 3]) {
+    // The quick call fails too: one call before the three tries.
+    for (const n of [2, 3, 4]) {
       f.run("Fix the badge", f.text("Fixed the sidebar badge"));
       await f.called(n);
       await turn(); // the failure settles the call before the next run
     }
     f.run("Fix the badge", f.text("Fixed the sidebar badge"));
     await f.fence();
-    // Three tries on the same opening prompt, then nothing; the fence is the fourth call.
-    assert.equal(f.calls.length, 4);
-    for (const call of f.calls.slice(0, 3)) assert.match(call, /Fix the badge[\s\S]*Fixed the sidebar badge/);
+    // Three tries on the same opening prompt, then nothing; the fence is the fifth call.
+    assert.equal(f.calls.length, 5);
+    for (const call of f.calls.slice(1, 4)) assert.match(call, /Fix the badge[\s\S]*Fixed the sidebar badge/);
     assert.deepEqual(f.frames, []);
   } finally { await f.close(); }
 });
@@ -243,10 +310,10 @@ test("a run that settles while a naming call is in flight starts no second call"
   const f = await namerFixture(() => new Promise((resolve) => gates.push(resolve)));
   try {
     f.run("Fix the badge", f.text("Fixed the sidebar badge"));
-    await f.called(1);
+    await f.called(2);
     f.run("More", f.text("Done"));
     await f.fence();
-    assert.equal(f.calls.length, 2, "the first call and the fence, no second naming call");
+    assert.equal(f.calls.length, 3, "the quick call, the second, and the fence; no third naming call");
   } finally {
     for (const gate of gates) gate(proposes("Late title"));
     await f.close();

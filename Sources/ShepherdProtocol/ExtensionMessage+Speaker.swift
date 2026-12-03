@@ -13,7 +13,7 @@ extension ExtensionMessage {
     /// Exhaustive on purpose: a new message has to say whose voice it is.
     public var speaksFor: AgentID? {
         switch self {
-        case .peerMessageReceived(let agentID, _), .setAgentStatus(let agentID, _), .setAgentName(let agentID, _, _), .setAgentSession(let agentID, _),
+        case .peerMessageReceived(let agentID, _), .setAgentStatus(let agentID, _), .setAgentName(let agentID, _, _, _), .setAgentSession(let agentID, _),
              .setAgentChildren(let agentID, _), .notify(let agentID, _, _), .helloAgent(let agentID), .responseTiming(let agentID, _, _, _),
              .helloChildren(let agentID, _), .stopBashProcesses(let agentID, _), .childScope(_, let agentID, _, _), .nativeQueueBoundary(_, let agentID, _, _), .parkForUpdate(_, let agentID, _),
              .prepareProjectConfiguration(_, let agentID, _),

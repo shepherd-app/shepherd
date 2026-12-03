@@ -7,6 +7,9 @@
 //   "slow …"    sixty words, fifty milliseconds apart, so a Stop or a queued message lands mid-turn
 //   "think …"   a reasoning block (`reasoning_content`) before "thought about it"
 //   "limit …"   Anthropic's usage limit: a 429 `rate_limit_error` asking for a retry hours away
+//   "work N …"  N bash calls (`sleep 1`), one a turn, then "worked": a long first run
+//   propose_title  the namer's request: "Worked fixture title" once it lists the agent's
+//               tool calls (<work>), else "Quick fixture title"
 //   compaction  pi's summarization request (its prompt wraps the conversation in <conversation>)
 //               is answered with a fixed summary
 //   otherwise   "ok"
@@ -34,6 +37,24 @@ const server = http.createServer(async (req, res) => {
   res.writeHead(200, { "content-type": "text/event-stream" });
   const finish = (reason) => { if (!closed) res.end(chunk({}, reason, usage) + "data: [DONE]\n\n"); };
 
+  if (body.tools?.some((tool) => tool.function?.name === "propose_title")) {
+    const title = text.includes("<work>") ? "Worked fixture title" : "Quick fixture title";
+    res.write(chunk({ tool_calls: [{ index: 0, id: "call_title", type: "function",
+      function: { name: "propose_title", arguments: JSON.stringify({ title }) } }] }));
+    return finish("tool_calls");
+  }
+  const work = /^work (\d+)/.exec(text);
+  if (work) {
+    const done = body.messages.slice(body.messages.findLastIndex((message) => message.role === "user") + 1)
+      .filter((message) => message.role === "tool").length;
+    if (done >= Number(work[1])) {
+      res.write(chunk({ content: "worked" }));
+      return finish("stop");
+    }
+    res.write(chunk({ tool_calls: [{ index: 0, id: `work_${done}`, type: "function",
+      function: { name: "bash", arguments: JSON.stringify({ command: "sleep 1" }) } }] }));
+    return finish("tool_calls");
+  }
   const lastTool = body.messages.filter(message => message.role === "assistant").at(-1)?.tool_calls?.at(-1)?.function?.name;
   if (text === "mcp probe" && lastTool !== "codemode") {
     const name = lastTool === "tool_search" ? "codemode" : "tool_search";

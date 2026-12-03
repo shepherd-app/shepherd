@@ -327,6 +327,37 @@ struct EngineThreadTests {
         #expect(server.state.agents.first { $0.id == id }?.name == name)
     }
 
+    /// A thread is titled from its opening message as soon as it is sent, and again a few turns into
+    /// a long first run from what the agent has done; the second title is the one that stays.
+    @Test func aThreadIsNamedFromItsOpeningMessageThenAgainOnceItHasWorked() async throws {
+        let pi = try await RealPi.launch(engine: #require(EngineSmoke.engine), namer: true)
+        defer { pi.stop() }
+        let server = pi.host.server
+        let ready = try await pi.ready()
+        let id = pi.agent.agent.id
+        var workspace = server.state
+        let index = try #require(workspace.agents.firstIndex { $0.id == id })
+        workspace.agents[index].name = NewAgentConfig.provisionalName(for: "work 6 on the fixture")
+        workspace.agents[index].nameIsFinal = false
+        try await pi.host.seed(workspace)
+        let agent = { server.state.agents.first { $0.id == id } }
+
+        _ = try await pi.send("work 6 on the fixture", from: ready)
+        // Each turn sleeps a second, so the quick title lands well before the fourth turn's.
+        try await eventually("the quick title", timeout: .seconds(20)) { agent()?.name == "Quick fixture title" }
+        #expect(agent()?.nameIsFinal == false)
+        let snapshot = try await pi.request(.snapshot()).snapshotValue
+        #expect(snapshot?.running == true, "named while the first run is still working")
+
+        try await eventually("the worked title", timeout: .seconds(30)) { agent()?.name == "Worked fixture title" }
+        #expect(agent()?.nameIsFinal == true)
+        let worked = try await pi.settled("the run to finish") { $0.messages.last?.blocks.first?.text == "worked" }
+        _ = try await pi.send("more", from: worked)
+        _ = try await pi.settled("a later run") { $0.messages.last?.blocks.first?.text == "ok" }
+        #expect(agent()?.name == "Worked fixture title", "later runs leave the title alone")
+        #expect(try pi.host.persisted().agents.first { $0.id == id }?.name == "Worked fixture title")
+    }
+
     @Test func localRenamesUsePiAndReachAnAlreadyConnectedDevice() async throws {
         let engine = try #require(EngineSmoke.engine)
         let remote = try RemoteHost()
@@ -627,7 +658,7 @@ final class RealPi: @unchecked Sendable {
         """
 
     /// `history`: session entries (`{"type":"message",...}`) saved after the header, as a resumed thread's.
-    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, on sharedHost: ScratchServer? = nil) async throws -> RealPi {
+    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, namer: Bool = false, on sharedHost: ScratchServer? = nil) async throws -> RealPi {
         let directory = try sharedHost?.dir.appendingPathComponent("pi-\(UUID())") ?? makeScratchDirectory("real-pi")
         let setup = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("support/pi"),
                             userHome: directory.appendingPathComponent("home").path)
@@ -684,8 +715,14 @@ final class RealPi: @unchecked Sendable {
             try ([header] + history).map { try JSONSerialization.data(withJSONObject: $0, options: [.sortedKeys]) + Data("\n".utf8) }
                 .reduce(Data(), +).write(to: sessionFile)
             let agentID = AgentID()
-            var env = (status || nativeChildren) ? ["SHEPHERD_AGENT_ID": agentID.rawValue, "SHEPHERD_SOCKET": host.socketPath] : [:]
+            var env = (status || nativeChildren || namer) ? ["SHEPHERD_AGENT_ID": agentID.rawValue, "SHEPHERD_SOCKET": host.socketPath] : [:]
             var installed = status ? [try StatusExtension.installedPath()] : []
+            if namer {
+                // As AgentLaunch starts a thread whose name is still provisional, titling with the scripted model.
+                installed.append(try NamerExtension.installedPath())
+                env["SHEPHERD_NEEDS_NAME"] = "1"
+                env["SHEPHERD_TEXT_GENERATION_MODELS"] = "fixture/fixture"
+            }
             if nativeChildren {
                 host.useRealPeerCheck()
                 let children = try ChildrenExtension.installedPath(in: directory, snapshot: EmbeddedExtensions.snapshot)

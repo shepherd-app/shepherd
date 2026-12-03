@@ -192,6 +192,35 @@ struct ExtensionSocketTests {
         #expect(agents.last?.name == "prod-hotfix")
     }
 
+    /// The namer's quick title from the opening message shows at once but stays open: its second
+    /// title replaces it, and a hand-typed name is never replaced by either.
+    @Test func aProvisionalTitleShowsAndTheSecondTitleReplacesIt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space()
+        let pending = Fixture.agent(in: space, name: "Read /Users/fixture/Shepherd…", nameIsFinal: false)
+        let manual = Fixture.agent(in: space, name: "prod-hotfix", nameIsFinal: true)
+        try await h.seed(Fixture.workspace([pending, manual], space: space))
+        let client = try ExtensionClient(path: h.socketPath)
+
+        try client.send(.setAgentName(agentID: pending.agent.id, name: "Read namer files", provisional: true))
+        try client.send(.setAgentName(agentID: manual.agent.id, name: "Quick manual", provisional: true))
+        try await eventually("the quick title lands") { h.server.state.agents.first?.name == "Read namer files" }
+        #expect(h.server.state.agents.first?.nameIsFinal == false)
+
+        try client.send(.setAgentName(agentID: pending.agent.id, name: "Name threads twice"))
+        try await eventually("the second title lands") { h.server.state.agents.first?.nameIsFinal == true }
+        // A quick title that comes back late cannot undo the second.
+        try client.send(.setAgentName(agentID: pending.agent.id, name: "Late quick title", provisional: true))
+        try client.send(.setAgentStatus(agentID: manual.agent.id, status: .working))
+        try await eventually("the barrier report") { h.server.state.agents.last?.status == .working }
+
+        let agents = h.server.state.agents
+        #expect(agents.first?.name == "Name threads twice")
+        #expect(agents.last?.name == "prod-hotfix")
+        #expect(try h.persisted().agents.first?.name == "Name threads twice")
+    }
+
     @Test func delayedNamesCannotFinalizeAnotherSessionAndEarlyNamesDoNotMoveIt() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

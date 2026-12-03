@@ -33,7 +33,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// Generated title from the namer extension. The server applies it only
     /// while the agent's name is still provisional and the named session is current.
     /// Older extensions omit sessionID and retain the provisional-only behavior.
-    case setAgentName(agentID: AgentID, name: String, sessionID: String? = nil)
+    /// A `provisional` title (the namer's first pass, from the opening prompt alone) replaces the
+    /// name but leaves it open, so the pass made once the agent has worked can still replace it.
+    case setAgentName(agentID: AgentID, name: String, sessionID: String? = nil, provisional: Bool = false)
     /// The pi session the agent is now in. `/new` and `/resume` move pi to a
     /// different session, and the agent must reopen that one next launch.
     case setAgentSession(agentID: AgentID, piSessionID: String)
@@ -269,7 +271,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     case deleteProject(id: Int, agentID: AgentID, projectID: SpaceID)
 
     private enum CodingKeys: String, CodingKey {
-        case type, id, agentID, status, name, piSessionID, sessionID, children
+        case type, id, agentID, status, name, piSessionID, sessionID, children, provisional
         case paneID, axis, cwd, relativeTo, command, text, submit, reference
         case title, body
         case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, request, requestID, result, delivery, spaceID, deliveryID
@@ -360,7 +362,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             self = .setAgentName(
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
                 name: try c.decode(String.self, forKey: .name),
-                sessionID: try c.decodeIfPresent(String.self, forKey: .sessionID)
+                sessionID: try c.decodeIfPresent(String.self, forKey: .sessionID),
+                // Absent from older extensions, whose every title was final.
+                provisional: try c.decodeIfPresent(Bool.self, forKey: .provisional) ?? false
             )
         case .setAgentSession:
             self = .setAgentSession(
@@ -776,11 +780,12 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.setAgentStatus, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(status, forKey: .status)
-        case .setAgentName(let agentID, let name, let sessionID):
+        case .setAgentName(let agentID, let name, let sessionID, let provisional):
             try c.encode(Kind.setAgentName, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(name, forKey: .name)
             try c.encodeIfPresent(sessionID, forKey: .sessionID)
+            if provisional { try c.encode(true, forKey: .provisional) }
         case .setAgentSession(let agentID, let piSessionID):
             try c.encode(Kind.setAgentSession, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
