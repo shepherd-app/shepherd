@@ -7,8 +7,8 @@ extension MobileLayout {
     static let attachmentThumbnailPixels = CGSize(width: 240, height: 240)
     /// Space between the composer's parts: the queue, the command list, the chips, the field.
     static let composerSpacing: CGFloat = SH.Space.m
-    /// A pill narrower than this (iPhone Duo's column beside its rail: about 349pt; an iPhone's is 358) lets a typed draft have the model
-    /// chip's room (DuoClosedQueue).
+    /// A pill narrower than this (iPhone Duo's column beside its rail: about 349pt; an iPhone's is 358) draws the words over a row of
+    /// the buttons (DuoComposerA); so does one narrower than `thinkingPillWidth` with dictation's mic.
     static let narrowPillWidth: CGFloat = 352
     /// A pill narrower than this keeps the model's name and leaves the thinking level out of its chip: the thread column beside an open side
     /// pane is "claude-opus", the one with room "claude-opus Medium" (DuoOpenSidePane, DuoOpenThread).

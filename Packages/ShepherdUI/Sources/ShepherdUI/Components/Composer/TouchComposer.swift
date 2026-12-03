@@ -17,6 +17,12 @@ public enum SHTouchComposerMetrics {
     public static let leadingPadding: CGFloat = SH.Space.xs
     public static let trailingPadding: CGFloat = SH.Space.s
     public static let gap: CGFloat = SH.Space.s
+    /// The two-row card a narrow column draws (DuoComposerA): the words over a 48pt row of buttons, on the touch bubble's radius,
+    /// 8 after the action.
+    public static let stackedRowHeight: CGFloat = 48
+    public static let stackedFieldTop: CGFloat = 14
+    public static let stackedRadius: CGFloat = SH.Radius.touchBubble
+    public static let stackedTrailingPadding: CGFloat = SH.Space.m
     /// The model chip's text (the boards' 13).
     public static let chipSize: CGFloat = 13
     /// A command row's minimum height.
@@ -36,12 +42,24 @@ public enum SHTouchComposerMetrics {
 /// context ring and action (Send or Stop). A flat `bgRaised` capsule on the `lift` shadow with a
 /// hairline, never live glass. Everything else the composer offers (commands, thinking level, speed)
 /// opens from the attach button and the model chip.
+///
+/// `stacked(true)` (a narrow column: iPhone Duo's front screen, a phone with dictation; DuoComposerA) gives the words the card's
+/// whole width and puts the buttons in a row under them: the leading ones at the left, the trailing ones and the action at the
+/// right, so the model's name never has to give way to the words.
 public struct SHCapsuleComposer<Leading: View, Field: View, Trailing: View, Action: View>: View {
     let leading: Leading?
     let field: Field
     let trailing: Trailing
     let action: Action
+    private var stacked = false
     @Environment(\.dynamicTypeSize) private var typeSize
+
+    /// Draws the words over a row of buttons (DuoComposerA) rather than one row.
+    public func stacked(_ stacked: Bool) -> Self {
+        var composer = self
+        composer.stacked = stacked
+        return composer
+    }
 
     public init(@ViewBuilder leading: () -> Leading, @ViewBuilder field: () -> Field, @ViewBuilder trailing: () -> Trailing,
                 @ViewBuilder action: () -> Action) {
@@ -53,7 +71,8 @@ public struct SHCapsuleComposer<Leading: View, Field: View, Trailing: View, Acti
 
     public var body: some View {
         let M = SHTouchComposerMetrics.self
-        let shape = RoundedRectangle(cornerRadius: M.capsuleHeight / 2)
+        let radius = stacked && !typeSize.isAccessibilitySize ? M.stackedRadius : M.capsuleHeight / 2
+        let shape = RoundedRectangle(cornerRadius: radius)
         Group {
             if typeSize.isAccessibilitySize {
                 // From the accessibility sizes the words take the pill's whole width and the buttons sit in a row under them: beside
@@ -74,6 +93,24 @@ public struct SHCapsuleComposer<Leading: View, Field: View, Trailing: View, Acti
                         action
                             .frame(minHeight: M.capsuleHeight)
                     }
+                }
+            } else if stacked {
+                VStack(alignment: .leading, spacing: 0) {
+                    field
+                        .padding(.top, M.stackedFieldTop)
+                        .padding(.bottom, SH.Space.xxs)
+                        .padding(.horizontal, SH.Space.xl - M.leadingPadding)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .center, spacing: 0) {
+                        if let leading {
+                            leading.frame(minWidth: M.attachSize)
+                        }
+                        Spacer(minLength: 0)
+                        trailing.layoutPriority(1)
+                        action
+                    }
+                    .frame(height: M.stackedRowHeight)
+                    .padding(.trailing, M.stackedTrailingPadding - M.trailingPadding)
                 }
             } else {
                 HStack(alignment: .bottom, spacing: M.gap) {
@@ -96,7 +133,7 @@ public struct SHCapsuleComposer<Leading: View, Field: View, Trailing: View, Acti
         .padding(.leading, M.leadingPadding)
         .padding(.trailing, M.trailingPadding)
         .background(Color.sh.bgRaised, in: shape)
-        .shBorder(Color.sh.lineSubtle, radius: M.capsuleHeight / 2)
+        .shBorder(Color.sh.lineSubtle, radius: radius)
         .shLift(shape)
     }
 }
