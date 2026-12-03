@@ -48,7 +48,8 @@ enum ForgeSamples {
     static let results: [RemoteForgeResult] = [
         .ok, .repos([ForgeRepo(nameWithOwner: "acme/payments", path: "/r/payments")]),
         .list(ForgeList(kind: .pullRequest, repo: "acme/payments", viewer: "baily",
-                        sections: [ForgeSection(id: .authored, pullRequests: [summary]), ForgeSection(id: .teamReview)])),
+                        sections: [ForgeSection(id: .authored, pullRequests: [summary]), ForgeSection(id: .teamReview),
+                                   ForgeSection(id: .closed, error: ForgeError(.timedOut, "GitHub gave up on the request (HTTP 502)."))])),
         .list(ForgeList(kind: .issue, repo: "acme/payments", sections: [ForgeSection(id: .assigned, issues: [issueSummary])])),
         .pullRequest(detail),
         .files(PullRequestFiles(ref: pull, files: [ChangesFileDiff(file: DiffFile.parse("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n")[0])],
@@ -92,8 +93,8 @@ struct ForgeWireTests {
 
     /// A list or pull request from a host before browsing decodes without its new fields.
     @Test func olderListsAndPagesStillDecode() throws {
-        let list = try JSONDecoder().decode(ForgeList.self, from: Data(#"{"kind":"issue","repo":"a/b","sections":[]}"#.utf8))
-        #expect(list.next == nil)
+        let list = try JSONDecoder().decode(ForgeList.self, from: Data(#"{"kind":"issue","repo":"a/b","sections":[{"id":"assigned","pullRequests":[],"issues":[]}]}"#.utf8))
+        #expect(list.next == nil && list.sections.first?.error == nil)
     }
 
     /// A host before the pins note sends no `pinsProblem`; a client before it ignores one.

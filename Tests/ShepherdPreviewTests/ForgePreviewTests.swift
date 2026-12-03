@@ -199,6 +199,23 @@ extension PreviewTests {
         }
     }
 
+    /// GitHub gave up on Authored by me's search (HTTP 502, twice): it says so in its place, the
+    /// other sections read.
+    @Test func forgeSectionFailed() async throws {
+        let workspace = try await forgeWorkspace { command in
+            command.arguments.starts(with: ["gh", "pr", "list"]) && command.arguments.contains("--author=@me")
+                ? ForgeOutput(errors: "gh: HTTP 502", status: 1) : await PreviewTests.forgeRunner()(command)
+        }
+        defer { workspace.stop() }
+        let vm = workspace.vm
+        await vm.forgeStore.start()
+        await vm.forgeStore.selectRepo(ForgeFixtures.repo)
+        try await Preview.renderMatrix("forge-section-failed", size: CGSize(width: AppLayout.sidebarDefaultWidth + AppLayout.mainColumnMinWidth + 1, height: 700),
+                                       ready: { vm.forgeStore.loadingKinds.isEmpty }) {
+            forgeWindow(vm, sidebarWidth: AppLayout.sidebarDefaultWidth) { ForgeDestination(vm: vm) }
+        }
+    }
+
     /// The minimum sidebar and main-column widths, including the empty state from #423.
     @Test(arguments: [false, true])
     func forgeNarrow(empty: Bool) async throws {

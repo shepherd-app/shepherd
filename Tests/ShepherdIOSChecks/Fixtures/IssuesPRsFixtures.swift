@@ -33,6 +33,8 @@ extension FixtureCatalog {
                 await FixtureCheck.wait("the browse", seconds: 15) { store.results?.value != nil }
             }),
             FixtureScreen(name: "forge-empty", hosts: IssuesPRsFixture.hosts(.open, empty: true), routes: [.forge(.list)], prepare: list(.pullRequest)),
+            // GitHub gave up on one section's search; the others still show.
+            FixtureScreen(name: "forge-partial", hosts: IssuesPRsFixture.partialHosts(), routes: [.forge(.list)], prepare: list(.pullRequest)),
             FixtureScreen(name: "forge-older", hosts: IssuesPRsFixture.olderHosts(), routes: [.forge(.list)], prepare: { app in
                 let store = ForgeStore.of(app.hosts)
                 await FixtureCheck.wait("the older host's state", seconds: 10) { !store.olderHosts.isEmpty }
@@ -158,6 +160,18 @@ enum IssuesPRsFixture {
         hosts[0].accepts = { request in
             guard case .forge(let id, .setPinned) = request else { return nil }
             return .error(id: id, code: ForgeError.Code.failed.rawValue, message: message)
+        }
+        return hosts
+    }
+
+    /// Studio whose Authored by me search GitHub gave up on (HTTP 502), its other sections read.
+    static func partialHosts() -> [FixtureHostData] {
+        var hosts = hosts()
+        hosts[0].forge = { request in
+            guard case .list(let list)? = answer(request, state: .open, empty: false) else { return answer(request, state: .open, empty: false) }
+            var partial = list
+            partial.sections = list.sections.map { $0.id == .authored ? ForgeSection(id: .authored, error: ForgeError(.timedOut, "GitHub gave up on the request (HTTP 502).")) : $0 }
+            return .list(partial)
         }
         return hosts
     }

@@ -35,7 +35,8 @@ struct ForgeSidebarPanel: View {
                     ForEach(store.items) { item in
                         ForgeListItemView(item: item, open: { ref in Task { await store.open(ref) } },
                                           toggle: { id in Task { await store.toggleSection(id) } },
-                                          more: { Task { await store.loadBrowse(more: true) } })
+                                          more: { Task { await store.loadBrowse(more: true) } },
+                                          retry: { id in Task { await store.loadSection(id) } })
                             .equatable()
                     }
                 }
@@ -264,6 +265,7 @@ private struct ForgeListItemView: View, Equatable {
     let open: (ForgeItemRef) -> Void
     let toggle: (ForgeSectionID) -> Void
     let more: () -> Void
+    let retry: (ForgeSectionID) -> Void
 
     static func == (a: Self, b: Self) -> Bool { a.item == b.item }
 
@@ -319,6 +321,15 @@ private struct ForgeListItemView: View, Equatable {
                 Text(text).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                     .padding(.horizontal, SH.Space.m)
                     .padding(.top, AppLayout.forgeSectionTop)
+            case .failed(let id, let message, let loading):
+                VStack(alignment: .leading, spacing: SH.Space.xs) {
+                    Text(message).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).fixedSize(horizontal: false, vertical: true)
+                    Button { retry(id) } label: { Text("Try again").shShimmer(active: loading) }
+                        .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.caption, weight: .medium)))
+                        .disabled(loading)
+                }
+                .padding(.horizontal, SH.Space.m)
+                .padding(.vertical, SH.Space.s)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

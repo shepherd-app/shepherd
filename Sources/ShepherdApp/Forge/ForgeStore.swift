@@ -193,8 +193,15 @@ final class ForgeStore {
             return
         }
         openSections[kind, default: []].insert(id)
+        // Read once; a section that failed reads again.
+        guard lists[kind]?.section(id).map({ $0.error != nil }) ?? true else { rebuild(); return }
+        await loadSection(id)
+    }
+
+    /// One section of the list on screen, read again (Try again under a section that failed).
+    func loadSection(_ id: ForgeSectionID) async {
+        let kind = kind
         let repo = scope
-        guard lists[kind]?.section(id) == nil else { rebuild(); return }
         loadingSections[kind, default: []].insert(id)
         rebuild()
         let result = await transport(.list(kind: kind, repo: repo, sections: [id]))
@@ -203,7 +210,9 @@ final class ForgeStore {
         switch result {
         case .success(.list(let list)):
             if let section = list.section(id) { lists[kind] = Self.merging(section, into: lists[kind], kind: kind, repo: repo) }
-        case .failure(let failure): actionError = failure
+        case .failure(let failure):
+            // A list of one section fails whole; it shows in the section, with Try again.
+            lists[kind] = Self.merging(ForgeSection(id: id, error: failure), into: lists[kind], kind: kind, repo: repo)
         default: break
         }
         rebuild()
@@ -546,6 +555,14 @@ final class ForgeStore {
                 if loading.contains(id) { items.append(.more(id, title: ForgePresentation.title(id, kind: kind), loading: true)) }
                 continue
             }
+            if let error = section.error {
+                // Unread, not empty: "Nothing waiting" would be a guess.
+                if !id.loadsOnDemand { anyDefault = true } else if emptyAt == nil { emptyAt = items.count }
+                items.append(.header(id: id.rawValue, title: ForgePresentation.title(section, kind: kind), count: 0,
+                                     section: id.loadsOnDemand ? id : nil))
+                items.append(.failed(id, message: error.message, loading: loading.contains(id)))
+                continue
+            }
             let sectionRows = rows(section)
             if !id.loadsOnDemand, !sectionRows.isEmpty { anyDefault = true }
             guard !sectionRows.isEmpty || id.loadsOnDemand else { continue }
@@ -577,6 +594,8 @@ enum ForgeListItem: Identifiable, Equatable {
     case more(ForgeSectionID, title: String, loading: Bool)
     /// A browse's next page.
     case loadMore(loading: Bool)
+    /// A section GitHub didn't answer: why, and Try again.
+    case failed(ForgeSectionID, message: String, loading: Bool)
     /// Nothing waiting, and why.
     case empty(title: String, detail: String)
     case message(String)
@@ -587,6 +606,7 @@ enum ForgeListItem: Identifiable, Equatable {
         case .row(let row): row.ref.id
         case .more(let id, _, _): "more.\(id.rawValue)"
         case .loadMore: "loadMore"
+        case .failed(let id, _, _): "failed.\(id.rawValue)"
         case .empty: "empty"
         case .message: "message"
         }

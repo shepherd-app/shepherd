@@ -236,7 +236,12 @@ private struct ForgeListBody: View {
     @ViewBuilder private func sections(_ model: ForgeListModel, emptyClosed: Bool) -> some View {
         ForEach(model.sections) { section in
             VStack(alignment: .leading, spacing: SH.Space.xs) {
-                if section.loaded {
+                if section.loaded, let error = section.error {
+                    header(section, symbol: nil)
+                    ForgeSectionFailed(message: error, loading: store.list(store.kind)?.loading == true) {
+                        Task { await store.loadList(store.kind) }
+                    }
+                } else if section.loaded {
                     if !section.rows.isEmpty || section.id.loadsOnDemand {
                         if section.id.loadsOnDemand {
                             Button { store.collapse(section.id) } label: {
@@ -293,6 +298,24 @@ private struct ForgeListBody: View {
         // A section that opens and closes is a full target; a plain head keeps the boards' rhythm.
         .frame(minHeight: symbol == nil ? nil : SH.Height.touch, alignment: .bottom)
         .contentShape(Rectangle())
+    }
+}
+
+/// A section GitHub didn't answer while it answered the others: why, and Try again (the list again).
+private struct ForgeSectionFailed: View {
+    let message: String
+    let loading: Bool
+    let retry: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SH.Space.xxs) {
+            Text(message).shText(.caption).foregroundStyle(Color.sh.textTertiary).fixedSize(horizontal: false, vertical: true)
+            Button(action: retry) { Text("Try again").shShimmer(active: loading) }
+                .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .shSans(MobileLayout.touchDetailFont + 1, .medium)))
+                .frame(minHeight: SH.Height.touch)
+                .disabled(loading)
+        }
+        .padding(.horizontal, SH.Space.xs)
     }
 }
 

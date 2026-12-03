@@ -165,6 +165,26 @@ struct ForgeServiceTests {
         #expect(list.section(.openedByAgents)?.pullRequests.map(\.ref.number) == [26])
     }
 
+    /// A section GitHub won't answer says so in its place; the others still show. When none
+    /// answers (gh signed out), the whole list fails with the reason.
+    @Test func aFailingSectionKeepsTheOthers() async throws {
+        let service = try Self.service(answer: { arguments in
+            arguments.contains("--author=@me") ? ("", 1, "gh: HTTP 502") : ForgeFixtures.answer(arguments)
+        })
+        let result = try Self.value(await service.answer(.list(kind: .pullRequest, repo: Self.repo, sections: nil), context: Self.context))
+        guard case .list(let list) = result else { Issue.record("not a list"); return }
+        #expect(list.sections.map(\.id) == [.authored, .reviewRequested, .openedByAgents])
+        #expect(list.section(.authored)?.error?.code == .timedOut && list.section(.authored)?.count == 0)
+        #expect(list.section(.reviewRequested)?.pullRequests.map(\.ref.number) == [29] && list.section(.reviewRequested)?.error == nil)
+
+        let signedOut = try Self.service(answer: { arguments in
+            arguments.starts(with: ["gh"]) ? ("", 4, "To get started with GitHub CLI, please run:  gh auth login") : ForgeFixtures.answer(arguments)
+        })
+        let failed = await signedOut.answer(.list(kind: .pullRequest, repo: Self.repo, sections: nil), context: Self.context)
+        guard case .failure(let error) = failed else { Issue.record("a list with no section read succeeded"); return }
+        #expect(error.code == .signedOut)
+    }
+
     @Test func teamReviewLeavesOutWhatWasAskedOfYou() async throws {
         let result = try Self.value(await Self.service().answer(.list(kind: .pullRequest, repo: Self.repo, sections: [.teamReview]),
                                                                 context: Self.context))
@@ -228,6 +248,32 @@ struct ForgeServiceTests {
         _ = await service.answer(.comment(ref: Self.pr31, body: "x"), context: ForgeContext())
         _ = await service.answer(list, context: ForgeContext())
         #expect(seen.current.count == first * 3 + 1)
+    }
+
+    /// GitHub's gateway gives up on a slow search now and then: a read asks once more, a change
+    /// never does (it may have landed).
+    @Test func aReadRetriesAGatewayFailureOnceAndAChangeNever() async throws {
+        let seen = Locked<[ForgeCommand]>([])
+        let failures = Locked(1)
+        let service = try Self.service(seen, answer: { arguments in
+            // Only the search and the comment fail; the viewer's login reads alongside the search.
+            let flaky = arguments.contains("graphql") || arguments.contains("comment")
+            let failing = flaky && failures.withValue { left in
+                defer { left -= 1 }
+                return left > 0
+            }
+            return failing ? ("", 1, "gh: HTTP 502") : ForgeFixtures.answer(arguments)
+        })
+        let browse = RemoteForgeRequest.browse(kind: .pullRequest, repo: ForgeList.allRepos, filter: ForgeFilter(), after: nil)
+        _ = try Self.value(await service.answer(browse, context: ForgeContext()))
+        let searches = seen.current.filter { $0.arguments.starts(with: ["gh", "api", "graphql"]) }
+        #expect(searches.count == 2)
+
+        seen.withValue { $0.removeAll() }
+        failures.withValue { $0 = 2 }
+        let result = await service.answer(.comment(ref: Self.pr31, body: "x"), context: ForgeContext())
+        guard case .failure(let error) = result else { Issue.record("a 502 change succeeded"); return }
+        #expect(error.code == .timedOut && seen.current.count == 1)
     }
 
     // MARK: Changes
@@ -349,6 +395,7 @@ struct ForgeServiceTests {
         (ForgeOutput(errors: "GraphQL: Could not resolve to a Repository with the name 'acme/nope'.", status: 1), .notFound),
         (ForgeOutput(errors: "API rate limit exceeded for user", status: 1), .rateLimited),
         (ForgeOutput(errors: "timed out", status: -2), .timedOut),
+        (ForgeOutput(errors: "gh: HTTP 502", status: 1), .timedOut),
         (ForgeOutput(errors: "Pull request acme/payments#31 is not mergeable: the base branch policy prohibits the merge.", status: 1), .failed),
     ])
     func ghsFailuresReadAsWords(_ output: ForgeOutput, _ code: ForgeError.Code) {
