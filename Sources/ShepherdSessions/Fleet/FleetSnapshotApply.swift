@@ -365,8 +365,10 @@ struct FleetSnapshotApply {
     /// The paths that differ between the spare's commit and the pinned one are written from the repository's own objects.
     private mutating func writeDifference(_ changes: [Change], into destination: String, tree: [String: FleetTreeEntry], touched: inout Set<String>) throws {
         let manager = FileManager.default
-        let wanted = changes.filter { !$0.deleted }.compactMap { tree[$0.path] }.filter { !$0.isSubmodule }.map(\.gitID.hex)
-        let contents = try batch(wanted)
+        // Each path is cleared and its folder made first; the contents then arrive in parts (a commit that differs a lot is more than one read holds)
+        // and are written as they come.
+        var pending: [String: [(path: String, entry: FleetTreeEntry)]] = [:]
+        var order: [String] = []
         for change in changes {
             let path = destination + "/" + change.path
             if FleetSnapshotPaths.problem(change.path) != nil { throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "path in the commit") }
@@ -374,39 +376,98 @@ struct FleetSnapshotApply {
             touched.insert(change.path)
             guard !change.deleted, let entry = tree[change.path], !entry.isSubmodule else { continue }
             try manager.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-            guard let data = contents[entry.gitID.hex] else { throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "object missing") }
-            if entry.kind == .symlink {
-                guard symlink(String(decoding: data, as: UTF8.self), path) == 0 else { throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "link") }
-            } else {
-                guard manager.createFile(atPath: path, contents: data, attributes: [.posixPermissions: entry.kind == .executable ? 0o755 : 0o644]) else {
-                    throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "write")
+            if pending[entry.gitID.hex] == nil { order.append(entry.gitID.hex) }
+            pending[entry.gitID.hex, default: []].append((change.path, entry))
+        }
+        var written = 0
+        var bytes: UInt64 = 0
+        let missing = try batch(order) { id, data in
+            for (relative, entry) in pending[id] ?? [] {
+                let path = destination + "/" + relative
+                if entry.kind == .symlink {
+                    guard symlink(String(decoding: data, as: UTF8.self), path) == 0 else { throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "link") }
+                } else {
+                    guard manager.createFile(atPath: path, contents: data, attributes: [.posixPermissions: entry.kind == .executable ? 0o755 : 0o644]) else {
+                        throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "write")
+                    }
+                    written += 1
+                    bytes += UInt64(data.count)
                 }
-                stats.filesWritten += 1
-                stats.bytesWritten += UInt64(data.count)
             }
+        }
+        stats.filesWritten += written
+        stats.bytesWritten += bytes
+        if let id = missing.first, let first = pending[id]?.first {
+            throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "\(first.path.prefix(80)) isn't in this Mac's copy of the repository")
         }
     }
 
-    /// The contents of objects, by id, from `git cat-file --batch`.
-    private mutating func batch(_ ids: [String]) throws -> [String: Data] {
-        guard !ids.isEmpty else { return [:] }
-        stats.git.append("cat-file")
-        let argv = ["/usr/bin/git", "-C", input.repo, "cat-file", "--batch"]
+    /// The most contents one `git cat-file --batch` is asked for at once, by their sizes. The reads are bounded in what they may answer
+    /// (`BoundedCommand`'s output limit), and a commit that differs from what this Mac holds in most of its files is hundreds of MiB.
+    static let batchPartBytes: UInt64 = 32 << 20
+
+    /// What git said about why a read of objects failed, for the person who reads the dispatch's failure.
+    private static func reading(_ why: String) -> Failure {
+        Failure(code: FleetDispatchCode.snapshotFailed, detail: "git couldn't read the commit's files here: \(why)")
+    }
+
+    private func catFile(_ option: String, _ ids: [String], answerLimit: Int) throws -> Data {
+        let argv = ["/usr/bin/git", "-C", input.repo, "cat-file", option]
         let environment = ProcessInfo.processInfo.environment.merging(["GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"]) { $1 }
-        guard let result = try? BoundedCommand.run(argv, environment: environment, input: Data((ids.joined(separator: "\n") + "\n").utf8), timeout: 120),
-              result.status == 0 else { throw Failure(code: FleetDispatchCode.snapshotFailed, detail: "cat-file") }
-        var out: [String: Data] = [:]
-        let data = result.output
-        var position = data.startIndex
-        while position < data.endIndex {
-            guard let newline = data[position...].firstIndex(of: 10) else { break }
-            let header = String(decoding: data[position..<newline], as: UTF8.self).split(separator: " ")
-            position = data.index(after: newline)
-            guard header.count == 3, let size = Int(header[2]), data.distance(from: position, to: data.endIndex) >= size else { break }
-            out[String(header[0])] = Data(data[position..<data.index(position, offsetBy: size)])
-            position = data.index(position, offsetBy: size + 1, limitedBy: data.endIndex) ?? data.endIndex
+        let result: BoundedCommand.Result
+        do {
+            result = try BoundedCommand.run(argv, environment: environment, input: Data((ids.joined(separator: "\n") + "\n").utf8), timeout: 120, outputLimit: answerLimit)
+        } catch BoundedCommand.Failure.timedOut {
+            throw Self.reading("it took more than two minutes")
+        } catch BoundedCommand.Failure.outputTooLarge {
+            throw Self.reading("it answered with more than it was asked for")
+        } catch {
+            throw Self.reading("git didn't run")
         }
-        return out
+        guard result.status == 0 else { throw Self.reading("cat-file \(option) exited \(result.status)") }
+        return result.output
+    }
+
+    /// The contents of objects, by id, from `git cat-file --batch`, given to `each` a part at a time (the sizes first, from `--batch-check`,
+    /// so that no part holds more than `batchPartBytes` but one object that is bigger itself). Returns the ids this repository doesn't have.
+    @discardableResult
+    private mutating func batch(_ ids: [String], each: (String, Data) throws -> Void) throws -> [String] {
+        guard !ids.isEmpty else { return [] }
+        stats.git.append("cat-file")
+        var seen = Set<String>()
+        let wanted = ids.filter { seen.insert($0).inserted }
+        // `<id> <type> <size>` or `<id> missing`, a line each.
+        let checked = try catFile("--batch-check", wanted, answerLimit: wanted.count * 160 + 4096)
+        var sizes: [String: UInt64] = [:]
+        for line in String(decoding: checked, as: UTF8.self).split(separator: "\n") {
+            let fields = line.split(separator: " ")
+            if fields.count == 3, let size = UInt64(fields[2]) { sizes[String(fields[0])] = size }
+        }
+        let missing = wanted.filter { sizes[$0] == nil }
+        var part: [String] = []
+        var partBytes: UInt64 = 0
+        func flush() throws {
+            guard !part.isEmpty else { return }
+            defer { part = []; partBytes = 0 }
+            let data = try catFile("--batch", part, answerLimit: Int(partBytes) + part.count * 160 + 4096)
+            var position = data.startIndex
+            while position < data.endIndex {
+                guard let newline = data[position...].firstIndex(of: 10) else { break }
+                let header = String(decoding: data[position..<newline], as: UTF8.self).split(separator: " ")
+                position = data.index(after: newline)
+                guard header.count == 3, let size = Int(header[2]), data.distance(from: position, to: data.endIndex) >= size else { break }
+                try each(String(header[0]), Data(data[position..<data.index(position, offsetBy: size)]))
+                position = data.index(position, offsetBy: size + 1, limitedBy: data.endIndex) ?? data.endIndex
+            }
+        }
+        for id in wanted {
+            guard let size = sizes[id] else { continue }
+            if !part.isEmpty, partBytes + size > Self.batchPartBytes { try flush() }
+            part.append(id)
+            partBytes += size
+        }
+        try flush()
+        return missing
     }
 
     // MARK: The snapshot
@@ -592,13 +653,15 @@ struct FleetSnapshotApply {
             let found = index.queue.sync { index.locate(files: [], directories: [], gitIDs: ids.filter { known[$0] == nil }) }
             known.merge(found.hashes) { first, _ in first }
         }
+        // Whatever this Mac's indexes don't know is read back from git and hashed a part at a time, so a commit this Mac holds little of
+        // (an old checkout, a repository that grew) is never in memory whole.
         let unknown = ids.filter { known[$0] == nil }
         if !unknown.isEmpty {
-            for (id, data) in try batch(unknown.map(\.hex)) { if let parsed = FleetGitBlobID(hex: id) { known[parsed] = FleetHash(of: data) } }
+            try batch(unknown.map(\.hex)) { id, data in if let parsed = FleetGitBlobID(hex: id) { known[parsed] = FleetHash(of: data) } }
         }
         for (path, entry) in tree where !entry.isSubmodule {
             if replaced.contains(path) { base[path] = (entry.kind, FleetHash(a: 0, b: 0, c: 0, d: 0)); continue }
-            guard let hash = known[entry.gitID] else { throw mismatch("no hash: \(path.prefix(80))") }
+            guard let hash = known[entry.gitID] else { throw mismatch("\(path.prefix(80)) isn't in this Mac's copy of the repository") }
             base[path] = (entry.kind, hash)
         }
         let root = FleetSnapshotManifest.root(base: base, files: manifest.files, directories: manifest.directories, deletions: manifest.deletions)
