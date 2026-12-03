@@ -29,6 +29,8 @@ struct ForgeSectionRows: Identifiable, Equatable {
     let title: String
     let rows: [ForgeRow]
     let loaded: Bool
+    /// Why GitHub didn't answer this section while it answered the others; its rows are empty.
+    var error: String? = nil
 }
 
 struct ForgeListModel: Equatable {
@@ -36,8 +38,8 @@ struct ForgeListModel: Equatable {
     let sections: [ForgeSectionRows]
     /// The tab's count: open items in the sections read.
     let count: Int
-    /// Nothing open in any section read.
-    var isEmpty: Bool { count == 0 }
+    /// Nothing open in any section read, and every section read: one that failed may hold some.
+    var isEmpty: Bool { count == 0 && !sections.contains { $0.error != nil } }
 }
 
 /// A summary card line (MobilePRDetail): "mara requested changes 40m", "3 of 4 checks passed arm64".
@@ -198,7 +200,8 @@ enum ForgeRows {
                 .map { everywhere ? ForgeRow(key: $0.key, title: $0.title, byline: "\($0.key.ref.repoName) \($0.byline)", word: $0.word, tone: $0.tone) : $0 }
             if id != .closed { count += rows.count }
             return ForgeSectionRows(id: id, title: id == .results ? title ?? ForgePresentation.title(section, kind: list.kind)
-                                        : ForgePresentation.title(section, kind: list.kind), rows: rows, loaded: true)
+                                        : ForgePresentation.title(section, kind: list.kind), rows: rows, loaded: true,
+                                    error: section.error?.message)
         }
         return ForgeListModel(kind: list.kind, sections: sections, count: count)
     }

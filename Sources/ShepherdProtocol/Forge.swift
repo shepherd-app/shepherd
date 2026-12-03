@@ -433,11 +433,15 @@ public struct ForgeSection: Codable, Hashable, Sendable, Identifiable {
     public var pullRequests: [PullRequestSummary]
     /// Rows of an issue list.
     public var issues: [IssueSummary]
+    /// Why this section couldn't be read while the list's others were (a slow search GitHub gave
+    /// up on); its rows are empty. Absent from older hosts. Older clients show the section empty.
+    public var error: ForgeError?
 
-    public init(id: ForgeSectionID, pullRequests: [PullRequestSummary] = [], issues: [IssueSummary] = []) {
+    public init(id: ForgeSectionID, pullRequests: [PullRequestSummary] = [], issues: [IssueSummary] = [], error: ForgeError? = nil) {
         self.id = id
         self.pullRequests = pullRequests
         self.issues = issues
+        self.error = error
     }
 
     public var count: Int { pullRequests.count + issues.count }

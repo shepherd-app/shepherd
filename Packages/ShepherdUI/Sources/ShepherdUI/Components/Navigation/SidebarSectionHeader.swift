@@ -43,7 +43,8 @@ struct SHSidebarActivityLine: Shape {
 /// text button, so it never folds the list; a chip ("New project") is a trailing plus.
 public struct SHSidebarSectionHeader: View {
     let title: String
-    let count: Int
+    /// nil for a list that wasn't read (no number to give).
+    let count: Int?
     let isExpanded: Bool
     let attention: Bool
     let pulse: Bool
@@ -58,7 +59,7 @@ public struct SHSidebarSectionHeader: View {
     @Environment(\.shSidebarCard) private var card
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    public init(_ title: String, count: Int, isExpanded: Bool, attention: Bool = false, pulse: Bool = false,
+    public init(_ title: String, count: Int?, isExpanded: Bool, attention: Bool = false, pulse: Bool = false,
                 toggle: @escaping () -> Void, markAllSeen: (() -> Void)? = nil, chip: (title: String, action: () -> Void)? = nil,
                 textAction: (title: String, action: () -> Void)? = nil) {
         self.title = title
@@ -110,13 +111,15 @@ public struct SHSidebarSectionHeader: View {
                         .foregroundStyle(titleColor)
                         .lineLimit(1)
                         .fixedSize()
-                    Text("\(count)")
-                        .font(.sh(.caption))
-                        .foregroundStyle(countColor)
-                        .monospacedDigit()
-                        .shContentTransition(.numeric())
-                        .shAnimation(.content, value: count)
-                        .fixedSize()
+                    if let count {
+                        Text("\(count)")
+                            .font(.sh(.caption))
+                            .foregroundStyle(countColor)
+                            .monospacedDigit()
+                            .shContentTransition(.numeric())
+                            .shAnimation(.content, value: count)
+                            .fixedSize()
+                    }
                     // A folded Working list still says something works.
                     if pulse && !isExpanded {
                         SHLayerGlowDot(color: .sh.running)
@@ -139,7 +142,7 @@ public struct SHSidebarSectionHeader: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(SHPlainPressStyle())
-            .accessibilityLabel("\(title), \(count), \(isExpanded ? "expanded" : "collapsed")\(pulse && !isExpanded ? ", running" : "")")
+            .accessibilityLabel("\(title)\(count.map { ", \($0)" } ?? ""), \(isExpanded ? "expanded" : "collapsed")\(pulse && !isExpanded ? ", running" : "")")
             .accessibilityAddTraits(.isHeader)
             if let chip {
                 Button(action: chip.action) { Image(systemName: "plus") }

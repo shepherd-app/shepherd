@@ -62,6 +62,16 @@ struct ForgeStoreTests {
                                       detail: "No pull requests you wrote, need to review, or that an agent opened in payments."))
     }
 
+    /// A section GitHub didn't answer keeps its header, says why and offers Try again; the list
+    /// doesn't claim nothing is waiting.
+    @Test func aFailedSectionSaysWhyAmongTheOthers() {
+        let list = Self.list([ForgeSection(id: .authored, error: ForgeError(.timedOut, "GitHub gave up on the request (HTTP 502).")),
+                              ForgeSection(id: .reviewRequested)])
+        let items = Self.items(list)
+        #expect(items.map(\.id) == ["header.authored", "failed.authored", "more.teamReview", "more.closed"])
+        #expect(items[1] == .failed(.authored, message: "GitHub gave up on the request (HTTP 502).", loading: false))
+    }
+
     @Test func searchResultsReplaceTheSections() {
         let results = Self.list([ForgeSection(id: .results, pullRequests: [Self.pull(12)])])
         #expect(Self.items(Self.list([]), results: results).map(\.id) == ["header.results", "pullRequest:acme/payments#12"])
@@ -172,8 +182,11 @@ struct ForgeStoreTests {
         #expect(store.actionTitle == "Couldn't pin", "a file on the host, not GitHub")
         #expect(await store.perform(.setPinned(ref: ref, title: "t", pinned: false)) == false)
         #expect(store.actionTitle == "Couldn't unpin")
-        await store.toggleSection(.closed)
+        #expect(await store.perform(.comment(ref: ref, body: "x")) == false)
         #expect(store.actionTitle == nil, "another refusal keeps its own title")
+        // A section that can't be read says so in its place, not in the banner.
+        await store.toggleSection(.closed)
+        #expect(store.actionError?.code == .ghMissing && store.items.contains { $0.id == "failed.closed" })
         #expect(store.sidebar?.pinsProblem == note && store.sidebar?.needsYou == 3)
     }
 

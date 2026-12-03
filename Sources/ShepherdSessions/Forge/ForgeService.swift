@@ -154,7 +154,11 @@ public final class ForgeService: @unchecked Sendable {
         let command = ForgeCommand(arguments)
         let at = now()
         if let hit = cache.withValue({ $0[command] }), at.timeIntervalSince(hit.at) < Self.ttl { return Self.checked(hit.output) }
-        let output = await runner(command)
+        var output = await runner(command)
+        // GitHub answers 502/504 when a query runs past its own ~10 s limit, which a wide search
+        // does now and then; the same query usually succeeds at once. Reads only: a change may
+        // have landed behind the gateway's error.
+        if Self.isGatewayFailure(output) { output = await runner(command) }
         let result = Self.checked(output)
         if case .success = result { cache.withValue { $0[command] = (at, output) } }
         return result
@@ -183,11 +187,21 @@ public final class ForgeService: @unchecked Sendable {
             return .failure(.signedOut)
         }
         if lower.contains("rate limit") { return .failure(ForgeError(.rateLimited, "GitHub's rate limit was reached. Try again in a few minutes.")) }
+        if isGatewayFailure(output) { return .failure(ForgeError(.timedOut, "GitHub gave up on the request (\(gatewayStatus(lower) ?? "HTTP 502")).")) }
         if lower.contains("could not resolve to") || lower.contains("http 404") || lower.contains("not found") {
             return .failure(ForgeError(.notFound, "GitHub has no such repository, pull request or issue, or you can't see it."))
         }
         let line = errors.split(separator: "\n").first.map { String($0.prefix(200)) } ?? ""
         return .failure(ForgeError(.failed, line.isEmpty ? "gh failed (exit \(output.status))." : "gh: \(line)"))
+    }
+
+    /// GitHub's gateway answered instead of GitHub: 502, 503 or 504.
+    static func isGatewayFailure(_ output: ForgeOutput) -> Bool {
+        output.status != 0 && gatewayStatus(output.errors.lowercased()) != nil
+    }
+
+    private static func gatewayStatus(_ lower: String) -> String? {
+        ["502", "503", "504"].first { lower.contains("http \($0)") }.map { "HTTP \($0)" }
     }
 
     // MARK: Answering
@@ -504,11 +518,15 @@ public final class ForgeService: @unchecked Sendable {
             for await (id, result) in group { results[id] = result }
             return results
         }
+        // Every section failing is gh or GitHub as a whole (missing, signed out, unreachable): the
+        // page says so. One failing (a wide search GitHub gave up on) keeps the others on screen.
+        let failures = order.compactMap { id -> ForgeError? in if case .failure(let error)? = results[id] { error } else { nil } }
+        if let first = failures.first, failures.count == results.count { return .failure(first) }
         var sections: [ForgeSection] = []
         var seen = Set<String>()
         for id in order {
             switch results[id] {
-            case .failure(let error)?: return .failure(error)
+            case .failure(let error)?: sections.append(ForgeSection(id: id, error: error))
             case .success(var section)?:
                 section.pullRequests.removeAll { !seen.insert($0.id).inserted }
                 section.issues.removeAll { !seen.insert($0.id).inserted }

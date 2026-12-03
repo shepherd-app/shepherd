@@ -37,6 +37,14 @@ struct ForgeRowsCheck {
         let agentRow = model.sections.first { $0.id == .openedByAgents }!.rows[0]
         check(agentRow.byline == "#26 · build-01 · 20m" && agentRow.word == "Draft", "an agent's pull request names its host: \(agentRow.byline)")
 
+        // A section GitHub didn't answer carries why; the list isn't "nothing waiting".
+        let partial = ForgeRows.list(ForgeList(kind: .pullRequest, repo: "acme/payments", sections: [
+            ForgeSection(id: .authored, error: ForgeError(.timedOut, "GitHub gave up on the request (HTTP 502).")),
+            ForgeSection(id: .reviewRequested),
+        ]), host: host, hostName: "build-01", now: now)
+        check(partial.sections[0].error == "GitHub gave up on the request (HTTP 502)." && partial.sections[1].error == nil, "a failed section says why")
+        check(!partial.isEmpty, "a list with a failed section isn't empty")
+
         // Issues: New in lantern, a linked pull request and a thread in running blue (MobileIssueList).
         let new = IssueSummary(ref: ref(.issue, 34), title: "Rounding", author: "mara", updatedAt: now - hour, state: .open,
                                labels: [ForgeLabel(name: "bug", color: "d73a4a")], assignedToViewer: true)
