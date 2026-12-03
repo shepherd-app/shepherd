@@ -34,6 +34,27 @@ class PublicationRoutingTests(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && needs.release.result == 'success' }}", job)
 
 
+    def test_a_publisher_github_dropped_is_tried_once_more_with_the_same_steps(self):
+        jobs = WORKFLOW.split('\njobs:\n', 1)[1]
+        first = jobs.split('  publish-appcasts:\n')[1].split('  publish-appcasts-retry:\n')[0]
+        retry = jobs.split('  publish-appcasts-retry:\n')[1].split('  testflight:\n')[0]
+        # The publisher's steps are written once and reused, so the retry can't drift from it.
+        self.assertIn('    steps: &publish-appcasts-steps\n', first)
+        self.assertIn('    steps: *publish-appcasts-steps\n', retry)
+        self.assertEqual(WORKFLOW.count('      - name: Update appcasts\n'), 1)
+        # Only after a successful release whose publisher was dropped or failed, never after a cancelled run.
+        self.assertIn('needs: [plan, release, publish-appcasts]', retry)
+        self.assertIn("if: ${{ !cancelled() && needs.release.result == 'success' && "
+                      "(needs.publish-appcasts.result == 'cancelled' || needs.publish-appcasts.result == 'failure') }}", retry)
+        # Same macOS runner, time limit, slot and tag as the publisher it stands in for.
+        for line in ('runs-on: macos-26', 'timeout-minutes: 45', 'group: appcast-publication',
+                     'cancel-in-progress: false', 'TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}'):
+            self.assertIn(line, first)
+            self.assertIn(line, retry)
+        self.assertNotRegex(jobs, r'(?m)^  [a-z-]+:\n(?:    .*\n)*?    needs: .*publish-appcasts-retry',
+                            'nothing waits on the retry')
+
+
 class PublicationTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
