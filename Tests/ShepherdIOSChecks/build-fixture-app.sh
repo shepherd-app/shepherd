@@ -33,12 +33,20 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 full_screen=true; if [[ "$windows" == true ]]; then full_screen=false; fi
 sed -i '' -e "s|<MULTIPLE_WINDOWS/>|<$windows/>|" -e "s|<FULL_SCREEN/>|<$full_screen/>|" "$app/Info.plist"
+# FluidAudio's C wrappers (ShepherdSpeech's dependency) are clang modules its Swift module names: their headers come from
+# the package checkout beside the products.
+checkouts="$products/../../../SourcePackages/checkouts/FluidAudio/Sources"
+wrappers=()
+for wrapper in MachTaskSelfWrapper FastClusterWrapper; do
+    [[ -d "$checkouts/$wrapper/include" ]] && wrappers+=(-I "$checkouts/$wrapper/include")
+done
 sources=()
 while IFS= read -r file; do sources+=("$file"); done < <(find App/iOS App/Glance App/NotificationContent App/FilesShared -name '*.swift' ! -path 'App/NotificationContent/NotificationViewController.swift' ! -path 'App/iOS/App/ShepherdIOSApp.swift' | sort)
 xcrun --sdk iphonesimulator swiftc -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" -target arm64-apple-ios27.0-simulator -swift-version 5 \
-    -j 4 -Onone -D DEBUG -I "$products" \
+    -j 4 -Onone -D DEBUG -I "$products" "${wrappers[@]}" \
     "$products/ShepherdCore.o" "$products/ShepherdProtocol.o" "$products/ShepherdRemote.o" "$products/ShepherdSidebar.o" "$products/ShepherdUI.o" \
     "$products/SwiftTerm.o" "$products/DesignSurfaceKit.o" \
+    "$products/ShepherdSpeech.o" "$products/FluidAudio.o" "$products/FastClusterWrapper.o" "$products/MachTaskSelfWrapper.o" -lc++ \
     "${sources[@]}" Sources/ShepherdApp/Thread/ComposerMentions.swift Tests/ShepherdIOSChecks/ThreadSimulatorFixture.swift Tests/ShepherdIOSChecks/FixtureHost.swift \
     Tests/ShepherdIOSChecks/Fixtures/*.swift Tests/ShepherdTestSupport/MarkdownFixtures.swift \
     -o "$app/ShepherdFixture"

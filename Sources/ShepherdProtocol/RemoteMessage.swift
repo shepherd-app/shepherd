@@ -126,6 +126,9 @@ public enum RemoteProtocol {
     /// instructions (the experiment's settings, the lines waiting, and those added). Older hosts
     /// have no experiments.
     public static let suggestionsCapability = Capability.suggestions.rawValue
+    /// The host serves `RemoteRequest.dictation`: Settings ▸ Experiments ▸ Dictation's vocabulary, shared by every client
+    /// connected to it. Older hosts have none; a client then keeps its own copy.
+    public static let dictationVocabularyCapability = Capability.dictationVocabulary.rawValue
     /// The host serves `RemoteRequest.hostSettings`: what its Settings ▸ Agents, Worktrees and Pi
     /// set, its Shepherd and pi versions, and one change at a time. Older hosts show none.
     public static let hostSettingsCapability = Capability.hostSettings.rawValue
@@ -369,7 +372,7 @@ public enum RemoteProtocol {
     /// The host creates a new file in a thread's folder (`RemoteAgentQuery.fileCreate`) and lists each entry's
     /// modification time (`ThreadFileEntry.modified`). Served only to a client offered `filesCapability`.
     public static let filesCreateCapability = Capability.filesCreate.rawValue
-    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability]
+    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -1045,6 +1048,8 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     case instructions(id: Int, request: RemoteInstructionsRequest)
     /// Read or act on the host's suggested instructions (`RemoteProtocol.suggestionsCapability`).
     case suggestions(id: Int, request: RemoteSuggestionsRequest)
+    /// Read or replace dictation's vocabulary on the host (`RemoteProtocol.dictationVocabularyCapability`).
+    case dictation(id: Int, request: RemoteDictationRequest)
     /// Read or change the host's settings (`RemoteProtocol.hostSettingsCapability`).
     case hostSettings(id: Int, request: RemoteHostSettingsRequest)
     /// Read the host's MCP servers, subagent profiles or providers (`RemoteProtocol.hostInventoryCapability`).
@@ -1116,7 +1121,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case listDir, listModels, drain, hostUpdateGate, addSpace, spaceAction, spaceLifecycle, projectRequest, startThread, focusThread, projectExecutors, createAgent, agentAction, agentQuery, upload, creationOptions, creationBranches
         case automation, forge
         case logicalProjectRuntime
-        case instructions, suggestions, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects
+        case instructions, suggestions, dictation, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects
         case hostConfig, hooks, apps
         case design
         case tunnel
@@ -1189,6 +1194,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case .logicalProjectRuntime: .logicalProjectRuntime
         case .instructions: .instructions
         case .suggestions: .suggestions
+        case .dictation: .dictation
         case .hostSettings: .hostSettings
         case .hostInventory: .hostInventory
         case .hostUpdate: .hostUpdate
@@ -1301,6 +1307,9 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case .suggestions:
             self = .suggestions(id: try c.decode(Int.self, forKey: .id),
                                 request: try c.decode(RemoteSuggestionsRequest.self, forKey: .request))
+        case .dictation:
+            self = .dictation(id: try c.decode(Int.self, forKey: .id),
+                              request: try c.decode(RemoteDictationRequest.self, forKey: .request))
         case .hostUpdate:
             self = .hostUpdate(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteHostUpdateRequest.self, forKey: .request))
         case .hostSettings:
@@ -1624,6 +1633,10 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             try c.encode(Kind.suggestions, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(request, forKey: .request)
+        case .dictation(let id, let request):
+            try c.encode(Kind.dictation, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(request, forKey: .request)
         case .pushRegistration(let id, let registration):
             try c.encode(Kind.pushRegistration, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -1817,6 +1830,8 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
 /// (`RemoteReply.settingsChanged`).
 public enum RemoteSettingsPage: String, Codable, Hashable, Sendable, CaseIterable {
     case instructions, suggestions, skills, hooks, slashCommands
+    /// Dictation's vocabulary (`RemoteRequest.dictation`): another client changed it.
+    case dictation
     /// A fleet's sync wrote MCP servers or subagent profiles: the page reads them again.
     case mcp, subagents
     /// Settings ▸ Fleet's Serve this Mac and the fleet's own need: the listener opened, closed or failed.
@@ -1903,6 +1918,8 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     case instructions(id: Int, snapshot: InstructionsSnapshot)
     /// The host's suggested instructions after a suggestions request (`RemoteRequest.suggestions`).
     case suggestions(id: Int, snapshot: SuggestionsSnapshot)
+    /// The host's dictation vocabulary after a dictation request (`RemoteRequest.dictation`).
+    case dictation(id: Int, vocabulary: DictationVocabulary)
     /// The host's settings after a settings request (`RemoteRequest.hostSettings`).
     case hostSettings(id: Int, settings: HostSettings)
     /// An inventory request's answer (`RemoteRequest.hostInventory`).
@@ -2016,6 +2033,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case processes
         case links, notes
         case request
+        case vocabulary
     }
 
     private enum Kind: String, Codable {
@@ -2026,7 +2044,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case agentResult, helloOk, ok, paneOpened, error, state, stateChanged, attached, output, sessionExited
         case dirListing, models, spaceAdded, agentCreated, uploadResult, creationOptions
         case automationResult, forgeResult
-        case instructions, suggestions, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects
+        case instructions, suggestions, dictation, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects
         case hostConfig, hooks, apps
         case design, designChanged, designSystemsChanged, fleetViewChanged, capabilitiesChanged
         case tunnel
@@ -2147,6 +2165,9 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case .suggestions:
             self = .suggestions(id: try c.decode(Int.self, forKey: .id),
                                 snapshot: try c.decode(SuggestionsSnapshot.self, forKey: .snapshot))
+        case .dictation:
+            self = .dictation(id: try c.decode(Int.self, forKey: .id),
+                              vocabulary: try c.decode(DictationVocabulary.self, forKey: .vocabulary))
         case .hostUpdate:
             self = .hostUpdate(id: try c.decode(Int.self, forKey: .id), status: try c.decode(HostUpdateStatus.self, forKey: .status))
         case .hostSettings:
@@ -2353,6 +2374,10 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encode(Kind.suggestions, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(snapshot, forKey: .snapshot)
+        case .dictation(let id, let vocabulary):
+            try c.encode(Kind.dictation, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(vocabulary, forKey: .vocabulary)
         case .hostUpdate(let id, let status):
             try c.encode(Kind.hostUpdate, forKey: .type)
             try c.encode(id, forKey: .id)

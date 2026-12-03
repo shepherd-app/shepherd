@@ -568,7 +568,7 @@ struct RemoteRequestTests {
         switch request {
         case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
              .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
-             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
+             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
              .logicalProjectRuntime, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
              .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
              .fleetPressure, .fleetReadiness, .fleetPressureNow, .fleetCheck, .fleetCheckNow, .fleetRepoManifest, .fleetSnapshotPart, .fleetBlobPush,
@@ -577,7 +577,7 @@ struct RemoteRequestTests {
             return Wire.caseName(request)
         }
     }
-    static let caseCount = 78
+    static let caseCount = 79
 
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
@@ -764,6 +764,8 @@ struct RemoteRequestTests {
         .forge(id: 22, request: .merge(ref: ForgeSamples.pull, method: .squash, whenReady: true, deleteBranch: true)),
         .instructions(id: 23, request: .save(file: .appendSystem, content: "Never force-push.\n", origin: "studio", sync: true)),
         .suggestions(id: 25, request: .add(id: S.op, line: "- Ask for join keys first.", file: nil)),
+        .dictation(id: 26, request: .fetch),
+        .dictation(id: 27, request: .setWords(["Shepherd", "webhook_retry", "payments-api"])),
         .hostSettings(id: 27, request: .change(.bundledExtension(id: "review", on: true))),
         .hostInventory(id: 28, request: .mcp),
         .hostConfig(id: 28, request: .mcpRefresh),
@@ -980,12 +982,12 @@ struct RemoteReplyTests {
         switch reply {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
-             .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
+             .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
              .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 69
+    static let caseCount = 70
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1062,6 +1064,8 @@ struct RemoteReplyTests {
         .forgeResult(id: 23, result: .pullRequest(ForgeSamples.detail)),
         .instructions(id: 24, snapshot: S.instructions),
         .suggestions(id: 26, snapshot: S.suggestions),
+        .dictation(id: 27, vocabulary: DictationVocabulary(words: ["Shepherd", "webhook_retry"], revision: 3)),
+        .dictation(id: 28, vocabulary: DictationVocabulary()),
         .hostSettings(id: 28, settings: S.hostSettings),
         .hostInventory(id: 29, result: .mcp(S.mcpInventory)),
         .hostConfig(id: 29, result: .mcp(S.mcpInventory)),
@@ -1569,7 +1573,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.changesCapability,
             RemoteProtocol.nativeContextCapability,
             RemoteProtocol.createAgentImagesCapability, RemoteProtocol.createAgentNoSpaceCapability,
-            RemoteProtocol.instructionsCapability, RemoteProtocol.suggestionsCapability,
+            RemoteProtocol.instructionsCapability, RemoteProtocol.suggestionsCapability, RemoteProtocol.dictationVocabularyCapability,
             RemoteProtocol.hostUpdateCapability, RemoteProtocol.hostSettingsCapability, RemoteProtocol.hostSettingsAgentDefaultsCapability, RemoteProtocol.hostSettingsTextGenerationModelCapability, RemoteProtocol.hostSettingsVisionModelCapability,
             RemoteProtocol.hostInventoryCapability, RemoteProtocol.changesRevertCapability, RemoteProtocol.changesCwdCapability,
             RemoteProtocol.skillsCapability, RemoteProtocol.projectsV2Capability, RemoteProtocol.projectDetailsCapability,
@@ -1742,5 +1746,18 @@ struct RemoteProtocolConstantTests {
         let json = #"{"id":"your-extensions/added/acme","name":"acme","subtitle":"Added","on":true,"added":true,"support":"sometimes"}"#
         let row = try JSONDecoder().decode(HostExtension.self, from: Data(json.utf8))
         #expect(row.support == nil && row.name == "acme")
+    }
+}
+
+/// Dictation's shared vocabulary: an older host's file (or none) decodes as an empty list, and the host keeps a clean list.
+@Suite("Dictation vocabulary on the wire")
+struct DictationVocabularyWireTests {
+    @Test func decodesWithDefaultsAndNormalizes() throws {
+        #expect(try JSONDecoder().decode(DictationVocabulary.self, from: Data("{}".utf8)) == DictationVocabulary())
+        #expect(try JSONDecoder().decode(DictationVocabulary.self, from: Data(#"{"words":["pi"]}"#.utf8)) == DictationVocabulary(words: ["pi"], revision: 0))
+        #expect(DictationVocabulary.normalized([" Shepherd ", "", "shepherd", "two\nlines", String(repeating: "x", count: 80)])
+                == ["Shepherd", String(repeating: "x", count: DictationVocabulary.wordLimit)])
+        #expect(DictationVocabulary.normalized((0..<600).map { "w\($0)" }).count == DictationVocabulary.countLimit)
+        #expect(RemoteSettingsPage(rawValue: "dictation") == .dictation)
     }
 }

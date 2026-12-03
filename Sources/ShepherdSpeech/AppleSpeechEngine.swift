@@ -2,28 +2,30 @@ import AVFoundation
 import Foundation
 import Speech
 
-/// Speech to text with Apple's `SpeechAnalyzer` and `SpeechTranscriber` (macOS 26), on this Mac.
-/// Audio is converted to the analyzer's format and fed with its start time, so the words come back
-/// on the caller's clock. The model for a language is an asset (`AssetInventory`) that may need
-/// downloading first.
-final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
+/// Speech to text with Apple's `SpeechAnalyzer` and `SpeechTranscriber`, on this device. Audio is converted to the
+/// analyzer's format and fed with its start time, so the words come back on the caller's clock. The model for a
+/// language is an asset (`AssetInventory`) that may need downloading first. A vocabulary reaches it as the analysis
+/// context's contextual strings.
+public final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
     /// Everything below is guarded by `lock`: `append` comes from the recorder's queue.
     private let lock = NSLock()
     private var continuation: AsyncStream<AnalyzerInput>.Continuation?
     private var format: AVAudioFormat?
     private var converter: AVAudioConverter?
     private var analyzer: SpeechAnalyzer?
-    private var collector: Task<[SpeechWord], Error>?
+    private var collector: Task<SpeechResult, Error>?
+
+    public init() {}
 
     private static func transcriber(_ locale: Locale) -> SpeechTranscriber {
         SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: [.volatileResults], attributeOptions: [.audioTimeRange])
     }
 
-    func languages() async -> [SpeechLanguage] {
+    public func languages() async -> [SpeechLanguage] {
         await SpeechTranscriber.supportedLocales.map { SpeechLanguage($0) }.sorted { $0.name < $1.name }
     }
 
-    func modelState(for locale: Locale) async -> SpeechModelState {
+    public func modelState(for locale: Locale) async -> SpeechModelState {
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else { return .unsupported }
         switch await AssetInventory.status(forModules: [Self.transcriber(supported)]) {
         case .installed: return .installed
@@ -33,21 +35,22 @@ final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
         }
     }
 
-    func downloadModel(for locale: Locale) async throws {
+    public func downloadModel(for locale: Locale) async throws {
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw SpeechToTextError.unsupportedLanguage(SpeechLanguage(locale).name)
         }
         try await AssetInventory.assetInstallationRequest(supporting: [Self.transcriber(supported)])?.downloadAndInstall()
     }
 
-    func start(locale: Locale, heard: @escaping @Sendable (String) -> Void) async throws {
+    public func start(locale: Locale?, vocabulary: [String], heard: @escaping @Sendable (SpeechTranscript) -> Void) async throws {
+        let locale = locale ?? .current
         let name = SpeechLanguage(locale).name
         guard let supported = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
             throw SpeechToTextError.unsupportedLanguage(name)
         }
         let state = await modelState(for: supported)
         guard state == .installed else {
-            // Not on this Mac: ask for it now, so the next capture has words.
+            // Not on this device: ask for it now, so the next session has words.
             if state == .downloadable { Task.detached(priority: .utility) { try? await self.downloadModel(for: supported) } }
             throw SpeechToTextError.modelMissing(state, name)
         }
@@ -58,13 +61,25 @@ final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
         let (stream, continuation) = AsyncStream<AnalyzerInput>.makeStream()
         let analyzer = SpeechAnalyzer(modules: [transcriber])
         try await analyzer.prepareToAnalyze(in: format)
-        let collector = Task<[SpeechWord], Error> {
+        if !vocabulary.isEmpty {
+            let context = AnalysisContext()
+            context.contextualStrings[.general] = vocabulary
+            try? await analyzer.setContext(context)
+        }
+        let collector = Task<SpeechResult, Error> {
             var words: [SpeechWord] = []
+            var settled = ""
             for try await result in transcriber.results {
-                heard(String(result.text.characters))
-                if result.isFinal { words += Self.words(result.text) }
+                let text = String(result.text.characters)
+                if result.isFinal {
+                    settled = SpeechTranscript.join(settled, text)
+                    words += Self.words(result.text)
+                    heard(SpeechTranscript(settled: settled))
+                } else {
+                    heard(SpeechTranscript(settled: settled, settling: text))
+                }
             }
-            return words
+            return SpeechResult(text: settled, words: words)
         }
         lock.withLock {
             self.format = format
@@ -75,14 +90,14 @@ final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
         try await analyzer.start(inputSequence: stream)
     }
 
-    func append(_ buffer: AVAudioPCMBuffer, at time: TimeInterval) {
+    public func append(_ buffer: AVAudioPCMBuffer, at time: TimeInterval) {
         lock.withLock {
             guard let continuation, let format, let converted = convert(buffer, to: format) else { return }
             continuation.yield(AnalyzerInput(buffer: converted, bufferStartTime: CMTime(seconds: time, preferredTimescale: 48_000)))
         }
     }
 
-    func finish() async throws -> [SpeechWord] {
+    public func finish(timed: Bool) async throws -> SpeechResult {
         let (continuation, analyzer, collector) = lock.withLock { (self.continuation, self.analyzer, self.collector) }
         guard let analyzer, let collector else { throw SpeechToTextError.notStarted }
         continuation?.finish()
@@ -90,7 +105,7 @@ final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
         return try await collector.value
     }
 
-    func cancel() async {
+    public func cancel() async {
         let (continuation, analyzer, collector) = lock.withLock { (self.continuation, self.analyzer, self.collector) }
         continuation?.finish()
         await analyzer?.cancelAndFinishNow()
@@ -98,7 +113,7 @@ final class AppleSpeechEngine: SpeechToTextEngine, @unchecked Sendable {
     }
 
     /// Each run with a time is a word.
-    static func words(_ text: AttributedString) -> [SpeechWord] {
+    public static func words(_ text: AttributedString) -> [SpeechWord] {
         text.runs.compactMap { run -> SpeechWord? in
             guard let range = run.audioTimeRange else { return nil }
             let word = String(text[run.range].characters).trimmingCharacters(in: .whitespacesAndNewlines)

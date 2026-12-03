@@ -33,6 +33,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let creationBranches = Capability("agent.creation.branches.v1")
     public static let creationOptions = Capability("agent.creation.options.v1")
     public static let designAgent = Capability("design.agent.v1")
+    public static let dictationVocabulary = Capability("dictation.vocabulary.v1")
     public static let designBoards = Capability("design.boards.v1")
     public static let designContext = Capability("design.context.v1")
     public static let designDelete = Capability("design.delete.v1")

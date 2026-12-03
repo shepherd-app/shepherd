@@ -48,6 +48,8 @@ public enum SHGlyph: CaseIterable, Sendable {
     case nextThread, reviewQueue
     /// A screen capture in a thread (CaptureThread, MobileCapture): the filled triangle before "Capture".
     case capture
+    /// Dictation (DictationA, DictationAPhone): the composer's mic, at rest and while listening.
+    case dictation
 
     /// The SF Symbol that draws it, fill variant included.
     public var symbolName: String {
@@ -69,6 +71,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         case .nextThread: "arrow.down.circle"
         case .reviewQueue: "list.bullet.rectangle"
         case .capture: "arrowtriangle.right.fill"
+        case .dictation: "mic"
         }
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+import ShepherdSpeech
 import AVFoundation
 import Foundation
 import ShepherdCore

@@ -6,6 +6,7 @@ import ShepherdRemote
 import ShepherdUI
 import ShepherdSessions
 import ShepherdSidebar
+import ShepherdSpeech
 
 /// The New thread page (NavNewThread; ⌘N or the first destination): "What should the agent work
 /// on?", the composer with attach, the workplace chip (project · host, with the worktree option
@@ -31,6 +32,10 @@ struct NewThreadPage: View {
     @State private var commandIndex = 0
     @State private var dismissedQuery: String?
     @State private var slash = SlashMatchCache()
+    /// The page's composer as dictation's target (Settings ▸ Experiments ▸ Dictation), and its window.
+    @State private var dictation = DictationTarget()
+    @State private var window = ComposerKeyMonitor()
+    private var dictates: Bool { DictationPreferences.shared.settings.enabled }
 
     private enum Menu: Equatable { case place, base, models, settings, branch }
     /// The Branch picker's New branch…: the name being typed, while its prompt is up.
@@ -180,6 +185,24 @@ struct NewThreadPage: View {
         .onDisappear {
             dismissal.watch(false)
             draft.referenceChips?.releasePictureDemand()
+            DictationController.shared.unregister(dictation)
+        }
+        .onChange(of: dictates, initial: true) { _, on in
+            guard on else { return DictationController.shared.unregister(dictation) }
+            let (vm, caret, composing, window) = (vm, caret, $composing, window)
+            dictation.draft = { vm.newThread.prompt }
+            dictation.setDraft = { vm.newThread.prompt = $0 }
+            dictation.selection = { caret.range }
+            dictation.focus = { composing.wrappedValue = true }
+            dictation.window = { window.window }
+            dictation.send = { if vm.newThread.blocker(vm) == nil { vm.newThread.send(vm) } }
+            dictation.active = true
+            dictation.lastActive = Date()
+            DictationController.shared.register(dictation)
+        }
+        .onChange(of: composing, initial: true) { _, focused in
+            dictation.focused = focused
+            if focused { dictation.lastActive = Date() }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.image], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }
@@ -209,6 +232,7 @@ struct NewThreadPage: View {
                               caret: caret, placeholder: "What should the agent work on?",
                               label: "What should the agent work on?", focus: $composing, attach: draft.attach,
                               size: AppLayout.newThreadFieldSize)
+            .dictating(dictates ? DictationController.shared.live(for: dictation)?.display : nil)
             .onReferencePaste(references == nil ? nil : { pasted in for reference in pasted { attach(reference) } })
             .onComposerKey(.return) { press in
                 if let result = press.lineBreak() { return result }
@@ -297,6 +321,8 @@ struct NewThreadPage: View {
         } controls: {
             controls
         }
+        .environment(\.shComposerNotice, dictates ? DictationController.shared.problem(for: dictation) : nil)
+        .background { ComposerWindowReader(monitor: window) }
         .shAnimation(.list, value: draft.attachments.ids)
         .shAnimation(.list, value: draft.references.map(\.id))
         .onDrop(of: [.image, .fileURL], isTargeted: $dropTargeted) { providers in
@@ -326,6 +352,8 @@ struct NewThreadPage: View {
                 .buttonStyle(.shComposerChip(active: menu == .place || menu == .base || menu == .branch))
                 .background { ComposerMenuRegion(dismissal: dismissal) }
                 .help(draft.worktree ? "In a new worktree of \(chip.project) on \(host)" : "\(chip.project) on \(host)")
+            // While it listens, the dot, the waveform and the time follow where it runs (the place chip keeps its spot).
+            if dictates, let live = DictationController.shared.live(for: dictation) { ComposerDictationStrip(live: live, hint: false) }
         }
         .layoutPriority(1)
     }
@@ -339,6 +367,10 @@ struct NewThreadPage: View {
                     controlChips(short: true)
                 }
                 .shAnimation(.content, value: [draft.model, draft.thinking.rawValue, draft.serviceTier.rawValue])
+                if dictates {
+                    SHDictationButton(listening: DictationController.shared.live(for: dictation) != nil) { DictationController.shared.toggle(dictation) }
+                        .help(DictationController.shared.live(for: dictation) != nil ? "Stop and insert" : "Dictate (hold \(KeybindingsStore.shared.display(.dictate)))")
+                }
                 if draft.starting {
                     SHBusyLabel("Starting…")
                         .frame(height: SHComposerMetrics.actionSize)

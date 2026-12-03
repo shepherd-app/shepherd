@@ -45,7 +45,7 @@
 		<string>_device-info._tcp</string>
 	</array>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Shepherd records what you say during a screen capture and transcribes it on this Mac, so a thread hears it with what you showed.</string>
+	<string>Shepherd records what you say during a screen capture, and while you dictate into the composer, and transcribes it on this Mac. It never leaves the Mac.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Shepherd serves its sessions to remote Shepherd clients over your network.</string>
 	<key>NSPrincipalClass</key>

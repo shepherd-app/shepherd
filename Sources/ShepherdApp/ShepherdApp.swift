@@ -113,6 +113,8 @@ public struct ShepherdMacApp: App {
                 vm.capture = capture
                 CaptureController.live = capture
                 capture.start()
+                // Dictation (Settings ▸ Experiments ▸ Dictation): its hold-to-talk key, answered only while the experiment is on.
+                vm.installDictation()
                 // The supervisor starts the host again; the store reconnects on its own.
                 HostSupervisor.agents = { [weak vm] in vm?.remoteHosts.localHost?.state.agents ?? [] }
                 if let supervisor = HostSupervisor.shared {

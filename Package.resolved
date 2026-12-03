@@ -1,6 +1,15 @@
 {
-  "originHash" : "c461d88ed0fca27e345440cafc7ed790d524f932a27e6e05b80e8b6d872aedc4",
+  "originHash" : "3a6bfa3eedaba140992861652a1ade7b10e39025d49a7fa2ae075139b74677b3",
   "pins" : [
+    {
+      "identity" : "fluidaudio",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/FluidInference/FluidAudio",
+      "state" : {
+        "revision" : "84f3724aa6fd7b53cb90360270acdf0276665fb4",
+        "version" : "0.18.5"
+      }
+    },
     {
       "identity" : "msdisplaylink",
       "kind" : "remoteSourceControl",

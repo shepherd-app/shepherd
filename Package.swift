@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
@@ -12,6 +12,7 @@ let package = Package(
         .library(name: "ShepherdSessions", targets: ["ShepherdSessions"]),
         .library(name: "TerminalSurfaceKit", targets: ["TerminalSurfaceKit"]),
         .library(name: "DesignSurfaceKit", targets: ["DesignSurfaceKit"]),
+        .library(name: "ShepherdSpeech", targets: ["ShepherdSpeech"]),
         .library(name: "ShepherdApp", targets: ["ShepherdApp"]),
         .executable(name: "shepherd-cli", targets: ["shepherd-cli"]),
     ],
@@ -34,6 +35,9 @@ let package = Package(
         .package(url: "https://github.com/tree-sitter/tree-sitter-bash", exact: "0.25.1"),
         .package(url: "https://github.com/tree-sitter/tree-sitter-ruby", exact: "0.23.1"),
         .package(url: "https://github.com/tree-sitter/tree-sitter-json", exact: "0.24.8"),
+        // Dictation's on-device Parakeet speech to text (Apache-2.0). Speech recognition only: no TTS, diarizer or
+        // text-normalization engine (`traits: []`), so none of those are compiled or linked.
+        .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: []),
     ],
     targets: [
         .target(name: "ShepherdCore"),
@@ -85,10 +89,17 @@ let package = Package(
                 .copy("Resources/shepherd-dc-bridge.js"),
             ]
         ),
+        // Speech to text on this device, for the Mac app and the iPhone and iPad client: Apple's SpeechAnalyzer and
+        // Parakeet (FluidAudio), dictation's settings, model download and its pure rules. Nothing it hears leaves the device.
+        .target(
+            name: "ShepherdSpeech",
+            dependencies: ["ShepherdProtocol", .product(name: "FluidAudio", package: "FluidAudio")],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .target(
             name: "ShepherdApp",
             dependencies: [
-                "ShepherdCore", "ShepherdProtocol", "ShepherdSessions", "ShepherdSidebar", "TerminalSurfaceKit", "DesignSurfaceKit",
+                "ShepherdCore", "ShepherdProtocol", "ShepherdSessions", "ShepherdSidebar", "TerminalSurfaceKit", "DesignSurfaceKit", "ShepherdSpeech",
                 .product(name: "ShepherdUI", package: "ShepherdUI"),
                 .product(name: "Sparkle", package: "Sparkle"),
                 .product(name: "Sentry", package: "sentry-cocoa"),
@@ -127,6 +138,7 @@ let package = Package(
                                                          .product(name: "ShepherdUI", package: "ShepherdUI")]),
         .testTarget(name: "ShepherdSessionsUnitTests", dependencies: ["ShepherdSessions", "ShepherdTestKit"]),
         .testTarget(name: "ShepherdAppUnitTests", dependencies: ["ShepherdApp", "ShepherdSidebar", "ShepherdTestKit", "ShepherdTestSupport"]),
+        .testTarget(name: "ShepherdSpeechUnitTests", dependencies: ["ShepherdSpeech", "ShepherdTestKit"]),
         .testTarget(name: "ShepherdCLIUnitTests", dependencies: ["shepherd-cli"]),
         .testTarget(name: "TerminalSurfaceKitUnitTests", dependencies: ["TerminalSurfaceKit", "ShepherdTestKit"],
                     resources: [.copy("Fixtures")]),

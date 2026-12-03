@@ -1224,6 +1224,21 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// Reads or replaces dictation's vocabulary on the host (`dictationVocabularyCapability`), answering with it as it is
+    /// afterwards. A host without the capability keeps none: this throws `update_required` before sending anything.
+    @discardableResult
+    public func dictationVocabulary(_ request: RemoteDictationRequest = .fetch) async throws -> DictationVocabulary {
+        guard supports(.dictationVocabulary) else {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to share dictation's vocabulary.")
+        }
+        let reply = try await self.request { .dictation(id: $0, request: request) }
+        switch reply {
+        case .dictation(_, let vocabulary): return vocabulary
+        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
+        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected dictation reply")
+        }
+    }
+
     public func registerPush(_ registration: RemotePushRegistration) async throws {
         guard supports(.pushNotifications) else {
             throw RemoteHostClientError.rejected(code: "unsupported", message: "Update Shepherd on this Mac to enable push notifications.")
@@ -1896,7 +1911,7 @@ public final class RemoteHostClient: @unchecked Sendable {
              .state(let id, _), .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
-             .suggestions(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
+             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),
              .hostConfig(let id, _), .apps(let id, _):
             resumePending(id: id, with: reply)

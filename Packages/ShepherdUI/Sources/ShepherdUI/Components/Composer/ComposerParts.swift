@@ -24,6 +24,8 @@ public enum SHComposerMetrics {
     /// New thread's card puts the words over the line, padded 16 above and at the sides, at least 64pt tall.
     public static let stackedFieldPadding: CGFloat = 16
     public static let stackedFieldMinHeight: CGFloat = 64
+    /// A thread's card with its words over the line (`.split`, the Dictation boards): the words' room at least 50pt.
+    public static let splitFieldMinHeight: CGFloat = 50
     /// Send's arrow and Stop's square.
     public static let sendGlyph: CGFloat = 13
     public static let stopGlyph: CGFloat = 10
@@ -133,9 +135,10 @@ public struct SHComposerCommandsLabel: View {
 /// 3pt `bgSelected` ring. Top: attachments; then the field (it grows to 8 lines); then one row
 /// of controls. Nothing else lives under the field.
 public struct SHComposer<Above: View, Top: View, Leading: View, Field: View, Controls: View>: View {
-    /// How the Mac lays the card out: the thread's one line (attach, the words, the controls), or New
-    /// thread's words over the line.
-    public enum Layout: Sendable { case inline, stacked }
+    /// How the Mac lays the card out: the thread's one line (attach, the words, the controls), New
+    /// thread's words over the line, or a thread's words over the line at the thread's size (`split`: the line has
+    /// room under the words for what dictation shows).
+    public enum Layout: Sendable { case inline, stacked, split }
 
     let isFocused: Bool
     let layout: Layout
@@ -192,14 +195,16 @@ public struct SHComposer<Above: View, Top: View, Leading: View, Field: View, Con
                         .frame(height: SHComposerMetrics.lineHeight)
                 }
                 .padding(.horizontal, SHComposerMetrics.linePadding)
-            case .stacked:
+            case .stacked, .split:
                 field
                     .padding(EdgeInsets(top: SHComposerMetrics.stackedFieldPadding, leading: SHComposerMetrics.stackedFieldPadding,
                                         bottom: 0, trailing: SHComposerMetrics.stackedFieldPadding))
-                    .frame(minHeight: SHComposerMetrics.stackedFieldMinHeight, alignment: .topLeading)
+                    .frame(minHeight: layout == .split ? SHComposerMetrics.splitFieldMinHeight : SHComposerMetrics.stackedFieldMinHeight,
+                           alignment: .topLeading)
                 HStack(spacing: SHComposerMetrics.lineGap) {
                     leading
-                    HStack(spacing: SH.Space.xxs) { controls }
+                    // A thread's line gives its controls their room first: what dictation shows after the plus gives way.
+                    HStack(spacing: SH.Space.xxs) { controls }.layoutPriority(layout == .split ? 1 : 0)
                 }
                 .padding(.horizontal, SHComposerMetrics.linePadding)
                 .frame(height: SHComposerMetrics.lineHeight)

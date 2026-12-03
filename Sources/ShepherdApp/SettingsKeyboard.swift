@@ -1,6 +1,7 @@
 import SwiftUI
 import ShepherdUI
 import AppKit
+import ShepherdSpeech
 
 // MARK: Keyboard
 
@@ -27,11 +28,17 @@ struct KeyboardSettings: View {
         ("Screen capture", [.screenCapture]),
     ]
 
+    /// Dictation's hold-to-talk key, while its experiment is on (Settings ▸ Experiments ▸ Dictation).
+    private var groups: [(title: String, actions: [ShortcutAction])] {
+        Self.groups + (DictationPreferences.shared.settings.enabled ? [("Dictation", [.dictate])] : [])
+    }
+
     var body: some View {
+        let groups = groups
         SettingsPage(title: "Keyboard") {
-            ForEach(Self.groups, id: \.title) { group in
+            ForEach(groups, id: \.title) { group in
                 SettingsGroup(title: group.title,
-                              footnote: group.title == Self.groups.last?.title ? "Click a shortcut to record a new one. Changes apply everywhere at once." : nil,
+                              footnote: group.title == groups.last?.title ? "Click a shortcut to record a new one. Changes apply everywhere at once." : nil,
                               links: group.title == "Agents" ? [SettingsLink("Reset all") {
                                   keys.resetAll()
                                   vm.rebuildSurfaces()
@@ -79,7 +86,7 @@ struct KeyboardSettings: View {
                     .shTransition(.disclosure)
                 }
                 ShortcutRecorder(title: title, isRecording: recording == action, chordText: keys.display(action),
-                                 acceptsBothCommand: action == .screenCapture) {
+                                 acceptsBothCommand: action == .screenCapture, acceptsHoldKey: action == .dictate) {
                     clearError()
                     recording = recording == action ? nil : action
                 } onChord: { chord in
@@ -116,11 +123,15 @@ private struct ShortcutRecorder: View {
     let chordText: String
     /// Both ⌘ keys pressed together records as a chord (Screen capture's alone).
     var acceptsBothCommand = false
+    /// A right-hand modifier pressed and let go alone records as a hold key (Dictation's alone).
+    var acceptsHoldKey = false
     let onToggle: () -> Void
     let onChord: (KeyChord) -> Void
     @State private var monitor: Any?
     @State private var flagsMonitor: Any?
     @State private var bothCommand = BothCommandDetector()
+    /// The hold key down alone so far, recorded when it is let go with nothing else.
+    @State private var holdKey: DictationHoldKey?
 
     var body: some View {
         Button(action: onToggle) {
@@ -142,7 +153,8 @@ private struct ShortcutRecorder: View {
             .shFocusRing(radius: SH.Radius.xs)
         }
         .buttonStyle(.plain)
-        .help(isRecording ? "Press the new shortcut — ⎋ cancels" : "Click, then press the new shortcut")
+        .help(isRecording ? (acceptsHoldKey ? "Press and let go of the key to hold — ⎋ cancels" : "Press the new shortcut — ⎋ cancels")
+              : "Click, then press the new shortcut")
         .accessibilityLabel("\(title) shortcut")
         .accessibilityValue(isRecording ? "Recording" : chordText)
         .accessibilityHint(isRecording ? "Press the new shortcut, or Escape to cancel" : "Records a new shortcut")
@@ -167,6 +179,22 @@ private struct ShortcutRecorder: View {
             }
             return nil // recording swallows the event either way
         }
+        if acceptsHoldKey {
+            flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
+                MainActor.assumeIsolated {
+                    let flags = UInt64(event.modifierFlags.rawValue)
+                    if let alone = DictationHoldKey.alone(deviceFlags: flags) {
+                        holdKey = alone
+                    } else if flags & DictationHoldKey.allModifierFlags == 0, let key = holdKey {
+                        holdKey = nil
+                        onChord(KeyChord(holdKey: key))
+                    } else {
+                        holdKey = nil
+                    }
+                }
+                return event
+            }
+        }
         if acceptsBothCommand {
             flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { event in
                 MainActor.assumeIsolated {
@@ -188,5 +216,6 @@ private struct ShortcutRecorder: View {
             self.flagsMonitor = nil
         }
         bothCommand = BothCommandDetector()
+        holdKey = nil
     }
 }

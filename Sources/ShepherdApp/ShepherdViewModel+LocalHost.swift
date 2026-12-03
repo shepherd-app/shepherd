@@ -108,6 +108,7 @@ extension ShepherdViewModel {
             guard let host = try? remoteHosts.thisMacHost(), let settings = try? await host.hostSettings() else { return }
             slashCommands.catalog = settings.slashCommands
         case .remote: await refreshRemoteListener()
+        case .dictation: await syncDictationVocabulary()
         case .fleetPressure: await fleet.refresh()
         case .fleet:
             await fleet.refresh()

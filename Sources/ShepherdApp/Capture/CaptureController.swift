@@ -1,4 +1,5 @@
 import AppKit
+import ShepherdSpeech
 import SwiftUI
 import ShepherdCore
 import ShepherdProtocol
@@ -284,9 +285,9 @@ final class CaptureController {
         micLevel = 0
         let devices = CaptureMicrophone.available()
         let choice = CaptureMicrophone.choose(saved: settings.captureMicrophone, available: devices.devices, defaultName: devices.defaultName)
-        let engine = SpeechToText.engine()
-        speech = engine
         let locale = settings.captureLocale
+        let engine = SpeechToText.captureEngine(locale: locale)
+        speech = engine
         speechStart = Task.detached(priority: .userInitiated) {
             try await engine.start(locale: locale) { words in relay.heard(words) }
         }

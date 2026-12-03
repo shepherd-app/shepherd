@@ -1093,6 +1093,12 @@ class ContractTests(unittest.TestCase):
                                 "CFBundleURLTypes": [{"CFBundleTypeRole": "Viewer", "CFBundleURLName": "com.bailycase.shepherd.ios.pairing",
                                                       "CFBundleURLSchemes": ["shepherd", "shepherd-nightly", "shepherd-dev"]}],
                                 "NSCameraUsageDescription": "Scan the code a Shepherd Mac shows to pair this device with it.",
+                                # Dictation (Settings ▸ Experiments ▸ Dictation): the microphone, and Apple's speech recognition when
+                                # chosen; both on device.
+                                "NSMicrophoneUsageDescription": "Shepherd turns what you say into text in the composer when you dictate. "
+                                                                "It is transcribed on this device and never leaves it.",
+                                "NSSpeechRecognitionUsageDescription": "Shepherd uses Apple's on-device speech recognition to turn what you "
+                                                                       "say into text in the composer, when you choose Apple Speech for dictation.",
                                 # Empty unless the TestFlight job supplies the public DSN.
                                 "ShepherdSentryDSN": "$(SHEPHERD_SENTRY_DSN)"})
 
