@@ -26,6 +26,10 @@ export function lifecycleWaiters() {
 // This restricts the scripting API; neither node:vm nor a Worker is an OS sandbox.
 function workflowWorker() {
   const { parentPort, workerData } = require("node:worker_threads");
+  // One synchronous stretch of the script (it runs in its own thread, so a long one stalls only the workflow). 100 ms
+  // was too little on a busy Mac: parsing a large child result alone could pass it, and the workflow died mid-run.
+  const SYNC_LIMIT_MS = 2000;
+  const failure = (error) => JSON.stringify({ error: `Workflow script failed: ${String(error?.message ?? error).slice(0, 2000)}` });
   const vm = require("node:vm");
   const context = vm.createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } });
   const bootstrap = `
@@ -63,7 +67,7 @@ function workflowWorker() {
       return encode({ messages, outcome });
     }
   `;
-  const run = (code) => new vm.Script(code).runInContext(context, { timeout: 100 });
+  const run = (code) => new vm.Script(code).runInContext(context, { timeout: SYNC_LIMIT_MS });
   // The two scripts that run again and again are compiled once.
   const drainScript = new vm.Script("drain()");
   const receiveScript = new vm.Script("receive(); void 0");
@@ -77,16 +81,16 @@ function workflowWorker() {
     }).catch(error => { outcome = { error: String(error?.message || error).slice(0, 16384) }; }); void 0;`);
     const flush = () => {
       try {
-        const text = drainScript.runInContext(context, { timeout: 100 });
+        const text = drainScript.runInContext(context, { timeout: SYNC_LIMIT_MS });
         if (typeof text !== "string" || text.length > 1024 * 1024) throw Error("Invalid workflow output");
         const { messages, outcome } = JSON.parse(text);
         for (const message of messages) parentPort.postMessage({ type: "call", text: message });
         if (outcome) { clearInterval(timer); parentPort.postMessage({ type: "done", text: JSON.stringify(outcome) }); }
-      } catch (error) { clearInterval(timer); parentPort.postMessage({ type: "done", text: JSON.stringify({ error: "Workflow VM execution failed or exceeded its synchronous limit" }) }); }
+      } catch (error) { clearInterval(timer); parentPort.postMessage({ type: "done", text: failure(error) }); }
     };
     parentPort.on("message", (text) => {
-      try { context.incoming = text; receiveScript.runInContext(context, { timeout: 100 }); delete context.incoming; }
-      catch (error) { parentPort.postMessage({ type: "done", text: JSON.stringify({ error: "Workflow VM execution failed or exceeded its synchronous limit" }) }); return; }
+      try { context.incoming = text; receiveScript.runInContext(context, { timeout: SYNC_LIMIT_MS }); delete context.incoming; }
+      catch (error) { parentPort.postMessage({ type: "done", text: failure(error) }); return; }
       // New outbox entries appear only after the script ran: drain once its continuations settled.
       setImmediate(flush);
     });
@@ -94,7 +98,7 @@ function workflowWorker() {
     // reply triggered (a timer inside the script).
     setImmediate(flush);
     const timer = setInterval(flush, 250);
-  } catch (error) { parentPort.postMessage({ type: "done", text: JSON.stringify({ error: "Workflow VM execution failed or exceeded its synchronous limit" }) }); }
+  } catch (error) { parentPort.postMessage({ type: "done", text: failure(error) }); }
 }
 
 export async function executeWorkflow(script, call, { signal, timeoutMs = 30 * 60 * 1000, stateEnabled = false } = {}) {
