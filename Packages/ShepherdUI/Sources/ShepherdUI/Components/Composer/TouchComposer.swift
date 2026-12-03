@@ -95,7 +95,7 @@ public struct SHCapsuleComposer<Leading: View, Field: View, Trailing: View, Acti
                     }
                 }
             } else if stacked {
-                VStack(alignment: .leading, spacing: 0) {
+                SHStackedComposerLayout {
                     field
                         .padding(.top, M.stackedFieldTop)
                         .padding(.bottom, SH.Space.xxs)
@@ -135,6 +135,31 @@ public struct SHCapsuleComposer<Leading: View, Field: View, Trailing: View, Acti
         .background(Color.sh.bgRaised, in: shape)
         .shBorder(Color.sh.lineSubtle, radius: radius)
         .shLift(shape)
+    }
+}
+
+/// The stacked card's words over its row of buttons, as a VStack draws them, except that the words aren't laid out for a width no
+/// wider than the row's narrowest. An ancestor stack asks how narrow the card can be, then asks and places it at that width; a
+/// VStack would lay the whole draft out there too, a second layout per keystroke at a width the card is never seen at.
+struct SHStackedComposerLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let row = subviews[1].sizeThatFits(proposal)
+        let field = subviews[0].sizeThatFits(ProposedViewSize(width: fieldWidth(proposal.width, subviews), height: nil))
+        return CGSize(width: max(row.width, field.width), height: row.height + field.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let field = subviews[0].sizeThatFits(ProposedViewSize(width: fieldWidth(bounds.width, subviews), height: nil)).height
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: fieldWidth(bounds.width, subviews), height: field))
+        subviews[1].place(at: CGPoint(x: bounds.minX, y: bounds.minY + field),
+                          proposal: ProposedViewSize(width: bounds.width, height: bounds.height - field))
+    }
+
+    /// The width the words are laid out at: none where the row of buttons needs all of it.
+    private func fieldWidth(_ width: CGFloat?, _ subviews: Subviews) -> CGFloat? {
+        (width ?? .infinity) <= subviews[1].sizeThatFits(ProposedViewSize(width: 0, height: nil)).width ? 0 : width
     }
 }
 
