@@ -279,8 +279,10 @@ anything that starts pi without saying otherwise loads none of them: the model c
 children (`--no-extensions`) and a `pi` an agent types. **An agent's launch switches MCP on** with `-e
 builtin:mcp -e builtin:tool-search`, which pi lets win over the home's switch (checked:
 `Tests/Extensions/pi-mcp.test.mjs`, and through the real launcher in `EngineSmokeTests`), while Settings ▸
-Tools ▸ Built in ▸ MCP servers is on. Shepherd's derived `mcp.json` always names an exposure,
-so tools stay reachable through direct calls or tool search when codemode is off.
+Tools ▸ Built in ▸ MCP servers is on. Shepherd's derived `mcp.json` always names an exposure, and writes
+a server on Search as `codemode`: scripts call its tools without loading them. Where codemode is off (a space can
+turn it off), `shepherd-status.ts` turns `tool_search` on and says so in a rule line, and pi's search loads `codemode`
+tools as well, so they stay reachable.
 
 Settings ▸ Agents ▸ Context ▸ Codemode defaults on. Before a primary agent launch, `PiHome.configureCodemode`
 writes `codemode.enabled` in the host's Pi home under Pi's settings lock. A space's
@@ -301,7 +303,7 @@ the launch passes `-e builtin:tool-search` even with MCP off ([context-budget.md
 what pi does with them, measured).
 
 What pi's MCP adds to a launch is `/mcp` (over RPC it answers with this thread's servers, `name: connected, 9 tools
-(deferred)`), a server section in the system prompt, `tool_search`, and `<home>/mcp-auth.json` for
+(codemode)`), a server section in the system prompt, `tool_search` where codemode is off, and `<home>/mcp-auth.json` for
 sign-ins. A space's `.shepherd/mcp.json` and `.pi/mcp.json` are read too. `llama.cpp`, the
 fourth built-in, is a provider pi has always shipped and stays; `/llama` still does nothing over RPC and
 the thread's command menu leaves it out. `PiConfig.installedExtensions` (Settings ▸ Tools on the phone, a host's

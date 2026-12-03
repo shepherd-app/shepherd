@@ -32,8 +32,11 @@ tells what pi owns from what Shepherd adds).
 
 ## Deferred tools
 
-A tool the model rarely needs is registered `deferred`: pi's `tool_search` finds it by name or
-description and loads it for the rest of the thread, so its definition is not sent until then. The
+A tool the model rarely needs is registered `deferred`, so its definition is not sent. With codemode
+on (the default) a script calls it without loading it, and there is no `tool_search`: the rule line
+names each family and points at `describeNamespace`/`describeTool` for its rules and arguments, and
+images from nested calls reach the model with the script's result (at most 8). With codemode off, pi's
+`tool_search` finds it by name or description and loads it for the rest of the thread. The
 browser, computer use (Settings ▸ Experiments ▸ Computer use), other-thread, automation, review, project and app tools (`app_list`, `app_run`, `app_stop`,
 `app_logs`, `app_save`, `app_remove`), the rarer native-helper tools
 (`shepherd_child_agents`, `shepherd_child_cancel`, `shepherd_workflow`) are deferred this way.

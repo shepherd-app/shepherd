@@ -32,24 +32,25 @@ struct MCPPiConfigTests {
 
     // MARK: Exposure
 
-    @Test func aServerWithNoChoiceIsSearchedNeverPisDefault() throws {
+    @Test func aServerWithNoChoiceIsLeftToScripts() throws {
         let derived = derive(["files": ["command": .string("npx"), "args": .array([.string("-y"), .string("files")])]])
         let files = try #require(try entries(derived)["files"])
-        #expect(files["exposure"] == .string("deferred"))
+        // Search: codemode scripts call its tools without loading them (tool_search loads them where codemode is off).
+        #expect(files["exposure"] == .string("codemode"))
         #expect(files["command"] == .string("npx"))
         #expect(args(files["args"]) == ["-y", "files"])
         #expect(files["enabled"] == nil)
         #expect(files["timeout"] == nil)
     }
 
-    @Test(arguments: [("direct", "direct"), ("proxy", "deferred"), ("unknown", "deferred")])
+    @Test(arguments: [("direct", "direct"), ("proxy", "codemode"), ("unknown", "codemode")])
     func shepherdsExposureMapsToPis(stored: String, written: String) throws {
         let derived = derive(["s": ["command": .string("x"), "shepherd": .object(["exposure": .string(stored)])]])
         #expect(try entries(derived)["s"]?["exposure"] == .string(written))
     }
 
     @Test func chosenToolsHideTheServerAndExposeOnlyThoseInItsMode() throws {
-        for (mode, expected) in [("proxy", "deferred"), ("direct", "direct")] {
+        for (mode, expected) in [("proxy", "codemode"), ("direct", "direct")] {
             let derived = derive(["s": ["command": .string("x"), "shepherd": .object(["exposure": .string(mode), "tools": .array([.string("search"), .string("get")])])]])
             let s = try #require(try entries(derived)["s"])
             #expect(s["exposure"] == .string("hidden"))

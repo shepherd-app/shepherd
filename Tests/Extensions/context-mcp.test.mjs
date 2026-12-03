@@ -21,6 +21,8 @@ test("a tool_search result cleared from the request keeps its tools declared and
   const BULK_CALLS = 24;
   const thread = await startThread({
     extensions: ["status", "mcp", "context"], skills: false, instructions: false, project: false, needsName: false,
+    // tool_search is offered only where codemode is off; with it on, a script calls the server's tools without loading them.
+    codemode: false,
     // Catalogs shaped like a real server's (the stand-ins inherit pi's environment), so a search loads about 300 tokens of descriptions.
     env: { FAKE_MCP_TOOLS: "20" }, contextWindow: 60_000, usage: (entry) => ({ input: Math.ceil(JSON.stringify(entry.body).length / 4), output: 40 }),
     onRequest: (entry) => {

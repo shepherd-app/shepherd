@@ -286,11 +286,11 @@
       "group": "mcp",
       "extension": "builtin:tool-search",
       "verdicts": {
-        "thread": "keep",
-        "automation": "keep",
-        "design": "keep"
+        "thread": "defer",
+        "automation": "defer",
+        "design": "defer"
       },
-      "reason": "pi 1.0's own tool search: it loads the tools of the MCP servers left on Search and Shepherd's deferred tools (docs/context-budget.md, Deferred tools). 159 tokens, and the server list adds a few more while a server is on Search. Active in a thread and an automation while Defer rarely used tools is on, or an MCP server is on Search. A server set to Direct declares its own mcp__<server>__<tool> tools instead: the user's, not listed here."
+      "reason": "pi 1.0's own tool search, registered by every launch but not sent while codemode is on (the default): scripts call Shepherd's deferred tools and the tools of MCP servers on Search without loading them. Where codemode is off, shepherd-status.ts turns it on (159 tokens) and it loads them instead (docs/context-budget.md, Deferred tools). A server set to Direct declares its own mcp__<server>__<tool> tools instead: the user's, not listed here."
     },
     {
       "tools": [

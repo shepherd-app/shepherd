@@ -200,3 +200,61 @@ test("Stop aborts an active native script and its nested tool without continuing
     assert.doesNotMatch(JSON.stringify(end?.result?.content), /should not finish/);
   });
 });
+
+test("images from a script's nested calls reach the model with its result, at most eight", { timeout: 60000 }, async (t) => {
+  const extension = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures/codemode-tools.ts");
+  await withPi(t, {
+    ...hosted, args: [...hosted.args, "-e", extension], settings: setting(true), input: ["text", "image"],
+    onRequest: script([tool('const a = await tools.snap({ n: 1 }); const b = await tools.snap({ n: 2 }); return a + " / " + b;'),
+      tool('for (let i = 0; i < 10; i++) await tools.snap({ n: i }); return "ten";')]),
+  }, async (pi) => {
+    const turn = await pi.prompt();
+    const ends = pi.toolEvents(turn.events).filter((e) => e.type === "tool_execution_end" && e.toolName === "codemode");
+    assert.equal(ends.length, 2);
+    const [two, ten] = ends.map((end) => end.result.content);
+    // The script sees text only (what a nested call resolves to); the images come after its output, as a direct call's would.
+    assert.match(two.filter((block) => block.type === "text").map((block) => block.text).join("\n"), /snap 1 \/ snap 2/);
+    assert.equal(two.filter((block) => block.type === "image").length, 2);
+    assert.equal(ten.filter((block) => block.type === "image").length, 8);
+    assert.ok(ten.some((block) => block.type === "text" && block.text === "2 more images from nested calls left out (at most 8 per script)."));
+    // And the model is sent them.
+    const sent = JSON.stringify(pi.provider.requests.at(-1));
+    assert.ok(sent.split("iVBORw0KGgo").length - 1 >= 10, "the next request carries the images");
+  });
+});
+
+test("a wait called from a script ends before the script's deadline, and a blocking workflow runs in the background", { timeout: 60000 }, async (t) => {
+  const { nestedArguments, scriptTimeoutMs } = await jiti.import(status);
+  assert.equal(scriptTimeoutMs(boundedCodemodeSource("return 1")), 300_000);
+  assert.equal(scriptTimeoutMs(boundedCodemodeSource('// @options: {"timeout_ms": 60000}\nreturn 1')), 60_000);
+  assert.deepEqual(nestedArguments("fleet_wait", { id: "j", timeoutSeconds: 600 }, 120_000), { id: "j", timeoutSeconds: 110 });
+  assert.deepEqual(nestedArguments("agent_wait", { agentID: "a", timeoutSeconds: 30 }, 120_000), { agentID: "a", timeoutSeconds: 30 }, "a wait that fits is left alone");
+  assert.deepEqual(nestedArguments("fleet_wait", { timeoutSeconds: 600 }, 4_000), { timeoutSeconds: 1 });
+  assert.deepEqual(nestedArguments("shepherd_workflow", { workflowScript: "x", async: false, timeoutSeconds: 1800 }, 120_000),
+    { workflowScript: "x", async: true, timeoutSeconds: 1800 }, "a workflow's timeoutSeconds is its run time, not a wait");
+  assert.deepEqual(nestedArguments("browser_open", { url: "u" }, 1_000), { url: "u" });
+  const extension = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures/codemode-tools.ts");
+  await withPi(t, {
+    ...hosted, args: [...hosted.args, "-e", extension], settings: setting(true),
+    onRequest: script([tool('// @options: {"timeout_ms": 60000}\nreturn await tools.hold({ timeoutSeconds: 600 });')]),
+  }, async (pi) => {
+    const turn = await pi.prompt();
+    const end = pi.toolEvents(turn.events).find((e) => e.type === "tool_execution_end" && e.toolName === "codemode");
+    const seconds = Number(/timeoutSeconds=(\d+)/.exec(JSON.stringify(end.result))?.[1]);
+    assert.ok(seconds >= 45 && seconds <= 50, `the wait was cut to the script's minute: ${seconds}`);
+  });
+});
+
+test("a hook that stops the agent on a call inside a script ends the turn, as it does on a direct call", { timeout: 60000 }, async (t) => {
+  const extension = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "fixtures/codemode-tools.ts");
+  await withPi(t, {
+    ...hosted, args: [...hosted.args, "-e", extension], settings: setting(true),
+    onRequest: script([tool('await tools.halt({}); return "kept going";'), { text: "should not be asked" }]),
+  }, async (pi) => {
+    const turn = await pi.prompt();
+    const end = pi.toolEvents(turn.events).find((e) => e.type === "tool_execution_end" && e.toolName === "codemode");
+    assert.match(JSON.stringify(end.result), /A hook stopped the agent/);
+    assert.equal(end.result.terminate, true);
+    assert.equal(turn.requests.length, 1, "no model request after the stop");
+  });
+});
