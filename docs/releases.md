@@ -16,7 +16,7 @@ and pushes to `master`; its daily run also tests `master` (docs/testing.md).
 ## Releases
 
 The Release workflow (`.github/workflows/release.yml`) ships two Mac apps and the iOS client's TestFlight builds.
-Its build-only helper (`.github/workflows/release-build.yml`) packages the Mac app on a GitHub-hosted runner, in the same run that publishes it. Its rules live in
+Its build-only helper (`.github/workflows/release-build.yml`) packages the Mac app, in the same run that publishes it, on the maintainer's self-hosted release Mac or, as a fallback, a GitHub-hosted runner. Its rules live in
 `scripts/release.py` (tested in `Tests/Release`); the YAML only runs them. A `plan` job decides
 from the pushed ref what to build, and the build job is skipped when the answer is nothing.
 Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
@@ -195,9 +195,53 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   prune older completed nightlies from its frozen snapshot; drafts and releases completed during
   publication are never pruned. Failed acquisition, metadata validation, generation or pushing
   prunes nothing. A skipped publisher (no Sparkle key) prunes nothing either.
-- **CI and Release use GitHub's standard runners.** These are free for the public Shepherd repo:
-  `ubuntu-24.04`, `macos-26`, and `xcode-27` for TestFlight. Each job gets a fresh VM, so nothing
-  persists between jobs except Actions caches and artifacts.
+- **CI and TestFlight use GitHub's standard runners; Release's Mac jobs run on the release Mac.** CI uses
+  `ubuntu-24.04` and `macos-26`, TestFlight `xcode-27`; these are free for the public Shepherd repo and each job gets a
+  fresh VM. Release's `build` job and its two appcast publishers (`publish-appcasts`,
+  `publish-appcasts-retry`) run on the self-hosted release Mac, with the runner label `shepherd-release`; every other job, and
+  every job in `ci.yml`, stays on GitHub's runners.
+  - **The release Mac's runner** is a repository-level self-hosted runner on `shepherd-app/shepherd` with that one custom
+    label (no `self-hosted`/`macOS`/`ARM64` labels), run as a dedicated macOS user's launchd daemon defined in the
+    maintainer's own machine configuration (not in this repository).
+    Its work directory, the workspace (`build/` DerivedData, SwiftPM checkouts, `.build/pi-engine-cache`) and the
+    runner's state live on the Storage volume, never the startup disk; a job refuses to start if its workspace is on
+    the startup disk or the volume has under 20 GB free.
+  - **The variable:** repository variable `SHEPHERD_RELEASE_RUNNER` set to `hosted` runs those three jobs on
+    `macos-26` instead. Anything else, or unset, means the release Mac. The three `runs-on` lines hold the same expression
+    (`Tests/Release/test_ci_runner.py` holds them, and holds `shepherd-release` out of `ci.yml` and every job that
+    runs for a pull request: neither Release workflow listens for one).
+  - **The guard lives on the release Mac, not here.** This repository is public, so a fork's pull request could name
+    `shepherd-release` in a workflow it edits. A job-started hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, a script in
+    the machine's own configuration, which this repository cannot change) refuses any job unless `GITHUB_REPOSITORY` is
+    `shepherd-app/shepherd`, `GITHUB_EVENT_NAME` is `push` or `workflow_dispatch`, `GITHUB_REF` is
+    `refs/heads/nightly` or `refs/tags/v*`, and `GITHUB_WORKFLOW_REF` starts with
+    `shepherd-app/shepherd/.github/workflows/release.yml@`. A refused job fails before any workflow step runs.
+    In a reusable workflow `github.*` (so these variables) describes the *calling* workflow, so `release-build.yml`'s
+    job reports `release.yml`, the event and the ref of the Release run. Do not loosen the hook to fit a
+    change here without the maintainer: it is the only thing between a fork and the release Mac's signing keychain.
+  - **A persistent machine.** The release Mac keeps its workspace between runs. The Mac build's checkout does not `git clean`
+    there (`clean:` is true only on a hosted runner), so `build/` and `.build/pi-engine-cache` survive. The same
+    holds for the publishers, which share that workspace. Actions caches are skipped on the release Mac (they would only
+    upload what already sits in the workspace); SwiftPM checkouts, the pi engine's downloads and Nightly's compiler
+    results simply persist. The "Start over when shared build inputs changed" marker still discards products when the
+    Xcode/SDK/Swift versions or the shared library inputs change, keeping `SourcePackages` and
+    `CompilationCache.noindex` (compiler results are keyed by their inputs, as the hosted cache restored them across
+    commits). Each run deletes the previous run's signed app, dSYMs, DMG and provenance files first, so the app is
+    reassembled from kept compiler output and nothing stale is uploaded. The signing keychain, certificate and
+    notary key are removed by the `always()` cleanup, which also removes a keychain a killed job left behind; the
+    Sparkle key and the publisher's `casts/` archives are removed the same way.
+  - **The machine name** appears in a public job log ("Machine name"). The optional secret `SELFHOSTED_HOSTNAME`
+    (set to the machine's hostname) is passed into the three jobs so GitHub masks it. It is a log-masking value,
+    not a credential, and logs from before it was set are not rewritten.
+  - **When the release Mac is down** (offline, disk full, runner too old): a queued job waits for the label for up to 24
+    hours. Set `SHEPHERD_RELEASE_RUNNER=hosted` (`gh variable set SHEPHERD_RELEASE_RUNNER --body hosted`), cancel
+    the waiting run and start a new one (`gh workflow run release.yml --ref nightly`, or `--ref vX.Y.Z` for a tag whose
+    release was never created), because a run already queued for `shepherd-release` keeps waiting for it.
+    Delete the variable (`gh variable delete SHEPHERD_RELEASE_RUNNER`) once the release Mac is back. A queued publisher holds
+    the `appcast-publication` slot, so cancel it too. A hosted fallback build ships the same
+    signed artifacts, but compiles without the release Mac's kept products. The runner does not update itself (its version is pinned by the machine's configuration), so
+    that configuration must be kept current: GitHub stops sending jobs to a runner that is far behind.
+  - The release Mac runs one job at a time, so a publisher waits behind a build already running there (and the reverse).
   - Release's `build` job calls the build-only helper `release-build.yml` (`workflow_call` only)
     for every build-producing plan. It checks out the exact Release source SHA and uses
     the Release run's number, plan, signing identities, entitlements and notarization policy.
@@ -206,9 +250,9 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
     before package provenance is recorded. Nightly compiles Swift in batches at `-O`, so Xcode
     can reuse compiler results for unchanged files. It does not restore the build graph,
     intermediates or assembled app. Tagged releases still use whole-module optimization and
-    compile cold. The workflow saves Swift package checkouts before compiling so a slow build
-    can't prevent the next run from restoring them. Pi engine downloads are cached too, and the
-    Xcode log includes a build timing summary.
+    compile cold. On a hosted runner the workflow saves Swift package checkouts before compiling so a
+    slow build can't prevent the next run from restoring them, and pi engine downloads are cached too
+    (the release Mac keeps both in its workspace). The Xcode log includes a build timing summary.
   - The build uses a temporary signing keychain with a random password, preserves/restores the
     exact existing user keychain search list and removes imported certificate/notary files in
     an `always()` cleanup step, including after failure/cancellation.

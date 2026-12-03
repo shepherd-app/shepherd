@@ -35,22 +35,87 @@ def metadata(event="pull_request"):
     }
 
 
+HOSTED_LABEL = r"^(ubuntu-24\.04|macos-26|xcode-27)$"
+# The release Mac: one self-hosted runner labelled only `shepherd-release`. Release's build job and its
+# two appcast publishers may run there, unless the repository variable SHEPHERD_RELEASE_RUNNER is `hosted`.
+RELEASE_RUNS_ON = "${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}"
+RELEASE_MAC_JOBS = {"release-build.yml": {"build"}, "release.yml": {"publish-appcasts", "publish-appcasts-retry"}}
+
+
+def code(text):
+    """The workflow without its comment lines."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def jobs_of(text):
+    body = text.split("\njobs:\n", 1)[1]
+    parts = re.split(r"\n(?=  [a-z][a-z-]*:\n)", "\n" + body)
+    return {re.match(r"\s*([a-z-]+):", part).group(1): part for part in parts if part.strip()}
+
+
+def label_of(job):
+    return re.search(r"(?m)^    runs-on: (.+)$", job).group(1)
+
+
 class CIRunnerTests(unittest.TestCase):
-    def test_every_job_runs_on_a_github_hosted_runner_with_no_persistent_runner_path(self):
+    def test_ci_and_every_job_but_the_release_macs_three_run_on_github_hosted_runners(self):
         job = JOBS["tests"]
         self.assertIn("    runs-on: macos-26\n", job)
         self.assertIn("timeout-minutes: 60", job)
         for name, job in JOBS.items():
             if name != "tests":
                 self.assertIn("runs-on: ubuntu-24.04", job)
-        for text in (CI, ACTION, RELEASE, RELEASE_BUILD):
+        for text in (CI, ACTION):
             self.assertNotIn("runner.environment", text)
             self.assertNotIn("shepherd-release", text)
             self.assertNotRegex(text, r"(?i)self-?hosted")
             labels = re.findall(r"(?m)^\s+runs-on: (\S+)$", text)
             self.assertTrue(labels or text is ACTION)
             for label in labels:
-                self.assertRegex(label, r"^(ubuntu-24\.04|macos-26|xcode-27)$")
+                self.assertRegex(label, HOSTED_LABEL)
+        for name, text in (("release.yml", RELEASE), ("release-build.yml", RELEASE_BUILD)):
+            for job_name, job in jobs_of(text).items():
+                with self.subTest(workflow=name, job=job_name):
+                    if "\n    uses: " in job:
+                        continue  # a call into a reusable workflow, which names the runner itself
+                    if job_name in RELEASE_MAC_JOBS.get(name, ()):
+                        self.assertEqual(label_of(job), RELEASE_RUNS_ON)
+                    else:
+                        self.assertRegex(label_of(job), HOSTED_LABEL)
+            # The label appears only in those expressions, and no other self-hosted selector exists.
+            expected = len(RELEASE_MAC_JOBS.get(name, ()))
+            self.assertEqual(code(text).count("shepherd-release"), expected)
+            remainder = re.sub(r"runner\.environment == '(?:github-hosted|self-hosted)'|SELFHOSTED_(?:HOSTNAME|LOG_MASK)",
+                               "", code(text))
+            self.assertNotRegex(remainder, r"(?i)self-?hosted")
+
+    def test_the_release_macs_jobs_never_run_for_a_pull_request(self):
+        # A fork's pull request must never reach the persistent machine: neither workflow listens for one,
+        # and the build workflow is reachable only as a reusable workflow from Release.
+        on = RELEASE.split("\njobs:\n", 1)[0].split("\non:\n", 1)[1]
+        self.assertNotRegex(on, r"pull_request")
+        self.assertNotRegex(on, r"(?m)^\s+(?:workflow_run|issue_comment|schedule|repository_dispatch):")
+        self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):", on.split("\npermissions:", 1)[0]), ["push", "workflow_dispatch"])
+        build_on = RELEASE_BUILD.split("\njobs:\n", 1)[0].split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):", build_on), ["workflow_call"])
+        # The only job here that mentions pull requests keeps the release Mac out: it runs on GitHub's xcode-27.
+        for name, job in jobs_of(RELEASE).items():
+            if "pull_request" in job:
+                self.assertNotIn(name, RELEASE_MAC_JOBS["release.yml"])
+        for text in (CI, ACTION):
+            self.assertNotIn("SHEPHERD_RELEASE_RUNNER", text)
+
+    def test_the_release_runner_variable_picks_the_release_mac_unless_it_says_hosted(self):
+        expression = re.fullmatch(r"\$\{\{ (.*) \}\}", RELEASE_RUNS_ON).group(1)
+        for value, label in (("", "shepherd-release"), ("other", "shepherd-release"), ("true", "shepherd-release"),
+                             ("hosted", "macos-26"), ("Hosted", "macos-26"), ("HOSTED", "macos-26")):
+            with self.subTest(value=value):
+                self.assertEqual(select(expression, {"vars.SHEPHERD_RELEASE_RUNNER": value}), label)
+        # The three jobs and their retry share one expression, so the variable moves them together.
+        for name, jobs in RELEASE_MAC_JOBS.items():
+            for job_name in jobs:
+                text = RELEASE if name == "release.yml" else RELEASE_BUILD
+                self.assertEqual(label_of(jobs_of(text)[job_name]), RELEASE_RUNS_ON)
 
     def test_cache_writes_are_pr_scoped_or_trusted_branch_events_only(self):
         save = ACTION.split("- name: Save the hosted build", 1)[1]

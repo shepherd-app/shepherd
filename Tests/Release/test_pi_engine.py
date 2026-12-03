@@ -960,6 +960,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(names.index("Stage the pi engine"), names.index("Build ${{ env.APP_NAME }}"))
         self.assertIn("python3 scripts/pi_engine.py stage", self.step("Stage the pi engine"))
         cache = self.step("Cache the pi engine's downloads")
+        self.assertIn("if: runner.environment == 'github-hosted'", cache)
         self.assertIn("path: .build/pi-engine-cache", cache)
         self.assertIn("hashFiles('scripts/pi-engine-pin.json')", cache)
 
@@ -967,10 +968,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         names = [title for title, _ in self.steps()]
         self.assertNotIn("Cache DerivedData", names)
         workflow = read(".github", "workflows", "release-build.yml")
-        self.assertNotIn("runner.environment", workflow)
-        self.assertNotIn("clean:", workflow)
+        # A hosted VM is fresh, so its checkout cleans. The release Mac keeps build/ and .build/pi-engine-cache,
+        # so its checkout must not git clean them; the marker below does the invalidating.
+        self.assertEqual(workflow.count("clean:"), 1)
+        self.assertIn("clean: ${{ runner.environment == 'github-hosted' }}", workflow)
         version = self.step("Xcode version")
-        self.assertIn("xcrun --show-sdk-version", version)
+        # `--sdk macosx` because a bare `xcrun --show-sdk-version` fails on the release Mac (it looks for the
+        # Command Line Tools SDK), which would silently drop the SDK from the toolchain hash.
+        self.assertIn("xcrun --sdk macosx --show-sdk-version", version)
         self.assertIn("git ls-files -s Sources Packages Package.swift Package.resolved", version)
         self.assertIn("scripts/pi-engine-pin.json scripts/pi_engine.py", version)
         over = self.step("Start over when shared build inputs changed")
@@ -980,7 +985,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_nightly_only_restores_compiler_results_after_cleaning_derived_data(self):
         names = [title for title, _ in self.steps()]
         cache = self.step("Cache Nightly compiler results")
-        self.assertIn("if: env.CHANNEL == 'nightly'", cache)
+        self.assertIn("if: runner.environment == 'github-hosted' && env.CHANNEL == 'nightly'", cache)
         self.assertRegex(cache, r"(?m)^          path: build/CompilationCache\.noindex$")
         self.assertIn("steps.xcode.outputs.version", cache)
         self.assertLess(names.index("Start over when shared build inputs changed"),
@@ -1021,8 +1026,12 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("key: ${{ steps.spm.outputs.cache-primary-key }}", save)
         for step in (restore, save):
             self.assertIn("path: build/SourcePackages", step)
-        for step in (resolve, save):
-            self.assertIn("if: steps.spm.outputs.cache-hit != 'true'", step)
+            # Actions caches are for hosted VMs; the release Mac keeps build/SourcePackages in its workspace.
+            self.assertIn("runner.environment == 'github-hosted'", step)
+        # Not gated: the release Mac has no restore, so the cache never "hits" and it resolves every run.
+        self.assertIn("if: steps.spm.outputs.cache-hit != 'true'", resolve)
+        self.assertNotIn("runner.environment", resolve)
+        self.assertIn("if: runner.environment == 'github-hosted' && steps.spm.outputs.cache-hit != 'true'", save)
 
     def test_changed_shared_inputs_drop_release_products_but_keep_package_downloads(self):
         body = self.step("Start over when shared build inputs changed")
@@ -1032,7 +1041,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                                     ("old-xcode-library", False), (None, False)):
             with self.subTest(previous=previous), tempfile.TemporaryDirectory() as directory:
                 build = os.path.join(directory, "build")
-                for name in ("SourcePackages", "Build"):
+                for name in ("SourcePackages", "CompilationCache.noindex", "Build"):
                     os.makedirs(os.path.join(build, name))
                     with open(os.path.join(build, name, "fixture"), "w") as f:
                         f.write("cached")
@@ -1045,6 +1054,63 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(os.path.exists(os.path.join(build, "Build")), survives)
                 self.assertTrue(os.path.exists(os.path.join(build, "SourcePackages", "fixture")))
+                # Compiler results are keyed by their inputs, as the hosted cache restored across commits.
+                self.assertTrue(os.path.exists(os.path.join(build, "CompilationCache.noindex", "fixture")))
+                with open(os.path.join(build, "ci-toolchain")) as f:
+                    self.assertEqual(f.read().strip(), "xcode-library")
+
+    def test_release_mac_keeps_build_products_but_never_an_earlier_package_or_a_signed_app(self):
+        step = self.step("Remove the previous build's package")
+        self.assertIn("if: runner.environment == 'self-hosted'", step)
+        names = [title for title, _ in self.steps()]
+        self.assertLess(names.index("Check the runner's workspace"), names.index("Remove the previous build's package"))
+        self.assertLess(names.index("Remove the previous build's package"), names.index("Xcode version"))
+        self.assertLess(names.index("Remove the previous build's package"), names.index("Build ${{ env.APP_NAME }}"))
+        script = "\n".join(line[10:] for line in step.split("run: |\n", 1)[1].splitlines()
+                           if line.startswith("          "))
+        with tempfile.TemporaryDirectory() as directory:
+            products = os.path.join(directory, "build/Build/Products/Release")
+            os.makedirs(os.path.join(products, "Shepherd.app/Contents"))
+            os.makedirs(os.path.join(products, "Shepherd.app.dSYM"))
+            os.makedirs(os.path.join(directory, "build/Build/Intermediates.noindex"))
+            os.makedirs(os.path.join(directory, "build/SourcePackages"))
+            os.makedirs(os.path.join(directory, ".build/pi-engine-cache"))
+            keep = [os.path.join(directory, name) for name in
+                    ("build/Build/Intermediates.noindex", "build/SourcePackages", ".build/pi-engine-cache")]
+            for name in ("Shepherd.dmg", "Shepherd-dSYMs.zip", "shepherd-appcast.json", "release-package.json",
+                         "notarize.zip", "Package.swift"):
+                with open(os.path.join(directory, name), "w") as f:
+                    f.write("old")
+            result = subprocess.run(["bash", "-e", "-c", script], cwd=directory, capture_output=True, text=True,
+                                    env={**os.environ, "PRODUCTS": "build/Build/Products/Release", "PRODUCT": "Shepherd.app",
+                                         "DMG": "Shepherd.dmg", "DSYMS": "Shepherd-dSYMs.zip"})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(os.listdir(products)), [])
+            for name in ("Shepherd.dmg", "Shepherd-dSYMs.zip", "shepherd-appcast.json", "release-package.json", "notarize.zip"):
+                self.assertFalse(os.path.exists(os.path.join(directory, name)), name)
+            self.assertTrue(os.path.exists(os.path.join(directory, "Package.swift")))
+            for path in keep:
+                self.assertTrue(os.path.isdir(path), path)
+
+    def test_release_mac_refuses_a_workspace_on_the_startup_disk(self):
+        step = self.step("Check the runner's workspace")
+        self.assertIn("if: runner.environment == 'self-hosted'", step)
+        script = "\n".join(line[10:] for line in step.split("run: |\n", 1)[1].splitlines()
+                           if line.startswith("          "))
+        with tempfile.TemporaryDirectory() as directory:
+            fake = os.path.join(directory, "bin")
+            os.makedirs(fake)
+            for mount, free_kb, refused in (("/Volumes/Build", 200 * 1048576, False), ("/Volumes/Build", 5 * 1048576, True),
+                                            ("/System/Volumes/Data", 200 * 1048576, True), ("/", 200 * 1048576, True)):
+                with self.subTest(mount=mount, free_kb=free_kb):
+                    with open(os.path.join(fake, "df"), "w") as f:
+                        f.write('#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+                                f'echo "/dev/disk7s1 999 1 {free_kb} 1% {mount}"\n')
+                    os.chmod(os.path.join(fake, "df"), 0o755)
+                    result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True,
+                                            env={**os.environ, "PATH": fake + os.pathsep + os.environ["PATH"],
+                                                 "GITHUB_WORKSPACE": directory})
+                    self.assertEqual(result.returncode != 0, refused, result.stdout + result.stderr)
 
     def test_notarization_acceptance_and_stapling_precede_release_package_provenance(self):
         names = [title for title, _ in self.steps()]
