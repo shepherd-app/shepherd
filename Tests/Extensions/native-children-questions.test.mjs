@@ -213,6 +213,17 @@ test("the parent answers with the questionID and the child continues; an obsolet
   assert.equal(secondDone.needsReply, false);
 });
 
+test("a message to a child that has finished continues its session instead of failing", async () => {
+  const child = await h.call("start", { task: "first pass", role: "scout" });
+  assert.equal((await askingState(child.id)).state, "complete");
+  // Parents steer a child that has just finished; that used to fail with "Child is not accepting messages".
+  const receipt = await h.call("message", { id: child.id, message: "second pass", mode: "steer" });
+  assert.equal(receipt.delivery, "resumed");
+  await until(async () => /reply:second pass/.test((await h.call("result", { id: child.id })).output ?? ""));
+  const transcript = fs.readFileSync(child.sessionFile, "utf8");
+  assert(transcript.includes("first pass") && transcript.includes("second pass"), "the same session continued");
+});
+
 test("an answer that comes while the child is still finishing the turn it asked in waits for it, and is not lost with it", async () => {
   const child = await h.call("start", { task: "ASK_PARENT:race ASK_SLOW", role: "scout" });
   const dir = path.dirname(child.sessionFile), status = () => JSON.parse(fs.readFileSync(path.join(dir, "status.json")));

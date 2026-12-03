@@ -1455,13 +1455,17 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (working()) return send(run, message, mode);
     return resume(run, message, signal, ctx);
   }
-  pi.registerTool({ name: "shepherd_child_message", label: "message child", description: "Message a running child. Acceptance is not completion. Steer runs after current tools; followUp waits for the turn to end. To answer a child's question (needsReply), pass its questionID: it waits for the child to finish the turn it asked in, then resumes it with the answer.",
+  pi.registerTool({ name: "shepherd_child_message", label: "message child", description: "Message a child. Acceptance is not completion. A running child takes it as steer (after current tools) or followUp (after its turn); a finished one is resumed with it. To answer a child's question (needsReply), pass its questionID: it waits for the child to finish the turn it asked in, then resumes it with the answer.",
     parameters: Type.Object({ id: idSchema, message: textSchema, mode: Type.Optional(StringEnum(["steer", "followUp"])),
       questionID: Type.Optional(Type.String({ description: "Question identity returned by child_result or its notice. Rejects an answer to an obsolete question or attempt." })) }),
     async execute(_id, p, signal, _update, ctx) {
       const run = get(p.id);
       if (p.questionID && (!run.needsReply || p.questionID !== run.questionID)) throw Error("Child question changed; read its current result before answering");
-      return result(p.questionID ? await answerChild(run, p.message, p.mode, signal, ctx) : await send(run, p.message, p.mode));
+      if (p.questionID) return result(await answerChild(run, p.message, p.mode, signal, ctx));
+      // A child whose turn has ended takes no messages. Parents kept steering children that had just finished and failed on
+      // it, so the message continues the session, as shepherd_child_resume would.
+      if (!run.proc || run.exited || run.cancelled || run.settled) return result({ ...await resume(run, p.message, signal, ctx), delivery: "resumed" });
+      return result(await send(run, p.message, p.mode));
     } });
   pi.registerTool({ name: "shepherd_child_result", label: "child results", description: "Read one child result or list this parent's retained children. Output is capped at 16 KiB per result and may be truncated; full conversation is in sessionFile. No live work survives parent shutdown.",
     parameters: Type.Object({ id: Type.Optional(idSchema) }),
