@@ -20,6 +20,8 @@ on:
         type: string
         required: true
     secrets:
+      SELFHOSTED_HOSTNAME:
+        required: false
       SENTRY_AUTH_TOKEN:
         required: false
       DEVELOPER_ID_P12:
@@ -43,9 +45,16 @@ permissions:
 jobs:
   build:
     name: build package
-    runs-on: macos-26
+    # The maintainer's release Mac runs this unless the repository variable
+    # SHEPHERD_RELEASE_RUNNER is `hosted`. Its runner carries only the `shepherd-release` label,
+    # and a job-started hook on the machine refuses anything but a Release run of this repository
+    # (docs/releases.md). Keep this expression in step with the publish-appcasts jobs in release.yml.
+    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}
     timeout-minutes: 60
     env:
+      # Naming the hostname as a secret masks the runner's own machine-name lines in the job log
+      # of this public repository. Empty (and harmless) on a GitHub-hosted runner.
+      SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
       APP_KEY: ${{ fromJSON(inputs.plan).app }}
       APP_NAME: ${{ fromJSON(inputs.plan).name }}
       VERSION: ${{ fromJSON(inputs.plan).version }}
@@ -64,28 +73,59 @@ jobs:
       BUILD_NUMBER: ${{ inputs.build_number }}
       RELEASE_PLAN: ${{ inputs.plan }}
     steps:
+      # The release Mac keeps its workspace between runs, so say so before anything is cloned if that
+      # workspace is on the startup disk or the volume is nearly full.
+      - name: Check the runner's workspace
+        if: runner.environment == 'self-hosted'
+        run: |
+          mount=$(df -P "$GITHUB_WORKSPACE" | awk 'NR == 2 { print $NF }')
+          free_gb=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 { print int($4 / 1048576) }')
+          echo "Workspace volume: $mount, ${free_gb} GB free"
+          if [[ "$mount" == / || "$mount" == /System/Volumes/Data ]]; then
+            echo "::error::The runner's work directory is on the startup disk; it belongs on the storage volume."
+            exit 1
+          fi
+          if (( free_gb < 20 )); then
+            echo "::error::Under 20 GB free for the persistent build; clear build/ in the workspace."
+            exit 1
+          fi
+      # A GitHub-hosted VM is fresh, so checkout may clean. The release Mac keeps build/ and
+      # .build/pi-engine-cache (ignored or untracked) between runs, so it must not git clean them:
+      # checkout still force-updates every tracked file, and the marker below discards stale products.
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.source_sha }}
+          clean: ${{ runner.environment == 'github-hosted' }}
           persist-credentials: false
+      # The release Mac's workspace also holds the previous build's signed, stapled app and package files.
+      # Rebuild the app from the kept compiler output, and never zip into or upload an old file.
+      - name: Remove the previous build's package
+        if: runner.environment == 'self-hosted'
+        run: |
+          rm -rf "${PRODUCTS:?}/$PRODUCT" "${PRODUCTS:?}"/*.dSYM
+          rm -f "$DMG" "$DSYMS" shepherd-appcast.json release-package.json notarize.zip
       - name: Xcode version
         id: xcode
         run: |
-          toolchain=$({ xcodebuild -version; xcrun --show-sdk-version; swift --version; } 2>/dev/null)
+          toolchain=$({ xcodebuild -version; xcrun --sdk macosx --show-sdk-version; swift --version; } 2>/dev/null)
           echo "version=$(shasum -a 256 <<<"$toolchain" | cut -c1-12)" >> "$GITHUB_OUTPUT"
           # A previous cross-commit release cache left transitive ShepherdCore objects stale.
           # Reuse products only while shared library inputs match, not across model/ABI changes.
           shared=$(git ls-files -s Sources Packages Package.swift Package.resolved Shepherd.xcodeproj scripts/pi-engine-pin.json scripts/pi_engine.py ':(exclude)Sources/ShepherdApp/**' | shasum -a 256 | cut -c1-12)
           echo "shared=$shared" >> "$GITHUB_OUTPUT"
+      # Actions caches are for hosted VMs; on the release Mac build/SourcePackages simply stays in the workspace.
       - name: Restore Swift package checkouts
         id: spm
+        if: runner.environment == 'github-hosted'
         uses: actions/cache/restore@v4
         with:
           path: build/SourcePackages
           key: spm-release-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Shepherd.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved') }}
 
       # No DerivedData cache: the shared-input key changed on nearly every commit, so it never
-      # restored and only spent time saving. This marker discards any products that predate a change.
+      # restored and only spent time saving. On the release Mac build/ persists, and this marker discards any
+      # products that predate a change. Compiler results (CompilationCache.noindex) are keyed by their
+      # inputs and a hosted run restores them across commits too, so they survive the reset.
       - name: Start over when shared build inputs changed
         env:
           VERSION: ${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.shared }}
@@ -93,7 +133,7 @@ jobs:
           marker=build/ci-toolchain
           if [ -d build ] && [ "$(cat "$marker" 2>/dev/null)" != "$VERSION" ]; then
             echo "Shared build inputs changed: discarding DerivedData products"
-            find build -mindepth 1 -maxdepth 1 ! -name SourcePackages -exec rm -rf {} +
+            find build -mindepth 1 -maxdepth 1 ! -name SourcePackages ! -name CompilationCache.noindex -exec rm -rf {} +
           fi
           mkdir -p build && echo "$VERSION" > "$marker"
 
@@ -105,7 +145,7 @@ jobs:
             -destination 'platform=macOS,arch=arm64' -derivedDataPath build \
             -onlyUsePackageVersionsFromResolvedFile -resolvePackageDependencies
       - name: Save Swift package checkouts
-        if: steps.spm.outputs.cache-hit != 'true'
+        if: runner.environment == 'github-hosted' && steps.spm.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: build/SourcePackages
@@ -114,7 +154,7 @@ jobs:
       # Reuse compiler results, not the build graph or the assembled app. Tagged releases
       # remain cold because Actions caches from nightly aren't visible to tag runs.
       - name: Cache Nightly compiler results
-        if: env.CHANNEL == 'nightly'
+        if: runner.environment == 'github-hosted' && env.CHANNEL == 'nightly'
         uses: actions/cache@v4
         with:
           path: build/CompilationCache.noindex
@@ -125,8 +165,10 @@ jobs:
       # The pi engine (Node and pi's bundle) the Mac target's "Embed pi engine" phase copies
       # into Contents/Helpers and Contents/Resources/pi-engine. Staging downloads Node from
       # nodejs.org and pi from the npm registry, checked against scripts/pi-engine-pin.json;
-      # the cache keeps those downloads, and staging reuses one only while it matches the pin.
+      # the cache keeps those downloads, and staging reuses one only while it matches the pin
+      # (on the release Mac they stay in .build/pi-engine-cache).
       - name: Cache the pi engine's downloads
+        if: runner.environment == 'github-hosted'
         uses: actions/cache@v4
         with:
           path: .build/pi-engine-cache
@@ -146,8 +188,12 @@ jobs:
             exit 0
           fi
           umask 077
-          security list-keychains -d user > "$RUNNER_TEMP/release-keychains.txt"
           KEYCHAIN="$RUNNER_TEMP/release-build.keychain-db"
+          # A persistent runner can still hold the keychain of an earlier job that died before its
+          # cleanup ran. Drop it, which also takes it out of the search list saved next.
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          rm -f "$KEYCHAIN"
+          security list-keychains -d user > "$RUNNER_TEMP/release-keychains.txt"
           KEYCHAIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
           echo "::add-mask::$KEYCHAIN_PASSWORD"
           security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
@@ -327,6 +373,7 @@ jobs:
         run: |
           python3 - <<'PYTHON'
           import os, pathlib, shlex, subprocess
+          import shutil
           temp = pathlib.Path(os.environ["RUNNER_TEMP"])
           old = temp / "release-keychains.txt"
           try:
@@ -338,6 +385,9 @@ jobs:
                   if keychain.exists():
                       subprocess.run(["security", "delete-keychain", str(keychain)], check=True)
               finally:
-                  for name in ("cert.p12", "notary.p8", "release-keychains.txt"):
+                  for name in ("cert.p12", "notary.p8", "release-keychains.txt", "Shepherd.entitlements"):
                       (temp / name).unlink(missing_ok=True)
+                  # The app copy staged for each DMG; a hosted VM would simply vanish.
+                  for stage in temp.glob("release-dmg.*"):
+                      shutil.rmtree(stage, ignore_errors=True)
           PYTHON

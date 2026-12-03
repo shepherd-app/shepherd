@@ -83,7 +83,8 @@ class WorkflowTests(unittest.TestCase):
         for mutation in ("git push", "gh release", "SPARKLE_PRIVATE_KEY", "contents: write", "pull_request:"):
             self.assertNotIn(mutation, build)
         self.assertNotIn("hosted", build.split("jobs:\n")[0])
-        self.assertIn("    runs-on: macos-26\n", build)
+        # The release Mac unless the repository variable falls back to GitHub's runner (test_ci_runner.py).
+        self.assertIn("    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}\n", build)
         self.assertIn('CURRENT_PROJECT_VERSION="$BUILD_NUMBER"', build)
         self.assertIn("ref: ${{ inputs.source_sha }}", build)
         self.assertIn("persist-credentials: false", build)
@@ -99,8 +100,10 @@ class WorkflowTests(unittest.TestCase):
         for fail in (False, True):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
-                for name in ("cert.p12", "notary.p8", "release-build.keychain-db"):
+                for name in ("cert.p12", "notary.p8", "release-build.keychain-db", "Shepherd.entitlements"):
                     (root / name).write_text("fixture")
+                (root / "release-dmg.AbC123").mkdir()
+                (root / "release-dmg.AbC123" / "Shepherd.app").write_text("fixture")
                 old = ['login keychain', '/fixture/other.keychain-db']
                 import shlex
                 (root / "release-keychains.txt").write_text(shlex.join(old))
@@ -115,8 +118,34 @@ class WorkflowTests(unittest.TestCase):
                 calls = [json.loads(line) for line in log.read_text().splitlines()]
                 self.assertEqual(calls[0], ["list-keychains", "-d", "user", "-s", *old])
                 self.assertEqual(calls[1], ["delete-keychain", str(root / "release-build.keychain-db")])
-                for name in ("cert.p12", "notary.p8", "release-keychains.txt"):
+                for name in ("cert.p12", "notary.p8", "release-keychains.txt", "Shepherd.entitlements", "release-dmg.AbC123"):
                     self.assertFalse((root / name).exists())
+
+    def test_a_keychain_left_by_a_killed_job_is_dropped_before_the_search_list_is_saved(self):
+        build = (ROOT / ".github/workflows/release-build.yml").read_text()
+        step = build.split("      - name: Import Developer ID certificate\n")[1].split("      # Apple silicon only.")[0]
+        script = step.split("        run: |\n", 1)[1]
+        script = "\n".join(line[10:] for line in script.splitlines())
+        before_create = script.split('security create-keychain')[0]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            log = root / "log"
+            security = root / "security"
+            security.write_text('#!/usr/bin/env python3\nimport json,os,sys\n'
+                                'with open(os.environ["LOG"],"a") as f: f.write(json.dumps(sys.argv[1:])+"\\n")\n'
+                                'if sys.argv[1]=="list-keychains": print(\'    "/fixture/login.keychain-db"\')\n'
+                                'if sys.argv[1]=="delete-keychain": sys.exit(44)\n')
+            security.chmod(0o700)
+            (root / "release-build.keychain-db").write_text("left behind")
+            result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", before_create + ":"],
+                env={**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"], "RUNNER_TEMP": directory,
+                     "LOG": str(log), "P12": "x"}, capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = [json.loads(line) for line in log.read_text().splitlines()]
+            self.assertEqual(calls[0], ["delete-keychain", str(root / "release-build.keychain-db")])
+            self.assertEqual(calls[1], ["list-keychains", "-d", "user"])
+            self.assertFalse((root / "release-build.keychain-db").exists())
+            self.assertEqual((root / "release-keychains.txt").read_text().split(), ['"/fixture/login.keychain-db"'])
 
 
 if __name__ == "__main__":

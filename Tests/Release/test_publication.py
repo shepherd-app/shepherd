@@ -47,7 +47,8 @@ class PublicationRoutingTests(unittest.TestCase):
         self.assertIn("if: ${{ !cancelled() && needs.release.result == 'success' && "
                       "(needs.publish-appcasts.result == 'cancelled' || needs.publish-appcasts.result == 'failure') }}", retry)
         # Same macOS runner, time limit, slot and tag as the publisher it stands in for.
-        for line in ('runs-on: macos-26', 'timeout-minutes: 45', 'group: appcast-publication',
+        for line in ("runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}",
+                     'timeout-minutes: 45', 'group: appcast-publication',
                      'cancel-in-progress: false', 'TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}'):
             self.assertIn(line, first)
             self.assertIn(line, retry)
@@ -155,29 +156,53 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
     def git(self, *args, cwd=None):
         return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout
 
-    def publish(self, releases, expected=0, pins=None):
+    def publish(self, releases, expected=0, pins=None, reuse=None):
         self.state.write_text(json.dumps(releases))
-        checkout = self.root / ("publisher-" + str(len(list(self.root.glob('publisher-*')))))
-        self.git("clone", str(self.remote), str(checkout))
-        self.git("config", "user.email", "fixture@example.invalid", cwd=checkout)
-        self.git("config", "user.name", "fixture", cwd=checkout)
-        (checkout / "seed").write_text("fixture")
-        self.git("add", "seed", cwd=checkout)
-        self.git("commit", "--allow-empty", "-m", "fixture", cwd=checkout)
-        (checkout / "scripts").mkdir()
-        for file in ("release.py", "pi_engine.py"):
-            shutil.copyfile(ROOT / "scripts" / file, checkout / "scripts" / file)
-        for file in ("App/Info.plist", ".github/workflows/release.yml"):
-            target = checkout / file
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / file, target)
-        (checkout / "Package.resolved").write_text(json.dumps({"pins": [self.pin] if pins is None else pins}))
-        temp = checkout / "temp"
-        temp.mkdir()
+        if reuse is not None:
+            # A persistent runner's workspace: whatever the last publication left is still there.
+            checkout = reuse
+            temp = checkout / "temp"
+            shutil.rmtree(temp)
+            temp.mkdir()
+        else:
+            checkout = self.root / ("publisher-" + str(len(list(self.root.glob('publisher-*')))))
+            self.git("clone", str(self.remote), str(checkout))
+            self.git("config", "user.email", "fixture@example.invalid", cwd=checkout)
+            self.git("config", "user.name", "fixture", cwd=checkout)
+            (checkout / "seed").write_text("fixture")
+            self.git("add", "seed", cwd=checkout)
+            self.git("commit", "--allow-empty", "-m", "fixture", cwd=checkout)
+            (checkout / "scripts").mkdir()
+            for file in ("release.py", "pi_engine.py"):
+                shutil.copyfile(ROOT / "scripts" / file, checkout / "scripts" / file)
+            for file in ("App/Info.plist", ".github/workflows/release.yml"):
+                target = checkout / file
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / file, target)
+            (checkout / "Package.resolved").write_text(json.dumps({"pins": [self.pin] if pins is None else pins}))
+            temp = checkout / "temp"
+            temp.mkdir()
+        self.checkout = checkout
         result = subprocess.run(["bash", "-c", shell_step("Update appcasts")], cwd=checkout,
                                 env={**self.env, "RUNNER_TEMP": str(temp)}, capture_output=True, text=True, timeout=20)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         return result
+
+    def test_a_persistent_workspace_publishes_again_over_the_last_publications_leftovers(self):
+        releases = [{"tag": "v1.1.0-beta.1"}, {"tag": "v1.0.0"}]
+        self.publish(releases)
+        checkout = self.checkout
+        self.assertTrue((checkout / "pages/.git").exists() and (checkout / "casts").is_dir())
+        # The first publication was an orphan one, so its local gh-pages branch is a leftover too.
+        self.assertIn("gh-pages", self.git("branch", "--list", "gh-pages", cwd=checkout))
+        # The release Mac's checkout does not git clean, and a killed job runs no cleanup: the worktree,
+        # the downloaded archives and the sparkle key are all still there.
+        self.publish(releases + [{"tag": "v1.2.0"}], reuse=checkout)
+        self.assertIn("v1.2.0", self.published_files()["appcast.xml"])
+        # And a hosted-style cleaning checkout that deleted pages/ but left the worktree registered.
+        shutil.rmtree(checkout / "pages")
+        self.publish(releases + [{"tag": "v1.2.0"}, {"tag": "v1.3.0"}], reuse=checkout)
+        self.assertIn("v1.3.0", self.published_files()["appcast.xml"])
 
     def feeds(self):
         return self.git("--git-dir", str(self.remote), "show", "gh-pages:appcast-beta.xml")

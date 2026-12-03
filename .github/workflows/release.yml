@@ -117,6 +117,7 @@ jobs:
       build_number: ${{ format('{0}', github.run_number) }}
       plan: ${{ needs.plan.outputs.plan }}
     secrets:
+      SELFHOSTED_HOSTNAME: ${{ secrets.SELFHOSTED_HOSTNAME }}
       DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
       DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
       DEVELOPER_ID_PROFILE_NIGHTLY: ${{ secrets.DEVELOPER_ID_PROFILE_NIGHTLY }}
@@ -184,7 +185,9 @@ jobs:
     needs: [plan, release]
     # A successful selected package must publish even when the other build was skipped.
     if: ${{ !cancelled() && needs.release.result == 'success' }}
-    runs-on: macos-26
+    # The release Mac like the build, and for the same variable (see release-build.yml). This job and its
+    # retry share one steps list, so they keep one runner expression too.
+    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}
     timeout-minutes: 45
     # Only publication coalesces: every tagged build keeps its own release. A replacement
     # waiting publisher rebuilds from all completed releases once it acquires this slot.
@@ -193,8 +196,14 @@ jobs:
       cancel-in-progress: false
     env:
       TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}
+      # Masks the self-hosted machine name in the job log (see release-build.yml).
+      SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
     steps: &publish-appcasts-steps
+      # The release Mac shares one workspace between jobs, and the build job keeps its build/ there:
+      # a cleaning checkout would delete it. Hosted VMs start empty, so they clean as before.
       - uses: actions/checkout@v4
+        with:
+          clean: ${{ runner.environment == 'github-hosted' }}
       - name: Update appcasts
         env:
           GH_TOKEN: ${{ github.token }}
@@ -220,10 +229,15 @@ jobs:
           swift package --package-path "$tools" resolve
           BIN=$(find "$tools/.build/artifacts" -path '*/Sparkle/bin' -type d)
           test -x "$BIN/generate_appcast"
-          echo "$SPARKLE_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle_key"
+          (umask 077 && echo "$SPARKLE_PRIVATE_KEY" > "$RUNNER_TEMP/sparkle_key")
 
           git config user.name github-actions
           git config user.email github-actions@github.com
+          # A persistent runner keeps the last publication's scratch space (its checkout was not
+          # cleaned), and a registered worktree or local gh-pages branch would block the next.
+          rm -rf casts pages
+          git worktree prune
+          git branch -D gh-pages >/dev/null 2>&1 || true
           git ls-remote --heads origin gh-pages > "$RUNNER_TEMP/pages-ref"
           if [[ -s "$RUNNER_TEMP/pages-ref" ]]; then git fetch origin gh-pages; fi
           if git rev-parse --verify origin/gh-pages >/dev/null 2>&1; then
@@ -339,6 +353,14 @@ jobs:
           while IFS= read -r old; do
             gh release delete "$old" --cleanup-tag --yes </dev/null
           done < "$RUNNER_TEMP/prune-tags"
+      # A hosted VM is discarded; the release Mac is not, so neither the signing key nor the downloaded
+      # archives (casts/) may outlive the job in the workspace the build job shares.
+      - name: Remove the Sparkle key and the publication scratch space
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/sparkle_key"
+          rm -rf casts pages
+          git worktree prune || true
 
   # GitHub sometimes finds no macOS runner for the publisher and drops it after about 15
   # minutes ("not acquired by Runner of type hosted even after multiple attempts", the job
@@ -350,13 +372,14 @@ jobs:
     name: publish appcasts (retry)
     needs: [plan, release, publish-appcasts]
     if: ${{ !cancelled() && needs.release.result == 'success' && (needs.publish-appcasts.result == 'cancelled' || needs.publish-appcasts.result == 'failure') }}
-    runs-on: macos-26
+    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}
     timeout-minutes: 45
     concurrency:
       group: appcast-publication
       cancel-in-progress: false
     env:
       TAG: ${{ fromJSON(needs.plan.outputs.plan).tag }}
+      SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
     steps: *publish-appcasts-steps
 
   # The iOS client, archived unsigned and signed only at export with the team's
