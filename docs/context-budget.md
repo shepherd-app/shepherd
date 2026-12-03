@@ -36,9 +36,10 @@ A tool the model rarely needs is registered `deferred`: pi's `tool_search` finds
 description and loads it for the rest of the thread, so its definition is not sent until then. The
 browser, computer use (Settings ▸ Experiments ▸ Computer use), other-thread, automation, review, project and app tools (`app_list`, `app_run`, `app_stop`,
 `app_logs`, `app_save`, `app_remove`), the rarer native-helper tools
-(`shepherd_child_agents`, `shepherd_child_cancel`, `shepherd_workflow`) and `codemode` with its
-script-writing guidelines are deferred this way; `ask_user` stays direct, since a model that has to
-search for it asks in prose instead.
+(`shepherd_child_agents`, `shepherd_child_cancel`, `shepherd_workflow`) are deferred this way.
+`ask_user` stays direct, since a model that has to search for it asks in prose instead. `codemode`
+stays direct too: deferred, it saved about 1,080 tokens a request, but agents stopped using it, and a
+script can call any deferred tool without loading it.
 Settings ▸ Agents ▸ Context ▸ Defer rarely used tools turns this off (every tool direct). The
 registry and each tool's verdict are in `Tests/Extensions/context-tools.json`; the test fails a
 deferred tool that is sent anyway, and a kept one that is not.

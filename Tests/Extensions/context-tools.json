@@ -46,11 +46,11 @@
       "group": "other",
       "extension": "shepherd-status.ts",
       "verdicts": {
-        "thread": "defer",
-        "automation": "defer",
+        "thread": "keep",
+        "automation": "keep",
         "design": "keep"
       },
-      "reason": "Pi's native script executor, hosted by the status extension while codemode is enabled (on by default). Its definition costs 269 tokens and its prompt guidance ~600 more, for a tool a minority of turns use, so it is deferred with the rest (tool_search loads it when a script is the way; a design's agent, which has no tool_search, keeps it direct). Direct model APIs are disabled, with a five-minute deadline and 128 tool calls per script. Native subagents do not load the status extension."
+      "reason": "Pi's native script executor, hosted by the status extension while codemode is enabled (on by default). Kept direct in every context: it costs ~1,080 tokens a request (its definition and guidance, and a script-call note pi adds to each declared tool), but deferred behind tool_search agents stopped using it (300 of 397 sessions the month before, 17 of 857 the month after). Scripts call deferred tools without loading them. Direct model APIs are disabled, with a five-minute deadline and 128 tool calls per script. Native subagents do not load the status extension."
     },
     {
       "tools": [

@@ -40,10 +40,11 @@ tails the user should see; use `bash` for one-off commands. Close the ones you o
 
 With Settings ▸ Agents ▸ Context ▸ Defer rarely used tools on (the default), these families are listed by name only
 until `tool_search` loads them: browser, other threads (`agent_*`), Fleet, automations, `review_diff`, spaces
-(`project_*`), apps (`app_*`), codemode, design, MCP servers, and the rarer helper tools. A search for one tool of a
+(`project_*`), apps (`app_*`), design, MCP servers, and the rarer helper tools. A search for one tool of a
 Shepherd family loads the whole family.
 
-`codemode` runs a JavaScript script that calls many tools in one step (loops, batches). Limits: 5 minutes, 128 tool calls,
+`codemode` is always loaded. It runs a JavaScript script that calls many tools in one step (loops, batches), including
+deferred tools, which a script can call without loading them first. Limits: 5 minutes, 128 tool calls,
 8 KiB of text per call and 32 KiB in all. It can't call classifier or image-model APIs.
 
 ## The Browser page
