@@ -63,7 +63,7 @@ final class LogicalProjectDesignsModel {
 
     /// "14 colors · 9 components".
     static func systemDetail(_ system: LogicalProjectDesignSystem) -> String {
-        "Design system · \(system.colors) colors · \(system.components) components"
+        "Design system · \(nativeCount(system.colors, "color")) · \(nativeCount(system.components, "component"))"
     }
 }
 
@@ -226,7 +226,8 @@ struct AddProjectDesignsSheet: View {
                                     }
                                 }
                                 .toggleStyle(.shCheckbox)
-                                .disabled(!design.available && !draft.chosen.contains(design.id))
+                                // A design this Project made stays filed under it ("Made here"); it is never unticked here.
+                                .disabled(!design.available && !draft.chosen.contains(design.id) || design.madeHere == true)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

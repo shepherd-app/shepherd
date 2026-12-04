@@ -30,7 +30,7 @@ struct ProjectDesignSections: View {
                     if let namespace = loaded.designSystem {
                         let system = loaded.systems.first { $0.namespace == namespace }
                         Button { openSystem(namespace) } label: {
-                            row(system?.title ?? namespace, system.map { "\($0.colors) colors · \($0.components) components" } ?? "No longer on this project's Mac",
+                            row(system?.title ?? namespace, system.map { "\(nativeCount($0.colors, "color")) · \(nativeCount($0.components, "component"))" } ?? "No longer on this project's Mac",
                                 symbol: "swatchpalette")
                         }
                         .disabled(system == nil)
@@ -185,7 +185,8 @@ struct AddProjectDesignsScreen: View {
                                 if chosen.contains(design.id) { Image(systemName: "checkmark").foregroundStyle(Color.sh.textPrimary) }
                             }
                         }
-                        .disabled(!design.available && !chosen.contains(design.id))
+                        // A design this Project made stays filed under it ("Made here"); it is never unticked here.
+                        .disabled(!design.available && !chosen.contains(design.id) || design.madeHere == true)
                         .accessibilityAddTraits(chosen.contains(design.id) ? .isSelected : [])
                     }
                 }
