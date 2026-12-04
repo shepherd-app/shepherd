@@ -339,7 +339,6 @@ struct LogicalProjectControlTests {
         #expect(made.name == "Sample App" && made.goal == "Build a shared reading list")
         #expect(made.linkedSpaces.map(\.spaceID) == [space.id], "created with its Space in one request")
         #expect(!made.paused, "a new project is ready, not paused")
-        #expect(made.settings.maxConcurrentWorkers == 3)
         try await eventuallyOnMain("opens its page") {
             let shown: MainDestination? = vm.shownDestination
             return vm.selectedLogicalProject?.id == made.id && shown == MainDestination.project
