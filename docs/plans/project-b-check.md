@@ -1,6 +1,6 @@
 # Fresh-eyes review inside Projects
 
-Status: proposal, not built. Retire this file and its `KEPT_PLANS` entry when the work lands or is dropped.
+**Status: proposal: recommendation B, open questions Q1–Q5 not yet decided by the owner.** Merging this doc is not approval to build it. Nothing here is built. Retire this file and its `KEPT_PLANS` entry when the work lands or is dropped.
 
 b-mode ends every plan and every diff with b-check: three reviewers who never saw the conversation read the change and report
 what's wrong. In a Shepherd Project, workers can't start those reviewers, so each Project worker so far skipped b-check and
