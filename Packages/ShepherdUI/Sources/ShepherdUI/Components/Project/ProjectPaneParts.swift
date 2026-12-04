@@ -226,6 +226,17 @@ public struct SHLeadSheetButton: ButtonStyle {
     public init(_ kind: Kind) { self.kind = kind }
 
     @MainActor public func makeBody(configuration: Configuration) -> some View {
+        SHLeadSheetButtonBody(configuration: configuration, kind: kind)
+    }
+}
+
+/// A view, not the style itself, so it can read `isEnabled`: a disabled Create project dims like every other app button.
+private struct SHLeadSheetButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let kind: SHLeadSheetButton.Kind
+    @Environment(\.isEnabled) private var enabled
+
+    var body: some View {
         configuration.label
             .font(.sh(.ui, weight: .medium))
             .foregroundStyle(kind == .primary ? Color.sh.textOnPrimary : Color.sh.textSecondary)
@@ -236,6 +247,7 @@ public struct SHLeadSheetButton: ButtonStyle {
             // The whole 28pt box answers a click, not only its label: a clear background has no hit area of its own.
             .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
             .opacity(configuration.isPressed ? 0.9 : 1)
+            .shEnabledOpacity(enabled)
     }
 }
 

@@ -397,6 +397,8 @@ struct NewLogicalProjectDraft: Identifiable, Equatable {
     var goal = ""
     var spaces: [SpaceID] = []
     var creating = false
+    /// The host's words when Create failed; the sheet shows them until the next try (as `AssignProjectTaskDraft`).
+    var failure: String?
 
     var canCreate: Bool { !creating && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

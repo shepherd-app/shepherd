@@ -154,17 +154,17 @@ struct NewProjectScreen: View {
         let usable = owner.map { $0.connected && $0.supported } ?? false
         let ready = usable && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !saving
         Form {
-            Section("Name") {
-                TextField("Name", text: $name)
+            Section {
+                TextField("Name", text: $name, prompt: Text("e.g. Sample App"))
                     .font(.sh(.ui))
                     .focused($nameFocused)
                     .accessibilityLabel("Project name")
-            }
+            } header: { header("Name") }
             Section {
-                TextField("Goal", text: $goal, axis: .vertical)
+                TextField("Goal", text: $goal, prompt: Text("One line of what you’re trying to get done"), axis: .vertical)
                     .font(.sh(.ui))
                     .accessibilityLabel("Goal")
-            } header: { Text("Goal") } footer: { Text("One line the project works toward. Optional.") }
+            } header: { header("Goal", optional: true) }
             if owners.count > 1 || !usable {
                 Section {
                     Picker("Host", selection: Binding(get: { chosenHost }, set: { chosenHost = $0; spaces = [] })) {
@@ -173,7 +173,7 @@ struct NewProjectScreen: View {
                         }
                         ForEach(owners) { Text($0.name).tag(Optional($0.id)) }
                     }
-                } header: { Text("Host") } footer: {
+                } header: { header("Host") } footer: {
                     if let owner, !usable {
                         Text(owner.connected ? "\(owner.name) doesn't serve Projects." : "\(owner.name) is offline. Reconnect it, or choose another host.")
                     }
@@ -181,20 +181,44 @@ struct NewProjectScreen: View {
             }
             Section {
                 if let owner, !owner.spaces.isEmpty {
-                    ForEach(owner.spaces) { space in
-                        Toggle(isOn: Binding(get: { spaces.contains(space.id) },
-                                             set: { if $0 { spaces.insert(space.id) } else { spaces.remove(space.id) } })) {
+                    // As the Mac's sheet: the chosen spaces, then one "Add a space…" row drawn as a field row, which offers the rest.
+                    ForEach(owner.spaces.filter { spaces.contains($0.id) }) { space in
+                        HStack(spacing: SH.Space.m) {
                             VStack(alignment: .leading, spacing: SH.Space.xxs) {
                                 Text(space.name).font(.sh(.ui))
                                 Text(space.path).font(.sh(.mono)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).truncationMode(.middle)
                             }
+                            Spacer(minLength: SH.Space.m)
+                            Button("Remove") { spaces.remove(space.id) }
+                                .buttonStyle(.borderless)
+                                .font(.sh(.ui))
+                                .foregroundStyle(Color.sh.textSecondary)
+                                .accessibilityLabel("Remove \(space.name)")
                         }
+                    }
+                    let addable = owner.spaces.filter { !spaces.contains($0.id) }
+                    if !addable.isEmpty {
+                        Menu {
+                            ForEach(addable) { space in Button(space.name) { spaces.insert(space.id) } }
+                        } label: {
+                            HStack(spacing: SH.Space.m) {
+                                Text("Add a space…").font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+                                Spacer(minLength: 0)
+                                SHGlyph.popupChevrons.image.font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                                    .accessibilityHidden(true)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .disabled(saving)
+                        .accessibilityLabel("Add a space…")
                     }
                 } else {
                     Text("\(owner?.name ?? "The host") has no spaces yet. The project can still plan, and add a folder when work needs one.")
                         .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                 }
-            } header: { Text("Spaces") } footer: { Text("Optional. Threads the project starts work in these folders.") }
+            } header: { header("Spaces", optional: true) } footer: {
+                Text("Folders threads work in. Leave it empty and the project adds spaces as the work needs them. You can turn that off in its settings.")
+            }
             if let error {
                 Section { Text(error).font(.sh(.caption)).foregroundStyle(Color.sh.failed) }
             }
@@ -216,6 +240,16 @@ struct NewProjectScreen: View {
             // Only the first entry picks a host for the person: the one asked for, else the first that takes Projects.
             if chosenHost == nil { chosenHost = host ?? owners.first?.id }
         }
+    }
+
+    /// A section's label, with the Mac sheet's "optional" tag on its baseline.
+    private func header(_ title: String, optional: Bool = false) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: SH.Space.xs) {
+            Text(title)
+            if optional { Text("optional").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary) }
+        }
+        .textCase(nil)
+        .accessibilityElement(children: .combine)
     }
 
     private func create(_ owner: MobileProjectOwner?) {
