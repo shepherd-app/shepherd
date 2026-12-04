@@ -546,8 +546,9 @@ jobs:
       # The release Mac is a persistent machine. Whatever the signing steps below write outside
       # this job's temp directory is undone by the always() step at the end: the export (cloud
       # signing) can add a certificate, key or provisioning profile for the team. So the job works in
-      # its own unlocked keychain, as the Mac build's does (a launchd session's login keychain may be
-      # locked), and lists the provisioning profiles already installed so only new ones are removed.
+      # its own unlocked keychain, first in the search list as the Mac build's is, and lists the
+      # provisioning profiles already installed so only new ones are removed. The user's default
+      # keychain is never changed: other apps on the release Mac keep saving to their own keychain.
       - name: Use a temporary keychain and note the installed profiles
         if: runner.environment == 'self-hosted'
         run: |
@@ -557,7 +558,6 @@ jobs:
           security delete-keychain "$KEYCHAIN" 2>/dev/null || true
           rm -f "$KEYCHAIN"
           security list-keychains -d user > "$RUNNER_TEMP/ios-keychains.txt"
-          security default-keychain -d user > "$RUNNER_TEMP/ios-default-keychain.txt"
           find "$HOME/Library/MobileDevice/Provisioning Profiles" \
                "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
                -maxdepth 1 -type f > "$RUNNER_TEMP/ios-profiles.txt" 2>/dev/null || true
@@ -567,7 +567,6 @@ jobs:
           security set-keychain-settings -lut 21600 "$KEYCHAIN"
           security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
           python3 -c 'import os,shlex,subprocess; old=shlex.split(open(os.environ["RUNNER_TEMP"]+"/ios-keychains.txt").read()); subprocess.run(["security","list-keychains","-d","user","-s",os.environ["RUNNER_TEMP"]+"/ios-release.keychain-db",*old],check=True)'
-          security default-keychain -d user -s "$KEYCHAIN"
 
       # The public DSN; unset, the build reports nothing.
       - name: Archive ${{ env.SCHEME }} (unsigned)
@@ -666,19 +665,10 @@ jobs:
           keychain = temp / "ios-release.keychain-db"
           home = pathlib.Path.home()
           try:
-              try:
-                  saved = temp / "ios-keychains.txt"
-                  if saved.exists():
-                      old = [path for path in shlex.split(saved.read_text()) if path != str(keychain)]
-                      subprocess.run(["security", "list-keychains", "-d", "user", "-s", *old], check=True)
-              finally:
-                  default = temp / "ios-default-keychain.txt"
-                  if default.exists():
-                      # Never restore to a temporary keychain a dead job left as the default.
-                      paths = [path for path in shlex.split(default.read_text()) if "ios-release.keychain" not in path]
-                      subprocess.run(["security", "default-keychain", "-d", "user", "-s",
-                                      paths[0] if paths else str(home / "Library/Keychains/login.keychain-db")],
-                                     check=True)
+              saved = temp / "ios-keychains.txt"
+              if saved.exists():
+                  old = [path for path in shlex.split(saved.read_text()) if path != str(keychain)]
+                  subprocess.run(["security", "list-keychains", "-d", "user", "-s", *old], check=True)
           finally:
               try:
                   if keychain.exists():
@@ -694,7 +684,7 @@ jobs:
                                   profile.unlink(missing_ok=True)
                   for name in ("asc", "export", "Shepherd-iOS.xcarchive"):
                       shutil.rmtree(temp / name, ignore_errors=True)
-                  for name in ("ios-keychains.txt", "ios-default-keychain.txt", "ios-profiles.txt"):
+                  for name in ("ios-keychains.txt", "ios-profiles.txt"):
                       (temp / name).unlink(missing_ok=True)
           PYTHON
 

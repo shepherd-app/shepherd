@@ -135,8 +135,10 @@ class JobGraphTests(unittest.TestCase):
         cleanup = "Restore keychains and remove signing material"
         self.assertEqual(names[-1], cleanup)
         self.assertIn("if: always()", job.split(f"- name: {cleanup}", 1)[1].split("run:", 1)[0])
+        # Other apps on the release Mac save to the default keychain; the job never swaps it.
+        self.assertNotIn("default-keychain", job)
         text = job.split(f"- name: {cleanup}", 1)[1]
-        for leftover in ("ios-release.keychain-db", "delete-keychain", "ios-keychains.txt", "default-keychain",
+        for leftover in ("ios-release.keychain-db", "delete-keychain", "ios-keychains.txt",
                          "Provisioning Profiles", '"asc"', '"export"', '"Shepherd-iOS.xcarchive"'):
             self.assertIn(leftover, text)
         # Its keychain is its own, and the job starts from none a dead job left.
