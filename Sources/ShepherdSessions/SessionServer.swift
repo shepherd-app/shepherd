@@ -3002,10 +3002,6 @@ public final class SessionServer: @unchecked Sendable {
             default: break
             }
         }
-        if case .subagentCommand(_, _, _, _, let action, _, _) = request, action != .cancel,
-           isProjectWorker(agentID) {
-            completion(.failure(code: "project_control", message: "Use Project threads through the coordinator; subagents and workflows are unavailable in Projects.")); return
-        }
         guard let tab = store.state.tabs.first(where: { $0.id == agent.tabID }),
               let paneID = agent.paneID, let leaf = tab.layout.leaf(withID: paneID) else {
             unavailable("The agent has no thread.")
@@ -3238,8 +3234,8 @@ public final class SessionServer: @unchecked Sendable {
         agentID: AgentID, runID: String, action: NativeSubagentAction, text: String?, mode: NativeThreadDelivery?,
         completion: @escaping (String?) -> Void
     ) {
-        guard action == .cancel || (!isProjectWorker(agentID) && !store.state.isProjectCoordinator(agentID)) else {
-            completion("Use Project threads through the coordinator; subagents and workflows are unavailable in Projects.")
+        guard action == .cancel || !store.state.isProjectCoordinator(agentID) else {
+            completion("A Project coordinator has no helpers; it delegates through Project threads.")
             return
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == agentID }) else {
@@ -3266,8 +3262,8 @@ public final class SessionServer: @unchecked Sendable {
     /// Starts through the parent's authenticated child connection, without a parent RPC prompt.
     private func startQueueChild(agentID: AgentID, requestID: UUID, text: String, images: [NativeImage],
                                  completion: @escaping (String?) -> Void) {
-        guard !isProjectWorker(agentID), !store.state.isProjectCoordinator(agentID) else {
-            completion("Subagents are unavailable in Projects.")
+        guard !store.state.isProjectCoordinator(agentID) else {
+            completion("A Project coordinator has no helpers; it delegates through Project threads.")
             return
         }
         guard let client = clients.values.first(where: { $0.childrenAgentID == agentID }) else {
@@ -6135,9 +6131,9 @@ public final class SessionServer: @unchecked Sendable {
         }
         if assignedWorker {
             switch message {
-            case .childScope, .spawnAgent, .moveAgent, .renameAgent, .sendToAgent, .coordinateAgent, .createAutomation, .updateAutomation, .startAutomation,
+            case .spawnAgent, .moveAgent, .renameAgent, .sendToAgent, .coordinateAgent, .createAutomation, .updateAutomation, .startAutomation,
                  .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename:
-                if let id = message.replyID { reply(.error(id: id, code: "project_scope", message: "Use Project threads through the coordinator; subagents and workflows are unavailable in Projects. Peer and automation admission is also unavailable."), to: client) }
+                if let id = message.replyID { reply(.error(id: id, code: "project_scope", message: "Peer threads, automations and Fleet are unavailable in Projects; report extra work to the coordinator, which assigns Project threads."), to: client) }
                 return
             default: break
             }
@@ -6270,9 +6266,23 @@ public final class SessionServer: @unchecked Sendable {
                     ?? thread.history.last(where: { $0.role == "user" })?.timestamp) == userTimestamp else {
                 reply(.error(id: id, code: "child_scope", message: "Native user turn changed or is not yet observed. Retry from the current turn."), to: client); return
             }
-            // Project membership was refused above. Never turn retained activation identity
-            // (also used by publishers and native questions) into helper admission.
-            reply(.childScope(id: id, scope: nil, deadline: nil), to: client)
+            // A Project worker's helpers belong to its current activation: its task settles only once they finish, and
+            // pause, cancel, a deadline or a manual takeover stops them. Outside an activation (any other thread, or a
+            // person's own turn in a worker's thread) helpers are the thread's own, unscoped.
+            guard let scope = currentProjectChildScope[agentID] else {
+                reply(.childScope(id: id, scope: nil, deadline: nil), to: client); return
+            }
+            guard projectsEnabled, !projectChildClosed.contains(scope), !executionCancelled.contains(scope.key),
+                  store.state.projects.first(where: { $0.id == scope.key.projectID })?.paused != true else {
+                reply(.error(id: id, code: "project_scope", message: "This Project activation is paused, cancelled or finished; it starts no more helpers."), to: client); return
+            }
+            projectChildAdmitted.insert(scope)
+            projectChildDrained.remove(scope)
+            // An executor's assignment is bounded; its controller stops the helpers at the same deadline if the host can't.
+            let deadline = store.state.projectExecutions.first(where: { $0.key == scope.key }).map {
+                (($0.childScopeResumedAt ?? $0.admittedAt) + executionDuration) * 1000
+            }
+            reply(.childScope(id: id, scope: scope, deadline: deadline), to: client)
         case .stopBashProcesses(let agentID, let scope):
             guard client.childrenAgentID == agentID else { return }
             enqueueBashSweep(agentID, scope: scope)

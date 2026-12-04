@@ -233,13 +233,13 @@ test('real extension tools use correlated owner requests and refresh memory each
     for (const phase of ['running', 'settled', 'unknown']) {
       project.tasks[0].phase = phase;
       const before = calls.length;
-      for (const toolName of ['shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent',
-        'agent_spawn', 'agent_send', 'agent_steer', 'agent_interrupt', 'shepherd_schedule']) {
+      for (const toolName of ['agent_spawn', 'agent_send', 'agent_steer', 'agent_interrupt', 'shepherd_schedule']) {
         assert.equal((await hooks.get('tool_call')({ toolName })).block, true);
       }
       assert.equal(calls.length, before, 'no owner request: even offline/deleted Project launches stay restricted until relaunch');
-      for (const toolName of ['read', 'edit', 'write', 'bash', 'grep', 'find', 'ls', 'project_plan', 'project_publish', 'project_question']) {
-        assert.equal(await hooks.get('tool_call')({ toolName }), undefined, 'direct coding remains available');
+      for (const toolName of ['read', 'edit', 'write', 'bash', 'grep', 'find', 'ls', 'project_plan', 'project_publish', 'project_question',
+        'shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent']) {
+        assert.equal(await hooks.get('tool_call')({ toolName }), undefined, 'coding and helpers stay available, as in any thread');
       }
     }
   } finally {
@@ -596,6 +596,7 @@ test('the brief separates owner instructions from data, omits an empty goal and 
     assert.deepEqual(data.memory, memory.slice(-data.memory.length).map(({ text, source }) => ({ text, source })), 'newest whole facts, each with its source');
     assert.equal(data.olderMemoryOmitted, memory.length - data.memory.length);
     assert.ok(data.olderMemoryOmitted > 0 && /ask the coordinator/.test(data.olderMemoryAccess), 'a worker is told where omitted facts are');
+    assert.ok(!/subagents|workflows/.test(prompt), 'a worker is not told to avoid helpers');
     project = { ...project, goal: 'Optional legacy goal', settings: { instructions: 'Ask before force-pushing.' }, memory: memory.slice(0, 2) };
     prompt = (await hooks.get('before_agent_start')({ systemPrompt: prompt })).systemPrompt;
     assert.ok(prompt.startsWith('Base') && prompt.split('[Shepherd Project live context]').length === 2, 'the block is replaced, not appended');

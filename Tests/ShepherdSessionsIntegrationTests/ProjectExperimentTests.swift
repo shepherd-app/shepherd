@@ -97,7 +97,7 @@ struct ProjectExperimentTests {
         try client.send(.projectRuntime(id: 1, agentID: task.workerAgentID, projectID: project.id, expectedRevision: saved.revision, request: .read))
         guard case .error(1, "unsupported", _) = try client.readReply() else { Issue.record("Project tool bypassed experiment"); return }
         try client.send(.childScope(id: 2, agentID: task.workerAgentID, sessionID: question.piSessionID, userTimestamp: nil))
-        guard case .error(2, "project_scope", _) = try client.readReply() else { Issue.record("Disabling Projects reopened worker subagents"); return }
+        if case .childScope(2, .some, _) = try client.readReply() { Issue.record("Disabled Projects scoped a worker's helpers"); return }
         rig.host.server.setProjectsEnabled(true)
         _ = try await rig.host.server.logicalProjects(.list)
         #expect(rig.host.server.state.projects.first?.paused == true)

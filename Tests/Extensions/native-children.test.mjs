@@ -1013,34 +1013,86 @@ test("real Pi RPC lifecycle: parallel, role tools, isolation, async reporting, r
   }
 });
 
-test("Project coordinator and worker launches register no child/workflow tools, commands or revival hooks", async () => {
+test("a Project coordinator registers no child/workflow tools, commands or revival hooks", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-project-")), saved = { ...process.env };
   try {
     Object.assign(process.env, { HOME: dir, PI_CODING_AGENT_DIR: path.join(dir, "config"), PI_OFFLINE: "1",
-      SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "fixture",
+      SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "fixture", SHEPHERD_PROJECT_COORDINATOR: "1",
       SHEPHERD_PROJECT_CONTEXT: JSON.stringify({ projectID: "project" }),
       SHEPHERD_SOCKET: path.join(dir, "s.sock"), SHEPHERD_EXT_CHILDREN: source });
     delete process.env.SHEPHERD_CHILD;
-    for (const coordinator of ["0", "1"]) {
-      process.env.SHEPHERD_PROJECT_COORDINATOR = coordinator;
-      const tools = new Map(), commands = new Map(), hooks = new Map();
-      mod.default({ registerTool: tool => tools.set(tool.name, tool),
-        registerCommand: (name, command) => commands.set(name, command), on: (name, hook) => hooks.set(name, hook) });
-      assert.equal(tools.size, 0, "getAllTools/executeTool (including codemode) cannot find unregistered helpers");
-      assert.equal(commands.size, 0, "slash commands cannot revive old children/workflows");
-      assert.equal(hooks.size, 0, "manual turns and restored sessions cannot reopen child admission");
-    }
-    delete process.env.SHEPHERD_PROJECT_CONTEXT;
-    process.env.SHEPHERD_PROJECT_COORDINATOR = "0";
-    const ordinary = await harness(dir);
-    try {
-      for (const name of ["shepherd_child_start", "shepherd_child_resume", "shepherd_child_message", "shepherd_workflow"]) {
-        assert(ordinary.tools.has(name), `${name} remains registered in ordinary threads`);
-      }
-    } finally { await ordinary.shutdown(); }
+    const tools = new Map(), commands = new Map(), hooks = new Map();
+    mod.default({ registerTool: tool => tools.set(tool.name, tool),
+      registerCommand: (name, command) => commands.set(name, command), on: (name, hook) => hooks.set(name, hook) });
+    assert.equal(tools.size, 0, "getAllTools/executeTool (including codemode) cannot find unregistered helpers");
+    assert.equal(commands.size, 0, "slash commands cannot revive old children/workflows");
+    assert.equal(hooks.size, 0, "manual turns and restored sessions cannot reopen child admission");
   } finally {
     for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
     Object.assign(process.env, saved); fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// A Project worker gets an ordinary thread's helpers. The host scopes each start to the worker's activation (a local
+// Project's has no deadline), and the activation's Stop (pause, cancel, restart) stops them and closes admission.
+test("a Project worker starts helpers in its activation, reads their results, and they stop with it", { timeout: 90000 }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-project-worker-")), saved = { ...process.env };
+  const { server } = fixtureServer(), frames = [];
+  const scope = { key: { ownerID: "owner", projectID: "project", operationID: "op-1" }, workerAgentID: "fixture", sessionID: "parent-fixture", generation: 1 };
+  let h, socket;
+  const control = net.createServer((s) => {
+    socket = s;
+    s.on("error", () => {});
+    s.on("data", mod.jsonLines((frame) => {
+      frames.push(frame);
+      if (frame.type === "childScope") send({ type: "childScope", id: frame.id, scope });
+      if (frame.type === "prepareProjectConfiguration") send({ type: "ok", id: frame.id });
+    }, assert.fail));
+  });
+  const send = (frame) => socket.write(JSON.stringify(frame) + "\n");
+  try {
+    await new Promise((r) => server.listen(0, "127.0.0.1", r));
+    Object.assign(process.env, { HOME: dir, PI_CODING_AGENT_DIR: path.join(dir, "config"), PI_OFFLINE: "1",
+      SHEPHERD_NATIVE_CHILDREN: "1", SHEPHERD_AGENT_ID: "fixture", SHEPHERD_PROJECT_COORDINATOR: "0",
+      SHEPHERD_PROJECT_CONTEXT: JSON.stringify({ projectID: "project" }),
+      SHEPHERD_SOCKET: path.join(dir, "s.sock"), SHEPHERD_EXT_CHILDREN: source });
+    delete process.env.SHEPHERD_CLIPROXYAPI_CONFIG;
+    delete process.env.SHEPHERD_CHILD;
+    fs.mkdirSync(process.env.PI_CODING_AGENT_DIR);
+    fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "models.json"), JSON.stringify({ providers: { fixture: {
+      baseUrl: `http://127.0.0.1:${server.address().port}/v1`, api: "openai-completions", apiKey: "local-fixture-not-secret",
+      models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
+    } } }));
+    await new Promise((r) => control.listen(process.env.SHEPHERD_SOCKET, r));
+    h = await harness(dir);
+    for (const name of ["shepherd_child_start", "shepherd_child_result", "shepherd_child_cancel", "shepherd_workflow"]) assert(h.tools.has(name), `${name} is registered`);
+    await until(() => frames.some((f) => f.type === "helloChildren" && f.projectScopes === true));
+
+    // Same turn: a read-only reviewer starts under the activation's scope and its result comes back.
+    const review = await h.call("start", { agent: "reviewer", task: "REVIEW_THE_DIFF" });
+    assert.equal(frames.filter((f) => f.type === "childScope").length, 1, "the start asked the host for its scope");
+    assert.equal((await h.settled(review.id)).state, "complete");
+    const result = await h.call("result", { id: review.id });
+    assert.match(JSON.stringify(result), /reply:REVIEW_THE_DIFF/);
+    assert.deepEqual(h.entries.find((e) => e.customType === "shepherd-child" && e.data.id === review.id).data.projectScope, scope);
+
+    // The activation stops: its running helper stops, and nothing more starts in it.
+    const ready = path.join(dir, "busy.ready");
+    const busy = await h.call("start", { agent: "worker", task: `SHELL:touch '${ready}'; sleep 30` });
+    await until(() => fs.existsSync(ready));
+    send({ type: "projectChildren", id: 7, scope, action: "stop" });
+    await until(() => frames.some((f) => f.type === "childCommandResult" && f.id === 7));
+    assert.equal(frames.find((f) => f.type === "childCommandResult" && f.id === 7).error, undefined);
+    assert.equal((await h.settled(busy.id)).state, "stopped");
+    await assert.rejects(h.call("start", { agent: "reviewer", task: "LATE" }), /closed/);
+  } finally {
+    await h?.shutdown();
+    socket?.destroy();
+    await new Promise((r) => control.close(r));
+    server.closeAllConnections();
+    await new Promise((r) => server.close(r));
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved);
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -1144,15 +1196,9 @@ test("host stop frames sweep a live child attempt only with sweepChildren true",
     } } }));
     await new Promise((r) => control.listen(process.env.SHEPHERD_SOCKET, r));
 
-    // Project launches now skip helper registration. Simulate a controller with an already
-    // admitted Project workflow by enabling scope checks after the registration guard reads env.
-    const env = process.env;
-    let contextReads = 0, pending;
-    try {
-      process.env = new Proxy(env, { get: (target, key) => key === "SHEPHERD_PROJECT_CONTEXT" && ++contextReads === 2 ? "{}" : target[key] });
-      pending = harness(dir);
-    } finally { process.env = env; }
-    h = await pending;
+    // A Project worker: each workflow asks the host for its activation's scope.
+    process.env.SHEPHERD_PROJECT_CONTEXT = "{}";
+    h = await harness(dir);
     await until(() => frames.some((f) => f.type === "helloChildren"));
 
     let id = 0;

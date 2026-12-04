@@ -29,8 +29,7 @@ FOUNDATION_AUDIT_PLAN = "docs/plans/foundation-audit.md"
 PARITY_PLAN = "docs/plans/platform-parity.md"
 SCROLL_PLAN = "docs/plans/thread-scroll.md"
 CAPTURE_PLAN = "docs/plans/screen-capture.md"
-PROJECT_REVIEW_PLAN = "docs/plans/project-b-check.md"
-KEPT_PLANS = [VALIDATION_PLAN, FOUNDATION_AUDIT_PLAN, PARITY_PLAN, SCROLL_PLAN, CAPTURE_PLAN, PROJECT_REVIEW_PLAN]
+KEPT_PLANS = [VALIDATION_PLAN, FOUNDATION_AUDIT_PLAN, PARITY_PLAN, SCROLL_PLAN, CAPTURE_PLAN]
 
 LINK = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
