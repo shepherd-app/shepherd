@@ -115,6 +115,11 @@ struct LogicalProjectConversationTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func aScreenCaptureReachesTheProjectAsTheComposersOwnMessageFromTheDraftAndFromSendNow() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.captureToProject() } }
+        expectScenarioCompleted(result)
+    }
+
     @Test func aRemoteProjectsWorkerThreadIsReadThroughItsOwnerByProjectAndTaskWithNoExecutorOnTheViewer() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.workerThroughOwner() } }
         expectScenarioCompleted(result)
@@ -1409,6 +1414,61 @@ private static func chipsAndLinks() async throws {
         }
         try await eventuallyOnMain("a coordinator was created by it") { r.app.server.state.projects.first?.coordinatorAgentID != nil }
         try await eventuallyOnMain("the image cleared once the owner accepted it") { input.attachments.items.isEmpty }
+    }
+
+    /// A finished screen capture (CaptureReview's To: a Project): offered as the Project, then sent the two ways the review sends.
+    /// Add to draft leaves its chip in the composer the Project's page draws, and that composer's own Send carries the capture's
+    /// block, the words and its images; Send now goes through the same Project send. The owner records both as the person's messages.
+    private static func captureToProject() async throws {
+        let r = try await rig()
+        defer { r.app.stop() }
+        let offered = r.vm.captureProjects()
+        #expect(offered == [CaptureReviewModel.Project(id: r.ref, name: "Sample App", detail: "Project conversation")], "\(offered)")
+        let capture = try captureResult(in: r.app.dir)
+        r.vm.openLogicalProject(r.ref)
+        let window = OffscreenWindow(size: CGSize(width: 1600, height: 900), dark: true, RootView(vm: r.vm))
+        defer { window.close() }
+        // Add to draft, minus bringing Shepherd forward (a test never takes focus): the chip waits in the page's composer.
+        let composer = try #require(r.vm.projectComposer(r.ref))
+        #expect(composer.input === r.vm.emptyProjectInput, "before a coordinator exists the page draws the shared empty composer")
+        composer.input.capture = CaptureDraft(capture)
+        composer.store.draft = "Only on the narrow window."
+        try await eventuallyOnMain("Send is offered for the capture") { window.layout(); return window.controls().contains { $0.label == "Send" && $0.isEnabled } }
+        try window.press("Send")
+        try await eventuallyOnMain("the owner recorded the capture as the first message") {
+            r.app.server.state.projects.first?.messages.contains { NativeCaptureCard.parse($0.text)?.note == "Only on the narrow window." } == true
+        }
+        let drafted = try #require(r.app.server.state.projects.first?.messages.first { NativeCaptureCard.parse($0.text) != nil })
+        #expect(drafted.text.hasPrefix(CaptureDraft(capture).block), "the capture's block leads the words")
+        #expect(drafted.images?.map(\.byteCount) == capture.images.map(\.data.count), "the contact sheet went with it")
+        try await eventuallyOnMain("the chip and the words cleared once the owner accepted them") {
+            composer.input.capture == nil && composer.store.draft.isEmpty
+        }
+        // Send now: the same Project send, with no composer in between.
+        #expect(try await r.vm.sendCapture(capture, note: "And again on reload.", to: .project(r.ref)) == nil, "a Project is no thread to suggest next")
+        try await eventuallyOnMain("the owner recorded Send now's capture") {
+            r.app.server.state.projects.first?.messages.contains { NativeCaptureCard.parse($0.text)?.note == "And again on reload." } == true
+        }
+        let sent = try #require(r.app.server.state.projects.first?.messages.first { NativeCaptureCard.parse($0.text)?.note == "And again on reload." })
+        #expect(sent.text == capture.text(note: "And again on reload."), "Send now's words are the capture's, as a thread gets them")
+        #expect(sent.images?.count == capture.images.count, "its images went with it")
+    }
+
+    /// A capture as `CaptureController.finish` hands it over, with one real PNG as its contact sheet.
+    private static func captureResult(in dir: URL) throws -> CaptureResult {
+        let context = try #require(CGContext(data: nil, width: 16, height: 10, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(gray: 0.5, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 10))
+        let image = try #require(context.makeImage())
+        let png = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        let folder = dir.appendingPathComponent("c0ffee.capture", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let manifest = CaptureManifest(id: "c0ffee", createdAt: Date(timeIntervalSince1970: 1_773_155_640), duration: 14,
+                                       target: .init(app: "Browser", window: "Checkout · acme-web"),
+                                       frames: [.init(number: 1, at: 2, file: "frame-01.png")], strokes: [], pins: [])
+        return CaptureResult(id: "c0ffee", folder: folder, manifest: manifest, thumbnails: [image], sheetImage: image,
+                             images: [NativeImage(mimeType: "image/png", data: png, name: "contact-sheet.png")], commands: nil, poster: image)
     }
 
     /// F8: a worker's thread goes through the OWNER keyed by Project and task. The viewer (this Mac's UI against a remote owner)
