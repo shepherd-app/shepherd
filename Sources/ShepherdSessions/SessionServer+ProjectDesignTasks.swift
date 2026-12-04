@@ -253,19 +253,22 @@ extension SessionServer {
         let name = project.name
         for design in made {
             Task {
-                do { _ = try await self.installDesignSystem(design.id, namespace: system) }
+                let title: String
+                do { title = try await self.designSystems.contents(system).0.info.title; _ = try await self.installDesignSystem(design.id, namespace: system) }
                 catch { ShepherdLog.warning("design \(design.id): system \(system) not installed for its Project: \(error)"); return }
-                let text = "The Project \(Self.projectDesignDataName(name)) now uses the design system \(system), and it is installed in "
+                // The chat sees the instructions; the person sees only "Redraw in Acme web." from the Project (as the brief is shown).
+                let context = "The Project \(Self.projectDesignDataName(name)) now uses the design system \(system), and it is installed in "
                     + "this design. Redraw every board in its tokens and components (system_read), keeping each board's content and layout, "
                     + "then say in a sentence what changed."
-                self.queue.async { self.deliverProjectDesignRestyle(design.id, text: text) }
+                let text = ProjectDesignNaming.fencedBrief(context, brief: "Redraw in \(title).")
+                self.queue.async { self.deliverProjectDesignRestyle(design.id, system: system, text: text) }
             }
         }
     }
 
     /// Server queue: hands the restyle to the design's chat now, or once it can take it (`deliverPendingProjectDesignRestyle`).
-    func deliverProjectDesignRestyle(_ designID: DesignID, text: String) {
-        pendingProjectDesignRestyles[designID] = text
+    func deliverProjectDesignRestyle(_ designID: DesignID, system: String, text: String) {
+        pendingProjectDesignRestyles[designID] = (system, text)
         let design = store.state.designs.first { $0.id == designID }
         guard let agent = store.state.agents.first(where: { $0.id == design?.agentID }) ?? store.state.agents.first(where: { $0.designID == designID }) else {
             // No chat yet: start one; it takes the restyle once it serves.
@@ -283,10 +286,10 @@ extension SessionServer {
     /// Server queue: a design's chat began serving (or already was): its waiting restyle goes in as a message of its own.
     func deliverPendingProjectDesignRestyle(agentID: AgentID?) {
         guard let agentID, let design = store.state.agents.first(where: { $0.id == agentID })?.designID,
-              let text = pendingProjectDesignRestyles[design], let thread = rpcThread(forAgent: agentID), thread.isServable else { return }
+              let (system, text) = pendingProjectDesignRestyles[design], let thread = rpcThread(forAgent: agentID), thread.isServable else { return }
         pendingProjectDesignRestyles[design] = nil
         noteAgentSendForGit(agentID)
-        thread.send(id: UUID(), text: text, delivery: .followUp, images: [], alone: true) { result in
+        thread.send(id: ProjectDesignNaming.restyleOperation(design, system: system), text: text, delivery: .followUp, images: [], alone: true) { result in
             if case .failure(_, let message) = result { ShepherdLog.warning("design \(design): restyle not delivered: \(message)") }
         }
     }

@@ -32,7 +32,8 @@ extension MobileProjects {
                   .flatMap({ id in state.designs.first { $0.id == id } }),
               let project = design.projectID, let record = model.project(LogicalProjectRef(home: .host(host), id: project)),
               let task = record.tasks.first(where: { $0.drawnDesignID == design.id }) else { return nil }
-        return SHProjectBrief(from: "From \(record.name)", operations: Set([task.operationID] + [task.nativeDeliveryID].compactMap { $0 }))
+        return SHProjectBrief(from: "From \(record.name)", operations: Set([task.operationID] + [task.nativeDeliveryID].compactMap { $0 }
+            + [design.systemNamespace.map { ProjectDesignNaming.restyleOperation(design.id, system: $0) }].compactMap { $0 }))
     }
 
     /// "Design · 3 boards · done", "Design · drawing", "Design · needs you".

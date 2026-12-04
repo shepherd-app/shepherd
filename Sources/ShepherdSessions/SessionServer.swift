@@ -1010,7 +1010,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Designs another Mac's Project thread asked for whose start is in flight here (`reconcileProjectDesignRequests`).
     var projectDesignRequestsStarting: Set<UUID> = []
     /// A Project design's restyle waiting for its chat to serve (`restyleProjectDesigns`). Memory only: a restart drops it.
-    var pendingProjectDesignRestyles: [DesignID: String] = [:]
+    var pendingProjectDesignRestyles: [DesignID: (system: String, text: String)] = [:]
     var executionSending: Set<ProjectExecutionKey> = []
     var executionLaunched: Set<ProjectExecutionKey> = []
     var executionInvoked: Set<ProjectExecutionKey> = []

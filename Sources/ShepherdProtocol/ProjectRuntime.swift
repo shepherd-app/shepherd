@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ShepherdCore
 
@@ -115,6 +116,14 @@ public enum ProjectDesignNaming {
     public static let briefOpen = "[Shepherd Project design]\n"
     public static let briefClose = "\n[/Shepherd Project design]\n\n"
     public static func fencedBrief(_ context: String, brief: String) -> String { briefOpen + context + briefClose + brief }
+    /// The message that asks a design's chat to redraw in `system` (the Project's new design system): named by the design and the
+    /// system, so a client draws it as "From <project>" without being told, and a repeated change to the same system is one message.
+    public static func restyleOperation(_ design: DesignID, system: String) -> UUID {
+        var bytes = Array(SHA256.hash(data: Data("shepherd.project-design.restyle\u{0}\(design.rawValue)\u{0}\(system)".utf8)).prefix(16))
+        bytes[6] = bytes[6] & 0x0F | 0x50; bytes[8] = bytes[8] & 0x3F | 0x80
+        return UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                           bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+    }
     /// `message` without that lead; any other text unchanged.
     public static func strippingBrief(_ message: String) -> String {
         guard message.hasPrefix(briefOpen), let end = message.range(of: briefClose) else { return message }

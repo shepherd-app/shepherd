@@ -120,7 +120,7 @@ public struct ProjectPagePresentation: Equatable {
         rows = built
         waiting = built.filter { $0.group == .waiting }.count
         working = built.filter { $0.group == .working }.count
-        settled = built.filter { $0.phase == .settled }.count
+        settled = built.filter { $0.group == .stopped }.count
         resolved = built.filter { $0.group == .resolved }.count
     }
 
@@ -177,6 +177,9 @@ public struct ProjectPagePresentation: Equatable {
             group = .working; lead = "Queued"; detail = nil
         case .reserved, .running:
             group = .working
+        case .settled where task.drawnDesignID != nil && task.error == nil:
+            // A design's chat that finished its turn has drawn the design: it is done (the board's "3 boards · done"), not stopped.
+            group = .resolved
         case .settled:
             group = .stopped
             // Settled proves only that the turn stopped. Review is optional, so without a fact for THIS run nothing is claimed.

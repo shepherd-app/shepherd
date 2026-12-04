@@ -157,6 +157,8 @@ struct ProjectDesignTasksTests {
         }
         let restyle = try #require(rig.agents.current[task.workerAgentID]?.stdin("prompt").last?["message"] as? String)
         #expect(restyle.contains("acme-mobile"))
+        // The person sees only the Project's short request in the design's chat, never the instructions.
+        #expect(ProjectDesignNaming.strippingBrief(restyle) == "Redraw in acme-mobile.")
         #expect(rig.host.server.state.designs.first { $0.id == linked.id }?.systemNamespace == "acme-web")
 
         // Deleting the Project keeps its design in Designs, no longer anyone's.

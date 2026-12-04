@@ -65,7 +65,8 @@ extension ShepherdViewModel {
     func designProjectBrief(_ design: Design?, hostID: UUID?) -> SHProjectBrief? {
         guard let design, let ref = designProject(design, hostID: hostID), let project = logicalProjects.project(ref),
               let task = project.tasks.first(where: { $0.drawnDesignID == design.id }) else { return nil }
-        return SHProjectBrief(from: "From \(project.name)", operations: Set([task.operationID] + [task.nativeDeliveryID].compactMap { $0 }))
+        return SHProjectBrief(from: "From \(project.name)", operations: Set([task.operationID] + [task.nativeDeliveryID].compactMap { $0 }
+            + [design.systemNamespace.map { ProjectDesignNaming.restyleOperation(design.id, system: $0) }].compactMap { $0 }))
     }
 
     /// "Acme web": a design system's title as this Mac knows it, else its name.
