@@ -36,50 +36,35 @@ public enum SHLeadMetrics {
     public static let columnSidePadding: CGFloat = 24
     public static let columnTopPadding: CGFloat = 16
 
-    // MARK: New project sheet (ProjectLead-New), measured with the bundled Geist: 560 x 640, a 1pt `lineStrong` border on
-    // `bgRaised`, square corners.
+    // MARK: New project sheet (ProjectLead-New), measured with the bundled Geist: 560 wide on `bgRaised`, as tall as its content.
 
     public static let sheetWidth: CGFloat = 560
-    public static let sheetHeight: CGFloat = 640
-    /// Header: 18pt above, 16 in on the left and 14 on the right; the title is 15/600 and the close circle 28pt (1pt `lineStrong`).
+    /// Header: 18pt above the title row (15/600 title, 28pt close circle with a 1pt `lineStrong`, centred on one line), 14pt
+    /// to the first label.
     public static let sheetHeaderTop: CGFloat = 18
-    public static let sheetHeaderLeading: CGFloat = 16
-    public static let sheetHeaderTrailing: CGFloat = 14
     public static let sheetClose: CGFloat = 28
-    /// The 40pt slot around it (12 above, 8 below, 8 right): 60pt in all before the first label, which sits at y 61.
-    public static let sheetCloseSlot: CGFloat = 40
     /// The close circle's cross: 11.5pt, a 1.5 stroke on a 12-unit grid from 2.5 to 9.5 (an SVG path, not a symbol).
     public static let sheetCloseGlyph: CGFloat = 11.5
     public static let sheetCloseStroke: CGFloat = 1.5
-    /// Between the header and the first label.
     public static let sheetHeaderGap: CGFloat = 14
-    /// Fields run 16pt in from each side. A label is 12.5/500 (the "optional" word 12.5/400 `textTertiary`), 6pt over its field;
-    /// a field is 32pt tall, radius 8, 12pt of padding, 12.5pt text, a 1pt `lineStrong` border on `bgSunken`; 16pt between groups.
+    /// One side inset for the header, the fields and the footer, and the body's gap above the footer. A label is 12.5/500
+    /// (its "optional" tag `caption` `textTertiary`, on the label's baseline), 6pt over its field; a field (the text fields
+    /// and the "Add a space…" popup alike) is 32pt tall, radius 8, 12pt of padding, a 1pt `lineStrong` border on
+    /// `bgSunken`; 16pt between groups.
     public static let sheetSide: CGFloat = 16
     public static let sheetLabelGap: CGFloat = 6
     public static let sheetGroupGap: CGFloat = 16
     public static let sheetFieldHeight: CGFloat = 32
     public static let sheetFieldRadius: CGFloat = 8
     public static let sheetFieldPadding: CGFloat = 12
-    /// The Spaces help (11.5 on 1.45 `textTertiary`) sits 6pt under its label and 10pt over the popup.
-    public static let sheetHelpGap: CGFloat = 10
+    /// The Spaces help (11.5 on 1.45 `textTertiary`) under its label.
     public static let sheetHelpLineSpacing: CGFloat = 3
-    /// The "Add a space…" popup: 32pt, radius 7, 13pt text, 12pt in on the left, 32pt on the right for its 12pt chevrons.
-    public static let sheetPopupRadius: CGFloat = 7
-    public static let sheetPopupText: CGFloat = 13
-    public static let sheetPopupTrailing: CGFloat = 32
+    /// The popup's chevrons.
     public static let sheetPopupChevron: CGFloat = 12
-    /// Footer: a 1pt `lineSubtle` rule, 14pt above and below 28pt buttons (radius 6, 10pt sides, 12.5/500), 16pt in on the right.
+    /// Footer: a 1pt `lineSubtle` rule, 14pt above and below 28pt buttons (radius 6, 12.5/500), trailing at the side inset.
     public static let sheetFooterPadding: CGFloat = 14
-    /// The footer is 57pt (rule at y 582 of 640, inside the 1pt border): 14 above its 28pt buttons and 15 below.
-    public static let sheetFooterBottom: CGFloat = 15
-    /// 61pt from the sheet top to the first label: the 40pt close slot between 13 above (12 and the sheet's line) and 8 below.
-    public static let sheetHeaderBottom: CGFloat = 8
-    /// The sheet's own 1pt line is inside its box, so the header starts 1pt lower (close at y 19, title at 23.5) and ends 1pt sooner.
-    public static let sheetBorder: CGFloat = 1
     /// A footer button is its label plus 10pt each side inside a 1pt line (Cancel 40.675 + 22 = 62.7, Create project 83.41 + 22 = 105.4).
     public static let sheetButtonSide: CGFloat = 11
-    public static let sheetFooterRuleY: CGFloat = 582
 
     // MARK: Overview (ProjectLead-EmptyV2)
 
@@ -117,11 +102,6 @@ public enum SHLeadMetrics {
     public static let taskQuestionRowHeight: CGFloat = 24
     public static let taskTitleSize: CGFloat = 12.5
     public static let taskStatusSize: CGFloat = 11.5
-    /// A task reference in prose (ProjectLead-Question `.pc-link`): 4pt sides, a 6pt dot and 4pt gap before the title, radius 4
-    /// (`SH.Radius.xs`), `runningTint`, the line box tall.
-    public static let taskLinkPad: CGFloat = 4
-    public static let taskLinkDot: CGFloat = 6
-    public static let taskLinkGap: CGFloat = 4
     /// A file chip in the card: 22pt tall, 6pt sides, 4pt gap, 1pt `lineSubtle`, radius 6, mono 10.5, glyph 10.
     public static let chipHeight: CGFloat = 22
     public static let chipPaddingH: CGFloat = 6

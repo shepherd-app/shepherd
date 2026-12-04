@@ -160,7 +160,10 @@ struct CapturePreviewTests {
             .init(id: AgentID(rawValue: "a"), name: "Fix the checkout layout", detail: "payments, running", spaceID: payments),
             .init(id: AgentID(rawValue: "b"), name: "Refactor price formatting", detail: "payments, 12m", spaceID: payments),
             .init(id: AgentID(rawValue: "c"), name: "Onboarding docs pass", detail: "docs, yesterday", spaceID: docs),
-        ], spaces: [.init(id: payments, name: "payments"), .init(id: docs, name: "docs")], suggested: AgentID(rawValue: "a"))
+        ], spaces: [.init(id: payments, name: "payments"), .init(id: docs, name: "docs")], projects: [
+            .init(id: LogicalProjectRef(home: .local, id: ProjectID()), name: "Sample App", detail: "Project conversation"),
+            .init(id: LogicalProjectRef(home: .local, id: ProjectID()), name: "Reading list", detail: "Paused, the capture waits until you resume"),
+        ], suggested: AgentID(rawValue: "a"))
         model.note = note
         return model
     }

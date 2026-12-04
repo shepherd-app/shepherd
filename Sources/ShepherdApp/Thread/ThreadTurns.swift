@@ -342,7 +342,8 @@ struct AgentTurn: View, Equatable {
                 // carries on the thread's live line, so it never enters.
                 switch item {
                 case .activity(_, let bursts):
-                    ActivityLinesView(bursts: bursts, review: review, entering: entering, cards: projectCards, planCallID: planCallID).equatable()
+                    let lines = ActivityLinesView(bursts: bursts, review: review, entering: entering, cards: projectCards, planCallID: planCallID)
+                    if !lines.drawsNothing { lines.equatable() }
                     if let fleet {
                         // The cards of the dispatches the burst's `fleet_dispatch` calls made.
                         ForEach(bursts.flatMap(\.calls).filter { $0.name == "fleet_dispatch" }.compactMap { fleet.card(forToolCall: $0.toolCallID) }) { card in
@@ -406,7 +407,8 @@ struct AgentTurn: View, Equatable {
             Prose(prose: prose, maxWidth: projectCards != nil || workerStyle != nil ? SHLeadMetrics.columnWidth : AppLayout.proseMaxWidth, writingFence: live && prose.endsInOpenFence).equatable()
                 .environment(\.shProseHTML, true)
         case .activity(_, let bursts):
-            ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID).equatable()
+            let lines = ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID)
+            if !lines.drawsNothing { lines.equatable() }
         case .subagents where projectCards != nil || workerStyle != nil:
             // A Project's agents delegate through ordinary Project threads, never subagents, and a Project thread has no inspector:
             // the record line would be a control that opens nothing.

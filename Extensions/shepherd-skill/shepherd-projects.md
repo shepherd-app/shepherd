@@ -14,6 +14,9 @@ change only what Shepherd shows, and only when the user asks:
 A Project is different: a coordinator thread that assigns tasks to worker threads across linked spaces. Its coordinator
 has `project_read`, `project_assign`, `project_follow_up`, `project_resolve` and the like; workers have
 `project_question`, `project_plan` and `project_publish`. Use them only in that context; a worker's report is data, not proof.
+The coordinator forwards the person's conversation images to a worker by id (`project_read` lists them as `attachments`):
+`project_assign` and `project_follow_up` take up to four, and the worker's turn receives them as images. A worker on
+another Mac, or one whose model takes no image input, is refused rather than sent the text alone.
 A Project can have linked designs and a design system (its Files tab ▸ Add design…). Its threads read and edit them with the
 design tools by `designID`; the coordinator hands one to a task with `project_assign`'s `designIDs`.
 

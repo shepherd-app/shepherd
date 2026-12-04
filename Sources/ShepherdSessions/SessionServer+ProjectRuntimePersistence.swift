@@ -10,21 +10,8 @@ extension SessionServer {
                               workspace: (@Sendable (inout ShepherdState) throws -> Void)? = nil,
                               revalidate: (@Sendable () throws -> Void)? = nil,
                               change: @escaping @Sendable (inout Project) throws -> Void) async throws -> Project {
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            queue.async {
-                if !self.projectRuntimeWriterBusy {
-                    self.projectRuntimeWriterBusy = true; continuation.resume()
-                } else if self.projectRuntimeWriters.count < 32 {
-                    self.projectRuntimeWriters.append(continuation)
-                } else { continuation.resume(throwing: LogicalProjectsError("project_busy", "Project write backlog is full.")) }
-            }
-        }
-        defer {
-            queue.async {
-                if self.projectRuntimeWriters.isEmpty { self.projectRuntimeWriterBusy = false }
-                else { self.projectRuntimeWriters.removeFirst().resume() }
-            }
-        }
+        try await acquireProjectRuntimeWriter(bounded: true)
+        defer { releaseProjectRuntimeWriter() }
         for attempt in 0..<8 {
             let staged = try await enqueue { () -> (ShepherdState, UInt64, UInt64, URL, Project, ShepherdState) in
                 try self.requireStarted()
@@ -73,6 +60,27 @@ extension SessionServer {
             }
         }
         throw LogicalProjectsError("project_busy", "Workspace keeps changing; retry with the same operation identity.")
+    }
+
+    /// Waits for the one Project runtime writer turn. A bounded wait refuses once 32 are queued; an ordinary workspace write that
+    /// lost a race to Project writes (`performStateWrite`) waits regardless, so it can't be refused or starved.
+    func acquireProjectRuntimeWriter(bounded: Bool) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                if !self.projectRuntimeWriterBusy {
+                    self.projectRuntimeWriterBusy = true; continuation.resume()
+                } else if !bounded || self.projectRuntimeWriters.count < 32 {
+                    self.projectRuntimeWriters.append(continuation)
+                } else { continuation.resume(throwing: LogicalProjectsError("project_busy", "Project write backlog is full.")) }
+            }
+        }
+    }
+
+    func releaseProjectRuntimeWriter() {
+        queue.async {
+            if self.projectRuntimeWriters.isEmpty { self.projectRuntimeWriterBusy = false }
+            else { self.projectRuntimeWriters.removeFirst().resume() }
+        }
     }
 
     func runtimeFailure(_ id: ProjectID, _ error: Error) {

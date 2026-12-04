@@ -153,19 +153,25 @@ public struct NativeLiveWait: Equatable, Sendable {
     /// A hook running now says this (its status message, `NativeThreadSnapshot.hookStatus`): the
     /// line says it instead (HookThreadScene › context: "Checking the path…").
     public var hookStatus: String?
+    /// The host holds the turn before its next request until Shepherd restarts into an update
+    /// (`NativeThreadSnapshot.parkedForUpdate`): no request is on its way.
+    public var parkedForUpdate: Bool
 
-    public init(phase: Phase = .waiting, since: Double? = nil, hookStatus: String? = nil) {
+    public init(phase: Phase = .waiting, since: Double? = nil, hookStatus: String? = nil, parkedForUpdate: Bool = false) {
         self.phase = phase
         self.since = since
         self.hookStatus = hookStatus
+        self.parkedForUpdate = parkedForUpdate
     }
 
     /// The live line for the request in flight, as the host reported it.
-    public init(_ request: NativeResponseTiming?, hookStatus: String? = nil) {
-        self.init(phase: request?.firstEventAt == nil ? .waiting : .started, since: request?.sentAt, hookStatus: hookStatus)
+    public init(_ request: NativeResponseTiming?, hookStatus: String? = nil, parkedForUpdate: Bool = false) {
+        self.init(phase: request?.firstEventAt == nil ? .waiting : .started, since: request?.sentAt, hookStatus: hookStatus,
+                  parkedForUpdate: parkedForUpdate)
     }
 
     public var title: String {
+        if parkedForUpdate { return "Waiting to update Shepherd" }
         if let hookStatus { return hookStatus.hasSuffix("…") ? hookStatus : hookStatus + "…" }
         switch phase {
         case .waiting: return "Waiting for response"
@@ -175,6 +181,7 @@ public struct NativeLiveWait: Equatable, Sendable {
 
     /// The tooltip: what the words do and don't claim.
     public var help: String {
+        if parkedForUpdate { return "Shepherd is restarting to install an update. This turn waits before its next model request and continues on its own." }
         if hookStatus != nil { return "A hook is running. The agent goes on when it finishes." }
         switch phase {
         case .waiting: return since == nil ? "No model event observed yet. The model may already be processing input or thinking." : "Request sent. No model event observed yet. The model may already be processing input or thinking."

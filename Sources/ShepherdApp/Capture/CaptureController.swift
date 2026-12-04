@@ -458,7 +458,7 @@ final class CaptureController {
     private func showReview(_ result: CaptureResult) {
         let model = CaptureReviewModel(result: result)
         if let vm {
-            model.fill(threads: vm.captureThreads(), spaces: vm.captureSpaces(),
+            model.fill(threads: vm.captureThreads(), spaces: vm.captureSpaces(), projects: vm.captureProjects(),
                        suggested: CaptureRouting.suggestion(rule: settings.captureSendTo, focused: vm.selectedAgentID,
                                                             lastSent: lastSent, recent: vm.captureThreads().map(\.id), now: Date()))
         }
@@ -483,8 +483,8 @@ final class CaptureController {
         Task {
             defer { review.sending = false }
             do {
-                let id = try await vm.addCaptureToDraft(review.result, note: review.note, to: destination)
-                lastSent = (id, Date())
+                // A Project is not a thread the next capture can be suggested to.
+                if let id = try await vm.addCaptureToDraft(review.result, note: review.note, to: destination) { lastSent = (id, Date()) }
                 closeAll()
             } catch {
                 review.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
@@ -500,8 +500,7 @@ final class CaptureController {
         Task {
             defer { review.sending = false }
             do {
-                let id = try await vm.sendCapture(review.result, note: review.note, to: destination)
-                lastSent = (id, Date())
+                if let id = try await vm.sendCapture(review.result, note: review.note, to: destination) { lastSent = (id, Date()) }
                 closeAll()
             } catch {
                 review.error = (error as? LocalizedError)?.errorDescription ?? "\(error)"
@@ -615,9 +614,18 @@ final class CaptureReviewModel {
         var name: String
     }
 
+    /// A Project's conversation: the capture goes to its coordinator as the person's own message.
+    struct Project: Identifiable, Equatable {
+        var id: LogicalProjectRef
+        var name: String
+        /// "Project conversation", or that a paused one holds the message.
+        var detail: String
+    }
+
     enum Destination: Equatable {
         case thread(AgentID)
         case newThread(SpaceID)
+        case project(LogicalProjectRef)
     }
 
     let result: CaptureResult
@@ -626,6 +634,7 @@ final class CaptureReviewModel {
     private(set) var suggested: AgentID?
     private(set) var threads: [Thread] = []
     private(set) var spaces: [Space] = []
+    private(set) var projects: [Project] = []
     var sending = false
     var error: String?
 
@@ -633,9 +642,10 @@ final class CaptureReviewModel {
         self.result = result
     }
 
-    func fill(threads: [Thread], spaces: [Space], suggested: AgentID?) {
+    func fill(threads: [Thread], spaces: [Space], projects: [Project] = [], suggested: AgentID?) {
         self.threads = threads
         self.spaces = spaces
+        self.projects = projects
         self.suggested = suggested
         if let suggested {
             destination = .thread(suggested)
@@ -643,6 +653,8 @@ final class CaptureReviewModel {
             destination = .thread(first.id)
         } else if let space = spaces.first {
             destination = .newThread(space.id)
+        } else if let project = projects.first {
+            destination = .project(project.id)
         }
     }
 
@@ -673,6 +685,7 @@ final class CaptureReviewModel {
         switch destination {
         case .thread(let id)?: threads.first { $0.id == id }?.name ?? "That thread"
         case .newThread(let id)?: "New thread in " + (spaces.first { $0.id == id }?.name ?? "the space")
+        case .project(let ref)?: projects.first { $0.id == ref }?.name ?? "That Project"
         case nil: "Choose a thread"
         }
     }
@@ -681,6 +694,7 @@ final class CaptureReviewModel {
         switch destination {
         case .thread(let id)?: threads.first { $0.id == id }?.detail
         case .newThread?: "The capture is its first message"
+        case .project(let ref)?: projects.first { $0.id == ref }?.detail
         case nil: nil
         }
     }

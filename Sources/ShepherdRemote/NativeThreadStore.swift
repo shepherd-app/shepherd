@@ -1343,7 +1343,8 @@ public final class NativeThreadStore {
         }
         let thinking = showsThinking(running: running, dialogs: dialogs)
         if thinking != showsThinking { showsThinking = thinking }
-        let wait = NativeLiveWait(thinking ? value?.liveRequest : nil, hookStatus: thinking ? value?.hookStatus : nil)
+        let wait = NativeLiveWait(thinking ? value?.liveRequest : nil, hookStatus: thinking ? value?.hookStatus : nil,
+                                  parkedForUpdate: thinking && value?.parkedForUpdate == true)
         if wait != liveWait { liveWait = wait }
         let userTurns = projection.userCount
         if userTurns != userTurnCount { userTurnCount = userTurns }

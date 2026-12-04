@@ -1417,7 +1417,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 throw RemoteHostClientError.rejected(code: "too_large", message: "The thread request is too large for the remote connection. Nothing was sent.")
             }
         }
-        if case .action(_, _, .assign(_, _, _, _, let host, _, _, _)) = request, let host, host != .local,
+        if case .action(_, _, .assign(_, _, _, _, let host, _, _, _, _)) = request, let host, host != .local,
            !supports(.projectPlacement) {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update the Project owner before selecting a remote executor.")
         }

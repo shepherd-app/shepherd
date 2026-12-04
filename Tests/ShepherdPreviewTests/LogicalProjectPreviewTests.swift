@@ -417,7 +417,7 @@ struct LogicalProjectPreviewTests {
 
     // MARK: Sheet
 
-    @Test(arguments: ["empty", "filled", "long"])
+    @Test(arguments: ["empty", "filled", "long", "creating", "error"])
     func newProjectSheet(state: String) async throws {
         let (world, _) = try await world(projects: [])
         defer { world.stop() }
@@ -428,6 +428,8 @@ struct LogicalProjectPreviewTests {
             draft.goal = state == "long" ? String(repeating: "Build a shared reading list for a small team. ", count: 5) : "Build a shared reading list"
             draft.spaces = state == "long" ? vm.state.spaces.map(\.id) : [try #require(vm.state.spaces.last).id]
         }
+        draft.creating = state == "creating"
+        if state == "error" { draft.failure = "The owner is offline. Try again when it reconnects." }
         let binding = Binding(get: { draft }, set: { draft = $0 })
         try await Preview.renderMatrix("lead-new-project-\(state)", size: CGSize(width: 560, height: 640)) {
             NewProjectSheet(vm: vm, draft: binding, dismiss: {})

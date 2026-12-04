@@ -1200,13 +1200,26 @@ struct Composer: View, Equatable {
             // and reports it back through the Project record. The images on the card go with it, and only the ones submitted are
             // cleared once the runtime accepts; a refusal keeps the draft and every image.
             let draft = store.draft
-            let text = ComposerSkillToken.message(draft).trimmingCharacters(in: .whitespacesAndNewlines)
-            let images = input.attachments.images
+            let typed = ComposerSkillToken.message(draft).trimmingCharacters(in: .whitespacesAndNewlines)
+            var images = input.attachments.images
             let submitted = input.attachments.ids
+            // A capture in the draft leads the message, as in a thread (`ComposerImageCapture.send`): its block before the words,
+            // its images (as many as fit beside the draft's, sheet first) before the draft's.
+            let capture = input.capture
+            if let capture {
+                guard let fitting = CaptureResult.fitting(capture.images, existingCount: images.count,
+                                                          existingBytes: images.reduce(0) { $0 + $1.data.count }) else {
+                    input.attachments.reject("The capture doesn't fit beside these images. Remove one, then send.")
+                    return
+                }
+                images = fitting + images
+            }
+            let text = [capture?.block ?? "", typed].filter { !$0.isEmpty }.joined(separator: "\n\n")
             guard !text.isEmpty || !images.isEmpty, !projectSend.sendDisabled else { return }
             Task {
                 if await projectSend.send(text, images) {
                     if store.draft == draft { store.draft = "" }
+                    if let capture, input.capture?.id == capture.id { input.capture = nil }
                     // An accepted send settles a notice an earlier action left, as the thread's own send does.
                     store.clearNotice()
                     for id in submitted { input.attachments.remove(id) }

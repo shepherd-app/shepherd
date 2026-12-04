@@ -18,7 +18,7 @@ public enum SHProjectSettingsMetrics {
     public static let pressOffset: CGFloat = 0.5
 }
 
-/// The popup of Project settings (a model, Threads at once, Hosts, Add a space…): a native `Menu` drawn as the boards'
+/// The popup of Project settings (a model, Hosts, Add a space…): a native `Menu` drawn as the boards'
 /// 32pt control in a 40pt slot, sized to its value, with its chevrons where the board puts them.
 public struct SHProjectSettingsPopup<Content: View>: View {
     let title: String

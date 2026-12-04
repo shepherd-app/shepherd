@@ -130,8 +130,8 @@ enum ProjectFixtures {
                             "projects: explicit retry reuses its operation without an automatic retry")
         let changed = await model.edit(ref, name: "Ship the iOS client", goal: "One native client on every display")
         check(changed && model.project(ref)?.name == "Ship the iOS client", "projects: edit is revisioned through its owner")
-        let settings = await model.saveSettings(ref) { $0.maxConcurrentWorkers = 2 }
-        check(settings && model.project(ref)?.settings.maxConcurrentWorkers == 2, "projects: bounded settings are editable")
+        let settings = await model.saveSettings(ref) { $0.instructions = "Keep the release checks green" }
+        check(settings && model.project(ref)?.settings.instructions == "Keep the release checks green", "projects: settings are editable")
         let assigned = await model.run(ref, .assign(operationID: UUID(), spaceID: FixtureData.shepherdSpace.id,
                                                    title: "Check the release", prompt: "Run the release checks"))
         check(assigned && model.project(ref)?.tasks.contains { $0.title == "Check the release" } == true,
@@ -335,7 +335,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                     if case .message(let operationID, _, _) = action {
                         operations.append(operationID)
                         if refuseMessage { refuseMessage = false; return .error(id: id, code: "unknown", message: "The reply did not arrive. Retry explicitly.") }
-                    } else if case .assign(let operation, let space, let title, let prompt, _, _, _, _) = action {
+                    } else if case .assign(let operation, let space, let title, let prompt, _, _, _, _, _) = action {
                         records[index].tasks.append(ProjectTask(operationID: operation, spaceID: space,
                                                                  title: title, prompt: prompt, phase: .queued))
                     } else { return .error(id: id, code: "unsupported", message: "No fixture answer for this action.") }

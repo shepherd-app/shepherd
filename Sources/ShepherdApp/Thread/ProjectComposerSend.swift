@@ -24,9 +24,9 @@ struct ProjectComposerSend {
     var emptyState: (() -> AnyView)? = nil
     /// The strip over the card ("2 of 3 done · 1 needs you"), drawn only when there are tasks.
     var dock: (() -> AnyView)? = nil
-    /// The person's own messages the runtime accepted but the native transcript does not show yet. One still waiting on the owner
-    /// (queued, or handed off before pi's own pending row appears) is drawn in the composer's own Up next, read-only
-    /// (`ProjectHeldMessages.upNext`); one not delivered (unknown, failed) after the transcript as a pending bubble with its note.
+    /// The person's own messages the runtime accepted but the native transcript does not show yet. One that really waits (behind a
+    /// running turn, an earlier message, or Pause) is drawn in the composer's own Up next, read-only (`ProjectHeldMessages.upNext`);
+    /// one on its way, or not delivered (unknown, failed), after the transcript as a pending bubble with its note.
     var held: () -> [ProjectHeldMessage] = { [] }
     /// Operations the owner itself recorded as worker events (a message with a `source`): the runtime's own wake-ups of the coordinator,
     /// which are not the person's words and which the boards never draw. Matched by the operation the native user message carries,
@@ -242,25 +242,38 @@ struct ProjectHeldMessage: Equatable, Identifiable {
     var paused = false
     /// Its images' names; the bytes stay with the owner.
     var images: [NativeQueuedImage] = []
-
-    /// Still the owner's to send: nothing says it reached pi yet, so it waits in Up next, never as a sent bubble. Unknown and failed
-    /// are outcomes, drawn in the transcript with their note.
-    var waiting: Bool { phase == .queued || phase == .delivering }
+    /// Queued behind something (Pause, the coordinator's running turn, an earlier message the owner has not handed over), so it
+    /// waits in Up next. A message with nothing ahead of it is on its way and is drawn in the transcript as "Sending…", the way an
+    /// ordinary thread's send is. Unknown and failed are outcomes, drawn in the transcript with their note.
+    var waiting = false
 }
 
 /// Which Project messages still need a place in the conversation, from the Project's real `messages` and the transcript's real
 /// consumed operation identities. A message is represented once the native thread has a user message carrying its operation ID, or
 /// the native delivery ID the owner recorded for it. Worker reports (a `source`) are the runtime's own and are never drawn here.
 enum ProjectHeldMessages {
-    /// `paused`: the person paused the Project, so a queued message waits for Resume.
-    static func held(messages: [ProjectMessage], paused: Bool = false, consumed: Set<UUID>) -> [ProjectHeldMessage] {
-        messages.compactMap { message in
+    /// `paused`: the person paused the Project, so a queued message waits for Resume. `blocked`: the owner sends nothing now (the
+    /// coordinator is mid-turn, or the runtime stopped the Project), so a queued message waits.
+    ///
+    /// Only display: the owner alone decides when a message goes (one at a time, in this order), so drawing one as on its way never
+    /// sends it, and a turn that starts before the owner hands it over moves it back to Up next.
+    static func held(messages: [ProjectMessage], paused: Bool = false, blocked: Bool = false, consumed: Set<UUID>) -> [ProjectHeldMessage] {
+        // The owner hands over the first queued message once nothing is delivering, so any queued or delivering message (a worker
+        // report too) is ahead of every later one.
+        var behind = false
+        return messages.compactMap { message in
+            let ahead = behind
+            if message.phase == .queued || message.phase == .delivering { behind = true }
             guard message.source == nil else { return nil }
             if consumed.contains(message.id) || message.nativeDeliveryID.map(consumed.contains) == true { return nil }
             let note: String
+            var waiting = false
             switch message.phase {
-            case .queued: note = paused ? Self.waitsForResume : "Waiting to send"
-            case .delivering: note = "Sending"
+            case .queued:
+                waiting = paused || blocked || ahead
+                note = !waiting ? NativeThreadSubmission.sendingNote : paused ? Self.waitsForResume : "Waiting to send"
+            // Handed to an idle pi (the owner checks): on its way until the transcript shows pi's own row for it.
+            case .delivering: note = NativeThreadSubmission.sendingNote
             case .unknown: note = "Delivery unconfirmed. Send it again to retry."
             case .failed:
                 // The owner's own redacted words for a definite refusal; an older record has none, and an unknown outcome never gets one.
@@ -270,13 +283,14 @@ enum ProjectHeldMessages {
             case .delivered: return nil
             }
             return ProjectHeldMessage(id: message.id, text: message.text, note: note, phase: message.phase, paused: paused,
-                                      images: (message.images ?? []).map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) })
+                                      images: (message.images ?? []).map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
+                                      waiting: waiting)
         }
     }
 
     /// The waiting messages as the shared Up next stack takes a queue, in the owner's order. Read-only:
-    /// the owner has no edit, delete, reorder or send-now for them. A message leaves once the transcript holds its operation (pi's own
-    /// pending row for the handoff, then the saved message), so it is drawn in exactly one place.
+    /// the owner has no edit, delete, reorder or send-now for them. A message leaves once nothing is ahead of it (then the transcript
+    /// draws it as "Sending…" until pi's own row for it takes over), so it is drawn in exactly one place.
     static func upNext(_ held: [ProjectHeldMessage]) -> ProjectUpNext {
         let waiting = held.filter(\.waiting)
         return ProjectUpNext(queue: waiting.map { NativeQueuedMessage(id: $0.id, text: $0.text, images: $0.images, sentAt: 0) },

@@ -232,6 +232,32 @@ struct CaptureTests {
         #expect(CaptureRouting.suggestion(rule: .current, focused: nil, lastSent: nil, recent: [], now: now) == nil)
     }
 
+    /// The review's To field: a Project is offered beside the threads, chosen only when nothing else is, and named as itself.
+    @Test func aProjectIsADestinationButNeverTheDefaultOverAThread() throws {
+        let context = try #require(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try #require(context.makeImage())
+        let result = CaptureResult(id: "c1", folder: URL(fileURLWithPath: "/tmp/c1.capture"),
+                                   manifest: CaptureManifest(id: "c1", createdAt: Date(), duration: 3, target: .init(), frames: [], strokes: [], pins: []),
+                                   thumbnails: [], sheetImage: image, images: [], commands: nil, poster: image)
+        let space = SpaceID(rawValue: "payments"), thread = AgentID(rawValue: "a")
+        let ref = LogicalProjectRef(home: .local, id: ProjectID())
+        let project = CaptureReviewModel.Project(id: ref, name: "Sample App", detail: "Paused, the capture waits until you resume")
+
+        let model = CaptureReviewModel(result: result)
+        model.fill(threads: [.init(id: thread, name: "Fix the checkout layout", detail: "payments, running", spaceID: space)],
+                   spaces: [.init(id: space, name: "payments")], projects: [project], suggested: nil)
+        #expect(model.destination == .thread(thread), "a thread stays the default")
+        model.destination = .project(ref)
+        #expect(model.destinationTitle == "Sample App")
+        #expect(model.destinationDetail == "Paused, the capture waits until you resume")
+        #expect(!model.destinationIsSuggested && model.canSend)
+
+        let projectsOnly = CaptureReviewModel(result: result)
+        projectsOnly.fill(threads: [], spaces: [], projects: [project], suggested: nil)
+        #expect(projectsOnly.destination == .project(ref), "with no thread or space, the first Project")
+    }
+
     @Test func theSwitchIsOffAndDecodesWithDefaults() {
         let store = Fixture.defaults()
         let settings = AppSettings(store: store)

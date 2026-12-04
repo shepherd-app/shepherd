@@ -30,7 +30,6 @@ struct LogicalProjectsTests {
         let id = ProjectID()
         let request = LogicalProjectsRequest.create(projectID: id, name: "Release", goal: "Ship assigned work")
         let project = try value(await host.server.logicalProjects(request))
-        #expect(project.settings.maxConcurrentWorkers == 3)
         #expect(!project.paused && project.coordinatorAgentID == nil)
         #expect(project.linkedSpaces.isEmpty && project.memory.isEmpty)
         #expect(try await host.server.logicalProjects(request) == .project(project))
@@ -92,7 +91,7 @@ struct LogicalProjectsTests {
         defer { client.disconnect() }
         let id = ProjectID(), memory = ProjectMemoryID()
         var project = try value(await client.logicalProjects(.create(projectID: id, name: "Project", goal: "")))
-        let settings = LogicalProjectSettings(maxConcurrentWorkers: 6, conversationModel: "future/provider-model",
+        let settings = LogicalProjectSettings(conversationModel: "future/provider-model",
                                                threadModel: "stub/model-b", instructions: String(repeating: "🦊", count: 16_000), canRequestSpaceLinks: false)
         project = try value(await client.logicalProjects(.settings(projectID: id, expectedRevision: project.revision, settings: settings)))
         #expect(project.settings == settings)
@@ -133,9 +132,9 @@ struct LogicalProjectsTests {
         await refusal("invalid_project") { try await client.logicalProjects(.settings(projectID: id, expectedRevision: current, settings: bad)) }
         var older = project.settings
         older.conversationThinking = nil
-        older.maxConcurrentWorkers = 2
+        older.instructions = "Older viewer"
         project = try value(await client.logicalProjects(.settings(projectID: id, expectedRevision: project.revision, settings: older)))
-        #expect(project.settings.maxConcurrentWorkers == 2 && project.settings.conversationThinking == "xhigh")
+        #expect(project.settings.instructions == "Older viewer" && project.settings.conversationThinking == "xhigh")
         #expect(try remote.host.persisted().projects.first?.settings.conversationThinking == "xhigh")
     }
 

@@ -4,8 +4,9 @@ import ShepherdProtocol
 import Testing
 @testable import ShepherdApp
 
-/// A Project's accepted messages the transcript has not taken in: waiting ones are the composer's shared Up next (read-only, from
-/// the owner's queue), outcomes stay in the transcript with their note, and each message is drawn in exactly one place.
+/// A Project's accepted messages the transcript has not taken in: ones that really wait are the composer's shared Up next (read-only,
+/// from the owner's queue), ones on their way and outcomes stay in the transcript with their note, and each message is drawn in exactly
+/// one place.
 @Suite("Project held messages")
 @MainActor
 struct ProjectHeldMessagesTests {
@@ -13,15 +14,64 @@ struct ProjectHeldMessagesTests {
         ProjectMessage(id: UUID(), text: text, phase: phase, images: images)
     }
 
-    /// Queued is pending whatever the coordinator is doing (busy, idle, launching, or the Project paused): the owner holds it, so it is
-    /// never drawn as sent.
-    @Test func aQueuedMessageWaitsInUpNextNeverAsASentBubble() {
+    /// Nothing queued ahead and the coordinator idle: the send goes straight into the conversation as "Sending…", the way an ordinary
+    /// thread's does, and Up next never shows it. Queued and handed off alike.
+    @Test func aDirectSendGoesStraightToTheConversation() {
+        for phase in [ProjectMessage.Phase.queued, .delivering] {
+            let sent = message("now", phase)
+            let held = ProjectHeldMessages.held(messages: [sent], consumed: [])
+            #expect(ProjectHeldMessages.upNext(held).queue.isEmpty, "\(phase): no stop in Up next")
+            #expect(held.filter { !$0.waiting }.map(\.id) == [sent.id], "\(phase): drawn in the transcript")
+            #expect(held.map(\.note) == ["Sending…"])
+        }
+    }
+
+    /// The coordinator is mid-turn: a queued message waits in Up next, never as a sent bubble.
+    @Test func aMessageSentWhileTheCoordinatorRunsWaitsInUpNext() {
         let queued = message("next", .queued)
-        let held = ProjectHeldMessages.held(messages: [queued], consumed: [])
+        let held = ProjectHeldMessages.held(messages: [queued], blocked: true, consumed: [])
         let upNext = ProjectHeldMessages.upNext(held)
         #expect(upNext.queue.map(\.id) == [queued.id] && upNext.queue.map(\.state) == [.queued])
         #expect(held.filter { !$0.waiting }.isEmpty, "nothing for the transcript")
         #expect(held.map(\.note) == ["Waiting to send"])
+    }
+
+    /// An idle coordinator, but earlier messages the owner has not handed over yet (the person's or a worker report's): each later
+    /// one waits behind them, in the owner's order. Only the head goes on.
+    @Test func aMessageBehindQueuedOnesWaitsInOrder() {
+        let first = message("first", .queued), second = message("second", .queued), third = message("third", .queued)
+        let held = ProjectHeldMessages.held(messages: [first, second, third], consumed: [])
+        #expect(held.filter { !$0.waiting }.map(\.id) == [first.id], "the head is on its way")
+        #expect(ProjectHeldMessages.upNext(held).queue.map(\.id) == [second.id, third.id], "the rest wait, in order")
+
+        let handingOff = message("handing off", .delivering), after = message("after", .queued)
+        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [handingOff, after], consumed: [handingOff.id])).queue.map(\.id)
+                == [after.id], "behind a handoff the transcript already shows")
+        let report = ProjectMessage(id: UUID(), text: "report", phase: .queued,
+                                    source: ProjectEventSource(kind: .settled, taskID: ProjectTaskID(), operationID: UUID(), workerAgentID: AgentID(), sessionID: nil))
+        let mine = message("mine", .queued)
+        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [report, mine], consumed: [])).queue.map(\.id) == [mine.id],
+                "a worker report ahead is a turn too")
+        let old = [message("refused", .failed), message("lost", .unknown), message("done", .delivered)]
+        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: old + [mine], consumed: [])).queue.isEmpty,
+                "outcomes the owner will not send again are not ahead of anything")
+    }
+
+    /// One message through a busy turn, the turn's end, the handoff and pi's own row: in Up next or the transcript, exactly one of
+    /// them, at every step, then the transcript's alone. A handoff that pi takes while a turn runs (it queues it natively) stays out
+    /// of Up next: it has left the owner.
+    @Test func aMessageIsDrawnOnceAcrossTheBusyIdleTransition() {
+        let id = UUID()
+        func drawn(_ phase: ProjectMessage.Phase, running: Bool, consumed: Set<UUID> = []) -> (upNext: Int, transcript: Int) {
+            let held = ProjectHeldMessages.held(messages: [ProjectMessage(id: id, text: "steady", phase: phase)], blocked: running, consumed: consumed)
+            return (ProjectHeldMessages.upNext(held).queue.count, held.filter { !$0.waiting }.count)
+        }
+        #expect(drawn(.queued, running: true) == (1, 0), "busy: waits")
+        #expect(drawn(.queued, running: false) == (0, 1), "the turn ended: on its way")
+        #expect(drawn(.queued, running: true) == (1, 0), "a turn started before the handoff: waits again")
+        #expect(drawn(.delivering, running: false) == (0, 1), "handed off")
+        #expect(drawn(.delivering, running: true) == (0, 1), "pi took it mid-turn")
+        #expect(drawn(.delivering, running: true, consumed: [id]) == (0, 0), "pi's own row has it")
     }
 
     /// The person paused the Project: a queued message says it waits for Resume, and Up next carries the same Paused reason.
@@ -33,13 +83,14 @@ struct ProjectHeldMessagesTests {
         #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [queued], consumed: [])).paused == nil)
     }
 
-    /// Handed off (`delivering`) but pi's own pending row is not here yet: still Up next. Once the transcript holds the delivery's
-    /// operation (the native pending row, then the saved message), it is the transcript's alone.
-    @Test func aHandoffLeavesUpNextOnlyWhenTheTranscriptHoldsItsOperation() {
+    /// Handed off (`delivering`) but pi's own pending row is not here yet: "Sending…" in the transcript, not Up next. Once the
+    /// transcript holds the delivery's operation (the native pending row, then the saved message), that row is its one drawing.
+    @Test func aHandoffIsSendingUntilTheTranscriptHoldsItsOperation() {
         var sending = message("go", .delivering)
         let delivery = UUID()
         sending.nativeDeliveryID = delivery
-        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [sending], consumed: [])).queue.map(\.id) == [sending.id])
+        let handedOff = ProjectHeldMessages.held(messages: [sending], blocked: true, consumed: [])
+        #expect(ProjectHeldMessages.upNext(handedOff).queue.isEmpty && handedOff.map(\.note) == ["Sending…"])
         for consumed in [delivery, sending.id] {
             let held = ProjectHeldMessages.held(messages: [sending], consumed: [consumed])
             #expect(held.isEmpty, "drawn once, by the transcript")
@@ -59,9 +110,9 @@ struct ProjectHeldMessagesTests {
         requeued.nativeDeliveryID = UUID()
         let echoed = ProjectHeldMessages.held(messages: [requeued], consumed: [requeued.id])
         #expect(echoed.isEmpty, "the first attempt's echo is still the transcript's: drawn once")
-        let upNext = ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [requeued], consumed: []))
+        let upNext = ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [requeued], blocked: true, consumed: []))
         #expect(upNext.queue.map(\.id) == [requeued.id] && upNext.queue.map(\.state) == [.queued], "keeps its public identity, in its place")
-        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [requeued], consumed: [second])).queue.count == 1,
+        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [requeued], blocked: true, consumed: [second])).queue.count == 1,
                 "an echo of a delivery id the owner no longer holds consumes nothing")
     }
 
@@ -71,9 +122,9 @@ struct ProjectHeldMessagesTests {
         var old = message("from an older owner", .queued)
         old.images = nil
         old.nativeDeliveryID = nil
-        let named = message("with a picture", .delivering,
+        let named = message("with a picture", .queued,
                             images: [ProjectInputImage(id: UUID(), mimeType: "image/png", name: nil, byteCount: 5)])
-        let held = ProjectHeldMessages.held(messages: [old, named], consumed: [])
+        let held = ProjectHeldMessages.held(messages: [old, named], blocked: true, consumed: [])
         let upNext = ProjectHeldMessages.upNext(held)
         #expect(upNext.queue.map(\.text) == ["from an older owner", "with a picture"])
         #expect(upNext.queue.map { $0.images.map(\.name) } == [[], [nil]], "an unnamed image is still counted")
@@ -86,7 +137,7 @@ struct ProjectHeldMessagesTests {
         var marked = message("marked", .queued)
         marked.humanSubmitted = true
         let legacy = message("legacy", .queued)
-        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [marked, legacy], consumed: [])).queue.map(\.text)
+        #expect(ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [marked, legacy], blocked: true, consumed: [])).queue.map(\.text)
                 == ["marked", "legacy"])
     }
 
@@ -97,7 +148,7 @@ struct ProjectHeldMessagesTests {
         failed.failureDetail = "No API key"
         var unknown = message("lost", .unknown)
         unknown.failureDetail = "must never show"
-        let held = ProjectHeldMessages.held(messages: [message("q", .queued), failed, unknown], consumed: [])
+        let held = ProjectHeldMessages.held(messages: [message("q", .queued), failed, unknown], blocked: true, consumed: [])
         #expect(ProjectHeldMessages.upNext(held).queue.map(\.text) == ["q"])
         let outcomes = held.filter { !$0.waiting }
         #expect(outcomes.map(\.note) == ["Not delivered. No API key. Send it again to retry.", "Delivery unconfirmed. Send it again to retry."])
@@ -109,7 +160,7 @@ struct ProjectHeldMessagesTests {
         let images = [ProjectInputImage(id: UUID(), mimeType: "image/png", name: "plan.png", byteCount: 3),
                       ProjectInputImage(id: UUID(), mimeType: "image/jpeg", byteCount: 3)]
         let first = message("first", .queued, images: images), second = message("second", .queued)
-        let upNext = ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [first, second], consumed: []))
+        let upNext = ProjectHeldMessages.upNext(ProjectHeldMessages.held(messages: [first, second], blocked: true, consumed: []))
         let state = QueueStackState()
         state.update(upNext.queue)
         #expect(state.rows.map(\.kind) == [.queued(number: 1), .queued(number: 2)], "numbered in the owner's order")

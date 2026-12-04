@@ -33,6 +33,9 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     /// Linked designs the coordinator handed this task (`project_assign`'s `designIDs`): the worker is told their IDs and names in
     /// its first message and reads or edits them with its design tools. nil (legacy or none).
     public var designIDs: [DesignID]?
+    /// The person's conversation images the coordinator attached to the current activation; its turn carries their bytes. A
+    /// follow-up replaces them (nil: none). Earlier activations keep theirs in durable history.
+    public var attachments: [ProjectAttachment]?
     public var phase: Phase
     public var revision: UInt64
     public var error: String?
@@ -42,6 +45,10 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     /// What the person answered on a question card during the current activation, as "question → answer", recorded by the owner when
     /// the worker took it. The coordinator never sees that answer otherwise: it goes straight to the worker. nil (legacy or none).
     public var personAnswers: [String]?
+    /// How many restarts in a row cut off this task's work: its worker turn, or the coordinator's turn reviewing its event (a worker
+    /// turn that settles on its own clears it). Bounds the coordinator wake-ups a restart makes for the task (`restartWakeLimit`).
+    public var restartInterruptions: Int?
+    public static let restartWakeLimit = 3
     /// The newest review/delivery facts (at most `ProjectTaskOutcome.hotPerTask`), each bound to one exact activation. Older facts
     /// are archived to durable history before they leave this working copy and are paged with `.outcomes`. nil (legacy or none
     /// recorded) is unknown, never success.
@@ -145,6 +152,9 @@ public struct ProjectMessage: Codable, Hashable, Sendable, Identifiable {
     public var failureDetail: String?
     /// Only the owner's human `.message` admission sets this; legacy/synthetic messages are ineligible.
     public var humanSubmitted: Bool?
+    /// A worker event whose coordinator turn has started and not yet settled. A restart that finds it still open puts the event
+    /// back in the queue (`SessionServer` startup), so the coordinator's review the restart cut off happens again. nil: none open.
+    public var coordinatorTurnOpen: Bool?
     public var answerReceipts: [ProjectChatAnswerReceipt]?
     public var nativeDeliveryID: UUID?
     /// Private owner input blobs, not artifacts or model-tool context. Bytes never enter state.json.
@@ -172,6 +182,21 @@ public struct ProjectInputImage: Codable, Hashable, Sendable {
     public init(id: UUID, mimeType: String, name: String? = nil, byteCount: Int) {
         self.id = id; self.mimeType = mimeType; self.name = name; self.byteCount = byteCount
     }
+}
+
+/// One of the person's conversation images, cited by its input id (`project_assign`/`project_follow_up` attachments). The bytes stay
+/// the owner's private blob under the message that carried them; this is only the reference.
+public struct ProjectAttachment: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    /// The person's message whose stored input holds the bytes.
+    public var messageID: UUID
+    public var mimeType: String
+    public var name: String?
+    public var byteCount: Int
+    public init(messageID: UUID, image: ProjectInputImage) {
+        id = image.id; self.messageID = messageID; mimeType = image.mimeType; name = image.name; byteCount = image.byteCount
+    }
+    public var input: ProjectInputImage { .init(id: id, mimeType: mimeType, name: name, byteCount: byteCount) }
 }
 
 /// Durable provenance doubles as the event receipt: one task activation/dialog wakes at most once.

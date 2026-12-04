@@ -219,6 +219,8 @@ public enum SHThreadLinkMetrics {
     public static let buttonHeight: CGFloat = 26
     /// The progress box's line height (the board's 1.5).
     public static let progressLineHeight: CGFloat = 1.5
+    /// A chip's title past this many characters ends in an ellipsis (`SHThreadChipText.shown`).
+    public static let titleLimit = 48
 }
 
 // MARK: - The chip in prose
@@ -232,27 +234,56 @@ struct SHThreadChipAttribute: TextAttribute {
     let part: Part
 }
 
+/// What one chip in a paragraph names: a thread (`shepherd-thread://`), or a Project's task (`shepherd-project-task://`, only in that
+/// Project's conversation). Both are drawn as the same chip; only the press and the peek differ.
+enum SHChipMention {
+    case thread(SHThreadLink)
+    /// The reference's URL, handed back to the conversation's opener when pressed, and what it resolves to now.
+    case task(URL, SHProseTaskLinks.Link)
+
+    var title: String {
+        switch self {
+        case .thread(let link): link.title
+        case .task(_, let link): link.title
+        }
+    }
+}
+
 enum SHThreadChipText {
-    /// The paragraph as one `Text`, each resolving thread link a chip (a run that holds the room of the padding, dot and gap, the
-    /// title in ui 500, and the tag), an unresolved one its plain words; and the threads its chips name, in order.
-    @MainActor static func text(_ source: AttributedString, links: SHThreadLinks, size: SHProseSize) -> (text: Text, mentions: [SHThreadLink]) {
+    /// The paragraph as one `Text`, each resolving thread link or task reference a chip (a run that holds the room of the padding,
+    /// dot and gap, the title in ui 500, and a thread's tag), an unresolved one its plain words; and what its chips name, in order.
+    @MainActor static func text(_ source: AttributedString, links: SHThreadLinks?, tasks: SHProseTaskLinks? = nil,
+                                size: SHProseSize) -> (text: Text, mentions: [SHChipMention]) {
         let M = SHThreadLinkMetrics.self
         var result = Text(verbatim: "")
-        var mentions: [SHThreadLink] = []
+        var mentions: [SHChipMention] = []
         for (url, range) in source.runs[\.link] {
             let piece = AttributedString(source[range])
-            guard let url, url.scheme?.lowercased() == SHThreadLinks.scheme else {
+            let found: (title: String, state: AgentState, host: String?, mention: SHChipMention)?
+            switch url?.scheme?.lowercased() {
+            case SHThreadLinks.scheme?:
+                guard let url, let link = links?.link(url) else {
+                    result = Text("\(result)\(Text(SHThreadLinks.inert(piece)))")
+                    continue
+                }
+                found = (link.title, link.state, link.host, .thread(link))
+            case SHProseTaskLinks.scheme?:
+                guard let url, let link = tasks?.link(url) else {
+                    result = Text("\(result)\(Text(SHProseTaskLinks.inert(piece)))")
+                    continue
+                }
+                found = (link.title, link.tone.state, nil, .task(url, link))
+            default:
+                found = nil
+            }
+            guard let found else {
                 result = Text("\(result)\(Text(piece))")
                 continue
             }
-            guard let link = links.link(url) else {
-                result = Text("\(result)\(Text(SHThreadLinks.inert(piece)))")
-                continue
-            }
             let mention = mentions.count
-            mentions.append(link)
+            mentions.append(found.mention)
             func mark(_ part: SHThreadChipAttribute.Part) -> SHThreadChipAttribute {
-                SHThreadChipAttribute(mention: mention, state: link.state, part: part)
+                SHThreadChipAttribute(mention: mention, state: found.state, part: part)
             }
             let font = Font.sh(.ui, weight: .medium, size: size)
             // A hair space (a real glyph: a zero-width one is dropped from the layout) kerned to the margin, border, padding, dot and
@@ -261,13 +292,13 @@ enum SHThreadChipText {
             room.font = font
             room.kern = M.chipMargin + M.border + M.chipPad + M.dot + M.chipGap
             // Non-breaking, so a chip stays one box on one line unless it is wider than the column.
-            var title = AttributedString(link.title.replacingOccurrences(of: " ", with: "\u{00A0}"))
+            var title = AttributedString(shown(found.title).replacingOccurrences(of: " ", with: "\u{00A0}"))
             title.font = font
             title.foregroundColor = Color.sh.textPrimary
-            let titleEnd = link.host == nil ? M.chipPad + M.border + M.chipMargin : M.chipGap + M.border + M.tagPad
+            let titleEnd = found.host == nil ? M.chipPad + M.border + M.chipMargin : M.chipGap + M.border + M.tagPad
             if let last = title.characters.indices.last { title[last..<title.endIndex].kern = titleEnd }
             result = Text("\(result)\(Text(room).customAttribute(mark(.room)))\(Text(title).customAttribute(mark(.title)))")
-            if let host = link.host {
+            if let host = found.host {
                 var tag = AttributedString("\u{2060}" + host.replacingOccurrences(of: " ", with: "\u{00A0}"))
                 tag.font = Font.sh(.micro, size: size)
                 tag.foregroundColor = Color.sh.textSecondary
@@ -278,6 +309,16 @@ enum SHThreadChipText {
             }
         }
         return (result, mentions)
+    }
+
+    /// A title as its chip shows it: past `titleLimit` characters it ends in an ellipsis at a word, so one long title doesn't take a
+    /// line of the sentence it sits in. The press target's label keeps the whole title.
+    static func shown(_ title: String) -> String {
+        let limit = SHThreadLinkMetrics.titleLimit
+        guard title.count > limit else { return title }
+        let cut = title.prefix(limit - 1)
+        let word = cut.lastIndex(of: " ").map { cut[..<$0] } ?? cut
+        return word.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) + "…"
     }
 }
 
@@ -391,10 +432,13 @@ private struct SHThreadChipBackground: View {
     }
 }
 
-/// A paragraph that names threads (a reply's, or a message the person sent): its chips, their press targets and their peeks.
+/// A paragraph that names threads or a Project's tasks (a reply's, or a message the person sent): its chips, their press targets
+/// and a thread chip's peek.
 struct SHThreadChipParagraph: View {
     let text: AttributedString
-    let links: SHThreadLinks
+    let links: SHThreadLinks?
+    /// The Project conversation's task references (nil anywhere else: a task reference is then its words).
+    var tasks: SHProseTaskLinks? = nil
     let size: SHProseSize
     /// The words' weight (a sent answer's title is semibold).
     var weight: Font.Weight? = nil
@@ -403,7 +447,7 @@ struct SHThreadChipParagraph: View {
     @State private var highlighted: Int?
 
     var body: some View {
-        let built = SHThreadChipText.text(text, links: links, size: size)
+        let built = SHThreadChipText.text(text, links: links, tasks: tasks, size: size)
         built.text
             .font(.sh(.body, weight: weight, size: size))
             .lineSpacing((lineSpacing ?? SHTextStyle.body.lineSpacing(size)) + SHThreadLinkMetrics.lineExtra)
@@ -425,8 +469,15 @@ struct SHThreadChipParagraph: View {
                         let origin = proxy[item.origin]
                         ForEach(SHThreadChipBox.boxes(in: item.layout)) { box in
                             if box.mention < built.mentions.count {
-                                SHThreadChipTarget(box: box, link: built.mentions[box.mention], links: links, highlighted: $highlighted)
-                                    .position(x: origin.x + box.rect.midX, y: origin.y + box.rect.midY)
+                                Group {
+                                    switch built.mentions[box.mention] {
+                                    case .thread(let link):
+                                        if let links { SHThreadChipTarget(box: box, link: link, links: links, highlighted: $highlighted) }
+                                    case .task(let url, let link):
+                                        SHTaskChipTarget(box: box, url: url, link: link, highlighted: $highlighted)
+                                    }
+                                }
+                                .position(x: origin.x + box.rect.midX, y: origin.y + box.rect.midY)
                             }
                         }
                     }
@@ -488,6 +539,30 @@ private struct SHThreadChipTarget: View {
     private func open() {
         hover.close()
         links.open(link.id)
+    }
+}
+
+/// A task chip's press target: an invisible button over its box, at least 24pt tall, that hands the reference back to the
+/// conversation's opener (which opens the task's thread). It lights the chip as a thread chip's does; a task has no peek.
+private struct SHTaskChipTarget: View {
+    let box: SHThreadChipBox
+    let url: URL
+    let link: SHProseTaskLinks.Link
+    @Binding var highlighted: Int?
+    @State private var inside = false
+    @State private var pressed = false
+    @Environment(\.shProseLinkRouter) private var router
+
+    var body: some View {
+        Button { router?.open(url) } label: { Color.clear.contentShape(Rectangle()) }
+            .buttonStyle(SHChipPressStyle(pressed: $pressed))
+            .frame(width: box.rect.width, height: max(box.rect.height, SHThreadLinkMetrics.pressHeight))
+            .onHover { inside = $0 }
+            .onChange(of: inside || pressed, initial: true) { _, lit in
+                if lit { highlighted = box.mention } else if highlighted == box.mention { highlighted = nil }
+            }
+            .accessibilityLabel("Open \(link.title), \(link.tone.word)")
+            .accessibilityHidden(box.fragment > 0)
     }
 }
 

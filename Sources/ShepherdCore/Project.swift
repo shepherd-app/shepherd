@@ -7,8 +7,9 @@ public typealias ProjectMemoryID = Identifier<ProjectMemoryMarker>
 
 /// Configuration only: model strings use the same provider/model spelling as Agent.model.
 /// Availability is checked at launch, not when saving a preference.
+/// There is no per-Project thread limit: every admissible task starts. Older builds saved one as `maxConcurrentWorkers`;
+/// decoding ignores it and encoding no longer writes it.
 public struct LogicalProjectSettings: Codable, Hashable, Sendable {
-    public var maxConcurrentWorkers: Int
     public var conversationModel: String?
     /// The coordinator's reasoning level (a `ThinkingLevel` raw value), applied with `conversationModel` at launch and before each
     /// delivered message; nil keeps the coordinator's own level (the owner's default for a new one).
@@ -20,10 +21,9 @@ public struct LogicalProjectSettings: Codable, Hashable, Sendable {
     public var hostPolicy: ProjectHostPolicy
     public var allowedHosts: [ProjectHostReference]
 
-    public init(maxConcurrentWorkers: Int = 3, conversationModel: String? = nil,
+    public init(conversationModel: String? = nil,
                 threadModel: String? = nil, instructions: String = "", canRequestSpaceLinks: Bool = true,
                 hostPolicy: ProjectHostPolicy = .selected, allowedHosts: [ProjectHostReference] = [.local], conversationThinking: String? = nil) {
-        self.maxConcurrentWorkers = maxConcurrentWorkers
         self.conversationModel = conversationModel
         self.conversationThinking = conversationThinking
         self.threadModel = threadModel
@@ -34,11 +34,10 @@ public struct LogicalProjectSettings: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case maxConcurrentWorkers, conversationModel, conversationThinking, threadModel, instructions, canRequestSpaceLinks, hostPolicy, allowedHosts
+        case conversationModel, conversationThinking, threadModel, instructions, canRequestSpaceLinks, hostPolicy, allowedHosts
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        maxConcurrentWorkers = try c.decodeIfPresent(Int.self, forKey: .maxConcurrentWorkers) ?? 3
         conversationModel = try c.decodeIfPresent(String.self, forKey: .conversationModel)
         conversationThinking = try c.decodeIfPresent(String.self, forKey: .conversationThinking)
         threadModel = try c.decodeIfPresent(String.self, forKey: .threadModel)
@@ -157,6 +156,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public var historyNext: Int64?
     /// One explicit `.outcomes` page, newest first; `historyNext` continues it.
     public var outcomePage: [ProjectArchivedOutcome]?
+    /// The coordinator's `project_read` only: the newest of the person's images it may attach to a task (`conversationAttachments`).
+    public var attachments: [ProjectAttachment]?
     /// A pause request may precede an actual native interruption acknowledgement.
     public var interruptPending: Bool = false
 
@@ -177,7 +178,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, linkedDesignsMark = "linkedDesigns", designSystem, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage
+        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, linkedDesignsMark = "linkedDesigns", designSystem, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, attachments
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -211,6 +212,14 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         historyPage = try c.decodeIfPresent([ProjectHistoryEntry].self, forKey: .historyPage)
         historyNext = try c.decodeIfPresent(Int64.self, forKey: .historyNext)
         outcomePage = try c.decodeIfPresent([ProjectArchivedOutcome].self, forKey: .outcomePage)
+        attachments = try c.decodeIfPresent([ProjectAttachment].self, forKey: .attachments)
+    }
+
+    /// The person's images in the retained conversation, oldest first: the only ones a task may be given. Worker events and
+    /// synthetic messages carry none.
+    public var conversationAttachments: [ProjectAttachment] {
+        messages.filter { $0.humanSubmitted == true && $0.source == nil }
+            .flatMap { message in (message.images ?? []).map { ProjectAttachment(messageID: message.id, image: $0) } }
     }
 
     // Aggregate byte limits also bound JSON-escaped, four-byte characters. The server checks
@@ -316,7 +325,6 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         try require(!name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     && name.count <= Self.maximumNameLength, "Project name must contain 1...200 characters.")
         try require(goal.count <= Self.maximumGoalLength, "Project goal exceeds 4000 characters.")
-        try require((1...6).contains(settings.maxConcurrentWorkers), "Threads at once must be 1...6.")
         try require(settings.instructions.count <= Self.maximumInstructionsLength, "Instructions exceed 16000 characters.")
         try require(settings.allowedHosts.count <= 32 && Set(settings.allowedHosts).count == settings.allowedHosts.count, "Invalid allowed hosts.")
         // Pending approvals cannot crowd out accepted coordinator links; history trims terminal receipts separately.

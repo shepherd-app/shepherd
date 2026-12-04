@@ -278,12 +278,29 @@ extension ShepherdViewModel {
             ?? statusSince[agent].map { $0.timeIntervalSince1970 * 1000 }
     }
 
+    /// The Project composer's send, and a screen capture's Send now: the person's message to the coordinator, through the owner.
+    func sendProjectMessage(_ ref: LogicalProjectRef, text: String, images: [NativeImage]) async -> Bool {
+        // A local Project with no model of its own is pinned to the same default every thread and automation launches on
+        // before its first message, so its coordinator never leaves pi to pick a provider (`AppSettings.defaultModel(piHome:)`).
+        if ref.home == .local, logicalProjects.project(ref)?.settings.conversationModel == nil, let model = settings.defaultModel(piHome: pi.home) {
+            _ = await logicalProjects.saveSettings(ref) { $0.conversationModel = model }
+        }
+        return await logicalProjects.sendMessage(ref, text: text, images: images)
+    }
+
     /// A Suggestion puts its words in the Project's composer for the person to read and send. It sends nothing itself.
     func useProjectSuggestion(_ text: String, in ref: LogicalProjectRef) {
-        guard let project = logicalProjects.project(ref) else { return }
-        let store = project.coordinatorAgentID.map { threadStores.store(for: $0) } ?? emptyProjectConversation
-        store.draft = text
-        (project.coordinatorAgentID.map { threadStores.input(for: $0) } ?? emptyProjectInput).focus()
+        guard let composer = projectComposer(ref) else { return }
+        composer.store.draft = text
+        composer.input.focus()
+    }
+
+    /// The composer a Project's page draws (`ConversationThread`): its coordinator's thread and input, or the shared empty ones
+    /// before it has a coordinator. nil when the Project is gone.
+    func projectComposer(_ ref: LogicalProjectRef) -> (store: NativeThreadStore, input: ThreadInput)? {
+        guard let project = logicalProjects.project(ref) else { return nil }
+        guard let agent = project.coordinatorAgentID else { return (emptyProjectConversation, emptyProjectInput) }
+        return (threadStores.store(for: agent), threadStores.input(for: agent))
     }
 
     /// The Project that owns an automation (This Mac's), nil for an ordinary one.
@@ -380,6 +397,8 @@ struct NewLogicalProjectDraft: Identifiable, Equatable {
     var goal = ""
     var spaces: [SpaceID] = []
     var creating = false
+    /// The host's words when Create failed; the sheet shows them until the next try (as `AssignProjectTaskDraft`).
+    var failure: String?
 
     var canCreate: Bool { !creating && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }

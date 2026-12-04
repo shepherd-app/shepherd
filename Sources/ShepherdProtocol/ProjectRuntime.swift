@@ -24,14 +24,14 @@ public struct ProjectRuntimeLaunch: Sendable {
 public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     public var targetTaskID: ProjectTaskID? {
         switch self {
-        case .followUp(let id, _, _, _, _), .resolve(let id, _), .reopen(let id), .remember(_, _, let id), .recordOutcome(_, let id, _, _, _),
+        case .followUp(let id, _, _, _, _, _), .resolve(let id, _), .reopen(let id), .remember(_, _, let id), .recordOutcome(_, let id, _, _, _),
              .outcomes(let id, _, _): id
         default: nil
         }
     }
     public var operationID: UUID? {
         switch self {
-        case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
+        case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
              .recordOutcome(let id, _, _, _, _): id
         case .resolve(_, let id): id
         default: nil
@@ -51,12 +51,14 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     case decideSpace(proposalID: UUID, expectedProposalRevision: UInt64, accept: Bool)
     case remember(operationID: UUID, text: String, taskID: ProjectTaskID)
     case message(operationID: UUID, text: String, images: [NativeImage]? = nil)
-    /// `model` and `thinking` are the coordinator's choice for this one task; nil takes the Project's defaults.
+    /// `model` and `thinking` are the coordinator's choice for this one task; nil takes the Project's defaults. `attachments` cites
+    /// the person's conversation images (`Project.conversationAttachments` ids) the turn carries; nil (and older callers) none.
     /// `designIDs`: designs linked to the Project that the worker builds from or works on; owner-local workers only.
     case assign(operationID: UUID, spaceID: SpaceID, title: String, prompt: String, host: ProjectHostReference? = nil,
-                model: String? = nil, thinking: String? = nil, designIDs: [DesignID]? = nil)
+                model: String? = nil, thinking: String? = nil, attachments: [UUID]? = nil, designIDs: [DesignID]? = nil)
     /// Continue the original unresolved assignment after its turn settles. Resolved tasks are terminal.
-    case followUp(taskID: ProjectTaskID, operationID: UUID, text: String, model: String? = nil, thinking: String? = nil)
+    case followUp(taskID: ProjectTaskID, operationID: UUID, text: String, model: String? = nil, thinking: String? = nil,
+                  attachments: [UUID]? = nil)
     case resolve(taskID: ProjectTaskID, operationID: UUID? = nil)
     /// Append one review/delivery fact about the exact settled or resolved activation `taskOperationID`. Never changes the phase.
     case recordOutcome(operationID: UUID, taskID: ProjectTaskID, taskOperationID: UUID, kind: ProjectTaskOutcome.Kind, evidence: String? = nil)

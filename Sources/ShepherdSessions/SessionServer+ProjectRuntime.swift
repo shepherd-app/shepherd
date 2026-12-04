@@ -118,15 +118,16 @@ extension SessionServer {
             command = .init(operationID: operation, sha256: hash)
         } else { command = nil }
         if case .message(let op, _, _) = request, current.messages.contains(where: { $0.id == op }) { return current }
-        if case .assign(let op, let space, let title, let prompt, let host, _, _, let designs) = request,
+        if case .assign(let op, let space, let title, let prompt, let host, _, _, let attachments, let designs) = request,
            let existing = current.tasks.first(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) {
             guard existing.spaceID == space, existing.destination == (host ?? .local),
-                  existing.operationID != op || (existing.title == title && existing.prompt == prompt && (existing.designIDs ?? []) == (designs ?? [])) else {
+                  existing.operationID != op || (existing.title == title && existing.prompt == prompt
+                      && (existing.attachments ?? []).map(\.id) == (attachments ?? []) && (existing.designIDs ?? []) == (designs ?? [])) else {
                 throw LogicalProjectsError("execution_conflict", "An assignment identity cannot change its typed destination or payload.")
             }
             return current
         }
-        if case .followUp(_, let op, _, _, _) = request, current.tasks.contains(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) { return current }
+        if case .followUp(_, let op, _, _, _, _) = request, current.tasks.contains(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) { return current }
         if case .resolve(let task, let op?) = request, current.tasks.contains(where: { $0.id == task && $0.resolutionOperations?.contains(op) == true }) { return current }
         if case .proposeSpace(let op, _, _, _) = request, current.spaceProposals.contains(where: { $0.operationID == op }) { return current }
         if case .recordOutcome(let op, let task, _, _, _) = request, current.tasks.contains(where: { $0.id == task && $0.outcomes?.contains { $0.id == op } == true }) { return current }
@@ -241,13 +242,14 @@ extension SessionServer {
                 message.humanSubmitted = true
                 p.messages.append(message)
                 if !p.paused, p.coordinatorAgentID == nil { p.coordinatorAgentID = AgentID() }
-            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let designIDs):
+            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let attachments, let designIDs):
                 try self.validateProjectPlacement(p, host: host ?? .local, spaceID: space)
                 var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
                                        model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))
+                task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model)
                 task.designIDs = try self.projectTaskDesigns(designIDs, in: p, host: host ?? .local)
                 p.tasks.append(task)
-            case .followUp(let task, let op, let text, let model, let thinking):
+            case .followUp(let task, let op, let text, let model, let thinking, let attachments):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 guard p.tasks[i].phase != .resolved else { throw LogicalProjectsError("task_resolved", "Resolved Project tasks are terminal. Use project_assign for a new assignment in a fresh thread.") }
                 guard p.tasks[i].phase == .settled else { throw LogicalProjectsError("conflict", "Follow-up requires a settled turn on its original unresolved assignment; steer active work in its ordinary thread.") }
@@ -259,6 +261,8 @@ extension SessionServer {
                 // A follow-up keeps the task's earlier choice unless the coordinator names a new one.
                 if let model { p.tasks[i].model = try self.projectTaskModel(model) }
                 if let thinking { p.tasks[i].thinking = try Self.projectTaskThinking(thinking) }
+                // Each activation carries only what this call attached; the earlier ones stay in its activation record.
+                p.tasks[i].attachments = try self.projectAttachments(p, ids: attachments, host: p.tasks[i].destination, model: p.tasks[i].model)
                 p.tasks[i].settledAt = nil; p.tasks[i].error = nil; p.tasks[i].question = nil; p.tasks[i].pendingAnswer = nil; p.tasks[i].personAnswers = nil
             case .resolve(let task, let op):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
@@ -379,6 +383,11 @@ extension SessionServer {
         }
     }
 
+    /// What a model sees of attached images: ids and sizes, never bytes or file names (the person's own files stay out of tool output).
+    static func toolAttachments(_ attachments: [ProjectAttachment]) -> [ProjectAttachment] {
+        attachments.map { var attachment = $0; attachment.name = nil; return attachment }
+    }
+
     func runtimeProject(_ id: ProjectID) throws -> Project {
         try requireStarted()
         try requireProjectsEnabled()
@@ -450,9 +459,14 @@ extension SessionServer {
             // memory. Model-facing data is not a replayable execution record.
             result.tasks[i].executionAssignment = nil
             result.tasks[i].executionReceipt?.assignment = nil
+            result.tasks[i].attachments = result.tasks[i].attachments.map(Self.toolAttachments)
         }
         // At most the current consumed human turn, never synthetic messages or chat history.
         let context = result
+        // The coordinator's read lists the person's newest images by id, in conversation order, so it can attach them to a task.
+        if case .read = request, context.coordinatorAgentID == agentID {
+            result.attachments = Self.toolAttachments(Array(context.conversationAttachments.suffix(16)))
+        }
         let human = try await enqueue { self.projectHumanReply(context, coordinator: agentID) }
         switch request {
         case .inspect(let task, _):
@@ -708,6 +722,22 @@ extension SessionServer {
         changeRuntimeProject(id, { $0.interruptPending = false })
     }
 
+    /// Once the runtime is served after a restart: each running Project whose local worker turn, or whose coordinator's review of a
+    /// worker event, the restart cut off starts its run again, so its coordinator receives those events (requeued at start). Nothing else resumes: the
+    /// worker stays stopped until the coordinator's follow-up, a paused Project stays paused, and a task the restart cut off
+    /// `ProjectTask.restartWakeLimit` times in a row wakes no one (its event waits for the person's next message).
+    public func wakeProjectsInterruptedByRestart() async {
+        try? await enqueue {
+            let ids = self.projectRestartWakes
+            self.projectRestartWakes = []
+            for id in ids where self.projectsEnabled && self.projectRunStarts[id] == nil
+                && self.store.state.projects.contains(where: { $0.id == id && !$0.paused }) {
+                self.projectRunStarts[id] = Date()
+                self.pumpProject(id)
+            }
+        }
+    }
+
     func pumpProject(_ id: ProjectID) {
         guard projectsEnabled else { return }
         guard projectPumps.insert(id).inserted else { projectPumpAgain.insert(id); return }
@@ -775,15 +805,19 @@ extension SessionServer {
                 } }
             }
         }
-        // One durable reservation at a time. The queue owns slot and activation accounting.
+        // One durable reservation at a time, and no limit on how many workers run: every queued task whose placement is valid
+        // starts. Starts are paced: the next task waits for this Project's last worker launch to finish, because each launch writes
+        // the workspace and a burst of them fails those writes. A finished launch pumps again. Otherwise a task stays queued only
+        // while the Project is paused or not running, its Space or host is unavailable, or the host is draining for an update
+        // (a new worker can't park for it, so it would hold the drain open; the next build starts it on the Project's next run).
         while let task = try await enqueue({ () -> ProjectTask? in
-            guard let latest = self.activeProject(id), latest.tasks.filter({ $0.phase.occupiesSlot }).count < latest.settings.maxConcurrentWorkers else { return nil }
+            guard !self.drainingForUpdate, let latest = self.activeProject(id),
+                  !latest.tasks.contains(where: { self.projectLaunches.contains($0.workerAgentID) }) else { return nil }
             return latest.tasks.first { task in task.phase == .queued && (try? self.validateProjectPlacement(latest, host: task.destination, spaceID: task.spaceID)) != nil }
         }) {
             let defaultModel = task.destination == .local ? nil : await onProjectDefaultModel?()
             let reserved = try await updateRuntimeProject(id, expectedEpoch: epoch) { p in
                 guard !p.paused, self.projectRunStarts[id] != nil,
-                      p.tasks.filter({ $0.phase.occupiesSlot }).count < p.settings.maxConcurrentWorkers,
                       let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .queued }) else { throw LogicalProjectsError("project_paused", "Reservation changed.") }
                 try self.validateProjectPlacement(p, host: task.destination, spaceID: task.spaceID)
                 if task.destination != .local { p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, defaultModel: defaultModel) }
@@ -833,7 +867,11 @@ extension SessionServer {
             } else {
                 self.projectLaunches.remove(launch.agentID)
                 if self.store.state.projects.first(where: { $0.id == launch.projectID })?.paused == true { self.interruptProject(launch.projectID) }
-                else { self.projectRuntimeReady(agentID: launch.agentID) }
+                else {
+                    self.projectRuntimeReady(agentID: launch.agentID)
+                    // The next queued task starts now that this worker has (see the admission loop in `pumpProjectWork`).
+                    if !launch.coordinator { self.pumpProject(launch.projectID) }
+                }
             }
         } } }
     }
@@ -869,8 +907,7 @@ extension SessionServer {
                 }
                 self.projectStartedPrompts.remove(agentID)
                 let current = project.tasks.first(where: { $0.id == task.id }) ?? task
-                self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
-                    request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID, text: self.projectTaskPrompt(current, in: project), delivery: .followUp)) { result in
+                let completed: (NativeThreadResult) -> Void = { result in
                     if case .failure(let code, let message) = result {
                         if code != "outcome_unknown" { self.projectPromptInFlight[agentID] = nil }
                         let nextDelivery = UUID()
@@ -881,6 +918,28 @@ extension SessionServer {
                                 if code == "send_cancelled" { project.tasks[i].nativeDeliveryID = nextDelivery }
                             }
                         }) { p in if p.paused { self.finishProjectInterruption(p.id) } else { self.pumpProject(p.id) } }
+                    }
+                }
+                let send: ([NativeImage]) -> Void = { images in
+                    self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
+                        request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID,
+                                       text: self.projectTaskPrompt(current, in: project), delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
+                }
+                guard let attachments = current.attachments, !attachments.isEmpty else { send([]); return }
+                // The attached images ride on the same send as the prompt, read off the queue like the coordinator's own
+                // (`sendProjectMessage`). Unreadable ones fail the turn; it is never sent as text alone.
+                let epoch = self.logicalProjectEpoch, generation = thread.generation, url = self.store.url
+                self.logicalProjectFiles.async {
+                    let loaded = Result { try LogicalProjectDirectory.loadAttachments(id: p.id, attachments: attachments, beside: url) }
+                    self.queue.async {
+                        guard self.logicalProjectEpoch == epoch, self.projectPromptInFlight[agentID] == task.operationID else { return }
+                        guard self.rpcThread(forAgent: agentID) === thread, thread.piSessionID == session, thread.generation == generation else {
+                            completed(.failure(code: "send_cancelled", message: "Project image delivery admission changed before dispatch.")); return
+                        }
+                        guard case .success(let images) = loaded else {
+                            completed(.failure(code: "project_image_unavailable", message: "Attached images are unavailable. Nothing was sent without them.")); return
+                        }
+                        send(images)
                     }
                 }
             }
@@ -1005,6 +1064,8 @@ extension SessionServer {
                 if let i = p.messages.firstIndex(where: { $0.id == operation }) {
                     p.messages[i].phase = .delivered
                     p.messages[i].failureDetail = nil
+                    // Durable until the turn settles, so a restart mid-review redelivers the event.
+                    if p.messages[i].source != nil { p.messages[i].coordinatorTurnOpen = true }
                 }
             }) { p in if !p.paused { self.pumpProject(p.id) } }
         }
@@ -1086,6 +1147,11 @@ extension SessionServer {
         guard let p = store.state.projects.first(where: { $0.coordinatorAgentID == agentID || $0.tasks.contains { $0.workerAgentID == agentID } }) else { return }
         if !retentionRetry, let thread = rpcThread(forAgent: agentID), let task = p.tasks.first(where: { $0.workerAgentID == agentID }),
            !projectChildrenSettled(projectChildScope(p, task: task, thread: thread), thread: thread) { return }
+        if p.coordinatorAgentID == agentID, p.messages.contains(where: { $0.coordinatorTurnOpen == true }) {
+            changeRuntimeProject(p.id, { p in
+                for i in p.messages.indices where p.messages[i].coordinatorTurnOpen == true { p.messages[i].coordinatorTurnOpen = nil }
+            })
+        }
         let op = projectPromptInFlight[agentID], started = projectStartedPrompts.remove(agentID) != nil
         if started { projectPromptInFlight[agentID] = nil }
         guard started, let task = p.tasks.first(where: { $0.workerAgentID == agentID && $0.operationID == op && ($0.phase.occupiesSlot || retentionRetry && $0.phase == .failed) }) else {
@@ -1115,6 +1181,7 @@ extension SessionServer {
             if let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == task.operationID && ($0.phase.occupiesSlot || retentionRetry && $0.phase == .failed) }) {
                 p.tasks[i].phase = .settled; p.tasks[i].settledAt = Date().timeIntervalSince1970 * 1000
                 p.tasks[i].question = nil; p.tasks[i].error = failed ? "Worker turn ended with an error; inspect its conversation." : nil; p.tasks[i].revision += 1
+                p.tasks[i].restartInterruptions = nil
                 Self.appendProjectEvent(&p, source: source, data: data, result: result)
             }
         }) { p in

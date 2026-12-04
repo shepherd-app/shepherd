@@ -104,6 +104,47 @@ struct AgentRecoveryTests {
         try await eventually("the settled checkpoint to clear") { try store(restarted).checkpoint(for: pi.agent.id) == nil }
     }
 
+    /// A turn held for an update hears nothing from pi until the host stops it, which is no stall. The stall watch used to stop a
+    /// turn parked past its bound ("No response from the model in 10 minutes"), and a failed turn is not resumed, so after
+    /// the update the thread sat with nothing running until someone typed. Held past the bound, it now resumes on the next build.
+    @Test func aTurnParkedForAnUpdatePastTheStallBoundResumesAfterTheRestart() async throws {
+        let h = try ScratchServer.fresh()
+        h.server.threadStallBound = .seconds(1)
+        let pi = try await PiAgent.launch(on: h)
+        let idle = try await pi.ready()
+        let status = try ExtensionClient(path: h.socketPath)
+        defer { status.closeConnection() }
+        try status.send(.setAgentStatus(agentID: pi.agent.id, status: .working))
+        try await eventually("the agent to read working") { h.server.state.agents.first { $0.id == pi.agent.id }?.status == .working }
+        let exited = Locked(false)
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) { exited.withValue { $0 = true } }
+        await drain.begin("bundle version 1002 is now 1008")
+        #expect(try status.readReply() == .drainingForUpdate)
+        // "stall": the request goes out and nothing comes back, as a pi holding at its park looks to the host.
+        _ = try await pi.send("stall", from: idle)
+        let piSessionID = try #require(try await pi.snapshot { $0.running && !$0.provisional.isEmpty }.piSessionID)
+        try status.send(.parkForUpdate(id: 1, agentID: pi.agent.id, piSessionID: piSessionID))
+        try await eventually("the parked host to exit") { exited.current }
+
+        try await eventually("the stall bound to pass three times over while parked") {
+            try await pi.thread { $0.lastEventAt.duration(to: .now) > .seconds(3) }
+        }
+        let parked = try await pi.snapshot()
+        #expect(parked.running && parked.parkedForUpdate == true && parked.messages.last?.status != "error")
+        #expect(pi.stdin("abort").isEmpty, "the stall watch leaves a parked turn alone")
+        let saved = try #require(try store(h).checkpoint(for: pi.agent.id))
+        #expect(saved.active && saved.operationID == nil)
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        #expect(await restarted.server.agentsNeedingStartupRecovery() == [pi.agent.id])
+        let restored = try await resume(pi, on: restarted)
+        let continuation = try await restored.waitForStdin("resume_session")
+        #expect(continuation["message"] == nil, "nothing is said to the model")
+        _ = try await restored.snapshot("the resumed turn to finish") { !$0.running && $0.messages.last?.role == "assistant" }
+    }
+
     @Test func explicitStopKeepsQueuedWorkPausedAfterRestart() async throws {
         let h = try ScratchServer.fresh()
         let pi = try await PiAgent.launch(on: h)
@@ -121,6 +162,35 @@ struct AgentRecoveryTests {
         let ready = try await restored.ready()
         #expect(ready.queue?.paused == true && ready.queue?.items.first?.text == "stay queued")
         #expect(restored.stdin("prompt").isEmpty)
+    }
+
+    /// Send now on a turn pi never stops (held in a hook that doesn't hear the abort), then a restart: the message is what the
+    /// person asked to go next, so the next build sends it. It used to come back in a paused queue with no notice, because the
+    /// checkpoint read the interrupt's stop as Stop.
+    @Test func aSendNowWhoseStopNeverLandedIsDeliveredAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.send("stall", from: try await pi.ready())
+        let running = try await pi.snapshot { $0.running && !$0.provisional.isEmpty }
+        try Data().write(to: h.dir.appendingPathComponent("ignore-abort"))
+        let now = UUID()
+        #expect(try await pi.send("tools:0 do this instead", delivery: .interrupt, operationID: now, from: running) == .accepted(operationID: now))
+        _ = try await pi.waitForStdin("abort")
+        try await eventually("the interrupt's message to be saved for recovery") {
+            try self.store(h).checkpoint(for: pi.agent.id)?.items.contains { $0.entry.id == now } == true
+        }
+        let saved = try #require(try store(h).checkpoint(for: pi.agent.id))
+        #expect(!saved.paused, "an interrupt is not Stop: its message is meant to go")
+        #expect(await h.server.agentsNeedingStartupRecovery() == [pi.agent.id])
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let sent = try await restored.waitForStdin("prompt")
+        #expect(sent["message"] as? String == "tools:0 do this instead")
+        #expect(restored.stdin("resume_session").isEmpty, "the turn it replaced is not continued")
+        _ = try await restored.snapshot("the message's turn to finish") { !$0.running && $0.queue?.items.isEmpty != false }
     }
 
     @Test(arguments: ["idle", "settled", "question", "stopped"])

@@ -107,6 +107,17 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.ok(tools.get('project_follow_up').description.includes('even in the same area'));
     assert.ok(tools.get('project_assign').description.includes('fresh task and worker conversation'));
     assert.ok(tools.get('project_resolve').description.includes('Resolution is terminal'));
+    // Ownership: every worker event ends in resolve, follow up or one real question, in the same turn; waiting for the person to try
+    // it keeps nothing open; interrupted or failed work continues within a budget; replies stay short.
+    assert.ok(prompt.includes('drive each task to done without being asked'));
+    assert.ok(prompt.includes('ends in the same turn with one of three moves, after you read the full result'));
+    assert.ok(prompt.includes('Waiting for the person to try it is not a reason to keep a task open; resolve and say what is unverified'));
+    assert.ok(prompt.includes('interrupted (a Shepherd restart) or failed: project_follow_up') && prompt.includes('at most twice in a row'));
+    assert.ok(prompt.includes('ask one specific question. Decide everything else yourself'));
+    assert.ok(prompt.includes("Don't repeat unchanged status or re-list tasks"));
+    assert.ok(prompt.includes('only when actually observed') && prompt.includes('Settlement is not success'));
+    assert.ok(tools.get('project_follow_up').description.includes('interrupted or failed'));
+    assert.ok(tools.get('project_resolve').description.includes("don't hold a task open for the person to try it"));
     project = { ...project, revision: 8, settings: { instructions: 'New instructions' }, memory: [] };
     prompt = (await hooks.get('before_agent_start')({ systemPrompt: prompt })).systemPrompt;
     assert.ok(prompt.includes('New instructions') && !prompt.includes('Remembered fact') && !prompt.includes('Keep tests'));
@@ -137,6 +148,20 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.equal(calls.find(call => call.request.assign).request.assign.thinking, undefined);
     assert.equal(calls.find(call => call.request.followUp).request.followUp.thinking, undefined);
     assert.ok(tools.get('project_assign').parameters.properties.thinking.anyOf.some(level => level.const === 'xhigh'));
+    // Attachments cite the person's images by id; the owner reads the bytes. Omitted or empty, the wire carries none.
+    const image = '6F0B7C7E-1D3A-4F0E-9C1B-2A3B4C5D6E7F';
+    await tools.get('project_assign').execute('image-call', { expectedRevision: 8, spaceID: 'space', title: 'Polish', prompt: 'Match the screenshot', attachments: [image] });
+    await tools.get('project_follow_up').execute('image-follow', { expectedRevision: 8, taskID: 'server-task', text: 'Again', attachments: [image] });
+    await tools.get('project_follow_up').execute('empty-follow', { expectedRevision: 8, taskID: 'server-task', text: 'Again', attachments: [] });
+    assert.deepEqual(calls.findLast(call => call.request.assign).request.assign.attachments, [image]);
+    assert.deepEqual(calls.filter(call => call.request.followUp).slice(-2).map(call => call.request.followUp.attachments), [[image], undefined]);
+    assert.equal(calls.find(call => call.request.assign).request.assign.attachments, undefined);
+    for (const name of ['project_assign', 'project_follow_up']) {
+      const schema = tools.get(name).parameters.properties.attachments;
+      assert.equal(schema.maxItems, 4);
+      assert.ok(!tools.get(name).parameters.required.includes('attachments'));
+      assert.match(schema.description, /project_read attachments/);
+    }
     const proposed = await tools.get('project_propose_space').execute('proposal-call', { expectedRevision: 8, spaceID: 'space' });
     assert.equal(proposed.details.proposalID, 'server-proposal');
     assert.equal(proposed.details.taskID, undefined);
@@ -195,7 +220,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.equal(JSON.parse(unmatched.content[0].text).receiptMatched, false);
     assert.deepEqual(JSON.parse(unmatched.content[0].text).tasks, [], 'no inferred task from an uncorrelated reply');
     const assigns = calls.filter(call => call.request.assign);
-    assert.equal(assigns.length, 4, 'call-123 twice, effort-call, unmatched-call');
+    assert.equal(assigns.length, 5, 'call-123 twice, effort-call, image-call, unmatched-call');
     assert.equal(assigns[0].request.assign.operationID, assigns[1].request.assign.operationID);
     assert.equal(assigns[0].expectedRevision, 8);
     assert.deepEqual(assigns[0].request.assign.host, parameters.host);
@@ -234,7 +259,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
   const question = { id: 'question-event', text: JSON.stringify({ id: 'native-dialog', kind: 'select', title: 'Deploy where?', options: ['Staging', 'Production'] }), phase: 'delivered', source: source('question', 'operation-0') };
   const phases = ['waiting', 'settled', 'resolved', 'unknown', 'failed', 'running', 'queued', 'reserved'];
   const project = { id: 'project', ownerID: 'owner', coordinatorAgentID: 'coordinator', revision: 48, paused: false, interruptPending: false,
-    goal: 'Bounded work', settings: { instructions: 'Keep native authority', maxConcurrentWorkers: 3, threadModel: 'provider/model-0', allowedHosts: [remote] },
+    goal: 'Bounded work', settings: { instructions: 'Keep native authority', threadModel: 'provider/model-0', allowedHosts: [remote] },
     memory: [{ id: 'fact', text: 'A sourced fact', source: 'Task task-1' }],
     linkedSpaces: [{ spaceID: 'space', host: remote, provenance: 'project' }, { spaceID: 'local-space', provenance: 'project' }],
     tasks: phases.map((phase, i) => ({ id: `task-${i}`, operationID: `operation-${i}`, previousOperations: [`prior-${i}`], resolutionOperations: [`resolution-${i}`],

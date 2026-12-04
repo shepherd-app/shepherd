@@ -176,7 +176,8 @@ struct ThreadView: View {
         let drawn = rows.suffix(kept ?? restored.map { $0.history ? rows.count : $0.eager } ?? rows.count)
         let eager = drawn.suffix(restored?.eager ?? eagerCount)
         let history = drawn.prefix(drawn.count - eager.count)
-        // A Project's accepted messages the transcript has not taken in: waiting ones go to the composer's Up next, outcomes stay here.
+        // A Project's accepted messages the transcript has not taken in: waiting ones go to the composer's Up next; ones on their way
+        // and outcomes stay here.
         let held = projectSend?.held() ?? []
         // A row's background needs only the boundary ID, not a captured copy of the transcript.
         let historyRowID = historyAnchor.rowID ?? rows.first?.id
@@ -233,7 +234,8 @@ struct ThreadView: View {
                             rowView(row, running: running, catchingUp: catchingUp, arrived: arrived, settled: settled, historyRowID: historyRowID)
                         }
                         // A Project's accepted messages the transcript has not taken in: held, in flight, or not delivered.
-                        // Not delivered (unknown, failed): the person's words with what became of them. Never retried for them.
+                        // On its way ("Sending…", as an ordinary thread's send), or not delivered (unknown, failed): the person's
+                        // words with what became of them. Never retried for them.
                         // Its note always shows, so it takes its own room below the bubble: an overlaid caption that wraps (a refusal's
                         // reason, a larger text size) would grow up into the words.
                         ForEach(held.filter { !$0.waiting }) { message in

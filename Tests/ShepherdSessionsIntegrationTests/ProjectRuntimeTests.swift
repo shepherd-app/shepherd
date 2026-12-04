@@ -12,8 +12,9 @@ struct ProjectRuntimeTests {
         let host: ScratchServer
         let agents = Locked<[AgentID: PiAgent]>([:])
         let heldWorkerPreparation = Locked<(() -> Void)?>(nil)
-        init(dir: URL? = nil, projectsEnabled: Bool = true, holdWorkerPreparation: Bool = false) throws {
-            host = try ScratchServer(dir: dir)
+        init(dir: URL? = nil, projectsEnabled: Bool = true, holdWorkerPreparation: Bool = false,
+             modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels }) throws {
+            host = try ScratchServer(dir: dir, modelCatalog: modelCatalog)
             host.server.setProjectsEnabled(projectsEnabled)
             let host = host, agents = agents, preparation = heldWorkerPreparation
             host.server.onProjectRuntimeLaunch = { launch, done in
@@ -316,17 +317,17 @@ struct ProjectRuntimeTests {
         #expect(rig.agents.current.count == 1)
     }
 
-    @Test func threeWorkersRunAndTheFourthWaitsForActualSettlement() async throws {
+    /// A Project has no thread limit: eight assignments (more than the old limit's six) all start together, none waits.
+    @Test func everyAssignmentStartsAtOnceAndResolveWaitsForActualSettlement() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
-        for i in 0..<4 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
-        try await eventually("three native workers") { rig.agents.current.count == 3 && rig.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
+        for i in 0..<8 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
+        try await eventually("eight native workers") { rig.agents.current.count == 8 && rig.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
         let state = try #require(rig.host.server.state.projects.first)
-        #expect(state.tasks.filter { $0.phase.occupiesSlot }.count == 3)
-        #expect(state.tasks.filter { $0.phase == .queued }.count == 1)
+        #expect(state.tasks.filter { $0.phase.occupiesSlot }.count == 8)
+        #expect(!state.tasks.contains { $0.phase == .queued })
         await #expect(throws: LogicalProjectsError.self) { try await rig.perform(project.id, .resolve(taskID: state.tasks[0].id)) }
         for pi in rig.agents.current.values { pi.release(1); pi.release(2) }
-        try await eventually("fourth admitted after native settlement") { rig.agents.current.count == 4 }
         try await eventually("settled tasks") { rig.host.server.state.projects.first?.tasks.allSatisfy { $0.phase == .settled } == true }
         let settled = try #require(rig.host.server.state.projects.first)
         #expect(settled.tasks.allSatisfy { $0.settledAt != nil })
@@ -457,6 +458,95 @@ struct ProjectRuntimeTests {
         #expect(FileManager.default.fileExists(atPath: restarted.dir.appendingPathComponent("logical-projects/\(project.id)").path))
     }
 
+    /// A restart that cuts off a running worker turn leaves the coordinator a durable worker event and, once the host serves again,
+    /// wakes it with that event so it can follow up. A task the restart cut off too many times in a row wakes no one.
+    @Test(arguments: [false, true])
+    func aRestartThatCutsOffAWorkerTurnWakesTheCoordinatorWithItsEvent(atLimit: Bool) async throws {
+        let rig = try Rig()
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let coordinator = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "start")).coordinatorAgentID)
+        try await eventually("coordinator prompted") { rig.agents.current[coordinator]?.stdin("prompt").count == 1 }
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Work", prompt: "hang"))
+        try await eventually("worker prompt") { rig.agents.current.values.contains { $0.agent.id != coordinator && $0.stdin("prompt").count == 1 } }
+        let task = try #require(rig.host.server.state.projects.first?.tasks.first)
+        if atLimit {
+            try await rig.host.server.enqueue {
+                try rig.host.server.store.update { state in state.projects[0].tasks[0].restartInterruptions = ProjectTask.restartWakeLimit }
+            }
+        }
+        rig.host.server.onProjectRuntimeLaunch = nil
+        rig.host.stop(keepFiles: true)
+
+        let restarted = try Rig(dir: rig.host.dir); defer { restarted.stop() }
+        let saved = try #require(restarted.host.server.state.projects.first)
+        let count = atLimit ? ProjectTask.restartWakeLimit + 1 : 1
+        #expect(saved.tasks.first?.phase == .settled && saved.tasks.first?.restartInterruptions == count)
+        let events = saved.messages.filter { $0.source?.taskID == task.id && $0.source?.operationID == task.operationID }
+        #expect(events.count == 1 && events.first?.phase == .queued && events.first?.source?.kind == .settled)
+        #expect(events.first?.text.contains("interrupted by a Shepherd restart") == true)
+        #expect(events.first?.text.contains("\"consecutiveInterruptions\":\(count)") == true)
+        // Nothing runs until the host is serving and wakes it.
+        #expect(restarted.agents.current.isEmpty)
+
+        await restarted.host.server.wakeProjectsInterruptedByRestart()
+        if atLimit {
+            #expect(try await restarted.host.server.enqueue { restarted.host.server.projectRunStarts[project.id] } == nil)
+            #expect(restarted.agents.current.isEmpty, "Past the limit the event waits for the person's next message")
+            return
+        }
+        try await eventually("the coordinator is woken with the interruption event") {
+            restarted.agents.current[coordinator]?.stdin("prompt").contains { ($0["message"] as? String)?.contains("interrupted by a Shepherd restart") == true } == true
+        }
+        // The worker is not restarted by the wake: only the coordinator's follow-up continues it.
+        #expect(restarted.agents.current[task.workerAgentID] == nil)
+        // The wake happens once per restart.
+        #expect(try await restarted.host.server.enqueue { restarted.host.server.projectRestartWakes.isEmpty })
+    }
+
+    /// A restart that cuts off the coordinator's own turn while it reviews a worker event puts that event back in the queue: the
+    /// woken coordinator receives it once more under a fresh delivery, and a later restart, with that review finished, sends nothing.
+    @Test func aRestartThatCutsOffTheCoordinatorsReviewRedeliversTheEventOnce() async throws {
+        let rig = try Rig()
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let folder = rig.host.dir.appendingPathComponent("logical-projects/\(project.id.rawValue)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The coordinator's first worker event holds its turn open; any later one is an ordinary short turn.
+        try JSONSerialization.data(withJSONObject: ["events": [[["wait": "never", "timeout": 60]]]])
+            .write(to: folder.appendingPathComponent("project-script.json"))
+        let coordinator = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "start")).coordinatorAgentID)
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Quick", prompt: "hello"))
+        let isEvent = { (prompt: [String: Any]) in (prompt["message"] as? String)?.contains("Worker event") == true }
+        try await eventually("the coordinator's review of the settled event is under way") {
+            rig.host.server.state.projects.first?.messages.contains { $0.source?.kind == .settled && $0.phase == .delivered && $0.coordinatorTurnOpen == true } == true
+        }
+        let event = try #require(rig.host.server.state.projects.first?.messages.first { $0.source?.kind == .settled })
+        let oldDelivery = event.nativeDeliveryID ?? event.id
+        let reviewsBefore = try #require(rig.agents.current[coordinator]).stdin("prompt").filter(isEvent).count
+        rig.host.server.onProjectRuntimeLaunch = nil
+        rig.host.stop(keepFiles: true)
+
+        let restarted = try Rig(dir: rig.host.dir)
+        let saved = try #require(restarted.host.server.state.projects.first)
+        let requeued = try #require(saved.messages.first { $0.id == event.id })
+        #expect(requeued.phase == .queued && requeued.coordinatorTurnOpen == nil)
+        #expect(requeued.nativeDeliveryID != nil && requeued.nativeDeliveryID != oldDelivery)
+        #expect(ProjectWakeups.operations(saved).contains(oldDelivery), "the cut-off delivery stays hidden from the conversation")
+        #expect(saved.messages.filter { $0.source == event.source }.count == 1, "the same event, not a second one")
+        await restarted.host.server.wakeProjectsInterruptedByRestart()
+        try await eventually("the redelivered review finishes") {
+            restarted.host.server.state.projects.first?.messages.first { $0.id == event.id }.map { $0.phase == .delivered && $0.coordinatorTurnOpen == nil } == true
+        }
+        let pi = try #require(restarted.agents.current[coordinator])
+        #expect(pi.stdin("prompt").filter(isEvent).count == reviewsBefore + 1)
+        restarted.host.server.onProjectRuntimeLaunch = nil
+        restarted.host.stop(keepFiles: true)
+
+        // Its review settled, so the next restart redelivers nothing.
+        let again = try Rig(dir: rig.host.dir); defer { again.stop() }
+        #expect(again.host.server.state.projects.first?.messages.first { $0.id == event.id }?.phase == .delivered)
+        #expect(try await again.host.server.enqueue { again.host.server.projectRestartWakes.isEmpty })
+    }
+
     @Test func followupsReuseTheWorkerAndQuestionsCanBeAnsweredOnlyOnceAcrossViews() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
@@ -496,7 +586,7 @@ struct ProjectRuntimeTests {
         #expect(rig.host.server.state.projects.first?.tasks.first?.workerAgentID == pi.agent.id)
     }
 
-    /// Projects never pause on their own: thirteen assignments (past the old twelve-activation bound) all run, a few at a time.
+    /// Projects never pause on their own: thirteen assignments (past the old twelve-activation bound) all run.
     @Test func manyAssignmentsAllRunAndTheProjectNeverPausesItself() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
@@ -507,7 +597,7 @@ struct ProjectRuntimeTests {
     }
 
     /// A coordinator's parallel `project_assign` calls in one turn read one revision; each adds its own task, so none is refused
-    /// as stale and Threads at once runs them together (three start, the fourth queues).
+    /// as stale, and all four run together.
     @Test func parallelAssignmentsFromOneRevisionAllLand() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
@@ -519,7 +609,7 @@ struct ProjectRuntimeTests {
             }
             try await group.waitForAll()
         }
-        try await eventually("three run together") { rig.agents.current.count == 3 }
+        try await eventually("four run together") { rig.agents.current.count == 4 }
         #expect(rig.host.server.state.projects.first?.tasks.count == 4)
         for pi in rig.agents.current.values { pi.release(1); pi.release(2) }
     }
@@ -564,10 +654,10 @@ struct ProjectRuntimeTests {
         #expect(rig.agents.current.count == 1)
     }
 
-    @Test func aFailedSettlementWriteStopsAdmissionsInsteadOfStartingQueuedWork() async throws {
+    @Test func aFailedSettlementWriteStopsTheRun() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
-        for i in 0..<4 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
+        for i in 0..<3 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
         try await eventually("three started workers") { rig.agents.current.count == 3 && rig.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
         try FileManager.default.removeItem(at: rig.host.stateURL)
         try FileManager.default.createDirectory(at: rig.host.stateURL, withIntermediateDirectories: false)
@@ -578,7 +668,59 @@ struct ProjectRuntimeTests {
             }
         }
         #expect(rig.agents.current.count == 3)
-        #expect(rig.host.server.state.projects.first?.tasks.contains { $0.phase == .queued } == true)
+    }
+
+    /// A host draining for an update starts no new Project worker: a worker can't park for the update, so it would hold the drain
+    /// open. The assignment is kept, queued, for the next build.
+    @Test func aDrainingHostStartsNoNewWorkers() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        try await rig.host.server.enqueue { rig.host.server.beginParkingForUpdate() }
+        for i in 0..<3 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "hello")) }
+        // Each assignment pumps the Project's queue; look once those pumps have finished.
+        try await eventually("admission pumps finished") {
+            (try? await rig.host.server.enqueue { rig.host.server.projectPumps.isEmpty && rig.host.server.projectPumpAgain.isEmpty }) == true
+        }
+        #expect(rig.host.server.state.projects.first?.tasks.map(\.phase) == Array(repeating: .queued, count: 3))
+        #expect(rig.agents.current.isEmpty)
+    }
+
+    /// Work assigned under an older build's thread limit, or while the person has the Project paused, waits as `queued`. An upgrade is
+    /// a restart, which resumes nothing, and the saved limit (here 1) no longer applies: the next run start admits every task at once.
+    @Test func queuedWorkWaitsThroughPauseAndRestartThenStartsTogetherDespiteALegacyLimit() async throws {
+        let rig = try Rig()
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        try await eventually("revision-fenced Pause") {
+            guard let before = rig.host.server.state.projects.first else { return false }
+            return (try? await rig.host.server.logicalProjects(.setPaused(projectID: project.id, expectedRevision: before.revision, paused: true))) != nil
+        }
+        for i in 0..<6 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
+        #expect(rig.host.server.state.projects.first?.tasks.map(\.phase) == Array(repeating: .queued, count: 6), "a paused Project holds its work")
+        #expect(rig.agents.current.isEmpty)
+        rig.host.server.onProjectRuntimeLaunch = nil
+        rig.host.stop(keepFiles: true)
+
+        // What an older build saved: the same record with a one-thread limit.
+        let url = rig.host.stateURL
+        var saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var projects = try #require(saved["projects"] as? [[String: Any]])
+        var settings = try #require(projects[0]["settings"] as? [String: Any])
+        settings["maxConcurrentWorkers"] = 1
+        projects[0]["settings"] = settings; saved["projects"] = projects
+        try JSONSerialization.data(withJSONObject: saved).write(to: url)
+
+        let again = try Rig(dir: rig.host.dir); defer { again.stop() }
+        let loaded = try #require(again.host.server.state.projects.first)
+        #expect(loaded.paused && loaded.tasks.allSatisfy { $0.phase == .queued }, "the legacy record loads with its work still waiting")
+        #expect(again.agents.current.isEmpty, "a restart starts nothing")
+        try await eventually("revision-fenced Resume") {
+            guard let before = again.host.server.state.projects.first else { return false }
+            return (try? await again.host.server.logicalProjects(.setPaused(projectID: project.id, expectedRevision: before.revision, paused: false))) != nil
+        }
+        try await eventually("all six started") { again.agents.current.count == 6 && again.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
+        #expect(again.host.server.state.projects.first?.tasks.contains { $0.phase == .queued } == false)
+        #expect(!(String(data: try Data(contentsOf: url), encoding: .utf8) ?? "").contains("maxConcurrentWorkers"), "the rewrite drops the old limit")
+        for pi in again.agents.current.values { pi.release(1); pi.release(2) }
     }
 
     @Test func launchFailuresFreeSlotsWithoutRetryAndNeverPauseTheProject() async throws {

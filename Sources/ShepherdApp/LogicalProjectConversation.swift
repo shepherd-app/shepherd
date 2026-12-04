@@ -201,7 +201,8 @@ struct ConversationThread: View {
     /// proposal must still exist, and the reference's own project must be this one. A gone task or a consumed proposal draws nothing.
     private var actionCards: ProjectActionCards {
         let resolver = ProjectActionResolver(project: project, presentation: presentation, firstReferences:
-            ProjectActionResolver.firstTaskReferences(store.rows.flatMap(\.turn.messages) + store.messages))
+            ProjectActionResolver.firstTaskReferences(store.rows.flatMap(\.turn.messages) + store.messages),
+            namedInReply: ProjectActionResolver.namedInReply(store.rows.map(\.turn.messages), project: project.id))
         return ProjectActionCards(resolved: { resolver.resolve($0) }, card: { [vm, ref] card in
             switch card {
             case .task(let row): AnyView(ProjectTaskCard(vm: vm, ref: ref, row: row))
@@ -225,14 +226,7 @@ struct ConversationThread: View {
                 : presentation.paused ? "Paused. Your message waits until you resume…" : "Ask \(name) a question or start a task…",
             carriesImages: vm.projectCarriesImages(ref.home),
             sendDisabled: presentation.archived,
-            send: { [vm, ref, project] text, images in
-                // A local Project with no model of its own is pinned to the same default every thread and automation launches on
-                // before its first message, so its coordinator never leaves pi to pick a provider (`AppSettings.defaultModel(piHome:)`).
-                if ref.home == .local, project.settings.conversationModel == nil, let model = vm.settings.defaultModel(piHome: vm.pi.home) {
-                    _ = await vm.logicalProjects.saveSettings(ref) { $0.conversationModel = model }
-                }
-                return await vm.logicalProjects.sendMessage(ref, text: text, images: images)
-            },
+            send: { [vm, ref] text, images in await vm.sendProjectMessage(ref, text: text, images: images) },
             refusal: { [vm] in vm.logicalProjects.failure?.message },
             emptyState: agent == nil ? { AnyView(LogicalProjectOverview(vm: vm, ref: ref, project: project)) } : nil,
             dock: (presentation.summary != nil || !offers.isEmpty) ? { [vm, ref] in
@@ -252,7 +246,9 @@ struct ConversationThread: View {
             held: { [store, project, paused = presentation.paused] in
                 // Consumed native operations: the thread's own user messages (saved or pending echoes) name the send that became them.
                 let consumed = Set((store.messages + store.pending + store.rows.flatMap(\.turn.messages)).compactMap { $0.operationID })
-                return ProjectHeldMessages.held(messages: project.messages, paused: paused, consumed: consumed)
+                // The owner hands nothing over while the coordinator is mid-turn or the Project is stopped (by the person or the runtime).
+                return ProjectHeldMessages.held(messages: project.messages, paused: paused, blocked: store.running || project.paused,
+                                                consumed: consumed)
             },
             runtimeOperations: Set(project.messages.filter { $0.source != nil }.flatMap { [$0.id] + [$0.nativeDeliveryID].compactMap { $0 } }
                                    + project.retiredWakeups),
@@ -446,12 +442,18 @@ struct ProjectActionResolver {
     /// Each task's first typed reference in the transcript (`firstTaskReferences`). A later assign, follow-up or resolve receipt for
     /// the same task draws nothing: the card already drawn shows its current state, so a second one only repeats it.
     var firstReferences: [ProjectTaskID: UUID] = [:]
+    /// The receipts whose own reply links the same task in its prose (`namedInReply`).
+    var namedInReply: Set<UUID> = []
 
     func resolve(_ action: NativeProjectAction) -> Card? {
         guard action.projectID == project.id else { return nil }
         if let taskID = action.taskID {
             if let first = firstReferences[taskID], first != action.operationID { return nil }
-            return presentation.rows.first { $0.id == taskID }.map(Card.task)
+            guard let row = presentation.rows.first(where: { $0.id == taskID }) else { return nil }
+            // The reply names the task as a chip, which shows its status and opens it: a card would only say it twice. A card that
+            // holds what a chip can't (the question it waits on you with, or files it published) stays.
+            if namedInReply.contains(action.operationID), row.group != .waiting, row.files.isEmpty { return nil }
+            return .task(row)
         }
         if let proposalID = action.proposalID {
             return project.spaceProposals.first { $0.id == proposalID && $0.phase == .pending }.map(Card.proposal)
@@ -470,6 +472,21 @@ struct ProjectActionResolver {
             first[task] = (at, action.operationID)
         }
         return first.mapValues(\.operation)
+    }
+
+    /// The operation of each task receipt whose own turn (one element of `turns`) links that task in the coordinator's prose:
+    /// `[words](shepherd-project-task://<project>/<task>)`.
+    static func namedInReply(_ turns: [[NativeThreadMessage]], project: ProjectID) -> Set<UUID> {
+        var named: Set<UUID> = []
+        for messages in turns {
+            let prose = messages.lazy.filter { $0.role == "assistant" }.flatMap(\.blocks).filter { $0.kind == .text }.map(\.text)
+            for message in messages {
+                guard let action = message.projectAction, action.projectID == project, let task = action.taskID else { continue }
+                let link = "](\(ProjectTaskLinks.url(project: project, task: task)))"
+                if prose.contains(where: { $0.contains(link) }) { named.insert(action.operationID) }
+            }
+        }
+        return named
     }
 }
 

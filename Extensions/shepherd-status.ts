@@ -112,6 +112,16 @@ export function expandExtraSkills(text: string, skills: Map<string, { path: stri
   return out;
 }
 
+// "$name" is how a person writes a skill in Shepherd's composer: "$" opens its skills menu and a pick becomes "/skill:name".
+// Text that reaches pi without that menu (a Project coordinator's project_assign or project_follow_up prompt, a draft sent
+// before picking) spells a skill the same way, so a "$name" at the start of a word, up to whitespace, that names one of
+// `skills` becomes "/skill:name" for pi and expandExtraSkills. Anything else stays text, as does code (`…` spans and ```
+// fences), where "$name" is a shell variable.
+export function skillSigils(text: string, skills: { has(name: string): boolean }): string {
+  return text.split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((part, index) => index % 2 === 1 ? part
+    : part.replace(/(^|\s)\$(\S+)/g, (whole, before: string, name: string) => skills.has(name) ? `${before}/skill:${name}` : whole)).join("");
+}
+
 // Tools that wait on the user (e.g. ask_user from the human extension,
 // question-style tools). While one is executing the agent is blocked.
 const USER_WAIT_TOOL = /(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)/i;
@@ -203,17 +213,18 @@ export default function shepherdStatus(pi: ExtensionAPI) {
       // A missing/revoked Space contributes no resources and never prevents a thread starting.
     }
   });
-  // Every skill after the leading one, expanded the way pi expands the first (see expandExtraSkills).
+  // A "$name" skill read as "/skill:name" (skillSigils), and every skill after the leading one expanded the way pi
+  // expands the first (expandExtraSkills).
   pi.on("input", (event) => {
     try {
-      if (event?.source === "extension" || typeof event?.text !== "string" || !/\s\/skill:/.test(event.text)) return undefined;
+      if (event?.source === "extension" || typeof event?.text !== "string" || !/(^|\s)\$\S|\s\/skill:/.test(event.text)) return undefined;
       const skills = new Map<string, { path: string; baseDir?: string }>();
       for (const command of pi.getCommands()) {
         if (command?.source === "skill" && command.name.startsWith("skill:") && command.sourceInfo?.path) {
           skills.set(command.name.slice("skill:".length), { path: command.sourceInfo.path, baseDir: command.sourceInfo.baseDir });
         }
       }
-      const text = expandExtraSkills(event.text, skills, (file) => fs.readFileSync(file, "utf-8"));
+      const text = expandExtraSkills(skillSigils(event.text, skills), skills, (file) => fs.readFileSync(file, "utf-8"));
       return text === event.text ? undefined : { action: "transform", text };
     } catch {
       return undefined;
