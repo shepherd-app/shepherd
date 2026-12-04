@@ -44,10 +44,13 @@ PUBLISH_RUNS_ON = "${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'ubuntu-24.04
 # Only a nightly push plans on the release Mac: a tag's plan also runs the release tests and stays hosted.
 PLAN_RUNS_ON = ("${{ vars.SHEPHERD_RELEASE_RUNNER != 'hosted' && github.ref == 'refs/heads/nightly' "
                 "&& 'shepherd-release' || 'ubuntu-24.04' }}")
+# The iOS TestFlight job follows the same switch, falling back to GitHub's xcode-27 image (Xcode 27.1).
+TESTFLIGHT_RUNS_ON = "${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'xcode-27' || 'shepherd-release' }}"
 RELEASE_MAC_JOBS = {
     "release-build.yml": {"build": RELEASE_RUNS_ON},
     "release.yml": {"plan": PLAN_RUNS_ON, "release": PUBLISH_RUNS_ON,
-                    "publish-appcasts": RELEASE_RUNS_ON, "publish-appcasts-retry": RELEASE_RUNS_ON},
+                    "publish-appcasts": RELEASE_RUNS_ON, "publish-appcasts-retry": RELEASE_RUNS_ON,
+                    "testflight": TESTFLIGHT_RUNS_ON},
 }
 
 
@@ -107,10 +110,13 @@ class CIRunnerTests(unittest.TestCase):
         self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):", on.split("\npermissions:", 1)[0]), ["push", "workflow_dispatch"])
         build_on = RELEASE_BUILD.split("\njobs:\n", 1)[0].split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"(?m)^  ([a-z_]+):", build_on), ["workflow_call"])
-        # The only job here that mentions pull requests keeps the release Mac out: it runs on GitHub's xcode-27.
+        # A job here that mentions pull requests keeps the release Mac out, unless it only mentions them to
+        # exclude them (the TestFlight job's `github.event_name != 'pull_request'`, which can never be true here).
         for name, job in jobs_of(RELEASE).items():
-            if "pull_request" in job:
-                self.assertNotIn(name, RELEASE_MAC_JOBS["release.yml"])
+            if "pull_request" in job and name in RELEASE_MAC_JOBS["release.yml"]:
+                self.assertEqual(name, "testflight")
+                self.assertRegex(job, r"(?m)^    if: github\.event_name != 'pull_request' && ")
+                self.assertEqual(job.count("pull_request"), 1)
         for text in (CI, ACTION):
             self.assertNotIn("SHEPHERD_RELEASE_RUNNER", text)
 
@@ -125,6 +131,26 @@ class CIRunnerTests(unittest.TestCase):
             for job_name, expression in jobs.items():
                 text = RELEASE if name == "release.yml" else RELEASE_BUILD
                 self.assertEqual(label_of(jobs_of(text)[job_name]), expression)
+
+    def test_the_testflight_job_follows_the_switch_and_picks_its_own_xcode_per_runner(self):
+        expression = re.fullmatch(r"\$\{\{ (.*) \}\}", TESTFLIGHT_RUNS_ON).group(1)
+        for value, label in (("", "shepherd-release"), ("other", "shepherd-release"), ("hosted", "xcode-27"),
+                             ("HOSTED", "xcode-27")):
+            with self.subTest(value=value):
+                self.assertEqual(select(expression, {"vars.SHEPHERD_RELEASE_RUNNER": value}), label)
+        job = jobs_of(RELEASE)["testflight"]
+        env = re.search(r"(?m)^      DEVELOPER_DIR: \$\{\{ (.*) \}\}$", job).group(1)
+        for value, path in (("", "/Applications/Xcode-27.1.0.app/Contents/Developer"),
+                            ("hosted", "/Applications/Xcode_27.1.app/Contents/Developer")):
+            with self.subTest(value=value):
+                self.assertEqual(select(env, {"vars.SHEPHERD_RELEASE_RUNNER": value}), path.casefold())
+        # It never gets a concurrency group of its own: the one runner serializes jobs and nothing cancels.
+        self.assertNotIn("concurrency:", job)
+        # The persistent workspace is never cleaned, and its build products stay out of the Mac build's paths.
+        self.assertIn("clean: ${{ runner.environment == 'github-hosted' }}", job)
+        self.assertIn("-derivedDataPath build-ios", job)
+        for mac_path in ("-derivedDataPath build ", "-derivedDataPath build\n", "pi-engine-cache", "release-packages"):
+            self.assertNotIn(mac_path, job)
 
     def test_the_jobs_that_need_no_macos_fall_back_to_ubuntu_and_a_tags_plan_never_visits_the_release_mac(self):
         publish = re.fullmatch(r"\$\{\{ (.*) \}\}", PUBLISH_RUNS_ON).group(1)

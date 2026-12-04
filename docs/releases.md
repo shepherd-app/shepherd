@@ -61,7 +61,8 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   manual run on `nightly` with the `testflight` input
   (`gh workflow run release.yml --ref nightly -f testflight=true`) uploads it to TestFlight
   internal testing and builds no Mac app. A plain manual run plans like a push. The `testflight`
-  job runs on GitHub's `xcode-27` runner. It archives unsigned, seals the archive with its push
+  job runs on the release Mac (Xcode 27.1 at `/Applications/Xcode-27.1.0.app`), or on GitHub's `xcode-27` runner when
+  `SHEPHERD_RELEASE_RUNNER` is `hosted`. It archives unsigned, seals the archive with its push
   entitlements using an ad-hoc signature, and cloud-signs a local IPA with the
   `APP_STORE_CONNECT_*` key. It enables Push Notifications on the existing App ID if needed,
   verifies production APNs entitlements in both the distribution signature and provisioning
@@ -201,11 +202,12 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   prune older completed nightlies from its frozen snapshot; drafts and releases completed during
   publication are never pruned. Failed acquisition, metadata validation, generation or pushing
   prunes nothing. A skipped publisher (no Sparkle key) prunes nothing either.
-- **CI and TestFlight use GitHub's standard runners; Release's Mac path runs on the release Mac.** CI uses
-  `ubuntu-24.04` and `macos-26`, TestFlight `xcode-27`; these are free for the public Shepherd repo and each job gets a
-  fresh VM. Release's `plan` job (for a push to `nightly`), `build` job, `release` job ("publish selected package")
-  and its two appcast publishers (`publish-appcasts`, `publish-appcasts-retry`) run on the self-hosted release Mac, with the
-  runner label `shepherd-release`; every other job, and every job in `ci.yml`, stays on GitHub's runners.
+- **CI uses GitHub's standard runners; Release's Mac path and TestFlight run on the release Mac.** CI uses
+  `ubuntu-24.04` and `macos-26`; these are free for the public Shepherd repo and each job gets a
+  fresh VM. Release's `plan` job (for a push to `nightly`), `build` job, `release` job ("publish selected package"),
+  its two appcast publishers (`publish-appcasts`, `publish-appcasts-retry`) and the iOS `testflight` job run on the
+  self-hosted release Mac, with the runner label `shepherd-release`; every other job (`retire-testflight` stays on
+  `ubuntu-24.04`), and every job in `ci.yml`, stays on GitHub's runners.
   - **Why the jobs stay separate.** A nightly run is `plan` → `build` → `release` → `publish-appcasts`, all on the
     release Mac, so no job waits for a hosted runner and nothing travels through GitHub's artifact store. They are not
     one job because the build compiles repository code beside the signing keys and keeps `contents: read`, while
@@ -233,12 +235,14 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
     runner's state live on the Storage volume, never the startup disk; a job refuses to start if its workspace is on
     the startup disk or the volume has under 20 GB free.
   - **The variable:** repository variable `SHEPHERD_RELEASE_RUNNER` set to `hosted` moves the release Mac's jobs back to
-    GitHub's runners: `build` and the publishers to `macos-26`, `plan` and `release` to `ubuntu-24.04` (the old shape, with the
+    GitHub's runners: `build` and the publishers to `macos-26`, `testflight` to `xcode-27`, `plan` and `release` to `ubuntu-24.04` (the old shape, with the
     package travelling as a workflow artifact). Anything else, or unset, means the release Mac. The `build`, `publish-appcasts` and
-    `publish-appcasts-retry` `runs-on` lines hold the same expression; `plan` and `release` have their own
+    `publish-appcasts-retry` `runs-on` lines hold the same expression (`testflight`'s differs only in its hosted label); `plan` and `release` have their own
     (`Tests/Release/test_ci_runner.py` holds them all, and holds `shepherd-release` out of `ci.yml` and every job that
     runs for a pull request: neither Release workflow listens for one). The jobs now on the release Mac satisfy its guard
-    below without a change: they are all Release's own jobs on a push or manual run of `nightly` or a `v*` tag.
+    below without a change: they are all Release's own jobs on a push or manual run of `nightly` or a `v*` tag. That
+    includes `testflight`: a TestFlight run is a `workflow_dispatch` of `release.yml` on `nightly` (the plan refuses any
+    other ref), so the guard accepts it.
   - **The guard lives on the release Mac, not here.** This repository is public, so a fork's pull request could name
     `shepherd-release` in a workflow it edits. A job-started hook (`ACTIONS_RUNNER_HOOK_JOB_STARTED`, a script in
     the machine's own configuration, which this repository cannot change) refuses any job unless `GITHUB_REPOSITORY` is
@@ -256,10 +260,24 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
     Xcode/SDK/Swift versions or the shared library inputs change, keeping `SourcePackages` and
     `CompilationCache.noindex` (compiler results are keyed by their inputs, as the hosted cache restored them across
     commits). Each run deletes the previous run's signed app, dSYMs, DMG and provenance files first, so the app is
-    reassembled from kept compiler output and nothing stale is uploaded. The signing keychain, certificate and
+    reassembled from kept compiler output and nothing stale is uploaded. The signing keychains, certificate and
     notary key are removed by the `always()` cleanup, which also removes a keychain a killed job left behind; the
     Sparkle key and the publisher's `casts/` archives are removed the same way. The publisher's archive cache
     (`.build/appcast-archives`) is deliberately kept.
+  - **TestFlight on the release Mac.** The `testflight` job keeps the Mac build's default Xcode out of its way: its
+    `DEVELOPER_DIR` is `/Applications/Xcode-27.1.0.app/Contents/Developer` there (the name `xcodes` gives it) and
+    `/Applications/Xcode_27.1.app/Contents/Developer` on GitHub's image, and its "Xcode" step still requires an iOS SDK of
+    at least 27.1 and refuses a beta. The Metal toolchain is persistent on the release Mac, so the job runs
+    `xcodebuild -downloadComponent MetalToolchain` only when `xcrun metal --version` fails for that Xcode (a hosted VM
+    always does). It archives into `build-ios/` (its own DerivedData and SwiftPM checkouts, kept between runs), never the
+    Mac build's `build/` or `.build/`, and checks out without `git clean`. There is no concurrency group: one runner
+    serializes the jobs, and nothing cancels a TestFlight run. The archive, exported IPA and App Store Connect key live in
+    the job's temp directory. On the release Mac the job also works in its own temporary, unlocked keychain (random
+    password, searched first and made the default, like the Mac build's but with no certificate to import, so a launchd
+    session's possibly locked login keychain is not needed) and notes the provisioning profiles installed before it
+    starts. Its `always()` step restores the keychain search list and default, deletes the temporary keychain and any
+    certificate or key cloud signing put in it, removes only the profiles installed during the job, and deletes the
+    key, archive and export, including after a failure or cancellation.
   - **The machine name** appears in a public job log ("Machine name"). The optional secret `SELFHOSTED_HOSTNAME`
     (set to the machine's hostname) is passed into each job that runs there so GitHub masks it. It is a log-masking value,
     not a credential, and logs from before it was set are not rewritten.
