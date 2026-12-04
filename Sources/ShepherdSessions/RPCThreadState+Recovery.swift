@@ -65,8 +65,10 @@ extension RPCThreadState {
         }
         let active = (running && !runFailed || retry != nil || recoveryResumePending) && !stopRequested && !waiting
         guard active || !items.isEmpty || !pending.isEmpty || recoveryDispatchID != nil else { return nil }
+        // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
+        // Stop's stop pauses it. Otherwise a restart before pi heard the abort brought them back paused, with no notice.
         return .init(sessionID: piSessionID ?? sessionID, active: active, items: items, pending: pending,
-                     paused: paused || waiting || stopRequested || (runFailed && retry == nil)
+                     paused: paused || waiting || (stopRequested && interrupting == nil) || (runFailed && retry == nil)
                         || items.contains(where: { $0.entry.held }) || startingQueueChild != nil || !unknownQueueChildren.isEmpty,
                      mode: effectiveMode, attempts: recoveryAttempts, operationID: recoveryDispatchID, token: recoveryToken, fence: recoveryFence)
     }

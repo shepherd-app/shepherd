@@ -164,6 +164,35 @@ struct AgentRecoveryTests {
         #expect(restored.stdin("prompt").isEmpty)
     }
 
+    /// Send now on a turn pi never stops (held in a hook that doesn't hear the abort), then a restart: the message is what the
+    /// person asked to go next, so the next build sends it. It used to come back in a paused queue with no notice, because the
+    /// checkpoint read the interrupt's stop as Stop.
+    @Test func aSendNowWhoseStopNeverLandedIsDeliveredAfterRestart() async throws {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.send("stall", from: try await pi.ready())
+        let running = try await pi.snapshot { $0.running && !$0.provisional.isEmpty }
+        try Data().write(to: h.dir.appendingPathComponent("ignore-abort"))
+        let now = UUID()
+        #expect(try await pi.send("tools:0 do this instead", delivery: .interrupt, operationID: now, from: running) == .accepted(operationID: now))
+        _ = try await pi.waitForStdin("abort")
+        try await eventually("the interrupt's message to be saved for recovery") {
+            try self.store(h).checkpoint(for: pi.agent.id)?.items.contains { $0.entry.id == now } == true
+        }
+        let saved = try #require(try store(h).checkpoint(for: pi.agent.id))
+        #expect(!saved.paused, "an interrupt is not Stop: its message is meant to go")
+        #expect(await h.server.agentsNeedingStartupRecovery() == [pi.agent.id])
+        h.stop(keepFiles: true)
+
+        let restarted = try ScratchServer(dir: h.dir)
+        defer { restarted.stop() }
+        let restored = try await resume(pi, on: restarted)
+        let sent = try await restored.waitForStdin("prompt")
+        #expect(sent["message"] as? String == "tools:0 do this instead")
+        #expect(restored.stdin("resume_session").isEmpty, "the turn it replaced is not continued")
+        _ = try await restored.snapshot("the message's turn to finish") { !$0.running && $0.queue?.items.isEmpty != false }
+    }
+
     @Test(arguments: ["idle", "settled", "question", "stopped"])
     func idleWaitingSettledAndStoppedAgentsDoNotContinue(mode: String) async throws {
         let h = try ScratchServer.fresh()
