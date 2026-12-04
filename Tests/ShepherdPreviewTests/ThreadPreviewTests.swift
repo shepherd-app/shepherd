@@ -754,6 +754,30 @@ struct ThreadPreviewTests {
         }
     }
 
+    /// Edit phases on a phone-width column: a headline that fills the line drops its lines changed (and meta) instead of
+    /// drawing them over its words; a shorter one keeps both.
+    @Test func activityHeadlinesNarrow() async throws {
+        let size = CGSize(width: 380, height: 260)
+        try await Preview.render("activity-headlines-narrow", size: size) {
+            VStack(alignment: .leading, spacing: AppLayout.activitySpacing) {
+                SHActivityLine(kind: .edit, label: "Record responsiveness scope and usage per trial", meta: "", action: {},
+                               headline: .init(diff: SHCallDiff(added: 304, removed: 10), meta: "3 files · 2 thoughts"))
+                SHActivityLine(kind: .edit, label: "Enable checked client telemetry and matched rates", meta: "", action: {},
+                               headline: .init(diff: SHCallDiff(added: 25, removed: 0), meta: ""))
+                SHActivityLine(kind: .edit, label: "Fix the probe", meta: "", action: {},
+                               headline: .init(diff: SHCallDiff(added: 25, removed: 3), meta: "1 file · 1 thought"))
+                SHActivityLine(kind: .edit, label: "Tighten the token split check", meta: "", action: {},
+                               headline: .init(diff: SHCallDiff(added: 12, removed: 4), meta: "2 files · 4 thoughts · 31s"))
+                SHActivityLine(kind: .explore, label: "Verify usage and visible event shapes", meta: "", action: {},
+                               headline: .init(meta: "1 thought · 6 calls · 22s"))
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .background(Color.sh.bgWindow)
+        }
+    }
+
     /// The "Activity line states" board (ToolRows): done lines (the edit expanded into its
     /// calls), a failed line, and a live one; one quiet line per burst, nothing folding them.
     @Test func activityLineStates() async throws {
