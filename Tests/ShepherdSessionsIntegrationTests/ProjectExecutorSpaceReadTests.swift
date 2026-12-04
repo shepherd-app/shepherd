@@ -46,39 +46,52 @@ struct ProjectExecutorSpaceReadTests {
         try raw.send(.stateFetch(id: 71))
         _ = try await raw.frames(until: { if case .state(71, _) = $0 { return true }; return false })
         // The following same-socket response proves the exact typed request crossed the dispatcher before the public mutation.
-        switch change {
-        case "add": try await remote.server.addSpace(other)
-        case "removeOther": try await remote.server.deleteSpace(other.id)
-        case "updateOther": var edited = other; edited.path += "/changed"; try await remote.server.updateSpace(edited)
-        case "addRemoveOther": try await remote.server.addSpace(other); try await remote.server.deleteSpace(other.id)
-        case "noop": try await remote.server.updateSpace(space)
-        case "rename": var edited = space; edited.name = "Renamed"; try await remote.server.updateSpace(edited)
-        case "sidebar": var edited = space; edited.sidebarHidden = true; try await remote.server.updateSpace(edited)
-        case "reorder": try await remote.server.moveSpace(other.id, before: space.id)
-        case "remove", "restore":
-            try await remote.server.deleteSpace(space.id)
-            if change == "restore" { try await remote.server.addSpace(space) }
-        case "path", "pathRestore":
-            var edited = space; edited.path += "/replacement"; try await remote.server.updateSpace(edited)
-            if change == "pathRestore" { try await remote.server.updateSpace(space) }
-        case "hidden", "hiddenRestore":
-            var edited = space; edited.hidden = true; try await remote.server.updateSpace(edited)
-            if change == "hiddenRestore" { try await remote.server.updateSpace(space) }
-        case "reservedRestore":
-            var edited = space; edited.holdsProjects = true; try await remote.server.updateSpace(edited)
-            try await remote.server.updateSpace(space)
-        case "disable", "disableRestore":
-            remote.server.setProjectsEnabled(false)
-            if change == "disableRestore" { remote.server.setProjectsEnabled(true) }
-        case "restart": remote.server.stop(); try remote.server.start()
-        default: Issue.record("Unknown mutation")
+        // A Space edit stages its workspace save on the file queue the page read is gated on, behind that read (FIFO): it can't
+        // commit until the read has been checked and answered, so that read is served, ordered before the edit. Every other
+        // change commits while the read is held, and the read must see it.
+        let prepared = Locked(false), changed = Locked(false)
+        try await remote.server.enqueue { remote.server.stateWritePrepared = { prepared.withValue { $0 = true } } }
+        let mutation = Task {
+            switch change {
+            case "add": try await remote.server.addSpace(other)
+            case "removeOther": try await remote.server.deleteSpace(other.id)
+            case "updateOther": var edited = other; edited.path += "/changed"; try await remote.server.updateSpace(edited)
+            case "addRemoveOther": try await remote.server.addSpace(other); try await remote.server.deleteSpace(other.id)
+            case "noop": try await remote.server.updateSpace(space)
+            case "rename": var edited = space; edited.name = "Renamed"; try await remote.server.updateSpace(edited)
+            case "sidebar": var edited = space; edited.sidebarHidden = true; try await remote.server.updateSpace(edited)
+            case "reorder": try await remote.server.moveSpace(other.id, before: space.id)
+            case "remove", "restore":
+                try await remote.server.deleteSpace(space.id)
+                if change == "restore" { try await remote.server.addSpace(space) }
+            case "path", "pathRestore":
+                var edited = space; edited.path += "/replacement"; try await remote.server.updateSpace(edited)
+                if change == "pathRestore" { try await remote.server.updateSpace(space) }
+            case "hidden", "hiddenRestore":
+                var edited = space; edited.hidden = true; try await remote.server.updateSpace(edited)
+                if change == "hiddenRestore" { try await remote.server.updateSpace(space) }
+            case "reservedRestore":
+                var edited = space; edited.holdsProjects = true; try await remote.server.updateSpace(edited)
+                try await remote.server.updateSpace(space)
+            case "disable", "disableRestore":
+                remote.server.setProjectsEnabled(false)
+                if change == "disableRestore" { remote.server.setProjectsEnabled(true) }
+            case "restart": remote.server.stop(); try remote.server.start()
+            default: Issue.record("Unknown mutation")
+            }
+            changed.withValue { $0 = true }
         }
+        try await eventually("the change committed, or its save waits behind the gated read") {
+            changed.current || (boundary == "page" && prepared.current)
+        }
+        let heldBehindRead = !changed.current
         // Queue barrier also lets the experiment transitions finish before either blocked I/O boundary resumes.
         try await remote.server.enqueue {
             let eligible = Set(remote.server.store.state.spaces.filter { !$0.hidden && !$0.holdsProjects && !$0.holdsDesigns }.map(\.id))
             #expect(Set(remote.server.executionSpaceAuthority.keys) == eligible, "Only current eligible routes keep tokens; no removed-route tombstones accumulate")
         }
         gate.signal()
+        try await mutation.value
         if change == "restart" {
             await #expect(throws: Error.self) { try await raw.frames(until: { if case .projectExecution(70, _) = $0 { return true }; return false }) }
             let tokenURL = remote.host.dir.appendingPathComponent("remote-token")
@@ -90,7 +103,7 @@ struct ProjectExecutorSpaceReadTests {
         }
         let frames = try await raw.frames(until: { if case .error(70, _, _) = $0 { return true }; if case .projectExecution(70, _) = $0 { return true }; return false })
         let last = try #require(frames.last)
-        let unaffected = ["add", "removeOther", "updateOther", "addRemoveOther", "noop", "rename", "sidebar", "reorder"].contains(change)
+        let unaffected = ["add", "removeOther", "updateOther", "addRemoveOther", "noop", "rename", "sidebar", "reorder"].contains(change) || heldBehindRead
         if unaffected {
             guard case .projectExecution(70, let result) = last else { Issue.record("Unrelated/no-op executor mutation refused the original grant: \(last)"); return }
             #expect(result.resultPage == expected, "Exact bytes, digest, completeness, identity and offset must survive")

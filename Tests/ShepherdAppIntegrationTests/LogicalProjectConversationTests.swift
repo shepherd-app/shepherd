@@ -849,9 +849,10 @@ struct LogicalProjectConversationTests {
         for name in ["Not now", "Add to project"] {
             for control in window.controls().filter({ $0.label == name }) {
                 #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty, "\(name) is \(control.frame.size)")
-                // 02-ProjectAddsSpace markup: Not now 71 x 28 and Add to project 105.1 x 28 (label + 10pt each side inside a 1pt line); the
-                // accessibility frame rounds outward to whole points.
-                let board: CGFloat = name == "Not now" ? 71 : 105.1
+                // 02-ProjectAddsSpace markup: the label + 10pt each side inside a 1pt line, 28 tall (71 and 105.1 wide in the board's Geist;
+                // the redesign sets the label in `ui` medium, SF Pro). The accessibility frame rounds outward to whole points.
+                let label = (name as NSString).size(withAttributes: [.font: SHFonts.platform(mono: false, weight: .medium, size: SHTextStyle.ui.size)]).width
+                let board = label + 2 * SHLeadMetrics.sheetButtonSide
                 #expect(abs(control.frame.width - board) < 1 && control.frame.height == 28, "\(name) is \(control.frame.size), board \(board) x 28")
             }
         }
@@ -1545,9 +1546,12 @@ private static func chipsAndLinks() async throws {
         #expect(!window.elements().contains { ($0.label ?? "").lowercased().contains("project_plan") || ($0.label ?? "").hasPrefix("Ran ") },
                 "no activity line stands for the plan call")
         #expect(window.elements().filter { ($0.label ?? "").contains("Building the library") }.count == 1)
-        // Board 08 markup (1x): the card is 447 x 66 (1137, 183.78), each step row 17 tall at 1x, 6 apart, and the live line a 15pt box 16pt
-        // under the card (card bottom 249.78, line 265.78). The same window is measured in both appearances and at the Mac's largest text size,
-        // where rows grow with the text but the card's width, its 12pt padding and the 16pt gap stay.
+        // Board 08 markup (1x): the card is 447 wide (1137, 183.78), its step rows 6 apart inside 12pt padding and a 1pt line, and the live
+        // line a 15pt box 16pt under the card. The board's rows are 17 tall in Geist; the redesign sets them in `ui`, SF Pro, one natural
+        // line each (16 at 1x), so the card is 2 x 16 + 6 + 2 x 13 = 64 tall. The same window is measured in both appearances and at the
+        // Mac's largest text size, where rows grow with the text but the card's width, its 12pt padding and the 16pt gap stay.
+        let row = NSLayoutManager().defaultLineHeight(for: SHFonts.platform(mono: false, weight: .regular, size: SHTextStyle.ui.size)).rounded(.up)
+        let cardHeight = 2 * row + SHLeadMetrics.stepsGap + 2 * (SHLeadMetrics.stepsPadding + SHLeadMetrics.stepsBorder)
         let original = ThemeStore.shared.textScale
         defer { ThemeStore.shared.textScale = original }
         for (dark, scale) in [(true, CGFloat(1)), (false, 1), (true, 1.3), (false, 1.3)] {
@@ -1569,10 +1573,10 @@ private static func chipsAndLinks() async throws {
             #expect(abs(gap - 6) < 0.6 || abs(rows[0].frame.minY - rows[1].frame.maxY - 6) < 0.6, "6pt between rows in \(mode)")
             #expect(abs((card.frame.minY - live.frame.maxY) - 16) < 0.5, "live line \(card.frame.minY - live.frame.maxY) under the card in \(mode); board 16")
             if scale == 1 {
-                #expect(card.frame.height == 66, "Steps card \(card.frame.size) in \(mode), board 447 x 66")
-                #expect(rows.allSatisfy { $0.frame.height == 17 } && live.frame.height == 15, "rows \(rows.map(\.frame.size)) and live line \(live.frame.size) in \(mode), board 17 and 15")
+                #expect(card.frame.height == cardHeight, "Steps card \(card.frame.size) in \(mode), 447 x \(cardHeight)")
+                #expect(rows.allSatisfy { $0.frame.height == row } && live.frame.height == 15, "rows \(rows.map(\.frame.size)) and live line \(live.frame.size) in \(mode), \(row) and 15")
             } else {
-                #expect(card.frame.height > 66, "the card grows with the text: \(card.frame.size) in \(mode)")
+                #expect(card.frame.height > cardHeight, "the card grows with the text: \(card.frame.size) in \(mode)")
             }
         }
     }
@@ -1702,14 +1706,15 @@ private static func chipsAndLinks() async throws {
         #expect(stops.count == 1, "one Stop in the window (the conversation has no turn): \(stops.map(\.description))")
         #expect(ControlPress.undersized(stops, minimum: .desktop).isEmpty, "Stop is \(stops.map(\.frame.size))")
         #expect(!window.controls().contains { $0.label == "Send" && $0.frame.minX > 1100 }, "the worker's empty composer draws no Send")
-        // Board 08 markup, 1600x900 window: Stop 28 x 28 at x 1534, Attach 26 x 26 at x 1143. The card is the ordinary composer's, so its
-        // controls row sits 4pt under the field and 6 over the line (the board drew 9 and 1): 5pt above the board's y 855 and 856.
+        // Board 08 drew Stop 28 x 28 centred at 1548, 864 and Attach 26 x 26 at 1143, 851 in a 1600x900 window. The card is the ordinary
+        // composer's, so it follows that composer as the Mac redesign drew it (SF Pro, its controls row under the field): Stop centred at 1545, 860
+        // and Attach at 1145, 845.
         let origin = try #require(window.elements().first { $0.role == "AXGroup" }?.frame)
         func rect(_ c: Control) -> CGRect { CGRect(x: c.frame.minX - origin.minX, y: origin.maxY - c.frame.maxY, width: c.frame.width, height: c.frame.height) }
         let stopRect = rect(try #require(stops.first))
         let attach = try #require(window.controls().filter { $0.label == "Attach file" }.map(rect).first { $0.minX > 1100 })
-        #expect(stopRect.midX == 1548 && stopRect.midY == 864, "Stop centre \(stopRect.midX), \(stopRect.midY); expected 1548, 864")
-        #expect(attach.minX == 1143 && attach.minY == 851, "Attach at \(attach.origin); expected 1143, 851")
+        #expect(stopRect.midX == 1545 && stopRect.midY == 860, "Stop centre \(stopRect.midX), \(stopRect.midY); expected 1545, 860")
+        #expect(attach.minX == 1145 && attach.minY == 845, "Attach at \(attach.origin); expected 1145, 845")
         try window.press("Stop")
         try await eventuallyOnMain("the worker's turn was aborted") { !store.running }
         #expect(r.app.server.state.projects.first?.paused == false, "a worker's Stop does not pause the project")
@@ -2356,7 +2361,8 @@ private static func chipsAndLinks() async throws {
         let paneRight = window.window.frame.maxX, paneBottom = window.window.frame.minY
         // The resolved footer: its own 16pt inset and 50pt card.
         r.vm.logicalProjectPaneTask = task.id
-        try await eventuallyOnMain("the worker detail opens") { window.layout(); return window.element("Mark resolved") != nil }
+        // The check is drawn for every task, disabled until the page's copy of the Project has it settled and no Project request is in flight.
+        try await eventuallyOnMain("the worker detail opens") { window.layout(); return window.controls().contains { $0.label == "Mark resolved" && $0.isEnabled } }
         try window.press("Mark resolved")
         try await eventuallyOnMain("the resolved footer is drawn") { window.layout(); return window.elements().contains { ($0.value ?? $0.label ?? "") == "This thread is resolved." } }
         // The card has no action now (a resolved task is terminal); its title still sits inside the 50pt card at its leading edge.

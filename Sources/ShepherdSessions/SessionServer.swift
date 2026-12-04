@@ -2810,6 +2810,8 @@ public final class SessionServer: @unchecked Sendable {
         executionConsumed.removeAll()
         projectPlacementReads.removeAll(); projectPlacementAgain.removeAll()
         projectRunStarts.removeAll(); projectRestartWakes.removeAll()
+        // A drain for an update belongs to the run that began it; the host that starts next is not draining.
+        drainingForUpdate = false
         projectPumps.removeAll(); projectPumpAgain.removeAll(); projectPersistenceFailed.removeAll()
         projectInterrupts.removeAll()
         projectInterruptAcknowledged.removeAll()
