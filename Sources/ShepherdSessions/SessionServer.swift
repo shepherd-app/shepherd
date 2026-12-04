@@ -658,7 +658,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 || project.messages.contains { [.queued, .delivering, .unknown].contains($0.phase) }
         }) {
-            return "Pause Project \"\(project.name)\" and resolve pending tasks or deliveries before updating. Projects cannot resume automatically after an update."
+            return "Pause Project \"\(project.name)\" and resolve pending tasks or deliveries before updating. After an update, a Project only wakes its coordinator to review work the update cut off; nothing else resumes on its own."
         }
         if store.state.projectExecutions.contains(where: { $0.phase.active || $0.phase == .unknown }) {
             return "Stop active Project executions before updating. They cannot resume automatically after an update."
