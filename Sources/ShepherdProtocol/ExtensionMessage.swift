@@ -1580,7 +1580,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     /// A `browser` request's answer: text, and for a screenshot an image (`BrowserOutcome`).
     case browserResult(id: Int, text: String, image: BrowserImage?)
     /// `models`: what this owner can run, so a coordinator can choose a task's model (`project_assign`).
-    case projectRuntime(id: Int, project: Project, spaces: [Space] = [], models: [String] = [])
+    /// `designs`: the Project's linked designs as its threads are told of them (names, board counts), sent only when there are some.
+    case projectRuntime(id: Int, project: Project, spaces: [Space] = [], models: [String] = [], designs: [LogicalProjectDesign] = [])
     case projectPublish(id: Int, result: ProjectPublicationResult)
 
     private enum CodingKeys: String, CodingKey {
@@ -1810,7 +1811,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case .projectRuntime:
             self = .projectRuntime(id: try c.decode(Int.self, forKey: .id), project: try c.decode(Project.self, forKey: .project),
                                    spaces: try c.decodeIfPresent([Space].self, forKey: .spaces) ?? [],
-                                   models: try c.decodeIfPresent([String].self, forKey: .models) ?? [])
+                                   models: try c.decodeIfPresent([String].self, forKey: .models) ?? [],
+                                   designs: try c.decodeIfPresent([LogicalProjectDesign].self, forKey: .designs) ?? [])
         case .browserResult:
             self = .browserResult(
                 id: try c.decode(Int.self, forKey: .id),
@@ -2012,10 +2014,11 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             try c.encode(Kind.projectPublish, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(result, forKey: .result)
-        case .projectRuntime(let id, let project, let spaces, let models):
+        case .projectRuntime(let id, let project, let spaces, let models, let designs):
             try c.encode(Kind.projectRuntime, forKey: .type)
             try c.encode(id, forKey: .id); try c.encode(project, forKey: .project); try c.encode(spaces, forKey: .spaces)
             if !models.isEmpty { try c.encode(models, forKey: .models) }
+            if !designs.isEmpty { try c.encode(designs, forKey: .designs) }
         case .browserResult(let id, let text, let image):
             try c.encode(Kind.browserResult, forKey: .type)
             try c.encode(id, forKey: .id)

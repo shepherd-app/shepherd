@@ -86,6 +86,20 @@ public struct ProjectSpaceLink: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// A design on the Project owner's host that the person linked to the Project: its threads may read and edit it with their design
+/// tools, and the coordinator may name it when it assigns work. An ID only, never a path; a design deleted later drops out of
+/// what clients and threads are shown.
+public struct ProjectDesignLink: Codable, Hashable, Sendable, Identifiable {
+    public var designID: DesignID
+    /// Host-assigned milliseconds since 1970.
+    public var linkedAt: Double
+    public var id: DesignID { designID }
+    public init(designID: DesignID, linkedAt: Double) {
+        self.designID = designID
+        self.linkedAt = linkedAt
+    }
+}
+
 /// A logical project on the host storing this record; unrelated to directory configuration.
 public struct Project: Codable, Hashable, Sendable, Identifiable {
     public var id: ProjectID
@@ -111,6 +125,16 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public var settings: LogicalProjectSettings
     public var memory: [ProjectMemory]
     public var linkedSpaces: [ProjectSpaceLink]
+    /// Designs the person linked (Files ▸ Add design…). Older saved state has none.
+    public var linkedDesigns: [ProjectDesignLink] {
+        get { linkedDesignsMark ?? [] }
+        set { linkedDesignsMark = newValue.isEmpty ? nil : newValue }
+    }
+    /// Saved and sent only when non-empty, so a Project without designs reads and writes exactly as before the key existed.
+    private var linkedDesignsMark: [ProjectDesignLink]?
+    /// The design system (a `ds/<namespace>` name) new designs for this Project start in and its threads check screens against.
+    /// Nil: none chosen. Changing it never rewrites a design already drawn.
+    public var designSystem: String?
     public var tasks: [ProjectTask] = []
     /// Retained independently of task follow-ups and execution retry snapshots.
     public var artifacts: [ProjectArtifactReceipt] = []
@@ -153,7 +177,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage
+        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, linkedDesignsMark = "linkedDesigns", designSystem, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -169,6 +193,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         settings = try c.decodeIfPresent(LogicalProjectSettings.self, forKey: .settings) ?? .init()
         memory = try c.decodeIfPresent([ProjectMemory].self, forKey: .memory) ?? []
         linkedSpaces = try c.decodeIfPresent([ProjectSpaceLink].self, forKey: .linkedSpaces) ?? []
+        linkedDesignsMark = try c.decodeIfPresent([ProjectDesignLink].self, forKey: .linkedDesignsMark).flatMap { $0.isEmpty ? nil : $0 }
+        designSystem = try c.decodeIfPresent(String.self, forKey: .designSystem)
         tasks = try c.decodeIfPresent([ProjectTask].self, forKey: .tasks) ?? []
         artifacts = try c.decodeIfPresent([ProjectArtifactReceipt].self, forKey: .artifacts) ?? []
         messages = try c.decodeIfPresent([ProjectMessage].self, forKey: .messages) ?? []
@@ -196,6 +222,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public static let maximumMemoryCount = 64
     public static let maximumMemoryLength = 4_000
     public static let maximumLinkedSpaces = 32
+    public static let maximumLinkedDesigns = 32
+    public static let maximumDesignSystemLength = 64
     public static let maximumEncodedCollectionBytes = 512 * 1024
     /// What of the remembered facts rides along with every new turn and remote assignment (`ProjectExecutionAssignment.memory`'s cap).
     public static let briefMemoryBytes = 8_000
@@ -306,6 +334,13 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         }
         if let level = settings.conversationThinking {
             try require(ThinkingLevel(rawValue: level) != nil, "Reasoning level must be one of " + ThinkingLevel.allCases.map(\.rawValue).joined(separator: ", ") + ".")
+        }
+        try require(linkedDesigns.count <= Self.maximumLinkedDesigns && Set(linkedDesigns.map(\.designID)).count == linkedDesigns.count
+                    && linkedDesigns.allSatisfy { Self.validID($0.designID.rawValue) }, "Invalid or excessive linked designs.")
+        if let system = designSystem {
+            try require(!system.isEmpty && system.count <= Self.maximumDesignSystemLength
+                        && system.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-" || $0 == "_") },
+                        "Invalid design system name.")
         }
         try require((archivedResolvedTaskCount ?? 0) >= 0, "Invalid archived task count.")
         try require(tasks.count <= 64 && Set(tasks.map(\.id)).count == tasks.count

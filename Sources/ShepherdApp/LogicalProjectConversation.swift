@@ -413,6 +413,7 @@ struct ProjectTaskCard: View {
             detail: waiting ? nil : row.group == .working ? vm.workerActivity(row.workerAgentID, home: ref.home) : row.outcomeLine,
             question: waiting ? row.detail : nil,
             files: row.files.map { .init(id: $0.id, name: $0.name) },
+            designs: row.designIDs.map { .init(id: $0.rawValue, name: vm.projectDesignName($0, of: ref.home) ?? "Design") },
             open: { open() },
             openFile: { chip in
                 // The file is the owner's, named by its receipt: it is read through the owner, never looked up on this Mac.
@@ -422,6 +423,7 @@ struct ProjectTaskCard: View {
                 vm.logicalProjectPaneTab = .files
                 vm.logicalProjectPaneFile = (ref, file)
             },
+            openDesign: { chip in vm.openProjectDesign(DesignID(rawValue: chip.id), of: ref) },
             viewThread: waiting ? { open() } : nil)
     }
 

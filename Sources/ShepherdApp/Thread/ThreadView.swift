@@ -779,7 +779,7 @@ struct ThreadView: View {
                     .equatable()
                     .shArrival(arriving, .list, edge: .bottom)
             } else {
-                ProjectUserSegments(segments: segments)
+                ProjectUserSegments(segments: segments, designs: workerStyle?.designs ?? [])
                     .equatable()
                     .shArrival(arriving, .list, edge: .bottom)
             }

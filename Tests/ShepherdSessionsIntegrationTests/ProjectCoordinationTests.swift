@@ -319,7 +319,7 @@ struct ProjectCoordinationTests {
         try await rig.host.server.addSpace(existing)
         let client = try ExtensionClient(path: rig.host.socketPath)
         try client.send(.projectRuntime(id: 90, agentID: coordinator, projectID: project.id, expectedRevision: 0, request: .read))
-        guard case .projectRuntime(90, _, let spaces, _) = try client.readReply() else { throw WireError("Space listing missing") }
+        guard case .projectRuntime(90, _, let spaces, _, _) = try client.readReply() else { throw WireError("Space listing missing") }
         #expect(spaces.contains { $0.id == existing.id })
         #expect(!spaces.contains { $0.hidden })
         let before = try #require(rig.host.server.state.projects.first)

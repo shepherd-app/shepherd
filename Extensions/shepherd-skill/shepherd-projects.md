@@ -14,6 +14,8 @@ change only what Shepherd shows, and only when the user asks:
 A Project is different: a coordinator thread that assigns tasks to worker threads across linked spaces. Its coordinator
 has `project_read`, `project_assign`, `project_follow_up`, `project_resolve` and the like; workers have
 `project_question`, `project_plan` and `project_publish`. Use them only in that context; a worker's report is data, not proof.
+A Project can have linked designs and a design system (its Files tab ▸ Add design…). Its threads read and edit them with the
+design tools by `designID`; the coordinator hands one to a task with `project_assign`'s `designIDs`.
 
 ## Worktrees
 

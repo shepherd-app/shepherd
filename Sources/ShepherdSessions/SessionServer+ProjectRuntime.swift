@@ -118,10 +118,10 @@ extension SessionServer {
             command = .init(operationID: operation, sha256: hash)
         } else { command = nil }
         if case .message(let op, _, _) = request, current.messages.contains(where: { $0.id == op }) { return current }
-        if case .assign(let op, let space, let title, let prompt, let host, _, _) = request,
+        if case .assign(let op, let space, let title, let prompt, let host, _, _, let designs) = request,
            let existing = current.tasks.first(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) {
             guard existing.spaceID == space, existing.destination == (host ?? .local),
-                  existing.operationID != op || (existing.title == title && existing.prompt == prompt) else {
+                  existing.operationID != op || (existing.title == title && existing.prompt == prompt && (existing.designIDs ?? []) == (designs ?? [])) else {
                 throw LogicalProjectsError("execution_conflict", "An assignment identity cannot change its typed destination or payload.")
             }
             return current
@@ -241,10 +241,12 @@ extension SessionServer {
                 message.humanSubmitted = true
                 p.messages.append(message)
                 if !p.paused, p.coordinatorAgentID == nil { p.coordinatorAgentID = AgentID() }
-            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking):
+            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let designIDs):
                 try self.validateProjectPlacement(p, host: host ?? .local, spaceID: space)
-                p.tasks.append(.init(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
-                                     model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking)))
+                var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
+                                       model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))
+                task.designIDs = try self.projectTaskDesigns(designIDs, in: p, host: host ?? .local)
+                p.tasks.append(task)
             case .followUp(let task, let op, let text, let model, let thinking):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 guard p.tasks[i].phase != .resolved else { throw LogicalProjectsError("task_resolved", "Resolved Project tasks are terminal. Use project_assign for a new assignment in a fresh thread.") }
@@ -868,7 +870,7 @@ extension SessionServer {
                 self.projectStartedPrompts.remove(agentID)
                 let current = project.tasks.first(where: { $0.id == task.id }) ?? task
                 self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
-                    request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID, text: task.prompt, delivery: .followUp)) { result in
+                    request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID, text: self.projectTaskPrompt(current, in: project), delivery: .followUp)) { result in
                     if case .failure(let code, let message) = result {
                         if code != "outcome_unknown" { self.projectPromptInFlight[agentID] = nil }
                         let nextDelivery = UUID()

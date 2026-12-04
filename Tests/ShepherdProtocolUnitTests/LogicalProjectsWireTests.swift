@@ -24,7 +24,11 @@ enum LogicalProjectsSamples {
         .linkSpace(projectID: id, expectedRevision: 4, spaceID: space, host: host),
         .unlinkSpace(projectID: id, expectedRevision: 4, spaceID: space, host: host),
         .delete(projectID: id, expectedRevision: 4),
+        .designs(projectID: id),
+        .setDesigns(projectID: id, expectedRevision: 4, designIDs: [design], designSystem: "acme-web"),
+        .setDesigns(projectID: id, expectedRevision: 4, designIDs: [], designSystem: nil),
     ]
+    static let design = DesignID(rawValue: "66666666-6666-4666-8666-666666666666")
 
     private static let project: Project = {
         var project = Project(id: id, name: "Project")
@@ -36,6 +40,11 @@ enum LogicalProjectsSamples {
         .project(project), .deleted(projectID: id),
         .files(.init(projectID: id, path: "reports", entries: [.init(name: "a.txt", relativePath: "reports/a.txt", kind: .file, size: 7, modifiedAt: 1000)], truncated: true)),
         .file(.init(projectID: id, relativePath: "a.txt", mimeType: "text/plain; charset=utf-8", data: Data("hello".utf8))),
+        .designs(.init(projectID: id, revision: 4, designSystem: "acme-web",
+                       linked: [.init(id: design, name: "Checkout widget", boardCount: 3, systemNamespace: "acme-web", lastActiveAt: 1000),
+                                .init(id: DesignID(rawValue: "77777777-7777-4777-8777-777777777777"), name: "Deleted design", lastActiveAt: 900, available: false)],
+                       candidates: [.init(id: design, name: "Checkout widget", lastActiveAt: 1000)],
+                       systems: [.init(namespace: "acme-web", title: "Acme web", colors: 14, components: 9)])),
     ]
 
     static let wireRequests = requests.map { RemoteRequest.logicalProjects(id: 19, request: $0) }
@@ -55,6 +64,32 @@ struct LogicalProjectsWireTests {
         #expect(try JSONDecoder().decode(ProjectRuntimeRequest.self, from: assign) == .assign(operationID: op, spaceID: S.space, title: "Task", prompt: "Work"))
         let remote = ProjectRuntimeRequest.assign(operationID: op, spaceID: S.space, title: "Task", prompt: "Work", host: .remote(hostID: UUID(), bindingID: UUID()))
         #expect(try Wire.roundTrip(remote) == remote)
+        let designed = ProjectRuntimeRequest.assign(operationID: op, spaceID: S.space, title: "Task", prompt: "Work", designIDs: [S.design])
+        #expect(try Wire.roundTrip(designed) == designed)
+    }
+
+    /// A worker's first message shows the coordinator's words; the owner's design block after them is drawn as cards.
+    @Test func theHandoffBlockLeavesTheCoordinatorsWords() {
+        let sent = "Build the widget.\n\n" + ProjectDesignHandoff.marker + "\n- designID x: \"Checkout widget\""
+        #expect(ProjectDesignHandoff.prose(sent) == "Build the widget.")
+        #expect(ProjectDesignHandoff.prose("Mention " + ProjectDesignHandoff.marker + " inline") == "Mention " + ProjectDesignHandoff.marker + " inline")
+    }
+
+    /// A Project without designs writes exactly as before the keys existed; one with them reads back whole, and older state reads none.
+    @Test func linkedDesignsAndTheDesignSystemAreSavedOnlyWhenSet() throws {
+        var project = Project(id: S.id, name: "Project")
+        let plain = String(decoding: try JSONEncoder().encode(project), as: UTF8.self)
+        #expect(!plain.contains("linkedDesigns") && !plain.contains("designSystem"))
+        project.linkedDesigns = [ProjectDesignLink(designID: S.design, linkedAt: 1000)]
+        project.designSystem = "acme-web"
+        let decoded = try Wire.roundTrip(project)
+        #expect(decoded.linkedDesigns == project.linkedDesigns && decoded.designSystem == "acme-web")
+        try decoded.validate()
+        project.designSystem = "../etc"
+        #expect(throws: ProjectValidationError.self) { try project.validate() }
+        project.designSystem = nil
+        project.linkedDesigns += project.linkedDesigns
+        #expect(throws: ProjectValidationError.self) { try project.validate() }
     }
 
     @Test(arguments: S.wireRequests)
@@ -67,7 +102,7 @@ struct LogicalProjectsWireTests {
         }
         switch request {
         case .list: #expect(request.projectID == nil)
-        case .get, .create, .files, .read: #expect(request.projectID == S.id && request.expectedRevision == nil)
+        case .get, .create, .files, .read, .designs: #expect(request.projectID == S.id && request.expectedRevision == nil)
         case .automation: #expect(request.projectID == S.id && request.expectedRevision == 7)
         default: #expect(request.projectID == S.id && request.expectedRevision == 4)
         }

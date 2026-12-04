@@ -48,6 +48,9 @@ extension EnvironmentValues {
     /// Set around a Project coordinator's transcript: the owner's own worker-event deliveries (`ProjectWakeups.operations`), which
     /// are the coordinator's input, not the person's words, and are never drawn.
     @Entry var projectWakeups: Set<UUID> = []
+    /// Set around a Project worker's transcript: the operations that carried the coordinator's assignment, whose design block is
+    /// drawn as cards above the transcript rather than as text.
+    @Entry var projectAssignments: Set<UUID> = []
 }
 
 /// Ages as the Mac's pane says them: "29m", "2h", "3d".

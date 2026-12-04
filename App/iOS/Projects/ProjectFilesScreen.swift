@@ -25,6 +25,11 @@ struct ProjectFilesScreen: View {
 
     var body: some View {
         List {
+            // The design system and linked designs head the Files root, where the owner serves them (Projects · Designs).
+            if path.isEmpty, projects.canLinkDesigns(ref) {
+                ProjectDesignSections(ref: ref)
+            }
+            Section {
             if let problem {
                 Text(problem).font(.sh(.caption)).foregroundStyle(Color.sh.failed)
             } else if let listing {
@@ -53,6 +58,10 @@ struct ProjectFilesScreen: View {
                 }
             } else {
                 SHBusyLabel("Loading…").frame(maxWidth: .infinity)
+            }
+            } header: {
+                // Named only under the design sections; alone, the screen's title says it.
+                if path.isEmpty, projects.canLinkDesigns(ref) { Text("Files") }
             }
             if let preview { Section { previewView(preview) } }
         }

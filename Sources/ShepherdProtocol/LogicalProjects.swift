@@ -8,6 +8,8 @@ extension RemoteProtocol {
     public static let logicalProjectAutomationsCapability = Capability.logicalProjectAutomations.rawValue
     /// Archive and Unarchive (`setArchived`): a host without it keeps its Projects unarchivable, so a client offers neither.
     public static let logicalProjectArchiveCapability = Capability.logicalProjectArchive.rawValue
+    /// A Project's design system and linked designs (`designs`, `setDesigns`): a host without it offers neither, so a client hides them.
+    public static let logicalProjectDesignsCapability = Capability.logicalProjectDesigns.rawValue
 }
 
 /// All IDs and revisions are scoped to the host receiving this request. Create's supplied ID
@@ -32,6 +34,11 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
     case delete(projectID: ProjectID, expectedRevision: UInt64)
     /// Settings only: no scheduling or implicit run when enabled, linked, or resumed.
     case automation(projectID: ProjectID, expectedRevision: UInt64, automationID: AutomationID, action: ProjectAutomationAction)
+    /// The Project's linked designs and design system as the owner sees them now, with the designs and systems the Add sheet offers.
+    case designs(projectID: ProjectID)
+    /// Replaces the linked designs and the design system in one revision-fenced change (the Add sheet's one submit). Designs
+    /// keep their first link time; each must exist on the owner and not be a system build. A nil system clears it.
+    case setDesigns(projectID: ProjectID, expectedRevision: UInt64, designIDs: [DesignID], designSystem: String?)
 
     public var requiresProjectFiles: Bool {
         switch self { case .files, .read: true; default: false }
@@ -47,23 +54,28 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
         return false
     }
 
+    public var requiresProjectDesigns: Bool {
+        switch self { case .designs, .setDesigns: true; default: false }
+    }
+
     public var projectID: ProjectID? {
         switch self {
         case .list: nil
         case .files(let id, _), .read(let id, _), .get(let id), .create(let id, _, _, _), .edit(let id, _, _, _),
              .settings(let id, _, _), .setPaused(let id, _, _), .setArchived(let id, _, _), .addMemory(let id, _, _, _, _),
              .forgetMemory(let id, _, _), .linkSpace(let id, _, _, _), .unlinkSpace(let id, _, _, _),
-             .delete(let id, _), .automation(let id, _, _, _): id
+             .delete(let id, _), .automation(let id, _, _, _), .designs(let id), .setDesigns(let id, _, _, _): id
         }
     }
 
     public var expectedRevision: UInt64? {
         switch self {
-        case .list, .get, .create, .files, .read: nil
+        case .list, .get, .create, .files, .read, .designs: nil
         case .edit(_, let revision, _, _), .settings(_, let revision, _),
              .setPaused(_, let revision, _), .setArchived(_, let revision, _), .addMemory(_, let revision, _, _, _),
              .forgetMemory(_, let revision, _), .linkSpace(_, let revision, _, _),
-             .unlinkSpace(_, let revision, _, _), .delete(_, let revision), .automation(_, let revision, _, _): revision
+             .unlinkSpace(_, let revision, _, _), .delete(_, let revision), .automation(_, let revision, _, _),
+             .setDesigns(_, let revision, _, _): revision
         }
     }
 }
@@ -85,6 +97,51 @@ public enum LogicalProjectsResult: Codable, Hashable, Sendable {
     case file(LogicalProjectFile)
     /// The project-owned directory is retained; no recursive artifact deletion is defined yet.
     case deleted(projectID: ProjectID)
+    case designs(LogicalProjectDesigns)
+}
+
+/// One design as a Project's Files tab and Add sheet show it. `available` false: linked, but gone from the owner since.
+public struct LogicalProjectDesign: Codable, Hashable, Sendable, Identifiable {
+    public var id: DesignID
+    public var name: String
+    public var boardCount: Int?
+    public var systemNamespace: String?
+    /// Milliseconds since 1970.
+    public var lastActiveAt: Double
+    public var available: Bool
+    public init(id: DesignID, name: String, boardCount: Int? = nil, systemNamespace: String? = nil, lastActiveAt: Double, available: Bool = true) {
+        self.id = id; self.name = name; self.boardCount = boardCount
+        self.systemNamespace = systemNamespace; self.lastActiveAt = lastActiveAt; self.available = available
+    }
+}
+
+/// A design system a Project can draw in.
+public struct LogicalProjectDesignSystem: Codable, Hashable, Sendable, Identifiable {
+    public var namespace: String
+    public var title: String
+    public var colors: Int
+    public var components: Int
+    public var id: String { namespace }
+    public init(namespace: String, title: String, colors: Int = 0, components: Int = 0) {
+        self.namespace = namespace; self.title = title; self.colors = colors; self.components = components
+    }
+}
+
+/// The owner's answer to `designs`: the Project's revision it read, what is linked, and what the Add sheet offers.
+public struct LogicalProjectDesigns: Codable, Hashable, Sendable {
+    public var projectID: ProjectID
+    public var revision: UInt64
+    public var designSystem: String?
+    /// In link order; one gone from the owner is kept with `available` false.
+    public var linked: [LogicalProjectDesign]
+    /// Every design on the owner a Project may link (system builds excluded), most recently active first.
+    public var candidates: [LogicalProjectDesign]
+    public var systems: [LogicalProjectDesignSystem]
+    public init(projectID: ProjectID, revision: UInt64, designSystem: String?, linked: [LogicalProjectDesign],
+                candidates: [LogicalProjectDesign], systems: [LogicalProjectDesignSystem]) {
+        self.projectID = projectID; self.revision = revision; self.designSystem = designSystem
+        self.linked = linked; self.candidates = candidates; self.systems = systems
+    }
 }
 
 /// A single directory, never a recursive tree. Times are milliseconds since the epoch.
@@ -130,4 +187,16 @@ public struct LogicalProjectsError: Error, CustomStringConvertible, Sendable {
     public var code: String
     public var description: String
     public init(_ code: String, _ message: String) { self.code = code; description = message }
+}
+
+/// How the owner hands a task's designs to its worker: a block after the coordinator's words in the worker's first message, which
+/// a client draws as design cards (from the task's `designIDs`, never from the text) instead of prose.
+public enum ProjectDesignHandoff {
+    public static let marker = "[Designs from the Project]"
+
+    /// The coordinator's own words, without the owner's design block.
+    public static func prose(_ text: String) -> String {
+        guard let range = text.range(of: "\n\n" + marker + "\n", options: .backwards) else { return text }
+        return String(text[..<range.lowerBound])
+    }
 }
