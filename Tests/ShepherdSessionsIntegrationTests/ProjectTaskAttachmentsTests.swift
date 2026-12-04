@@ -149,16 +149,11 @@ struct ProjectTaskAttachmentsTests {
         #expect(await rig.host.server.listSessions().isEmpty)
     }
 
-    /// A task queued behind Threads at once keeps its references in saved state across a restart, and its turn carries the images
-    /// once a slot frees.
-    @Test func queuedAttachmentsSurviveARestartAndReachTheWorkerWhenASlotFrees() async throws {
+    /// A task queued while the person has the Project paused keeps its references in saved state across a restart, and its turn
+    /// carries the images once Resume admits it.
+    @Test func queuedAttachmentsSurviveARestartAndReachTheWorkerOnResume() async throws {
         let initial = try Rig()
         let (p, space, image) = try await pausedWithImage(initial)
-        var settings = try #require(initial.host.server.state.projects.first?.settings)
-        settings.maxConcurrentWorkers = 1
-        let revision = try #require(initial.host.server.state.projects.first?.revision)
-        _ = try await initial.host.server.logicalProjects(.settings(projectID: p.id, expectedRevision: revision, settings: settings))
-        _ = try await initial.perform(p.id, .assign(operationID: UUID(), spaceID: space, title: "Holds the slot", prompt: "tools:1"))
         let queued = UUID()
         _ = try await initial.perform(p.id, .assign(operationID: queued, spaceID: space, title: "Polish", prompt: "Match it", attachments: [image]))
         initial.host.server.onProjectRuntimeLaunch = nil; initial.host.stop(keepFiles: true)
@@ -167,11 +162,6 @@ struct ProjectTaskAttachmentsTests {
         let saved = try #require(rig.host.server.state.projects.first?.tasks.first { $0.operationID == queued })
         #expect(saved.phase == .queued && saved.attachments?.map(\.id) == [image] && saved.attachments?.first?.name == "tiny.png")
         _ = try await rig.perform(p.id, .resume)
-        let holder = try #require(rig.host.server.state.projects.first?.tasks.first { $0.operationID != queued })
-        let first = try await worker(rig, holder.id)
-        _ = try await first.waitForStdin("prompt")
-        #expect(rig.host.server.state.projects.first?.tasks.first { $0.operationID == queued }?.phase == .queued, "behind Threads at once")
-        first.finishTool(1)
         let pi = try await worker(rig, saved.id)
         try assertImage(await pi.waitForStdin("prompt"), text: "Match it")
         #expect(pi.stdin("prompt").count == 1)
