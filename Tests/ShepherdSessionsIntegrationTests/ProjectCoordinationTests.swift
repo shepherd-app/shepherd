@@ -279,7 +279,8 @@ struct ProjectCoordinationTests {
         let snapshot = try await coordinator.snapshot("coordinator settled") { !$0.running && !$0.messages.isEmpty }
         for request in [NativeThreadRequest.retry(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID(), entryID: "irrelevant"),
                         .compact(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID()),
-                        .send(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID(), text: "bypass", delivery: .steer)] {
+                        .send(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID(), text: "bypass", delivery: .steer),
+                        .subagentCommand(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID(), runID: "any", action: .resume)] {
             await #expect(throws: RemoteHostClientError.self) { try await coordinator.request(request) }
         }
         _ = try await rig.perform(p.id, .assign(operationID: UUID(), spaceID: space, title: "Worker", prompt: "slow"))
@@ -289,9 +290,9 @@ struct ProjectCoordinationTests {
         #expect(try await worker.send("manual steer", delivery: .steer, from: working).failureCode == nil)
         let steer = try await worker.waitForStdin("prompt", count: 2)
         #expect(steer["streamingBehavior"] as? String == "steer")
-        await #expect(throws: RemoteHostClientError.self) {
-            try await worker.request(.subagentCommand(expectedSessionID: working.piSessionID, generation: working.generation, operationID: UUID(), runID: "unadmitted", action: .resume))
-        }
+        // A worker's subagent rows work as in any thread: an unlisted run is the only refusal here.
+        let unlisted = try await worker.request(.subagentCommand(expectedSessionID: working.piSessionID, generation: working.generation, operationID: UUID(), runID: "unlisted", action: .resume))
+        #expect(unlisted.failureCode == "unknown_run")
         _ = try await rig.perform(p.id, .pause)
     }
 

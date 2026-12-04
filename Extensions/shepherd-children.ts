@@ -645,8 +645,9 @@ function abortRelays(run) {
 // (shepherd-children-ui.ts); pi passes only `pi`.
 export default function shepherdChildren(pi, timers = { setInterval, clearInterval }, commandEnv = process.env) {
   // Registration is also the codemode boundary: hidden tools can still be called directly.
-  // A Project launch stays restricted through later manual turns in this process.
-  if (process.env.SHEPHERD_PROJECT_CONTEXT || process.env.SHEPHERD_PROJECT_COORDINATOR === "1") return;
+  // A Project coordinator delegates through Project threads, never helpers. A Project worker
+  // starts helpers like any thread; the host scopes them to its activation (authorizeScope).
+  if (process.env.SHEPHERD_PROJECT_COORDINATOR === "1") return;
   if (process.env.SHEPHERD_CHILD === "1") {
     // Cooperative pause at the next model-request boundary. In-flight tools finish normally;
     // the RPC reader remains available for continue/cancel while the context hook waits.
@@ -1329,7 +1330,6 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   let control, controlRetry;
   const queueStarts = new Map();
   async function childStart(frame) {
-    if (projectWorker) throw Error("Subagents are unavailable in Projects.");
     if (typeof frame.requestID !== "string" || !/^[0-9a-f-]{36}$/i.test(frame.requestID)
       || typeof frame.text !== "string" || Buffer.byteLength(frame.text) > 64 * 1024
       || !Array.isArray(frame.images) || frame.images.length > 4) throw Error("Invalid queued subagent request");
@@ -1393,10 +1393,11 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
           if (frame.type === "error") { request.reject(Error(frame.message)); return; }
           if (frame.scope) {
             const key = scopeKey(frame.scope);
-            if (!Number.isFinite(frame.deadline) || closedScopes.has(key)) { request.reject(Error("Project helper admission is closed or has no deadline.")); return; }
+            if ((frame.deadline != null && !Number.isFinite(frame.deadline)) || closedScopes.has(key)) { request.reject(Error("Project helper admission is closed or has an invalid deadline.")); return; }
             // Reuse the host's activation deadline locally too: losing the control socket must
-            // not leave background helpers running beyond their authorized task's bound.
-            if (!scopeTimers.has(key) || frame.deadline < scopeTimers.get(key).deadline) {
+            // not leave background helpers running beyond their authorized task's bound. A local
+            // Project task has no deadline, like any thread's turn.
+            if (frame.deadline != null && (!scopeTimers.has(key) || frame.deadline < scopeTimers.get(key).deadline)) {
               clearTimeout(scopeTimers.get(key)?.timer);
               const expire = () => { void projectChildren({ scope: frame.scope, action: "stop" }).catch(() => {}); };
               if (frame.deadline <= Date.now()) { expire(); request.reject(Error("Project helper activation deadline reached.")); return; }

@@ -189,6 +189,28 @@ struct HostDrainTests {
         try await eventually("the parked host to exit") { exited.current }
     }
 
+    /// A Project worker's helpers are part of its turn: while the worker waits on them, the update waits (up to the cap) but
+    /// new turns elsewhere go on. A helper left running after the worker's turn ends holds nothing open: the host exits and
+    /// the restart stops it with its worker.
+    @Test func aProjectWorkersHelpersNeitherHoldNewTurnsNorKeepTheHostUpAfterTheWorkerSettles() async throws {
+        let (h, pi, piSessionID, threadStatus, worker, workerStatus) = try await Self.threadAndWorker()
+        defer { threadStatus.closeConnection(); workerStatus.closeConnection(); h.stop() }
+        try workerStatus.send(.setAgentChildren(agentID: worker, children: [ChildRun(runID: "r1", label: "reviewer", state: "running")]))
+        try workerStatus.send(.setAgentStatus(agentID: worker, status: .working))
+        try await eventually("the worker to read working") { h.server.state.agents.first { $0.id == worker }?.status == .working }
+        let exited = Locked(false)
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) { exited.withValue { $0 = true } }
+        await drain.begin("bundle version 1002 is now 1008")
+        #expect(try threadStatus.readReply() == .drainingForUpdate)
+        try threadStatus.send(.parkForUpdate(id: 1, agentID: pi.agent.id, piSessionID: piSessionID))
+        #expect(try threadStatus.readReply() == .ok(id: 1), "a new turn goes on while the worker waits on its helper")
+        #expect(!exited.current)
+
+        try workerStatus.send(.setAgentStatus(agentID: worker, status: .idle))
+        try threadStatus.send(.parkForUpdate(id: 2, agentID: pi.agent.id, piSessionID: piSessionID))
+        try await eventually("the host to exit with the helper still running") { exited.current }
+    }
+
     /// A turn already parked when an agent that can't park (here a Project worker; a question works the same) gets busy is let go:
     /// the host can't exit before that agent settles, so holding the turn would only keep it waiting. While parked, its thread
     /// says it waits for the update, not for the model.

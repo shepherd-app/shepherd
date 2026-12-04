@@ -270,7 +270,7 @@ struct ProjectHistoryReviewTests {
         let client = try ExtensionClient(path: rig.host.socketPath); defer { client.closeConnection() }
         try client.send(.helloChildren(agentID: worker, projectScopes: true))
         try client.send(.childScope(id: 17, agentID: worker, sessionID: stale.sessionID, userTimestamp: nil))
-        guard case .error(17, "project_scope", _) = try client.readReply() else { Issue.record("Retired Project activation admitted a child scope"); return }
+        if case .childScope(17, .some, _) = try client.readReply() { Issue.record("Retired Project activation admitted a child scope"); return }
         rig.host.stop(keepFiles: true)
         let restarted = try ProjectRuntimeTests.Rig(dir: rig.host.dir); defer { restarted.stop() }
         #expect(restarted.host.server.state.isProjectWorker(worker))

@@ -240,15 +240,9 @@ struct ProjectPlacementFlowTests {
         try controller.client.send(.helloChildren(agentID: task.workerAgentID, projectScopes: true))
         try controller.client.send(.childScope(id: 910, agentID: task.workerAgentID, sessionID: snapshot.piSessionID,
             userTimestamp: (snapshot.messages + snapshot.provisional).last { $0.role == "user" }?.timestamp))
-        guard case .error(910, "project_scope", _) = try await controller.read() else { Issue.record("Project admitted helpers"); return }
-        // Legacy cleanup regression only; new Project launches cannot admit this controller.
+        guard case .childScope(910, let scope?, _) = try await controller.read() else { Issue.record("Executor worker got no helper scope"); return }
         let executor = r.executor.server
-        let scope = try await executor.enqueue { @Sendable in
-            let scope = try #require(executor.currentProjectChildScope[task.workerAgentID])
-            #expect(!executor.projectChildAdmitted.contains(scope))
-            executor.projectChildAdmitted.insert(scope)
-            return scope
-        }
+        try await executor.enqueue { @Sendable in #expect(executor.projectChildAdmitted.contains(scope)) }
         try await r.perform(.pause)
         guard case .projectChildren(_, scope, .stop, _) = try await controller.read() else { Issue.record("Owner Pause did not reach helper controller"); return }
         controller.client.closeConnection()
@@ -338,7 +332,7 @@ struct ProjectPlacementFlowTests {
         #expect(r.executor.server.state.agents.count == 1)
         let retained = try #require(r.executor.server.state.projectContext(for: task.workerAgentID))
         #expect(retained.id == assignment.key.projectID && retained.tasks.first?.workerAgentID == task.workerAgentID,
-                "Retained membership still supplies the Project launch marker that prevents helper registration")
+                "Retained membership still supplies the Project launch marker")
         #expect(retained.paused && retained.tasks.first?.phase == .settled)
         #expect(retained.goal.isEmpty && retained.memory.isEmpty && retained.settings.instructions.isEmpty)
         #expect(retained.tasks.first?.prompt.isEmpty == true, "Membership must not replay deleted owner instructions")
@@ -351,7 +345,7 @@ struct ProjectPlacementFlowTests {
             #expect(executor.projectChildAdmitted.isEmpty, "Retained launch identity grants no activation authority")
         }
         try extensionClient.send(.childScope(id: 8, agentID: task.workerAgentID, sessionID: "stale", userTimestamp: nil))
-        guard case .error(8, "project_scope", _) = try extensionClient.readReply() else { Issue.record("Deleted owner receipt admitted helpers"); return }
+        if case .childScope(8, .some, _) = try extensionClient.readReply() { Issue.record("Deleted owner receipt admitted helpers"); return }
         let snapshot = try await r.executor.readyThread(task.workerAgentID)
         #expect(!snapshot.running, "Reading retained context never resumes cancelled execution")
         _ = try await r.executor.server.nativeThread(agentID: task.workerAgentID, request: .send(expectedSessionID: snapshot.piSessionID,

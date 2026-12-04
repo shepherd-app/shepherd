@@ -6,10 +6,10 @@ import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
-@Suite("Project tool policy and legacy controller fences", .integrationTimeLimit)
+@Suite("Project helpers and tool policy", .integrationTimeLimit)
 struct ProjectChildrenTests {
-    // Upgrade compatibility only: no production request may create this state anymore.
-    // Seed a previously admitted controller to retain Stop/drain, takeover and epoch regressions.
+    /// Admits helpers the way a worker's children extension does before each start: on its own children connection, for
+    /// the current user turn. The host answers with the activation's scope.
     private func authorize(_ pi: PiAgent, on host: ScratchServer) async throws -> (ExtensionClient, ProjectChildScope) {
         let snapshot = try await pi.snapshot("native Project user turn") {
             let user = ($0.messages + $0.provisional).last { $0.role == "user" }
@@ -20,61 +20,83 @@ struct ProjectChildrenTests {
         try client.send(.childScope(id: 100, agentID: pi.agent.id, sessionID: snapshot.piSessionID,
                                    userTimestamp: (snapshot.messages + snapshot.provisional).last { $0.role == "user" }?.timestamp))
         let reply = try client.readReply()
-        guard case .error(100, "project_scope", _) = reply else { throw WireError("Project admitted helpers: \(reply)") }
-        let scope = try await host.server.enqueue {
-            let scope = try #require(host.server.currentProjectChildScope[pi.agent.id])
-            #expect(!host.server.projectChildAdmitted.contains(scope))
-            host.server.projectChildAdmitted.insert(scope)
-            host.server.projectChildDrained.remove(scope)
-            return scope
+        guard case .childScope(100, let scope?, _) = reply else { throw WireError("Project worker got no helper scope: \(reply)") }
+        try await host.server.enqueue {
+            #expect(host.server.currentProjectChildScope[pi.agent.id] == scope)
+            #expect(host.server.projectChildAdmitted.contains(scope) && !host.server.projectChildDrained.contains(scope))
         }
         #expect(scope.workerAgentID == pi.agent.id && scope.generation == snapshot.generation)
         return (client, scope)
     }
 
-    private func expectDelegationRefused(_ pi: PiAgent) async throws {
+    /// Outside an activation (after it settled, or in a person's own turn) a worker's helpers are its own, as in any thread.
+    private func expectUnscopedHelpers(_ pi: PiAgent) async throws {
         let snapshot = try await pi.ready()
         let client = try ExtensionClient(path: pi.host.socketPath)
         defer { client.closeConnection() }
-        // Even a forged/stale scope request, before controller registration, fails by ownership.
-        try client.send(.childScope(id: 1, agentID: pi.agent.id, sessionID: "stale", userTimestamp: nil))
-        guard case .error(1, "project_scope", _) = try client.readReply() else { throw WireError("Unregistered Project helper admitted") }
         try client.send(.helloChildren(agentID: pi.agent.id, projectScopes: true))
-        try client.send(.childScope(id: 2, agentID: pi.agent.id, sessionID: snapshot.piSessionID,
+        try client.send(.childScope(id: 1, agentID: pi.agent.id, sessionID: snapshot.piSessionID,
                                    userTimestamp: (snapshot.messages + snapshot.provisional).last { $0.role == "user" }?.timestamp))
-        guard case .error(2, "project_scope", _) = try client.readReply() else { throw WireError("Project helper admitted") }
+        guard case .childScope(1, nil, nil) = try client.readReply() else { throw WireError("Worker outside its activation got a Project scope") }
+    }
+
+    /// Peer threads, automations and Fleet would outlive the Project's pause and cancel: still refused for its workers.
+    /// `controller`: the worker's registered children connection, when the test holds one (a second would take its commands).
+    private func expectPeersRefused(_ pi: PiAgent, via controller: ExtensionClient? = nil) throws {
+        let client = try controller ?? ExtensionClient(path: pi.host.socketPath)
+        defer { if controller == nil { client.closeConnection() } }
+        // A scope request on a connection that isn't the worker's children controller fails by ownership.
+        let stranger = try ExtensionClient(path: pi.host.socketPath)
+        defer { stranger.closeConnection() }
+        try stranger.send(.childScope(id: 1, agentID: pi.agent.id, sessionID: "stale", userTimestamp: nil))
+        guard case .error(1, "child_scope", _) = try stranger.readReply() else { throw WireError("Unregistered helper controller admitted") }
+        if controller == nil { try client.send(.helloChildren(agentID: pi.agent.id, projectScopes: true)) }
         try client.send(.spawnAgent(id: 3, agentID: pi.agent.id, cwd: pi.host.dir.path, prompt: "bypass"))
         guard case .error(3, "project_scope", _) = try client.readReply() else { throw WireError("Project peer admitted") }
         try client.send(.createAutomation(id: 4, name: "Bypass", prompt: "loop", cwd: pi.host.dir.path, enabled: true, start: true))
         guard case .error(4, "project_scope", _) = try client.readReply() else { throw WireError("Project automation admitted without speaksFor") }
-        for action in [NativeSubagentAction.resume, .continue, .message] {
-            await #expect(throws: RemoteHostClientError.self) {
-                try await pi.request(.subagentCommand(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation,
-                    operationID: UUID(), runID: "old-child", action: action, text: "continue"))
-            }
-        }
-        try await pi.server.enqueue {
-            #expect(pi.server.projectChildAdmitted.isEmpty, "Refusal never mutates activation admission")
-        }
     }
 
-    @Test func localWorkersCannotDelegateEvenAfterSettlementOrManualTakeover() async throws {
+    /// A worker's helpers are part of its turn: the task settles only once they finish, the person's row controls reach them,
+    /// and once the activation ends the worker's helpers are its own again. The coordinator never gets helpers.
+    @Test func localWorkerHelpersHoldItsTurnOpenAndTheCoordinatorGetsNone() async throws {
         let rig = try ProjectRuntimeTests.Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let coordinatorID = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "hello")).coordinatorAgentID)
+        try await eventually("coordinator prompted") { rig.agents.current[coordinatorID]?.stdin("prompt").count == 1 }
+        let coordinator = try ExtensionClient(path: rig.host.socketPath)
+        defer { coordinator.closeConnection() }
+        try coordinator.send(.helloChildren(agentID: coordinatorID, projectScopes: true))
+        try coordinator.send(.childScope(id: 1, agentID: coordinatorID, sessionID: "any", userTimestamp: nil))
+        guard case .error(1, "project_scope", _) = try coordinator.readReply() else { throw WireError("Coordinator admitted helpers") }
+
         _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Worker", prompt: "tools:1"))
-        try await eventually("worker consumed") { rig.agents.current.values.first?.stdin("prompt").count == 1 }
-        let pi = try #require(rig.agents.current.values.first)
-        try await expectDelegationRefused(pi)
+        try await eventually("worker consumed") { rig.agents.current.values.contains { $0.agent.id != coordinatorID && $0.stdin("prompt").count == 1 } }
+        let pi = try #require(rig.agents.current.values.first { $0.agent.id != coordinatorID })
+        let (controller, scope) = try await authorize(pi, on: rig.host)
+        try expectPeersRefused(pi, via: controller)
+        try controller.send(.setAgentChildren(agentID: pi.agent.id, children: [ChildRun(runID: "reviewer-1", label: "reviewer", state: "running")]))
+        try await eventually("the helper is listed in the worker's thread") { try await pi.thread { $0.subagents.count } == 1 }
+        let snapshot = try await pi.ready()
+        let row = Task { try await pi.request(.subagentCommand(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation,
+                                                               operationID: UUID(), runID: "reviewer-1", action: .message, text: "focus on tests")) }
+        guard case .childCommand(let rowID, "reviewer-1", .message, "focus on tests", _) = try controller.readReply() else { throw WireError("Row control did not reach the worker's helpers") }
+        try controller.send(.childCommandResult(id: rowID, error: nil))
+        _ = try await row.value
+
         pi.finishTool(1)
-        try await eventually("worker settled without helpers") { rig.host.server.state.projects.first?.tasks.first?.phase == .settled }
-        try await expectDelegationRefused(pi)
+        guard case .projectChildren(let drainID, scope, .drain, _) = try controller.readReply() else { throw WireError("Expected helper drain") }
+        #expect(rig.host.server.state.projects.first?.tasks.first?.phase == .running, "The turn waits for its helpers")
+        try controller.send(.childCommandResult(id: drainID, error: nil))
+        try await eventually("worker settled once its helpers finished") { rig.host.server.state.projects.first?.tasks.first?.phase == .settled }
+        try await expectUnscopedHelpers(pi)
         _ = try await pi.send("tools:2 manual", from: pi.ready())
         _ = try await pi.snapshot("manual turn") { $0.running }
-        try await expectDelegationRefused(pi)
-        #expect(pi.stdin("prompt").count == 2, "Manual coding work remains available")
+        try await expectUnscopedHelpers(pi)
+        try expectPeersRefused(pi)
     }
 
-    @Test func executorMembershipRefusesDelegationOfflineAfterSettlementAndManualTakeover() async throws {
+    @Test func executorWorkerHelpersShareItsDeadlineAndPeersStayRefused() async throws {
         let rig = try ProjectExecutionTests.Rig(); defer { rig.stop() }
         let assignment = try await rig.assignment("tools:1")
         let owner = try await rig.remote.typed()
@@ -82,13 +104,21 @@ struct ProjectChildrenTests {
         let pi = try await rig.pi(assignment)
         owner.disconnect()
         #expect(rig.host.server.state.projects.isEmpty, "Executor authority comes from its retained assignment")
-        try await expectDelegationRefused(pi)
+        let (controller, scope) = try await authorize(pi, on: rig.host)
+        #expect(scope.key == assignment.key)
+        let snapshot = try await pi.ready()
+        try controller.send(.childScope(id: 101, agentID: pi.agent.id, sessionID: scope.sessionID,
+                                       userTimestamp: (snapshot.messages + snapshot.provisional).last { $0.role == "user" }?.timestamp))
+        guard case .childScope(101, scope, let deadline?) = try controller.readReply() else { throw WireError("Executor helpers got no deadline") }
+        let receipt = try #require(rig.receipt(assignment))
+        let duration = try await rig.host.server.enqueue { rig.host.server.executionDuration }
+        #expect(deadline == (receipt.admittedAt + duration) * 1000, "Helpers stop at the assignment's own deadline")
+        try expectPeersRefused(pi, via: controller)
         pi.finishTool(1)
-        try await eventually("executor settled without helpers") { rig.receipt(assignment)?.phase == .settled }
-        try await expectDelegationRefused(pi)
-        _ = try await pi.send("tools:2 manual", from: pi.ready())
-        _ = try await pi.snapshot("manual executor turn") { $0.running }
-        try await expectDelegationRefused(pi)
+        guard case .projectChildren(let drainID, scope, .drain, _) = try controller.readReply() else { throw WireError("Expected executor helper drain") }
+        try controller.send(.childCommandResult(id: drainID, error: nil))
+        try await eventually("executor settled after its helpers") { rig.receipt(assignment)?.phase == .settled }
+        try await expectUnscopedHelpers(pi)
     }
 
     @Test func executorManualTurnKeepsMembershipWithoutOldPayloadOrActivationAuthority() async throws {
@@ -107,7 +137,8 @@ struct ProjectChildrenTests {
             $0.running && ($0.messages + $0.provisional).last { $0.role == "user" }?.blocks.contains { $0.text.contains("manual takeover") } == true
         }
         try await eventually("manual takeover invalidates original execution") { rig.receipt(assignment)?.phase == .unknown }
-        try await expectDelegationRefused(pi)
+        try await expectUnscopedHelpers(pi)
+        try expectPeersRefused(pi)
         let context = try #require(rig.host.server.state.projectContext(for: pi.agent.id))
         #expect(context.tasks.first?.phase == .unknown && context.paused)
         #expect(context.settings.instructions.isEmpty && context.memory.isEmpty && context.tasks.first?.prompt.isEmpty == true)
@@ -140,7 +171,7 @@ struct ProjectChildrenTests {
         _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Worker", prompt: "hello"))
         try await eventually("worker settled") { rig.host.server.state.projects.first?.tasks.first?.phase == .settled }
         let pi = try #require(rig.agents.current.values.first)
-        try await expectDelegationRefused(pi)
+        try expectPeersRefused(pi)
         _ = try await rig.perform(project.id, .pause)
         try await eventually("Project interruption finished before deletion") {
             guard let current = rig.host.server.state.projects.first(where: { $0.id == project.id }) else { return false }
@@ -175,7 +206,7 @@ struct ProjectChildrenTests {
         let stranger = try ExtensionClient(path: rig.host.socketPath)
         try stranger.send(.childCommandResult(id: stopID, error: nil))
         try stranger.send(.childScope(id: 101, agentID: pi.agent.id, sessionID: scope.sessionID, userTimestamp: nil))
-        guard case .error(101, "project_scope", _) = try stranger.readReply() else { throw WireError("Unregistered controller accepted") }
+        guard case .error(101, "child_scope", _) = try stranger.readReply() else { throw WireError("Unregistered controller accepted") }
         #expect(pi.stdin("abort").isEmpty)
         try controller.send(.childCommandResult(id: drainID, error: nil))
         // Drain is not the cancellation ACK: Stop still owns the admission/process-exit fence.
@@ -194,7 +225,7 @@ struct ProjectChildrenTests {
         }
         try controller.send(.childScope(id: 102, agentID: pi.agent.id, sessionID: scope.sessionID,
                                        userTimestamp: (manual.messages + manual.provisional).last { $0.role == "user" }?.timestamp))
-        guard case .error(102, "project_scope", _) = try controller.readReply() else { throw WireError("Manual Project turn admitted helpers") }
+        guard case .childScope(102, nil, nil) = try controller.readReply() else { throw WireError("A person's own turn got the old activation's scope") }
     }
 
     @Test(arguments: [false, true])
@@ -453,7 +484,7 @@ struct ProjectChildrenTests {
         let snapshot = try await pi.snapshot("follow-up still running") { $0.running }
         try next.send(.childScope(id: 107, agentID: pi.agent.id, sessionID: nextScope.sessionID,
                                  userTimestamp: (snapshot.messages + snapshot.provisional).last { $0.role == "user" }?.timestamp))
-        guard case .error(107, "project_scope", _) = try next.readReply() else { throw WireError("Follow-up admitted helpers") }
+        guard case .childScope(107, nextScope, _) = try next.readReply() else { throw WireError("Cancelling the old operation closed the follow-up's helpers") }
         try await rig.host.server.enqueue { #expect(rig.host.server.currentProjectChildScope[pi.agent.id] == nextScope) }
         #expect(pi.stdin("abort").isEmpty)
     }
