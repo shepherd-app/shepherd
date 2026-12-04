@@ -721,8 +721,8 @@ extension SessionServer {
         changeRuntimeProject(id, { $0.interruptPending = false })
     }
 
-    /// Once the runtime is served after a restart: each running Project whose local worker turn the restart cut off starts its run
-    /// again, so its coordinator receives the interruption events (durable since start) and can follow up. Nothing else resumes: the
+    /// Once the runtime is served after a restart: each running Project whose local worker turn, or whose coordinator's review of a
+    /// worker event, the restart cut off starts its run again, so its coordinator receives those events (requeued at start). Nothing else resumes: the
     /// worker stays stopped until the coordinator's follow-up, a paused Project stays paused, and a task the restart cut off
     /// `ProjectTask.restartWakeLimit` times in a row wakes no one (its event waits for the person's next message).
     public func wakeProjectsInterruptedByRestart() async {
@@ -1055,6 +1055,8 @@ extension SessionServer {
                 if let i = p.messages.firstIndex(where: { $0.id == operation }) {
                     p.messages[i].phase = .delivered
                     p.messages[i].failureDetail = nil
+                    // Durable until the turn settles, so a restart mid-review redelivers the event.
+                    if p.messages[i].source != nil { p.messages[i].coordinatorTurnOpen = true }
                 }
             }) { p in if !p.paused { self.pumpProject(p.id) } }
         }
@@ -1136,6 +1138,11 @@ extension SessionServer {
         guard let p = store.state.projects.first(where: { $0.coordinatorAgentID == agentID || $0.tasks.contains { $0.workerAgentID == agentID } }) else { return }
         if !retentionRetry, let thread = rpcThread(forAgent: agentID), let task = p.tasks.first(where: { $0.workerAgentID == agentID }),
            !projectChildrenSettled(projectChildScope(p, task: task, thread: thread), thread: thread) { return }
+        if p.coordinatorAgentID == agentID, p.messages.contains(where: { $0.coordinatorTurnOpen == true }) {
+            changeRuntimeProject(p.id, { p in
+                for i in p.messages.indices where p.messages[i].coordinatorTurnOpen == true { p.messages[i].coordinatorTurnOpen = nil }
+            })
+        }
         let op = projectPromptInFlight[agentID], started = projectStartedPrompts.remove(agentID) != nil
         if started { projectPromptInFlight[agentID] = nil }
         guard started, let task = p.tasks.first(where: { $0.workerAgentID == agentID && $0.operationID == op && ($0.phase.occupiesSlot || retentionRetry && $0.phase == .failed) }) else {

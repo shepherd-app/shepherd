@@ -2622,12 +2622,13 @@ public final class SessionServer: @unchecked Sendable {
                         state.projectExecutions[i].outcome = "Executor restarted; no work was resumed or replayed."
                     }
                     for i in state.projects.indices {
+                        var counted = Set<ProjectTaskID>(), requeued = false
                         let staleCoordinator = state.projects[i].coordinatorAgentID.map { id in
                             !state.agents.contains { $0.id == id }
                         } ?? false
                         // A restart never pauses a Project, and a Project the person paused stays paused. It resumes no work on
-                        // its own except one thing: a running Project whose local worker turn the restart cut off wakes its
-                        // coordinator with that interruption (`wakeProjectsInterruptedByRestart`), so it can follow up.
+                        // its own except one thing: a running Project whose local worker turn, or whose coordinator's review of a
+                        // worker event, the restart cut off wakes its coordinator with that event (`wakeProjectsInterruptedByRestart`).
                         if staleCoordinator || state.projects[i].interruptPending
                             || state.projects[i].tasks.contains(where: { $0.phase.occupiesSlot || $0.pendingAnswer?.phase == .queued || $0.pendingAnswer?.phase == .delivering })
                             || state.projects[i].messages.contains(where: { $0.phase == .delivering }) {
@@ -2645,6 +2646,7 @@ public final class SessionServer: @unchecked Sendable {
                                 state.projects[i].tasks[t].error = "Interrupted when Shepherd quit. Its conversation is as it was; follow up to continue."
                                 let count = (state.projects[i].tasks[t].restartInterruptions ?? 0) + 1
                                 state.projects[i].tasks[t].restartInterruptions = count
+                                counted.insert(state.projects[i].tasks[t].id)
                                 state.projects[i].tasks[t].revision += 1
                                 // The coordinator hears of it like any other stop: a durable, once-only worker event.
                                 let task = state.projects[i].tasks[t]
@@ -2661,8 +2663,37 @@ public final class SessionServer: @unchecked Sendable {
                         for t in state.projects[i].tasks.indices where state.projects[i].tasks[t].pendingAnswer?.phase == .queued || state.projects[i].tasks[t].pendingAnswer?.phase == .delivering {
                             state.projects[i].tasks[t].pendingAnswer?.phase = .unknown
                         }
-                        for m in state.projects[i].messages.indices where state.projects[i].messages[m].phase == .delivering {
-                            state.projects[i].messages[m].phase = .unknown
+                        for m in state.projects[i].messages.indices {
+                            let message = state.projects[i].messages[m]
+                            // A worker event whose coordinator turn the restart cut off (in flight, of unknown outcome, or started and
+                            // unsettled) goes back in the queue under a fresh native delivery, so the coordinator reviews it once more.
+                            // The cut-off delivery stays hidden from the conversation; an event already acted on is spent without a
+                            // turn when it comes up (`projectEventIsSpent`). A person's message is never resent.
+                            guard let source = message.source, message.phase == .delivering || message.phase == .unknown
+                                    || message.phase == .delivered && message.coordinatorTurnOpen == true else {
+                                if message.phase == .delivering { state.projects[i].messages[m].phase = .unknown }
+                                continue
+                            }
+                            if let old = message.nativeDeliveryID { state.projects[i].retiredWakeups.append(old) }
+                            state.projects[i].messages[m].phase = .queued
+                            state.projects[i].messages[m].nativeDeliveryID = UUID()
+                            state.projects[i].messages[m].coordinatorTurnOpen = nil
+                            state.projects[i].messages[m].failureDetail = nil
+                            requeued = true
+                            guard !Self.projectEventIsSpent(message, in: state.projects[i]),
+                                  let t = state.projects[i].tasks.firstIndex(where: { $0.id == source.taskID }) else { continue }
+                            if counted.insert(source.taskID).inserted {
+                                state.projects[i].tasks[t].restartInterruptions = (state.projects[i].tasks[t].restartInterruptions ?? 0) + 1
+                                state.projects[i].tasks[t].revision += 1
+                            }
+                            if !state.projects[i].paused, (state.projects[i].tasks[t].restartInterruptions ?? 0) <= ProjectTask.restartWakeLimit {
+                                restartWakes.insert(state.projects[i].id)
+                            }
+                        }
+                        if requeued {
+                            state.projects[i].revision += 1
+                            let excess = state.projects[i].retiredWakeups.count - 128
+                            if excess > 0 { state.projects[i].retiredWakeups.removeFirst(excess) }
                         }
                     }
                 }
