@@ -807,9 +807,11 @@ extension SessionServer {
         // One durable reservation at a time, and no limit on how many workers run: every queued task whose placement is valid
         // starts. Starts are paced: the next task waits for this Project's last worker launch to finish, because each launch writes
         // the workspace and a burst of them fails those writes. A finished launch pumps again. Otherwise a task stays queued only
-        // while the Project is paused or not running, or its Space or host is unavailable.
+        // while the Project is paused or not running, its Space or host is unavailable, or the host is draining for an update
+        // (a new worker can't park for it, so it would hold the drain open; the next build starts it on the Project's next run).
         while let task = try await enqueue({ () -> ProjectTask? in
-            guard let latest = self.activeProject(id), !latest.tasks.contains(where: { self.projectLaunches.contains($0.workerAgentID) }) else { return nil }
+            guard !self.drainingForUpdate, let latest = self.activeProject(id),
+                  !latest.tasks.contains(where: { self.projectLaunches.contains($0.workerAgentID) }) else { return nil }
             return latest.tasks.first { task in task.phase == .queued && (try? self.validateProjectPlacement(latest, host: task.destination, spaceID: task.spaceID)) != nil }
         }) {
             let defaultModel = task.destination == .local ? nil : await onProjectDefaultModel?()

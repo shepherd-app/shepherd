@@ -670,6 +670,21 @@ struct ProjectRuntimeTests {
         #expect(rig.agents.current.count == 3)
     }
 
+    /// A host draining for an update starts no new Project worker: a worker can't park for the update, so it would hold the drain
+    /// open. The assignment is kept, queued, for the next build.
+    @Test func aDrainingHostStartsNoNewWorkers() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        try await rig.host.server.enqueue { rig.host.server.beginParkingForUpdate() }
+        for i in 0..<3 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "hello")) }
+        // Each assignment pumps the Project's queue; look once those pumps have finished.
+        try await eventually("admission pumps finished") {
+            (try? await rig.host.server.enqueue { rig.host.server.projectPumps.isEmpty && rig.host.server.projectPumpAgain.isEmpty }) == true
+        }
+        #expect(rig.host.server.state.projects.first?.tasks.map(\.phase) == Array(repeating: .queued, count: 3))
+        #expect(rig.agents.current.isEmpty)
+    }
+
     /// Work assigned under an older build's thread limit, or while the person has the Project paused, waits as `queued`. An upgrade is
     /// a restart, which resumes nothing, and the saved limit (here 1) no longer applies: the next run start admits every task at once.
     @Test func queuedWorkWaitsThroughPauseAndRestartThenStartsTogetherDespiteALegacyLimit() async throws {
