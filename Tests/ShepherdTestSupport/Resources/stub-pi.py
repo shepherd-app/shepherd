@@ -590,9 +590,32 @@ def publish_call(call, spec):
             "content": [{"type": "text", "text": json.dumps(body)}], "details": {}, "isError": False}
 
 
+def board_call(spec):
+    """A design chat's real `board_write`: writes `spec["html"]` as board `spec["path"]` of its own design (`SHEPHERD_DESIGN_ID`) over the
+    extension socket as this agent, then places it on the canvas (`spec` x, y, width, height, title). Returns the tool result."""
+    import socket
+    design = os.environ.get("SHEPHERD_DESIGN_ID")
+
+    def request(message):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+            channel.settimeout(15)
+            channel.connect(SCRIPT["socket"] or os.environ["SHEPHERD_SOCKET"])
+            channel.sendall((json.dumps(dict(message, id=1, agentID=os.environ["SHEPHERD_AGENT_ID"], designID=design)) + "\n").encode())
+            return json.loads(channel.makefile("rb").readline())
+
+    written = request({"type": "designWriteBoard", "path": spec["path"], "source": spec["html"]})
+    if written.get("type") != "error":
+        board = {"x": spec.get("x", 0), "y": spec.get("y", 0), "w": spec["width"], "h": spec["height"], "title": spec["title"]}
+        written = request({"type": "designUpdateIndex", "changes": {"boards": {spec["path"]: board}}})
+    error = written.get("type") == "error"
+    text = json.dumps({"error": written.get("code"), "message": written.get("message")}) if error else "Wrote " + spec["path"]
+    return {"toolName": "board_write", "arguments": {"path": spec["path"]}, "content": [{"type": "text", "text": text}],
+            "details": {}, "isError": error}
+
+
 def script_turn(prompt, script):
     """A turn that plays `script` (a list from `project-script.json` in the cwd): {"text": ...} is an assistant reply,
-    {"tool": {"toolName", "content", "details", "isError"?}} a tool call and its result, {"bash": cmd, "output": ...} a bash call, {"publish": {"source", "name", "content"}} (a worker publishing a file through the owner's real publisher), {"owner": {"project_assign": {"title", "prompt"}}} (also `project_resolve` {"title"} and `project_propose_space` {"path"}) the coordinator calling the owner for real,
+    {"tool": {"toolName", "content", "details", "isError"?}} a tool call and its result, {"bash": cmd, "output": ...} a bash call, {"publish": {"source", "name", "content"}} (a worker publishing a file through the owner's real publisher), {"owner": {"project_assign": {"title", "prompt"}}} (also `project_resolve` {"title"}, `project_propose_space` {"path"} and `project_create_design` {"title", "prompt", "operationID"?}) the coordinator calling the owner for real, {"board": {"path", "title", "width", "height", "html", "x"?, "y"?}} a design's chat writing a board of its own design for real,
     {"wait": "<file>", "timeout": s} holds until that file exists, {"ask": {"title", "options"}} (last) leaves a select the worker waits on. The user's own words are the prompt, streamed first as pi does. Everything goes
     through the same events a real turn does, so the host's production projection draws it."""
     # {"startedAgo": seconds} puts the person's message (the assignment) that long ago: a worker that began half an hour back.
@@ -628,6 +651,8 @@ def script_turn(prompt, script):
         if "owner" in item:
             kind, spec = next(iter(item["owner"].items()))
             item = {"tool": owner_call(kind, spec)}
+        if "board" in item:
+            item = {"tool": board_call(item["board"])}
         if "bash" in item:
             name, args, content, details, error = "bash", {"command": item["bash"]}, [{"type": "text", "text": item.get("output", "")}], {}, False
         else:

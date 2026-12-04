@@ -60,20 +60,22 @@ extension LogicalProjectPreviewTests {
         try writeBook(["prompts": [ask: items], "socket": world.scratch.socketPath], to: coordinatorFolder)
         // The design's chat runs in its own folder under the designs folder, so its book is that folder's.
         let designsFolder = try #require(world.server.designs.folder(for: widget.id)).deletingLastPathComponent()
-        try writeBook(["otherwise": [["wait": "release-design", "timeout": 120],
-                                     ["text": "Drew three directions for the partner pricing page in Acme web: A · Cards, B · Table and C · Toggle first, plus a phone version of A."]],
+        // It draws its boards for real (`board_write` through the host), then waits to be released before it sums up.
+        let boards = [("A.dc.html", "A · Cards", "#4f46e5", 0), ("B.dc.html", "B · Table", "#0f766e", 1360), ("C.dc.html", "C · Toggle first", "#b45309", 2720)]
+            .map { path, title, accent, x -> [String: Any] in
+                let board = DesignFixtures.Board(path: path, title: title, width: 1280, height: 800, accent: accent)
+                return ["board": ["path": path, "title": title, "width": 1280, "height": 800, "x": x, "y": 0, "html": DesignFixtures.source(board)]]
+            }
+        try writeBook(["otherwise": boards + [["wait": "release-design", "timeout": 120],
+                                     ["text": "Drew three directions for the partner pricing page in Acme web: A · Cards, B · Table and C · Toggle first."]],
                        "socket": world.scratch.socketPath], to: designsFolder)
 
         #expect(await vm.logicalProjects.sendMessage(ref, text: ask), "\(vm.logicalProjects.failure?.message ?? "no refusal")")
-        try await eventuallyOnMain("the design task is drawing", timeout: .seconds(60)) {
+        try await eventuallyOnMain("the design's chat drew its boards", timeout: .seconds(60)) {
             vm.state.projects.first?.tasks.contains { $0.drawnDesignID == designID && $0.phase == .running } == true
-                && vm.state.designs.first { $0.id == designID }?.agentID != nil
+                && vm.state.designs.first { $0.id == designID }?.boardCount == 3
         }
         let task = try #require(vm.state.projects.first?.tasks.first { $0.drawnDesignID == designID })
-        let boards = [DesignFixtures.Board(path: "A.dc.html", title: "A · Cards", width: 1280, height: 800, accent: "#4f46e5"),
-                      DesignFixtures.Board(path: "B.dc.html", title: "B · Table", width: 1280, height: 800, accent: "#0f766e"),
-                      DesignFixtures.Board(path: "C.dc.html", title: "C · Toggle first", width: 1280, height: 800, accent: "#b45309")]
-        try await DesignFixtures.draw(boards, in: designID, on: world.server)
         await vm.loadDesignThumbnails()
         await vm.loadDesignSystems()
         // The card's picture is drawn before the page opens, so its first frame has it.
