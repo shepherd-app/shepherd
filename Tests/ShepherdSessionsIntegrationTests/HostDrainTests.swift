@@ -217,7 +217,16 @@ struct HostDrainTests {
     @Test func aParkedTurnGoesOnOnceAnAgentThatCannotParkGetsBusy() async throws {
         let (h, pi, piSessionID, threadStatus, worker, workerStatus) = try await Self.threadAndWorker()
         defer { threadStatus.closeConnection(); workerStatus.closeConnection(); h.stop() }
-        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) {}
+        // Another thread still working toward its boundary keeps the host up. Without it the host is quiet from the park until
+        // the worker reports busy, and a drain that sees quiet exits and stops polling: the real host would be gone by then.
+        let other = try await PiAgent.launch(on: h)
+        _ = try await other.send("slow", from: try await other.ready())
+        let otherStatus = try ExtensionClient(path: h.socketPath)
+        defer { otherStatus.closeConnection() }
+        try otherStatus.send(.setAgentStatus(agentID: other.agent.id, status: .working))
+        try await eventually("the other thread to read working") { h.server.state.agents.first { $0.id == other.agent.id }?.status == .working }
+        let exited = Locked(false)
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) { exited.withValue { $0 = true } }
         await drain.begin("bundle version 1002 is now 1008")
         #expect(try threadStatus.readReply() == .drainingForUpdate)
         try threadStatus.send(.parkForUpdate(id: 1, agentID: pi.agent.id, piSessionID: piSessionID))
@@ -228,6 +237,7 @@ struct HostDrainTests {
         #expect(try threadStatus.readReply() == .ok(id: 1), "the park is answered, and the turn goes on")
         _ = try await pi.snapshot("the thread to wait for the model again") { $0.running && !$0.isParked }
         #expect(await h.server.parkedAgents.isEmpty)
+        #expect(!exited.current)
     }
 
     @Test func onlyTheLocalAppMayAskTheHostToDrain() async throws {

@@ -103,16 +103,32 @@ struct ProjectPlacementFlowTests {
         #expect(r.owner.vm.logicalProjectPaneTask == r.project.tasks.first { $0.operationID == draft.id }?.id, "the pane opens the new thread")
     }
 
-    @Test func oneOwnerCountsLocalAndRemoteReservationsAndNeverFallsBackToAnEqualSpaceID() async throws {
+    /// A Project has no thread limit, but its starts are paced: while this Mac's worker is still launching, the remote tasks wait
+    /// their turn, then all three start together on the executor's Space, never the owner's Space with the same ID.
+    @Test func localAndRemoteTasksAllStartInTurnAndNeverFallBackToAnEqualSpaceID() async throws {
         let r = try Rig(); defer { r.stop() }; try await r.start()
+        let launch = try #require(r.owner.server.onProjectRuntimeLaunch)
+        let held = Locked<(@Sendable () -> Void)?>(nil)
+        r.owner.server.onProjectRuntimeLaunch = { request, done in
+            if request.coordinator { launch(request, done) } else { held.withValue { $0 = { launch(request, done) } } }
+        }
         try await r.assign("slow", remote: false)
+        try await eventuallyOnMain("this Mac's worker is launching") { held.current != nil }
         try await r.assign("slow"); try await r.assign("slow"); try await r.assign("hello")
-        try await eventuallyOnMain("three shared slots and queued fourth") {
-            r.project.tasks.filter { $0.phase.occupiesSlot }.count == 3 && r.project.tasks.last?.phase == .queued
+        let server = r.owner.server
+        try await eventuallyAsync("admission pumps finished") {
+            (try? await server.enqueue { @Sendable in server.projectPumps.isEmpty && server.projectPumpAgain.isEmpty }) == true
+        }
+        #expect(r.project.tasks.dropFirst().allSatisfy { $0.phase == .queued }, "the next start waits for the launch before it")
+        #expect(r.executor.server.state.projectExecutions.isEmpty)
+        held.current?()
+        try await eventuallyOnMain("every task started; the quick one settled") {
+            r.project.tasks.first?.phase.occupiesSlot == true && r.project.tasks.last?.phase == .settled
                 && r.executor.server.state.projectExecutions.filter { $0.phase == .sent }.count == 2
         }
+        #expect(!r.project.tasks.contains { $0.phase == .queued })
         #expect(r.owner.server.state.agents.count == 1)
-        #expect(r.executor.server.state.agents.count == 2)
+        #expect(r.executor.server.state.agents.count == 3)
         #expect(r.executor.server.state.projects.isEmpty)
         let remoteTask = try #require(r.project.tasks.first { $0.executionAssignment != nil })
         let assignment = try #require(remoteTask.executionAssignment)
@@ -123,10 +139,10 @@ struct ProjectPlacementFlowTests {
         let client = try #require(r.owner.remoteHosts.connections.first?.browserClient)
         // Losing execute's response is just another immutable-key execute, never another worker.
         _ = try await client.projectExecution(.execute(assignment))
-        #expect(r.executor.server.state.agents.count == 2)
+        #expect(r.executor.server.state.agents.count == 3)
         _ = try await r.executor.server.nativeThread(agentID: remoteTask.workerAgentID,
             request: .abort(expectedSessionID: try #require(receipt.sessionID), generation: try #require(receipt.generation), operationID: UUID()))
-        try await eventuallyOnMain("actual remote settlement releases fourth") { r.project.tasks.last?.phase == .settled }
+        try await eventuallyOnMain("actual remote settlement") { r.project.tasks.first { $0.id == remoteTask.id }?.phase == .settled }
         #expect(r.executor.server.state.agents.count == 3)
         let followed = try #require(r.project.tasks.last)
         try await r.perform(.followUp(taskID: followed.id, operationID: UUID(), text: "hello again"))
@@ -385,11 +401,19 @@ struct ProjectPlacementFlowTests {
         #expect(launch.env["SHEPHERD_PROJECT_CONTEXT"]?.contains("password") == false)
     }
 
-    @Test func ownerRestartReconcilesOfflineResultsWithoutDispatchingTheFourthTask() async throws {
+    /// The owner drains for an update: a task assigned then is kept, queued, for the next build (a new worker can't park for the
+    /// update). The restart reconciles the results the executor finished offline and dispatches nothing until the Project runs again.
+    @Test func ownerRestartReconcilesOfflineResultsWithoutDispatchingTheTaskQueuedWhileDraining() async throws {
         let r = try Rig(); defer { r.stop() }; try await r.start()
         for _ in 0..<3 { try await r.assign("slow") }
-        try await r.assign("hello")
         try await eventuallyOnMain("three remote assignments consumed") { r.project.tasks.filter { $0.executionReceipt?.phase == .sent }.count == 3 }
+        let server = r.owner.server
+        try await server.enqueue { @Sendable in server.beginParkingForUpdate() }
+        try await r.assign("hello")
+        try await eventuallyAsync("admission pumps finished") {
+            (try? await server.enqueue { @Sendable in server.projectPumps.isEmpty && server.projectPumpAgain.isEmpty }) == true
+        }
+        #expect(r.project.tasks.last?.phase == .queued, "a draining host starts no new worker")
         let assignments = r.project.tasks.compactMap(\.executionAssignment)
         r.owner.server.stop()
         for pause in [1, 2] { try Data().write(to: r.executor.dir.appendingPathComponent("continue-\(pause)")) }
@@ -412,7 +436,7 @@ struct ProjectPlacementFlowTests {
         #expect(r.executor.server.state.projectExecutions.count == 4)
     }
 
-    /// The cause of `ownerRestartReconcilesOfflineResultsWithoutDispatchingTheFourthTask` timing out about half the time:
+    /// The cause of `ownerRestartReconcilesOfflineResultsWithoutDispatchingTheTaskQueuedWhileDraining` timing out about half the time:
     /// `refreshProjectHosts` remembered what it sent as `ObjectIdentifier(client)`, and a reconnect's new client is often
     /// allocated at the freed old client's address, so nothing was sent and the new host never learned which Macs the app
     /// reaches. The host forgets them when the app's link drops; every reconnect must tell it again.
