@@ -69,6 +69,7 @@ struct AppDialogs: ViewModifier {
                 // A dismissing sheet writes its last value back; only write while a draft exists, so turning Projects off (which clears it) stays cleared.
                 NewProjectSheet(vm: vm, draft: Binding(get: { vm.newLogicalProject ?? shown }, set: { if vm.newLogicalProject != nil { vm.newLogicalProject = $0 } }),
                                 dismiss: { vm.newLogicalProject = nil })
+                    .dialogSheetFrame()
             }
             .sheet(item: $vm.spacePickerTarget) { target in
                 spacePicker(target)
