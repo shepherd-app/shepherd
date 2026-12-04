@@ -102,7 +102,7 @@ struct LogicalProjectConversationTests {
         expectScenarioCompleted(result)
     }
 
-    @Test func aQueuedMessageStaysInUpNextThroughAPausedRelaunchAndASlowStartAndOnlyTheHandoffMovesIt() async {
+    @Test func aQueuedMessageWaitsInUpNextWhilePausedAndIsSendingThroughASlowStartUntilTheHandoff() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) { await completingScenario { try await Self.upNextUntilHandoff() } }
         if let result, !result.standardErrorContent.isEmpty {
             print(String(decoding: result.standardErrorContent, as: UTF8.self))
@@ -1171,9 +1171,9 @@ private static func chipsAndLinks() async throws {
         try await eventuallyOnMain("the long chip opens its own task") { r.vm.logicalProjectPaneTask == longID }
     }
 
-    /// ControlPress: pause, send while paused, resume. The message the owner accepted is represented in the conversation the whole
-    /// time: in the composer's shared Up next (read-only, Paused) while the owner holds it, then in the transcript once its native
-    /// operation is there. Never a sent-looking bubble while it waits, and never drawn twice.
+    /// ControlPress: the runtime stops the Project, then the person sends, which restarts it. The message the owner accepted is
+    /// represented in the conversation the whole time: with nothing ahead of it, straight in the transcript ("Sending…", then its
+    /// native operation), never in Up next. Never a sent-looking bubble before pi has it, and never drawn twice.
     private static func heldMessages() async throws {
         let r = try await rig()
         defer { r.app.stop() }
@@ -1217,12 +1217,15 @@ private static func chipsAndLinks() async throws {
         try await eventuallyOnMain("Send is offered") { window.layout(); return window.controls().contains { $0.label == "Send" && $0.isEnabled } }
         // The owner offers no queue controls: none of the native stack's are drawn, and no empty options menu.
         let unsupported: Set = ["Queue options", "Steer now", "Send now", "Edit", "Delete", "Back to the queue", "Steer all now", "Send all now"]
-        // Until the native transcript holds its operation it may wait in Up next; then it is the transcript's alone. Each observation
-        // is one place or (for a frame while the two pushes cross) none, never two.
+        // Nothing is queued ahead of it and the coordinator is not mid-turn, so it goes straight into the conversation ("Sending…" until
+        // the native transcript holds its operation, then the transcript's own row): no stop in Up next. Each observation is one
+        // place or (for a frame while the two pushes cross) none, never two.
+        try await eventuallyOnMain("the coordinator is not mid-turn") { !store.running }
         try window.press("Send")
-        var sawTwo = false, sawControls = false, sawPaused = false
+        var sawTwo = false, sawControls = false, sawPaused = false, sawUpNext = false
         try await eventuallyOnMain("restarted and delivered") {
             window.layout()
+            if upNextRows() > 0 { sawUpNext = true }
             if upNextRows() > 0 && bubbles() > 0 { sawTwo = true }
             if window.controls().contains(where: { unsupported.contains($0.label ?? "") }) { sawControls = true }
             if window.elements().contains(where: { $0.label == "Paused" || $0.value == "Paused" }) { sawPaused = true }
@@ -1239,13 +1242,14 @@ private static func chipsAndLinks() async throws {
                 && store.rows.flatMap(\.turn.messages).count { $0.role == "user" && $0.blocks.contains { $0.text == "send me later" } } == 1
         }
         #expect(!sawTwo, "never drawn in both places")
+        #expect(!sawUpNext, "a direct send never stops in Up next")
     }
 
     /// A relaunch with the Project paused: the owner holds a queued message (with an image), one whose delivery was refused and one
     /// that was in flight when the app quit. The queued one is in Up next with its image's name, the refused and lost ones stay in the
-    /// transcript with their own notes. Resume starts the coordinator's pi, which takes a while: the message stays pending in Up next
-    /// all that time. Only the real handoff (the owner's native send, whose pending row the transcript then holds) moves it, and it is
-    /// `.delivering` there until pi starts it. Nothing undelivered is resent.
+    /// transcript with their own notes. Resume starts the coordinator's pi, which takes a while: with nothing ahead of it, the message
+    /// is "Sending…" in the transcript all that time, still queued with the owner. Only the real handoff (the owner's native send, whose
+    /// pending row the transcript then holds) replaces it, and it is `.delivering` there until pi starts it. Nothing undelivered is resent.
     private static func upNextUntilHandoff() async throws {
         AccessibilityNode.enable()
         try StubPi.installAsEngine()
@@ -1304,7 +1308,7 @@ private static func chipsAndLinks() async throws {
         func held() -> [ProjectHeldMessage] {
             let shown = vm.logicalProjects.project(ref)
             let consumed = Set((store.messages + store.pending + store.rows.flatMap(\.turn.messages)).compactMap { $0.operationID })
-            return ProjectHeldMessages.held(messages: shown?.messages ?? [], consumed: consumed)
+            return ProjectHeldMessages.held(messages: shown?.messages ?? [], blocked: store.running || shown?.paused == true, consumed: consumed)
         }
         func labelled(_ text: String, note: String? = nil) -> Int {
             let labels = note.map { [$0, "\(text), \($0)"] } ?? [text]
@@ -1342,13 +1346,20 @@ private static func chipsAndLinks() async throws {
         let (request, done) = try #require(heldLaunch.current)
         launch(request, done)
         func piLaunches() -> [StubPi.Launch] { StubPi.launches().filter { $0.argv.contains(fixture.agent.effectivePiSessionID) } }
+        // Resumed, nothing is ahead of it: it is on its way, drawn once (Up next until the page sees the Resume, then the transcript's
+        // "Sending…"), never as a sent bubble, while the owner still holds it.
         var moved = false
+        func sending() -> Int { labelled(waiting.text, note: "Sending…") }
         try await eventuallyOnMain("the coordinator reaches its gated pi startup") {
             window.layout()
-            if message(waiting.id)?.phase != .queued || labelled(row) != 1 || echoes() != 0 || labelled(waiting.text) != 0 { moved = true }
+            if message(waiting.id)?.phase != .queued || labelled(row) + sending() != 1 || echoes() != 0 || labelled(waiting.text) != 0 { moved = true }
             return !piLaunches().isEmpty
         }
-        #expect(!moved, "while pi starts, the message stays queued and in Up next only")
+        #expect(!moved, "while pi starts, the message stays queued and is drawn once, never as sent")
+        try await eventuallyOnMain("resumed with nothing ahead, it leaves Up next for the transcript") {
+            window.layout(); return labelled(row) == 0 && sending() == 1 && echoes() == 0
+        }
+        #expect(message(waiting.id)?.phase == .queued, "still the owner's until pi serves")
 
         // pi serves: the owner hands the message over. Once the transcript holds the delivery's pending row it is there alone, still
         // `.delivering`: pi has neither accepted nor started it.
@@ -1361,7 +1372,7 @@ private static func chipsAndLinks() async throws {
                     && store.rows.flatMap(\.turn.messages).contains { $0.operationID != nil && $0.operationID == delivery() }
             }
         }
-        try await eventuallyOnMain("Up next gave way to the transcript's echo") { window.layout(); return labelled(row) == 0 && echoes() == 1 }
+        try await eventuallyOnMain("the transcript's echo took over") { window.layout(); return labelled(row) == 0 && sending() == 0 && echoes() == 1 }
         #expect(message(waiting.id)?.phase == .delivering, "a handoff is not a delivery")
         #expect(window.element("Up next, 1 message") == nil)
 

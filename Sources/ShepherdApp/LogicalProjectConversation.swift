@@ -245,7 +245,9 @@ struct ConversationThread: View {
             held: { [store, project, paused = presentation.paused] in
                 // Consumed native operations: the thread's own user messages (saved or pending echoes) name the send that became them.
                 let consumed = Set((store.messages + store.pending + store.rows.flatMap(\.turn.messages)).compactMap { $0.operationID })
-                return ProjectHeldMessages.held(messages: project.messages, paused: paused, consumed: consumed)
+                // The owner hands nothing over while the coordinator is mid-turn or the Project is stopped (by the person or the runtime).
+                return ProjectHeldMessages.held(messages: project.messages, paused: paused, blocked: store.running || project.paused,
+                                                consumed: consumed)
             },
             runtimeOperations: Set(project.messages.filter { $0.source != nil }.flatMap { [$0.id] + [$0.nativeDeliveryID].compactMap { $0 } }
                                    + project.retiredWakeups),
