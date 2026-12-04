@@ -12,8 +12,9 @@ struct ProjectRuntimeTests {
         let host: ScratchServer
         let agents = Locked<[AgentID: PiAgent]>([:])
         let heldWorkerPreparation = Locked<(() -> Void)?>(nil)
-        init(dir: URL? = nil, projectsEnabled: Bool = true, holdWorkerPreparation: Bool = false) throws {
-            host = try ScratchServer(dir: dir)
+        init(dir: URL? = nil, projectsEnabled: Bool = true, holdWorkerPreparation: Bool = false,
+             modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels }) throws {
+            host = try ScratchServer(dir: dir, modelCatalog: modelCatalog)
             host.server.setProjectsEnabled(projectsEnabled)
             let host = host, agents = agents, preparation = heldWorkerPreparation
             host.server.onProjectRuntimeLaunch = { launch, done in

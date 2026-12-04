@@ -38,6 +38,38 @@ extension SessionServer {
         return model
     }
 
+    /// The person's images a coordinator attaches to one task activation, resolved against this Project's own retained conversation:
+    /// each id must name one of its human messages' stored images, within one native send's limits. Their bytes reach only a thread on
+    /// this owner (a remote assignment carries text alone), and only a model the catalog does not list as text-only; either refuses
+    /// here rather than send the turn without the images.
+    func projectAttachments(_ p: Project, ids: [UUID]?, host: ProjectHostReference, model: String?) throws -> [ProjectAttachment]? {
+        guard let ids, !ids.isEmpty else { return nil }
+        guard ids.count <= NativeImage.maxPerSend, Set(ids).count == ids.count else {
+            throw LogicalProjectsError("invalid_attachment", "Attach at most \(NativeImage.maxPerSend) distinct images.")
+        }
+        guard host == .local else {
+            throw LogicalProjectsError("unsupported", "Image attachments reach only threads on the Project's own Mac. Describe the image in the prompt for another host.")
+        }
+        let available = p.conversationAttachments
+        let found = try ids.map { id in
+            guard let attachment = available.first(where: { $0.id == id }) else {
+                throw LogicalProjectsError("no_such_attachment", "\(id.uuidString.lowercased()) is not one of the person's images in this Project's conversation. Use an id from project_read attachments.")
+            }
+            guard attachment.mimeType.hasPrefix("image/"), (0...NativeImage.maxBytes).contains(attachment.byteCount) else {
+                throw LogicalProjectsError("invalid_attachment", "\(id.uuidString.lowercased()) is not an image of at most 2 MiB.")
+            }
+            return attachment
+        }
+        guard found.reduce(0, { $0 + $1.byteCount }) <= NativeImage.maxBytesPerSend else {
+            throw LogicalProjectsError("invalid_attachment", "Attached images exceed 5 MiB together. Attach fewer.")
+        }
+        let listing = modelListing()
+        if let model = model ?? p.settings.threadModel ?? listing.defaultModel, listing.withoutImages?.contains(model) == true {
+            throw LogicalProjectsError("project_model_images", "Model \(model) takes no image input. Name an image-capable model, or describe the images in the prompt.")
+        }
+        return found
+    }
+
     /// A coordinator's per-task thinking level, or nil for the owner's default.
     static func projectTaskThinking(_ level: String?) throws -> String? {
         guard let level = level?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !level.isEmpty else { return nil }

@@ -118,15 +118,16 @@ extension SessionServer {
             command = .init(operationID: operation, sha256: hash)
         } else { command = nil }
         if case .message(let op, _, _) = request, current.messages.contains(where: { $0.id == op }) { return current }
-        if case .assign(let op, let space, let title, let prompt, let host, _, _) = request,
+        if case .assign(let op, let space, let title, let prompt, let host, _, _, let attachments) = request,
            let existing = current.tasks.first(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) {
             guard existing.spaceID == space, existing.destination == (host ?? .local),
-                  existing.operationID != op || (existing.title == title && existing.prompt == prompt) else {
+                  existing.operationID != op || (existing.title == title && existing.prompt == prompt
+                      && (existing.attachments ?? []).map(\.id) == (attachments ?? [])) else {
                 throw LogicalProjectsError("execution_conflict", "An assignment identity cannot change its typed destination or payload.")
             }
             return current
         }
-        if case .followUp(_, let op, _, _, _) = request, current.tasks.contains(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) { return current }
+        if case .followUp(_, let op, _, _, _, _) = request, current.tasks.contains(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) { return current }
         if case .resolve(let task, let op?) = request, current.tasks.contains(where: { $0.id == task && $0.resolutionOperations?.contains(op) == true }) { return current }
         if case .proposeSpace(let op, _, _, _) = request, current.spaceProposals.contains(where: { $0.operationID == op }) { return current }
         if case .recordOutcome(let op, let task, _, _, _) = request, current.tasks.contains(where: { $0.id == task && $0.outcomes?.contains { $0.id == op } == true }) { return current }
@@ -241,11 +242,13 @@ extension SessionServer {
                 message.humanSubmitted = true
                 p.messages.append(message)
                 if !p.paused, p.coordinatorAgentID == nil { p.coordinatorAgentID = AgentID() }
-            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking):
+            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let attachments):
                 try self.validateProjectPlacement(p, host: host ?? .local, spaceID: space)
-                p.tasks.append(.init(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
-                                     model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking)))
-            case .followUp(let task, let op, let text, let model, let thinking):
+                var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
+                                       model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))
+                task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model)
+                p.tasks.append(task)
+            case .followUp(let task, let op, let text, let model, let thinking, let attachments):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 guard p.tasks[i].phase != .resolved else { throw LogicalProjectsError("task_resolved", "Resolved Project tasks are terminal. Use project_assign for a new assignment in a fresh thread.") }
                 guard p.tasks[i].phase == .settled else { throw LogicalProjectsError("conflict", "Follow-up requires a settled turn on its original unresolved assignment; steer active work in its ordinary thread.") }
@@ -257,6 +260,8 @@ extension SessionServer {
                 // A follow-up keeps the task's earlier choice unless the coordinator names a new one.
                 if let model { p.tasks[i].model = try self.projectTaskModel(model) }
                 if let thinking { p.tasks[i].thinking = try Self.projectTaskThinking(thinking) }
+                // Each activation carries only what this call attached; the earlier ones stay in its activation record.
+                p.tasks[i].attachments = try self.projectAttachments(p, ids: attachments, host: p.tasks[i].destination, model: p.tasks[i].model)
                 p.tasks[i].settledAt = nil; p.tasks[i].error = nil; p.tasks[i].question = nil; p.tasks[i].pendingAnswer = nil; p.tasks[i].personAnswers = nil
             case .resolve(let task, let op):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
@@ -377,6 +382,11 @@ extension SessionServer {
         }
     }
 
+    /// What a model sees of attached images: ids and sizes, never bytes or file names (the person's own files stay out of tool output).
+    static func toolAttachments(_ attachments: [ProjectAttachment]) -> [ProjectAttachment] {
+        attachments.map { var attachment = $0; attachment.name = nil; return attachment }
+    }
+
     func runtimeProject(_ id: ProjectID) throws -> Project {
         try requireStarted()
         try requireProjectsEnabled()
@@ -448,9 +458,14 @@ extension SessionServer {
             // memory. Model-facing data is not a replayable execution record.
             result.tasks[i].executionAssignment = nil
             result.tasks[i].executionReceipt?.assignment = nil
+            result.tasks[i].attachments = result.tasks[i].attachments.map(Self.toolAttachments)
         }
         // At most the current consumed human turn, never synthetic messages or chat history.
         let context = result
+        // The coordinator's read lists the person's newest images by id, in conversation order, so it can attach them to a task.
+        if case .read = request, context.coordinatorAgentID == agentID {
+            result.attachments = Self.toolAttachments(Array(context.conversationAttachments.suffix(16)))
+        }
         let human = try await enqueue { self.projectHumanReply(context, coordinator: agentID) }
         switch request {
         case .inspect(let task, _):
@@ -867,8 +882,7 @@ extension SessionServer {
                 }
                 self.projectStartedPrompts.remove(agentID)
                 let current = project.tasks.first(where: { $0.id == task.id }) ?? task
-                self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
-                    request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID, text: task.prompt, delivery: .followUp)) { result in
+                let completed: (NativeThreadResult) -> Void = { result in
                     if case .failure(let code, let message) = result {
                         if code != "outcome_unknown" { self.projectPromptInFlight[agentID] = nil }
                         let nextDelivery = UUID()
@@ -879,6 +893,28 @@ extension SessionServer {
                                 if code == "send_cancelled" { project.tasks[i].nativeDeliveryID = nextDelivery }
                             }
                         }) { p in if p.paused { self.finishProjectInterruption(p.id) } else { self.pumpProject(p.id) } }
+                    }
+                }
+                let send: ([NativeImage]) -> Void = { images in
+                    self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
+                        request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID,
+                                       text: task.prompt, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
+                }
+                guard let attachments = current.attachments, !attachments.isEmpty else { send([]); return }
+                // The attached images ride on the same send as the prompt, read off the queue like the coordinator's own
+                // (`sendProjectMessage`). Unreadable ones fail the turn; it is never sent as text alone.
+                let epoch = self.logicalProjectEpoch, generation = thread.generation, url = self.store.url
+                self.logicalProjectFiles.async {
+                    let loaded = Result { try LogicalProjectDirectory.loadAttachments(id: p.id, attachments: attachments, beside: url) }
+                    self.queue.async {
+                        guard self.logicalProjectEpoch == epoch, self.projectPromptInFlight[agentID] == task.operationID else { return }
+                        guard self.rpcThread(forAgent: agentID) === thread, thread.piSessionID == session, thread.generation == generation else {
+                            completed(.failure(code: "send_cancelled", message: "Project image delivery admission changed before dispatch.")); return
+                        }
+                        guard case .success(let images) = loaded else {
+                            completed(.failure(code: "project_image_unavailable", message: "Attached images are unavailable. Nothing was sent without them.")); return
+                        }
+                        send(images)
                     }
                 }
             }

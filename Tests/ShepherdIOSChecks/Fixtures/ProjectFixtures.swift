@@ -276,7 +276,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                     if case .message(let operationID, _, _) = action {
                         operations.append(operationID)
                         if refuseMessage { refuseMessage = false; return .error(id: id, code: "unknown", message: "The reply did not arrive. Retry explicitly.") }
-                    } else if case .assign(let operation, let space, let title, let prompt, _, _, _) = action {
+                    } else if case .assign(let operation, let space, let title, let prompt, _, _, _, _) = action {
                         records[index].tasks.append(ProjectTask(operationID: operation, spaceID: space,
                                                                  title: title, prompt: prompt, phase: .queued))
                     } else { return .error(id: id, code: "unsupported", message: "No fixture answer for this action.") }

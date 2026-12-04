@@ -137,6 +137,20 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.equal(calls.find(call => call.request.assign).request.assign.thinking, undefined);
     assert.equal(calls.find(call => call.request.followUp).request.followUp.thinking, undefined);
     assert.ok(tools.get('project_assign').parameters.properties.thinking.anyOf.some(level => level.const === 'xhigh'));
+    // Attachments cite the person's images by id; the owner reads the bytes. Omitted or empty, the wire carries none.
+    const image = '6F0B7C7E-1D3A-4F0E-9C1B-2A3B4C5D6E7F';
+    await tools.get('project_assign').execute('image-call', { expectedRevision: 8, spaceID: 'space', title: 'Polish', prompt: 'Match the screenshot', attachments: [image] });
+    await tools.get('project_follow_up').execute('image-follow', { expectedRevision: 8, taskID: 'server-task', text: 'Again', attachments: [image] });
+    await tools.get('project_follow_up').execute('empty-follow', { expectedRevision: 8, taskID: 'server-task', text: 'Again', attachments: [] });
+    assert.deepEqual(calls.findLast(call => call.request.assign).request.assign.attachments, [image]);
+    assert.deepEqual(calls.filter(call => call.request.followUp).slice(-2).map(call => call.request.followUp.attachments), [[image], undefined]);
+    assert.equal(calls.find(call => call.request.assign).request.assign.attachments, undefined);
+    for (const name of ['project_assign', 'project_follow_up']) {
+      const schema = tools.get(name).parameters.properties.attachments;
+      assert.equal(schema.maxItems, 4);
+      assert.ok(!tools.get(name).parameters.required.includes('attachments'));
+      assert.match(schema.description, /project_read attachments/);
+    }
     const proposed = await tools.get('project_propose_space').execute('proposal-call', { expectedRevision: 8, spaceID: 'space' });
     assert.equal(proposed.details.proposalID, 'server-proposal');
     assert.equal(proposed.details.taskID, undefined);
@@ -195,7 +209,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.equal(JSON.parse(unmatched.content[0].text).receiptMatched, false);
     assert.deepEqual(JSON.parse(unmatched.content[0].text).tasks, [], 'no inferred task from an uncorrelated reply');
     const assigns = calls.filter(call => call.request.assign);
-    assert.equal(assigns.length, 4, 'call-123 twice, effort-call, unmatched-call');
+    assert.equal(assigns.length, 5, 'call-123 twice, effort-call, image-call, unmatched-call');
     assert.equal(assigns[0].request.assign.operationID, assigns[1].request.assign.operationID);
     assert.equal(assigns[0].expectedRevision, 8);
     assert.deepEqual(assigns[0].request.assign.host, parameters.host);

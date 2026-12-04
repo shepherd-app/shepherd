@@ -55,6 +55,8 @@ struct ProjectRuntimeWireTests {
                       .message(operationID: operation, text: "", images: [.init(mimeType: "image/png", data: Data([1, 2, 3]))]),
                       .assign(operationID: operation, spaceID: space, title: "Task", prompt: "Assigned"),
                       .followUp(taskID: task, operationID: operation, text: "Follow up"),
+                      .assign(operationID: operation, spaceID: space, title: "Task", prompt: "Match it", attachments: [operation]),
+                      .followUp(taskID: task, operationID: operation, text: "Again", attachments: [operation]),
                       .resolve(taskID: task), .reopen(taskID: task), .pause, .resume,
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .needsChanges),
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .merged, evidence: "PR #12")])
@@ -105,6 +107,30 @@ struct ProjectRuntimeWireTests {
         let message = ProjectMessage(id: Self.operation, text: "", images: [ref])
         #expect(try Wire.roundTrip(message) == message)
         #expect(try Wire.roundTrip(Self.imageRequest) == Self.imageRequest)
+    }
+
+    /// Attachments are additive: an older caller's assign/follow-up decodes as none, and a request without them encodes exactly as
+    /// before, so an operation's retained receipt digest still matches its retry.
+    @Test func attachmentsAreOptionalOnTheWireAndInStoredTasks() throws {
+        let old = Data("{\"assign\":{\"operationID\":\"\(Self.operation)\",\"spaceID\":\"\(Self.space)\",\"title\":\"Task\",\"prompt\":\"Do it\"}}".utf8)
+        let decoded = try JSONDecoder().decode(ProjectRuntimeRequest.self, from: old)
+        #expect(decoded == .assign(operationID: Self.operation, spaceID: Self.space, title: "Task", prompt: "Do it"))
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        #expect(!String(decoding: try encoder.encode(decoded), as: UTF8.self).contains("attachments"))
+        let followUp = ProjectRuntimeRequest.followUp(taskID: Self.task, operationID: Self.operation, text: "Again")
+        #expect(!String(decoding: try encoder.encode(followUp), as: UTF8.self).contains("attachments"))
+        let tool = Data("{\"followUp\":{\"taskID\":\"\(Self.task)\",\"operationID\":\"\(Self.operation)\",\"text\":\"Again\",\"attachments\":[\"\(Self.operation.uuidString.lowercased())\"]}}".utf8)
+        #expect(try JSONDecoder().decode(ProjectRuntimeRequest.self, from: tool)
+            == .followUp(taskID: Self.task, operationID: Self.operation, text: "Again", attachments: [Self.operation]))
+        var task = ProjectTask(operationID: Self.operation, spaceID: Self.space, title: "Task", prompt: "Do it")
+        let legacy = try JSONDecoder().decode(ProjectTask.self, from: try JSONEncoder().encode(task))
+        #expect(legacy.attachments == nil)
+        task.attachments = [.init(messageID: Self.operation, image: .init(id: Self.operation, mimeType: "image/png", name: "shot.png", byteCount: 68))]
+        #expect(try Wire.roundTrip(task) == task)
+        var project = Wire.project(named: "Project")
+        project.tasks = [task]
+        project.attachments = task.attachments
+        #expect(try Wire.roundTrip(project) == project)
     }
 
     @Test func failedMessageDetailSurvivesStateAndOwnerReplyRoundTrips() throws {
