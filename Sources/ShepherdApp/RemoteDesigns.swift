@@ -388,12 +388,15 @@ struct RemoteDesignChatPane: View {
             SHDesignPaneTabs(DesignChatPane.tabs(open: open, tweak: screen.tweak != nil), selection: tab.rawValue) { id in
                 screen.paneTab = DesignPaneTab(rawValue: id) ?? .chat
             }
+            if chat { DesignProjectNote(vm: vm, designID: screen.designID, hostID: agent.hostID) }
             ZStack {
                 RemoteAgentThreadPane(vm: vm, ref: agent, agentName: agentName,
                                       isFocused: chat && vm.remoteFocusedPaneID == threadPaneID, designChat: true,
                                       inspectingRunID: vm.subagentInspector.remoteRuns[agent],
                                       supportsChanges: vm.remoteHosts.allConnections.first { $0.id == agent.hostID }?.supportsChanges == true)
                     .environment(\.designCommentCards, screen.commentCards)
+                    .environment(\.shProjectBrief, vm.designProjectBrief(
+                        vm.remoteHosts.allConnections.first { $0.id == agent.hostID }?.state.designs.first { $0.id == screen.designID }, hostID: agent.hostID))
                     .shComposerSize(.compact)
                     .opacity(chat ? 1 : 0)
                     .allowsHitTesting(chat)

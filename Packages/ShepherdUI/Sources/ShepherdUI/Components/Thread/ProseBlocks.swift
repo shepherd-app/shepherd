@@ -53,6 +53,7 @@ struct SHProseBlockView<Code: SHProseCode>: View, Equatable {
     @Environment(\.shProseSize) private var size
     @Environment(\.shProseHalfLeading) private var halfLeading
     @Environment(\.shProseTaskLinks) private var taskLinks
+    @Environment(\.shProseTaskCard) private var taskCard
     @Environment(\.shThreadLinks) private var threadLinks
     @Environment(\.shProseFileRoot) private var fileRoot
     @Environment(\.shProseFileLinks) private var fileLinks
@@ -77,11 +78,16 @@ struct SHProseBlockView<Code: SHProseCode>: View, Equatable {
                 .padding(.top, nested || voice == .thinking ? 0 : SH.Space.xs)
                 .accessibilityAddTraits(.isHeader)
         case .paragraph(let text):
+            if voice == .reply, !nested, let taskCard, let url = taskLinks?.card(text) {
+                // A paragraph that is only a design the Project made: its card, as the conversation draws it.
+                taskCard(url)
+            } else {
             words.paragraph(text).foregroundStyle(tone).textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 // CSS puts half of a line's leading above and below it; `.lineSpacing` only adds it between lines, so a paragraph
                 // of n lines is n line heights tall here only with it (the ProjectLead boards' `line-height: 1.6`).
                 .padding(.vertical, halfLeading && voice == .reply ? SHProseWords.halfLeadingPad : 0)
+            }
         case .quote(let inner):
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 SHProseBlocks<Code>(blocks: inner, writing: writing, nested: true, depth: depth, voice: voice == .thinking ? .thinking : .quoted)

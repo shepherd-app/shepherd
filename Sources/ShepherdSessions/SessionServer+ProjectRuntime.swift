@@ -46,7 +46,10 @@ extension SessionServer {
 
     /// `byPerson` marks a Pause the person asked for (`LogicalProjectsRequest.setPaused`): their messages then wait for Resume.
     public func projectRuntime(_ id: ProjectID, expectedRevision: UInt64, request: ProjectRuntimeRequest, byPerson: Bool = false) async throws -> Project {
-        try await performProjectRuntime(id, expectedRevision: expectedRevision, request: request, coordinator: nil, byPerson: byPerson)
+        var request = request
+        // Only the owner binds a design to the thread that asked for it; a client's claim is dropped.
+        if case .createDesign(let op, let title, let prompt, .some) = request { request = .createDesign(operationID: op, title: title, prompt: prompt) }
+        return try await performProjectRuntime(id, expectedRevision: expectedRevision, request: request, coordinator: nil, byPerson: byPerson)
     }
 
     func performProjectRuntime(_ id: ProjectID, expectedRevision: UInt64, request: ProjectRuntimeRequest, coordinator: AgentID?,
@@ -127,6 +130,13 @@ extension SessionServer {
             }
             return current
         }
+        if case .createDesign(let op, let title, let prompt, _) = request,
+           let existing = current.tasks.first(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) {
+            guard existing.drawnDesignID == ProjectDesignNaming.designID(op), existing.title == title, existing.prompt == prompt else {
+                throw LogicalProjectsError("execution_conflict", "A design identity cannot change its title or brief.")
+            }
+            return current
+        }
         if case .followUp(_, let op, _, _, _, _) = request, current.tasks.contains(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) { return current }
         if case .resolve(let task, let op?) = request, current.tasks.contains(where: { $0.id == task && $0.resolutionOperations?.contains(op) == true }) { return current }
         if case .proposeSpace(let op, _, _, _) = request, current.spaceProposals.contains(where: { $0.operationID == op }) { return current }
@@ -136,7 +146,7 @@ extension SessionServer {
         // A new thread, a remembered fact or a Space request only adds a record under its own operation identity, so it needs no
         // whole-Project revision: the coordinator's parallel calls in one turn all land instead of all but one going stale.
         let additive: Bool
-        switch request { case .assign, .remember, .proposeSpace, .recordOutcome: additive = true; default: additive = false }
+        switch request { case .assign, .remember, .proposeSpace, .recordOutcome, .createDesign: additive = true; default: additive = false }
         let fence: UInt64? = additive ? nil : expectedRevision
         guard additive || current.revision == expectedRevision else { throw LogicalProjectsError("stale_project", "Refresh the Project before trying again.") }
         if case .conversation = request {
@@ -210,6 +220,11 @@ extension SessionServer {
         }
         let acceptedImages = inputRefs
         let acceptedSpace = approvedSpace
+        var designSpace: SpaceID?
+        if case .createDesign(let op, let title, _, _) = request {
+            designSpace = try await prepareProjectDesign(id, operation: op, title: title, admission: admission)
+        }
+        let preparedDesignSpace = designSpace
         let project: Project
         do { project = try await updateRuntimeProject(id, expectedRevision: fence, expectedEpoch: epoch, revalidate: admission) { p in
             try admission()
@@ -249,11 +264,13 @@ extension SessionServer {
                 task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model)
                 task.designIDs = try self.projectTaskDesigns(designIDs, in: p, host: host ?? .local)
                 p.tasks.append(task)
+            case .createDesign(let op, let title, let prompt, let requestedBy):
+                try self.appendProjectDesignTask(&p, operation: op, title: title, prompt: prompt, requestedBy: requestedBy, space: preparedDesignSpace)
             case .followUp(let task, let op, let text, let model, let thinking, let attachments):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 guard p.tasks[i].phase != .resolved else { throw LogicalProjectsError("task_resolved", "Resolved Project tasks are terminal. Use project_assign for a new assignment in a fresh thread.") }
                 guard p.tasks[i].phase == .settled else { throw LogicalProjectsError("conflict", "Follow-up requires a settled turn on its original unresolved assignment; steer active work in its ordinary thread.") }
-                try self.validateProjectPlacement(p, host: p.tasks[i].destination, spaceID: p.tasks[i].spaceID)
+                try self.validateProjectTaskPlacement(p, p.tasks[i])
                 p.tasks[i].executionAssignment = nil; p.tasks[i].executionReceipt = nil
                 p.tasks[i].previousOperations = (p.tasks[i].previousOperations ?? []) + [p.tasks[i].operationID]
                 p.tasks[i].operationID = op; p.tasks[i].nativeDeliveryID = nil; p.tasks[i].childScopeEpoch = nil
@@ -368,7 +385,7 @@ extension SessionServer {
             if project.paused { self.projectRunStarts[id] = nil; self.interruptProject(id) }
             else {
                 let startsRun: Bool
-                switch request { case .message, .assign, .followUp, .resume: startsRun = true; default: startsRun = false }
+                switch request { case .message, .assign, .followUp, .resume, .createDesign: startsRun = true; default: startsRun = false }
                 if self.projectRunStarts[id] == nil, startsRun,
                    project.coordinatorAgentID.map({ !self.projectLaunches.contains($0) }) ?? true {
                     // A run lasts until the person pauses it (or the app quits): no time or activation limit pauses it.
@@ -398,6 +415,9 @@ extension SessionServer {
 
     func projectTool(agentID: AgentID, projectID: ProjectID, expectedRevision: UInt64, request: ProjectRuntimeRequest,
                      responseGrant admittedGrant: ProjectToolResponseGrant? = nil) async throws -> Project {
+        if case .createDesign(let operation, let title, let prompt, _) = request {
+            return try await projectToolCreateDesign(agentID: agentID, projectID: projectID, operationID: operation, title: title, prompt: prompt)
+        }
         if case .read = request, let execution = try await enqueue({ () throws -> Project? in
             try self.requireProjectsEnabled()
             guard !self.store.state.projects.contains(where: { $0.id == projectID }),
@@ -813,13 +833,13 @@ extension SessionServer {
         while let task = try await enqueue({ () -> ProjectTask? in
             guard !self.drainingForUpdate, let latest = self.activeProject(id),
                   !latest.tasks.contains(where: { self.projectLaunches.contains($0.workerAgentID) }) else { return nil }
-            return latest.tasks.first { task in task.phase == .queued && (try? self.validateProjectPlacement(latest, host: task.destination, spaceID: task.spaceID)) != nil }
+            return latest.tasks.first { task in task.phase == .queued && self.projectTaskPlaceable(latest, task) }
         }) {
             let defaultModel = task.destination == .local ? nil : await onProjectDefaultModel?()
             let reserved = try await updateRuntimeProject(id, expectedEpoch: epoch) { p in
                 guard !p.paused, self.projectRunStarts[id] != nil,
                       let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .queued }) else { throw LogicalProjectsError("project_paused", "Reservation changed.") }
-                try self.validateProjectPlacement(p, host: task.destination, spaceID: task.spaceID)
+                try self.validateProjectTaskPlacement(p, p.tasks[i])
                 if task.destination != .local { p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, defaultModel: defaultModel) }
                 p.tasks[i].phase = .reserved; p.tasks[i].revision += 1
             }
@@ -827,6 +847,12 @@ extension SessionServer {
                 guard self.activeProject(id) != nil else { return }
                 if let assigned = reserved.tasks.first(where: { $0.id == task.id }), let assignment = assigned.executionAssignment {
                     self.requestProjectPlacement(assigned, request: .execute(assignment)); return
+                }
+                if task.drawnDesignID != nil {
+                    // A design task's worker is the design's own chat: started in its folder, in the designs space.
+                    if self.rpcThread(forAgent: task.workerAgentID)?.isServable == true { self.projectRuntimeReady(agentID: task.workerAgentID) }
+                    else if let launch = self.projectDesignLaunch(reserved, task: task) { self.launchProject(launch) }
+                    return
                 }
                 guard let space = self.store.state.spaces.first(where: { $0.id == task.spaceID && !$0.hidden }) else { return }
                 if self.rpcThread(forAgent: task.workerAgentID)?.isServable == true { self.projectRuntimeReady(agentID: task.workerAgentID) }
@@ -883,7 +909,8 @@ extension SessionServer {
             guard let task = p.tasks.first(where: { $0.workerAgentID == agentID && $0.phase == .reserved && $0.executionAssignment == nil }),
                   let thread = rpcThread(forAgent: agentID), thread.isServable, !thread.piBusy, thread.items.isEmpty,
                   projectPromptInFlight[agentID] == nil, let session = thread.piSessionID else { continue }
-            guard p.linkedSpaces.contains(where: { $0.spaceID == task.spaceID && $0.destination == .local }), p.settings.hostPolicy == .anyConnected || p.settings.allowedHosts.contains(.local) else {
+            guard task.drawnDesignID == nil ? p.linkedSpaces.contains(where: { $0.spaceID == task.spaceID && $0.destination == .local }) && (p.settings.hostPolicy == .anyConnected || p.settings.allowedHosts.contains(.local))
+                    : self.projectTaskPlaceable(p, task) else {
                 changeRuntimeProject(p.id, { p in
                     if let i = p.tasks.firstIndex(where: { $0.id == task.id }) { p.tasks[i].phase = .failed; p.tasks[i].error = "Space link or host permission was removed before dispatch." }
                 }) { p in if !p.paused { self.pumpProject(p.id) } }
@@ -891,8 +918,8 @@ extension SessionServer {
             }
             projectPromptInFlight[agentID] = task.operationID
             changeRuntimeProject(p.id, { project in
-                guard !project.paused, project.linkedSpaces.contains(where: { $0.spaceID == task.spaceID && $0.destination == .local }),
-                      project.settings.hostPolicy == .anyConnected || project.settings.allowedHosts.contains(.local),
+                guard !project.paused, task.drawnDesignID != nil || project.linkedSpaces.contains(where: { $0.spaceID == task.spaceID && $0.destination == .local })
+                        && (project.settings.hostPolicy == .anyConnected || project.settings.allowedHosts.contains(.local)),
                       let i = project.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .reserved }) else { throw LogicalProjectsError("project_paused", "Assignment paused.") }
                 project.tasks[i].phase = .running; project.tasks[i].workerSessionID = session; project.tasks[i].revision += 1
             }, failed: { _ in
@@ -923,7 +950,7 @@ extension SessionServer {
                 let send: ([NativeImage]) -> Void = { images in
                     self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
                         request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID,
-                                       text: self.projectTaskPrompt(current, in: project), delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
+                                       text: current.drawnDesignID == nil ? self.projectTaskPrompt(current, in: project) : self.projectDesignTaskPrompt(current, in: project), delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
                 }
                 guard let attachments = current.attachments, !attachments.isEmpty else { send([]); return }
                 // The attached images ride on the same send as the prompt, read off the queue like the coordinator's own

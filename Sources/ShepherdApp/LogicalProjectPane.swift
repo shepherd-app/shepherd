@@ -165,7 +165,7 @@ struct LogicalProjectPane: View {
                                 }
                                 .padding(.top, item.id == shown.first?.id ? 0 : SH.Space.xs)
                             case .row(let row):
-                                ProjectTaskListRow(vm: vm, home: ref.home, row: row)
+                                ProjectTaskListRow(vm: vm, ref: ref, row: row)
                                     .padding(.top, SHLeadMetrics.rowGap)
                             }
                         }
@@ -202,18 +202,28 @@ struct LogicalProjectPane: View {
 /// re-renders this row only. Resolved work is not polled, so its row reads only a store already made: a label never creates one.
 private struct ProjectTaskListRow: View {
     var vm: ShepherdViewModel
-    let home: LogicalProjectHome
+    let ref: LogicalProjectRef
     let row: ProjectTaskRow
+    private var home: LogicalProjectHome { ref.home }
 
     var body: some View {
         let polled = row.group != .resolved
-        let detail = row.group == .working ? row.detail ?? vm.workerActivity(row.workerAgentID, home: home, polled: polled) : row.detail
         let age = row.settledAt.map(LogicalProjectPane.age)
             ?? vm.workerStarted(row.workerAgentID, home: home, polled: polled).map(LogicalProjectPane.age)
-        SHLeadThreadRow(title: row.title, lead: row.lead, detail: detail, tone: row.tone, age: age) {
-            vm.logicalProjectPaneTask = row.id
+        if let design = row.drawnDesignID {
+            // A design the Project made: the design glyph and what it is drawing; it opens on the design screen.
+            let detail = vm.projectDesignTaskDetail(row, record: vm.projectDesignRecord(design, of: home), home: home)
+            SHLeadThreadRow(title: row.title, detail: detail, tone: row.tone, age: age, symbol: "pencil.tip") {
+                vm.openProjectRow(ref, row)
+            }
+            .equatable()
+        } else {
+            let detail = row.group == .working ? row.detail ?? vm.workerActivity(row.workerAgentID, home: home, polled: polled) : row.detail
+            SHLeadThreadRow(title: row.title, lead: row.lead, detail: detail, tone: row.tone, age: age) {
+                vm.logicalProjectPaneTask = row.id
+            }
+            .equatable()
         }
-        .equatable()
     }
 }
 

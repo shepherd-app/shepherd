@@ -13,7 +13,10 @@ public struct SHProseTaskLinks: Equatable, Sendable {
     public struct Link: Equatable, Sendable {
         public let title: String
         public let tone: SHLeadTaskCard.Tone
-        public init(title: String, tone: SHLeadTaskCard.Tone) { self.title = title; self.tone = tone }
+        /// A paragraph that is only this link draws the conversation's card for it (`shProseTaskCard`) instead of a chip: a design
+        /// the Project made (Projects · Designs "2 · Done").
+        public let card: Bool
+        public init(title: String, tone: SHLeadTaskCard.Tone, card: Bool = false) { self.title = title; self.tone = tone; self.card = card }
     }
 
     public static let scheme = "shepherd-project-task"
@@ -27,6 +30,26 @@ public struct SHProseTaskLinks: Equatable, Sendable {
 
     /// The link `url` names, when it resolves in this Project now.
     func link(_ url: URL) -> Link? { url.scheme == Self.scheme ? links[url.absoluteString] : nil }
+
+    /// The one reference `text` is made of (nothing else but white space), as its exact URL; nil for anything else.
+    static func soleReference(_ text: AttributedString) -> String? {
+        var found: URL?
+        for run in text.runs {
+            if let url = run.link {
+                guard url.scheme == scheme, found == nil || found == url else { return nil }
+                found = url
+            } else if !String(text[run.range].characters).allSatisfy(\.isWhitespace) {
+                return nil
+            }
+        }
+        return found?.absoluteString
+    }
+
+    /// The card a paragraph made only of `text`'s reference draws, when that reference resolves to one.
+    func card(_ text: AttributedString) -> String? {
+        guard let url = Self.soleReference(text), links[url]?.card == true else { return nil }
+        return url
+    }
 
     /// `text` with every reference reduced to its plain words.
     static func inert(_ text: AttributedString) -> AttributedString {
@@ -42,4 +65,6 @@ public struct SHProseTaskLinks: Equatable, Sendable {
 extension EnvironmentValues {
     /// nil in every ordinary thread. Set only by a Project's conversation.
     @Entry public var shProseTaskLinks: SHProseTaskLinks? = nil
+    /// Draws the card for a reference whose link asks for one (`SHProseTaskLinks.Link.card`), by its exact URL. nil: chips only.
+    @Entry public var shProseTaskCard: (@MainActor (String) -> AnyView)? = nil
 }

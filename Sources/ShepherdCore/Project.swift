@@ -132,7 +132,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     /// Saved and sent only when non-empty, so a Project without designs reads and writes exactly as before the key existed.
     private var linkedDesignsMark: [ProjectDesignLink]?
     /// The design system (a `ds/<namespace>` name) new designs for this Project start in and its threads check screens against.
-    /// Nil: none chosen. Changing it never rewrites a design already drawn.
+    /// Nil: none chosen. Changing it restyles the designs this Project made (`Design.projectID`), never a design linked from elsewhere.
     public var designSystem: String?
     public var tasks: [ProjectTask] = []
     /// Retained independently of task follow-ups and execution retry snapshots.
@@ -357,6 +357,10 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         for task in tasks {
             try require(Self.validID(task.id.rawValue) && Self.validID(task.workerAgentID.rawValue)
                         && Self.validID(task.spaceID.rawValue) && task.revision > 0, "Invalid task identity or revision.")
+            if let design = task.drawnDesignID {
+                try require(Self.validID(design.rawValue) && task.destination == .local && task.executionAssignment == nil,
+                            "A design task runs only on the Project's own Mac.")
+            }
             if let assignment = task.executionAssignment {
                 try assignment.validate()
                 try require(task.destination != .local && assignment.key.ownerID == ownerID && assignment.key.projectID == id

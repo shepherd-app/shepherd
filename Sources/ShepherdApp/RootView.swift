@@ -387,11 +387,13 @@ struct WorkspaceHeaderView: View {
                 } else if let (_, design) = vm.remoteDesign(drawnBy: remote) {
                     // The host's design: Export draws here from this Mac's synced copy.
                     let ref = RemoteDesignRef(hostID: remote.hostID, designID: design.id)
-                    DesignToolbar(name: design.name, system: design.systemNamespace,
+                    let project = vm.designProject(design, hostID: remote.hostID)
+                    DesignToolbar(name: design.name, section: project.flatMap { vm.logicalProjects.project($0)?.name } ?? "Designs",
+                                  system: design.systemNamespace,
                                   openSystem: design.systemNamespace.map { namespace in
                                       { vm.openRemoteDesignSystem(RemoteSystemRef(hostID: remote.hostID, namespace: namespace)) }
                                   }, leadingInset: leadingInset,
-                                  showSidebar: showSidebar, designs: { vm.openDestination(.designs) },
+                                  showSidebar: showSidebar, designs: { if let project { vm.openLogicalProject(project) } else { vm.openDestination(.designs) } },
                                   screen: vm.remoteDesignScreen(ref),
                                   export: { vm.openRemoteDesignExport(ref) },
                                   menu: vm.designMenu(.remote(ref), context: .toolbar),
@@ -419,10 +421,13 @@ struct WorkspaceHeaderView: View {
                     .id(agent.id)
             } else if let agent = vm.selectedAgent, vm.activeTabID == agent.tabID, let design = vm.design(drawnBy: agent) {
                 let system = design.systemNamespace.flatMap { vm.designSystems.summary($0) }?.namespace
-                DesignToolbar(name: design.name, system: vm.designSystemName(design),
+                let project = vm.designProject(design, hostID: nil)
+                DesignToolbar(name: design.name, section: project.flatMap { vm.logicalProjects.project($0)?.name } ?? "Designs",
+                              system: vm.designSystemName(design),
                               swatches: vm.designSystemSwatches(system, count: 3),
                               openSystem: system.map { namespace in { vm.openDesignSystem(namespace) } }, leadingInset: leadingInset,
-                              showSidebar: showSidebar, designs: { vm.openDestination(.designs) }, screen: vm.designScreen(design.id),
+                              showSidebar: showSidebar, designs: { if let project { vm.openLogicalProject(project) } else { vm.openDestination(.designs) } },
+                              screen: vm.designScreen(design.id),
                               export: { vm.openDesignExport(design.id) },
                               menu: vm.designMenu(.local(design.id), context: .toolbar),
                               perform: { vm.performDesignMenu($0, on: .local(design.id)) },

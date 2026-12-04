@@ -14,7 +14,7 @@ public struct NativeProjectAction: Codable, Hashable, Sendable {
         self.taskID = taskID; self.proposalID = proposalID
     }
 
-    static let toolNames: Set<String> = ["project_assign", "project_follow_up", "project_resolve", "project_propose_space"]
+    static let toolNames: Set<String> = ["project_assign", "project_follow_up", "project_resolve", "project_propose_space", "project_create_design"]
 
     private enum CodingKeys: String, CodingKey { case projectID, revision, operationID, taskID, proposalID }
     public init(from decoder: Decoder) throws {

@@ -13,10 +13,13 @@ public struct ProjectRuntimeLaunch: Sendable {
     /// A `ThinkingLevel` raw value; nil takes the owner's default.
     public var thinking: String?
     public var coordinator: Bool
+    /// A design task's worker: the design's own chat (a design agent, in the designs space, working in the design's folder).
+    public var designID: DesignID?
     public init(projectID: ProjectID, agentID: AgentID, spaceID: SpaceID, cwd: String, name: String, model: String?,
-                thinking: String? = nil, coordinator: Bool) {
+                thinking: String? = nil, coordinator: Bool, designID: DesignID? = nil) {
         self.projectID = projectID; self.agentID = agentID; self.spaceID = spaceID
         self.cwd = cwd; self.name = name; self.model = model; self.thinking = thinking; self.coordinator = coordinator
+        self.designID = designID
     }
 }
 
@@ -32,7 +35,7 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     public var operationID: UUID? {
         switch self {
         case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
-             .recordOutcome(let id, _, _, _, _): id
+             .recordOutcome(let id, _, _, _, _), .createDesign(let id, _, _, _): id
         case .resolve(_, let id): id
         default: nil
         }
@@ -56,6 +59,11 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     /// `designIDs`: designs linked to the Project that the worker builds from or works on; owner-local workers only.
     case assign(operationID: UUID, spaceID: SpaceID, title: String, prompt: String, host: ProjectHostReference? = nil,
                 model: String? = nil, thinking: String? = nil, attachments: [UUID]? = nil, designIDs: [DesignID]? = nil)
+    /// Start a design in the Project's design system, on the owner: a design task whose worker is the new design's own chat, with
+    /// `prompt` as that chat's first message. The design's ID there is `operationID` (`ProjectDesignNaming.designID`); it is linked
+    /// to the Project (Files ▸ Designs, "Made here") and stays in Designs. `requestedBy` is the asking thread's task, which the owner
+    /// binds itself; nil is the coordinator's.
+    case createDesign(operationID: UUID, title: String, prompt: String, requestedBy: ProjectTaskID? = nil)
     /// Continue the original unresolved assignment after its turn settles. Resolved tasks are terminal.
     case followUp(taskID: ProjectTaskID, operationID: UUID, text: String, model: String? = nil, thinking: String? = nil,
                   attachments: [UUID]? = nil)
@@ -95,7 +103,29 @@ public enum ProjectRuntimeTransport: Codable, Hashable, Sendable {
     }
 }
 
+/// A Project design's identity: the design `createDesign` starts is named by its operation, so a retried call, a thread on another
+/// Mac and the owner all name the same design without a round trip.
+public enum ProjectDesignNaming {
+    public static func designID(_ operation: UUID) -> DesignID { DesignID(rawValue: operation.uuidString.lowercased()) }
+    public static let maximumTitleBytes = 200
+    public static let maximumPromptBytes = 16_384
+
+    /// What a design task's chat is told ahead of its brief (whose design it is, the system it draws in), fenced so the chat shows
+    /// only the brief the coordinator or thread wrote (`DesignViewRecord.strippingFence`).
+    public static let briefOpen = "[Shepherd Project design]\n"
+    public static let briefClose = "\n[/Shepherd Project design]\n\n"
+    public static func fencedBrief(_ context: String, brief: String) -> String { briefOpen + context + briefClose + brief }
+    /// `message` without that lead; any other text unchanged.
+    public static func strippingBrief(_ message: String) -> String {
+        guard message.hasPrefix(briefOpen), let end = message.range(of: briefClose) else { return message }
+        return String(message[end.upperBound...])
+    }
+}
+
 public extension RemoteProtocol {
+    /// The owner starts designs for its Projects (`ProjectRuntimeRequest.createDesign`) and its tasks may be design tasks
+    /// (`ProjectTask.drawnDesignID`). Offered with `designsCapability`, while the Design tool is on.
+    static let projectDesignCreateCapability = Capability.projectDesignCreate.rawValue
     static let projectWorkerCapability = Capability.projectWorker.rawValue
     static let projectResultCapability = Capability.projectResult.rawValue
 }

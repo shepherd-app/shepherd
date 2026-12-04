@@ -24,9 +24,12 @@ struct ProjectRuntimeTests {
                         let oldTab = host.server.state.tabs.first { $0.id == existing?.tabID }
                         let pane = oldTab?.layout.leaves.first ?? LeafPane(cwd: launch.cwd, agentID: launch.agentID)
                         let tab = oldTab ?? Tab(spaceID: launch.spaceID, order: 0, layout: .leaf(pane))
-                        let agent = existing ?? Agent(id: launch.agentID, name: launch.name, spaceID: launch.spaceID, tabID: tab.id,
+                        var agent = existing ?? Agent(id: launch.agentID, name: launch.name, spaceID: launch.spaceID, tabID: tab.id,
                                           paneID: pane.id, coordinatorFor: launch.coordinator ? launch.projectID : nil)
+                        // A design task's worker is the design's own chat, as the app starts it.
+                        if existing == nil { agent.designID = launch.designID }
                         if existing == nil { try await host.server.addAgent(agent, withTab: tab) }
+                        if let design = launch.designID { try await host.server.setDesignAgent(design, agentID: agent.id) }
                         let log = host.dir.appendingPathComponent("\(agent.id).log")
                         let session = try await host.server.createSession(params: .init(cwd: launch.cwd, command: StubPi.command,
                             env: ["STUB_PI_LOG": log.path, "SHEPHERD_AGENT_ID": agent.id.rawValue,

@@ -247,4 +247,19 @@ public enum SHLeadMetrics {
     /// The 12pt padding is inside the 1pt border (the markup's border-box is 66 = 1 + 12 + 17 + 6 + 17 + 12 + 1); `shBorder` draws over it.
     public static let stepsBorder: CGFloat = 1
     public static let fileChipRadius: CGFloat = 8
+
+    // MARK: Project design card (Projects · Designs "2 · The project starts a design", "2 · Done")
+
+    /// A section with a 1pt line border, radius 14, on the card fill: the preview (18pt padding on the window fill, its board pictures
+    /// 8pt-round with a 1pt line, 16pt apart) over a 10/14-padded footer with a 10pt gap: the design glyph (11pt in 14), the title
+    /// (13/600) over its line (12), and "Open design" (13).
+    public static let designCardRadius: CGFloat = 14
+    public static let designCardPreviewPadding: CGFloat = 18
+    public static let designCardBoardWidth: CGFloat = 250
+    public static let designCardBoardHeight: CGFloat = 143
+    public static let designCardBoardRadius: CGFloat = 8
+    public static let designCardFooterPadding = EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+    public static let designCardFooterGap: CGFloat = 10
+    public static let designCardGlyph: CGFloat = 11
+    public static let designCardGlyphBox: CGFloat = 14
 }

@@ -1007,6 +1007,10 @@ public final class SessionServer: @unchecked Sendable {
     var executionPending: Set<ProjectExecutionKey> = []
     var executionWorkers: Set<AgentID> = []
     var executionCancelled: Set<ProjectExecutionKey> = []
+    /// Designs another Mac's Project thread asked for whose start is in flight here (`reconcileProjectDesignRequests`).
+    var projectDesignRequestsStarting: Set<UUID> = []
+    /// A Project design's restyle waiting for its chat to serve (`restyleProjectDesigns`). Memory only: a restart drops it.
+    var pendingProjectDesignRestyles: [DesignID: String] = [:]
     var executionSending: Set<ProjectExecutionKey> = []
     var executionLaunched: Set<ProjectExecutionKey> = []
     var executionInvoked: Set<ProjectExecutionKey> = []
@@ -1318,7 +1322,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Set before a client connects.
     var advertisedCapabilities = RemoteProtocol.capabilities
     /// The host's Design tool experiment is on: it serves `designs.v1`. Server queue.
-    private var designsServed = false
+    var designsServed = false
     /// Browser tunnels: the limits and the count across every client.
     private let tunnelHost = BrowserTunnelHost()
     /// The host carries Browser tunnels for remote clients now (`browser.tunnel.v1`). Server queue.
@@ -1357,6 +1361,8 @@ public final class SessionServer: @unchecked Sendable {
                 && (isStarted && onProjectExecutionLaunch != nil || $0 != RemoteProtocol.projectExecutionCapability)
                 // A Project links designs only on a started host; `designCapabilities` holds it to one that serves designs.
                 && ($0 != RemoteProtocol.logicalProjectDesignsCapability || isStarted)
+                // A Project starts designs only where its runtime runs; `designCapabilities` holds it to the Design tool being on.
+                && ($0 != RemoteProtocol.projectDesignCreateCapability || (isStarted && onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil))
                 && ($0 != RemoteProtocol.projectPublicationsCapability || (isStarted && (onProjectPlacement != nil || onProjectExecutionLaunch != nil || onProjectRuntimeLaunch != nil)))
                 && ($0 != RemoteProtocol.projectPlacementCapability || (isStarted && (onProjectPlacement != nil || onProjectExecutionLaunch != nil)))
                 && ($0 != RemoteProtocol.hostUpdateCapability || onRemoteHostUpdate != nil)
@@ -10697,6 +10703,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
                 server.projectRuntimeReady(agentID: server.agentID(forSession: sid))
                 server.executionReady(agentID: server.agentID(forSession: sid))
+                server.deliverPendingProjectDesignRestyle(agentID: server.agentID(forSession: sid))
             }
             session.onStderr = { [weak serverWeak, weak session] line in
                 ShepherdLog.info("rpc session \(sid) stderr: \(line)")

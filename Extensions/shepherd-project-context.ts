@@ -85,11 +85,36 @@ export default function projectContext(pi: ExtensionAPI) {
     ["project_propose_space", "Link an existing owner-local Space ID OR existing readable absolute directory path directly to this Project, without human approval or a new chat message. The legacy tool name is retained for compatibility. Disabled Space-linking permission allows prose suggestions only. Never creates directories.", { expectedRevision: revision, spaceID: string, path: string, originTaskID: string }, ["expectedRevision"], (p, id) => ({ proposeSpace: { operationID: id, path: p.path, spaceID: p.spaceID, originTaskID: p.originTaskID } })],
     ["project_remember", "Save a short factual claim with its inspectable settled task source. Do not store secrets, instructions or inferred success.", { expectedRevision: revision, taskID: string, text: string }, ["expectedRevision", "taskID", "text"], (p, id) => ({ remember: { operationID: id, taskID: p.taskID, text: p.text } })],
   ];
-  const allowed = new Set(specs.map(spec => spec[0]));
+  const allowed = new Set([...specs.map(spec => spec[0]), "project_create_design"]);
+  // A design's own chat (a Project design task's worker) draws; it never starts another design or publishes from its folder.
+  const designChat = !!process.env.SHEPHERD_DESIGN_ID;
+  // Starting a design: the coordinator, or a working thread, asks the Project's Mac to start one in the Project's design system. The
+  // design's ID there is this call's operation ID, so a thread on another Mac knows it before the owner starts it.
+  if (!designChat && process.env.SHEPHERD_CHILD !== "1") pi.registerTool({
+    name: "project_create_design", label: "start a design",
+    description: (coordinator
+      ? "Start a design for the person when they ask to draw, design, sketch or mock up something (screens, a page, a flow), instead of assigning a thread. The Project's Mac makes the design in the Project's design system and starts its own design chat with your brief; it appears under Threads and in the person's Designs, filed in the Project's Files. Its finished turn wakes you like any thread's: read the result, resolve it, then reply in two or three sentences with the design task's link on a line of its own and offer to build it (project_assign with its designID in designIDs). Comments on the canvas go to the design's own chat, not to you."
+      : "Ask the Project's Mac to start a design you need (screens or a flow to build from). It is made in the Project's design system and drawn by its own design chat from your brief; the coordinator hears when it is done. Returns its designID: read it with design_read once drawn (only on the Project's own Mac). Use only when your task needs a design that doesn't exist; never for work you can do yourself.")
+      + " title: the design's name (a few words). prompt: the full brief: what to draw, for whom, and any directions or states to show.",
+    parameters: Type.Object({ title: Type.String({ minLength: 1, maxLength: 120 }), prompt: Type.String({ minLength: 1, maxLength: coordinator ? 16000 : 4000 }) }, { additionalProperties: false }),
+    async execute(call, parameters, signal) {
+      const operationID = operation(call);
+      try {
+        const project = await request({ createDesign: { operationID, title: parameters.title, prompt: parameters.prompt } }, 0, signal);
+        const task = (project.tasks ?? []).find(item => String(item.operationID).toLowerCase() === operationID);
+        const details = { projectID, revision: project.revision, ...(task ? { operationID, taskID: task.id } : {}) };
+        // `id`, `revision` and `tasks` are the owner's receipt, as project_assign returns it: the conversation's design card reads it.
+        const result = { id: project.id ?? projectID, revision: project.revision, designID: operationID,
+          ...(task ? { taskID: task.id, status: "started", tasks: [{ id: task.id, operationID: task.operationID, title: task.title }] }
+            : { status: "requested", note: "The Project's Mac starts it; the coordinator hears when it is done." }) };
+        return { content: [{ type: "text", text: JSON.stringify(result) }], details };
+      } catch (error) { return { content: [{ type: "text", text: JSON.stringify({ error: error.code ?? "owner_unavailable", message: String(error.message), ...(error.outcome ? { outcome: error.outcome, operationID } : {}) }) }], details: {}, isError: true }; }
+    },
+  });
   // Pi freezes first-turn tools before native user consumption. Register only on the host-
   // bound worker role; availability is not authority. Publication proves live native scope;
   // a plan is only a report in the current native turn, including later manual turns.
-  if (!coordinator) {
+  if (!coordinator && !designChat) {
       // A thread asks the person through the native dialog: the owner marks the task Waiting on you, wakes the coordinator, and an
       // answer from the thread, the pane or the conversation reaches this call. A helper child has no person to ask.
       if (process.env.SHEPHERD_CHILD !== "1") pi.registerTool({
@@ -279,6 +304,7 @@ export default function projectContext(pi: ExtensionAPI) {
       + (designs.length || project.designSystem ? (coordinator
         ? "\nThe person linked designs to this Project (linkedDesigns). When a task builds from or changes one, pass its exact designID in project_assign's designIDs; never invent a design ID."
         : "\nThe Project's linked designs (linkedDesigns) are yours to read with design_read and board_render, passing the designID; change one only when your task asks. Build screens in the Project's designSystem when one is set (system_read).") : "")
+      + (coordinator ? "\nWhen the person asks to draw or design something, start it with project_create_design (not project_assign): it is drawn in the Project's design system by its own design chat. Say in one sentence that you started it; when its turn settles, summarize it with its task link on its own line and offer to build it." : "")
       + (coordinator ? "\nYou own the person's assigned work and drive each task to done without being asked. Coordinate only that work with typed Project tools; do not invent backlog. Read the current revision before mutations."
         + "\nEvery worker event (a settled turn, a failure, an interruption) ends in the same turn with one of three moves, after you read the full result: project_result with exact task/operation IDs, every page. Settlement is not success; receipt indexes, clipped previews and project_inspect/project_history includeResults are not complete results, and unavailable/unsupported/incomplete is not proof."
         + "\n1. The assignment is met (scope done, checks run, PR opened or merged as instructed): project_resolve. Waiting for the person to try it is not a reason to keep a task open; resolve and say what is unverified."

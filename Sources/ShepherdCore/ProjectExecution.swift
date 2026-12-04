@@ -29,6 +29,9 @@ public struct ProjectExecutionAssignment: Codable, Hashable, Sendable {
     public var thinking: String?
     /// nil preserves legacy execution calls; true requires publication support at both ends.
     public var publicationsEnabled: Bool?
+    /// The owner starts designs its thread asks for (`project_create_design`, recorded as `ProjectExecutionReceipt.designRequests`).
+    /// nil: an owner that can't, so the executor refuses the tool.
+    public var designsEnabled: Bool?
     public init(key: ProjectExecutionKey, taskID: ProjectTaskID, reservedWorkerID: AgentID,
                 executorSpaceID: SpaceID, title: String, prompt: String, goal: String = "",
                 instructions: String = "", memory: String = "", model: String? = nil) {
@@ -95,6 +98,8 @@ public struct ProjectExecutionReceipt: Codable, Hashable, Sendable {
     public var previousOperationID: UUID?
     public var predecessorProof: ProjectExecutionPredecessor?
     public var publications: [ProjectArtifactReceipt]?
+    /// Designs this execution's thread asked the owner to start, oldest first. The owner starts each once, under its operation.
+    public var designRequests: [ProjectDesignRequest]?
     /// Pause retains native dialogs; nil is the legacy unpaused default.
     public var ownerPaused: Bool?
     /// Explicit controller acknowledgement, separate from preserving a parked native question.
@@ -128,6 +133,7 @@ public struct ProjectExecutionReceipt: Codable, Hashable, Sendable {
             && $0.workerAgentID == assignment?.reservedWorkerID && $0.sessionID == sessionID && $0.generation == generation }) else {
             throw ProjectValidationError("Publication does not match execution provenance.")
         }
+        try ProjectDesignRequest.validateCollection(designRequests ?? [])
         if let answer = pendingAnswer {
             guard answer.request.count <= 32 * 1024, answer.sessionID == sessionID,
                   answer.generation == generation, answer.dialogID.utf8.count <= 512 else {
@@ -144,6 +150,30 @@ public struct ProjectExecutionReceipt: Codable, Hashable, Sendable {
               (questionOptions?.reduce(0) { $0 + $1.utf8.count } ?? 0) <= 4_096,
               try JSONEncoder().encode(self).count <= JSONEncoder().encode(assignment).count + Self.maximumEvidenceBytes else {
             throw ProjectValidationError("Invalid execution receipt.")
+        }
+    }
+}
+
+/// A design a Project thread on another Mac asked for: the owner starts it in the Project's design system, on the owner, under
+/// `operationID` (which is also the design's ID there). Title and prompt are the thread's words: data for the design's chat.
+public struct ProjectDesignRequest: Codable, Hashable, Sendable, Identifiable {
+    public var operationID: UUID
+    public var title: String
+    public var prompt: String
+    /// Executor-assigned seconds since 1970.
+    public var requestedAt: Double
+    public var id: UUID { operationID }
+    public static let maximumCount = 8
+    public static let maximumPromptBytes = 4_096
+    public init(operationID: UUID, title: String, prompt: String, requestedAt: Double) {
+        self.operationID = operationID; self.title = title; self.prompt = prompt; self.requestedAt = requestedAt
+    }
+    public static func validateCollection(_ requests: [ProjectDesignRequest]) throws {
+        guard requests.count <= maximumCount, Set(requests.map(\.operationID)).count == requests.count,
+              requests.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.title.utf8.count <= 200
+                  && !$0.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.prompt.utf8.count <= maximumPromptBytes
+                  && $0.requestedAt.isFinite }) else {
+            throw ProjectValidationError("Invalid or excessive design requests (at most 8; title ≤200 and prompt ≤4 KiB UTF-8).")
         }
     }
 }

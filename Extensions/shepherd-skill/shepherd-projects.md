@@ -19,6 +19,10 @@ The coordinator forwards the person's conversation images to a worker by id (`pr
 another Mac, or one whose model takes no image input, is refused rather than sent the text alone.
 A Project can have linked designs and a design system (its Files tab ▸ Add design…). Its threads read and edit them with the
 design tools by `designID`; the coordinator hands one to a task with `project_assign`'s `designIDs`.
+`project_create_design` (the coordinator, or a working thread on any Mac) starts a design on the Project's own Mac in its
+design system. Its own design chat draws it, it shows under Threads and in Files as Made here, its finished turn wakes the
+coordinator, and it stays in Designs if the Project goes. Canvas comments go to the design's chat, not the coordinator.
+Changing the Project's design system restyles the designs it made.
 
 ## Worktrees
 

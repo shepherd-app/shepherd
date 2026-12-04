@@ -253,6 +253,14 @@ extension SessionServer {
                     }
                 }
             }
+            if case .setDesigns(_, _, _, let system?) = request, system != store.state.projects.first(where: { $0.id == project.id })?.designSystem {
+                // A new design system restyles the designs this Project made, once it is saved (Files ▸ Change).
+                let restyled = finish
+                finish = { result in
+                    if case .success(.project(let saved)) = result { self.queue.async { self.restyleProjectDesigns(saved, to: system) } }
+                    restyled(result)
+                }
+            }
             saveLogicalProjects(projects, automations: automations, request: request, result: .project(project), completion: finish)
         } catch let error as ProjectValidationError {
             completion(.failure(LogicalProjectsError("invalid_project", error.description)))
@@ -275,6 +283,8 @@ extension SessionServer {
         if let automations { candidate.automations = automations }
         Self.reconcileProjectAutomations(&candidate, before: before)
         for removed in before.projects where !projects.contains(where: { $0.id == removed.id }) {
+            // Its designs stay in Designs, no longer anyone's: deleting a Project never deletes what it made.
+            for i in candidate.designs.indices where candidate.designs[i].projectID == removed.id { candidate.designs[i].projectID = nil }
             if let coordinator = before.agents.first(where: { $0.id == removed.coordinatorAgentID && $0.coordinatorFor == removed.id }) {
                 candidate.agents.removeAll { $0.id == coordinator.id }
                 candidate.tabs.removeAll { $0.id == coordinator.tabID || $0.inspectorFor == coordinator.id }

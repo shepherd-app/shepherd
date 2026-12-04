@@ -17,10 +17,18 @@ enum ProjectToolResponseGrant: Sendable {
     case execution(ProjectExecutionReceipt, epoch: UInt64, generation: UInt64, spaces: [SpaceID: UUID])
 }
 
+extension ProjectRuntimeRequest {
+    /// What a thread running here for another Mac's Project may ask through its own execution context.
+    var isExecutorWorkerRequest: Bool {
+        switch self { case .read, .createDesign: true; default: false }
+    }
+}
+
 extension SessionServer {
     func projectToolResponseGrant(_ id: ProjectID, agentID: AgentID, request: ProjectRuntimeRequest) throws -> ProjectToolResponseGrant {
         try requireProjectsEnabled()
-        if case .read = request, !store.state.projects.contains(where: { $0.id == id }),
+        // A thread here for another Mac's Project reads its own context, and may ask that Mac for a design.
+        if request.isExecutorWorkerRequest, !store.state.projects.contains(where: { $0.id == id }),
            let receipt = store.state.projectExecutions.last(where: { $0.key.projectID == id && $0.assignment?.reservedWorkerID == agentID }) {
             return .execution(receipt, epoch: logicalProjectEpoch, generation: projectsGeneration, spaces: executionSpaceGrants())
         }
@@ -76,9 +84,14 @@ extension SessionServer {
         switch grant {
         case .execution(let receipt, let epoch, let generation, let spaces):
             try requireProjectsEnabled()
-            guard case .read = request, logicalProjectEpoch == epoch, projectsGeneration == generation,
+            var current = store.state.projectExecutions.last(where: { $0.assignment?.reservedWorkerID == receipt.assignment?.reservedWorkerID })
+            if case .createDesign = request, let now = current, now.key == receipt.key, now.assignment == receipt.assignment, now.phase.active {
+                // Recording its own design request changes the receipt it was granted under, as its turn does: the route is what must hold.
+                current = receipt
+            }
+            guard request.isExecutorWorkerRequest, logicalProjectEpoch == epoch, projectsGeneration == generation,
                   receipt.key.projectID == response.id, let assignment = receipt.assignment,
-                  store.state.projectExecutions.last(where: { $0.assignment?.reservedWorkerID == assignment.reservedWorkerID }) == receipt,
+                  current == receipt,
                   store.state.agents.contains(where: { $0.id == assignment.reservedWorkerID && $0.spaceID == assignment.executorSpaceID }),
                   executionSpaceIsCurrent(assignment.executorSpaceID, grants: spaces) else {
                 throw LogicalProjectsError("project_scope", "The original executor context grant was revoked.")

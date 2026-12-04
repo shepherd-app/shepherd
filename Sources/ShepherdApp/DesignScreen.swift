@@ -213,6 +213,7 @@ struct DesignChatPane: View {
             .designChatOptions(refresh: { [vm, agentID = thread.agentID] in
                 Task { await vm.threadStores.store(for: agentID).refresh(fresh: true) }
             })
+            if chat { DesignProjectNote(vm: vm, designID: screen.designID) }
             ZStack {
                 if let pane = model.tab.layout.leaf(withID: thread.paneID) {
                     let agentID = thread.agentID
@@ -229,6 +230,7 @@ struct DesignChatPane: View {
                         restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
                         designChat: true)
                     .environment(\.designCommentCards, screen.commentCards)
+                    .environment(\.shProjectBrief, vm.designProjectBrief(vm.design(screen.designID), hostID: nil))
                     .shComposerSize(.compact)
                     // The Git merge's card after the last turn (GitDesignMerge); the agent's own
                     // words and activity are the thread's rows.
@@ -284,6 +286,8 @@ struct DesignCommentsList: View {
 /// 11: until Present mode is drawn); Export opens its sheet (DZExport).
 struct DesignToolbar: View, Equatable {
     let name: String
+    /// The breadcrumb's first step: "Designs", or the Project that made the design (its name opens the Project, `designs`).
+    var section = "Designs"
     /// The design's system; nil while it is drawn in none (no chip: a design has no project).
     let system: String?
     /// The system's colors on its chip.
@@ -313,7 +317,7 @@ struct DesignToolbar: View, Equatable {
     var placeGit: (CGFloat) -> Void = { _ in }
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
-        a.name == b.name && a.system == b.system && a.swatches == b.swatches && (a.openSystem == nil) == (b.openSystem == nil)
+        a.name == b.name && a.section == b.section && a.system == b.system && a.swatches == b.swatches && (a.openSystem == nil) == (b.openSystem == nil)
             && a.leadingInset == b.leadingInset && (a.showSidebar == nil) == (b.showSidebar == nil)
             && a.screen.map(ObjectIdentifier.init) == b.screen.map(ObjectIdentifier.init) && (a.export == nil) == (b.export == nil)
             && a.menu == b.menu && (a.jump == nil) == (b.jump == nil) && a.jumpOpen == b.jumpOpen
@@ -321,7 +325,7 @@ struct DesignToolbar: View, Equatable {
     }
 
     var body: some View {
-        SHDesignHeader(name, style: .toolbar, leadingInset: leadingInset, sidebar: showSidebar,
+        SHDesignHeader(name, style: .toolbar, section: section, leadingInset: leadingInset, sidebar: showSidebar,
                        sidebarShortcut: KeybindingsStore.shared.display(.toggleSidebar), designs: designs,
                        center: jump.map { jump in
                            AnyView(SHJumpField(shortcut: KeybindingsStore.shared.display(.designJump), isOpen: jumpOpen, action: jump))

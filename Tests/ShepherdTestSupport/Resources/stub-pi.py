@@ -15,7 +15,8 @@
   "stream" a reply of 40 text deltas 2 ms apart, as a model streams one
   "project-action" / "project-plan" one tool call whose result is the JSON in `project-tool-result.json` /
            `project-plan-result.json` (cwd: {"toolName", "content", "details"}), then it waits for `continue-1`
-  a `project-script.json` in the cwd: `{"prompts": {prompt: items}, "events": [items], "socket": path}` plays `script_turn`: replies, tool calls, owner calls, holds
+  a `project-script.json` in the cwd (or, for a design's chat in its own new folder, one level up): `{"prompts": {prompt: items},
+  "events": [items], "otherwise": items, "socket": path}` plays `script_turn`: replies, tool calls, owner calls, holds
   "boundary-row" / "boundary-hidden" a reply, agent_end, then an entry_appended custom message entry (a displayed
            shepherd.hook row with details, a hidden shepherd.goal.continue), saved as the transcript lists it, with
            the entry's time in ms; then agent_settled. "entry-custom" / "entry-usage" the same with an entry the
@@ -527,6 +528,8 @@ def owner_call(kind, spec):
                                  "humanReplyID": spec.get("humanReplyID", humans[-1]["id"]),
                                  "questionEventID": spec.get("questionEventID", events[-1]["id"]), "answer": spec["answer"]}}
             project = inspected
+        elif kind == "project_create_design":
+            action = {"createDesign": {"operationID": operation, "title": spec["title"], "prompt": spec["prompt"]}}
         elif kind == "project_resolve":
             task = next(t for t in project["tasks"] if t["title"] == spec["title"])
             action = {"resolve": {"taskID": task["id"], "operationID": operation}}
@@ -548,9 +551,15 @@ def owner_call(kind, spec):
             details.update(operationID=operation, proposalID=found[0]["id"])
     else:
         found = [t for t in project["tasks"] if (kind == "project_resolve" and any(same(o) for o in t.get("resolutionOperations") or []))
-                 or (kind == "project_assign" and (same(t["operationID"]) or any(same(o) for o in t.get("previousOperations") or [])))]
+                 or (kind in ("project_assign", "project_create_design") and (same(t["operationID"]) or any(same(o) for o in t.get("previousOperations") or [])))]
         if len(found) == 1:
             details.update(operationID=operation, taskID=found[0]["id"])
+    if kind == "project_create_design":
+        # As the extension answers: the design's ID (the operation) and the task, with the call's own arguments.
+        body = {"id": project["id"], "revision": project["revision"], "designID": operation, "taskID": details.get("taskID"), "status": "started",
+                "tasks": [{"id": t["id"], "operationID": t["operationID"], "title": t["title"]} for t in found]}
+        return {"toolName": kind, "arguments": {"title": spec["title"], "prompt": spec["prompt"]},
+                "content": [{"type": "text", "text": json.dumps(body)}], "details": details, "isError": False}
     return {"toolName": kind, "content": [{"type": "text", "text": json.dumps(project)}], "details": details, "isError": False}
 
 
@@ -1662,7 +1671,7 @@ if _stress:
 if os.environ.get("STUB_PI_SPEAK"):
     threading.Thread(target=speak_at_start, daemon=True).start()
 startup()
-if os.path.exists("project-script.json"):
+if os.path.exists("project-script.json") or os.path.exists("../project-script.json"):
     # A scripted conversation starts empty: pi's own history is what the script plays, not this stub's greeting.
     del MESSAGES[:]
     STATE["messageCount"] = 0
@@ -2237,18 +2246,22 @@ for raw in sys.stdin.buffer:
             sys.stderr.write("stub-pi: warning line\n")
             sys.stderr.flush()
             emit({"type": "agent_settled"})
-        elif os.path.exists("project-script.json"):
+        elif os.path.exists("project-script.json") or os.path.exists("../project-script.json"):
             # The fixture's own conversation (`script_turn`): `{"prompts": {<exact prompt>: [items]}, "events": [[items], ...]}`. A prompt
             # with a script plays it; the owner's "Worker event" wake-ups play `events` in order, then nothing; any other prompt is
             # an ordinary turn. A scripted agent never greets (its history starts empty).
-            with open("project-script.json") as script_file:
+            # A design's chat runs in its own new folder: its book is the designs folder's, one level up.
+            book_path = "project-script.json" if os.path.exists("project-script.json") else "../project-script.json"
+            with open(book_path) as script_file:
                 book = json.load(script_file)
             SCRIPT["socket"] = book.get("socket")
             script = (book.get("prompts") or {}).get(message)
+            if script is None and "Worker event" not in message:
+                script = book.get("otherwise")
             if script is None and "Worker event" in message:
                 events = book.setdefault("events", [])
                 script = events.pop(0) if events else []
-                with open("project-script.json", "w") as script_file:
+                with open(book_path, "w") as script_file:
                     json.dump(book, script_file)
             turn_aborted = False
             if script is None:

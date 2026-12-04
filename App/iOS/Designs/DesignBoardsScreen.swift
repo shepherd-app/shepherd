@@ -24,6 +24,7 @@ struct DesignBoardsScreen: View {
         let name = designs.design(ref)?.name ?? index?.snapshot.index.title ?? "Design"
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                DesignProjectNote(host: ref.host, designID: ref.design, inset: false)
                 if let warning = index?.snapshot.threadNotesWarning {
                     SHBanner(.failed, title: "Thread notes unavailable", message: warning, stacked: true) {
                         Button("Refresh") { Task { await designs.sync(ref) } }.buttonStyle(.sh(.secondary))

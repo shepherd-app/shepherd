@@ -33,6 +33,12 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     /// Linked designs the coordinator handed this task (`project_assign`'s `designIDs`): the worker is told their IDs and names in
     /// its first message and reads or edits them with its design tools. nil (legacy or none).
     public var designIDs: [DesignID]?
+    /// A design task (`project_create_design`): the Project made this design, and the task's worker is that design's own chat (its
+    /// design agent, in the owner's designs space, so `spaceID` is that space). Its turns settle and wake the coordinator as any
+    /// worker's do. nil: an ordinary thread.
+    public var drawnDesignID: DesignID?
+    /// A design a Project thread asked for: that thread's task. nil: the coordinator's own.
+    public var requestedByTaskID: ProjectTaskID?
     /// The person's conversation images the coordinator attached to the current activation; its turn carries their bytes. A
     /// follow-up replaces them (nil: none). Earlier activations keep theirs in durable history.
     public var attachments: [ProjectAttachment]?

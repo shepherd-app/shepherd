@@ -89,6 +89,7 @@ struct LogicalProjectTaskRow: View {
         SHLeadTaskRow(title: task.title, attention: task.group == .waiting, word: task.group == .waiting ? "answer" : nil)
             .equatable()
             .sidebarTapRow {
+                if task.drawnDesignID != nil, vm.projectServesDesigns(ref.home) { vm.openProjectRow(ref, task); return }
                 vm.openLogicalProject(ref)
                 vm.logicalProjectPaneTask = task.id
             }

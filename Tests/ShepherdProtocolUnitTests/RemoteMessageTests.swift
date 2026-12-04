@@ -1606,6 +1606,8 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.designAgentCapability, RemoteProtocol.designLifecycleCapability, RemoteProtocol.designSystemsCapability,
             RemoteProtocol.designReferencesCapability, RemoteProtocol.designImportCapability, RemoteProtocol.designBoardsCapability, RemoteProtocol.designThreadNotesCapability,
             RemoteProtocol.designGitCapability,
+            // And only where the Project runtime runs (SessionServer.offeredCapabilities).
+            RemoteProtocol.projectDesignCreateCapability,
             // Offered only to a client that lists it in hello.
             RemoteProtocol.filesCapability, RemoteProtocol.filesWriteCapability, RemoteProtocol.filesCreateCapability,
         ]

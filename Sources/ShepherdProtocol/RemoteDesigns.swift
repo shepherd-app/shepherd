@@ -30,7 +30,8 @@ extension RemoteProtocol {
     public static let designCapabilities: Set<String> = [designsCapability, designMarkupCapability, designDeleteCapability,
                                                          designAgentCapability, designLifecycleCapability, designSystemsCapability,
                                                          designReferencesCapability, designImportCapability, designBoardsCapability,
-                                                         designThreadNotesCapability, designGitCapability, logicalProjectDesignsCapability]
+                                                         designThreadNotesCapability, designGitCapability, logicalProjectDesignsCapability,
+                                                         projectDesignCreateCapability]
     /// The host shares, reads, commits, pulls and merges its designs through Git, and clones one
     /// as a new design (`RemoteDesignRequest.gitState` … `gitStopMerge`). Offered with `designsCapability`.
     public static let designGitCapability = Capability.designGit.rawValue

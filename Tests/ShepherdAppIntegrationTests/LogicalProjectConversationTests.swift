@@ -1077,7 +1077,7 @@ private static func chipsAndLinks() async throws {
         #expect(r.vm.logicalProjectPaneTab == .threads)
         // The handler itself: stale and foreign references open nothing and never reach the system; any other link is the system's.
         let presentation = ProjectPagePresentation(try #require(r.vm.state.projects.first))
-        func press(_ url: String) -> Bool { ProjectTaskLinks.open(try! #require(URL(string: url)), in: r.vm, project: r.project.id, presentation: presentation) }
+        func press(_ url: String) -> Bool { ProjectTaskLinks.open(try! #require(URL(string: url)), in: r.vm, ref: LogicalProjectRef(home: .local, id: r.project.id), presentation: presentation) }
         r.vm.logicalProjectPaneTask = nil
         #expect(press(stale) && press(foreign) && r.vm.logicalProjectPaneTask == nil)
         #expect(!press("https://example.com/"))

@@ -608,6 +608,9 @@ public struct Design: Codable, Hashable, Sendable, Identifiable {
     /// The Claude Design project it was imported from, if one: what Import names when the same
     /// project comes in again. Nil in older files.
     public var importedFrom: DesignImportOrigin?
+    /// The Project that made it (`project_create_design`, "Made here"), on this host. It stays in Designs like any design; deleting
+    /// that Project clears this. Nil for every other design, and in older files.
+    public var projectID: ProjectID?
 
     public init(
         id: DesignID = DesignID(),
@@ -620,7 +623,8 @@ public struct Design: Codable, Hashable, Sendable, Identifiable {
         buildsSystem: Bool = false,
         sourceSpaceID: SpaceID? = nil,
         recentsHiddenAt: Double? = nil,
-        importedFrom: DesignImportOrigin? = nil
+        importedFrom: DesignImportOrigin? = nil,
+        projectID: ProjectID? = nil
     ) {
         self.id = id
         self.name = name
@@ -633,6 +637,7 @@ public struct Design: Codable, Hashable, Sendable, Identifiable {
         self.sourceSpaceID = sourceSpaceID
         self.recentsHiddenAt = recentsHiddenAt
         self.importedFrom = importedFrom
+        self.projectID = projectID
     }
 
     /// Whether the sidebar's Recents lists it: not a system build, and not removed from Recents
@@ -645,7 +650,7 @@ public struct Design: Codable, Hashable, Sendable, Identifiable {
 
     private enum CodingKeys: String, CodingKey {
         case id, name, agentID, systemNamespace, createdAt, lastActiveAt, boardCount, buildsSystem, sourceSpaceID
-        case recentsHiddenAt, importedFrom
+        case recentsHiddenAt, importedFrom, projectID
         // Before designs stood alone (2026-09-26). Read only for a build's project; still written,
         // because older builds and remote clients can't decode a design without it.
         case spaceID
@@ -666,6 +671,7 @@ public struct Design: Codable, Hashable, Sendable, Identifiable {
         // Absent before Remove from Recents and Import.
         recentsHiddenAt = try c.decodeIfPresent(Double.self, forKey: .recentsHiddenAt)
         importedFrom = try? c.decodeIfPresent(DesignImportOrigin.self, forKey: .importedFrom)
+        projectID = try c.decodeIfPresent(ProjectID.self, forKey: .projectID)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -683,6 +689,7 @@ public struct Design: Codable, Hashable, Sendable, Identifiable {
         try c.encode(sourceSpaceID ?? Self.legacyStandaloneSpace, forKey: .spaceID)
         try c.encodeIfPresent(recentsHiddenAt, forKey: .recentsHiddenAt)
         try c.encodeIfPresent(importedFrom, forKey: .importedFrom)
+        try c.encodeIfPresent(projectID, forKey: .projectID)
     }
 
     /// The `spaceID` a standalone design writes for older readers: no space has it.
