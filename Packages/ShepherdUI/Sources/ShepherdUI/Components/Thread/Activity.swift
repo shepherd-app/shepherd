@@ -137,18 +137,19 @@ public struct SHActivityLine: View {
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .shContentTransition(.numeric())
-                HStack(spacing: SH.Space.m) {
-                    if let diff = headline.diff {
-                        SHDiffStat(added: diff.added, removed: diff.removed, font: .sh(.ui, weight: .regular))
+                if let diff = headline.diff {
+                    // The diff keeps its size whatever it is offered, so `SHActivityWords` cannot hide it by offering none:
+                    // it would draw over the label. Show it with the meta, else alone, else nothing at all.
+                    let stat = SHDiffStat(added: diff.added, removed: diff.removed, font: .sh(.ui, weight: .regular))
+                    ViewThatFits(in: .horizontal) {
+                        if !headline.meta.isEmpty {
+                            HStack(spacing: SH.Space.m) { stat; headlineMeta(headline.meta) }
+                        }
+                        stat
+                        Color.clear.frame(width: 0, height: 0)
                     }
-                    if !headline.meta.isEmpty {
-                        Text(headline.meta)
-                            .font(.sh(.ui, weight: .regular))
-                            .foregroundStyle(sh.textTertiary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .shContentTransition(.numeric())
-                    }
+                } else if !headline.meta.isEmpty {
+                    headlineMeta(headline.meta)
                 }
             }
         }
@@ -156,6 +157,15 @@ public struct SHActivityLine: View {
         .padding(.leading, SH.Space.xs)
         .padding(.trailing, SH.Space.m)
         .frame(minHeight: SHThreadMetrics.activityHeight)
+    }
+
+    private func headlineMeta(_ meta: String) -> some View {
+        Text(meta)
+            .font(.sh(.ui, weight: .regular))
+            .foregroundStyle(Color.sh.textTertiary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .shContentTransition(.numeric())
     }
 
     @ViewBuilder private var finishedLabel: some View {

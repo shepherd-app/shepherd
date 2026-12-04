@@ -13,10 +13,10 @@ import Testing
 @MainActor
 struct ActivityLineWordsTests {
     /// The pixels the line draws that are not the window's background.
-    static func ink(label: String, meta: String, width: CGFloat) throws -> Int {
+    static func ink(label: String, meta: String, width: CGFloat, headline: SHActivityLine.Headline? = nil) throws -> Int {
         let window = OffscreenWindow(size: CGSize(width: width, height: 60), dark: false)
         defer { window.close() }
-        window.show(SHActivityLine(kind: .run, label: label, meta: meta) {}
+        window.show(SHActivityLine(kind: .run, label: label, meta: meta, action: {}, headline: headline)
             .frame(width: width, height: 60, alignment: .leading)
             .background(Color.sh.bgWindow))
         ListPerf.settle(window)
@@ -52,5 +52,20 @@ struct ActivityLineWordsTests {
         let without = try Self.ink(label: label, meta: "", width: 300)
         let with = try Self.ink(label: label, meta: "edited", width: 300)
         #expect(with == without, "no sliver of the meta beside a label that fills the line: \(with) against \(without)")
+    }
+
+    /// A phase's headline whose label fills the line drops its lines changed too, rather than
+    /// drawing "+304 −10" over the start of the label (the diff keeps its size whatever it is offered).
+    @Test func aHeadlinesDiffWithNoRoomIsNotDrawnOverItsLabel() throws {
+        let label = "Record responsiveness scope and usage per trial across every provider"
+        let without = try Self.ink(label: label, meta: "", width: 300, headline: .init(meta: ""))
+        let with = try Self.ink(label: label, meta: "", width: 300, headline: .init(diff: SHCallDiff(added: 304, removed: 10), meta: ""))
+        #expect(with == without, "no lines changed drawn over a label that fills the line: \(with) against \(without)")
+    }
+
+    @Test func aHeadlinesDiffIsDrawnWhenItsLabelLeavesRoom() throws {
+        let without = try Self.ink(label: "Record scope", meta: "", width: 400, headline: .init(meta: "2 files"))
+        let with = try Self.ink(label: "Record scope", meta: "", width: 400, headline: .init(diff: SHCallDiff(added: 304, removed: 10), meta: "2 files"))
+        #expect(with > without + 40, "+304 −10 is drawn beside the label: \(with) against \(without)")
     }
 }
