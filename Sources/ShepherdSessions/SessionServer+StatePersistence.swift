@@ -107,8 +107,13 @@ extension SessionServer {
                                    mutate: @escaping @Sendable (inout ShepherdState) throws -> Void,
                                    cancelled: @escaping @Sendable () -> Bool,
                                    didCommit: @escaping (ShepherdState) -> Void) async throws {
-        for _ in 0..<Self.maximumStateWriteAttempts {
+        for attempt in 0..<Self.maximumStateWriteAttempts {
             try Task.checkCancellation()
+            // Project runtime writes (`updateRuntimeProject`) commit on their own turn and can win every race against this one,
+            // as many Project workers settling at once do. After a lost race, retry inside their turn, so nothing commits between.
+            let holdsProjectWriter = attempt > 0
+            if holdsProjectWriter { try await acquireProjectRuntimeWriter(bounded: false) }
+            defer { if holdsProjectWriter { releaseProjectRuntimeWriter() } }
             let preparation = try await enqueue { () -> (ShepherdState, ShepherdState, UInt64, URL, Bool)? in
                 if cancelled() { throw CancellationError() }
                 try self.requireStarted()
