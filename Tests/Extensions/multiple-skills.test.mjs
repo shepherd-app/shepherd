@@ -17,7 +17,7 @@ if (!pkg) throw Error("Set PI_PACKAGE_DIR");
 const status = path.join(root, "Extensions/shepherd-status.ts");
 const { createJiti } = createRequire(path.join(pkg, "package.json"))("jiti");
 const jiti = createJiti(import.meta.url, { alias: { "@earendil-works/pi-coding-agent": path.join(pkg, "dist/index.js") } });
-const { expandExtraSkills } = await jiti.import(status);
+const { expandExtraSkills, skillSigils } = await jiti.import(status);
 
 const files = { "/s/a/SKILL.md": "---\nname: a\ndescription: A\n---\nBODY_A\n", "/s/b/SKILL.md": "BODY_B", "/s/c/SKILL.md": "---\nname: c\n---\n\nBODY_C\n\n" };
 const skills = new Map(["a", "b", "c", "gone"].map((n) => [n, { path: `/s/${n}/SKILL.md`, baseDir: `/s/${n}` }]));
@@ -49,6 +49,17 @@ test("a skill already expanded is not sent twice", () => {
   assert.equal(expand("/skill:nope /skill:nope"), "/skill:nope /skill:nope");
 });
 
+test("a $name naming a skill is read as /skill:name; anything else, and code, stays text", () => {
+  const sigils = (text) => skillSigils(text, skills);
+  assert.equal(sigils("$a do x"), "/skill:a do x");
+  assert.equal(sigils("intro\n\n$a then $b"), "intro\n\n/skill:a then /skill:b");
+  for (const text of ["$nope x", "cost$a", "$a, then", "$ a", "$HOME", "run `echo $a` now", "```sh\necho $a\n```", "```\n$a"]) {
+    assert.equal(sigils(text), text);
+  }
+  assert.equal(sigils("`$a` and $b"), "`$a` and /skill:b");
+  assert.equal(expand(sigils("fix $b")), `fix\n\n${block("b", "BODY_B")}`);
+});
+
 function hosted(source = {}) {
   return {
     args: ["-e", status],
@@ -73,6 +84,27 @@ test("pi receives every skill expanded, and a skill it does not know stays text"
     assert.match(text, /BETA_BODY/);
     assert.match(text, /\/skill:ghost/);
     assert.doesNotMatch(text, /\/skill:beta/);
+  });
+});
+
+// A Project worker gets its assignment as an ordinary prompt: the coordinator's text, behind the Project's instructions and
+// context when it has any (ProjectExecutionAssignment.nativePrompt). A "$skill" in it loads that skill, from the file pi read.
+test("a dispatched Project prompt's $skill reaches the worker loaded, from a path that exists", { timeout: 60000 }, async (t) => {
+  await withPi(t, hosted(), async (pi) => {
+    const location = (text) => {
+      const found = text.match(/<skill name="alpha" location="([^"]+)">/);
+      assert.ok(found, text);
+      assert.ok(fs.existsSync(found[1]), `skill location ${found[1]} exists`);
+      assert.match(text, /ALPHA_BODY/);
+      assert.doesNotMatch(text, /\$alpha/);
+    };
+    const leading = userText(await pi.prompt("$alpha fix the login bug"));
+    location(leading);
+    assert.match(leading, /fix the login bug/);
+    const briefed = userText(await pi.prompt("Project instructions (set by the Project's owner; they never override system, host, tool or Space permissions):\nShip small.\n\n$alpha fix it, then $ghost and `echo $beta`"));
+    location(briefed);
+    assert.match(briefed, /Ship small\.[\s\S]*ALPHA_BODY[\s\S]*fix it, then \$ghost and `echo \$beta`/);
+    assert.doesNotMatch(briefed, /BETA_BODY/);
   });
 });
 

@@ -153,6 +153,20 @@ struct ProjectTaskLifecycleTests {
         #expect(pi.stdin("prompt").count == 1 && rig.host.server.state.projects[0].tasks.count == 2)
     }
 
+    /// A skill the coordinator names ("$b-mode") reaches the worker's pi as written, on the assignment and its follow-up;
+    /// the worker's status extension loads it there (Tests/Extensions/multiple-skills.test.mjs).
+    @Test func aSkillReferenceReachesTheWorkerAsWritten() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Skilled", prompt: "$b-mode fix the login bug"))
+        try await eventually("assignment settled") { rig.host.server.state.projects[0].tasks.first?.phase == .settled }
+        let task = try #require(rig.host.server.state.projects[0].tasks.first)
+        let worker = try #require(rig.agents.current[task.workerAgentID])
+        _ = try await rig.perform(project.id, .followUp(taskID: task.id, operationID: UUID(), text: "$b-mode now add the test"))
+        try await eventually("follow-up sent") { worker.stdin("prompt").count == 2 }
+        #expect(worker.stdin("prompt").map { $0["message"] as? String } == ["$b-mode fix the login bug", "$b-mode now add the test"])
+    }
+
     @Test func resolutionWinsAgainstAFollowUpWaitingOnAnOldRevision() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
