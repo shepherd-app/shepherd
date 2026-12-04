@@ -115,7 +115,9 @@ private struct ProjectConversation: View {
             VStack(spacing: MobileLayout.composerSpacing) {
                 if project.archived { ProjectArchivedNotice(ref: ref) }
                 ProjectDock(ref: ref, project: project, page: page, showsSummary: showsSummary)
-                ProjectComposer(ref: ref)
+                if let synthetic = AgentRef.project(ref, task: nil) {
+                    ThreadComposer(ref: synthetic, project: projects.composer(ref))
+                }
             }
             .background(Color.sh.bgWindow)
         }

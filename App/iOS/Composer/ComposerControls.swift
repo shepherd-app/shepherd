@@ -11,8 +11,6 @@ import ShepherdRemote
 struct AttachButton: View {
     let state: ComposerState
     let enabled: Bool
-    /// Drawn as the paperclip chip in the iPad's card (Projects), or as the pill's +.
-    var chip = false
     /// The host takes images: Photos and Files are offered.
     var offersImages = true
     /// Opens the command list; nil where the thread has no commands.
@@ -34,14 +32,12 @@ struct AttachButton: View {
                 Button("Commands", systemImage: "slash.circle", action: commands)
             }
         } label: {
-            Image(systemName: chip ? "paperclip" : "plus")
-                .font(chip ? .sh(.ui, weight: .medium) : .system(size: SHTouchComposerMetrics.plusGlyph, weight: .light))
+            Image(systemName: "plus")
+                .font(.system(size: SHTouchComposerMetrics.plusGlyph, weight: .light))
                 .foregroundStyle(Color.sh.textSecondary)
-                .frame(width: chip ? SHComposerMetrics.chipHeight : SHTouchComposerMetrics.attachSize,
-                       height: chip ? SHComposerMetrics.chipHeight : SHTouchComposerMetrics.attachSize)
+                .frame(width: SHTouchComposerMetrics.attachSize, height: SHTouchComposerMetrics.attachSize)
                 .contentShape(Rectangle())
-                .shTouchTarget(height: chip ? SHComposerMetrics.chipHeight : SHTouchComposerMetrics.attachSize,
-                               width: chip ? SHComposerMetrics.chipHeight : SHTouchComposerMetrics.attachSize)
+                .shTouchTarget(height: SHTouchComposerMetrics.attachSize, width: SHTouchComposerMetrics.attachSize)
         }
         .disabled(!canAttach && commands == nil)
         .accessibilityLabel(commands == nil ? "Attach images" : "Attach and commands")
