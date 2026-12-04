@@ -12,7 +12,6 @@ struct NewProjectSheet: View {
     /// The draft lives on the view model, so the sheet, the tests and VoiceOver all edit the one value.
     @Binding var draft: NewLogicalProjectDraft
     let dismiss: () -> Void
-    @State private var failure: String?
     @State private var choosingFolder = false
     @FocusState private var nameFocused: Bool
 
@@ -52,7 +51,7 @@ struct NewProjectSheet: View {
                         addMenu
                     }
                 }
-                if let failure {
+                if let failure = draft.failure {
                     Text(failure).font(.sh(.caption)).foregroundStyle(Color.sh.failed)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                         .accessibilityLabel("Could not create the project: \(failure)")
@@ -69,7 +68,7 @@ struct NewProjectSheet: View {
         // A new sheet opens in Name, ready to type. A draft that already has a name keeps no artificial selection of it: the
         // field takes focus when the person clicks it, and an editable control behaves as it does anywhere else.
         .onAppear { if draft.name.isEmpty { nameFocused = true } }
-        .shAnimation(.disclosure, value: failure)
+        .shAnimation(.disclosure, value: draft.failure)
         .shAnimation(.disclosure, value: draft.spaces)
         .sheet(isPresented: $choosingFolder) {
             // One owner today: This Mac. The folder becomes a Space here, and the new project links it with its first request.
@@ -193,7 +192,7 @@ struct NewProjectSheet: View {
     private func create() {
         guard draft.canCreate else { return }
         draft.creating = true
-        failure = nil
+        draft.failure = nil
         let draft = draft
         Task {
             // One owner today: This Mac. The chosen Spaces are its own.
@@ -203,7 +202,7 @@ struct NewProjectSheet: View {
                 vm.newLogicalProject = nil
                 vm.openLogicalProject(LogicalProjectRef(home: .local, id: created.id))
             } else {
-                failure = vm.logicalProjects.failure?.message ?? "The project was not created."
+                self.draft.failure = vm.logicalProjects.failure?.message ?? "The project was not created."
             }
         }
     }
