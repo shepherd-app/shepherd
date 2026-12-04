@@ -117,11 +117,6 @@ public enum SHLeadMetrics {
     public static let taskQuestionRowHeight: CGFloat = 24
     public static let taskTitleSize: CGFloat = 12.5
     public static let taskStatusSize: CGFloat = 11.5
-    /// A task reference in prose (ProjectLead-Question `.pc-link`): 4pt sides, a 6pt dot and 4pt gap before the title, radius 4
-    /// (`SH.Radius.xs`), `runningTint`, the line box tall.
-    public static let taskLinkPad: CGFloat = 4
-    public static let taskLinkDot: CGFloat = 6
-    public static let taskLinkGap: CGFloat = 4
     /// A file chip in the card: 22pt tall, 6pt sides, 4pt gap, 1pt `lineSubtle`, radius 6, mono 10.5, glyph 10.
     public static let chipHeight: CGFloat = 22
     public static let chipPaddingH: CGFloat = 6

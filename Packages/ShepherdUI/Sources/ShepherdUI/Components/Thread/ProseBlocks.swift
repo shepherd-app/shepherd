@@ -207,14 +207,10 @@ struct SHProseListItemView<Code: SHProseCode>: View, Equatable {
         case .reply, .quoted:
             if voice == .reply, halfLeading, SHPlainParagraph.isPlain(text) {
                 SHPlainParagraph(text: String(text.characters), size: size, lineSpacing: SHTextStyle.body.lineSpacing(size))
-            } else if voice == .reply, let taskLinks, SHProseTaskLinks.hasReference(text) {
-                // A thread named beside a task is its words here: one paragraph draws one kind of chip.
-                SHTaskChipText.text(Self.withoutThreadLinks(text), links: taskLinks, size: size)
-                    .shText(.body, size: size)
-                    .textRenderer(SHTaskChipRenderer(halfLeading: Self.halfLeadingPad))
-                    .modifier(SHTaskChipPressTargets(halfLeading: Self.halfLeadingPad))
-            } else if voice == .reply, let threadLinks, SHThreadLinks.hasReference(text) {
-                SHThreadChipParagraph(text: text, links: threadLinks, size: size)
+            } else if voice == .reply, (taskLinks != nil && SHProseTaskLinks.hasReference(text))
+                        || (threadLinks != nil && SHThreadLinks.hasReference(text)) {
+                // A Project's task and a thread are the same chip, so one paragraph can name both.
+                SHThreadChipParagraph(text: text, links: threadLinks, tasks: taskLinks, size: size)
             } else {
                 // Outside a Project conversation a task reference is only words: nothing opens it, the system included. So is a
                 // thread link where no thread resolves (or in a quote).
