@@ -157,19 +157,6 @@ private struct LogicalProjectGeneralTab: View {
                         Task { _ = await model.saveSettings(ref) { $0.threadModel = choice } }
                     }
                 }
-                SettingsRow(title: "Threads at once", subtitle: "More wait for a slot. Counts across every host.") {
-                    SHPopupMenu("\(settings.maxConcurrentWorkers)") {
-                        ForEach(1...6, id: \.self) { count in
-                            Button("\(count)") {
-                                guard count != settings.maxConcurrentWorkers else { return }
-                                Task { _ = await model.saveSettings(ref) { $0.maxConcurrentWorkers = count } }
-                            }
-                        }
-                    }
-                    .disabled(saving)
-                    .shHelp("Threads at once")
-                    .accessibilityLabel("Threads at once")
-                }
             }
             SettingsGroup(title: "Pause and delete") {
                 // The person's Pause (ProjectLead-PausedV2's way in). A stop the runtime made on its own is not this: it reads unpaused here.

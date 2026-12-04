@@ -190,7 +190,7 @@ extension ProjectCoordinatorController {
             }
         }
         // Project-owned runs become Project tasks through the Project runtime's own `assign`, which
-        // reserves the task in the Project's ledger under its threads-at-once, time and pause rules
+        // reserves the task in the Project's ledger under its pause rules
         // and launches its worker; a repeated operation id is the same task, never a second one.
         server.onProjectAutomationRun = { [weak self] projectID, revision, automationID, title, prompt, completion in
             Task { @MainActor in

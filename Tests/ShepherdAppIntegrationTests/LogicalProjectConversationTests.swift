@@ -2457,7 +2457,7 @@ private static func chipsAndLinks() async throws {
         defer { window.close() }
         try await eventuallyOnMain("the model chip") { window.layout(); return window.controls().contains { $0.label == "Model settings: Default model" && $0.isEnabled } }
         // The page holds the owner's last answer, then the owner deletes the Project under it: every save is refused from here on.
-        #expect(await r.vm.logicalProjects.saveSettings(r.ref) { $0.maxConcurrentWorkers = 2 })
+        #expect(await r.vm.logicalProjects.saveSettings(r.ref) { $0.instructions = "Keep tests" })
         let shown = try #require(r.app.server.state.projects.first)
         _ = try await r.app.server.logicalProjects(.delete(projectID: shown.id, expectedRevision: shown.revision))
         try await eventuallyOnMain("the owner has no project, as this Mac sees it") { r.app.server.state.projects.isEmpty && r.vm.state.projects.isEmpty }

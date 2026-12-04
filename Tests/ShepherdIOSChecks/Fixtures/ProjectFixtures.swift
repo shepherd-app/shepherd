@@ -115,8 +115,8 @@ enum ProjectFixtures {
                             "projects: explicit retry reuses its operation without an automatic retry")
         let changed = await model.edit(ref, name: "Ship the iOS client", goal: "One native client on every display")
         check(changed && model.project(ref)?.name == "Ship the iOS client", "projects: edit is revisioned through its owner")
-        let settings = await model.saveSettings(ref) { $0.maxConcurrentWorkers = 2 }
-        check(settings && model.project(ref)?.settings.maxConcurrentWorkers == 2, "projects: bounded settings are editable")
+        let settings = await model.saveSettings(ref) { $0.instructions = "Keep the release checks green" }
+        check(settings && model.project(ref)?.settings.instructions == "Keep the release checks green", "projects: settings are editable")
         let assigned = await model.run(ref, .assign(operationID: UUID(), spaceID: FixtureData.shepherdSpace.id,
                                                    title: "Check the release", prompt: "Run the release checks"))
         check(assigned && model.project(ref)?.tasks.contains { $0.title == "Check the release" } == true,

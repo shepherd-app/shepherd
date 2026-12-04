@@ -28,7 +28,6 @@ struct LogicalProjectTests {
         #expect(try JSONDecoder().decode(ShepherdState.self, from: old).projects.isEmpty)
         let minimal = Data("{\"id\":\"\(Self.id)\",\"name\":\"Release\"}".utf8)
         let project = try JSONDecoder().decode(Project.self, from: minimal)
-        #expect(project.settings.maxConcurrentWorkers == 3)
         #expect(project.settings.canRequestSpaceLinks)
         #expect(!Project(name: "New").paused)
         #expect(project.paused)
@@ -44,12 +43,23 @@ struct LogicalProjectTests {
         #expect(project.ownerID == UUID(uuidString: Self.id.rawValue))
         let link = try JSONDecoder().decode(ProjectSpaceLink.self, from: Data("{\"spaceID\":\"\(Self.id)\",\"provenance\":\"user\",\"linkedAt\":1}".utf8))
         #expect(link.destination == .local)
-        #expect(try JSONDecoder().decode(LogicalProjectSettings.self, from: Data("{}".utf8)).maxConcurrentWorkers == 3)
+    }
+
+    /// Older builds saved a per-Project thread limit (`maxConcurrentWorkers`, 1...6). It is gone: a record carrying any value,
+    /// even one the old validation refused, still decodes and validates, keeps its other settings, and is rewritten without it.
+    @Test(arguments: [1, 3, 6, 0, 99])
+    func aSavedThreadLimitIsIgnoredAndDroppedOnRewrite(_ legacy: Int) throws {
+        let json = "{\"id\":\"\(Self.id)\",\"name\":\"Release\",\"settings\":{\"maxConcurrentWorkers\":\(legacy),\"threadModel\":\"provider/b\",\"instructions\":\"Keep tests\"}}"
+        let project = try JSONDecoder().decode(Project.self, from: Data(json.utf8))
+        try project.validate()
+        #expect(project.settings == LogicalProjectSettings(threadModel: "provider/b", instructions: "Keep tests"))
+        let rewritten = try #require(String(data: JSONEncoder().encode(project), encoding: .utf8))
+        #expect(!rewritten.contains("maxConcurrentWorkers"))
     }
 
     @Test func projectsRoundTripWithSettingsMemoryAndOwnerRelativeProvenance() throws {
         let project = Project(id: Self.id, name: "Release", goal: "Ship the assigned change",
-                              settings: .init(maxConcurrentWorkers: 6, conversationModel: "provider/a", threadModel: "provider/b", instructions: "Keep tests"),
+                              settings: .init(conversationModel: "provider/a", threadModel: "provider/b", instructions: "Keep tests"),
                               memory: [.init(text: "Use staging", source: "user", createdAt: 123)],
                               linkedSpaces: [.init(spaceID: SpaceID(), linkedAt: 456)])
         let state = ShepherdState(projects: [project])
@@ -80,11 +90,6 @@ struct LogicalProjectTests {
         project.settings.instructions += "x"
         #expect(throws: ProjectValidationError.self) { try project.validate() }
         project.settings.instructions = ""
-        for workers in [0, 7] {
-            project.settings.maxConcurrentWorkers = workers
-            #expect(throws: ProjectValidationError.self) { try project.validate() }
-        }
-        project.settings.maxConcurrentWorkers = 3
         project.name = " \n"
         #expect(throws: ProjectValidationError.self) { try project.validate() }
         project.name = String(repeating: "a", count: 201)

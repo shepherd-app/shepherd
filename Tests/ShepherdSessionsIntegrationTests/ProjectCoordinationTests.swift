@@ -81,18 +81,17 @@ struct ProjectCoordinationTests {
         #expect(await restarted.host.server.listSessions().isEmpty)
     }
 
-    @Test func authenticatedCoordinatorToolsDispatchThreeQueueFourAndWakeFromActualResultsOnce() async throws {
+    @Test func authenticatedCoordinatorToolsDispatchAllFourAtOnceAndWakeFromActualResultsOnce() async throws {
         let rig = try Rig(); defer { rig.stop() }
         rig.host.useRealPeerCheck()
         let p = try await rig.create()
         let commands: [[String: Any]] = (0..<4).map { i in ["assign": ["operationID": UUID().uuidString, "spaceID": "$linked", "title": "Task \(i)", "prompt": "slow"]] }
         let text = "project-tools " + String(decoding: try JSONSerialization.data(withJSONObject: commands), as: UTF8.self)
         let sent = try await rig.perform(p.id, .message(operationID: UUID(), text: text)), coordinator = try #require(sent.coordinatorAgentID)
-        try await eventually("model tools reserved three and queued four") {
+        try await eventually("model tools reserved all four") {
             let tasks = rig.host.server.state.projects.first?.tasks ?? []
-            return tasks.count == 4 && tasks.filter { $0.phase.occupiesSlot }.count == 3 && tasks.last?.phase == .queued
+            return tasks.count == 4 && tasks.allSatisfy { $0.phase.occupiesSlot }
         }
-        #expect(rig.host.server.state.agents.filter { $0.coordinatorFor == nil }.count <= 3)
         let first = try #require(rig.host.server.state.projects.first?.tasks.first)
         // A reserved task's worker launches after its reservation is saved: wait for the process, not just the phase.
         try await eventually("the first worker launched") { rig.agents.current[first.workerAgentID] != nil }

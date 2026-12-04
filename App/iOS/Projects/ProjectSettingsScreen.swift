@@ -105,13 +105,6 @@ struct ProjectSettingsScreen: View {
                 SettingsControlRow("Thread model", note: "Each thread uses it unless the task says otherwise.") {
                     modelPicker("Thread model", current: settings.threadModel, editable: editable) { settings, choice in settings.threadModel = choice }
                 }
-                SettingsControlRow("Threads at once", note: "More wait for a slot. Counts across every host.") {
-                    SettingsPicker("Threads at once", selection: settings.maxConcurrentWorkers, options: Array(1...6), title: { "\($0)" }) { count in
-                        guard count != settings.maxConcurrentWorkers else { return }
-                        Task { _ = await model.saveSettings(ref) { $0.maxConcurrentWorkers = count } }
-                    }
-                    .disabled(!editable)
-                }
             }
             if textChanged {
                 Button("Save name and goal") {
