@@ -155,6 +155,34 @@ struct ProjectPagePresentationTests {
         #expect(resolver.resolve(live) != nil, "a task first assigned in the live turn draws its card")
     }
 
+    /// A reply that links the task it started shows the chip alone; a card stays where the reply doesn't name its task, and where the
+    /// card holds what a chip can't (the question a waiting task asks).
+    @Test func aTaskNamedInItsOwnReplyDrawsNoCard() throws {
+        var project = Project(name: "Sample App")
+        let named = task("Library API draft", .running), quiet = task("Reading widget mockup", .running)
+        let asking = task("Reading list research", .waiting, question: "Who organizes the list?")
+        project.tasks = [named, quiet, asking]
+        func receipt(_ task: ProjectTask) -> NativeThreadMessage {
+            NativeThreadMessage(entryID: UUID().uuidString, role: "toolResult", blocks: [], toolName: "project_assign",
+                                projectAction: NativeProjectAction(projectID: project.id, revision: 1, operationID: UUID(), taskID: task.id))
+        }
+        func reply(_ text: String) -> NativeThreadMessage {
+            NativeThreadMessage(entryID: UUID().uuidString, role: "assistant", blocks: [NativeThreadBlock(kind: .text, text: text)])
+        }
+        func link(_ task: ProjectTask) -> String { "[\(task.title)](\(ProjectTaskLinks.url(project: project.id, task: task.id)))" }
+        let first = [receipt(named), receipt(quiet), receipt(asking), reply("I started \(link(named)) and \(link(asking)).")]
+        // A later turn links the quiet task: its card was drawn in the turn that started it, and stays.
+        let later = [reply("\(link(quiet)) is still running.")]
+        let resolver = ProjectActionResolver(project: project, presentation: ProjectPagePresentation(project),
+                                             namedInReply: ProjectActionResolver.namedInReply([first, later], project: project.id))
+        #expect(resolver.resolve(try #require(first[0].projectAction)) == nil, "the reply's chip names it")
+        #expect(resolver.resolve(try #require(first[1].projectAction)) != nil, "its own reply doesn't name it")
+        #expect(resolver.resolve(try #require(first[2].projectAction)) != nil, "a task waiting on you keeps its question")
+        let elsewhere = ProjectActionResolver.namedInReply([[receipt(named), reply("[it](\(ProjectTaskLinks.url(project: ProjectID(), task: named.id)))")]],
+                                                           project: project.id)
+        #expect(elsewhere.isEmpty, "another Project's link names nothing here")
+    }
+
     /// A chip is a host-validated receipt for THIS task in state `ready`. A staged or refused one, another task's, and a file name the
     /// model only wrote in prose are never chips.
     @Test func aTaskCardChipsAreOnlyItsOwnReadyReceipts() throws {

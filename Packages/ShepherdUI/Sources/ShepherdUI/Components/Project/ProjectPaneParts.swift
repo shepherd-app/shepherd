@@ -323,6 +323,14 @@ public struct SHLeadTaskCard: View {
     public enum Tone: Sendable {
         case running, attention, stopped, resolved
         @MainActor var dot: Color { self == .attention ? Color.sh.lantern : self == .stopped ? AgentState.idle.color : Color.sh.running }
+        /// The status a task's chip in prose takes: a stopped or resolved task is neither working nor a success, so both are idle.
+        var state: AgentState {
+            switch self {
+            case .running: .running
+            case .attention: .attention
+            case .stopped, .resolved: .idle
+            }
+        }
         var word: String {
             switch self {
             case .running: "working"

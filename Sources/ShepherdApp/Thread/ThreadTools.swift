@@ -26,6 +26,18 @@ struct ActivityLinesView: View, Equatable {
         return bursts.map { $0.calls.first?.projectAction.flatMap(cards.resolved) }
     }
 
+    /// Whether no burst draws anything: each is a Project receipt that resolves to no card (a gone task, or one its reply names as a
+    /// chip) or a plan a later one supersedes. The turn then leaves the item out, so its spacing doesn't stand in for it.
+    var drawsNothing: Bool {
+        let resolutions = resolutions
+        return bursts.indices.allSatisfy { index in
+            guard bursts[index].calls.count == 1, let call = bursts[index].calls.first else { return false }
+            if call.projectPlan != nil { return call.id != planCallID }
+            if call.projectAction != nil, cards != nil { return resolutions[index] == nil }
+            return false
+        }
+    }
+
     static func == (lhs: ActivityLinesView, rhs: ActivityLinesView) -> Bool {
         lhs.bursts == rhs.bursts && lhs.entering == rhs.entering && lhs.planCallID == rhs.planCallID && (lhs.review == nil) == (rhs.review == nil)
             && lhs.resolutions == rhs.resolutions

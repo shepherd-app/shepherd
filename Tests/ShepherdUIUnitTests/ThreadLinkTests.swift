@@ -51,6 +51,23 @@ struct ThreadLinkTests {
         #expect(inert.runs.contains { $0.link?.scheme == "https" }, "an ordinary link is left alone")
     }
 
+    /// In a Project's conversation a task and a thread are the same chip, so one paragraph names both; without the Project's table a
+    /// task reference is its words, and so is a thread link without the thread table.
+    @Test func aParagraphDrawsTaskAndThreadChipsTogether() {
+        let task = "shepherd-project-task://p/t1"
+        let tasks = SHProseTaskLinks(links: [task: .init(title: "Library API draft", tone: .attention)])
+        let source = SHProseInline.styled("[the draft](\(task)) waits on [the pg thread](shepherd-thread://\(Self.known)).")
+        let both = SHThreadChipText.text(source, links: Self.table(), tasks: tasks, size: .regular).mentions
+        #expect(both.map(\.title) == ["Library API draft", "Migrate orders to Postgres 17"])
+        if case .task(let url, let link) = both.first {
+            #expect(url.absoluteString == task && link.tone.state == .attention, "the chip opens this task and takes its status")
+        } else {
+            Issue.record("the first chip is the task's")
+        }
+        #expect(SHThreadChipText.text(source, links: nil, tasks: tasks, size: .regular).mentions.map(\.title) == ["Library API draft"])
+        #expect(SHThreadChipText.text(source, links: Self.table(), size: .regular).mentions.map(\.title) == ["Migrate orders to Postgres 17"])
+    }
+
     @Test func aPressedThreadLinkOpensItsThreadAndNeverReachesTheOpener() throws {
         var opened: [String] = []
         var handedOn: [URL] = []

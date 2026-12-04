@@ -56,25 +56,16 @@ struct ProseComponentTests {
     private let known = "shepherd-project-task://p/t1"
     private var table: SHProseTaskLinks { .init(links: [known: .init(title: "Library API draft", tone: .attention)]) }
 
-    /// What the paragraph shows, with each chip's room run (a hair space) and its non-breaking title.
-    private func chipText(_ markdown: String) -> String {
-        let attributed = SHProseInline.styled(markdown)
-        guard SHProseTaskLinks.hasReference(attributed) else { return String(attributed.characters) }
-        // The runs the renderer builds are Text values; their words are what the layout holds.
-        var words = ""
-        for run in attributed.runs {
-            let piece = AttributedString(attributed[run.range])
-            if let url = run.link, url.scheme == SHProseTaskLinks.scheme, let link = table.links[url.absoluteString] {
-                words += "\u{200A}" + link.title.replacingOccurrences(of: " ", with: "\u{00A0}")
-            } else {
-                words += String(SHProseTaskLinks.inert(piece).characters)
-            }
-        }
-        return words
+    /// The titles of the chips a paragraph draws, as the Project conversation builds it.
+    private func chips(_ markdown: String, tasks: SHProseTaskLinks? = nil) -> [String] {
+        SHThreadChipText.text(SHProseInline.styled(markdown), links: nil, tasks: tasks ?? table, size: .regular).mentions.map(\.title)
     }
 
     @Test func aResolvingReferenceShowsTheOwnersCurrentTitleNotTheModelsWords() {
-        #expect(chipText("See [whatever the model wrote](\(known)) now.") == "See \u{200A}Library\u{00A0}API\u{00A0}draft now.")
+        #expect(chips("See [whatever the model wrote](\(known)) now.") == ["Library API draft"])
+        #expect(chips("[gone](shepherd-project-task://p/missing) and [other](shepherd-project-task://q/t1)").isEmpty,
+                "a reference that resolves to no task of this Project is its words")
+        #expect(chips("See [it](\(known)).", tasks: SHProseTaskLinks(links: [:])).isEmpty)
     }
 
     @Test(arguments: [
@@ -98,10 +89,13 @@ struct ProseComponentTests {
         #expect(SHProseTaskLinks.hasReference(SHProseInline.styled("[Library API draft](\(known))")))
     }
 
-    @Test func aLongTitleStaysOneNonBreakingRunAndOrdinaryLinksAreUntouched() {
+    @Test func aLongTitleEndsInAnEllipsisAtAWordAndOrdinaryLinksAreUntouched() {
         let long = String(repeating: "Very long task name ", count: 12)
-        let link = SHProseTaskLinks(links: [known: .init(title: long, tone: .running)])
-        #expect(link.links[known]?.title == long)
+        let shown = SHThreadChipText.shown(long)
+        #expect(shown == "Very long task name Very long task name Very…", "cut at a word, within the limit")
+        #expect(shown.count <= SHThreadLinkMetrics.titleLimit)
+        #expect(SHThreadChipText.shown("Add saved filters to the reading list page") == "Add saved filters to the reading list page",
+                "a title that fits is whole")
         #expect(!SHProseTaskLinks.hasReference(SHProseInline.styled("[site](https://example.com)")), "an ordinary link is not a task reference")
         #expect(runs("[site](https://example.com)") == [Run(text: "site", link: "https://example.com")])
     }
