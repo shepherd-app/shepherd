@@ -205,6 +205,10 @@ struct FileCreationMenuItems: View {
                 .keyboardShortcut(keys.shortcut(.newAgent))
             Button("New Space…") { later { vm?.addSpaceFromPanel() } }
                 .keyboardShortcut(keys.shortcut(.newSpace))
+            if vm?.projectsEnabled == true {
+                Button("New Project…") { later { vm?.showNewProject() } }
+                    .keyboardShortcut(keys.shortcut(.newProject))
+            }
             if vm?.designToolEnabled == true {
                 Divider()
                 Button("Import Claude Design Project…") { later { vm?.chooseDesignProject() } }
@@ -215,7 +219,7 @@ struct FileCreationMenuItems: View {
     }
 }
 
-/// File ▸ New Thread, New Space…, Import Claude Design Project… (⇧⌘I,
+/// File ▸ New Thread, New Space…, New Project… (with Projects on), Import Claude Design Project… (⇧⌘I,
 /// with the Design tool on), and ⌘W as Close Terminal.
 struct FileCommands: Commands {
     let launch: ShepherdLaunch<ShepherdViewModel>

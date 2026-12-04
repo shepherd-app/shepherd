@@ -560,6 +560,12 @@ final class ShepherdViewModel {
     /// The Project whose page or settings the main column shows (ProjectLead boards). Ephemeral.
     var selectedLogicalProject: LogicalProjectRef?
     var logicalProjectSettingsTab: LogicalProjectSettingsTab = .general
+    /// The selected Project's settings are up, as a modal over the window (`LogicalProjectSettingsOverlay`).
+    var logicalProjectSettingsOpen = false
+    /// The sidebar's "Show archived" is on: archived Projects are listed after the active ones. Session-only, never persisted.
+    var showsArchivedProjects = false
+    /// The Project whose Delete… confirmation is up from the sidebar's menu.
+    var deletingLogicalProject: LogicalProjectRef?
     /// The New project sheet's draft while it is up.
     var newLogicalProject: NewLogicalProjectDraft?
     /// A Project with no conversation yet draws the shared thread over these (never polled: no host to ask).

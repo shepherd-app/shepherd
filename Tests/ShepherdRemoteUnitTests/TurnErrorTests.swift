@@ -86,6 +86,14 @@ struct TurnErrorTests {
         #expect(error.messageText == c.message)
     }
 
+    /// pi's failed OAuth refresh is the provider's reply and a stack trace: the card says the sign-in lapsed; Details keeps it all.
+    @Test func aFailedOAuthRefreshReadsAsALapsedSignInAndKeepsTheTraceForDetails() {
+        let text = #"OAuth refresh failed for anthropic: Anthropic token refresh request failed. url=platform.claude.com/v1/oauth/token; details=Error: HTTP request failed. status=400; body={"error": "invalid_grant", "error_description": "Refresh token not found or invalid"}; stack=Error: HTTP request failed.\n    at postJson (file:///x/anthropic.js:81:15)"#
+        let error = NativeTurnError(text: text, provider: "anthropic", model: "claude-haiku-5-5", timeZone: Self.utc)
+        #expect(error.messageText == "The sign-in to Anthropic expired or was revoked. Sign in again to continue.")
+        #expect(error.copyText.contains("at postJson"), "Copy and Details keep what pi sent")
+    }
+
     @Test func keysAreCutLinksMarkedAndQuotedNamesSetAsCode() {
         let key = NativeTurnError(text: Self.cases[0].text, provider: "openai", model: "gpt-5", timeZone: Self.utc)
         #expect(key.message == [

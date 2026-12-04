@@ -56,10 +56,19 @@ struct ProjectScreen: View {
                     }
                     // The person's Pause or Resume (ProjectLead-PausedV2), as on the Mac's Project settings.
                     let paused = project.paused && project.pausedByPerson
-                    Button(paused ? "Resume project" : "Pause project", systemImage: paused ? "play" : "pause") {
-                        Task { _ = await projects.model.setPaused(ref, !paused) }
+                    if project.archived {
+                        if projects.canArchive(ref) {
+                            Button("Unarchive project", systemImage: "tray.and.arrow.up") {
+                                Task { _ = await projects.model.setArchived(ref, false) }
+                            }
+                            .disabled(!projects.canEdit(ref))
+                        }
+                    } else {
+                        Button(paused ? "Resume project" : "Pause project", systemImage: paused ? "play" : "pause") {
+                            Task { _ = await projects.model.setPaused(ref, !paused) }
+                        }
+                        .disabled(!projects.canEdit(ref) || (paused && project.interruptPending))
                     }
-                    .disabled(!projects.canEdit(ref) || (paused && project.interruptPending))
                     Button("Project settings", systemImage: "gearshape") { navigator.open(.projects(.settings(ref))) }
                 }
             }
@@ -99,10 +108,12 @@ private struct ProjectConversation: View {
             } else if let synthetic = AgentRef.project(ref, task: nil) {
                 ThreadTranscript(ref: synthetic, store: store, banner: banner(host: host, store: store))
                     .environment(\.projectTranscript, true)
+                    .environment(\.projectWakeups, ProjectWakeups.operations(project))
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: MobileLayout.composerSpacing) {
+                if project.archived { ProjectArchivedNotice(ref: ref) }
                 ProjectDock(ref: ref, project: project, page: page, showsSummary: showsSummary)
                 ProjectComposer(ref: ref)
             }
@@ -125,12 +136,41 @@ private struct ProjectConversation: View {
     private func banner(host: MobileHost?, store: NativeThreadStore) -> String? {
         guard let host else { return "This host was forgotten." }
         if !host.phase.isConnected { return "\(host.name) is offline · showing the last known conversation" }
+        // An archived Project's notice, with Unarchive, is drawn over the composer (`ProjectArchivedNotice`).
+        if project.archived { return nil }
         if project.paused && project.pausedByPerson {
             return project.interruptPending ? "Paused. Stopping threads at a safe point. Messages wait until you resume."
                 : "Paused. Threads stopped at a safe point and nothing new starts. Messages wait until you resume."
         }
         if project.paused { return "Shepherd stopped this project. Your next message starts it again." }
         return store.loadError
+    }
+}
+
+/// "Archived. Nothing runs and it's out of your project list. Its conversation, memory and threads are kept." and Unarchive, over the
+/// composer in the paused line's place (ProjectArchiveB). Unarchive resumes the project.
+private struct ProjectArchivedNotice: View {
+    let ref: LogicalProjectRef
+    @Environment(MobileProjects.self) private var projects
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        HStack(spacing: SH.Space.m) {
+            Text("Archived. Nothing runs and it's out of your project list. Its conversation, memory and threads are kept.")
+                .font(.sh(.caption))
+                .foregroundStyle(Color.sh.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+            if projects.canArchive(ref) {
+                Button("Unarchive") { Task { _ = await projects.model.setArchived(ref, false) } }
+                    .buttonStyle(.sh(.secondary))
+                    .disabled(!projects.canEdit(ref))
+            }
+        }
+        .padding(SH.Space.m)
+        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.m))
+        .padding(.horizontal, sizeClass == .regular ? MobileLayout.padThreadGutter : MobileLayout.gutter)
+        .accessibilityElement(children: .contain)
     }
 }
 

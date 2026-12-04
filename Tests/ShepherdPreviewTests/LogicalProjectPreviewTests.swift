@@ -481,7 +481,7 @@ struct LogicalProjectPreviewTests {
         try await eventuallyOnMain("settings pushed") { vm.state.projects.first?.settings.instructions == settings.instructions }
         vm.openLogicalProjectSettings(LogicalProjectRef(home: .local, id: project.id), tab: tab)
         try await Preview.renderMatrix("lead-settings-\(tab.rawValue.lowercased())", size: CGSize(width: 1100, height: 760)) {
-            LogicalProjectSettingsDestination(vm: vm)
+            Color.sh.bgWindow.overlay { LogicalProjectSettingsOverlay(vm: vm) }
         }
     }
 
@@ -491,8 +491,8 @@ struct LogicalProjectPreviewTests {
         let vm = world.vm
         for tab in [LogicalProjectSettingsTab.spaces, .memory] {
             vm.openLogicalProjectSettings(LogicalProjectRef(home: .local, id: projects[0].id), tab: tab)
-            try await Preview.renderMatrix("lead-settings-empty-\(tab.rawValue.lowercased())", size: CGSize(width: 1100, height: 560)) {
-                LogicalProjectSettingsDestination(vm: vm)
+            try await Preview.renderMatrix("lead-settings-empty-\(tab.rawValue.lowercased())", size: CGSize(width: 1100, height: 760)) {
+                Color.sh.bgWindow.overlay { LogicalProjectSettingsOverlay(vm: vm) }
             }
         }
     }

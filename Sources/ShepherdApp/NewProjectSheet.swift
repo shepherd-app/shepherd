@@ -39,7 +39,7 @@ struct NewProjectSheet: View {
                 }
                 VStack(alignment: .leading, spacing: SHLeadMetrics.sheetLabelGap) {
                     label("Spaces", optional: true)
-                    Text("Folders threads work in. Leave it empty and the project adds spaces as the work needs them; it asks you first.")
+                    Text("Folders threads work in. Leave it empty and the project adds spaces as the work needs them. You can turn that off in its settings.")
                         .font(.sh(.caption))
                         .lineSpacing(SHLeadMetrics.sheetHelpLineSpacing)
                         .foregroundStyle(Color.sh.textTertiary)

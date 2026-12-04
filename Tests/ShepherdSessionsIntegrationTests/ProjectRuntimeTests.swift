@@ -381,6 +381,48 @@ struct ProjectRuntimeTests {
         try await eventually("the held message is delivered after Resume") { again.agents.current[coordinator]?.stdin("prompt").count == 1 }
     }
 
+    @Test func archiveStopsARunningProjectLikeThePersonsPauseAndUnarchiveResumesIt() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let project = try await rig.create()
+        let sent = try await rig.perform(project.id, .message(operationID: UUID(), text: "slow"))
+        let coordinator = try #require(sent.coordinatorAgentID)
+        try await eventually("coordinator running") { rig.agents.current[coordinator]?.stdin("prompt").count == 1 }
+        let pi = try #require(rig.agents.current[coordinator])
+        _ = try await pi.snapshot("coordinator active") { $0.running }
+        // Native events move the revision while the coordinator runs, so the fence is retried against the owner's latest.
+        let attempt = Locked<(before: Project, archived: Project)?>(nil)
+        try await eventually("revision-fenced Archive") {
+            guard let before = rig.host.server.state.projects.first,
+                  case .project(let archived)? = try? await rig.host.server.logicalProjects(.setArchived(projectID: project.id, expectedRevision: before.revision, archived: true))
+            else { return false }
+            attempt.withValue { $0 = (before, archived) }
+            return true
+        }
+        let (before, archived) = try #require(attempt.withValue { $0 })
+        #expect(archived.archived && archived.paused && archived.pausedByPerson && archived.revision > before.revision)
+        // A stale fence is refused, and the stop is the ordinary one: the coordinator is aborted at a safe point.
+        do {
+            _ = try await rig.host.server.logicalProjects(.setArchived(projectID: project.id, expectedRevision: before.revision, archived: false))
+            Issue.record("Expected a stale refusal")
+        } catch let error as LogicalProjectsError { #expect(error.code == "stale_project") }
+        try await eventually("native abort acknowledgement") { rig.agents.current[coordinator]?.stdin("abort").count ?? 0 > 0 }
+        try await eventually("safe pause acknowledgement") { rig.host.server.state.projects.first?.interruptPending == false }
+        #expect(rig.host.server.state.projects.first?.archived == true)
+        // Nothing is delivered or queued while archived.
+        do {
+            _ = try await rig.perform(project.id, .message(operationID: UUID(), text: "while archived"))
+            Issue.record("An archived Project takes no message")
+        } catch let error as LogicalProjectsError { #expect(error.code == "project_archived") }
+        #expect(rig.host.server.state.projects.first?.messages.contains { $0.text == "while archived" } == false)
+
+        let current = try #require(rig.host.server.state.projects.first)
+        guard case .project(let restored) = try await rig.host.server.logicalProjects(.setArchived(projectID: project.id, expectedRevision: current.revision, archived: false)) else {
+            Issue.record("Expected the unarchived project"); return
+        }
+        #expect(!restored.archived && !restored.paused && !restored.pausedByPerson)
+        #expect(rig.host.server.state.projects.first.map { !$0.archived && !$0.paused } == true)
+    }
+
     @Test func aStopTheRuntimeMadeEndsWithThePersonsNextMessage() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create()

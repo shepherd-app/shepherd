@@ -145,6 +145,11 @@ struct LogicalProjectConversationTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func anAcceptedSendClearsANoticeAnEarlierActionLeft() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.sendClearsNotice() } }
+        expectScenarioCompleted(result)
+    }
+
     @Test func theConversationComposerPicksTheMainModelBeforeTheFirstMessageAndShowsNoBranch() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.modelAndBranch() } }
         expectScenarioCompleted(result)
@@ -774,6 +779,15 @@ struct LogicalProjectConversationTests {
         #expect(!window.controls().contains { $0.label?.hasPrefix("reading-list-notes.md") == true }, "one directory at a time")
         try window.press(try #require(window.controls().first { $0.label?.hasPrefix("Back") == true }?.label))
         try await eventuallyOnMain("back at the root") { window.layout(); return window.controls().contains { $0.label?.hasPrefix("reading-list-notes.md") == true } }
+        // A thread writes here and settles while the tab is open: the list shows the new file without pressing Files again.
+        try Data("# Summary".utf8).write(to: root.appendingPathComponent("summary.md"))
+        #expect(!window.controls().contains { $0.label?.hasPrefix("summary.md") == true }, "not yet: nothing has changed")
+        // The slow workers wait for these files in their space's folder.
+        for name in ["continue-1", "continue-2"] { try Data().write(to: URL(fileURLWithPath: r.space.path).appendingPathComponent(name)) }
+        try await eventuallyOnMain("a thread settled") { r.vm.state.projects.first?.tasks.contains { $0.phase == .settled } == true }
+        try await eventuallyOnMain("the settled thread's file is listed") {
+            window.layout(); return window.controls().contains { $0.label?.hasPrefix("summary.md") == true }
+        }
     }
 
     /// The pane's Filter menu is chosen once per process, so "Show all" starts from the saved choice rather than a first menu.
@@ -1632,6 +1646,25 @@ private static func chipsAndLinks() async throws {
 
     /// The person's Send button, a refusal and the explicit retry. The owner no longer has the Project (deleted under the open composer), so
     /// it refuses every send. Nothing here posts an event or takes focus: the press is the accessibility action, the window is off screen.
+    /// A refused Continue leaves its reason over the composer; the next message the owner accepts settles it, as an ordinary
+    /// thread's own send does, so it never stays for the rest of the session.
+    private static func sendClearsNotice() async throws {
+        let r = try await rig()
+        defer { r.app.stop() }
+        #expect(await r.vm.logicalProjects.sendMessage(r.ref, text: "hello"))
+        let coordinator = try #require(r.app.server.state.projects.first?.coordinatorAgentID)
+        try await eventuallyOnMain("the coordinator is a known agent") { r.vm.state.agents.contains { $0.id == coordinator } }
+        r.vm.openLogicalProject(r.ref)
+        let window = OffscreenWindow(size: CGSize(width: 1600, height: 900), dark: true, RootView(vm: r.vm))
+        defer { window.close() }
+        let store = r.vm.threadStores.store(for: coordinator)
+        store.reportActionNotice("The model, thinking, tools or prompt no longer match this failure. Nothing was continued.")
+        store.draft = "next message"
+        try await eventuallyOnMain("Send is offered") { window.layout(); return window.controls().contains { $0.label == "Send" && $0.isEnabled } }
+        try window.press("Send")
+        try await eventuallyOnMain("the owner took it and the notice is gone") { store.draft.isEmpty && store.notice == nil }
+    }
+
     private static func refusedSend() async throws {
         let r = try await rig()
         defer { r.app.stop() }

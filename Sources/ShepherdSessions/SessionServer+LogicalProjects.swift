@@ -105,8 +105,29 @@ extension SessionServer {
                 }
                 return
             }
-            if case .setPaused(_, let revision, let paused) = request, onProjectRuntimeLaunch != nil,
-               project.coordinatorAgentID != nil || !project.tasks.isEmpty || !project.messages.isEmpty {
+            // An archived Project stays paused until Unarchive, which resumes it: Resume alone never brings it back.
+            if case .setPaused(_, _, false) = request, project.archived {
+                throw LogicalProjectsError("project_archived", "Unarchive this Project to resume it.")
+            }
+            // Archive is the person's Pause (the same owner-runtime stop, so threads end at a safe point and automation runs skip)
+            // plus the archived flag. Unarchive clears the flag and resumes (below, after the save), so what was archived comes back running.
+            let hasRuntime = onProjectRuntimeLaunch != nil
+                && (project.coordinatorAgentID != nil || !project.tasks.isEmpty || !project.messages.isEmpty)
+            if case .setArchived(_, let revision, true) = request, hasRuntime, !project.paused {
+                let id = project.id
+                Task {
+                    do {
+                        let paused = try await self.projectRuntime(id, expectedRevision: revision, request: .pause, byPerson: true)
+                        // The stop moved the revision; the fence was this one's, checked by the pause itself.
+                        self.queue.async {
+                            self.logicalProjectsOnQueue(.setArchived(projectID: id, expectedRevision: self.store.state.projects.first { $0.id == id }?.revision ?? paused.revision, archived: true),
+                                                        completion: completion)
+                        }
+                    } catch { self.queue.async { completion(.failure(error)) } }
+                }
+                return
+            }
+            if case .setPaused(_, let revision, let paused) = request, hasRuntime {
                 let id = project.id
                 Task {
                     let result: Result<LogicalProjectsResult, Error>
@@ -146,6 +167,11 @@ extension SessionServer {
                     }
                 }
             case .setPaused(_, _, let paused): project.paused = paused; project.pausedByPerson = paused
+            case .setArchived(_, _, let archived):
+                project.archived = archived
+                if archived { project.paused = true; project.pausedByPerson = true }
+                // Without a runtime (nothing ever ran) Unarchive resumes by clearing the pause itself; with one, the Resume below does.
+                else if !hasRuntime { project.paused = false; project.pausedByPerson = false }
             case .addMemory(_, _, let id, let text, let source):
                 guard !project.memory.contains(where: { $0.id == id }) else {
                     throw LogicalProjectsError("conflict", "Memory ID already exists.")
@@ -200,7 +226,18 @@ extension SessionServer {
             project.revision += 1
             try validateLogicalProject(project, replacing: project.id)
             let projects = store.state.projects.map { $0.id == project.id ? project : $0 }
-            saveLogicalProjects(projects, automations: automations, request: request, result: .project(project), completion: completion)
+            var finish = completion
+            if case .setArchived(_, _, false) = request, hasRuntime {
+                // Unarchive resumes. If the owner is still stopping its threads the Project stays paused (its page offers Resume).
+                finish = { result in
+                    guard case .success(.project(let saved)) = result else { completion(result); return }
+                    Task {
+                        let resumed = try? await self.projectRuntime(saved.id, expectedRevision: saved.revision, request: .resume)
+                        self.queue.async { completion(.success(.project(resumed ?? saved))) }
+                    }
+                }
+            }
+            saveLogicalProjects(projects, automations: automations, request: request, result: .project(project), completion: finish)
         } catch let error as ProjectValidationError {
             completion(.failure(LogicalProjectsError("invalid_project", error.description)))
         } catch let error as AutomationDraftError {

@@ -1486,6 +1486,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard !request.requiresProjectAutomations || supports(.logicalProjectAutomations) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to manage Project automations.")
         }
+        guard !request.requiresProjectArchive || supports(.logicalProjectArchive) else {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to archive Projects.")
+        }
         guard !request.requiresProjectFiles || supports(.logicalProjectFiles) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to preview Project artifacts.")
         }

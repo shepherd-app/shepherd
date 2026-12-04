@@ -44,7 +44,7 @@ struct SidebarContent: View {
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
         let destinations = SidebarDerivation.destinations(
             shown: shown, newThreadChord: HardwareKeyboard.shared.attached ? MobileShortcut.newThread.display : "", designs: designs.available,
-            counts: .init(designs: designs.rows.count, projects: projects.rows.count, automations: automations.model.rows.count,
+            counts: .init(designs: designs.rows.count, projects: projects.rows.filter { !$0.archived }.count, automations: automations.model.rows.count,
                           forgeNeedsYou: forgeShown ? forge.needsYou : 0),
             projectsSelected: pushed?.isProjects == true)
         let review = phone ? HomeFeed.of(hosts).supervisionQueues.review.count : 0

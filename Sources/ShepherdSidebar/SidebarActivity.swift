@@ -36,6 +36,8 @@ public enum SidebarActivityItem: Identifiable, Equatable {
     /// An active automation in Automations; `expanded` is nil while it has no runs to fold.
     case automation(SidebarAutomation, expanded: Bool?)
     case project(SidebarLogicalProject)
+    /// The Projects list's last row while something is archived: "Show archived (N)" or "Hide archived".
+    case archivedProjects(count: Int, shown: Bool)
     /// A pull request or issue pinned from Issues & PRs, in Pinned (PRSidebarPinned).
     case forgePin(SidebarForgePin)
     /// Why Pinned can't show its pull requests and issues (their file on the host is damaged).
@@ -47,6 +49,7 @@ public enum SidebarActivityItem: Identifiable, Equatable {
         case .row(let row): row.fleetNested ? AnyHashable(SentRowID(row: row.id)) : AnyHashable(row.id)
         case .automation(let automation, _): AnyHashable(automation.key)
         case .project(let project): AnyHashable(project.ref)
+        case .archivedProjects: AnyHashable("archivedProjects")
         case .forgePin(let pin): AnyHashable(pin.ref)
         case .forgePinsProblem: AnyHashable("forgePinsProblem")
         }
@@ -77,7 +80,7 @@ extension SidebarLists {
     /// those sections, and `runningAutomationsOnly` lists only the automations running now: the touch sidebar's destinations hold the rest and
     /// carry their counts (DuoOpenOverview), and `automationsFollowNeedsYou` puts the running ones between Needs you and Working, as that board does.
     public func items(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = [], projects: [SidebarLogicalProject] = [],
-               showsProjects: Bool = true, showsDesigns: Bool = true, runningAutomationsOnly: Bool = false,
+               showsProjects: Bool = true, archivedProjectsShown: Bool? = nil, showsDesigns: Bool = true, runningAutomationsOnly: Bool = false,
                automationsFollowNeedsYou: Bool = false,
                selectedAutomation: AutomationKey? = nil, forgePins: [SidebarForgePin] = [], forgePinsProblem: String? = nil) -> [SidebarActivityItem] {
         func block(_ section: SidebarActivitySection, _ rows: [SidebarListRow]) -> [SidebarActivityItem] {
@@ -112,7 +115,7 @@ extension SidebarLists {
             items += block(section, rows)
             // Projects follow Designs and sit above every thread group, whether or not there are any: the header and its
             // New project chip are the way to make the first one.
-            if section == .designs, showsProjects { items += projectBlock(projects, collapsed: collapsed) }
+            if section == .designs, showsProjects { items += projectBlock(projects, collapsed: collapsed, archivedShown: archivedProjectsShown) }
         }
         return items
     }
@@ -140,9 +143,11 @@ extension SidebarLists {
         return items
     }
 
-    private func projectBlock(_ projects: [SidebarLogicalProject], collapsed: Set<SidebarActivitySection>) -> [SidebarActivityItem] {
+    private func projectBlock(_ projects: [SidebarLogicalProject], collapsed: Set<SidebarActivitySection>, archivedShown: Bool?) -> [SidebarActivityItem] {
         let folded = collapsed.contains(.projects)
-        return [.header(.projects, count: projects.count, collapsed: folded)] + (folded ? [] : projects.map(SidebarActivityItem.project))
+        let list = SidebarProjectList(projects, archivedShown: archivedShown)
+        let toggle: [SidebarActivityItem] = list.showsToggle ? [.archivedProjects(count: list.archivedCount, shown: archivedShown == true)] : []
+        return [.header(.projects, count: list.activeCount, collapsed: folded)] + (folded ? [] : list.rows.map(SidebarActivityItem.project) + toggle)
     }
 }
 

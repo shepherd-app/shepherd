@@ -196,7 +196,7 @@ extension ShepherdViewModel {
         // New thread opens in the project of the thread on screen, remote ones included.
         if page == .newThread { newThread.prepare(for: self) }
         // A project's page needs one picked; `openLogicalProject` sets it before this runs.
-        if (page == .project || page == .projectSettings), selectedLogicalProject == nil || !projectsEnabled { return }
+        if page == .project, selectedLogicalProject == nil || !projectsEnabled { return }
         if selectedRemoteAgent != nil {
             remoteInspectingAgent = nil
             selectedRemoteAgent = nil

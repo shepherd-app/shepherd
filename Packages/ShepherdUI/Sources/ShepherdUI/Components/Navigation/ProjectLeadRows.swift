@@ -18,19 +18,22 @@ public struct SHLeadProjectRow: View, Equatable {
     let selected: Bool
     let summary: String?
     let needsYou: Bool
+    /// An archived Project: dimmed, with "archived" where its summary would be.
+    let archived: Bool
     @Environment(\.shDensity) private var density
     @Environment(\.shSidebarCard) private var card
     @State private var hovering = false
 
-    public init(_ name: String, selected: Bool, summary: String? = nil, needsYou: Bool = false) {
+    public init(_ name: String, selected: Bool, summary: String? = nil, needsYou: Bool = false, archived: Bool = false) {
         self.name = name
         self.selected = selected
-        self.summary = summary
-        self.needsYou = needsYou
+        self.summary = archived ? "archived" : summary
+        self.needsYou = needsYou && !archived
+        self.archived = archived
     }
 
     public nonisolated static func == (a: SHLeadProjectRow, b: SHLeadProjectRow) -> Bool {
-        a.name == b.name && a.selected == b.selected && a.summary == b.summary && a.needsYou == b.needsYou
+        a.name == b.name && a.selected == b.selected && a.summary == b.summary && a.needsYou == b.needsYou && a.archived == b.archived
     }
 
     public var body: some View {
@@ -55,6 +58,7 @@ public struct SHLeadProjectRow: View, Equatable {
         .frame(maxWidth: .infinity, minHeight: SHSidebarMetrics.rowHeight(density), alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.s)
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
+        .opacity(archived ? SHListMetrics.dimmedOpacity : 1)
         .onHover { hovering = $0 }
         .shAnimation(.hover, value: hovering)
         .accessibilityElement(children: .ignore)
@@ -72,16 +76,19 @@ public struct SHLeadSpaceProjectRow: View, Equatable {
     let selected: Bool
     let count: Int
     let needsYou: Bool
+    /// An archived Project: dimmed, with "archived" where its thread count would be.
+    let archived: Bool
 
-    public init(_ name: String, selected: Bool, count: Int, needsYou: Bool = false) {
+    public init(_ name: String, selected: Bool, count: Int, needsYou: Bool = false, archived: Bool = false) {
         self.name = name
         self.selected = selected
         self.count = count
-        self.needsYou = needsYou
+        self.needsYou = needsYou && !archived
+        self.archived = archived
     }
 
     public nonisolated static func == (a: SHLeadSpaceProjectRow, b: SHLeadSpaceProjectRow) -> Bool {
-        a.name == b.name && a.selected == b.selected && a.count == b.count && a.needsYou == b.needsYou
+        a.name == b.name && a.selected == b.selected && a.count == b.count && a.needsYou == b.needsYou && a.archived == b.archived
     }
 
     @Environment(\.shDensity) private var density
@@ -101,7 +108,7 @@ public struct SHLeadSpaceProjectRow: View, Equatable {
                 Circle().fill(Color.sh.lantern).frame(width: SHSidebarMetrics.sectionPulse + 1, height: SHSidebarMetrics.sectionPulse + 1)
                     .accessibilityHidden(true)
             }
-            Text("\(count)")
+            Text(archived ? "archived" : "\(count)")
                 .font(.shMono(SHSidebarMetrics.sectionCountFont, selected ? .semibold : .regular))
                 .foregroundStyle(Color.sh.textTertiary)
                 .monospacedDigit()
@@ -112,12 +119,49 @@ public struct SHLeadSpaceProjectRow: View, Equatable {
         .frame(maxWidth: .infinity, minHeight: SHSidebarMetrics.rowHeight(density), alignment: .leading)
         .shRowBackground(selected: selected, hovering: hovering, radius: SH.Radius.m)
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.m))
+        .opacity(archived ? SHListMetrics.dimmedOpacity : 1)
         .onHover { hovering = $0 }
         .shAnimation(.hover, value: hovering)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([name, "project", count == 1 ? "1 thread" : "\(count) threads", needsYou ? "needs you" : nil]
+        .accessibilityLabel([name, "project", archived ? "archived" : count == 1 ? "1 thread" : "\(count) threads", needsYou ? "needs you" : nil]
             .compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+/// The Projects list's last row while something is archived: "Show archived (2)" / "Hide archived", in the summary's tone, in the
+/// Project rows' box. `aligned` indents it under the names of the Spaces mode's rows (past the Project glyph).
+public struct SHLeadArchivedToggleRow: View, Equatable {
+    let title: String
+    let aligned: Bool
+    @Environment(\.shDensity) private var density
+    @Environment(\.shSidebarCard) private var card
+    @State private var hovering = false
+
+    public init(_ title: String, aligned: Bool = false) {
+        self.title = title
+        self.aligned = aligned
+    }
+
+    public nonisolated static func == (a: SHLeadArchivedToggleRow, b: SHLeadArchivedToggleRow) -> Bool {
+        a.title == b.title && a.aligned == b.aligned
+    }
+
+    public var body: some View {
+        Text(title)
+            .font(.sh(.caption))
+            .foregroundStyle(Color.sh.textTertiary)
+            .lineLimit(1)
+            .padding(.leading, aligned ? SH.Space.s + SHSidebarMetrics.rowSlot + SH.Space.m : density.sidebarRowPadding(card: card))
+            .padding(.trailing, density.sidebarRowPadding(card: card))
+            .frame(maxWidth: .infinity, minHeight: SHSidebarMetrics.rowHeight(density), alignment: .leading)
+            .shRowBackground(selected: false, hovering: hovering, radius: SH.Radius.s)
+            .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
+            .onHover { hovering = $0 }
+            .shAnimation(.hover, value: hovering)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(title)
+            .accessibilityAddTraits(.isButton)
     }
 }
 

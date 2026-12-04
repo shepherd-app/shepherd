@@ -155,6 +155,14 @@ public final class LogicalProjectsModel {
         return failure?.stale == true ? await mutate(ref, request) : false
     }
 
+    /// Archive: the owner pauses the Project (as Pause does) and hides it from the list. Unarchive clears that and resumes it.
+    /// A stale refusal (running work moves the revision) re-read the owner, so it is tried once more, as for Pause.
+    public func setArchived(_ ref: LogicalProjectRef, _ archived: Bool) async -> Bool {
+        let request: (Project) -> LogicalProjectsRequest = { .setArchived(projectID: ref.id, expectedRevision: $0.revision, archived: archived) }
+        if await mutate(ref, request) { return true }
+        return failure?.stale == true ? await mutate(ref, request) : false
+    }
+
     public func resolve(_ ref: LogicalProjectRef, task: ProjectTaskID) async -> Bool { await run(ref, .resolve(taskID: task)) }
 
     /// A runtime request against the revision shown. A refusal re-reads the owner and keeps the person's words.

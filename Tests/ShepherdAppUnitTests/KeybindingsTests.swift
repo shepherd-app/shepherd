@@ -10,7 +10,7 @@ struct KeybindingsTests {
 
     /// The default keyboard table is the contract.
     @Test(arguments: [
-        (ShortcutAction.newAgent, "⌘N"), (.newSpace, "⇧⌘N"),
+        (ShortcutAction.newAgent, "⌘N"), (.newSpace, "⇧⌘N"), (.newProject, "⌥⌘N"),
         (.renameAgent, "⌘R"), (.deleteAgent, "⇧⌘W"), (.commandPalette, "⌘K"),
         (.nextAgent, "⌘↓"), (.previousAgent, "⌘↑"),
         (.nextNeedingYou, "⇧⌘↓"), (.reviewNext, "⌥⇧⌘R"),

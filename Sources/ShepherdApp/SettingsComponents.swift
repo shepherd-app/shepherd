@@ -103,6 +103,7 @@ struct SettingsGroup<Content: View>: View {
                                         Text(link.title).font(.shSans(SHSettingsControlMetrics.segmentTextSize, .medium)).foregroundStyle(Color.sh.textSecondary)
                                     }
                                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                                    .accessibilityLabel(link.label ?? link.title).help(link.help ?? "")
                                 }
                             }
                         }
@@ -146,8 +147,9 @@ struct SettingsLink: Identifiable {
         self.isEnabled = enabled
         self.action = action
     }
-    init(_ title: String, menu: [SettingsLink]) {
+    init(_ title: String, help: String? = nil, menu: [SettingsLink]) {
         self.title = title
+        self.help = help
         self.action = {}
         self.menu = menu
     }
@@ -242,6 +244,7 @@ struct SettingsTextField: View {
             }
         }
         .textFieldStyle(.sh(mono: mono, error: error != nil))
+        .accessibilityLabel(label)
         .frame(width: width)
         .shFieldMessage(error, alignment: .trailing)
     }

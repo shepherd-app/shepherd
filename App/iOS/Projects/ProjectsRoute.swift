@@ -25,6 +25,8 @@ extension MobileLayout {
     static let projectTasksWidth: CGFloat = 380
     /// The Memory section's instructions editor.
     static let projectInstructionsMinHeight: CGFloat = 160
+    /// A name or goal field in a Settings row: as wide as the row allows, at most this.
+    static let projectSettingsFieldWidth: CGFloat = 260
     static let projectPromptMinHeight: CGFloat = 120
     /// The most pixels a Files preview decodes an image to: an iPad's full-width List at 2x.
     static let projectFilePreviewPixels = CGSize(width: 2048, height: 2048)
@@ -43,6 +45,9 @@ extension AgentRef {
 extension EnvironmentValues {
     /// Set around a Project's transcript: its turns offer no ordinary-thread actions.
     @Entry var projectTranscript = false
+    /// Set around a Project coordinator's transcript: the owner's own worker-event deliveries (`ProjectWakeups.operations`), which
+    /// are the coordinator's input, not the person's words, and are never drawn.
+    @Entry var projectWakeups: Set<UUID> = []
 }
 
 /// Ages as the Mac's pane says them: "29m", "2h", "3d".

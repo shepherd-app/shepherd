@@ -36,6 +36,10 @@ struct LogicalProjectTests {
         var paused = Project(name: "Paused")
         paused.paused = true; paused.pausedByPerson = true
         #expect(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(paused)).pausedByPerson)
+        #expect(!project.archived, "an older record has no archive key: it is a listed Project")
+        var archived = Project(name: "Archived")
+        archived.archived = true
+        #expect(try JSONDecoder().decode(Project.self, from: JSONEncoder().encode(archived)).archived)
         #expect(project.coordinatorAgentID == nil)
         #expect(project.ownerID == UUID(uuidString: Self.id.rawValue))
         let link = try JSONDecoder().decode(ProjectSpaceLink.self, from: Data("{\"spaceID\":\"\(Self.id)\",\"provenance\":\"user\",\"linkedAt\":1}".utf8))

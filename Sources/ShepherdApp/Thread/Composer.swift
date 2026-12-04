@@ -194,7 +194,7 @@ struct Composer: View, Equatable {
     private var dialogs: [NativeThreadDialog] { errored ? [] : store.dialogs }
     /// While pi starts, a send waits for it ("Sending…" stands in for Send).
     private var canSend: Bool {
-        active && store.acceptsSend && (store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && input.attachments.oversize == nil
+        active && store.acceptsSend && projectSend?.sendDisabled != true && (store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && input.attachments.oversize == nil
             && input.preparingImages == 0
     }
     private var fadeHeight: CGFloat { projectSend != nil || workerStyle != nil ? SHLeadMetrics.turnGap : AppLayout.composerFade }
@@ -1203,10 +1203,12 @@ struct Composer: View, Equatable {
             let text = ComposerSkillToken.message(draft).trimmingCharacters(in: .whitespacesAndNewlines)
             let images = input.attachments.images
             let submitted = input.attachments.ids
-            guard !text.isEmpty || !images.isEmpty else { return }
+            guard !text.isEmpty || !images.isEmpty, !projectSend.sendDisabled else { return }
             Task {
                 if await projectSend.send(text, images) {
                     if store.draft == draft { store.draft = "" }
+                    // An accepted send settles a notice an earlier action left, as the thread's own send does.
+                    store.clearNotice()
                     for id in submitted { input.attachments.remove(id) }
                 } else if !images.isEmpty, let why = projectSend.refusal() {
                     // The composer's own failed line says why the images (and words) were kept.

@@ -6,6 +6,8 @@ extension RemoteProtocol {
     public static let logicalProjectFilesCapability = Capability.logicalProjectFiles.rawValue
     public static let logicalProjectsCapability = Capability.logicalProjects.rawValue
     public static let logicalProjectAutomationsCapability = Capability.logicalProjectAutomations.rawValue
+    /// Archive and Unarchive (`setArchived`): a host without it keeps its Projects unarchivable, so a client offers neither.
+    public static let logicalProjectArchiveCapability = Capability.logicalProjectArchive.rawValue
 }
 
 /// All IDs and revisions are scoped to the host receiving this request. Create's supplied ID
@@ -20,6 +22,8 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
     case edit(projectID: ProjectID, expectedRevision: UInt64, name: String, goal: String)
     case settings(projectID: ProjectID, expectedRevision: UInt64, settings: LogicalProjectSettings)
     case setPaused(projectID: ProjectID, expectedRevision: UInt64, paused: Bool)
+    /// Archive pauses the Project (as the person's Pause does) and hides it from the list; Unarchive shows it again and resumes it.
+    case setArchived(projectID: ProjectID, expectedRevision: UInt64, archived: Bool)
     case addMemory(projectID: ProjectID, expectedRevision: UInt64, memoryID: ProjectMemoryID, text: String, source: String)
     case forgetMemory(projectID: ProjectID, expectedRevision: UInt64, memoryID: ProjectMemoryID)
     /// Host references are relative to the owner; absent means owner-local for older clients.
@@ -38,11 +42,16 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
         return false
     }
 
+    public var requiresProjectArchive: Bool {
+        if case .setArchived = self { return true }
+        return false
+    }
+
     public var projectID: ProjectID? {
         switch self {
         case .list: nil
         case .files(let id, _), .read(let id, _), .get(let id), .create(let id, _, _, _), .edit(let id, _, _, _),
-             .settings(let id, _, _), .setPaused(let id, _, _), .addMemory(let id, _, _, _, _),
+             .settings(let id, _, _), .setPaused(let id, _, _), .setArchived(let id, _, _), .addMemory(let id, _, _, _, _),
              .forgetMemory(let id, _, _), .linkSpace(let id, _, _, _), .unlinkSpace(let id, _, _, _),
              .delete(let id, _), .automation(let id, _, _, _): id
         }
@@ -52,7 +61,7 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
         switch self {
         case .list, .get, .create, .files, .read: nil
         case .edit(_, let revision, _, _), .settings(_, let revision, _),
-             .setPaused(_, let revision, _), .addMemory(_, let revision, _, _, _),
+             .setPaused(_, let revision, _), .setArchived(_, let revision, _), .addMemory(_, let revision, _, _, _),
              .forgetMemory(_, let revision, _), .linkSpace(_, let revision, _, _),
              .unlinkSpace(_, let revision, _, _), .delete(_, let revision), .automation(_, let revision, _, _): revision
         }

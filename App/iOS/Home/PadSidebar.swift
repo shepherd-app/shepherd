@@ -118,10 +118,13 @@ struct SidebarItem: View, Equatable {
                                        textAction: phone && section == .needsYou ? ("Answer in Needs you", { navigator.open(.home(.needsYou)) }) : nil)
             case .project(let project):
                 Button { navigator.open(.projects(.project(project.ref))) } label: {
-                    SHLeadProjectRow(project.name, selected: project.selected, summary: project.summary, needsYou: project.needsYou)
+                    SHLeadProjectRow(project.name, selected: project.selected, summary: project.summary, needsYou: project.needsYou, archived: project.archived)
                         .equatable()
                 }
                 .buttonStyle(.plain)
+            case .archivedProjects:
+                // Never produced here: the iPad's list leaves archived Projects to the Projects screen.
+                EmptyView()
             case .forgePin(let pin):
                 forgePin(pin)
             case .forgePinsProblem(let message):

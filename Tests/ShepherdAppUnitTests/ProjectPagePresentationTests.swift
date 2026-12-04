@@ -35,6 +35,18 @@ struct ProjectPagePresentationTests {
         #expect(second.resolved == 1 && second != first)
     }
 
+    /// Archive is the person's Pause plus the archived flag: the page says Archived, never Paused, and offers Unarchive.
+    @Test func anArchivedProjectIsPausedByThePersonAndSaysArchived() {
+        var project = Project(name: "Sample App", paused: true)
+        project.pausedByPerson = true
+        project.archived = true
+        let archived = ProjectPagePresentation(project)
+        #expect(archived.archived && archived.paused)
+        #expect(archived.status == "Archived. Nothing runs until you unarchive.")
+        #expect(!page([]).archived && !page([], byPerson: true).archived)
+        #expect(page([task("Running", .running)], byPerson: true).status.hasPrefix("Paused."))
+    }
+
     @Test func groupsFollowTheBoardsAndEachTaskLandsInExactlyOne() {
         let p = page([task("Asking", .waiting, question: "Who pays?"), task("Running", .running), task("Queued", .queued),
                       task("Done", .resolved), task("Failed", .failed, error: "pi exited"), task("Lost", .unknown)])
@@ -121,6 +133,26 @@ struct ProjectPagePresentationTests {
         #expect(resolver.resolve(ref(proposal: pending.id)) == .proposal(pending))
         #expect(resolver.resolve(ref(proposal: denied.id)) == nil, "a consumed proposal is not offered again")
         #expect(resolver.resolve(ref(proposal: UUID())) == nil)
+    }
+
+    /// A task's card is drawn at its first receipt in the transcript; a later resolve or follow-up for it draws nothing, so the
+    /// conversation never repeats a card. A task the transcript holds no receipt for yet (assigned in the live turn) still draws.
+    @Test func aTaskCardIsDrawnOnceAtItsFirstReceipt() throws {
+        var project = Project(name: "Sample App")
+        let one = task("Library API draft", .resolved), two = task("Reading widget mockup", .running), fresh = task("Fresh", .running)
+        project.tasks = [one, two, fresh]
+        func receipt(_ task: ProjectTask, at: Double) -> NativeThreadMessage {
+            NativeThreadMessage(entryID: UUID().uuidString, role: "toolResult", blocks: [], timestamp: at,
+                                projectAction: NativeProjectAction(projectID: project.id, revision: 1, operationID: UUID(), taskID: task.id))
+        }
+        let assigned = receipt(one, at: 1), resolved = receipt(one, at: 5), other = receipt(two, at: 2)
+        let resolver = ProjectActionResolver(project: project, presentation: ProjectPagePresentation(project),
+                                             firstReferences: ProjectActionResolver.firstTaskReferences([resolved, other, assigned]))
+        #expect(resolver.resolve(try #require(assigned.projectAction)) != nil)
+        #expect(resolver.resolve(try #require(resolved.projectAction)) == nil, "the resolve receipt repeats the assign card")
+        #expect(resolver.resolve(try #require(other.projectAction)) != nil)
+        let live = NativeProjectAction(projectID: project.id, revision: 2, operationID: UUID(), taskID: fresh.id)
+        #expect(resolver.resolve(live) != nil, "a task first assigned in the live turn draws its card")
     }
 
     /// A chip is a host-validated receipt for THIS task in state `ready`. A staged or refused one, another task's, and a file name the

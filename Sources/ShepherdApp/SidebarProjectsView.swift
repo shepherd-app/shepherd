@@ -159,6 +159,8 @@ private struct SidebarTreeItemView: View, Equatable {
                 SHProjectsHeader("Projects", add: { vm.showNewProject() })
             case .leadProject(let project):
                 LogicalProjectSidebarRow(vm: vm, project: project, spaces: true)
+            case .leadArchivedToggle(let count, let shown):
+                ArchivedProjectsToggleRow(vm: vm, count: count, shown: shown, aligned: true)
             case .leadTask(let ref, let task):
                 LogicalProjectTaskRow(vm: vm, ref: ref, task: task)
             case .header(.pinnedSpaces):

@@ -47,14 +47,15 @@ extension ShepherdViewModel {
     /// The tree as the sidebar draws it: closed projects closed, the row on screen marked, and
     /// ⌘-digits while ⌘ is held.
     var presentedSidebarTree: [SidebarTreeItem] {
-        let projects = sidebarLogicalProjects
+        let list = SidebarProjectList(sidebarLogicalProjects, archivedShown: showsArchivedProjects)
+        let projects = list.rows
         // Projects first, above the Spaces (ProjectLead-AddsSpace); every owner's Projects, then the folder tree.
         // The Project on screen lists its task threads under it, as the boards draw them.
-        let lead: [SidebarTreeItem] = !projectsEnabled ? [] : [.leadHeader(count: projects.count)] + projects.flatMap { project -> [SidebarTreeItem] in
+        let lead: [SidebarTreeItem] = !projectsEnabled ? [] : [.leadHeader(count: list.activeCount)] + projects.flatMap { project -> [SidebarTreeItem] in
             guard project.selected, let record = logicalProjects.project(project.ref) else { return [.leadProject(project)] }
             let tasks = ProjectPagePresentation.memoized(record).rows.filter { $0.group != .resolved }
             return [.leadProject(project)] + tasks.map { .leadTask(project.ref, $0) }
-        }
+        } + (list.showsToggle ? [.leadArchivedToggle(count: list.archivedCount, shown: showsArchivedProjects)] : [])
         return lead + sidebarTree.items(collapsed: collapsedProjects, selected: selectedSidebarRow, shortcuts: showAgentShortcutBadges,
                                         connected: connectedHostIDs)
     }

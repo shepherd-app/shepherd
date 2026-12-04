@@ -32,8 +32,6 @@ public enum MainDestination: Hashable, CaseIterable, Sendable {
     /// A Project (ProjectLead boards): its Overview and conversation page, in the main column. Which
     /// project is `ShepherdViewModel.selectedLogicalProject`.
     case project
-    /// A Project's own settings (General, Spaces, Memory, Automations), also in the main column.
-    case projectSettings
 }
 
 /// What a Needs you, Pinned or Recents row opens: an agent's thread, or a design (its canvas and

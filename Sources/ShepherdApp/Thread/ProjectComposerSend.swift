@@ -15,6 +15,8 @@ struct ProjectComposerSend {
     /// exactly the images it submitted. A refusal or a lost connection keeps every word and every image.
     /// Whether the Project's owner carries images. The composer's paperclip, paste and drop all ask this, not the coordinator's thread.
     var carriesImages: Bool = true
+    /// An archived Project takes no message at all (the owner refuses one): Send stays off until Unarchive, where a paused one holds it.
+    var sendDisabled = false
     var send: (String, [NativeImage]) async -> Bool
     /// Why the last send was refused, for the composer's own failed line. nil when it has nothing to say.
     var refusal: () -> String? = { nil }

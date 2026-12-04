@@ -42,7 +42,7 @@ struct LogicalProjectPane: View {
                 switch vm.logicalProjectPaneTab {
                 case .threads:
                     threads
-                    if presentation.paused { pausedFooter }
+                    if presentation.paused && !presentation.archived { pausedFooter }
                 case .files: LogicalProjectFiles(vm: vm, ref: ref, project: project)
                 case .automations: LogicalProjectPaneAutomations(vm: vm, ref: ref, project: project)
                 }
@@ -307,6 +307,10 @@ private struct WorkerThread: View {
                                                                           answerHeld: task.answerHeld))
             .environment(\.shUserBubbleMetrics, .lead)
             .environment(\.shProseHalfLeading, true)
+            // A worker's login that no longer works offers Sign in again, as an ordinary thread does (this Mac's own workers only).
+            .environment(\.turnErrorSignIn, home == .local ? { [vm, agent = task.workerAgentID] in
+                vm.openSignIn(vm.provider(of: agent), origin: .agentCard)
+            } : nil)
             .id(task.workerAgentID.rawValue)
     }
 

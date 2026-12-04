@@ -36,6 +36,9 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     public var settledAt: Double?
     public var question: String?
     public var pendingAnswer: ProjectQuestionAnswer?
+    /// What the person answered on a question card during the current activation, as "question → answer", recorded by the owner when
+    /// the worker took it. The coordinator never sees that answer otherwise: it goes straight to the worker. nil (legacy or none).
+    public var personAnswers: [String]?
     /// The newest review/delivery facts (at most `ProjectTaskOutcome.hotPerTask`), each bound to one exact activation. Older facts
     /// are archived to durable history before they leave this working copy and are paged with `.outcomes`. nil (legacy or none
     /// recorded) is unknown, never success.

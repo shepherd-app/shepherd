@@ -15,6 +15,8 @@ enum LogicalProjectsSamples {
         .edit(projectID: id, expectedRevision: 4, name: "Renamed", goal: "New goal"),
         .settings(projectID: id, expectedRevision: 4, settings: .init(conversationModel: "provider/a", threadModel: "provider/b", canRequestSpaceLinks: false)),
         .setPaused(projectID: id, expectedRevision: 4, paused: true),
+        .setArchived(projectID: id, expectedRevision: 4, archived: true),
+        .setArchived(projectID: id, expectedRevision: 4, archived: false),
         .addMemory(projectID: id, expectedRevision: 4, memoryID: memory, text: "Fact", source: "user"),
         .forgetMemory(projectID: id, expectedRevision: 4, memoryID: memory),
         .linkSpace(projectID: id, expectedRevision: 4, spaceID: space),
