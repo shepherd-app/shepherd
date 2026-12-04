@@ -51,6 +51,17 @@ enum ProjectFixtures {
             // A finished worker woke the coordinator: its event is the owner's own input, never drawn as the person's bubble.
             FixtureScreen(name: "project-wakeups", hosts: [ProjectFixtureBackend(wakeup: true).host], routes: [.projects(.project(ref))],
                           prepare: prepare),
+            // The conversation's composer is the thread's: "$" lists the coordinator's skills (its pi loads the person's own).
+            FixtureScreen(name: "project-skills", hosts: [ProjectFixtureBackend(skills: true).host], routes: [.projects(.project(ref))],
+                          prepare: { app in
+                await prepare(app)
+                app.projects.thread(ref).store.draft = "$"
+                await FixtureCheck.wait("the coordinator's skills in the Project composer", seconds: 10) {
+                    app.projects.thread(ref).composer.matches?.commands.contains { $0.name == "skill:release-notes" } == true
+                }
+                check(app.projects.thread(ref).composer.matches?.commands.map(\.name) == ["skill:release-notes"],
+                      "projects: the conversation's \"$\" lists the coordinator's skills, as a thread's does")
+            }),
             FixtureScreen(name: "project-task", hosts: [host], routes: [.projects(.task(ref, waitingID))], prepare: prepare),
             FixtureScreen(name: "project-task-origins-damaged", hosts: [ProjectFixtureBackend(damagedOrigins: true).host],
                           routes: [.projects(.task(ref, waitingID))], prepare: prepare),
@@ -154,11 +165,14 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
     private let damagedOrigins: Bool
     /// The coordinator's history holds a worker event the owner delivered (`project-wakeups`).
     private let wakeup: Bool
+    /// The coordinator lists a skill and a prompt template (`project-skills`).
+    private let skills: Bool
     static let wakeupID = UUID(uuidString: "0D3C5E8A-6F1B-4A2C-9E7D-2B4A6C8E0F13")!
 
-    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false) {
+    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false) {
         self.damagedOrigins = damagedOrigins
         self.wakeup = wakeup
+        self.skills = skills
         var question = ProjectTask(id: ProjectFixtures.waitingID, operationID: UUID(), workerAgentID: FixtureData.dock,
                                    spaceID: FixtureData.shepherdSpace.id, title: "Choose the release target", prompt: "Confirm the target.", phase: .waiting)
         question.question = "Which release target should I use?"
@@ -294,10 +308,14 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                 + "Event ID: \(Self.wakeupID.uuidString)\nNative content: {\"role\":\"assistant\",\"blocks\":[{\"text\":\"Layout done.\"}]}", at: 30_000)
             event.operationID = Self.wakeupID
             let wakeups = wakeup ? [event, FixtureData.assistant("p4", "The adaptive layout thread finished; I read its result.", at: 32_000)] : []
-            let snapshot = worker || coordinatorQuestion ? FixtureData.questionThread() : FixtureData.snapshot([
+            var snapshot = worker || coordinatorQuestion ? FixtureData.questionThread() : FixtureData.snapshot([
                 FixtureData.user("p1", "Finish the iPhone and iPad client, and keep me in the loop when a release decision needs me."),
                 FixtureData.assistant("p2", "The adaptive layout is underway. One thread is checking accessibility, and the release thread has a question for you.", at: 15_000),
             ] + wakeups)
+            if skills, !worker {
+                snapshot.commands = [NativeCommand(name: "skill:release-notes", description: "Draft release notes from merged work", source: "skill"),
+                                     NativeCommand(name: "plan", description: "Plan the next step", source: "prompt")]
+            }
             return .snapshot(value: damagedOrigins && worker ? snapshot.withDamagedOrigins() : snapshot)
         }
         switch request {

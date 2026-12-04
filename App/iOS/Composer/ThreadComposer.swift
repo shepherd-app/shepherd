@@ -24,6 +24,9 @@ import ShepherdSpeech
 /// details as a sheet.
 struct ThreadComposer: View {
     let ref: AgentRef
+    /// A Project's conversation or worker thread (`ProjectComposerTarget`): its store and state are the Project's, and the
+    /// conversation sends through the Project's owner. nil for every other thread.
+    var project: ProjectComposerTarget? = nil
     @Environment(ThreadStores.self) private var threads
     @Environment(MobileHosts.self) private var hosts
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -48,19 +51,27 @@ struct ThreadComposer: View {
     @State private var compact = false
     /// Where the field's caret is, for dictation's words.
     @State private var dictationCaret = DictationCaret()
+    /// A Project conversation's send is with its owner: no second one until it answers.
+    @State private var projectSending = false
 
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
+    private var conversation: ProjectComposerTarget.Conversation? { project?.conversation }
 
     var body: some View {
         let _ = SHRenderProbe.tick("composer.body")
-        let store = threads.store(for: ref)
-        let state = ComposerStates.shared.state(for: ref)
+        let store = project?.thread.store ?? threads.store(for: ref)
+        let state = project?.thread.composer ?? ComposerStates.shared.state(for: ref)
         let host = hosts.host(ref.host)
-        let live = store.isLive && host?.phase.isConnected == true
+        // A Project's conversation takes a message before its coordinator exists or while it is off: the owner starts it.
+        let live = (project?.enabled ?? true) && (conversation != nil || store.isLive) && host?.phase.isConnected == true
         let wide = sizeClass == .regular
         let goalSize: SHGoalSize = wide && !navigator.padSidebarOverlays ? .desktop : .touch
         VStack(alignment: .leading, spacing: MobileLayout.composerSpacing) {
-            if let banner = NativeStartBanner(store: store, offered: restartOffered(host), connected: host?.connectedClient != nil,
+            if let failure = project?.failure {
+                banner(failure, failed: true)
+            }
+            // A Project's agents are started by their owner, not from here.
+            if project == nil, let banner = NativeStartBanner(store: store, offered: restartOffered(host), connected: host?.connectedClient != nil,
                                               host: host?.name ?? "the host") {
                 StartProblemBanner(banner: banner, perform: restartAgent).equatable()
                     .shTransition(.list, edge: .bottom)
@@ -103,7 +114,8 @@ struct ThreadComposer: View {
             ForEach(store.widgets) { widget in
                 ComposerWidget(title: widget.title, text: widget.text)
             }
-            if store.hasGoal || store.dialogs.isEmpty {
+            // A Project conversation's waiting messages are its owner's, drawn in the transcript: no native queue here.
+            if conversation == nil, store.hasGoal || store.dialogs.isEmpty {
                 // A design's chat draws the pill alone (iPadDesign): the goal and the subagents are on the thread's own screen.
                 if !designChat, store.hasGoal || store.hasTray {
                     SHDockStack(size: store.hasGoal && goalSize == .desktop ? .pointer : wide ? .pad : .phone, showsTray: true, showsQueue: !state.rows.isEmpty) {
@@ -207,7 +219,7 @@ struct ThreadComposer: View {
         .onChange(of: focused) { _, focused in
             if focused { navigator.focusedComposer = ref } else if navigator.focusedComposer == ref { navigator.focusedComposer = nil }
         }
-        .task { GoalNotifications.shared.watch(store, hosts: hosts, ref: ref) }
+        .task { if project == nil { GoalNotifications.shared.watch(store, hosts: hosts, ref: ref) } }
         .task {
             guard navigator.refocusComposer == ref else { return }
             navigator.refocusComposer = nil
@@ -227,7 +239,7 @@ struct ThreadComposer: View {
         .onChange(of: store.commands) { _, commands in state.update(draft: store.draft, commands: commands) }
         // What a live agent of this host offers is kept for the next launch's first frame (`ComposerAttachPlan`).
         .onChange(of: store.ready && store.supportedActions.contains("send") ? acceptsImages(store) : nil, initial: true) { _, takes in
-            if let takes { hosts.noteTakesImages(takes, host: ref.host) }
+            if let takes, project == nil { hosts.noteTakesImages(takes, host: ref.host) }
         }
         // Whether the thread's model takes a thinking level: the host's catalog, once per connection.
         .task(id: ModelsAsk(session: host?.session, thinking: store.thinking != nil && store.supportedActions.contains("setThinking"))) {
@@ -237,10 +249,18 @@ struct ThreadComposer: View {
             ContextDetailsSheet(store: store, live: live) { id in presentation.find(id) }
         }
         .sheet(isPresented: Binding(get: { presentation.choosingModel }, set: { presentation.choosingModel = $0 }).whenActive(detailActive)) {
-            ModelPickerSheet(host: host, current: store.model, currentLevels: { store.snapshot?.thinkingLevels }, choose: { model in
-                Task { await store.setModel(model) }
+            ModelPickerSheet(host: host, current: conversation?.model ?? store.model, currentLevels: { store.snapshot?.thinkingLevels }, choose: { model in
+                Task {
+                    // A Project's conversation model is its owner's setting: saved first, then the running coordinator's, so the
+                    // two never disagree (the Mac's `ProjectConversationModel`).
+                    if let conversation {
+                        guard await conversation.chooseModel(model), store.supports("setModel") else { return }
+                    }
+                    await store.setModel(model)
+                }
             }) {
-                ModelSettingsSections(store: store, state: state, live: live)
+                // The coordinator's thinking level is the Project's, which its owner applies before each message it delivers.
+                if conversation == nil { ModelSettingsSections(store: store, state: state, live: live) }
             }
         }
     }
@@ -281,16 +301,17 @@ struct ThreadComposer: View {
         if !state.attachments.isEmpty {
             attachments(state)
         }
-        let placeholder = designChat ? MobileLayout.padDesignComposerPlaceholder
+        let placeholder = project?.placeholder ?? (designChat ? MobileLayout.padDesignComposerPlaceholder
             : store.running ? "Queue a follow-up…"
             : !wide || store.commands.isEmpty ? "Follow up…"
             : store.commands.contains(where: { $0.source == "skill" }) ? "Follow up, / for commands, $ for skills…"
-            : "Follow up, or / for commands…"
+            : "Follow up, or / for commands…")
         let offersCommands = !store.commands.isEmpty && !designChat
         // The + comes from what the host is known to offer until the thread's agent has said (`ComposerAttachPlan`), so it does not
         // change once drawn: a thread opened while its agent starts, or on a host that takes no images, shows what it will end with.
         let plus = ComposerAttachPlan.decide(settled: store.ready && store.snapshot != nil, agentTakesImages: acceptsImages(store),
-                                             hostTakesImages: host?.takesImages, offersCommands: offersCommands, decidedByThread: designChat)
+                                             hostTakesImages: host?.takesImages, offersCommands: offersCommands,
+                                             decidedByThread: designChat || conversation != nil)
         // A narrow column (iPhone Duo's, beside its rail), or a phone-width one with dictation's mic, has no room for the words beside
         // the buttons: the words take the whole width over a row of them (DuoComposerA), the + and the mic at the left, the model with
         // its thinking level, the ring and the action at the right. It stays two rows while empty, so the first keystroke moves nothing.
@@ -304,11 +325,12 @@ struct ThreadComposer: View {
         let micLeads = stacked && plus.drawn
         let trailingView = HStack(spacing: 0) {
             if dictates && !micLeads { micView }
-            if store.model != nil || store.supportedActions.contains("setModel") {
+            if conversation != nil || store.model != nil || store.supportedActions.contains("setModel") {
                 // The thinking level shows where the pill has room (480pt and wider), in a design's chat too (iPadDesign), and on the
                 // stacked card's row of buttons (DuoComposerA).
-                ModelChip(model: store.model, thinking: (wide && !compact) || stacked ? store.thinking.map(NativeThinkingLevel.title) : nil,
-                          canChange: live && store.supportedActions.contains("setModel")) {
+                ModelChip(model: conversation?.model ?? store.model,
+                          thinking: (wide && !compact) || stacked ? store.thinking.map(NativeThinkingLevel.title) : nil,
+                          canChange: live && (conversation != nil || store.supportedActions.contains("setModel"))) {
                     presentation.choosingModel = true
                 }
                 // A design's chat keeps its model whole ("claude-opus Medium"): the field gives way first.
@@ -385,6 +407,7 @@ struct ThreadComposer: View {
     private func dictationComposer(store: NativeThreadStore, state: ComposerState) -> DictationComposer {
         let caret = dictationCaret, focus = $focused
         let send = {
+            if let conversation { sendToProject(conversation, store: store, state: state); return }
             guard store.acceptsSend, !store.busy else { return }
             Self.send(NativeSendChoice.wait.delivery, store: store, state: state)
         }
@@ -399,8 +422,9 @@ struct ThreadComposer: View {
             .equatable()
     }
 
+    /// A Project conversation's images go with the message to its owner, which says whether it carries them.
     private func acceptsImages(_ store: NativeThreadStore) -> Bool {
-        store.supportedActions.contains("sendImages")
+        conversation.map(\.carriesImages) ?? store.supportedActions.contains("sendImages")
     }
 
     /// Send: queues the message while pi works, sends at once while it is idle. Held while pi
@@ -412,6 +436,13 @@ struct ThreadComposer: View {
         if NativeSendChoice.stopsInPlaceOfSend(running: running, hasInput: store.hasDraft || !state.attachments.isEmpty || state.pendingImports > 0) {
             SHComposerActionButton(.stop, enabled: live && store.supports("abort")) { Task { await store.abort() } }
                 .accessibilityLabel("Stop agent")
+        } else if let conversation {
+            // The Project's owner orders and holds its messages: one Send, no steer.
+            SHComposerActionButton(.send, enabled: live && (store.hasDraft || !state.attachments.isEmpty) && !projectSending
+                                   && state.pendingImports == 0) {
+                sendToProject(conversation, store: store, state: state)
+            }
+            .accessibilityLabel("Send")
         } else {
             let enabled = live && store.acceptsSend && (store.hasDraft || !state.attachments.isEmpty) && !store.busy && state.pendingImports == 0
             SHComposerActionButton(.send, enabled: enabled) { Self.send(NativeSendChoice.wait.delivery, store: store, state: state) }
@@ -461,6 +492,25 @@ struct ThreadComposer: View {
                 if state.attachments.isEmpty { state.clearAttachments() }
             }
             state.saveDraft(store)
+        }
+    }
+
+    /// A Project conversation's send: the words, skill chips spelled as pi reads them (`/skill:name`), and the images on the card go to
+    /// the Project's owner. Only once it accepted does the draft clear, with exactly the images sent; a refusal keeps them all.
+    private func sendToProject(_ conversation: ProjectComposerTarget.Conversation, store: NativeThreadStore, state: ComposerState) {
+        guard !projectSending, state.pendingImports == 0 else { return }
+        let draft = store.draft
+        let text = ComposerSkillToken.message(draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        let images = state.attachments.map(\.image)
+        let submitted = state.attachments.map(\.id)
+        guard !text.isEmpty || !images.isEmpty else { return }
+        projectSending = true
+        Task { @MainActor in
+            defer { projectSending = false }
+            guard await conversation.send(text, images) else { return }
+            if store.draft == draft { store.draft = "" }
+            for id in submitted { state.remove(id) }
+            focused = false
         }
     }
 
@@ -516,7 +566,8 @@ struct ThreadComposer: View {
     private func updateMentions(store: NativeThreadStore) {
         let designs = MobileDesigns.of(hosts)
         let threads = threadLinks.map { Array($0.links.values) } ?? []
-        guard store.supports("designReferences"), !designChat, let library = designs.library(ref.host) else {
+        // A Project conversation's send carries words and images only: no design references there.
+        guard store.supports("designReferences"), !designChat, conversation == nil, let library = designs.library(ref.host) else {
             if !designChat, threadLinks != nil {
                 mentions.update(draft: store.draft, catalog: nil, threads: threads, excluding: ref.agent.rawValue, designs: false)
             } else if mentions.isOpen {
@@ -551,7 +602,7 @@ struct ThreadComposer: View {
         case .pick(let reference, let draft)?:
             store.draft = draft
             let designs = MobileDesigns.of(hosts)
-            let state = ComposerStates.shared.state(for: ref)
+            let state = project?.thread.composer ?? ComposerStates.shared.state(for: ref)
             let host = ref.host
             Task {
                 do { try await designs.attachReference(reference, to: store, host: host) } catch {
@@ -568,7 +619,7 @@ struct ThreadComposer: View {
     /// A paste that brought `shepherd-design-ref://` words: each becomes a chip (the words around
     /// it stay), where the thread's host takes references to its designs.
     private func pasteReferences(store: NativeThreadStore, state: ComposerState, from old: String, to new: String) {
-        guard store.supports("designReferences"), let pasted = ComposerReferencePaste.extract(new, previous: old) else { return }
+        guard store.supports("designReferences"), conversation == nil, let pasted = ComposerReferencePaste.extract(new, previous: old) else { return }
         store.draft = pasted.draft
         let designs = MobileDesigns.of(hosts)
         let host = ref.host

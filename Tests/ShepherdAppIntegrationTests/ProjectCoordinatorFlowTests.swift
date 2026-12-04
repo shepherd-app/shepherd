@@ -96,7 +96,9 @@ struct ProjectCoordinatorFlowTests {
         // `--no-tools` hides extension tools too, leaving the coordinator with no Project tools.
         #expect(launch.argv.contains("--no-builtin-tools") && !launch.argv.contains("--no-tools"))
         #expect(launch.argv.contains("--no-extensions"))
-        #expect(launch.argv.contains("--no-skills") && launch.argv.contains("--no-context-files"))
+        #expect(launch.argv.contains("--no-context-files"))
+        // The person's skills and prompt templates load, so a `$skill` or `/template` sent from the Project's composer is expanded.
+        #expect(!launch.argv.contains("--no-skills") && !launch.argv.contains("--no-prompt-templates"))
         #expect(launch.argv.contains("anthropic/claude-opus-4-5"))
         // The coordinator's reasoning level is the Project's, given at launch.
         #expect(launch.argv.joined(separator: " ").contains("--thinking 'high'") || launch.argv.joined(separator: " ").contains("--thinking high"), "\(launch.argv)")
@@ -120,6 +122,16 @@ struct ProjectCoordinatorFlowTests {
             guard case .snapshot(let snapshot) = try? await app.server.nativeThread(agentID: coordinator, request: .snapshot()) else { return false }
             return !snapshot.running && snapshot.model == "anthropic/claude-sonnet-4-5" && snapshot.thinking == "low"
                 && app.server.state.projects.first?.messages.last?.phase == .delivered
+        }
+        // A skill picked in the Project's composer goes as the thread's composer sends it, `/skill:name` first, and reaches the
+        // coordinator's pi as typed (pi expands it: Tests/Extensions/project-coordinator-skills.test.mjs).
+        let latest = try #require(app.server.state.projects.first)
+        _ = try await app.coordinator.sendProjectMessage(projectID: id, expectedRevision: latest.revision, operationID: UUID(),
+                                                         text: ComposerSkillToken.message("the desk /skill:tidy"))
+        try await eventuallyAsync("skill message delivered to the coordinator") {
+            guard app.server.state.projects.first?.messages.last?.phase == .delivered,
+                  case .snapshot(let snapshot) = try? await app.server.nativeThread(agentID: coordinator, request: .snapshot()) else { return false }
+            return snapshot.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text.hasPrefix("/skill:tidy the desk") } }
         }
         let current = try #require(app.server.state.projects.first)
         _ = try await app.server.logicalProjects(.delete(projectID: id, expectedRevision: current.revision))
