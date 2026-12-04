@@ -144,7 +144,7 @@ struct ProjectTaskScreen: View {
                                     .padding(.horizontal, MobileLayout.gutter)
                                     .padding(.bottom, MobileLayout.composerBottom)
                             } else {
-                                ProjectComposer(ref: ref, task: task)
+                                ThreadComposer(ref: synthetic, project: projects.composer(ref, task: task))
                             }
                         }
                         .background(Color.sh.bgWindow)

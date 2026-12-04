@@ -7,9 +7,10 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 
-// Screen capture into a thread (CaptureReview, CaptureDestination, CaptureDraft): the threads the
-// review offers, and its two ways in. Add to draft fills the thread's composer and brings Shepherd
-// forward to it; Send now goes through the thread's ordinary send, queued while the agent works.
+// Screen capture into a thread or a Project (CaptureReview, CaptureDestination, CaptureDraft): the
+// threads and Projects the review offers, and its two ways in. Add to draft fills the composer and
+// brings Shepherd forward to it; Send now goes through that composer's own send (the thread's, queued
+// while the agent works, or the Project's, which its owner queues and holds while paused).
 
 @MainActor
 extension ShepherdViewModel {
@@ -30,20 +31,40 @@ extension ShepherdViewModel {
         visibleSpaces.filter { !$0.holdsDesigns }.map { CaptureReviewModel.Space(id: $0.id, name: $0.name) }
     }
 
+    /// This Mac's Projects a capture can go to: each one not archived (an archived Project takes no message), in the sidebar's order.
+    /// Another host's Projects are left out, as its threads are: the capture's folder and its `capture` command are on this Mac.
+    func captureProjects() -> [CaptureReviewModel.Project] {
+        allLogicalProjects.filter { $0.home == .local && !$0.project.archived }.map { owner in
+            let paused = ProjectPagePresentation.memoized(owner.project).paused
+            return CaptureReviewModel.Project(id: LogicalProjectRef(home: owner.home, id: owner.project.id), name: owner.project.name,
+                                              detail: paused ? "Paused, the capture waits until you resume" : "Project conversation")
+        }
+    }
+
     /// Add to draft: the capture waits above that thread's composer as one chip (CaptureDraft), the
     /// note leads the words (anything already typed stays after it), and Shepherd comes forward to
-    /// that thread. A new thread starts empty and gets the draft. Returns the thread.
-    func addCaptureToDraft(_ result: CaptureResult, note: String, to destination: CaptureReviewModel.Destination) async throws -> AgentID {
-        let id: AgentID
+    /// that thread. A new thread starts empty and gets the draft. A Project's composer gets it as its
+    /// page opens. Returns the thread, nil for a Project.
+    func addCaptureToDraft(_ result: CaptureResult, note: String, to destination: CaptureReviewModel.Destination) async throws -> AgentID? {
+        let id: AgentID?
         switch destination {
         case .thread(let thread):
             guard state.agents.contains(where: { $0.id == thread }) else { throw AgentStartFailure(message: "That thread is gone.") }
             id = thread
         case .newThread(let space):
             id = try await startCaptureThread(in: space, prompt: nil, images: [])
+        case .project:
+            id = nil
         }
-        let store = threadStores.store(for: id)
-        let input = threadStores.input(for: id)
+        let store: NativeThreadStore, input: ThreadInput
+        if let id {
+            store = threadStores.store(for: id)
+            input = threadStores.input(for: id)
+        } else {
+            guard case .project(let ref) = destination, logicalProjects.project(ref)?.archived == false,
+                  let composer = projectComposer(ref) else { throw AgentStartFailure(message: "That Project is gone.") }
+            (store, input) = composer
+        }
         // Checked before the draft changes: at least the capture's contact sheet must fit beside the
         // draft's images, by count and bytes (the send takes the frames that still fit).
         let held = input.attachments.items
@@ -56,14 +77,20 @@ extension ShepherdViewModel {
         let typed = store.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         store.draft = [note, typed].filter { !$0.isEmpty }.joined(separator: "\n\n")
-        bringForward(to: id)
+        if let id {
+            bringForward(to: id)
+        } else if case .project(let ref) = destination {
+            raiseMainWindow()
+            openLogicalProject(ref)
+        }
         input.focus()
         return id
     }
 
     /// Send now: the capture's text, note and contact sheet as the thread's next message, through
-    /// the same send as the composer's: delivered now when the agent is idle, else waiting in Up next.
-    func sendCapture(_ result: CaptureResult, note: String, to destination: CaptureReviewModel.Destination) async throws -> AgentID {
+    /// the same send as the composer's: delivered now when the agent is idle, else waiting in Up next. A Project's goes through its
+    /// composer's send (`sendProjectMessage`), as the person's own message to the coordinator. Returns the thread, nil for a Project.
+    func sendCapture(_ result: CaptureResult, note: String, to destination: CaptureReviewModel.Destination) async throws -> AgentID? {
         let text = result.text(note: note)
         switch destination {
         case .thread(let id):
@@ -79,6 +106,12 @@ extension ShepherdViewModel {
             return id
         case .newThread(let space):
             return try await startCaptureThread(in: space, prompt: text, images: result.images)
+        case .project(let ref):
+            guard let project = logicalProjects.project(ref), !project.archived else { throw AgentStartFailure(message: "That Project is gone.") }
+            guard await sendProjectMessage(ref, text: text, images: projectCarriesImages(ref.home) ? result.images : []) else {
+                throw AgentStartFailure(message: logicalProjects.failure?.message ?? "The Project didn't take the capture. Try again.")
+            }
+            return nil
         }
     }
 
@@ -94,6 +127,12 @@ extension ShepherdViewModel {
 
     /// Shepherd in front, its window up, on `id`'s thread.
     func bringForward(to id: AgentID) {
+        raiseMainWindow()
+        selectAgent(id)
+    }
+
+    /// Shepherd in front, its window up.
+    private func raiseMainWindow() {
         NSApp.unhide(nil)
         NSApp.activate()
         if let window = MainWindow.window {
@@ -102,6 +141,5 @@ extension ShepherdViewModel {
         } else {
             MainWindow.open?()
         }
-        selectAgent(id)
     }
 }

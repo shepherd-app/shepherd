@@ -52,11 +52,11 @@ struct PiLaunchTests {
             line: try! PiLaunch.agent(home: home, cwd: "/Users/me", sessionID: "s", model: nil, thinking: nil, extensions: [],
                                       untrustedProject: true),
             script: #"cd -- '/Users/me' && exec "# + launcher + #" --mode rpc --session-dir '\#(sessions)/--Users-me--' --session-id 's' --no-approve"#),
-        Row(name: "a coordinator loads no project files",
+        Row(name: "a coordinator loads no project files, but the person's own skills and prompt templates",
             line: try! PiLaunch.agent(home: home, cwd: "/repo", sessionID: "s", model: nil, thinking: nil, extensions: [],
                                       coordinator: true),
             script: #"cd -- '/repo' && exec "# + launcher + #" --mode rpc --session-dir '\#(sessions)/--repo--' --session-id 's' --no-approve"#
-                + " --no-builtin-tools --no-extensions --no-skills --no-prompt-templates --no-context-files"),
+                + " --no-builtin-tools --no-extensions --no-context-files"),
         Row(name: "a cwd with a colon and a backslash, named as pi names its folder",
             line: try! PiLaunch.agent(home: home, cwd: #"/w/a:b\c"#, sessionID: "s", model: nil, thinking: "low", extensions: []),
             script: #"cd -- '/w/a:b\c' && exec "# + launcher + #" --mode rpc --session-dir '\#(sessions)/--w-a-b-c--' --session-id 's' --approve --thinking 'low'"#),

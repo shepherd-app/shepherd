@@ -226,14 +226,7 @@ struct ConversationThread: View {
                 : presentation.paused ? "Paused. Your message waits until you resume…" : "Ask \(name) a question or start a task…",
             carriesImages: vm.projectCarriesImages(ref.home),
             sendDisabled: presentation.archived,
-            send: { [vm, ref, project] text, images in
-                // A local Project with no model of its own is pinned to the same default every thread and automation launches on
-                // before its first message, so its coordinator never leaves pi to pick a provider (`AppSettings.defaultModel(piHome:)`).
-                if ref.home == .local, project.settings.conversationModel == nil, let model = vm.settings.defaultModel(piHome: vm.pi.home) {
-                    _ = await vm.logicalProjects.saveSettings(ref) { $0.conversationModel = model }
-                }
-                return await vm.logicalProjects.sendMessage(ref, text: text, images: images)
-            },
+            send: { [vm, ref] text, images in await vm.sendProjectMessage(ref, text: text, images: images) },
             refusal: { [vm] in vm.logicalProjects.failure?.message },
             emptyState: agent == nil ? { AnyView(LogicalProjectOverview(vm: vm, ref: ref, project: project)) } : nil,
             dock: (presentation.summary != nil || !offers.isEmpty) ? { [vm, ref] in
@@ -253,7 +246,9 @@ struct ConversationThread: View {
             held: { [store, project, paused = presentation.paused] in
                 // Consumed native operations: the thread's own user messages (saved or pending echoes) name the send that became them.
                 let consumed = Set((store.messages + store.pending + store.rows.flatMap(\.turn.messages)).compactMap { $0.operationID })
-                return ProjectHeldMessages.held(messages: project.messages, paused: paused, consumed: consumed)
+                // The owner hands nothing over while the coordinator is mid-turn or the Project is stopped (by the person or the runtime).
+                return ProjectHeldMessages.held(messages: project.messages, paused: paused, blocked: store.running || project.paused,
+                                                consumed: consumed)
             },
             runtimeOperations: Set(project.messages.filter { $0.source != nil }.flatMap { [$0.id] + [$0.nativeDeliveryID].compactMap { $0 } }
                                    + project.retiredWakeups),

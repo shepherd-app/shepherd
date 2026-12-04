@@ -93,9 +93,9 @@ struct ProjectPagePresentationTests {
                                                                                       workerAgentID: AgentID(), sessionID: nil))
         let all = [queued, delivering, unknown, failed, delivered, report]
 
-        let running = ProjectHeldMessages.held(messages: all, consumed: [])
+        let running = ProjectHeldMessages.held(messages: all, blocked: true, consumed: [])
         #expect(running.map(\.text) == ["queued", "sending", "unknown", "failed"], "a delivered message is the transcript's, a worker report is the runtime's")
-        #expect(running.map(\.note) == ["Waiting to send", "Sending", "Delivery unconfirmed. Send it again to retry.", "Not delivered. Send it again to retry."])
+        #expect(running.map(\.note) == ["Waiting to send", "Sending…", "Delivery unconfirmed. Send it again to retry.", "Not delivered. Send it again to retry."])
         // A definite refusal shows the owner's reason; an unknown outcome and a record without one show no invented text.
         var refused = failed
         refused.failureDetail = "The agent refused it: No API key found for the model provider"

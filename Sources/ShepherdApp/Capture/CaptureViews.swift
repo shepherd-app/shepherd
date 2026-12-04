@@ -595,7 +595,7 @@ struct CaptureDestinationMenu: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: SH.Space.m) {
                 Image(systemName: "magnifyingglass").foregroundStyle(sh.textTertiary).accessibilityHidden(true)
-                TextField("Find a thread", text: $query)
+                TextField(model.projects.isEmpty ? "Find a thread" : "Find a thread or Project", text: $query)
                     .textFieldStyle(.plain)
                     .font(.sh(.ui))
             }
@@ -611,6 +611,17 @@ struct CaptureDestinationMenu: View {
                     if !recent.isEmpty {
                         section("Recent")
                         ForEach(recent) { thread in threadRow(thread) }
+                    }
+                    let projects = model.projects.filter {
+                        query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) || $0.detail.localizedCaseInsensitiveContains(query)
+                    }
+                    if !projects.isEmpty {
+                        section("Projects")
+                        ForEach(projects) { project in
+                            row(name: project.name, detail: project.detail, selected: model.destination == .project(project.id)) {
+                                choose(.project(project.id))
+                            }
+                        }
                     }
                     SHHairline().padding(.vertical, SH.Space.s)
                     if let home = model.homeSpace {
@@ -668,9 +679,13 @@ struct CaptureDestinationMenu: View {
     }
 
     private func threadRow(_ thread: CaptureReviewModel.Thread) -> some View {
+        row(name: thread.name, detail: thread.detail, selected: model.destination == .thread(thread.id)) { choose(.thread(thread.id)) }
+    }
+
+    /// A thread's or a Project's row: the check, its name, and its detail under it.
+    private func row(name: String, detail: String, selected: Bool, pick: @escaping () -> Void) -> some View {
         let sh = Color.sh
-        let selected = model.destination == .thread(thread.id)
-        return Button { choose(.thread(thread.id)) } label: {
+        return Button(action: pick) {
             HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
                 Image(systemName: "checkmark")
                     .font(.sh(.caption))
@@ -679,8 +694,8 @@ struct CaptureDestinationMenu: View {
                     .opacity(selected ? 1 : 0)
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text(thread.name).font(.sh(.ui)).foregroundStyle(sh.textPrimary).lineLimit(1)
-                    Text(thread.detail).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
+                    Text(name).font(.sh(.ui)).foregroundStyle(sh.textPrimary).lineLimit(1)
+                    Text(detail).font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -689,7 +704,7 @@ struct CaptureDestinationMenu: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.shRow(selected: selected))
-        .accessibilityLabel("\(thread.name), \(thread.detail)")
+        .accessibilityLabel("\(name), \(detail)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
