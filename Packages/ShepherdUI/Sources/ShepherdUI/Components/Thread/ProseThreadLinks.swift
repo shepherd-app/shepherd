@@ -223,7 +223,7 @@ public enum SHThreadLinkMetrics {
 
 // MARK: - The chip in prose
 
-/// Marks the runs of a chip so `SHThreadChipRenderer` draws behind them.
+/// Marks the runs of a chip so `SHThreadChipBackground` draws behind them.
 struct SHThreadChipAttribute: TextAttribute {
     enum Part: Hashable { case room, title, tag }
     /// Which mention of the paragraph it is (0, 1, …): the identity of the chip.
@@ -361,50 +361,33 @@ struct SHThreadChipBox: Identifiable, Equatable {
     }
 }
 
-/// Draws each chip behind its runs (ThreadLinkA's `.chip`: `bgRaised`, a 1px `lineStrong` border, radius 6, a 6pt dot in the
-/// thread's status color; `bgHover` with a `textTertiary` border while it is hovered, pressed or peeked), the host's tag box, then
-/// every run over them.
-struct SHThreadChipRenderer: TextRenderer {
-    /// The mention drawn hovered.
-    let highlighted: Int?
-    let fill: Color
-    let hoverFill: Color
-    let line: Color
-    let hoverLine: Color
-    let dots: [AgentState: Color]
+/// One chip's box on one line, drawn behind its runs (ThreadLinkA's `.chip`: `bgRaised`, a 1px `lineStrong` border, radius 6, a
+/// 6pt dot in the thread's status color; `bgHover` with a `textTertiary` border while it is hovered, pressed or peeked), and the
+/// host's tag box. A view behind the text rather than a `TextRenderer`: in the Mac app the chips' runs reached the press targets'
+/// layout (`Text.LayoutKey`) but a renderer drew no box or dot for them, so the boxes come from that same layout.
+private struct SHThreadChipBackground: View {
+    let box: SHThreadChipBox
+    let highlighted: Bool
 
-    @MainActor init(highlighted: Int?) {
-        self.highlighted = highlighted
-        fill = Color.sh.bgRaised
-        hoverFill = Color.sh.bgHover
-        line = Color.sh.lineStrong
-        hoverLine = Color.sh.textTertiary
-        dots = Dictionary(uniqueKeysWithValues: AgentState.allCases.map { ($0, $0.color) })
-    }
-
-    var displayPadding: EdgeInsets {
-        let half = SHThreadLinkMetrics.chipHeight / 2
-        return EdgeInsets(top: half, leading: SHThreadLinkMetrics.chipMargin, bottom: half, trailing: SHThreadLinkMetrics.chipMargin)
-    }
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+    var body: some View {
         let M = SHThreadLinkMetrics.self
-        for box in SHThreadChipBox.boxes(in: layout) {
-            let on = box.mention == highlighted
-            let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
-            context.fill(shape.path(in: box.rect), with: .color(on ? hoverFill : fill))
-            context.stroke(shape.path(in: box.rect.insetBy(dx: M.border / 2, dy: M.border / 2)), with: .color(on ? hoverLine : line),
-                           lineWidth: M.border)
+        let sh = Color.sh
+        let shape = RoundedRectangle(cornerRadius: SH.Radius.s)
+        ZStack(alignment: .topLeading) {
+            shape.fill(highlighted ? sh.bgHover : sh.bgRaised)
+            shape.strokeBorder(highlighted ? sh.textTertiary : sh.lineStrong, lineWidth: M.border)
             if box.fragment == 0 {
-                let dot = CGRect(x: box.rect.minX + M.border + M.chipPad, y: box.rect.midY - M.dot / 2, width: M.dot, height: M.dot)
-                context.fill(Circle().path(in: dot), with: .color(dots[box.state] ?? line))
+                Circle().fill(box.state.color)
+                    .frame(width: M.dot, height: M.dot)
+                    .offset(x: M.border + M.chipPad, y: (box.rect.height - M.dot) / 2)
             }
             if let tag = box.tag {
-                context.stroke(RoundedRectangle(cornerRadius: SH.Radius.xs).path(in: tag.insetBy(dx: M.border / 2, dy: M.border / 2)),
-                               with: .color(line), lineWidth: M.border)
+                RoundedRectangle(cornerRadius: SH.Radius.xs).strokeBorder(sh.lineStrong, lineWidth: M.border)
+                    .frame(width: tag.width, height: tag.height)
+                    .offset(x: tag.minX - box.rect.minX, y: tag.minY - box.rect.minY)
             }
         }
-        for line in layout { context.draw(line) }
+        .frame(width: box.rect.width, height: box.rect.height)
     }
 }
 
@@ -424,7 +407,18 @@ struct SHThreadChipParagraph: View {
         built.text
             .font(.sh(.body, weight: weight, size: size))
             .lineSpacing((lineSpacing ?? SHTextStyle.body.lineSpacing(size)) + SHThreadLinkMetrics.lineExtra)
-            .textRenderer(SHThreadChipRenderer(highlighted: highlighted))
+            .backgroundPreferenceValue(Text.LayoutKey.self) { anchored in
+                GeometryReader { proxy in
+                    ForEach(Array(anchored.enumerated()), id: \.offset) { _, item in
+                        let origin = proxy[item.origin]
+                        ForEach(SHThreadChipBox.boxes(in: item.layout)) { box in
+                            SHThreadChipBackground(box: box, highlighted: box.mention == highlighted)
+                                .position(x: origin.x + box.rect.midX, y: origin.y + box.rect.midY)
+                        }
+                    }
+                }
+                .accessibilityHidden(true)
+            }
             .overlayPreferenceValue(Text.LayoutKey.self) { anchored in
                 GeometryReader { proxy in
                     ForEach(Array(anchored.enumerated()), id: \.offset) { _, item in
