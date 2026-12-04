@@ -458,6 +458,95 @@ struct ProjectRuntimeTests {
         #expect(FileManager.default.fileExists(atPath: restarted.dir.appendingPathComponent("logical-projects/\(project.id)").path))
     }
 
+    /// A restart that cuts off a running worker turn leaves the coordinator a durable worker event and, once the host serves again,
+    /// wakes it with that event so it can follow up. A task the restart cut off too many times in a row wakes no one.
+    @Test(arguments: [false, true])
+    func aRestartThatCutsOffAWorkerTurnWakesTheCoordinatorWithItsEvent(atLimit: Bool) async throws {
+        let rig = try Rig()
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let coordinator = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "start")).coordinatorAgentID)
+        try await eventually("coordinator prompted") { rig.agents.current[coordinator]?.stdin("prompt").count == 1 }
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Work", prompt: "hang"))
+        try await eventually("worker prompt") { rig.agents.current.values.contains { $0.agent.id != coordinator && $0.stdin("prompt").count == 1 } }
+        let task = try #require(rig.host.server.state.projects.first?.tasks.first)
+        if atLimit {
+            try await rig.host.server.enqueue {
+                try rig.host.server.store.update { state in state.projects[0].tasks[0].restartInterruptions = ProjectTask.restartWakeLimit }
+            }
+        }
+        rig.host.server.onProjectRuntimeLaunch = nil
+        rig.host.stop(keepFiles: true)
+
+        let restarted = try Rig(dir: rig.host.dir); defer { restarted.stop() }
+        let saved = try #require(restarted.host.server.state.projects.first)
+        let count = atLimit ? ProjectTask.restartWakeLimit + 1 : 1
+        #expect(saved.tasks.first?.phase == .settled && saved.tasks.first?.restartInterruptions == count)
+        let events = saved.messages.filter { $0.source?.taskID == task.id && $0.source?.operationID == task.operationID }
+        #expect(events.count == 1 && events.first?.phase == .queued && events.first?.source?.kind == .settled)
+        #expect(events.first?.text.contains("interrupted by a Shepherd restart") == true)
+        #expect(events.first?.text.contains("\"consecutiveInterruptions\":\(count)") == true)
+        // Nothing runs until the host is serving and wakes it.
+        #expect(restarted.agents.current.isEmpty)
+
+        await restarted.host.server.wakeProjectsInterruptedByRestart()
+        if atLimit {
+            #expect(try await restarted.host.server.enqueue { restarted.host.server.projectRunStarts[project.id] } == nil)
+            #expect(restarted.agents.current.isEmpty, "Past the limit the event waits for the person's next message")
+            return
+        }
+        try await eventually("the coordinator is woken with the interruption event") {
+            restarted.agents.current[coordinator]?.stdin("prompt").contains { ($0["message"] as? String)?.contains("interrupted by a Shepherd restart") == true } == true
+        }
+        // The worker is not restarted by the wake: only the coordinator's follow-up continues it.
+        #expect(restarted.agents.current[task.workerAgentID] == nil)
+        // The wake happens once per restart.
+        #expect(try await restarted.host.server.enqueue { restarted.host.server.projectRestartWakes.isEmpty })
+    }
+
+    /// A restart that cuts off the coordinator's own turn while it reviews a worker event puts that event back in the queue: the
+    /// woken coordinator receives it once more under a fresh delivery, and a later restart, with that review finished, sends nothing.
+    @Test func aRestartThatCutsOffTheCoordinatorsReviewRedeliversTheEventOnce() async throws {
+        let rig = try Rig()
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let folder = rig.host.dir.appendingPathComponent("logical-projects/\(project.id.rawValue)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // The coordinator's first worker event holds its turn open; any later one is an ordinary short turn.
+        try JSONSerialization.data(withJSONObject: ["events": [[["wait": "never", "timeout": 60]]]])
+            .write(to: folder.appendingPathComponent("project-script.json"))
+        let coordinator = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "start")).coordinatorAgentID)
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Quick", prompt: "hello"))
+        let isEvent = { (prompt: [String: Any]) in (prompt["message"] as? String)?.contains("Worker event") == true }
+        try await eventually("the coordinator's review of the settled event is under way") {
+            rig.host.server.state.projects.first?.messages.contains { $0.source?.kind == .settled && $0.phase == .delivered && $0.coordinatorTurnOpen == true } == true
+        }
+        let event = try #require(rig.host.server.state.projects.first?.messages.first { $0.source?.kind == .settled })
+        let oldDelivery = event.nativeDeliveryID ?? event.id
+        let reviewsBefore = try #require(rig.agents.current[coordinator]).stdin("prompt").filter(isEvent).count
+        rig.host.server.onProjectRuntimeLaunch = nil
+        rig.host.stop(keepFiles: true)
+
+        let restarted = try Rig(dir: rig.host.dir)
+        let saved = try #require(restarted.host.server.state.projects.first)
+        let requeued = try #require(saved.messages.first { $0.id == event.id })
+        #expect(requeued.phase == .queued && requeued.coordinatorTurnOpen == nil)
+        #expect(requeued.nativeDeliveryID != nil && requeued.nativeDeliveryID != oldDelivery)
+        #expect(ProjectWakeups.operations(saved).contains(oldDelivery), "the cut-off delivery stays hidden from the conversation")
+        #expect(saved.messages.filter { $0.source == event.source }.count == 1, "the same event, not a second one")
+        await restarted.host.server.wakeProjectsInterruptedByRestart()
+        try await eventually("the redelivered review finishes") {
+            restarted.host.server.state.projects.first?.messages.first { $0.id == event.id }.map { $0.phase == .delivered && $0.coordinatorTurnOpen == nil } == true
+        }
+        let pi = try #require(restarted.agents.current[coordinator])
+        #expect(pi.stdin("prompt").filter(isEvent).count == reviewsBefore + 1)
+        restarted.host.server.onProjectRuntimeLaunch = nil
+        restarted.host.stop(keepFiles: true)
+
+        // Its review settled, so the next restart redelivers nothing.
+        let again = try Rig(dir: rig.host.dir); defer { again.stop() }
+        #expect(again.host.server.state.projects.first?.messages.first { $0.id == event.id }?.phase == .delivered)
+        #expect(try await again.host.server.enqueue { again.host.server.projectRestartWakes.isEmpty })
+    }
+
     @Test func followupsReuseTheWorkerAndQuestionsCanBeAnsweredOnlyOnceAcrossViews() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)

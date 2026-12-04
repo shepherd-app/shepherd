@@ -42,6 +42,10 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     /// What the person answered on a question card during the current activation, as "question → answer", recorded by the owner when
     /// the worker took it. The coordinator never sees that answer otherwise: it goes straight to the worker. nil (legacy or none).
     public var personAnswers: [String]?
+    /// How many restarts in a row cut off this task's work: its worker turn, or the coordinator's turn reviewing its event (a worker
+    /// turn that settles on its own clears it). Bounds the coordinator wake-ups a restart makes for the task (`restartWakeLimit`).
+    public var restartInterruptions: Int?
+    public static let restartWakeLimit = 3
     /// The newest review/delivery facts (at most `ProjectTaskOutcome.hotPerTask`), each bound to one exact activation. Older facts
     /// are archived to durable history before they leave this working copy and are paged with `.outcomes`. nil (legacy or none
     /// recorded) is unknown, never success.
@@ -145,6 +149,9 @@ public struct ProjectMessage: Codable, Hashable, Sendable, Identifiable {
     public var failureDetail: String?
     /// Only the owner's human `.message` admission sets this; legacy/synthetic messages are ineligible.
     public var humanSubmitted: Bool?
+    /// A worker event whose coordinator turn has started and not yet settled. A restart that finds it still open puts the event
+    /// back in the queue (`SessionServer` startup), so the coordinator's review the restart cut off happens again. nil: none open.
+    public var coordinatorTurnOpen: Bool?
     public var answerReceipts: [ProjectChatAnswerReceipt]?
     public var nativeDeliveryID: UUID?
     /// Private owner input blobs, not artifacts or model-tool context. Bytes never enter state.json.

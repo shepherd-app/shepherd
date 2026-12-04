@@ -191,7 +191,11 @@ public enum SessionHost {
         // Agents' automation_* tools are served before the respawn awaits, so a respawned
         // agent's first call isn't refused as unsupported.
         if let automations { server.serveAutomations(automations(server)) }
-        if recovering { await server.respawnAgentsNeedingRecovery(respawn) }
+        if recovering {
+            await server.respawnAgentsNeedingRecovery(respawn)
+            // `configure` has served the Project runtime by now, so a coordinator can launch.
+            await server.wakeProjectsInterruptedByRestart()
+        }
         StartTimeline.mark("host.recovered")
         if let pullRequests { server.servePullRequestLinks(pullRequests(server)).startPolling() }
         if automations != nil { await server.autoStartAutomations() }

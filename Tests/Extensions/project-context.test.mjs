@@ -107,6 +107,17 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.ok(tools.get('project_follow_up').description.includes('even in the same area'));
     assert.ok(tools.get('project_assign').description.includes('fresh task and worker conversation'));
     assert.ok(tools.get('project_resolve').description.includes('Resolution is terminal'));
+    // Ownership: every worker event ends in resolve, follow up or one real question, in the same turn; waiting for the person to try
+    // it keeps nothing open; interrupted or failed work continues within a budget; replies stay short.
+    assert.ok(prompt.includes('drive each task to done without being asked'));
+    assert.ok(prompt.includes('ends in the same turn with one of three moves, after you read the full result'));
+    assert.ok(prompt.includes('Waiting for the person to try it is not a reason to keep a task open; resolve and say what is unverified'));
+    assert.ok(prompt.includes('interrupted (a Shepherd restart) or failed: project_follow_up') && prompt.includes('at most twice in a row'));
+    assert.ok(prompt.includes('ask one specific question. Decide everything else yourself'));
+    assert.ok(prompt.includes("Don't repeat unchanged status or re-list tasks"));
+    assert.ok(prompt.includes('only when actually observed') && prompt.includes('Settlement is not success'));
+    assert.ok(tools.get('project_follow_up').description.includes('interrupted or failed'));
+    assert.ok(tools.get('project_resolve').description.includes("don't hold a task open for the person to try it"));
     project = { ...project, revision: 8, settings: { instructions: 'New instructions' }, memory: [] };
     prompt = (await hooks.get('before_agent_start')({ systemPrompt: prompt })).systemPrompt;
     assert.ok(prompt.includes('New instructions') && !prompt.includes('Remembered fact') && !prompt.includes('Keep tests'));
