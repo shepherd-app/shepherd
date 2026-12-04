@@ -148,6 +148,66 @@ struct HostDrainTests {
         #expect(try status.readReply() == .ok(id: 2))
     }
 
+    /// An ordinary thread and a Project worker, each with its status connection, on a host about to drain.
+    static func threadAndWorker() async throws -> (ScratchServer, thread: PiAgent, piSessionID: String, ExtensionClient, worker: AgentID, ExtensionClient) {
+        let h = try ScratchServer.fresh()
+        let pi = try await PiAgent.launch(on: h)
+        _ = try await pi.send("slow", from: try await pi.ready())
+        let piSessionID = try #require(try await pi.snapshot { $0.running && !$0.provisional.isEmpty }.piSessionID)
+        var worker = try await PiAgent.launch(on: h).agent
+        worker.executionFor = ProjectExecutionKey(ownerID: UUID(), projectID: ProjectID(), operationID: UUID())
+        try await h.server.updateAgent(worker)
+        let threadStatus = try ExtensionClient(path: h.socketPath), workerStatus = try ExtensionClient(path: h.socketPath)
+        try threadStatus.send(.setAgentStatus(agentID: pi.agent.id, status: .working))
+        try workerStatus.send(.setAgentStatus(agentID: worker.id, status: .idle))
+        try await eventually("the thread to read working") { h.server.state.agents.first { $0.id == pi.agent.id }?.status == .working }
+        return (h, pi, piSessionID, threadStatus, worker.id, workerStatus)
+    }
+
+    /// The incident: a Project worker can't park, so while it works the host can't exit, and every new turn on any other thread
+    /// used to park anyway and wait, as "Waiting for response", for as long as the Project kept working. Now a turn that
+    /// asks while a worker is busy goes on (its park is answered), and parks at a later boundary once the worker settles.
+    @Test func aNewTurnRunsWhileABusyProjectWorkerKeepsTheHostUp() async throws {
+        let (h, pi, piSessionID, threadStatus, worker, workerStatus) = try await Self.threadAndWorker()
+        defer { threadStatus.closeConnection(); workerStatus.closeConnection(); h.stop() }
+        try workerStatus.send(.setAgentStatus(agentID: worker, status: .working))
+        try await eventually("the worker to read working") { h.server.state.agents.first { $0.id == worker }?.status == .working }
+        let exited = Locked(false)
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) { exited.withValue { $0 = true } }
+        await drain.begin("bundle version 1002 is now 1008")
+        #expect(try threadStatus.readReply() == .drainingForUpdate)
+
+        try threadStatus.send(.parkForUpdate(id: 1, agentID: pi.agent.id, piSessionID: piSessionID))
+        #expect(try threadStatus.readReply() == .ok(id: 1), "the turn goes on while the worker keeps the host up")
+        #expect(try await pi.snapshot().isParked == false)
+        #expect(!exited.current)
+
+        // The worker settles: from then on the thread holds at its next boundary, and the host exits.
+        try workerStatus.send(.setAgentStatus(agentID: worker, status: .idle))
+        try await eventually("the worker to read idle") { h.server.state.agents.first { $0.id == worker }?.status == .idle }
+        try threadStatus.send(.parkForUpdate(id: 2, agentID: pi.agent.id, piSessionID: piSessionID))
+        try await eventually("the parked host to exit") { exited.current }
+    }
+
+    /// A turn already parked when an agent that can't park (here a Project worker; a question works the same) gets busy is let go:
+    /// the host can't exit before that agent settles, so holding the turn would only keep it waiting. While parked, its thread
+    /// says it waits for the update, not for the model.
+    @Test func aParkedTurnGoesOnOnceAnAgentThatCannotParkGetsBusy() async throws {
+        let (h, pi, piSessionID, threadStatus, worker, workerStatus) = try await Self.threadAndWorker()
+        defer { threadStatus.closeConnection(); workerStatus.closeConnection(); h.stop() }
+        let drain = await HostDrain(server: h.server, poll: .milliseconds(10)) {}
+        await drain.begin("bundle version 1002 is now 1008")
+        #expect(try threadStatus.readReply() == .drainingForUpdate)
+        try threadStatus.send(.parkForUpdate(id: 1, agentID: pi.agent.id, piSessionID: piSessionID))
+        let parked = try await pi.snapshot("the thread to say it waits for the update") { $0.isParked }
+        #expect(NativeLiveWait(parked.liveRequest, parkedForUpdate: true).title == "Waiting to update Shepherd")
+
+        try workerStatus.send(.setAgentStatus(agentID: worker, status: .working))
+        #expect(try threadStatus.readReply() == .ok(id: 1), "the park is answered, and the turn goes on")
+        _ = try await pi.snapshot("the thread to wait for the model again") { $0.running && !$0.isParked }
+        #expect(await h.server.parkedAgents.isEmpty)
+    }
+
     @Test func onlyTheLocalAppMayAskTheHostToDrain() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -206,4 +266,8 @@ struct HostDrainTests {
         try FileManager.default.moveItem(at: app, to: dir.appendingPathComponent("Trash.app"))
         try await eventually("the watch to see the bundle gone") { gone.current == [nil] }
     }
+}
+
+private extension NativeThreadSnapshot {
+    var isParked: Bool { parkedForUpdate == true }
 }

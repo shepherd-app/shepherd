@@ -365,6 +365,15 @@ struct NativeThreadWireTests {
         #expect(try Wire.object(snapshot)["hookStatus"] as? String == "Checking the path")
     }
 
+    /// A turn held for an update says so on the snapshot; an older host sends nothing, which reads as not held.
+    @Test func aSnapshotsParkForTheUpdateRoundTripsAndAnOlderHostSendsNone() throws {
+        var snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
+        #expect(snapshot.parkedForUpdate == nil)
+        snapshot.parkedForUpdate = true
+        #expect(try Wire.roundTrip(NativeThreadResult.snapshot(value: snapshot)) == .snapshot(value: snapshot))
+        #expect(try Wire.object(snapshot)["parkedForUpdate"] as? Bool == true)
+    }
+
     /// What a snapshot shortened round trips, an older host's snapshot says nothing of it (the client
     /// then reads `clipped` alone), and a fact that is not set stays off the wire.
     @Test func whatASnapshotClippedRoundTripsAndStaysOffTheWireWhenNothingWas() throws {

@@ -208,6 +208,18 @@ final class RPCThreadState {
     private(set) var running = false { didSet { if running != oldValue { runDisagreement.reset() } } }
     /// What a running hook says (`setStatus` key `shepherd.hook`), until it clears or the turn settles.
     private(set) var hookStatus: String?
+    /// The host holds this turn before its next model request for an update (`SessionServer.parkForUpdate`): the thread says
+    /// it waits for the update rather than the model, and the stall watch lets it wait.
+    private(set) var parkedForUpdate = false
+    /// When the last park ended: the stall watch counts silence from here, not from before the park.
+    var parkEndedAt: ContinuousClock.Instant?
+
+    func setParkedForUpdate(_ parked: Bool) {
+        guard parked != parkedForUpdate else { return }
+        parkedForUpdate = parked
+        if !parked { parkEndedAt = .now }
+        commit()
+    }
     private(set) var model: String?
     private(set) var thinking: String?
     /// The levels pi offers `model` (`get_available_thinking_levels`); nil until pi answers, or
@@ -3348,6 +3360,7 @@ final class RPCThreadState {
         hasher.combine(retry)
         hasher.combine(liveRequest)
         hasher.combine(hookStatus)
+        hasher.combine(parkedForUpdate)
         hasher.combine(queueHash())
         #if DEBUG
         bytesHashedByLastCommit = bytesHashedSinceCommit
@@ -3422,6 +3435,7 @@ final class RPCThreadState {
             initializing: initializing ? true : nil, checkpointRecovery: initializing ? nil : checkpointRecovery
         )
         base.hookStatus = running ? hookStatus : nil
+        base.parkedForUpdate = running && parkedForUpdate ? true : nil
         base.originsProblem = originsProblem
         // The rest encodes without the queue, which adds `,"queue":` and its cached size.
         let queue = queueValue

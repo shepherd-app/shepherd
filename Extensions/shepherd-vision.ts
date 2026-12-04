@@ -161,10 +161,14 @@ export default function shepherdVision(pi: ExtensionAPI) {
     const candidates = visionCandidates(ctx.modelRegistry.getAvailable(), specs,
       (model) => ctx.modelRegistry.hasConfiguredAuth(model));
     for (const candidate of candidates) {
+      // Stop (or the host's stall watch) ends the turn. Describing on would keep pi in this hook, deaf to the abort, for as
+      // long as the rest of the images take: minutes for a long conversation after a switch to a model that can't see them.
+      if (ctx.signal?.aborted) return OMITTED;
       try {
         const response = await ctx.modelRegistry.complete(candidate, context, {
           reasoningEffort: "low",
           cacheRetention: "none",
+          signal: ctx.signal,
         });
         const described = textOf(response?.content).trim().slice(0, MAX_DESCRIPTION_CHARS);
         if (!described) continue;
@@ -176,7 +180,8 @@ export default function shepherdVision(pi: ExtensionAPI) {
         // Auth, quota, capacity, network: try the next candidate.
       }
     }
-    failed.add(hash);
+    // An aborted turn is no failure of the image: the next request describes it.
+    if (!ctx.signal?.aborted) failed.add(hash);
     return OMITTED;
   }
 

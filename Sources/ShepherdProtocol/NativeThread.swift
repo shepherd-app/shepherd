@@ -629,6 +629,9 @@ public struct NativeThreadSnapshot: Codable, Hashable, Sendable {
     /// What a running hook says while it runs (its status message, `setStatus` with key
     /// `shepherd.hook`), for the thread's live line. nil when none runs, and from older hosts.
     public var hookStatus: String?
+    /// The host holds the running turn before its next model request until Shepherd restarts into an update
+    /// (`HostDrain`); the next build continues it. nil when it doesn't, and from older hosts.
+    public var parkedForUpdate: Bool?
     /// Read-only warning from the host for damaged thread origins and saved questions.
     public var originsProblem: String?
 

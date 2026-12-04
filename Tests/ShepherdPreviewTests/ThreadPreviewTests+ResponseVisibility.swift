@@ -76,6 +76,16 @@ extension ThreadPreviewTests {
         try await renderServed("response-live-waiting", snapshot) { $0.showsThinking && $0.liveWait.since != nil }
     }
 
+    /// A › Held for an update: Shepherd's host holds the turn before its next request until it
+    /// restarts into an update. The line says that, not "Waiting for response".
+    @Test func responseLiveParkedForUpdate() async throws {
+        var snapshot = ActivityThreads.snapshot(Self.duoMessages(answered: true) + [
+            ActivityThreads.user("u3", "Go ahead. Move it to the right screen and keep the thread on the left.", at: ActivityThreads.now - 5_000),
+        ], running: true)
+        snapshot.parkedForUpdate = true
+        try await renderServed("response-live-parked", snapshot) { $0.showsThinking && $0.liveWait.parkedForUpdate }
+    }
+
     /// A › Thinking: the model's thinking streams with nothing shared yet: "Thinking…" and its clock.
     @Test func responseLiveThinking() async throws {
         let snapshot = ActivityThreads.snapshot(Self.duoMessages(answered: true) + [

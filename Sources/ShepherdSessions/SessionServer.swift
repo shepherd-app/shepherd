@@ -914,8 +914,9 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue: the host drains for an update (`HostDrain`), so each agent that reaches a clean boundary parks there
     /// (`parkForUpdate`) until the host stops it and the next build resumes the turn.
     private(set) var drainingForUpdate = false
-    /// Server queue: the agents holding at that boundary, by the extension connection that holds them.
-    private var parkedForUpdate: [AgentID: Int32] = [:]
+    /// Server queue: the agents holding at that boundary, by the extension connection that holds them and the park's request id
+    /// (answering it lets the agent go on: `releaseParksWhileDrainHeldOpen`).
+    private var parkedForUpdate: [AgentID: (fd: Int32, id: Int)] = [:]
     /// Main actor: `parkedForUpdate`'s agents, which a draining host counts as quiet (`quietForDrain`).
     @MainActor var parkedAgents = Set<AgentID>()
     /// Main actor: new agents `startNewAgent` is still starting, whose pi is its to spawn and bind (a
@@ -5971,7 +5972,7 @@ public final class SessionServer: @unchecked Sendable {
                 + "(\(client.queuedReplyBytes) B unwritten)")
         }
         hostUpdateRequests[.client(client.fd)] = nil
-        let parked = parkedForUpdate.filter { $0.value == client.fd }.keys
+        let parked = parkedForUpdate.filter { $0.value.fd == client.fd }.keys
         if !parked.isEmpty {
             for agentID in parked { parkedForUpdate[agentID] = nil }
             publishParkedAgents()
@@ -6182,12 +6183,13 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .parkForUpdate(let id, let agentID, let piSessionID):
             unpark(agentID)
-            guard parksForUpdate(agentID, piSessionID: piSessionID) else {
+            guard parksForUpdate(agentID, piSessionID: piSessionID), drainHeldOpen(asking: agentID) == nil else {
                 reply(.ok(id: id), to: client)
                 return
             }
-            // Never answered: pi holds before its next model request until this host stops it.
-            parkedForUpdate[agentID] = client.fd
+            // Not answered: pi holds before its next model request until this host stops it, or until an agent that won't park
+            // keeps the host up after all (`releaseParksWhileDrainHeldOpen`).
+            parkedForUpdate[agentID] = (client.fd, id)
             ShepherdLog.info("agent \(agentID) parked for the update")
             publishParkedAgents()
         case .responseTiming(let agentID, let seq, let mark, let at):
@@ -11350,8 +11352,45 @@ public final class SessionServer: @unchecked Sendable {
         publishParkedAgents()
     }
 
+    /// Server queue: while draining, a busy agent that keeps the host from going quiet (`quietForDrain`) and won't park for it, so
+    /// the host can't exit before it settles: one waiting on a question, or one working that the next build can't resume (a Project
+    /// coordinator or worker, an unattended, design or goal agent, a turn with helpers running, an agent with no thread here). While
+    /// one is busy, holding others gains nothing and could hold them for hours (a Project can work all afternoon), so none parks.
+    /// `asking`: the agent asking to park, which doesn't count.
+    func drainHeldOpen(asking: AgentID? = nil) -> Agent? {
+        var threads: [AgentID: RPCThreadState] = [:]
+        for (sessionID, session) in sessions {
+            if let thread = session.thread, let id = agentID(forSession: sessionID) { threads[id] = thread }
+        }
+        return store.state.agents.first { agent in
+            guard agent.id != asking else { return false }
+            if agent.status == .blocked { return true }
+            guard agent.status == .working, parkedForUpdate[agent.id] == nil else { return false }
+            guard let thread = threads[agent.id] else { return true }
+            return !allowsAgentRecovery(agent.id, thread: thread) || thread.subagents.contains { !$0.isTerminal && $0.paused != true }
+        }
+    }
+
+    /// Server queue: while an agent holds the drain open (`drainHeldOpen`), the agents parked before it got busy go on: each park
+    /// is answered, and the agent asks again at its next boundary. Run on every drain poll (`HostDrain`).
+    func releaseParksWhileDrainHeldOpen() {
+        guard drainingForUpdate, !parkedForUpdate.isEmpty, let holder = drainHeldOpen() else { return }
+        let released = parkedForUpdate
+        parkedForUpdate.removeAll()
+        for (agentID, park) in released {
+            if let client = clients[park.fd] { reply(.ok(id: park.id), to: client) }
+            ShepherdLog.info("agent \(agentID) let go of its park: agent \(holder.id) (\(holder.status)) keeps the host from updating")
+        }
+        publishParkedAgents()
+    }
+
     private func publishParkedAgents() {
         let parked = Set(parkedForUpdate.keys)
+        // A parked thread says it waits for the update, not for the model, and its stall watch lets it wait.
+        for (sessionID, session) in sessions {
+            guard let thread = session.thread else { continue }
+            thread.setParkedForUpdate(agentID(forSession: sessionID).map(parked.contains) ?? false)
+        }
         DispatchQueue.main.async { MainActor.assumeIsolated { self.parkedAgents = parked } }
     }
 
