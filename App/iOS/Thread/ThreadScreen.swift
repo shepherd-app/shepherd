@@ -322,6 +322,7 @@ struct ThreadTranscript: View {
     /// A Project's coordinator or worker: its key is no agent's, so no ordinary-thread action is offered.
     @Environment(\.projectTranscript) private var projectTranscript
     @Environment(\.projectWakeups) private var projectWakeups
+    @Environment(\.projectAssignments) private var projectAssignments
     /// Follows the tail until the reader drags away from it. The body reads only the parts of it that it draws
     /// (`follows`, `unseen`, `restoresTurn`, `visibleTurn`): the follower itself changes with every scroll frame.
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
@@ -661,6 +662,7 @@ struct ThreadTranscript: View {
     /// A coordinator's rows without the owner's wake-ups: a user turn of only those is dropped, and one that also holds the person's
     /// words keeps just theirs (`ProjectWakeups`). Every other transcript is unchanged.
     private func visibleRows(_ rows: [NativeThreadRow]) -> [NativeThreadRow] {
+        let rows = assignmentRows(rows)
         guard !projectWakeups.isEmpty else { return rows }
         return rows.compactMap { row in
             guard row.isUser, row.turn.messages.contains(where: { ProjectWakeups.contains($0, operations: projectWakeups) }) else { return row }
@@ -668,6 +670,21 @@ struct ThreadTranscript: View {
             guard !kept.isEmpty else { return nil }
             var trimmed = row
             trimmed.turn.messages = kept
+            return trimmed
+        }
+    }
+
+    /// A worker's assignment without the owner's design block, which its screen draws as design cards (`ProjectDesignHandoff`).
+    private func assignmentRows(_ rows: [NativeThreadRow]) -> [NativeThreadRow] {
+        guard !projectAssignments.isEmpty else { return rows }
+        return rows.map { row in
+            guard row.isUser, row.turn.messages.contains(where: { $0.operationID.map(projectAssignments.contains) == true }) else { return row }
+            var trimmed = row
+            for m in trimmed.turn.messages.indices where trimmed.turn.messages[m].operationID.map(projectAssignments.contains) == true {
+                for b in trimmed.turn.messages[m].blocks.indices where trimmed.turn.messages[m].blocks[b].kind == .text {
+                    trimmed.turn.messages[m].blocks[b].text = ProjectDesignHandoff.prose(trimmed.turn.messages[m].blocks[b].text)
+                }
+            }
             return trimmed
         }
     }

@@ -302,7 +302,9 @@ private struct WorkerThread: View {
                    commandKey: ThreadCommandCenter.key(local: task.workerAgentID), agentName: task.title,
                    workingDirectory: workingDirectory,
                    allowsLocalFiles: home == .local, retainedInput: vm.threadStores.input(for: task.workerAgentID))
+            .environment(\.openProjectDesign, { [vm] id in vm.openProjectDesign(DesignID(rawValue: id), of: LogicalProjectRef(home: home, id: projectID)) })
             .environment(\.projectWorkerThread, ProjectWorkerThreadStyle(assignmentOperations: task.assignmentOperations,
+                                                                          designs: task.designIDs.map { .init(id: $0.rawValue, name: vm.projectDesignName($0, of: home) ?? "Design") },
                                                                           composerHidden: task.group == .resolved,
                                                                           answerHeld: task.answerHeld))
             .environment(\.shUserBubbleMetrics, .lead)

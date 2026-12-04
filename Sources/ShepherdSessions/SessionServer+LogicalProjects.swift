@@ -12,7 +12,8 @@ extension SessionServer {
         }
     }
 
-    func logicalProjectsOnQueue(_ request: LogicalProjectsRequest,
+    /// `systemChecked`: a `setDesigns` naming a design system has already found it in the systems' store.
+    func logicalProjectsOnQueue(_ request: LogicalProjectsRequest, systemChecked: Bool = false,
                                 completion: @escaping @Sendable (Result<LogicalProjectsResult, Error>) -> Void) {
         do {
             try requireStarted()
@@ -22,7 +23,7 @@ extension SessionServer {
             }
             if case .list = request { completion(.success(.projects(store.state.projects))); return }
             switch request {
-            case .get, .files, .read: break
+            case .get, .files, .read, .designs: break
             default: try store.requireWritable()
             }
             let existing = store.state.projects.first { $0.id == request.projectID }
@@ -78,6 +79,19 @@ extension SessionServer {
                 throw LogicalProjectsError("no_such_project", "Project no longer exists on this host.")
             }
             if case .get = request { completion(.success(.project(project))); return }
+            if case .designs = request { projectDesigns(project, completion: completion); return }
+            // The design system lives in its own store: find it there, then come back to make the change on this queue.
+            if case .setDesigns(_, _, _, let system?) = request, !systemChecked {
+                guard DesignPath.isSystemNamespace(system) else { throw LogicalProjectsError("no_such_design_system", "Choose a design system on this host.") }
+                Task {
+                    let found = await self.designSystemExists(system)
+                    self.queue.async {
+                        guard found else { completion(.failure(LogicalProjectsError("no_such_design_system", "That design system is no longer here."))); return }
+                        self.logicalProjectsOnQueue(request, systemChecked: true, completion: completion)
+                    }
+                }
+                return
+            }
             if request.requiresProjectFiles {
                 guard logicalProjectReadCount < 8 else { throw LogicalProjectsError("project_busy", "Too many artifact reads are pending.") }
                 logicalProjectReadCount += 1
@@ -220,7 +234,9 @@ extension SessionServer {
                 saveLogicalProjects(store.state.projects.filter { $0.id != project.id }, request: request,
                                     result: .deleted(projectID: project.id), completion: completion)
                 return
-            case .list, .get, .create, .files, .read: preconditionFailure("Handled above")
+            case .setDesigns(_, _, let designIDs, let system):
+                try applyProjectDesigns(designIDs, system: system, to: &project, at: now)
+            case .list, .get, .create, .files, .read, .designs: preconditionFailure("Handled above")
             }
             project.retireFinishedMessages()
             project.revision += 1

@@ -21,6 +21,11 @@ struct LogicalProjectFiles: View {
         VStack(spacing: 0) {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: SH.Space.m) {
+                    // The design system and linked designs come first, where the owner serves them (Projects · Designs "1 · Files").
+                    if vm.projectCanLinkDesigns(ref.home) {
+                        LogicalProjectDesignSections(vm: vm, ref: ref, project: project)
+                        SHLeadSectionTitle("Files").padding(.top, SH.Space.m)
+                    }
                     switch files.listing {
                     case .loading:
                         Text("Loading files…").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)

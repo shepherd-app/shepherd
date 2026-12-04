@@ -1355,6 +1355,8 @@ public final class SessionServer: @unchecked Sendable {
                 && (!([RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability].contains($0)) || (isStarted && onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil))
                 && (isStarted && (onProjectExecutionLaunch != nil || onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil) || $0 != RemoteProtocol.projectResultCapability)
                 && (isStarted && onProjectExecutionLaunch != nil || $0 != RemoteProtocol.projectExecutionCapability)
+                // A Project links designs only on a started host; `designCapabilities` holds it to one that serves designs.
+                && ($0 != RemoteProtocol.logicalProjectDesignsCapability || isStarted)
                 && ($0 != RemoteProtocol.projectPublicationsCapability || (isStarted && (onProjectPlacement != nil || onProjectExecutionLaunch != nil || onProjectRuntimeLaunch != nil)))
                 && ($0 != RemoteProtocol.projectPlacementCapability || (isStarted && (onProjectPlacement != nil || onProjectExecutionLaunch != nil)))
                 && ($0 != RemoteProtocol.hostUpdateCapability || onRemoteHostUpdate != nil)
@@ -4271,6 +4273,10 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "unsupported", message: "Archiving Projects is unavailable on this host."), to: client)
                 return
             }
+            guard !request.requiresProjectDesigns || offeredCapabilities.contains(RemoteProtocol.logicalProjectDesignsCapability) else {
+                send(.error(id: id, code: "unsupported", message: "Project designs are unavailable on this host."), to: client)
+                return
+            }
             guard !request.requiresProjectFiles || offeredCapabilities.contains(RemoteProtocol.logicalProjectFilesCapability) else {
                 send(.error(id: id, code: "unsupported", message: "Update Shepherd on the host to preview Project artifacts."), to: client)
                 return
@@ -6194,7 +6200,8 @@ public final class SessionServer: @unchecked Sendable {
                         let spaces = self.store.state.spaces.filter { space in !space.hidden && (discovery || project.linkedSpaces.contains { $0.spaceID == space.id && $0.destination == .local }) }
                         // Only the coordinator chooses a task's model, so only its replies carry the owner's model list.
                         let models = project.coordinatorAgentID == agentID ? self.modelListing().models : []
-                        self.reply(.projectRuntime(id: id, project: project, spaces: spaces, models: models), to: client, revocation: { [weak self] in
+                        let designs = self.projectLinkedDesigns(project, in: self.store.state).filter(\.available)
+                        self.reply(.projectRuntime(id: id, project: project, spaces: spaces, models: models, designs: designs), to: client, revocation: { [weak self] in
                                 guard let self else { return .error(id: id, code: "project_forbidden", message: "Project owner is unavailable.") }
                                 do { _ = try self.validateProjectToolResponse(project, request: request, grant: responseGrant); return nil }
                                 catch { return .error(id: id, code: (error as? LogicalProjectsError)?.code ?? "project_failed", message: String(describing: error)) }
@@ -7548,7 +7555,7 @@ public final class SessionServer: @unchecked Sendable {
     private func replyID(_ message: ExtensionReply) -> Int {
         switch message {
         case .parentInput, .drainingForUpdate, .stopManagedBash: return 0
-        case .projectPublish(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
+        case .projectPublish(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
              .error(let id, _, _),
              .panes(let id, _),
              .paneOpened(let id, _),

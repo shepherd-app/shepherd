@@ -201,6 +201,9 @@ public enum SHLeadMetrics {
     /// 10.5 age. (No subagent pill: a Project's agents never use subagents.)
     public static let threadRowHeight: CGFloat = 42
     public static let resolvedRowHeight: CGFloat = 38
+    /// A linked design's tile in the Files tab (Projects · Designs "1 · Files"), and a gone design's dimming.
+    public static let designTile: CGFloat = 32
+    public static let unavailableOpacity: Double = 0.5
     public static let threadRowDot: CGFloat = 6
     public static let ageSize: CGFloat = 10.5
     public static let rowGap: CGFloat = 2

@@ -1556,7 +1556,7 @@ struct RemoteProtocolConstantTests {
 
     @Test func hostAdvertisesEveryNamedCapabilityOnce() {
         let named = [RemoteProtocol.pushNotificationsCapability, RemoteProtocol.projectResultCapability, RemoteProtocol.moveThreadCapability, RemoteProtocol.projectConversationThinkingCapability,
-            RemoteProtocol.logicalProjectsCapability, RemoteProtocol.logicalProjectAutomationsCapability, RemoteProtocol.logicalProjectArchiveCapability,
+            RemoteProtocol.logicalProjectsCapability, RemoteProtocol.logicalProjectAutomationsCapability, RemoteProtocol.logicalProjectArchiveCapability, RemoteProtocol.logicalProjectDesignsCapability,
             RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectExecutionCapability,
             RemoteProtocol.projectPlacementCapability, RemoteProtocol.logicalProjectFilesCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectPublicationsCapability,
             RemoteProtocol.nativeThreadCapability, RemoteProtocol.nativeThreadV2Capability,

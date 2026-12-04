@@ -440,7 +440,7 @@ struct ProjectOutcomeRouteTests {
                 defer { client.closeConnection() }
                 try client.send(.projectRuntime(id: 73, agentID: task.workerAgentID, projectID: p.id, expectedRevision: 0, request: request))
                 switch try client.readReply() {
-                case .projectRuntime(73, let project, _, _): return project
+                case .projectRuntime(73, let project, _, _, _): return project
                 case .error(73, let code, let message): throw LogicalProjectsError(code, message)
                 default: throw LogicalProjectsError("unexpected_reply", "Expected a correlated Project reply.")
                 }

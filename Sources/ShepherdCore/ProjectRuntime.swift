@@ -30,6 +30,9 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     /// the Project's thread model and the owner's default thinking.
     public var model: String?
     public var thinking: String?
+    /// Linked designs the coordinator handed this task (`project_assign`'s `designIDs`): the worker is told their IDs and names in
+    /// its first message and reads or edits them with its design tools. nil (legacy or none).
+    public var designIDs: [DesignID]?
     /// The person's conversation images the coordinator attached to the current activation; its turn carries their bytes. A
     /// follow-up replaces them (nil: none). Earlier activations keep theirs in durable history.
     public var attachments: [ProjectAttachment]?

@@ -111,7 +111,8 @@ struct ProjectUserOrigins: Equatable {
             if operation.map(runtime.contains) == true { continue }
             if operation.map(assignment.contains) == true {
                 flush()
-                result.append(.assignment(message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n")))
+                // The owner's design block is drawn as cards (`ProjectUserSegments`), from the task's own design IDs.
+                result.append(.assignment(ProjectDesignHandoff.prose(message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n"))))
             } else {
                 person.append(message)
             }
@@ -125,12 +126,23 @@ struct ProjectUserOrigins: Equatable {
 /// messages as their own bubbles, in the order sent.
 struct ProjectUserSegments: View, Equatable {
     let segments: [ProjectUserOrigins.Segment]
+    /// The designs the task was handed, drawn under the assignment as "From the project" cards (Projects · Designs "1 · Hand-off").
+    var designs: [SHLeadTaskCard.Design] = []
+    @Environment(\.openProjectDesign) private var openDesign
+
+    static func == (a: Self, b: Self) -> Bool { a.segments == b.segments && a.designs == b.designs }
 
     var body: some View {
         VStack(alignment: .leading, spacing: SHLeadMetrics.turnGap) {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
-                case .assignment(let text): Prose(text: text, maxWidth: SHLeadMetrics.columnWidth).equatable()
+                case .assignment(let text):
+                    Prose(text: text, maxWidth: SHLeadMetrics.columnWidth).equatable()
+                    ForEach(designs) { design in
+                        SHLeadFooterCard(symbol: "pencil.tip", symbolTint: Color.sh.textSecondary, title: design.name, detail: "From the project · the thread reads it with its design tools",
+                                         action: openDesign == nil ? nil : "Open design") { openDesign?(design.id) }
+                            .frame(maxWidth: SHLeadMetrics.columnWidth, alignment: .leading)
+                    }
                 case .person(let turn): UserTurn(turn: turn).equatable()
                 }
             }
@@ -138,11 +150,18 @@ struct ProjectUserSegments: View, Equatable {
     }
 }
 
+extension EnvironmentValues {
+    /// Opens a design the Project handed a worker, on the Project's owner; nil where nothing can open it.
+    @Entry var openProjectDesign: ((String) -> Void)? = nil
+}
+
 struct ProjectWorkerThreadStyle: Equatable {
     var placeholder = "Steer this thread…"
     /// The operations that carried the coordinator's assignment: a user message with one of them is the coordinator's words (drawn as
     /// the board's plain prose), never a person's bubble. Any other user message here is the person's and stays a bubble.
     var assignmentOperations: Set<UUID> = []
+    /// The designs the task was handed, under its assignment.
+    var designs: [SHLeadTaskCard.Design] = []
     /// The pane's own thread column sits 16pt from the pane's left edge, and its composer card 16pt in and 32pt from the right
     /// (ProjectLead-ThreadRunning: prose x 1137...1584, card 1137...1568 in a pane 1121...1600).
     var gutter: CGFloat = SHLeadMetrics.paneThreadGutter

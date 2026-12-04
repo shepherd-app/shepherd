@@ -488,6 +488,7 @@ struct ExtensionReplyTests {
         .projectChildren(id: 79, scope: .init(key: Wire.projectKey, workerAgentID: AgentID(rawValue: "worker"), sessionID: "session", generation: "generation"), action: .stop),
         .projectRuntime(id: 75, project: Wire.project(named: "Owner project")),
         .projectRuntime(id: 76, project: Wire.project(named: "Owner project"), models: ["provider/a", "provider/b"]),
+        .projectRuntime(id: 77, project: Wire.project(named: "Owner project"), designs: [.init(id: DesignID(rawValue: "66666666-6666-4666-8666-666666666666"), name: "Checkout widget", boardCount: 3, lastActiveAt: 1000)]),
         .projectPublish(id: 76, result: .init(active: false)),
         .projectResult(id: 70, space: Space(id: SpaceID(rawValue: "project"), name: "Project", path: "/tmp/project"), created: true),
         .projectResult(id: 71, space: nil, created: false),

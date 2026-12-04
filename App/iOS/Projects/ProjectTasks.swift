@@ -132,6 +132,10 @@ struct ProjectTaskScreen: View {
             if let row, let synthetic = AgentRef.project(ref, task: task) {
                 ThreadTranscript(ref: synthetic, store: store, banner: banner(host: host, store: store))
                     .environment(\.projectTranscript, true)
+                    .environment(\.projectAssignments, row.designIDs.isEmpty ? [] : row.assignmentOperations)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if !row.designIDs.isEmpty { ProjectTaskDesigns(ref: ref, designs: row.designIDs) }
+                    }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         VStack(spacing: MobileLayout.composerSpacing) {
                             if row.group == .resolved {
@@ -213,5 +217,34 @@ struct ProjectTaskScreen: View {
             openProblem = "\(host.name) is not connected, or no longer has this thread."; return
         }
         navigator.open(.thread(AgentRef(host: owner, agent: record.workerAgentID)))
+    }
+}
+
+/// "From the project": the designs the coordinator handed this thread (Projects · Designs "1 · Hand-off"), each opening on the owner.
+private struct ProjectTaskDesigns: View {
+    let ref: LogicalProjectRef
+    let designs: [DesignID]
+    @Environment(MobileProjects.self) private var projects
+    @Environment(MobileNavigator.self) private var navigator
+
+    var body: some View {
+        VStack(spacing: SH.Space.s) {
+            ForEach(designs, id: \.self) { id in
+                SHLeadFooterCard(symbol: "pencil.tip", symbolTint: Color.sh.textSecondary, title: name(id), detail: "From the project · the thread reads it with its design tools",
+                                 action: "Open") { open(id) }
+            }
+        }
+        .padding(.horizontal, MobileLayout.gutter)
+        .padding(.vertical, SH.Space.s)
+        .background(Color.sh.bgWindow)
+    }
+
+    private func name(_ id: DesignID) -> String {
+        projects.host(ref)?.state.designs.first { $0.id == id }?.name ?? "Design"
+    }
+
+    private func open(_ id: DesignID) {
+        guard case .host(let host) = ref.home else { return }
+        DesignsHooks.open(HostDesignRef(host: host, design: id), navigator: navigator)
     }
 }

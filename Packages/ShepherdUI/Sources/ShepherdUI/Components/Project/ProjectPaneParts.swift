@@ -365,19 +365,32 @@ public struct SHLeadTaskCard: View {
     let detail: String?
     let question: String?
     let files: [File]
+    /// Designs the task was handed (Projects · Designs "1 · Hand-off"): a chip each, after the files.
+    let designs: [Design]
     let open: () -> Void
     let openFile: (File) -> Void
+    let openDesign: (Design) -> Void
     let viewThread: (() -> Void)?
 
-    public init(title: String, tone: Tone, detail: String? = nil, question: String? = nil, files: [File] = [],
-                open: @escaping () -> Void, openFile: @escaping (File) -> Void = { _ in }, viewThread: (() -> Void)? = nil) {
+    /// A design the task builds from: the chip's identity (the owner's design ID) and name.
+    public struct Design: Identifiable, Equatable, Sendable {
+        public let id: String
+        public let name: String
+        public init(id: String, name: String) { self.id = id; self.name = name }
+    }
+
+    public init(title: String, tone: Tone, detail: String? = nil, question: String? = nil, files: [File] = [], designs: [Design] = [],
+                open: @escaping () -> Void, openFile: @escaping (File) -> Void = { _ in }, openDesign: @escaping (Design) -> Void = { _ in },
+                viewThread: (() -> Void)? = nil) {
         self.title = title
         self.tone = tone
         self.detail = detail
         self.question = question
         self.files = files
+        self.designs = designs
         self.open = open
         self.openFile = openFile
+        self.openDesign = openDesign
         self.viewThread = viewThread
     }
 
@@ -407,6 +420,7 @@ public struct SHLeadTaskCard: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 ForEach(files) { file in chip(file) }
+                ForEach(designs) { design in designChip(design) }
                 Spacer(minLength: 0)
             }
             .padding(SHLeadMetrics.taskCardPadding)
@@ -431,6 +445,25 @@ public struct SHLeadTaskCard: View {
                 .padding(.leading, SH.Space.m)
             }
         }
+    }
+
+    /// A design chip: the file chip's frame with the design glyph and the design's name in the UI face.
+    private func designChip(_ design: Design) -> some View {
+        Button { openDesign(design) } label: {
+            HStack(spacing: SHLeadMetrics.chipGap) {
+                Image(systemName: "pencil.tip").font(.system(size: SHLeadMetrics.chipGlyph)).accessibilityHidden(true)
+                Text(design.name).font(.sh(.caption)).lineLimit(1).truncationMode(.middle)
+                    .frame(maxWidth: SHLeadMetrics.chipNameMaxWidth, alignment: .leading)
+            }
+            .foregroundStyle(Color.sh.textSecondary)
+            .padding(.horizontal, SHLeadMetrics.chipPaddingH)
+            .frame(height: SHLeadMetrics.chipHeight)
+            .shBorder(Color.sh.lineSubtle, radius: SHLeadMetrics.chipRadius)
+            .frame(height: SHLeadMetrics.chipPressHeight)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Open design \(design.name)")
     }
 
     /// A file chip: 22pt, 6pt sides, 4pt between glyph and name, 1pt `lineSubtle`, radius 6; its press target is 24pt tall.

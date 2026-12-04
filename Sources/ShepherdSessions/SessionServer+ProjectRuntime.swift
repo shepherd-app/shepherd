@@ -118,11 +118,11 @@ extension SessionServer {
             command = .init(operationID: operation, sha256: hash)
         } else { command = nil }
         if case .message(let op, _, _) = request, current.messages.contains(where: { $0.id == op }) { return current }
-        if case .assign(let op, let space, let title, let prompt, let host, _, _, let attachments) = request,
+        if case .assign(let op, let space, let title, let prompt, let host, _, _, let attachments, let designs) = request,
            let existing = current.tasks.first(where: { $0.operationID == op || $0.previousOperations?.contains(op) == true }) {
             guard existing.spaceID == space, existing.destination == (host ?? .local),
                   existing.operationID != op || (existing.title == title && existing.prompt == prompt
-                      && (existing.attachments ?? []).map(\.id) == (attachments ?? [])) else {
+                      && (existing.attachments ?? []).map(\.id) == (attachments ?? []) && (existing.designIDs ?? []) == (designs ?? [])) else {
                 throw LogicalProjectsError("execution_conflict", "An assignment identity cannot change its typed destination or payload.")
             }
             return current
@@ -242,11 +242,12 @@ extension SessionServer {
                 message.humanSubmitted = true
                 p.messages.append(message)
                 if !p.paused, p.coordinatorAgentID == nil { p.coordinatorAgentID = AgentID() }
-            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let attachments):
+            case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let attachments, let designIDs):
                 try self.validateProjectPlacement(p, host: host ?? .local, spaceID: space)
                 var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
                                        model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))
                 task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model)
+                task.designIDs = try self.projectTaskDesigns(designIDs, in: p, host: host ?? .local)
                 p.tasks.append(task)
             case .followUp(let task, let op, let text, let model, let thinking, let attachments):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
@@ -922,7 +923,7 @@ extension SessionServer {
                 let send: ([NativeImage]) -> Void = { images in
                     self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
                         request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID,
-                                       text: task.prompt, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
+                                       text: self.projectTaskPrompt(current, in: project), delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
                 }
                 guard let attachments = current.attachments, !attachments.isEmpty else { send([]); return }
                 // The attached images ride on the same send as the prompt, read off the queue like the coordinator's own

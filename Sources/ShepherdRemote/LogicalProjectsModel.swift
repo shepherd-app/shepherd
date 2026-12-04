@@ -264,6 +264,22 @@ public final class LogicalProjectsModel {
         await mutate(ref) { .unlinkSpace(projectID: ref.id, expectedRevision: $0.revision, spaceID: space, host: host) }
     }
 
+    // MARK: Designs
+
+    /// The Project's linked designs and design system on its OWNER, with what the Add sheet offers. Throws `update_required` for an
+    /// owner that predates them (`logicalProjectDesigns.v1`).
+    public func designs(_ ref: LogicalProjectRef) async throws -> LogicalProjectDesigns {
+        guard case .designs(let designs) = try await send(ref.home, .designs(projectID: ref.id)) else {
+            throw LogicalProjectsError("protocol", "The host answered with something other than the Project's designs.")
+        }
+        return designs
+    }
+
+    /// Replaces the linked designs and the design system in one change against the revision shown (the Add sheet's Done).
+    public func setDesigns(_ ref: LogicalProjectRef, designs: [DesignID], system: String?) async -> Bool {
+        await mutate(ref) { .setDesigns(projectID: ref.id, expectedRevision: $0.revision, designIDs: designs, designSystem: system) }
+    }
+
     // MARK: Files (owner-relative, read-only)
 
     /// One directory of the Project's private folder on its OWNER. Paths are the owner's relative ones, never a path on this Mac.
