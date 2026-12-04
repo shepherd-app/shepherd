@@ -5,7 +5,7 @@ import ShepherdRemote
 import ShepherdUI
 import ShepherdSidebar
 
-// The Spaces, Memory and Automations tabs of Project settings. Spaces are the owner's, named by the
+// The Spaces, Memory and Automations pages of Project settings, drawn as Settings pages. Spaces are the owner's, named by the
 // owner's own IDs; this device never resolves them against its own list unless it is the owner.
 
 // MARK: Spaces
@@ -32,26 +32,25 @@ struct LogicalProjectSpacesTab: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.xl) {
-            VStack(alignment: .leading, spacing: 0) {
-                SHProjectSettingsLabel("Spaces")
+        SettingsPage(title: "Spaces") {
+            LogicalProjectSettingsFailure(vm: vm)
+            SettingsGroup(title: "Spaces", links: [addLink]) {
                 if project.linkedSpaces.isEmpty {
-                    emptyCard
+                    SettingsActionRow(leading: {
+                        Text("No spaces yet. Add one, or let the project add one when the work needs it.")
+                            .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }, actions: { EmptyView() })
                 } else {
-                    ProjectSettingsCard {
-                        ForEach(rows) { row in linkRow(row) }
-                    }
+                    ForEach(rows) { row in linkRow(row) }
                 }
-                addMenu.padding(.top, SH.Space.m)
             }
-            ProjectSettingsCard {
-                ProjectSettingsRow(title: "The project can add spaces",
-                            subtitle: "When work needs a folder that isn’t here, the project asks in the conversation. With this off it only suggests.") {
-                    Toggle("The project can add spaces", isOn: Binding(
+            SettingsGroup(title: "Where work happens") {
+                SettingsRow(title: "The project can add spaces",
+                            subtitle: "It links a folder when work needs one and says so in the conversation. Off, it only suggests.") {
+                    SettingsSwitch(label: "The project can add spaces", isOn: Binding(
                         get: { project.settings.canRequestSpaceLinks },
                         set: { value in Task { _ = await model.saveSettings(ref) { $0.canRequestSpaceLinks = value } } }))
-                    .toggleStyle(.shSwitch)
-                    .labelsHidden()
                     .disabled(saving)
                 }
                 hostsRow
@@ -69,8 +68,8 @@ struct LogicalProjectSpacesTab: View {
     /// pretends a Space can already be placed on another host before the owner's execution adapter runs there.
     private var hostsRow: some View {
         let hosts = ProjectHostChoices(settings: project.settings, options: hostOptions, ownerName: vm.ownerName(of: ref.home))
-        return ProjectSettingsRow(title: "Hosts", subtitle: "Where threads may run. A space must be set up on a host first.") {
-            SHProjectSettingsPopup(hosts.current) {
+        return SettingsRow(title: "Hosts", subtitle: "Where threads may run. A space must be set up on a host first.") {
+            SHPopupMenu(hosts.current, maxWidth: AppLayout.settingsFieldWidth) {
                 ForEach(hosts.choices) { choice in
                     Button(choice.title) {
                         guard choice != hosts.selected else { return }
@@ -81,17 +80,19 @@ struct LogicalProjectSpacesTab: View {
             .disabled(saving)
             .shHelp("Hosts")
             .accessibilityLabel("Hosts")
-            .accessibilityValue(hosts.current)
         }
     }
 
-    private var emptyCard: some View {
-        ProjectSettingsCard {
-            Text("No spaces yet. Add one, or let the project ask when the work needs a folder.")
-                .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(ProjectSettingsRowFrame())
+    /// "Add a space…" at the group label's right: the owner's other spaces, then a folder of its own. With nothing to offer (no
+    /// other space, the owner offline) it is drawn off.
+    private var addLink: SettingsLink {
+        let route = vm.projectFolderRoute(ref.home)
+        var items = addable.map { choice in
+            SettingsLink(choice.title) { Task { _ = await model.link(ref, space: choice.space.id, host: choice.host) } }
         }
+        if route.isAvailable { items.append(SettingsLink(route.menuTitle) { choosingFolder = true }) }
+        guard !items.isEmpty, !saving else { return SettingsLink("Add a space…", enabled: false, help: "Add a space…") {} }
+        return SettingsLink("Add a space…", help: "Add a space…", menu: items)
     }
 
     /// "Added by you", or "Added by the project · Oct 9": the link's own provenance and day.
@@ -102,59 +103,17 @@ struct LogicalProjectSpacesTab: View {
         }
     }
 
+    /// The space's name over `host · provenance · path`, then Remove. A Settings description is one line: the host that tells two
+    /// links apart comes first, and the path, which is the long part, is the one cut short (whole in the row's tooltip).
     private func linkRow(_ row: ProjectSpaceLinks.Row) -> some View {
-        let M = SHProjectSettingsMetrics.self
-        return HStack(spacing: SH.Space.l) {
-            Image(systemName: "folder").font(.shSans(M.rowGlyphSize)).foregroundStyle(Color.sh.textSecondary)
-                .frame(width: M.rowGlyphBox, height: M.rowGlyphBox)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(row.name).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-                // `path · host` on one line as the board draws it; when that does not fit, the host takes its own line under the path
-                // (which shortens in the middle), so the host that tells two links apart is always read in full.
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 0) {
-                        if let path = row.path { Text(path + " · ") }
-                        Text(row.hostName)
-                    }
-                    .lineLimit(1).fixedSize()
-                    VStack(alignment: .leading, spacing: 0) {
-                        if let path = row.path { Text(path).lineLimit(1).truncationMode(.middle) }
-                        Text(row.hostName).lineLimit(2)
-                    }
-                }
-                .shText(size: M.pathSize, mono: true, lineHeight: M.pathLineHeight)
-                .foregroundStyle(Color.sh.textTertiary)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(row.detail)
-            }
-            // The text column may shrink to nothing, so a narrow window shortens it instead of widening the card.
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            Text(Self.provenance(row.link)).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1).fixedSize()
+        SettingsRow(title: row.name, subtitle: ([row.hostName, Self.provenance(row.link)] + [row.path].compactMap { $0 }).joined(separator: " · ")) {
             // Remove names the link's own destination: another host's Space with the same ID is a different link and is left alone.
-            ProjectSettingsButton(title: "Remove", kind: .ghost) {
-                Task { _ = await model.unlink(ref, space: row.link.spaceID, host: row.link.host) }
-            }
-            .disabled(saving)
-            .accessibilityLabel(row.removeLabel)
+            Button("Remove") { Task { _ = await model.unlink(ref, space: row.link.spaceID, host: row.link.host) } }
+                .buttonStyle(.sh(.ghost, size: .s))
+                .disabled(saving)
+                .accessibilityLabel(row.removeLabel)
         }
-        .modifier(ProjectSettingsRowFrame())
-        .accessibilityElement(children: .contain)
-    }
-
-    private var addMenu: some View {
-        SHProjectSettingsPopup("Add a space…") {
-            ForEach(addable) { choice in
-                Button(choice.title) { Task { _ = await model.link(ref, space: choice.space.id, host: choice.host) } }
-            }
-            // With nothing left to pick (a new profile has no Spaces at all) the menu still offers a folder, as the board does.
-            if !addable.isEmpty { Divider() }
-            let route = vm.projectFolderRoute(ref.home)
-            Button(route.menuTitle) { choosingFolder = true }.disabled(!route.isAvailable)
-        }
-        .disabled(saving)
-        .accessibilityLabel("Add a space…")
-        .help("Add a space…")
+        .help(row.detail)
     }
 }
 
@@ -166,63 +125,49 @@ struct LogicalProjectMemoryTab: View {
     let project: Project
     @State private var draft = ""
     @State private var loaded: UInt64?
-    @State private var saveTask: Task<Void, Never>?
+    @State private var lastSaved = ""
 
     private var model: LogicalProjectsModel { vm.logicalProjects }
     private var saving: Bool { model.busy.contains(ref) }
     private var limit: Int { Project.maximumInstructionsLength }
+    private var edited: Bool { draft != project.settings.instructions }
 
     var body: some View {
-        let M = SHProjectSettingsMetrics.self
-        VStack(alignment: .leading, spacing: SH.Space.xl) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .bottom, spacing: SH.Space.s) {
-                    SHProjectSettingsLabel("Project instructions")
-                    Spacer(minLength: 0)
-                    SettingsOpenIn(text: $draft, name: "instructions.md")
+        SettingsPage(title: "Memory") {
+            LogicalProjectSettingsFailure(vm: vm)
+            VStack(alignment: .leading, spacing: SH.Space.m) {
+                SHSectionHeader("Instructions", style: .settings)
+                    .padding(.horizontal, SH.Space.xs)
+                    .frame(minHeight: AppLayout.settingsGroupHeaderHeight)
+                SettingsEditorCard(name: "instructions.md", edited: edited, openIn: $draft, fixedHeight: AppLayout.projectInstructionsEditorHeight) {
+                    Button("Revert") { draft = project.settings.instructions }
+                        .buttonStyle(.sh(.ghost, size: .s))
+                        .disabled(!edited || saving)
+                    Button("Save", action: save)
+                        .buttonStyle(.sh(.bold, size: .s))
+                        .keyboardShortcut("s", modifiers: .command)
+                        .disabled(!edited || saving || draft.count > limit)
+                } content: {
+                    InstructionsEditor(text: $draft, saved: project.settings.instructions, accessibilityLabel: "Project instructions")
+                        .disabled(saving)
                 }
-                TextEditor(text: $draft)
-                    .shText(size: SHTextStyle.ui.size, lineHeight: SHProjectSettingsMetrics.fieldLineHeight)
-                    .foregroundStyle(Color.sh.textPrimary)
-                    .tint(Color.sh.lantern)
-                    .scrollContentBackground(.hidden)
-                    .padding(.horizontal, M.editorInsetX - M.editorFragmentPadding + M.line)
-                    .padding(.vertical, M.editorInsetY + M.line)
-                    .frame(minHeight: M.editorMinHeight)
-                    .shProjectSettingsField()
-                    .accessibilityLabel("Project instructions")
-                    .disabled(saving)
                 Text("Sent to the conversation and to every new thread, after each space’s AGENTS.md. \(draft.count.formatted()) of \(limit.formatted()) characters.")
-                    .shText(size: SHTextStyle.caption.size, lineHeight: SHCardRowMetrics.settingsDescriptionLineHeight)
+                    .shText(size: SHTextStyle.caption.size, lineHeight: AppLayout.settingsFootnoteLineHeight)
                     .foregroundStyle(draft.count > limit ? Color.sh.failed : Color.sh.textTertiary)
-                    .frame(minHeight: SHTextStyle.caption.size * SHCardRowMetrics.settingsDescriptionLineHeight, alignment: .top)
-                    .padding(.top, SH.Space.s + M.editorFootnoteGap)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, SH.Space.xs)
                     .accessibilityLabel("\(draft.count) of \(limit) characters")
-                if draft != project.settings.instructions {
-                    HStack(spacing: SH.Space.s) {
-                        Button("Save") { save() }
-                            .buttonStyle(.sh(.primary))
-                            .disabled(saving || draft.count > limit)
-                        Button("Revert") { draft = project.settings.instructions }
-                            .buttonStyle(.sh(.ghost))
-                            .disabled(saving)
-                    }
-                    .padding(.top, SH.Space.m)
-                }
             }
-            VStack(alignment: .leading, spacing: 0) {
-                SHProjectSettingsLabel("What the project remembers")
+            .shControlScale(.settings)
+            SettingsGroup(title: "What the project remembers") {
                 if project.memory.isEmpty {
-                    ProjectSettingsCard {
+                    SettingsActionRow(leading: {
                         Text("Nothing yet. What you decide and what the project learns is kept here, and you can make it forget any of it.")
-                            .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .modifier(ProjectSettingsRowFrame())
-                    }
+                            .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }, actions: { EmptyView() })
                 } else {
-                    ProjectSettingsCard {
-                        ForEach(project.memory) { entry in memoryRow(entry) }
-                    }
+                    ForEach(project.memory) { entry in memoryRow(entry) }
                 }
             }
         }
@@ -231,17 +176,18 @@ struct LogicalProjectMemoryTab: View {
     }
 
     private func memoryRow(_ entry: ProjectMemory) -> some View {
-        HStack(spacing: SH.Space.l) {
+        SettingsActionRow {
             Text(entry.text)
-                .shText(size: SHTextStyle.ui.size, lineHeight: SHProjectSettingsMetrics.memoryLineHeight)
+                .font(.sh(.ui, weight: .regular))
                 .foregroundStyle(Color.sh.textPrimary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
-            ProjectSettingsButton(title: "Forget", kind: .ghost) { Task { _ = await model.forget(ref, memory: entry.id) } }
+        } actions: {
+            Button("Forget") { Task { _ = await model.forget(ref, memory: entry.id) } }
+                .buttonStyle(.sh(.ghost, size: .s))
                 .disabled(saving)
                 .accessibilityLabel("Forget: \(entry.text)")
         }
-        .modifier(ProjectSettingsRowFrame())
         .accessibilityElement(children: .contain)
     }
 
@@ -254,8 +200,6 @@ struct LogicalProjectMemoryTab: View {
         lastSaved = project.settings.instructions
     }
 
-    @State private var lastSaved = ""
-
     private func save() {
         let text = draft
         Task { _ = await model.saveSettings(ref) { $0.instructions = text } }
@@ -264,10 +208,10 @@ struct LogicalProjectMemoryTab: View {
 
 // MARK: Automations
 
-/// Project automations (ProjectLead-SettingsAutomations): each saved automation the owner associates with this Project, with a
-/// switch that is a revisioned `setEnabled` through the owner. The caption is only what the record and its run log hold: the
-/// first line of its prompt, where it works, the owner, and its newest real run (word and age). The records store no schedule
-/// or trigger, so none is drawn; no run read means no run word, never a made-up success.
+/// Project automations: each saved automation the owner associates with this Project, with a switch that is a revisioned
+/// `setEnabled` through the owner. The caption is only what the record and its run log hold: the first line of its prompt, where
+/// it works, the owner, and its newest real run (word and age). The records store no schedule or trigger, so none is drawn; no
+/// run read means no run word, never a made-up success.
 struct LogicalProjectAutomationsTab: View {
     var vm: ShepherdViewModel
     let ref: LogicalProjectRef
@@ -291,44 +235,27 @@ struct LogicalProjectAutomationsTab: View {
     }
 
     var body: some View {
-        ProjectSettingsCard {
-            if rows.isEmpty {
-                VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text("No automations yet").font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
-                    Text("Automations that belong to \(project.name) show here with a switch for each.")
-                        .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).fixedSize(horizontal: false, vertical: true)
+        SettingsPage(title: "Automations") {
+            LogicalProjectSettingsFailure(vm: vm)
+            SettingsGroup(title: "Automations") {
+                if rows.isEmpty {
+                    SettingsRow(title: "No automations yet", subtitle: "Automations that belong to \(project.name) show here with a switch for each.") {
+                        EmptyView()
+                    }
+                } else {
+                    ForEach(rows) { row in
+                        SettingsRow(title: row.automation.name,
+                                    subtitle: Self.caption(row, space: vm.ownerSpaces(of: ref.home).first { $0.path == row.automation.cwd }?.name)) {
+                            SettingsSwitch(label: "Run \(row.automation.name)", isOn: Binding(
+                                get: { row.automation.enabled },
+                                set: { value in Task { _ = await model.automation(ref, row.automation.id, .setEnabled(value)) } }))
+                            .disabled(saving)
+                        }
+                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .modifier(ProjectSettingsRowFrame())
-            } else {
-                ForEach(rows) { row in automationRow(row) }
             }
         }
         .task(id: vm.automationRunsSignature) { await vm.loadAutomationPageRuns() }
-    }
-
-    private func automationRow(_ row: ProjectAutomationSnapshot) -> some View {
-        let M = SHProjectSettingsMetrics.self
-        return HStack(spacing: SH.Space.l) {
-            SHGlyph.automation.image.font(.shSans(M.rowGlyphSize)).foregroundStyle(Color.sh.textSecondary)
-                .frame(width: M.rowGlyphBox, height: M.rowGlyphBox)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(row.automation.name).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-                Text(Self.caption(row, space: vm.ownerSpaces(of: ref.home).first { $0.path == row.automation.cwd }?.name))
-                    .shText(size: SHTextStyle.caption.size, lineHeight: SHCardRowMetrics.settingsDescriptionLineHeight)
-                    .foregroundStyle(Color.sh.textTertiary).lineLimit(1).truncationMode(.tail)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Toggle("Run \(row.automation.name)", isOn: Binding(
-                get: { row.automation.enabled },
-                set: { value in Task { _ = await model.automation(ref, row.automation.id, .setEnabled(value)) } }))
-            .toggleStyle(.shSwitch)
-            .labelsHidden()
-            .disabled(saving)
-        }
-        .modifier(ProjectSettingsRowFrame())
-        .accessibilityElement(children: .contain)
     }
 
     /// "<prompt's first line> · <space> · <owner> · <run word> · <age>": each part only if the record or its run log has it.

@@ -58,6 +58,8 @@ public struct ProjectPagePresentation: Equatable {
     /// The person paused it (ProjectLead-PausedV2): nothing new starts and messages wait for Resume. A stop the runtime made on its
     /// own is not drawn as Paused, since the person's next message restarts it.
     public let paused: Bool
+    /// The person archived it: paused as well, but its page offers Unarchive, never Resume.
+    public let archived: Bool
     /// Paused, and the owner has not yet seen every thread stop at its safe point; Resume is refused until it has.
     public let stopping: Bool
     public let rows: [ProjectTaskRow]
@@ -85,6 +87,7 @@ public struct ProjectPagePresentation: Equatable {
     /// "Paused. 1 thread is still waiting on you."
     public var status: String {
         func threads(_ n: Int) -> String { n == 1 ? "1 thread" : "\(n) threads" }
+        if archived { return "Archived. Nothing runs until you unarchive." }
         if total == 0 { return "Nothing running yet." }
         if paused {
             return waiting > 0 ? "Paused. \(threads(waiting)) \(waiting == 1 ? "is" : "are") still waiting on you." : "Paused. Nothing runs until you resume."
@@ -102,6 +105,7 @@ public struct ProjectPagePresentation: Equatable {
         conversationAgent = project.coordinatorAgentID
         let paused = project.paused && project.pausedByPerson
         self.paused = paused
+        archived = project.archived
         stopping = paused && project.interruptPending
         let published = Dictionary(grouping: project.artifacts.filter { $0.state == .ready }, by: \.taskID)
         let built = project.tasks.map { task in

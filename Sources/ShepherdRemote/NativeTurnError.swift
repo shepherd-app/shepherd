@@ -147,6 +147,12 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
             if let label = parsed.label { chips.append(label) }
             message = Self.spans(parsed.message)
         }
+        // pi's failed OAuth refresh carries the provider's whole reply and a stack trace: the card says what happened, Details
+        // keeps the rest. (The app offers Sign in again on the same text: `PiAuthText.isSignInFailure`.)
+        let lapsedSignIn = text.range(of: #"OAuth refresh (?:failed|returned a token that expires too soon) for|invalid_grant"#, options: .regularExpression) != nil
+        if lapsedSignIn {
+            message = [.text("The sign-in to \(providerName ?? "the provider") expired or was revoked. Sign in again to continue.")]
+        }
         if message.isEmpty { message = [.text("The request failed.")] }
         self.message = message
         self.chips = chips
@@ -185,6 +191,7 @@ public struct NativeTurnError: Equatable, Hashable, Sendable {
         let line = (chips + [source, tries].compactMap { $0 }).joined(separator: " · ")
         if !line.isEmpty { copy.append(line) }
         if !facts.isEmpty { copy.append("\n" + facts.map { "\($0.label): \($0.value)" }.joined(separator: "\n")) }
+        if lapsedSignIn { copy.append("\n" + text) }   // what pi said, which the card's short line replaced
         let bodyText = parsed.body.map(\.text).joined()
         if !bodyText.isEmpty { copy.append("\n" + bodyText) }
         copyText = copy.joined(separator: "\n")

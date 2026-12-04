@@ -57,6 +57,26 @@ struct ProjectCoordinatorFlowTests {
         #expect(app.server.state.agents.contains { $0.id == task.workerAgentID })
     }
 
+    /// A task with no model of its own, in a Project whose thread model is Default, starts on Shepherd's default model, as every
+    /// other thread does, not on whatever pi would fall back to.
+    @Test func aDefaultThreadModelLaunchesTheWorkerOnShepherdsDefaultModel() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness(modelCatalog: { .init(models: ["anthropic/claude-opus-4-5", "anthropic/claude-sonnet-4-5"], defaultModel: "anthropic/claude-opus-4-5") }); defer { app.stop() }
+        app.settings.projectsEnabled = true
+        app.settings.defaultModel = "anthropic/claude-sonnet-4-5"
+        _ = try await app.start()
+        let space = Space(name: "Source", path: app.dir.path)
+        try await app.server.addSpace(space)
+        guard case .project(let p) = try await app.server.logicalProjects(.create(projectID: ProjectID(), name: "Project", goal: "Assigned work", linkedSpaceIDs: [space.id])) else { Issue.record("Missing project"); return }
+        #expect(p.settings.threadModel == nil)
+        let assigned = try await app.coordinator.perform(projectID: p.id, expectedRevision: p.revision,
+                                                         request: .assign(operationID: UUID(), spaceID: space.id, title: "Default model", prompt: "hello"))
+        let worker = try #require(assigned.tasks.first?.workerAgentID)
+        try await eventuallyAsync("worker launched") { StubPi.launches().contains { $0.argv.contains(worker.rawValue) } }
+        let launch = try #require(StubPi.launches().last { $0.argv.contains(worker.rawValue) })
+        #expect(launch.argv.contains("anthropic/claude-sonnet-4-5"), "\(launch.argv)")
+    }
+
     @Test func actualAppLauncherKeepsTheCoordinatorIsolatedAndDoesNotSelectAnOrdinaryThread() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness(modelCatalog: { .init(models: ["anthropic/claude-opus-4-5", "anthropic/claude-sonnet-4-5"], defaultModel: "anthropic/claude-opus-4-5") }); defer { app.stop() }

@@ -6,6 +6,9 @@ import ShepherdProtocol
 /// Descriptor-relative creation refuses links at every component and never removes a directory.
 /// Only the two new levels are created; the injected state parent must already exist.
 enum LogicalProjectDirectory {
+    /// The folder beside the state file that holds every Project's own directory, named by its id.
+    static let folder = "logical-projects"
+
     static func create(id: ProjectID, beside stateURL: URL) throws {
         try withDirectory(id: id, beside: stateURL, create: true) { _, _ in () }
     }
@@ -40,8 +43,8 @@ enum LogicalProjectDirectory {
         }
         var parentInfo = stat()
         guard fstat(parent, &parentInfo) == 0 else { throw failure() }
-        if create, mkdirat(parent, "logical-projects", 0o700) != 0, errno != EEXIST { throw failure() }
-        let root = openat(parent, "logical-projects", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        if create, mkdirat(parent, folder, 0o700) != 0, errno != EEXIST { throw failure() }
+        let root = openat(parent, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard root >= 0 else { throw failure() }
         defer { close(root) }
         // A preexisting shared/writable root is not ours to silently chmod or adopt.
@@ -60,7 +63,7 @@ enum LogicalProjectDirectory {
         defer { close(child) }
         guard fstat(child, &info) == 0, info.st_dev == parentInfo.st_dev,
               info.st_uid == geteuid(), info.st_mode & 0o777 == 0o700 else { throw failure() }
-        return try body(child, URL(fileURLWithPath: String(cString: resolved)).appendingPathComponent("logical-projects").appendingPathComponent(id.rawValue))
+        return try body(child, URL(fileURLWithPath: String(cString: resolved)).appendingPathComponent(folder).appendingPathComponent(id.rawValue))
     }
 
     /// Hidden entries are internal context/configuration, not published artifacts. Log and

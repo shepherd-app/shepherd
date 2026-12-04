@@ -10,6 +10,8 @@ struct ProjectsScreen: View {
     @Environment(MobileProjects.self) private var projects
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.horizontalSizeClass) private var sizeClass
+    /// "Show archived (N)" is open. Session-only.
+    @State private var showsArchived = false
 
     private var creatable: Bool { projects.owners.contains { $0.connected && $0.supported } }
 
@@ -28,7 +30,7 @@ struct ProjectsScreen: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
                         if sizeClass != .regular { SettingsHeading("Projects") }
-                        ForEach(Self.groups(rows), id: \.home) { group in
+                        ForEach(Self.groups(rows.filter { !$0.archived }), id: \.home) { group in
                             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                                 SettingsCaption(group.owner, count: group.rows.count)
                                 SettingsCard {
@@ -45,6 +47,7 @@ struct ProjectsScreen: View {
                                 }
                             }
                         }
+                        archivedSection(rows.filter(\.archived))
                         if let note = Self.unsupportedNote(projects.owners) {
                             Text(note).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -68,6 +71,32 @@ struct ProjectsScreen: View {
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glassProminent)
                         .tint(Color.sh.primary)
+                }
+            }
+        }
+    }
+
+    /// Archived projects, after the active ones: one "Show archived (N)" row that opens them in place, each marked "archived".
+    @ViewBuilder private func archivedSection(_ archived: [MobileProjectRow]) -> some View {
+        if !archived.isEmpty {
+            VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                SettingsCaption("Archived", count: archived.count)
+                SettingsCard {
+                    Button { showsArchived.toggle() } label: {
+                        SettingsRow(showsArchived ? "Hide archived" : "Show archived (\(archived.count))",
+                                    leading: .symbol("archivebox"), chevron: false)
+                    }
+                    .buttonStyle(.shRow(radius: 0))
+                    .accessibilityValue(showsArchived ? "Expanded" : "Collapsed")
+                    if showsArchived {
+                        ForEach(archived) { row in
+                            Button { navigator.open(.projects(.project(row.ref))) } label: {
+                                SettingsRow(row.name, subtitle: row.owner, subtitleMono: false,
+                                            leading: .symbol("archivebox"), trailing: .meta("archived"), dimmed: true)
+                            }
+                            .buttonStyle(.shRow(radius: 0))
+                        }
+                    }
                 }
             }
         }
@@ -162,7 +191,7 @@ struct NewProjectScreen: View {
                         }
                     }
                 } else {
-                    Text("\(owner?.name ?? "The host") has no spaces yet. The project can still plan, and ask for a folder when work needs one.")
+                    Text("\(owner?.name ?? "The host") has no spaces yet. The project can still plan, and add a folder when work needs one.")
                         .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                 }
             } header: { Text("Spaces") } footer: { Text("Optional. Threads the project starts work in these folders.") }

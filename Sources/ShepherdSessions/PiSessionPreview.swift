@@ -370,6 +370,7 @@ public enum PiSessionPreview {
             if message.role == "user" {
                 row.typedCommand = metadata[row.entryID]?.command
                 row.fleetResultID = metadata[row.entryID]?.fleetResultID
+                row.operationID = metadata[row.entryID]?.operationID
             }
         }
         RPCThreadState.fillPage(&value, from: history, end: history.count, moreBefore: moreBefore)

@@ -16,14 +16,16 @@ struct ProjectComposer: View {
 
     private var target: MobileProjectThread { projects.thread(ref, task: task) }
     private var state: ComposerState { target.composer }
+    /// An archived Project takes no message (its owner refuses one), so nothing here sends until Unarchive.
+    private var archived: Bool { task == nil && projects.model.project(ref)?.archived == true }
     private var canSend: Bool {
-        (target.store.hasDraft || !state.attachments.isEmpty) && projects.canRun(ref) && !sending && state.pendingImports == 0
+        !archived && (target.store.hasDraft || !state.attachments.isEmpty) && projects.canRun(ref) && !sending && state.pendingImports == 0
             && (task == nil || (target.store.supports("send")
                 && (state.attachments.isEmpty || target.store.supports("sendImages"))))
     }
 
     private var canAttach: Bool {
-        projects.canRun(ref) && !sending && (task == nil || target.store.supports("sendImages"))
+        !archived && projects.canRun(ref) && !sending && (task == nil || target.store.supports("sendImages"))
     }
 
     var body: some View {
@@ -66,7 +68,7 @@ struct ProjectComposer: View {
     private var field: some View {
         @Bindable var store = target.store
         let paused = projects.model.project(ref).map { $0.paused && $0.pausedByPerson } == true
-        let placeholder = task != nil ? "Steer this thread…" : paused ? "Paused. Your message waits until you resume…" : "Message the project owner…"
+        let placeholder = task != nil ? "Steer this thread…" : archived ? "Unarchive to send a message…" : paused ? "Paused. Your message waits until you resume…" : "Message the project owner…"
         let paste: (([NSItemProvider]) -> Void)? = canAttach ? { providers in state.attach(providers: providers) } : nil
         return ComposerTextView(text: $store.draft, placeholder: placeholder, focused: $focused,
                                 label: "Message to project", pasteImages: paste)

@@ -952,6 +952,9 @@ public final class SessionServer: @unchecked Sendable {
     var projectInterrupts: Set<AgentID> = []
     var projectInterruptAcknowledged: Set<AgentID> = []
     var projectPromptInFlight: [AgentID: UUID] = [:]
+    /// Task activations whose result each Project's coordinator has already read (`project_result`), this run only: their
+    /// queued settled events need no turn of their own (`projectEventIsSpent`). Losing it on a restart only costs a turn.
+    var projectResultsRead: [ProjectID: Set<UUID>] = [:]
     var projectStartedPrompts: Set<AgentID> = []
     var publicationPending: Set<UUID> = []
     var publicationTransfers: Set<UUID> = []
@@ -1344,7 +1347,7 @@ public final class SessionServer: @unchecked Sendable {
     private var offeredCapabilities: [String] {
         let designs = advertisedCapabilities.contains(RemoteProtocol.designsCapability)
         return advertisedCapabilities.filter {
-            (isStarted || ($0 != RemoteProtocol.logicalProjectsCapability && $0 != RemoteProtocol.logicalProjectAutomationsCapability && $0 != RemoteProtocol.logicalProjectFilesCapability
+            (isStarted || ($0 != RemoteProtocol.logicalProjectsCapability && $0 != RemoteProtocol.logicalProjectAutomationsCapability && $0 != RemoteProtocol.logicalProjectArchiveCapability && $0 != RemoteProtocol.logicalProjectFilesCapability
                                 && $0 != RemoteProtocol.projectConversationThinkingCapability))
                 && (!([RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability].contains($0)) || (isStarted && onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil))
                 && (isStarted && (onProjectExecutionLaunch != nil || onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil) || $0 != RemoteProtocol.projectResultCapability)
@@ -4215,6 +4218,10 @@ public final class SessionServer: @unchecked Sendable {
         case .logicalProjects(let id, let request):
             guard !request.requiresProjectAutomations || offeredCapabilities.contains(RemoteProtocol.logicalProjectAutomationsCapability) else {
                 send(.error(id: id, code: "unsupported", message: "Project automations are unavailable on this host."), to: client)
+                return
+            }
+            guard !request.requiresProjectArchive || offeredCapabilities.contains(RemoteProtocol.logicalProjectArchiveCapability) else {
+                send(.error(id: id, code: "unsupported", message: "Archiving Projects is unavailable on this host."), to: client)
                 return
             }
             guard !request.requiresProjectFiles || offeredCapabilities.contains(RemoteProtocol.logicalProjectFilesCapability) else {

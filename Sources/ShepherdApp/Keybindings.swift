@@ -23,6 +23,8 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     case toggleTerminal, maximizeTerminal
     /// File ▸ Import Claude Design Project… (ImportFileMenu), with the Design tool on.
     case importDesign
+    /// File ▸ New Project…, with the Projects experiment on.
+    case newProject
     /// Scoped to the composer (like its ↩) and a focused queued message, so it has no menu item:
     /// it sends the other way while pi works (steer ⇄ queue) and steers the focused message.
     case alternateSend
@@ -82,6 +84,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .toggleTerminal: return "Show or Hide Terminal"
         case .maximizeTerminal: return "Maximize or Restore Terminal"
         case .importDesign: return "Import Claude Design Project…"
+        case .newProject: return "New Project…"
         case .alternateSend: return "Send and Steer Now"
         case .cycleThinkingLevel: return "Cycle Thinking Level"
         case .implementInThread: return "Implement in a Thread…"
@@ -163,6 +166,8 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .toggleTerminal: return KeyChord(key: "j", command: true)
         case .maximizeTerminal: return KeyChord(key: "return", command: true, shift: true)
         case .importDesign: return KeyChord(key: "i", command: true, shift: true)
+        // Beside ⌘N (New Thread) and ⇧⌘N (New Space…).
+        case .newProject: return KeyChord(key: "n", command: true, option: true)
         case .alternateSend: return KeyChord(key: "return", command: true)
         case .cycleThinkingLevel: return KeyChord(key: "tab", shift: true)
         // The boards' ⌘↩ and ⇧⌘C (RefImplementMenu), on the canvas only.

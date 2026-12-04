@@ -222,12 +222,15 @@ public struct SHPopupMenu<Content: View>: View {
     let title: String
     let mono: Bool
     let minWidth: CGFloat
+    /// The widest the popup draws, its value cut short past it (a long model id); nil sizes it to its value.
+    let maxWidth: CGFloat?
     @ViewBuilder let content: () -> Content
 
-    public init(_ title: String, mono: Bool = false, minWidth: CGFloat = 200, @ViewBuilder content: @escaping () -> Content) {
+    public init(_ title: String, mono: Bool = false, minWidth: CGFloat = 200, maxWidth: CGFloat? = nil, @ViewBuilder content: @escaping () -> Content) {
         self.title = title
         self.mono = mono
         self.minWidth = minWidth
+        self.maxWidth = maxWidth
         self.content = content
     }
 
@@ -240,7 +243,9 @@ public struct SHPopupMenu<Content: View>: View {
             .menuIndicator(.hidden)
             // The Settings boards size a popup to its value.
             .frame(minWidth: scale.isSettings ? nil : minWidth)
-            .fixedSize(horizontal: scale != .sheet, vertical: false)
+            .fixedSize(horizontal: scale != .sheet && maxWidth == nil, vertical: false)
+            // Capped, the popup takes at most that much of its row and draws its value at the trailing edge.
+            .frame(maxWidth: maxWidth, alignment: .trailing)
             .accessibilityValue(title)
     }
 }

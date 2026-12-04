@@ -9,7 +9,7 @@ import ShepherdTestSupport
 import ShepherdUI
 @testable import ShepherdApp
 
-/// Project settings (ProjectLead-SettingsGeneral, -SpacesV2, -Memory, -Automations) rendered from the real producers: a scratch
+/// Project settings (the Settings modal over the Project, its General, Spaces, Memory and Automations pages) rendered from the real producers: a scratch
 /// server that really holds the project, its linked Spaces (one the person added, one the project proposed and the person accepted),
 /// its memory and its owned Automation records, with real run history in the run log. Each tab renders normal, empty and long,
 /// light and dark, at text scale 1 and 1.3. Own suite so the conversation previews stay another writer's file. Set
@@ -17,7 +17,8 @@ import ShepherdUI
 @Suite("Project settings fidelity previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled))
 @MainActor
 struct ProjectSettingsFidelityPreviewTests {
-    private static let size = CGSize(width: 1208, height: 900)
+    /// A whole window: the modal is centered over it at Settings' 980 × 680.
+    private static let size = CGSize(width: 1440, height: 900)
 
     private static let remembered = [
         "Readers save bookmarks into a shared folder (demo decision).",
@@ -127,7 +128,7 @@ struct ProjectSettingsFidelityPreviewTests {
         // The Automations caption reads real run history: the owner's run log, read once the page asks for it.
         let ready: @MainActor () -> Bool = { vm.logicalProjects.project(ref) != nil }
         try await Preview.renderMatrix("settings-\(tab.rawValue.lowercased())-\(name ?? "\(fill)")", size: Self.size, ready: ready) {
-            LogicalProjectSettingsDestination(vm: vm).background(Color.sh.bgWindow)
+            Color.sh.bgWindow.overlay { LogicalProjectSettingsOverlay(vm: vm) }
         }
     }
 
@@ -164,12 +165,12 @@ struct ProjectSettingsFidelityPreviewTests {
         vm.logicalProjects.ownerHosts = { _ in [local, remote] }
         vm.openLogicalProjectSettings(LogicalProjectRef(home: .local, id: both.id), tab: .spaces)
         try await Preview.renderMatrix("settings-spaces-two-hosts", size: Self.size) {
-            LogicalProjectSettingsDestination(vm: vm).background(Color.sh.bgWindow)
+            Color.sh.bgWindow.overlay { LogicalProjectSettingsOverlay(vm: vm) }
         }
     }
 
-    /// The narrowest window's main column (720pt less the 232pt sidebar) with a long path and a long host name: the path shortens, the
-    /// host stays, the "can add spaces" help wraps beside its switch.
+    /// The narrowest window (the modal is over the whole window, at its 720pt) with a long path and a long host name: the caption
+    /// wraps and the "can add spaces" help wraps beside its switch.
     @Test func spacesInTheNarrowestColumnWithLongNames() async throws {
         let world = try PreviewWorkspace()
         world.settings.projectsEnabled = true  // Projects is an opt-in experiment
@@ -195,8 +196,8 @@ struct ProjectSettingsFidelityPreviewTests {
         try await eventuallyOnMain("adopted") { vm.state.projects.first?.revision == linked.revision }
         vm.logicalProjects.ownerHosts = { _ in [ProjectHostOption(reference: .local, name: "This Mac"), host] }
         vm.openLogicalProjectSettings(LogicalProjectRef(home: .local, id: linked.id), tab: .spaces)
-        try await Preview.renderMatrix("settings-spaces-narrowest", size: CGSize(width: AppLayout.windowMinWidth - AppLayout.sidebarDefaultWidth, height: 700)) {
-            LogicalProjectSettingsDestination(vm: vm).background(Color.sh.bgWindow)
+        try await Preview.renderMatrix("settings-spaces-narrowest", size: CGSize(width: AppLayout.windowMinWidth, height: 700)) {
+            Color.sh.bgWindow.overlay { LogicalProjectSettingsOverlay(vm: vm) }
         }
     }
 

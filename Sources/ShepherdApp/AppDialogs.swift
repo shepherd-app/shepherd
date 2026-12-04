@@ -54,6 +54,12 @@ struct AppDialogs: ViewModifier {
                         .dialogSheetFrame()
                 }
             }
+            .sheet(item: $vm.deletingLogicalProject) { ref in
+                if let project = vm.logicalProjects.project(ref) {
+                    DeleteLogicalProjectDialog(vm: vm, ref: ref, project: project) { vm.deletingLogicalProject = nil }
+                        .dialogSheetFrame()
+                }
+            }
             .sheet(item: $vm.runningElsewhere) { shown in
                 RunElsewhereSheet(vm: vm, draft: Binding(get: { vm.runningElsewhere ?? shown }, set: { if vm.runningElsewhere != nil { vm.runningElsewhere = $0 } }),
                                   dismiss: { vm.runningElsewhere = nil })

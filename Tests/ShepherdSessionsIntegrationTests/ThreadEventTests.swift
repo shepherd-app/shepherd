@@ -120,16 +120,18 @@ struct ThreadEventTests {
         #expect(legacy.entries.map(\.id) == ["user:1"])
         #expect(legacy.entries.first?.record.origin(text: "message") == .steered)
         #expect(legacy.entries.first?.record.fleetResultID == nil)
+        #expect(legacy.entries.first?.record.operationID == nil)
         #expect(legacy.questions.isEmpty)
     }
 
-    @Test func aRestartedThreadRestoresTheFleetResultID() async throws {
+    @Test func aRestartedThreadRestoresTheFleetResultIDAndTheSend() async throws {
         let dir = try makeScratchDirectory("origins")
         defer { try? FileManager.default.removeItem(at: dir) }
-        let id = UUID()
+        let id = UUID(), operation = UUID()
         let store = ThreadOriginStore(directory: dir)
         var record = ThreadOriginStore.Record()
         record.fleetResultID = id
+        record.operationID = operation
         store.save(sessionID: "stub-session", records: [("user:1733234567890", record)],
                    generation: store.loadSession(sessionID: "stub-session").generation)
         store.flush()
@@ -139,6 +141,24 @@ struct ThreadEventTests {
         let snapshot = try await reloaded.ready()
         let row = try #require(snapshot.messages.first { $0.entryID == "user:1733234567890" })
         #expect(row.fleetResultID == id && row.blocks.first?.text == "Hello!")
+        #expect(row.operationID == operation, "the send an earlier run delivered, kept past the restart")
+    }
+
+    /// A send this host delivered is saved with its message's origin, so the next run's history still names it.
+    @Test func aDeliveredSendIsSavedWithItsMessage() async throws {
+        let dir = try makeScratchDirectory("origins")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ThreadOriginStore(directory: dir)
+        let t = try Thread(originStore: store)
+        defer { t.stop() }
+        let s = try await t.ready()
+        let id = UUID()
+        #expect(await t.request(.send(expectedSessionID: s.piSessionID, generation: s.generation, operationID: id,
+                                      text: "hello", delivery: .followUp, images: nil)) == .accepted(operationID: id))
+        try await eventually("the send saved with its user message") {
+            store.flush()
+            return ThreadOriginStore(directory: dir).loadSession(sessionID: "stub-session").entries.contains { $0.record.operationID == id }
+        }
     }
 
     @Test func metadataOnlyChangeDoesNotRefuseAnOriginsSave() throws {

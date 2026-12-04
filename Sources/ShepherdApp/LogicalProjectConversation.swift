@@ -19,7 +19,8 @@ struct LogicalProjectConversation: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if presentation.paused { ProjectPausedBanner(vm: vm, ref: ref, stopping: presentation.stopping) }
+            if presentation.archived { ProjectArchivedBanner(vm: vm, ref: ref) }
+            else if presentation.paused { ProjectPausedBanner(vm: vm, ref: ref, stopping: presentation.stopping) }
             // The coordinator's own thread: this Mac's for a local Project, the owner's for a remote one (read through the owner).
             if let agent = project.coordinatorAgentID {
                 ConversationThread(vm: vm, ref: ref, project: project, presentation: presentation, agent: agent)
@@ -62,6 +63,35 @@ struct ProjectPausedBanner: View {
     }
 }
 
+/// "Archived. Nothing runs and it's out of your project list. Its conversation, memory and threads are kept." and Unarchive, in the
+/// Paused banner's place and style (ProjectArchiveB). Unarchive clears the archive and resumes the Project.
+struct ProjectArchivedBanner: View {
+    var vm: ShepherdViewModel
+    let ref: LogicalProjectRef
+
+    var body: some View {
+        HStack(spacing: SHLeadMetrics.bannerGap) {
+            Image(systemName: "archivebox").font(.system(size: SHLeadMetrics.bannerGlyph)).foregroundStyle(Color.sh.textSecondary)
+                .accessibilityHidden(true)
+            Text("Archived. Nothing runs and it's out of your project list. Its conversation, memory and threads are kept.")
+                .font(.sh(.ui, weight: .regular))
+                .foregroundStyle(Color.sh.textPrimary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("Unarchive") { Task { _ = await vm.logicalProjects.setArchived(ref, false) } }
+                .buttonStyle(SHLeadSecondaryButton())
+                .disabled(vm.logicalProjects.busy.contains(ref))
+        }
+        .padding(SHLeadMetrics.bannerPadding)
+        .frame(minHeight: SHLeadMetrics.bannerHeight)
+        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.m))
+        .shBorder(Color.sh.lineStrong, radius: SH.Radius.m)
+        .padding(.horizontal, SHLeadMetrics.bannerInset)
+        .padding(.top, SHLeadMetrics.bannerTop)
+        .accessibilityElement(children: .contain)
+    }
+}
+
 /// The thread, mounted once per coordinator, with the Project's composer wiring.
 struct ConversationThread: View {
     var vm: ShepherdViewModel
@@ -87,6 +117,11 @@ struct ConversationThread: View {
             .environment(\.shProseTaskLinks, ProjectTaskLinks.table(project: ref.id, presentation: presentation))
             .environment(\.shThreadLinks, vm.threadLinks)
             .environment(\.threadLinkSelf, agent?.rawValue)
+            // A login that no longer works: the error card's Sign in again, as an ordinary thread's. This Mac signs in its own
+            // coordinator only; a remote owner's sign-in is on that host.
+            .environment(\.turnErrorSignIn, ref.home == .local ? { [vm, agent, model = project.settings.conversationModel] in
+                vm.openSignIn(model.flatMap(ShepherdViewModel.provider(ofModel:)) ?? agent.flatMap { vm.provider(of: $0) }, origin: .agentCard)
+            } : nil)
             .environment(\.openURL, OpenURLAction { [vm, projectID = ref.id] url in
                 ProjectTaskLinks.open(url, in: vm, project: projectID, presentation: presentation) ? .handled : .systemAction
             })
@@ -165,7 +200,8 @@ struct ConversationThread: View {
     /// The typed results the transcript draws inline. Each is resolved against the owner's CURRENT project here: the task or the
     /// proposal must still exist, and the reference's own project must be this one. A gone task or a consumed proposal draws nothing.
     private var actionCards: ProjectActionCards {
-        let resolver = ProjectActionResolver(project: project, presentation: presentation)
+        let resolver = ProjectActionResolver(project: project, presentation: presentation, firstReferences:
+            ProjectActionResolver.firstTaskReferences(store.rows.flatMap(\.turn.messages) + store.messages))
         return ProjectActionCards(resolved: { resolver.resolve($0) }, card: { [vm, ref] card in
             switch card {
             case .task(let row): AnyView(ProjectTaskCard(vm: vm, ref: ref, row: row))
@@ -185,8 +221,10 @@ struct ConversationThread: View {
         let inline = Set((store.messages + store.rows.flatMap(\.turn.messages)).compactMap { $0.projectAction?.proposalID })
         let offers = project.spaceProposals.filter { $0.phase == .pending && !inline.contains($0.id) }
         return ProjectComposerSend(
-            placeholder: presentation.paused ? "Paused. Your message waits until you resume…" : "Ask \(name) a question or start a task…",
+            placeholder: presentation.archived ? "Unarchive to send a message…"
+                : presentation.paused ? "Paused. Your message waits until you resume…" : "Ask \(name) a question or start a task…",
             carriesImages: vm.projectCarriesImages(ref.home),
+            sendDisabled: presentation.archived,
             send: { [vm, ref, project] text, images in
                 // A local Project with no model of its own is pinned to the same default every thread and automation launches on
                 // before its first message, so its coordinator never leaves pi to pick a provider (`AppSettings.defaultModel(piHome:)`).
@@ -403,16 +441,33 @@ struct ProjectActionResolver {
 
     let project: Project
     let presentation: ProjectPagePresentation
+    /// Each task's first typed reference in the transcript (`firstTaskReferences`). A later assign, follow-up or resolve receipt for
+    /// the same task draws nothing: the card already drawn shows its current state, so a second one only repeats it.
+    var firstReferences: [ProjectTaskID: UUID] = [:]
 
     func resolve(_ action: NativeProjectAction) -> Card? {
         guard action.projectID == project.id else { return nil }
         if let taskID = action.taskID {
+            if let first = firstReferences[taskID], first != action.operationID { return nil }
             return presentation.rows.first { $0.id == taskID }.map(Card.task)
         }
         if let proposalID = action.proposalID {
             return project.spaceProposals.first { $0.id == proposalID && $0.phase == .pending }.map(Card.proposal)
         }
         return nil
+    }
+
+    /// The operation of each task's earliest typed reference among `messages`. A task with no reference among them yet (assigned
+    /// in the live turn) is not limited, so its card never waits for the turn to finish.
+    static func firstTaskReferences(_ messages: [NativeThreadMessage]) -> [ProjectTaskID: UUID] {
+        var first: [ProjectTaskID: (at: Double, operation: UUID)] = [:]
+        for message in messages {
+            guard let action = message.projectAction, let task = action.taskID else { continue }
+            let at = message.timestamp ?? .infinity
+            if let seen = first[task], seen.at <= at { continue }
+            first[task] = (at, action.operationID)
+        }
+        return first.mapValues(\.operation)
     }
 }
 

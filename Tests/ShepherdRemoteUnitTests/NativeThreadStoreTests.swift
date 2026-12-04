@@ -2135,6 +2135,25 @@ struct NativeThreadStoreTests {
         #expect(host.actions.isEmpty && store.notice == "A tool call may be incomplete or have failed after a side effect. Continue will not replay it.")
     }
 
+    /// A changed model refuses Continue; the failed prompt comes back to an empty composer, never over a draft, and never a
+    /// Project's own wake-up.
+    @Test(arguments: [("", false, "fix it"), ("half typed", false, "half typed"), ("", true, "")])
+    func aChangedContextPutsThePromptBackWithoutSending(draft: String, wakeup: Bool, expected: String) async throws {
+        let operation = UUID()
+        var user = F.user("fix it", id: "u")
+        user.operationID = operation
+        var snapshot = F.snapshot(actions: ["send", "checkpointRecovery"], messages: [user, F.assistant("", status: "error", id: "a")])
+        snapshot.checkpointRecovery = NativeCheckpointRecovery(refusal: "recovery_context_changed")
+        let (store, host, task) = await started(snapshot)
+        defer { task.cancel() }
+        store.draft = draft
+        await store.retry(try #require(store.rows.last), wakeups: wakeup ? [operation] : [])
+        #expect(host.actions.isEmpty, "nothing is sent")
+        #expect(store.draft == expected)
+        #expect(store.notice?.hasPrefix("The model, thinking, tools or prompt no longer match this failure.") == true)
+        #expect(store.notice?.contains("back in the composer") == (draft.isEmpty && !wakeup))
+    }
+
     @Test func onlyTheLastReplyIsLiveWhileTheAgentRuns() async {
         let (store, _, task) = await started(F.snapshot(running: true, messages: [F.user(id: "u1"), hi, F.user(id: "u2")],
                                                         provisional: [F.assistant("streaming", id: "live")]))

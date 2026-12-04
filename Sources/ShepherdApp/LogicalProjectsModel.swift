@@ -22,7 +22,7 @@ extension ShepherdViewModel {
     var projectsEnabled: Bool { settings.projectsEnabled }
 
     /// The pages that exist only while Projects is on.
-    var isProjectDestination: Bool { destination == .project || destination == .projectSettings }
+    var isProjectDestination: Bool { destination == .project }
 
     /// Call from the view model's `settings.onProjectsChange` (the host turns Projects on or off itself). Off closes only Project navigation: the
     /// page on screen, the New project and New thread sheets, and the pane's task and file. Projects, their files, conversation drafts

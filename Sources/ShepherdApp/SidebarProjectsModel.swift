@@ -301,6 +301,8 @@ enum SidebarTreeItem: Identifiable, Equatable {
     /// New project) and one row per Project.
     case leadHeader(count: Int)
     case leadProject(SidebarLogicalProject)
+    /// The list's last row while something is archived: "Show archived (N)" or "Hide archived".
+    case leadArchivedToggle(count: Int, shown: Bool)
     /// A task thread under the selected Project (ProjectLead-Paused, -Question).
     case leadTask(LogicalProjectRef, ProjectTaskRow)
 
@@ -312,6 +314,7 @@ enum SidebarTreeItem: Identifiable, Equatable {
         case .runGroup(let group): AnyHashable(group.key)
         case .leadHeader: AnyHashable("header.leadProjects")
         case .leadProject(let project): AnyHashable(project.ref)
+        case .leadArchivedToggle: AnyHashable("archivedLeadProjects")
         case .leadTask(_, let task): AnyHashable(task.id)
         }
     }

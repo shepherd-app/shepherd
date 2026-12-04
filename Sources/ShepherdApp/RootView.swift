@@ -132,6 +132,8 @@ struct RootView: View {
         // First-run setup: under Settings, so an API key can be added from it.
         .overlay { OnboardingOverlay(vm: vm) }
         .task { await vm.beginOnboardingIfNeeded() }
+        // A Project's settings: the same modal, under Settings so ⌘, still opens over it.
+        .overlay { LogicalProjectSettingsOverlay(vm: vm) }
         .overlay { SettingsOverlay(vm: vm) }
         // Export (DZExport) sits over the whole window on its own scrim.
         .overlay { DesignExportOverlay(vm: vm) }
@@ -349,7 +351,6 @@ private struct DestinationLayer: View {
         case .forge?: ForgeDestination(vm: vm, chrome: chrome)
         case .fleet?: FleetDestination(vm: vm, chrome: chrome).inWindowPadding()
         case .project?: LogicalProjectDestination(vm: vm, chrome: chrome)
-        case .projectSettings?: LogicalProjectSettingsDestination(vm: vm, chrome: chrome)
         case nil: EmptyView()
         }
     }

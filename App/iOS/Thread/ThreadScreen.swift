@@ -321,6 +321,7 @@ struct ThreadTranscript: View {
     @Environment(\.designMarkupCanvas) private var markupCanvas
     /// A Project's coordinator or worker: its key is no agent's, so no ordinary-thread action is offered.
     @Environment(\.projectTranscript) private var projectTranscript
+    @Environment(\.projectWakeups) private var projectWakeups
     /// Follows the tail until the reader drags away from it. The body reads only the parts of it that it draws
     /// (`follows`, `unseen`, `restoresTurn`, `visibleTurn`): the follower itself changes with every scroll frame.
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
@@ -343,7 +344,7 @@ struct ThreadTranscript: View {
 
     var body: some View {
         let presentation = presentation
-        let rows = store.rows
+        let rows = visibleRows(store.rows)
         let running = store.running
         let thinking = store.showsThinking
         let liveRow = rows.last(where: \.live)
@@ -655,6 +656,20 @@ struct ThreadTranscript: View {
         NativeScrollProbe(content: geometry.contentSize.height, offset: geometry.contentOffset.y,
                           container: geometry.containerSize.height, insetTop: geometry.contentInsets.top,
                           insetBottom: geometry.contentInsets.bottom)
+    }
+
+    /// A coordinator's rows without the owner's wake-ups: a user turn of only those is dropped, and one that also holds the person's
+    /// words keeps just theirs (`ProjectWakeups`). Every other transcript is unchanged.
+    private func visibleRows(_ rows: [NativeThreadRow]) -> [NativeThreadRow] {
+        guard !projectWakeups.isEmpty else { return rows }
+        return rows.compactMap { row in
+            guard row.isUser, row.turn.messages.contains(where: { ProjectWakeups.contains($0, operations: projectWakeups) }) else { return row }
+            let kept = row.turn.messages.filter { !ProjectWakeups.contains($0, operations: projectWakeups) }
+            guard !kept.isEmpty else { return nil }
+            var trimmed = row
+            trimmed.turn.messages = kept
+            return trimmed
+        }
     }
 
     @ViewBuilder private func turn(_ row: NativeThreadRow, running: Bool, thinking: Bool) -> some View {

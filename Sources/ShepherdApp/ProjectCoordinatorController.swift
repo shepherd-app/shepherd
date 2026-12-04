@@ -149,8 +149,9 @@ final class ProjectCoordinatorController {
         return try await hosting.startAgent(NewAgentConfig(spaceID: request.spaceID, workingDirectory: request.cwd,
                                                      reservedAgentID: request.agentID,
                                                      coordinatorFor: request.coordinator ? request.projectID : nil,
-                                                     // The coordinator's own choice for a task, else the owner's default level.
-                                                     model: request.model,
+                                                     // The coordinator's own choice for a task, else the owner's default model and
+                                                     // level, as every other thread starts on; pi left to itself picks its own fallback.
+                                                     model: request.model ?? hosting.settings.defaultModel(piHome: server.pi.home),
                                                      thinking: request.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
                                                      initialPrompt: nil,
                                                      initialName: request.name))

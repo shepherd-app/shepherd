@@ -179,7 +179,7 @@ struct ProjectsExperimentFlowTests {
         } catch let error as LogicalProjectsError { #expect(error.code == "unsupported") }
         try await eventuallyAsync("the Project to be paused") { app.server.state.projects.first?.paused == true }
         #expect(vm.selectedLogicalProject == nil && vm.destination == nil, "selected \(String(describing: vm.selectedLogicalProject)) destination \(String(describing: vm.destination))")
-        #expect(vm.shownDestination != .project && vm.shownDestination != .projectSettings)
+        #expect(vm.shownDestination != .project)
         try await eventuallyOnMain("the sheet to go") { window.layout(); return window.window.attachedSheet == nil }
         #expect(!treeHasProjects())
         vm.settings.sidebarStyle = .activity
@@ -281,8 +281,8 @@ struct ProjectsExperimentFlowTests {
         vm.openLogicalProjectSettings(ref, tab: .automations)
         vm.selectedLogicalProject = ref
         vm.openDestination(.project)
-        vm.openDestination(.projectSettings)
         #expect(vm.newLogicalProject == nil && vm.destination == nil, "no entry point opens a Project page or the sheet")
+        #expect(!vm.logicalProjectSettingsOpen, "nor its settings")
         // A page left behind by an older run of the app covers nothing and shows nothing.
         vm.destination = .project
         #expect(vm.shownDestination != .project, "a leftover Project page is not shown")

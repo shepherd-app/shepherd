@@ -1277,7 +1277,12 @@ extension RPCThreadState {
         if let typed { recordCommand(typed, entryID: id) }
         if let fleetResultID { keepOriginChange(.origin(id: id) { $0.fleetResultID = fleetResultID }) }
         if let origin { recordOrigin(origin, entryID: id) }
-        if let operationID { operationsByEntry[id] = operationID }
+        if let operationID {
+            operationsByEntry[id] = operationID
+            // Saved with the entry's origin, so the history still names its send after a restart: a Project coordinator's
+            // wake-ups stay recognizable (and hidden) instead of turning into raw user bubbles.
+            keepOriginChange(.origin(id: id) { $0.operationID = operationID })
+        }
         onUserMessageConsumed?(operationID, id)
         unyieldGoalIfQueueEmpty()
     }

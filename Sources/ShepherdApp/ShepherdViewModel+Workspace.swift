@@ -449,8 +449,12 @@ extension ShepherdViewModel {
 extension ShepherdViewModel {
     /// The provider a local agent's model uses (its own, else the default every launch resolves to); nil when none names one.
     func provider(of agentID: AgentID) -> String? {
-        let model = latestState.agents.first { $0.id == agentID }?.model ?? settings.defaultModel(piHome: pi.home)
-        guard let model, let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
+        (latestState.agents.first { $0.id == agentID }?.model ?? settings.defaultModel(piHome: pi.home)).flatMap(Self.provider(ofModel:))
+    }
+
+    /// "anthropic" from "anthropic/claude-sonnet": the provider a model id names, if it names one.
+    static func provider(ofModel model: String) -> String? {
+        guard let slash = model.firstIndex(of: "/"), slash != model.startIndex else { return nil }
         return String(model[..<slash])
     }
 }

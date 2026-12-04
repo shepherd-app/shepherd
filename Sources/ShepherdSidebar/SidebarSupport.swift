@@ -57,10 +57,13 @@ public struct SidebarLogicalProject: Identifiable, Equatable {
     /// Its open threads (not resolved), the Spaces mode's count.
     public var count = 0
     public var selected = false
+    /// The person archived it: out of the list unless the list's "Show archived" is on, and drawn dimmed with "archived".
+    public var archived = false
     public var id: LogicalProjectRef { ref }
 
     public init(ref: LogicalProjectRef, name: String, hostName: String?, summary: String? = nil, needsYou: Bool = false,
-                count: Int = 0, selected: Bool = false) {
+                count: Int = 0, selected: Bool = false, archived: Bool = false) {
+        self.archived = archived
         self.ref = ref
         self.name = name
         self.hostName = hostName
@@ -71,6 +74,33 @@ public struct SidebarLogicalProject: Identifiable, Equatable {
     }
 }
 
+
+/// The Projects list as either sidebar mode draws it: the active Projects, then the archived ones only while "Show archived" is on.
+/// The count beside the header is the active Projects alone. The toggle row ("Show archived (N)" / "Hide archived") exists only while
+/// something is archived and the surface offers it (`archivedShown` non-nil); a surface that offers none lists active Projects only.
+public struct SidebarProjectList: Equatable {
+    public let rows: [SidebarLogicalProject]
+    public let activeCount: Int
+    public let archivedCount: Int
+    /// nil: this surface has no toggle row. Otherwise whether archived Projects are listed now (session-only, never persisted).
+    public let archivedShown: Bool?
+
+    public var showsToggle: Bool { archivedShown != nil && archivedCount > 0 }
+
+    /// "Show archived (2)" or "Hide archived"; nil when there is no toggle row.
+    public var toggleTitle: String? {
+        guard showsToggle, let archivedShown else { return nil }
+        return archivedShown ? "Hide archived" : "Show archived (\(archivedCount))"
+    }
+
+    public init(_ projects: [SidebarLogicalProject], archivedShown: Bool? = nil) {
+        let active = projects.filter { !$0.archived }, archived = projects.filter(\.archived)
+        activeCount = active.count
+        archivedCount = archived.count
+        self.archivedShown = archivedShown
+        rows = active + (archivedShown == true ? archived : [])
+    }
+}
 
 /// A pin in the main sidebar's Pinned: its kind's glyph, title and one word, and the preview its
 /// hover shows.

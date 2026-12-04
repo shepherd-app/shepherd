@@ -2084,7 +2084,8 @@ final class RPCThreadState {
                 }
                 value.typedCommand = origins[value.entryID]?.command
                 value.fleetResultID = origins[value.entryID]?.fleetResultID
-                value.operationID = operationsByEntry[value.entryID]
+                // This run's sends first; one from an earlier run is known only from its saved origin.
+                value.operationID = operationsByEntry[value.entryID] ?? origins[value.entryID]?.operationID
             }
         }
     }

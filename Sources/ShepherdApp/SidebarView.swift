@@ -158,6 +158,8 @@ private struct SidebarItemView: View, Equatable {
                                        chip: section == .projects ? ("New project", { vm.showNewProject() }) : nil)
             case .project(let project):
                 LogicalProjectSidebarRow(vm: vm, project: project)
+            case .archivedProjects(let count, let shown):
+                ArchivedProjectsToggleRow(vm: vm, count: count, shown: shown)
             case .forgePin(let pin):
                 SidebarForgePinRow(vm: vm, pin: pin)
             case .forgePinsProblem(let message):

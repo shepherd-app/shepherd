@@ -100,6 +100,14 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     /// The person paused it (Project settings, or Pause on the page): their messages wait for Resume. A stop the runtime made on its
     /// own (a failed launch or save, Projects turned off) leaves this false, and the person's next message restarts it.
     public var pausedByPerson: Bool = false
+    /// The person archived it: out of the Projects list, paused, nothing runs. Unarchiving clears this and resumes it. Older saved
+    /// state has no key and decodes as not archived.
+    public var archived: Bool {
+        get { archivedMark == true }
+        set { archivedMark = newValue ? true : nil }
+    }
+    /// Saved and sent only while archived, so a project that never was reads and writes exactly as before the key existed.
+    private var archivedMark: Bool?
     public var settings: LogicalProjectSettings
     public var memory: [ProjectMemory]
     public var linkedSpaces: [ProjectSpaceLink]
@@ -145,7 +153,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage
+        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -157,6 +165,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         revision = try c.decodeIfPresent(UInt64.self, forKey: .revision) ?? 1
         paused = try c.decodeIfPresent(Bool.self, forKey: .paused) ?? true
         pausedByPerson = try c.decodeIfPresent(Bool.self, forKey: .pausedByPerson) ?? false
+        archivedMark = try c.decodeIfPresent(Bool.self, forKey: .archivedMark) == true ? true : nil
         settings = try c.decodeIfPresent(LogicalProjectSettings.self, forKey: .settings) ?? .init()
         memory = try c.decodeIfPresent([ProjectMemory].self, forKey: .memory) ?? []
         linkedSpaces = try c.decodeIfPresent([ProjectSpaceLink].self, forKey: .linkedSpaces) ?? []

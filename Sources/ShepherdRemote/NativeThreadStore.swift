@@ -2709,6 +2709,9 @@ public final class NativeThreadStore {
     /// Reports a notification action's refusal in the same visible thread notice.
     public func reportActionNotice(_ message: String) { notice = message }
 
+    /// A send made outside the store (a Project's own) was accepted: what an earlier action left is settled.
+    public func clearNotice() { if notice != nil { notice = nil } }
+
     public func recoveryOperation(sessionID: String, checkpoint: NativeRecoveryCheckpoint) -> UUID {
         let key = sessionID + "/" + checkpoint.failedEntryID
         if recoveryAttempt?.key != key { recoveryAttempt = (key, 0) }
@@ -2721,8 +2724,10 @@ public final class NativeThreadStore {
         }
     }
 
-    /// Continue from the exact displayed checkpoint. Never fall back to sending a message.
-    public func retry(_ row: NativeThreadRow) async {
+    /// Continue from the exact displayed checkpoint. Never fall back to sending a message. When the model, thinking or tools changed
+    /// since the failure, nothing can continue: the person's words come back to the composer to send again (never a Project's own
+    /// wake-up, named by `wakeups`).
+    public func retry(_ row: NativeThreadRow, wakeups: Set<UUID> = []) async {
         guard row.offersRetry, let entryID = row.retryEntryID else { return }
         guard rows.last == row else {
             notice = "That reply changed. Use Continue on the current interrupted reply."; return
@@ -2733,6 +2738,7 @@ public final class NativeThreadStore {
         }
         guard let displayed = snapshot, let checkpoint = displayed.checkpointRecovery?.checkpoint else {
             notice = snapshot?.checkpointRecovery?.refusalMessage ?? "No safe settled failure checkpoint is available."
+            if snapshot?.checkpointRecovery?.refusal == "recovery_context_changed" { restorePrompt(of: row, wakeups: wakeups) }
             return
         }
         guard await readyToAct(), let current = snapshot, current.piSessionID == displayed.piSessionID,
@@ -2743,6 +2749,16 @@ public final class NativeThreadStore {
         let operation = recoveryOperation(sessionID: current.piSessionID, checkpoint: checkpoint)
         await perform(.retry(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
                              entryID: entryID, checkpoint: checkpoint), operation: operation, current: current)
+    }
+
+    /// The failed reply's prompt back in an empty composer, so a refused Continue costs no retyping.
+    private func restorePrompt(of row: NativeThreadRow, wakeups: Set<UUID>) {
+        guard draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let prompt = row.promptText, !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let index = rows.firstIndex(of: row), index > 0, rows[index - 1].turn.isUser,
+              !rows[index - 1].turn.messages.contains(where: { ProjectWakeups.contains($0, operations: wakeups) }) else { return }
+        draft = prompt
+        notice = (notice.map { $0 + " " } ?? "") + "Your message is back in the composer to send again."
     }
 
     /// Send `text` as a new user message without touching the draft.

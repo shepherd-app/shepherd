@@ -157,7 +157,7 @@ extension ShepherdViewModel {
             let summary = page.waiting > 0 ? "\(page.waiting) needs you" : page.working > 0 ? "\(page.working) working" : nil
             return SidebarLogicalProject(ref: ref, name: owner.project.name, hostName: owner.hostName, summary: summary,
                                          needsYou: page.waiting > 0, count: page.total - page.resolved,
-                                         selected: ref == key.selected && (key.shown == .project || key.shown == .projectSettings))
+                                         selected: ref == key.selected && key.shown == .project, archived: owner.project.archived)
         }
     }
 
@@ -300,15 +300,29 @@ extension ShepherdViewModel {
         if logicalProjectPaneFile?.ref != ref { logicalProjectPaneFile = nil }
         selectedLogicalProject = ref
         logicalProjectSettingsTab = .general
+        logicalProjectSettingsOpen = false
         openDestination(.project)
     }
 
-    /// A Project's own settings, on one of its four tabs.
+    /// A Project's own settings, on one of its four pages: the settings modal over the Project's page, as Settings is over the window.
     func openLogicalProjectSettings(_ ref: LogicalProjectRef, tab: LogicalProjectSettingsTab = .general) {
         guard projectsEnabled, logicalProjects.project(ref) != nil else { return }
-        selectedLogicalProject = ref
+        if selectedLogicalProject != ref || destination != .project { openLogicalProject(ref) }
         logicalProjectSettingsTab = tab
-        openDestination(.projectSettings)
+        logicalProjectSettingsOpen = true
+    }
+
+    /// Whether the Project's owner archives Projects (`logicalProjectArchive.v1`): Archive and Unarchive are offered only then.
+    func projectCanArchive(_ home: LogicalProjectHome) -> Bool {
+        guard case .host(let id) = projectOwner(home) else { return false }
+        return remoteHosts.allConnections.first { $0.id == id }?.supportsLogicalProjectArchive == true
+    }
+
+    /// Delete… from the sidebar's menu: the same confirmation as Project settings, or at once after its "Don't ask again".
+    func requestDeleteLogicalProject(_ ref: LogicalProjectRef) {
+        guard logicalProjects.project(ref) != nil else { return }
+        guard settings.skipped(.deleteProject) != nil else { deletingLogicalProject = ref; return }
+        Task { if let failure = await DeleteLogicalProjectDialog.delete(ref, vm: self) { remoteActionError = failure } }
     }
 
     /// New project: the sheet opens for the owner that will hold it (This Mac).

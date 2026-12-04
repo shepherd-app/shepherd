@@ -35,6 +35,8 @@ final class LogicalProjectFilesModel {
     private(set) var listing: Listing = .loading
     private(set) var preview: Preview?
     @ObservationIgnored private var serial = 0
+    /// The listing's own requests, apart from previews, so a background relist never drops a preview that is loading.
+    @ObservationIgnored private var listingSerial = 0
 
     /// Lists `path` (the root by default) of `ref`'s folder on its owner.
     func open(_ ref: LogicalProjectRef, path: String = "", via model: LogicalProjectsModel) async {
@@ -43,15 +45,28 @@ final class LogicalProjectFilesModel {
         preview = nil
         listing = .loading
         serial += 1
-        let mine = serial
+        listingSerial += 1
+        let mine = listingSerial
         do {
             let result = try await model.files(ref, path: path)
-            guard mine == serial, self.ref == ref else { return }
+            guard mine == listingSerial, self.ref == ref else { return }
             listing = .listed(result)
         } catch {
-            guard mine == serial, self.ref == ref else { return }
+            guard mine == listingSerial, self.ref == ref else { return }
             listing = .failed(LogicalProjectsModel.filesMessage(error))
         }
+    }
+
+    /// Lists the shown folder again in place, after threads may have written to it: the list and any preview stay until the new
+    /// answer arrives, and a failed relist keeps the list already shown.
+    func refresh(via model: LogicalProjectsModel) async {
+        guard let ref, case .listed = listing else { return }
+        let path = path
+        listingSerial += 1
+        let mine = listingSerial
+        guard let result = try? await model.files(ref, path: path),
+              mine == listingSerial, self.ref == ref, self.path == path else { return }
+        listing = .listed(result)
     }
 
     /// Previews one file as data: never opened, launched or rendered as anything active.

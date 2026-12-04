@@ -40,6 +40,10 @@ extension ShepherdViewModel {
         }
         items.append(PaletteItem(id: "action.newSpace", kind: .action("newSpace"), section: .commands,
                                  title: "New space…", shortcut: keys.display(.newSpace), icon: "folder"))
+        if projectsEnabled {
+            items.append(PaletteItem(id: "action.newProject", kind: .action("newProject"), section: .commands,
+                                     title: "New project…", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
+        }
         for connection in remoteHosts.connections where connection.phase == .connected {
             items.append(PaletteItem(id: "action.newRemoteSpace.\(connection.id.uuidString)",
                                      kind: .remoteSpace(hostID: connection.id), section: .commands,
@@ -366,6 +370,7 @@ extension ShepherdViewModel {
             case "renameSpace": spaceRenameTarget = newThread.place?.space
             case "removeSpace": requestSpaceDelete(newThread.place?.space)
             case "newSpace": addSpaceFromPanel()
+            case "newProject": showNewProject()
             case "rename": renameSelectedAgent()
             case "togglePin": if let target = pinTarget { togglePin(target) }
             case "model": sendThreadCommand(.modelPicker)

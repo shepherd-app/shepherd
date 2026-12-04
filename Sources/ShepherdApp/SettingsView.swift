@@ -306,27 +306,42 @@ struct SettingsView: View {
     }
 }
 
-/// Settings as a modal (SettingsModal): 980 × 680 at most, centered over the window on its scrim,
-/// radius 12 with a `lineStrong` line and the popover's shadow, ✕ in its top-right corner.
+/// Settings as a modal (SettingsModal).
 struct SettingsOverlay: View {
     var vm: ShepherdViewModel
 
     var body: some View {
+        SettingsModal(isPresented: vm.showSettings, closeLabel: "Close settings", close: { SettingsView.close(vm) }) {
+            SettingsView(vm: vm)
+        }
+    }
+}
+
+/// The Settings modal's frame, for Settings and for a Project's settings: 980 × 680 at most, centered over the window on its
+/// scrim, radius 12 with a `lineStrong` line and the popover's shadow, ✕ in its top-right corner. A click on the scrim or ✕
+/// runs `close`.
+struct SettingsModal<Content: View>: View {
+    let isPresented: Bool
+    let closeLabel: String
+    let close: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
         GeometryReader { geo in
             ZStack {
-                if vm.showSettings {
+                if isPresented {
                     Color.sh.modalScrim
                         .contentShape(Rectangle())
-                        .onTapGesture { SettingsView.close(vm) }
+                        .onTapGesture(perform: close)
                         .accessibilityHidden(true)
                         .shTransition(.content)
                     let shape = RoundedRectangle(cornerRadius: SH.Radius.l)
-                    SettingsView(vm: vm)
+                    content()
                         .clipShape(shape)
                         .shBorder(Color.sh.lineSubtle, radius: SH.Radius.l)
                         .shFloatBackground(shape.fill(Color.sh.bgWindow))
                         .overlay(alignment: .topTrailing) {
-                            Button { SettingsView.close(vm) } label: {
+                            Button(action: close) {
                                 Image(systemName: "xmark")
                                     .font(.sh(.caption))
                                     .foregroundStyle(Color.sh.textSecondary)
@@ -336,7 +351,7 @@ struct SettingsOverlay: View {
                             }
                             .buttonStyle(.plain)
                             .shHelp("Close (Esc)")
-                            .accessibilityLabel("Close settings")
+                            .accessibilityLabel(closeLabel)
                             .padding(SH.Space.l)
                         }
                         .frame(width: min(AppLayout.settingsModalWidth, geo.size.width - 2 * AppLayout.settingsModalMargin),
@@ -349,9 +364,9 @@ struct SettingsOverlay: View {
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea()
-        .allowsHitTesting(vm.showSettings)
-        // However `showSettings` changed: ⌘,, the app menu, ✕, Esc, the palette.
-        .shAnimation(.overlay, value: vm.showSettings)
+        .allowsHitTesting(isPresented)
+        // However it opened or closed: ⌘,, the app menu, ✕, Esc, the palette.
+        .shAnimation(.overlay, value: isPresented)
     }
 }
 

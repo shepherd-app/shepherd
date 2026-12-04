@@ -89,20 +89,22 @@ struct PiSessionPreviewTests {
         #expect(bare.messages.first?.blocks.first?.text == mine, "no origins: shown as text")
     }
 
-    @Test func aPreviewRestoresTheFleetResultIDFromDisk() throws {
+    @Test func aPreviewRestoresTheFleetResultIDAndTheSendFromDisk() throws {
         let (url, remove) = try sessionFile(chain([user("Result", at: 1000)]))
         defer { remove() }
         let origins = url.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true)
-        let id = UUID()
+        let id = UUID(), operation = UUID()
         let store = ThreadOriginStore(directory: origins)
         var record = ThreadOriginStore.Record()
         record.fleetResultID = id
+        record.operationID = operation
         store.save(sessionID: "s", records: [("user:1000", record)], generation: store.loadSession(sessionID: "s").generation)
         store.flush()
 
         let preview = try #require(PiSessionPreview.snapshot(file: url, sessionID: "s", origins: origins))
         let row = try #require(preview.messages.first)
         #expect(row.fleetResultID == id && row.blocks.first?.text == "Result")
+        #expect(row.operationID == operation, "a Project's wake-up stays recognizable before its coordinator relaunches")
     }
 
     /// A long session: only its end is read, and the page is pi's newest page, with older

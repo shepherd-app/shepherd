@@ -94,6 +94,8 @@ struct ProjectCoordinationTests {
         }
         #expect(rig.host.server.state.agents.filter { $0.coordinatorFor == nil }.count <= 3)
         let first = try #require(rig.host.server.state.projects.first?.tasks.first)
+        // A reserved task's worker launches after its reservation is saved: wait for the process, not just the phase.
+        try await eventually("the first worker launched") { rig.agents.current[first.workerAgentID] != nil }
         let worker = try #require(rig.agents.current[first.workerAgentID])
         worker.release(1); worker.release(2)
         try await eventually("native result wakes coordinator") {
@@ -105,6 +107,68 @@ struct ProjectCoordinationTests {
         #expect(rig.host.server.state.projects.first?.messages.filter { $0.source?.taskID == first.id && $0.source?.kind == .settled }.count == 1)
         let c = try #require(rig.agents.current[coordinator])
         #expect(c.stdin("prompt").contains { ($0["message"] as? String)?.contains("Worker event") == true })
+    }
+
+    /// The coordinator resolves a task during the same turn its worker settled in: the settled event queued meanwhile is spent, not
+    /// delivered as a second turn that could only say "already handled".
+    @Test func aSettledEventForATaskTheCoordinatorAlreadyResolvedIsSpentWithoutAnotherTurn() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let p = try await rig.create()
+        let folder = rig.host.dir.appendingPathComponent("logical-projects/\(p.id.rawValue)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script: [String: Any] = ["prompts": ["run it": [
+            ["owner": ["project_assign": ["title": "Quick", "prompt": "hello"]]],
+            ["wait": "go", "timeout": 60],
+            ["owner": ["project_resolve": ["title": "Quick"]]],
+            ["text": "Resolved."]]]]
+        try JSONSerialization.data(withJSONObject: script).write(to: folder.appendingPathComponent("project-script.json"))
+        let sent = try await rig.perform(p.id, .message(operationID: UUID(), text: "run it"))
+        let coordinator = try #require(sent.coordinatorAgentID)
+        try await eventually("the worker settled while the coordinator's turn is still open") {
+            guard let p = rig.host.server.state.projects.first else { return false }
+            return p.tasks.first?.phase == .settled && p.messages.contains { $0.source?.kind == .settled && $0.phase == .queued }
+        }
+        try Data().write(to: folder.appendingPathComponent("go"))
+        try await eventually("the event is spent once its task is resolved") {
+            guard let p = rig.host.server.state.projects.first else { return false }
+            return p.tasks.first?.phase == .resolved && p.messages.contains { $0.source?.kind == .settled && $0.phase == .delivered }
+        }
+        let pi = try #require(rig.agents.current[coordinator])
+        _ = try await pi.snapshot("coordinator idle") { !$0.running }
+        #expect(pi.stdin("prompt").count == 1, "no second turn for an event about a task it already resolved")
+        #expect(rig.host.server.state.projects.first?.messages.allSatisfy { $0.phase == .delivered } == true)
+    }
+
+    /// The coordinator reads a settled task's result while its own turn is still open and leaves the task unresolved: the
+    /// settled event queued meanwhile tells it nothing new, so it is spent rather than delivered as "already verified".
+    @Test func aSettledEventWhoseResultTheCoordinatorAlreadyReadIsSpentWithoutAnotherTurn() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let p = try await rig.create()
+        let folder = rig.host.dir.appendingPathComponent("logical-projects/\(p.id.rawValue)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let script: [String: Any] = ["prompts": ["run it": [
+            ["owner": ["project_assign": ["title": "Quick", "prompt": "hello"]]],
+            ["wait": "go", "timeout": 60],
+            ["text": "Read it."]]]]
+        try JSONSerialization.data(withJSONObject: script).write(to: folder.appendingPathComponent("project-script.json"))
+        let sent = try await rig.perform(p.id, .message(operationID: UUID(), text: "run it"))
+        let coordinator = try #require(sent.coordinatorAgentID)
+        try await eventually("the worker settled while the coordinator's turn is still open") {
+            guard let p = rig.host.server.state.projects.first else { return false }
+            return p.tasks.first?.phase == .settled && p.messages.contains { $0.source?.kind == .settled && $0.phase == .queued }
+        }
+        let current = try #require(rig.host.server.state.projects.first), task = try #require(current.tasks.first)
+        var grant = try await rig.host.server.projectWorkerReadGrant(p.id); grant.caller = coordinator
+        let read = try await rig.host.server.readProjectHistory(current, request: .result(taskID: task.id, operationID: task.operationID, offset: 0, sha256: nil), grant: grant)
+        #expect([.complete, .incomplete].contains(read.resultPage?.availability))
+        try Data().write(to: folder.appendingPathComponent("go"))
+        try await eventually("the event is spent, the task left settled") {
+            guard let p = rig.host.server.state.projects.first else { return false }
+            return p.tasks.first?.phase == .settled && p.messages.contains { $0.source?.kind == .settled && $0.phase == .delivered }
+        }
+        let pi = try #require(rig.agents.current[coordinator])
+        _ = try await pi.snapshot("coordinator idle") { !$0.running }
+        #expect(pi.stdin("prompt").count == 1, "no second turn for a result it already read")
     }
 
     @Test func nativeQuestionAndSettledReceiptsReachTheCoordinatorAndTypedFollowupReusesItsWorker() async throws {
@@ -129,6 +193,12 @@ struct ProjectCoordinationTests {
         _ = try await worker.waitForStdin("extension_ui_response")
         #expect(worker.stdin("extension_ui_response").count == 1)
         try await eventually("settled answer wake") { rig.host.server.state.projects.first?.messages.contains { $0.source?.kind == .settled && $0.phase == .delivered } == true }
+        // The answer went straight to the worker; the coordinator learns it from the owner's own line, outside the quoted worker data.
+        let settled = try #require(rig.host.server.state.projects.first?.messages.first { $0.source?.kind == .settled })
+        let quoted = try #require(settled.text.range(of: "\nNative content:"))
+        let recorded = try #require(settled.text.range(of: "The person answered on the question card (recorded by Shepherd, not worker content): "))
+        #expect(recorded.upperBound <= quoted.lowerBound, "the answer is the owner's line, not inside the quoted content")
+        #expect(settled.text[recorded.upperBound...].hasPrefix("\(asked.dialogs.first?.title ?? "") → Yes"), "\(settled.text)")
         try await tool(["followUp": ["taskID": task.id.rawValue, "operationID": UUID().uuidString, "text": "follow-up"]])
         try await eventually("follow-up reused native worker") { worker.stdin("prompt").count == 2 && rig.host.server.state.projects.first?.tasks.first?.phase == .settled }
         #expect(rig.agents.current.count == 2)
@@ -267,6 +337,13 @@ struct ProjectCoordinationTests {
             request: .proposeSpace(operationID: UUID(), path: fresh.path, spaceID: nil, originTaskID: nil))
         let space = try #require(rig.host.server.state.spaces.first { $0.path == fresh.path })
         #expect(registered.linkedSpaces.contains { $0.spaceID == space.id })
+        #expect(space.name == "new-registration", "a folder is named by its own name")
+        // The Project's own folder is named by its id on disk; linked as a space it reads as the Project, not a UUID.
+        let own = try LogicalProjectDirectory.directory(id: project.id, beside: rig.host.server.store.url)
+        _ = try await rig.host.server.projectTool(agentID: coordinator, projectID: project.id, expectedRevision: 0,
+            request: .proposeSpace(operationID: UUID(), path: own.path, spaceID: nil, originTaskID: nil))
+        let ownSpace = try #require(rig.host.server.state.spaces.first { URL(fileURLWithPath: $0.path).lastPathComponent == project.id.rawValue })
+        #expect(ownSpace.name == project.name)
         // Accepted links must not exhaust the old 32-proposal ceiling or duplicate links.
         for _ in 0..<33 {
             _ = try await rig.host.server.projectTool(agentID: coordinator, projectID: project.id, expectedRevision: 0,

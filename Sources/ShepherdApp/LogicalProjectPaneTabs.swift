@@ -43,6 +43,12 @@ struct LogicalProjectFiles: View {
         }
         // A chip pressed while this tab is already up. (A chip pressed from the conversation mounts the tab: the task above reads it.)
         .onChange(of: vm.logicalProjectPaneFile?.file) { Task { await previewRequested() } }
+        // Threads write here as they work: a thread changing state or a published file relists the folder shown.
+        .onChange(of: filesChange) { Task { await files.refresh(via: vm.logicalProjects) } }
+    }
+
+    private var filesChange: [String] {
+        project.tasks.map { "\($0.id.rawValue):\($0.phase.rawValue)" } + project.artifacts.map(\.id.uuidString)
     }
 
     /// The published file a task card's chip asked for, previewed as data through the owner.

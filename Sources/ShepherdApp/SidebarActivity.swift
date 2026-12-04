@@ -60,6 +60,7 @@ extension ShepherdViewModel {
     var sidebarActivityItems: [SidebarActivityItem] {
         presentedSidebarLists.items(collapsed: collapsedActivitySections, openRunGroups: collapsedProjects,
                                     projects: sidebarLogicalProjects, showsProjects: projectsEnabled,
+                                    archivedProjectsShown: showsArchivedProjects,
                                     selectedAutomation: shownDestination == .automations ? automationsPageSelection : nil,
                                     forgePins: sidebarForgePins, forgePinsProblem: forgeStore.sidebar?.pinsProblem)
     }

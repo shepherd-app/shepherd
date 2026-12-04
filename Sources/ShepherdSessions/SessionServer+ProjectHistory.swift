@@ -278,6 +278,10 @@ extension SessionServer {
         let finalPage = page
         return try await enqueue {
             var fresh = try self.authorizedResultProject(project, task: task, archivedResolved: selection.2, grant: grant)
+            // A complete or incomplete page is that settled turn's own result: the event would only repeat it.
+            if [.complete, .incomplete].contains(finalPage.availability), let caller = grant.caller, caller == fresh.coordinatorAgentID {
+                self.projectResultsRead[project.id, default: []].insert(operation)
+            }
             fresh.tasks = fresh.tasks.filter { $0.id == taskID }; fresh.messages = []
             fresh.resultPage = finalPage
             return fresh

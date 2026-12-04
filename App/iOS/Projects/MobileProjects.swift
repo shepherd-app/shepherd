@@ -11,6 +11,7 @@ struct MobileProjectRow: Identifiable, Equatable {
     let summary: String
     let needsYou: Int
     let connected: Bool
+    var archived = false
     var id: LogicalProjectRef { ref }
 }
 
@@ -84,6 +85,11 @@ final class MobileProjects {
     func canEdit(_ ref: LogicalProjectRef) -> Bool {
         guard let host = host(ref) else { return false }
         return host.connectedClient != nil && host.supports(RemoteProtocol.logicalProjectsCapability) && !model.busy.contains(ref)
+    }
+
+    /// Archive and Unarchive are offered only where the owner serves them (`logicalProjectArchive.v1`).
+    func canArchive(_ ref: LogicalProjectRef) -> Bool {
+        host(ref)?.supports(RemoteProtocol.logicalProjectArchiveCapability) == true
     }
 
     func canRun(_ ref: LogicalProjectRef) -> Bool {
@@ -166,7 +172,7 @@ final class MobileProjects {
                     pages[ref] = page
                     return MobileProjectRow(ref: ref, name: project.name, owner: host.name,
                                             summary: page.summary ?? project.goal, needsYou: page.needsYou,
-                                            connected: host.connectedClient != nil)
+                                            connected: host.connectedClient != nil, archived: project.archived)
                 }
             }
             self.pages = pages

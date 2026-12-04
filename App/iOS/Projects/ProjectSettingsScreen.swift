@@ -4,7 +4,8 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-/// Project settings (the Mac's General, Spaces, Memory and Automations tabs) as one native form.
+/// Project settings (the Mac's General, Spaces, Memory and Automations pages) as one Settings page, built from the same sections
+/// and cards as the app's own Settings.
 /// Every control edits the owner's record through `LogicalProjectsModel`, carrying the revision it
 /// was shown; a refusal is said at the top and nothing is replayed.
 struct ProjectSettingsScreen: View {
@@ -29,30 +30,40 @@ struct ProjectSettingsScreen: View {
         let project = model.project(ref)
         let host = projects.host(ref)
         let editable = projects.canEdit(ref)
-        Form {
+        SettingsPageScaffold("Project settings", subtitle: project?.name) {
             if let project {
-                if let failure = model.failure {
-                    Section { Text(failure.message).font(.sh(.caption)).foregroundStyle(Color.sh.failed) }
-                }
+                if let failure = model.failure { SettingsFootnote(failure.message, tone: .failed) }
                 general(project, editable: editable)
                 spaces(project, host: host, editable: editable)
                 memory(project, editable: editable)
                 automations(project, host: host, editable: editable)
-                Section {
-                    Button("Delete project…", role: .destructive) { confirmingDelete = true }
-                        .disabled(!editable || deleting)
-                } footer: {
-                    Text("Removes the conversation, memory and automations. Threads stay in their spaces; branches and PRs are untouched.")
+                SettingsSection("Delete") {
+                    SettingsCard {
+                        // Only where the owner serves it (`logicalProjectArchive.v1`). Archive pauses the project and takes it out of
+                        // the list; Unarchive resumes it.
+                        if projects.canArchive(ref) {
+                            SettingsControlRow(project.archived ? "Archived" : "Archive project",
+                                               note: project.archived ? "Out of your project list, and nothing runs. Its conversation, memory and threads are kept."
+                                                   : "Stops its threads at a safe point and moves it out of your project list. Its conversation, memory and threads are kept.") {
+                                Button(project.archived ? "Unarchive" : "Archive") {
+                                    Task { _ = await model.setArchived(ref, !project.archived) }
+                                }
+                                .buttonStyle(.settingsLink)
+                                .disabled(!editable || deleting)
+                            }
+                        }
+                        SettingsControlRow("Delete project", note: "Removes its conversation, memory and automations. Threads and branches stay.") {
+                            Button("Delete…", role: .destructive) { confirmingDelete = true }
+                                .buttonStyle(.settingsLink(.failed))
+                                .disabled(!editable || deleting)
+                        }
+                    }
                 }
             } else {
-                Section { Text("This project is gone. It was deleted on its host.").foregroundStyle(Color.sh.textSecondary) }
+                SettingsFootnote("This project is gone. It was deleted on its host.")
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Color.sh.bgWindow)
         .toolbar(.hidden, for: .tabBar)
-        .navigationTitle("Project settings")
-        .navigationBarTitleDisplayMode(.inline)
         .onAppear { load(project) }
         .onChange(of: project?.revision) { load(project) }
         .task(id: host?.session) {
@@ -74,29 +85,41 @@ struct ProjectSettingsScreen: View {
     @ViewBuilder private func general(_ project: Project, editable: Bool) -> some View {
         let settings = project.settings
         let textChanged = name != project.name || goal != project.goal
-        Section {
-            TextField("Name", text: $name).font(.sh(.ui)).accessibilityLabel("Project name")
-            TextField("Goal", text: $goal, axis: .vertical).font(.sh(.ui)).accessibilityLabel("Goal")
+        SettingsSection("Project") {
+            SettingsCard {
+                SettingsControlRow("Name") {
+                    TextField("Name", text: $name)
+                        .textFieldStyle(SHTextFieldStyle())
+                        .frame(maxWidth: MobileLayout.projectSettingsFieldWidth)
+                        .accessibilityLabel("Project name")
+                }
+                SettingsControlRow("Goal", note: "One line the project works toward. Optional.") {
+                    TextField("Goal", text: $goal)
+                        .textFieldStyle(SHTextFieldStyle())
+                        .frame(maxWidth: MobileLayout.projectSettingsFieldWidth)
+                        .accessibilityLabel("Goal")
+                }
+                SettingsControlRow("Conversation model", note: "Plans the work and talks with you.") {
+                    modelPicker("Conversation model", current: settings.conversationModel, editable: editable) { settings, choice in settings.conversationModel = choice }
+                }
+                SettingsControlRow("Thread model", note: "Each thread uses it unless the task says otherwise.") {
+                    modelPicker("Thread model", current: settings.threadModel, editable: editable) { settings, choice in settings.threadModel = choice }
+                }
+                SettingsControlRow("Threads at once", note: "More wait for a slot. Counts across every host.") {
+                    SettingsPicker("Threads at once", selection: settings.maxConcurrentWorkers, options: Array(1...6), title: { "\($0)" }) { count in
+                        guard count != settings.maxConcurrentWorkers else { return }
+                        Task { _ = await model.saveSettings(ref) { $0.maxConcurrentWorkers = count } }
+                    }
+                    .disabled(!editable)
+                }
+            }
             if textChanged {
                 Button("Save name and goal") {
                     Task { _ = await model.edit(ref, name: name.trimmingCharacters(in: .whitespacesAndNewlines), goal: goal) }
                 }
+                .buttonStyle(.settingsPill(.dark))
                 .disabled(!editable || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        } header: { Text("General") } footer: { Text("The goal is one line the project works toward. Optional.") }
-        Section {
-            modelPicker("Conversation model", current: settings.conversationModel, editable: editable) { settings, choice in settings.conversationModel = choice }
-            modelPicker("Thread model", current: settings.threadModel, editable: editable) { settings, choice in settings.threadModel = choice }
-            Picker("Threads at once", selection: Binding(get: { settings.maxConcurrentWorkers }, set: { count in
-                guard count != settings.maxConcurrentWorkers else { return }
-                Task { _ = await model.saveSettings(ref) { $0.maxConcurrentWorkers = count } }
-            })) {
-                ForEach(1...6, id: \.self) { Text("\($0)").tag($0) }
-            }
-            .disabled(!editable)
-        } footer: {
-            Text("The conversation model plans the work and talks with you; each thread uses the thread model unless the task says otherwise. "
-                 + "More threads wait for a slot, counted across every host.")
         }
     }
 
@@ -105,12 +128,9 @@ struct ProjectSettingsScreen: View {
     private func modelPicker(_ label: String, current: String?, editable: Bool,
                              change: @escaping (inout LogicalProjectSettings, String?) -> Void) -> some View {
         let options = ([current].compactMap { $0 } + (models ?? [])).reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
-        return Picker(label, selection: Binding(get: { current }, set: { choice in
+        return SettingsPicker(label, selection: current, options: [String?.none] + options.map { Optional($0) }, title: { $0 ?? "Default" }) { choice in
             guard choice != current else { return }
             Task { _ = await model.saveSettings(ref) { change(&$0, choice) } }
-        })) {
-            Text("Default").tag(String?.none)
-            ForEach(options, id: \.self) { Text($0).tag(Optional($0)) }
         }
         .disabled(!editable || models == nil)
     }
@@ -123,44 +143,49 @@ struct ProjectSettingsScreen: View {
         let linked = project.linkedSpaces
         let addable = owned.filter { space in !linked.contains { $0.destination == .local && $0.spaceID == space.id } }
         let offers = project.spaceProposals.filter { $0.phase == .pending }
-        Section {
-            if linked.isEmpty {
-                Text("No spaces yet. Add one, or let the project ask when the work needs a folder.")
-                    .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-            }
-            ForEach(linked, id: \.id) { link in
-                let space = link.destination == .local ? owned.first { $0.id == link.spaceID } : nil
-                HStack(spacing: SH.Space.m) {
-                    VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                        Text(space?.name ?? "A space on another host").font(.sh(.ui))
-                        Text(Self.provenance(link)).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                    }
-                    Spacer(minLength: SH.Space.m)
-                    Button("Remove", role: .destructive) {
-                        Task { _ = await model.unlink(ref, space: link.spaceID, host: link.host) }
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(!editable)
-                    .accessibilityLabel("Remove \(space?.name ?? "space")")
+        SettingsSection("Spaces") {
+            SettingsCard {
+                if linked.isEmpty {
+                    SettingsControlRow("No spaces yet", note: "Add one, or let the project add one when the work needs it.") { EmptyView() }
                 }
-            }
-            if !addable.isEmpty {
-                Menu("Add a space…") {
-                    ForEach(addable) { space in
-                        Button(space.name) { Task { _ = await model.link(ref, space: space.id) } }
+                ForEach(linked, id: \.id) { link in
+                    let space = link.destination == .local ? owned.first { $0.id == link.spaceID } : nil
+                    SettingsControlRow(space?.name ?? "A space on another host", note: Self.provenance(link)) {
+                        Button("Remove", role: .destructive) {
+                            Task { _ = await model.unlink(ref, space: link.spaceID, host: link.host) }
+                        }
+                        .buttonStyle(.settingsLink(.failed))
+                        .disabled(!editable)
+                        .accessibilityLabel("Remove \(space?.name ?? "space")")
                     }
                 }
-                .disabled(!editable)
+                if !addable.isEmpty {
+                    SettingsControlRow("Add a space") {
+                        Menu {
+                            ForEach(addable) { space in
+                                Button(space.name) { Task { _ = await model.link(ref, space: space.id) } }
+                            }
+                        } label: {
+                            SettingsMenuLabel("Choose")
+                        }
+                        .accessibilityLabel("Add a space…")
+                        .disabled(!editable)
+                    }
+                }
             }
             ForEach(offers) { ProjectSpaceOffer(ref: ref, proposal: $0) }
-            Toggle("The project can add spaces", isOn: Binding(get: { project.settings.canRequestSpaceLinks }, set: { value in
-                Task { _ = await model.saveSettings(ref) { $0.canRequestSpaceLinks = value } }
-            }))
-            .disabled(!editable)
-            hostsPicker(project, owner: host?.name ?? "The host", editable: editable)
-        } header: { Text("Spaces") } footer: {
-            Text("When work needs a folder that isn’t here, the project asks in the conversation. With the switch off it only suggests. "
-                 + "Hosts are where threads may run; a space must be set up on a host first.")
+        }
+        SettingsSection("Where work happens") {
+            SettingsCard {
+                SettingsSwitchRow("The project can add spaces", note: "It links a folder when work needs one and says so in the conversation. Off, it only suggests.",
+                                  isOn: project.settings.canRequestSpaceLinks) { value in
+                    Task { _ = await model.saveSettings(ref) { $0.canRequestSpaceLinks = value } }
+                }
+                .disabled(!editable)
+                SettingsControlRow("Hosts", note: "Where threads may run. A space must be set up on a host first.") {
+                    hostsPicker(project, owner: host?.name ?? "The host", editable: editable)
+                }
+            }
         }
     }
 
@@ -174,12 +199,10 @@ struct ProjectSettingsScreen: View {
         choices.append(("\(owner) only", .selected, [.local]))
         choices.append(("Any connected host", .anyConnected, settings.allowedHosts))
         let current = choices.first { $0.policy == settings.hostPolicy && ($0.policy == .anyConnected || $0.hosts == settings.allowedHosts) }?.title
-        return Picker("Hosts", selection: Binding(get: { current }, set: { title in
+        let titles = (current == nil ? [String?.none] : []) + choices.map { Optional($0.title) }
+        return SettingsPicker("Hosts", selection: current, options: titles, title: { $0 ?? "As set on the Mac" }) { title in
             guard title != current, let choice = choices.first(where: { $0.title == title }) else { return }
             Task { _ = await model.saveSettings(ref) { $0.hostPolicy = choice.policy; $0.allowedHosts = choice.hosts } }
-        })) {
-            if current == nil { Text("As set on the Mac").tag(String?.none) }
-            ForEach(choices, id: \.title) { Text($0.title).tag(Optional($0.title)) }
         }
         .disabled(!editable || hostOptions == nil)
     }
@@ -195,39 +218,41 @@ struct ProjectSettingsScreen: View {
 
     @ViewBuilder private func memory(_ project: Project, editable: Bool) -> some View {
         let limit = Project.maximumInstructionsLength
-        Section {
+        let edited = instructions != project.settings.instructions
+        SettingsSection("Instructions") {
             TextEditor(text: $instructions)
                 .font(.sh(.body))
+                .scrollContentBackground(.hidden)
                 .frame(minHeight: MobileLayout.projectInstructionsMinHeight)
+                .shField(focused: false)
                 .accessibilityLabel("Project instructions")
-            if instructions != project.settings.instructions {
-                HStack {
+            SettingsFootnote("Sent to the conversation and to every new thread, after each space’s AGENTS.md. \(instructions.count.formatted()) of \(limit.formatted()) characters.",
+                             tone: instructions.count > limit ? .failed : .quiet)
+            if edited {
+                HStack(spacing: SH.Space.l) {
                     Button("Save") {
                         let text = instructions
                         Task { _ = await model.saveSettings(ref) { $0.instructions = text } }
                     }
+                    .buttonStyle(.settingsPill(.dark))
                     .disabled(!editable || instructions.count > limit)
-                    Spacer()
                     Button("Revert") { instructions = project.settings.instructions }
+                        .buttonStyle(.settingsPill)
                 }
-                .buttonStyle(.borderless)
             }
-        } header: { Text("Project instructions") } footer: {
-            Text("Sent to the conversation and to every new thread, after each space’s AGENTS.md. \(instructions.count.formatted()) of \(limit.formatted()) characters.")
-                .foregroundStyle(instructions.count > limit ? Color.sh.failed : Color.sh.textTertiary)
         }
-        Section("What the project remembers") {
-            if project.memory.isEmpty {
-                Text("Nothing yet. What you decide and what the project learns is kept here, and you can make it forget any of it.")
-                    .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-            }
-            ForEach(project.memory) { entry in
-                HStack(alignment: .firstTextBaseline, spacing: SH.Space.m) {
-                    Text(entry.text).font(.sh(.ui)).frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Forget") { Task { _ = await model.forget(ref, memory: entry.id) } }
-                        .buttonStyle(.borderless)
-                        .disabled(!editable)
-                        .accessibilityLabel("Forget: \(entry.text)")
+        SettingsSection("What the project remembers") {
+            SettingsCard {
+                if project.memory.isEmpty {
+                    SettingsControlRow("Nothing yet", note: "What you decide and what the project learns is kept here, and you can make it forget any of it.") { EmptyView() }
+                }
+                ForEach(project.memory) { entry in
+                    SettingsControlRow(entry.text) {
+                        Button("Forget") { Task { _ = await model.forget(ref, memory: entry.id) } }
+                            .buttonStyle(.settingsLink)
+                            .disabled(!editable)
+                            .accessibilityLabel("Forget: \(entry.text)")
+                    }
                 }
             }
         }
@@ -238,26 +263,20 @@ struct ProjectSettingsScreen: View {
     @ViewBuilder private func automations(_ project: Project, host: MobileHost?, editable: Bool) -> some View {
         let rows = (host?.state.automations ?? []).filter { $0.projectID == project.id }
         let manageable = host?.supports(RemoteProtocol.logicalProjectAutomationsCapability) == true
-        Section {
-            if rows.isEmpty {
-                Text("Automations that belong to \(project.name) show here with a switch for each.")
-                    .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-            }
-            ForEach(rows) { automation in
-                Toggle(isOn: Binding(get: { automation.enabled }, set: { value in
-                    Task { _ = await model.automation(ref, automation.id, .setEnabled(value)) }
-                })) {
-                    VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                        Text(automation.name).font(.sh(.ui))
-                        if let line = automation.prompt.split(whereSeparator: \.isNewline).first {
-                            Text(String(line)).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
-                        }
-                    }
+        SettingsSection("Automations") {
+            SettingsCard {
+                if rows.isEmpty {
+                    SettingsControlRow("No automations yet", note: "Automations that belong to \(project.name) show here with a switch for each.") { EmptyView() }
                 }
-                .disabled(!editable || !manageable)
+                ForEach(rows) { automation in
+                    SettingsSwitchRow(automation.name, note: automation.prompt.split(whereSeparator: \.isNewline).first.map(String.init),
+                                      isOn: automation.enabled) { value in
+                        Task { _ = await model.automation(ref, automation.id, .setEnabled(value)) }
+                    }
+                    .disabled(!editable || !manageable)
+                }
             }
-        } header: { Text("Automations") } footer: {
-            if !rows.isEmpty, !manageable { Text("Update Shepherd on \(host?.name ?? "the host") to switch these here.") }
+            if !rows.isEmpty, !manageable { SettingsFootnote("Update Shepherd on \(host?.name ?? "the host") to switch these here.") }
         }
     }
 

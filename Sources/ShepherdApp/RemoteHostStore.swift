@@ -215,6 +215,8 @@ final class RemoteHostStore {
         /// The host keeps a Project's conversation reasoning level (`logicalProjects.conversationThinking.v1`).
         var supportsProjectConversationThinking: Bool { client?.supports(.projectConversationThinking) == true }
         var supportsLogicalProjectAutomations: Bool { client?.supports(.logicalProjectAutomations) == true }
+        /// The host archives Projects (`logicalProjectArchive.v1`).
+        var supportsLogicalProjectArchive: Bool { client?.supports(.logicalProjectArchive) == true }
         var supportsProjectDetails: Bool { client?.supports(.projectDetails) == true }
         var supportsProjectMCP: Bool { client?.supports(.projectMCP) == true }
         var supportsProjectResources: Bool { client?.supports(.projectResources) == true }
