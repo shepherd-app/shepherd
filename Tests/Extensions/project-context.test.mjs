@@ -259,7 +259,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
   const question = { id: 'question-event', text: JSON.stringify({ id: 'native-dialog', kind: 'select', title: 'Deploy where?', options: ['Staging', 'Production'] }), phase: 'delivered', source: source('question', 'operation-0') };
   const phases = ['waiting', 'settled', 'resolved', 'unknown', 'failed', 'running', 'queued', 'reserved'];
   const project = { id: 'project', ownerID: 'owner', coordinatorAgentID: 'coordinator', revision: 48, paused: false, interruptPending: false,
-    goal: 'Bounded work', settings: { instructions: 'Keep native authority', maxConcurrentWorkers: 3, threadModel: 'provider/model-0', allowedHosts: [remote] },
+    goal: 'Bounded work', settings: { instructions: 'Keep native authority', threadModel: 'provider/model-0', allowedHosts: [remote] },
     memory: [{ id: 'fact', text: 'A sourced fact', source: 'Task task-1' }],
     linkedSpaces: [{ spaceID: 'space', host: remote, provenance: 'project' }, { spaceID: 'local-space', provenance: 'project' }],
     tasks: phases.map((phase, i) => ({ id: `task-${i}`, operationID: `operation-${i}`, previousOperations: [`prior-${i}`], resolutionOperations: [`resolution-${i}`],

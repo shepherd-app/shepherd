@@ -153,10 +153,9 @@ struct LogicalProjectsModelTests {
         #expect(!draft.canCreate, "no second create while one is in flight")
     }
 
-    @Test func newProjectsDefaultToReadyWithThreeThreadsAndTheStorageLimitsAreTheContractsOwn() {
+    @Test func newProjectsDefaultToReadyAndTheStorageLimitsAreTheContractsOwn() {
         let project = Project(name: "New")
-        #expect(!project.paused && project.settings.maxConcurrentWorkers == 3)
-        #expect((1...6).contains(project.settings.maxConcurrentWorkers))
+        #expect(!project.paused)
         #expect(Project.maximumInstructionsLength == 16_000, "the Memory counter reads this, not a copy")
     }
 }

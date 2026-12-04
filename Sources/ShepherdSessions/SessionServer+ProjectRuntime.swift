@@ -804,15 +804,17 @@ extension SessionServer {
                 } }
             }
         }
-        // One durable reservation at a time. The queue owns slot and activation accounting.
+        // One durable reservation at a time, and no limit on how many workers run: every queued task whose placement is valid
+        // starts. Starts are paced: the next task waits for this Project's last worker launch to finish, because each launch writes
+        // the workspace and a burst of them fails those writes. A finished launch pumps again. Otherwise a task stays queued only
+        // while the Project is paused or not running, or its Space or host is unavailable.
         while let task = try await enqueue({ () -> ProjectTask? in
-            guard let latest = self.activeProject(id), latest.tasks.filter({ $0.phase.occupiesSlot }).count < latest.settings.maxConcurrentWorkers else { return nil }
+            guard let latest = self.activeProject(id), !latest.tasks.contains(where: { self.projectLaunches.contains($0.workerAgentID) }) else { return nil }
             return latest.tasks.first { task in task.phase == .queued && (try? self.validateProjectPlacement(latest, host: task.destination, spaceID: task.spaceID)) != nil }
         }) {
             let defaultModel = task.destination == .local ? nil : await onProjectDefaultModel?()
             let reserved = try await updateRuntimeProject(id, expectedEpoch: epoch) { p in
                 guard !p.paused, self.projectRunStarts[id] != nil,
-                      p.tasks.filter({ $0.phase.occupiesSlot }).count < p.settings.maxConcurrentWorkers,
                       let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .queued }) else { throw LogicalProjectsError("project_paused", "Reservation changed.") }
                 try self.validateProjectPlacement(p, host: task.destination, spaceID: task.spaceID)
                 if task.destination != .local { p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, defaultModel: defaultModel) }
@@ -862,7 +864,11 @@ extension SessionServer {
             } else {
                 self.projectLaunches.remove(launch.agentID)
                 if self.store.state.projects.first(where: { $0.id == launch.projectID })?.paused == true { self.interruptProject(launch.projectID) }
-                else { self.projectRuntimeReady(agentID: launch.agentID) }
+                else {
+                    self.projectRuntimeReady(agentID: launch.agentID)
+                    // The next queued task starts now that this worker has (see the admission loop in `pumpProjectWork`).
+                    if !launch.coordinator { self.pumpProject(launch.projectID) }
+                }
             }
         } } }
     }

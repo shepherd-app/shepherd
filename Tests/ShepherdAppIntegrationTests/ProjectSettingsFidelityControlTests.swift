@@ -37,11 +37,6 @@ struct ProjectSettingsFidelityControlTests {
         expectScenarioCompleted(result)
     }
 
-    @Test func threadsAtOnceOffersOneToSixAndSavesTheChoice() async {
-        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.menu(.limit) } }
-        expectScenarioCompleted(result)
-    }
-
     @Test func theConversationModelOffersDefaultThenTheOwnersCatalogAndSavesTheChoice() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.menu(.conversationModel) } }
         expectScenarioCompleted(result)
@@ -114,7 +109,7 @@ struct ProjectSettingsFidelityControlTests {
 
     // MARK: Helpers
 
-    enum Popup { case limit, conversationModel, threadModel, defaultModel, addSpace, hosts, thisMacOnly }
+    enum Popup { case conversationModel, threadModel, defaultModel, addSpace, hosts, thisMacOnly }
 
     /// Types into a field the way assistive technology does: sets its accessibility value, then tells the native editor's delegate,
     /// so SwiftUI's binding sees the text. Posts no event and takes no focus.
@@ -216,10 +211,12 @@ struct ProjectSettingsFidelityControlTests {
             let general = try control(window, "General"), spaces = try control(window, "Spaces")
             near(general.frame.minX, spaces.frame.minX, "the nav rows' leading edge", tolerance: 0.5)
             let delete = try control(window, "Delete…")
-            for name in ["Conversation model", "Thread model", "Threads at once"] {
+            for name in ["Conversation model", "Thread model"] {
                 let node = try await enabledPopup(window, name)
                 #expect(node.isEnabled, "\(name) is enabled")
             }
+            // A Project has no thread limit, so General offers none.
+            #expect(window.element("Threads at once") == nil, "General has no Threads at once control")
             let goal = try need(AccessibilityNode.all(under: window.host).first { $0.label == "Goal" && ["AXTextField", "AXTextArea"].contains($0.role ?? "") })
             near(goal.frame.width, AppLayout.settingsFieldWidth, "the Goal field is a Settings field")
             for control in [general, spaces, delete] {
@@ -272,14 +269,6 @@ struct ProjectSettingsFidelityControlTests {
     fileprivate static func menu(_ which: Popup) async throws {
         let catalog = ScratchServer.standInModels.models
         switch which {
-        case .limit:
-            try await page { app, _, window, _ in
-                try await eventuallyOnMain("the page") { window.layout(); return window.element("Delete…") != nil }
-                #expect(app.server.state.projects[0].settings.maxConcurrentWorkers == 3, "a new project defaults to three threads at once")
-                let counts = try await NativeMenuChoice.choose("5", from: try popup(window, "Threads at once"))
-                #expect(counts == ["1", "2", "3", "4", "5", "6"], "threads at once is 1 to 6: \(counts)")
-                try await eventuallyOnMain("limit saved") { app.server.state.projects[0].settings.maxConcurrentWorkers == 5 }
-            }
         case .conversationModel:
             try await page { app, _, window, _ in
                 try await eventuallyOnMain("the page") { window.layout(); return window.element("Delete…") != nil }
@@ -371,7 +360,7 @@ struct ProjectSettingsFidelityControlTests {
                 #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty, "\(name) is \(control.frame.size) at 1.3")
             }
             // The popups (Settings' own; see `general`) grow with the text and stay inside the column, checked with the rest below.
-            for name in ["Conversation model", "Thread model", "Threads at once"] { _ = try popup(window, name) }
+            for name in ["Conversation model", "Thread model"] { _ = try popup(window, name) }
             // Every control sits inside the modal, so nothing is pushed off the card's right side.
             let screen = window.window.frame
             for control in window.controls() where control.frame.width > 0 {

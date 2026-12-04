@@ -317,17 +317,17 @@ struct ProjectRuntimeTests {
         #expect(rig.agents.current.count == 1)
     }
 
-    @Test func threeWorkersRunAndTheFourthWaitsForActualSettlement() async throws {
+    /// A Project has no thread limit: eight assignments (more than the old limit's six) all start together, none waits.
+    @Test func everyAssignmentStartsAtOnceAndResolveWaitsForActualSettlement() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
-        for i in 0..<4 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
-        try await eventually("three native workers") { rig.agents.current.count == 3 && rig.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
+        for i in 0..<8 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
+        try await eventually("eight native workers") { rig.agents.current.count == 8 && rig.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
         let state = try #require(rig.host.server.state.projects.first)
-        #expect(state.tasks.filter { $0.phase.occupiesSlot }.count == 3)
-        #expect(state.tasks.filter { $0.phase == .queued }.count == 1)
+        #expect(state.tasks.filter { $0.phase.occupiesSlot }.count == 8)
+        #expect(!state.tasks.contains { $0.phase == .queued })
         await #expect(throws: LogicalProjectsError.self) { try await rig.perform(project.id, .resolve(taskID: state.tasks[0].id)) }
         for pi in rig.agents.current.values { pi.release(1); pi.release(2) }
-        try await eventually("fourth admitted after native settlement") { rig.agents.current.count == 4 }
         try await eventually("settled tasks") { rig.host.server.state.projects.first?.tasks.allSatisfy { $0.phase == .settled } == true }
         let settled = try #require(rig.host.server.state.projects.first)
         #expect(settled.tasks.allSatisfy { $0.settledAt != nil })
@@ -586,7 +586,7 @@ struct ProjectRuntimeTests {
         #expect(rig.host.server.state.projects.first?.tasks.first?.workerAgentID == pi.agent.id)
     }
 
-    /// Projects never pause on their own: thirteen assignments (past the old twelve-activation bound) all run, a few at a time.
+    /// Projects never pause on their own: thirteen assignments (past the old twelve-activation bound) all run.
     @Test func manyAssignmentsAllRunAndTheProjectNeverPausesItself() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
@@ -597,7 +597,7 @@ struct ProjectRuntimeTests {
     }
 
     /// A coordinator's parallel `project_assign` calls in one turn read one revision; each adds its own task, so none is refused
-    /// as stale and Threads at once runs them together (three start, the fourth queues).
+    /// as stale, and all four run together.
     @Test func parallelAssignmentsFromOneRevisionAllLand() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
@@ -609,7 +609,7 @@ struct ProjectRuntimeTests {
             }
             try await group.waitForAll()
         }
-        try await eventually("three run together") { rig.agents.current.count == 3 }
+        try await eventually("four run together") { rig.agents.current.count == 4 }
         #expect(rig.host.server.state.projects.first?.tasks.count == 4)
         for pi in rig.agents.current.values { pi.release(1); pi.release(2) }
     }
@@ -654,10 +654,10 @@ struct ProjectRuntimeTests {
         #expect(rig.agents.current.count == 1)
     }
 
-    @Test func aFailedSettlementWriteStopsAdmissionsInsteadOfStartingQueuedWork() async throws {
+    @Test func aFailedSettlementWriteStopsTheRun() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
-        for i in 0..<4 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
+        for i in 0..<3 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
         try await eventually("three started workers") { rig.agents.current.count == 3 && rig.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
         try FileManager.default.removeItem(at: rig.host.stateURL)
         try FileManager.default.createDirectory(at: rig.host.stateURL, withIntermediateDirectories: false)
@@ -668,7 +668,44 @@ struct ProjectRuntimeTests {
             }
         }
         #expect(rig.agents.current.count == 3)
-        #expect(rig.host.server.state.projects.first?.tasks.contains { $0.phase == .queued } == true)
+    }
+
+    /// Work assigned under an older build's thread limit, or while the person has the Project paused, waits as `queued`. An upgrade is
+    /// a restart, which resumes nothing, and the saved limit (here 1) no longer applies: the next run start admits every task at once.
+    @Test func queuedWorkWaitsThroughPauseAndRestartThenStartsTogetherDespiteALegacyLimit() async throws {
+        let rig = try Rig()
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        try await eventually("revision-fenced Pause") {
+            guard let before = rig.host.server.state.projects.first else { return false }
+            return (try? await rig.host.server.logicalProjects(.setPaused(projectID: project.id, expectedRevision: before.revision, paused: true))) != nil
+        }
+        for i in 0..<6 { _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Task \(i)", prompt: "slow")) }
+        #expect(rig.host.server.state.projects.first?.tasks.map(\.phase) == Array(repeating: .queued, count: 6), "a paused Project holds its work")
+        #expect(rig.agents.current.isEmpty)
+        rig.host.server.onProjectRuntimeLaunch = nil
+        rig.host.stop(keepFiles: true)
+
+        // What an older build saved: the same record with a one-thread limit.
+        let url = rig.host.stateURL
+        var saved = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var projects = try #require(saved["projects"] as? [[String: Any]])
+        var settings = try #require(projects[0]["settings"] as? [String: Any])
+        settings["maxConcurrentWorkers"] = 1
+        projects[0]["settings"] = settings; saved["projects"] = projects
+        try JSONSerialization.data(withJSONObject: saved).write(to: url)
+
+        let again = try Rig(dir: rig.host.dir); defer { again.stop() }
+        let loaded = try #require(again.host.server.state.projects.first)
+        #expect(loaded.paused && loaded.tasks.allSatisfy { $0.phase == .queued }, "the legacy record loads with its work still waiting")
+        #expect(again.agents.current.isEmpty, "a restart starts nothing")
+        try await eventually("revision-fenced Resume") {
+            guard let before = again.host.server.state.projects.first else { return false }
+            return (try? await again.host.server.logicalProjects(.setPaused(projectID: project.id, expectedRevision: before.revision, paused: false))) != nil
+        }
+        try await eventually("all six started") { again.agents.current.count == 6 && again.agents.current.values.allSatisfy { $0.stdin("prompt").count == 1 } }
+        #expect(again.host.server.state.projects.first?.tasks.contains { $0.phase == .queued } == false)
+        #expect(!(String(data: try Data(contentsOf: url), encoding: .utf8) ?? "").contains("maxConcurrentWorkers"), "the rewrite drops the old limit")
+        for pi in again.agents.current.values { pi.release(1); pi.release(2) }
     }
 
     @Test func launchFailuresFreeSlotsWithoutRetryAndNeverPauseTheProject() async throws {
