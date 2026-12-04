@@ -80,8 +80,13 @@ struct ForgeFilterMenu: View {
                 Button("Open \(store.repoName) on GitHub") { NSWorkspace.shared.open(url) }
             }
         } label: {
-            // Filled while the list is a browse, so a filter that's on never hides.
-            Image(systemName: store.browsing ? "line.3.horizontal.decrease.circle.fill" : ForgeSymbol.filter)
+            // Filled while the list is a browse, so a filter that's on never hides. Two fixed glyphs that fade, never one
+            // renamed: a renamed symbol under animation redraws through RenderBox (DESIGN.md › Motion).
+            ZStack {
+                Image(systemName: ForgeSymbol.filter).opacity(store.browsing ? 0 : 1)
+                Image(systemName: "line.3.horizontal.decrease.circle.fill").opacity(store.browsing ? 1 : 0)
+            }
+                .shAnimation(.content, value: store.browsing)
                 .foregroundStyle(store.browsing ? Color.sh.textPrimary : Color.sh.textSecondary)
                 .frame(width: SH.Height.controlS, height: SH.Height.controlS)
                 .contentShape(Rectangle())

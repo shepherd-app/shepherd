@@ -42,8 +42,13 @@ struct ForgeFilterMenu: View {
                 }
             }
         } label: {
-            // Filled while the list is a browse, so a filter that's on never hides.
-            Image(systemName: store.browsing ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+            // Filled while the list is a browse, so a filter that's on never hides. Two fixed glyphs that fade, never one
+            // renamed: a renamed symbol under animation redraws through RenderBox (DESIGN.md › Motion).
+            ZStack {
+                Image(systemName: "line.3.horizontal.decrease").opacity(store.browsing ? 0 : 1)
+                Image(systemName: "line.3.horizontal.decrease.circle.fill").opacity(store.browsing ? 1 : 0)
+            }
+                .shAnimation(.content, value: store.browsing)
                 .font(.shSans(MobileLayout.touchBodyFont, .medium))
                 .foregroundStyle(store.browsing ? Color.sh.textPrimary : Color.sh.textSecondary)
                 .frame(width: SH.Height.touch, height: SH.Height.touch)
