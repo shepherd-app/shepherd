@@ -20,6 +20,10 @@ const MAX_DESCRIPTION_CHARS = 6000;
 const MAX_CANDIDATES = 3;
 const MAX_CACHE = 200;
 const MAX_HINT_CHARS = 1000;
+// One describer call. A provider that never answers would otherwise hold pi in this hook, before the turn's request, with
+// the thread on "Waiting for response" until someone stops it. A timed-out call fails like any other: the next candidate
+// tries, and if none answers the image is omitted and the turn goes on.
+const DESCRIBE_TIMEOUT_MS = 60_000;
 
 const SYSTEM_PROMPT = [
   "You describe images for another AI model that cannot see them and is working from your words alone.",
@@ -115,7 +119,7 @@ export async function describeImages(messages, describe: (image, hint: string) =
 
 export const hashOf = (image) => createHash("sha256").update(String(image?.data ?? "")).digest("hex");
 
-export default function shepherdVision(pi: ExtensionAPI) {
+export default function shepherdVision(pi: ExtensionAPI, { describeTimeoutMs = DESCRIBE_TIMEOUT_MS } = {}) {
   if (!process.env.SHEPHERD_EXT_VISION) return;
   const specs = configuredSpecs(process.env);
   // hash -> replacement text, this process and, through ENTRY, the session's.
@@ -168,7 +172,7 @@ export default function shepherdVision(pi: ExtensionAPI) {
         const response = await ctx.modelRegistry.complete(candidate, context, {
           reasoningEffort: "low",
           cacheRetention: "none",
-          signal: ctx.signal,
+          signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(describeTimeoutMs)]) : AbortSignal.timeout(describeTimeoutMs),
         });
         const described = textOf(response?.content).trim().slice(0, MAX_DESCRIPTION_CHARS);
         if (!described) continue;

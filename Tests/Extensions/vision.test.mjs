@@ -57,7 +57,7 @@ test("describeImages swaps each image for words and hands over the nearby text",
   assert.equal(await describeImages(plain, async () => "WORDS"), plain);
 });
 
-function rigged(complete) {
+function rigged(complete, options) {
   const handlers = new Map(), entries = [], completions = [];
   const saved = process.env.SHEPHERD_EXT_VISION;
   process.env.SHEPHERD_EXT_VISION = "1";
@@ -65,7 +65,7 @@ function rigged(complete) {
     install({
       on: (event, handler) => handlers.set(event, handler),
       appendEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
-    });
+    }, options);
   } finally {
     saved === undefined ? delete process.env.SHEPHERD_EXT_VISION : process.env.SHEPHERD_EXT_VISION = saved;
   }
@@ -172,7 +172,8 @@ test("when no candidate can describe, the image is omitted once and not retried 
 
 test("Stop ends the describing: the hook returns at once, and the images are described on the next request", async () => {
   const stop = new AbortController();
-  const { context, completions, ctx } = rigged((model, _context, options) => options?.signal === stop.signal
+  let hung = true;
+  const { context, completions, ctx } = rigged((model, _context, options) => hung
     ? new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(Error("aborted")), { once: true }))
     : { content: [{ type: "text", text: "A chart." }] });
   const event = () => ({ messages: [{ role: "user", content: [image, { ...image, data: "b" }, { ...image, data: "c" }] }] });
@@ -180,8 +181,18 @@ test("Stop ends the describing: the hook returns at once, and the images are des
   await new Promise((resolve) => setTimeout(resolve, 20));
   stop.abort();
   const stopped = await pending;
+  hung = false;
   assert.equal(completions.length, 1, "no image after the abort is sent to a describer");
   assert.ok(stopped.messages[0].content.every((part) => /omitted/.test(part.text)));
   const next = await context(event(), ctx(blind, new AbortController().signal));
   assert.ok(next.messages[0].content.every((part) => /A chart\./.test(part.text)), "an aborted image is not marked undescribable");
+});
+
+test("a describer that never answers times out: the image is omitted and the turn goes on", { timeout: 5000 }, async () => {
+  // A hung provider: the call ends only when its signal aborts.
+  const { context, completions, ctx } = rigged((_model, _context, options) => new Promise((_, reject) =>
+    options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true })), { describeTimeoutMs: 50 });
+  const converted = await context({ messages: [{ role: "user", content: [image] }] }, ctx(blind, new AbortController().signal));
+  assert.match(converted.messages[0].content[0].text, /omitted/);
+  assert.ok(completions.length >= 1, "each candidate was tried and timed out");
 });

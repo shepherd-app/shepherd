@@ -129,6 +129,8 @@ pi's queues, as pi 1.0.0 behaves (docs/rpc-commands.md, and transcripts of the r
     `clear-gate` exists in the cwd, the answer waits for the file `clear-go` (a `clear_queue` on
     its way while the run ends).
   - The file `refuse-abort` in the cwd makes `abort` fail ("refused by the stub").
+  - The file `ignore-abort` in the cwd leaves `abort` unanswered and the run going, as a pi held in an extension hook that
+    doesn't hear the abort.
   - "compact-retry" in a "tools:N" run's first prompt makes pi recover from an overflow as it does: the run
     ends (agent_end), pi compacts (compaction_start, compaction_end with willRetry; its list is then the
     summary and the last two messages, or all of them with "compact-retry-all"), and a new run goes on
@@ -1859,6 +1861,8 @@ for raw in sys.stdin.buffer:
     elif t == "abort_retry":
         RETRY["abort"].set()
         respond(cmd, t)
+    elif t == "abort" and os.path.exists("ignore-abort"):
+        pass
     elif t == "abort" and os.path.exists("refuse-abort"):
         respond(cmd, t, success=False, error="refused by the stub")
     elif t == "abort":
