@@ -144,4 +144,11 @@ struct HookPresentationTests {
         #expect(NativeLiveWait(nil, hookStatus: "Formatting…").title == "Formatting…")
         #expect(NativeLiveWait(nil).title == "Waiting for response")
     }
+
+    /// A turn the host holds for an update has no request on its way: the line says why it waits, over anything else.
+    @Test func aTurnHeldForAnUpdateSaysSoInsteadOfWaitingForResponse() {
+        let held = NativeLiveWait(nil, hookStatus: "Checking the path", parkedForUpdate: true)
+        #expect(held.title == "Waiting to update Shepherd")
+        #expect(held.help.contains("continues on its own"))
+    }
 }

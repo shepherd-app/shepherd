@@ -69,8 +69,9 @@ function rigged(complete) {
   } finally {
     saved === undefined ? delete process.env.SHEPHERD_EXT_VISION : process.env.SHEPHERD_EXT_VISION = saved;
   }
-  const ctx = (model) => ({
+  const ctx = (model, signal) => ({
     model,
+    signal,
     sessionManager: { getBranch: () => entries },
     modelRegistry: {
       getAvailable: () => [blind, pricey, unauthed, cheap],
@@ -167,4 +168,20 @@ test("when no candidate can describe, the image is omitted once and not retried 
   assert.ok(tried >= 1 && tried <= 3);
   await context(event(), ctx(blind));
   assert.equal(completions.length, tried);
+});
+
+test("Stop ends the describing: the hook returns at once, and the images are described on the next request", async () => {
+  const stop = new AbortController();
+  const { context, completions, ctx } = rigged((model, _context, options) => options?.signal === stop.signal
+    ? new Promise((_, reject) => options.signal.addEventListener("abort", () => reject(Error("aborted")), { once: true }))
+    : { content: [{ type: "text", text: "A chart." }] });
+  const event = () => ({ messages: [{ role: "user", content: [image, { ...image, data: "b" }, { ...image, data: "c" }] }] });
+  const pending = context(event(), ctx(blind, stop.signal));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  stop.abort();
+  const stopped = await pending;
+  assert.equal(completions.length, 1, "no image after the abort is sent to a describer");
+  assert.ok(stopped.messages[0].content.every((part) => /omitted/.test(part.text)));
+  const next = await context(event(), ctx(blind, new AbortController().signal));
+  assert.ok(next.messages[0].content.every((part) => /A chart\./.test(part.text)), "an aborted image is not marked undescribable");
 });

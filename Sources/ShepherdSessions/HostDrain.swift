@@ -11,9 +11,15 @@ import ShepherdRemote
 /// parked and none is blocked or starting, or at the cap. launchd's KeepAlive then starts the
 /// bundle that is there now; parked and interrupted interactive turns resume there through
 /// `AgentRecoveryStore`.
+///
+/// Holding is only worth it when the host can then exit: while an agent that won't park is busy (a
+/// question, a Project coordinator or worker, an unattended agent: `SessionServer.drainHeldOpen`),
+/// nothing parks and those already parked go on, so new work runs on this build until it settles.
 @MainActor
 public final class HostDrain {
-    /// How long a drain waits for agents before the host exits anyway (plan #460, C5).
+    /// How long a drain waits for agents before the host exits anyway (plan #460, C5). No turn waits
+    /// on it (parks give way while an agent that won't park works), so it only bounds how long an
+    /// update waits for unattended and Project work, which the exit ends without resuming.
     public nonisolated static let cap: Duration = .seconds(2 * 60 * 60)
 
     public private(set) var draining = false
@@ -52,6 +58,7 @@ public final class HostDrain {
                     ShepherdLog.warning("host drain reached its cap; exiting with agents still busy")
                     return self.exit()
                 }
+                self.server.queue.async { [server = self.server] in server.releaseParksWhileDrainHeldOpen() }
                 try? await Task.sleep(for: self.poll)
             }
         }
