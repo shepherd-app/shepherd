@@ -120,4 +120,18 @@ extension LogicalProjectDirectory {
         guard NativeImage.fitOneSend(images) else { throw inputFailure() }
         return images
     }
+
+    /// A task's attached images (`ProjectTask.attachments`), each read from the input its message stored, with the same checks.
+    static func loadAttachments(id: ProjectID, attachments: [ProjectAttachment], beside stateURL: URL) throws -> [NativeImage] {
+        guard attachments.count <= NativeImage.maxPerSend,
+              attachments.allSatisfy({ attachment in (0..<NativeImage.maxPerSend).contains { inputID(operation: attachment.messageID, index: $0) == attachment.id } }),
+              attachments.reduce(0, { $0 + $1.byteCount }) <= NativeImage.maxBytesPerSend else { throw inputFailure() }
+        let images = try attachments.map { attachment in
+            try withInputs(id: id, operation: attachment.messageID, beside: stateURL, create: false) { parent, device in
+                NativeImage(mimeType: attachment.mimeType, data: try readInput(attachment.input, parent: parent, device: device), name: attachment.name)
+            }
+        }
+        guard NativeImage.fitOneSend(images) else { throw inputFailure() }
+        return images
+    }
 }

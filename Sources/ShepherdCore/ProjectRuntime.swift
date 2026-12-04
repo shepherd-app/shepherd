@@ -30,6 +30,9 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     /// the Project's thread model and the owner's default thinking.
     public var model: String?
     public var thinking: String?
+    /// The person's conversation images the coordinator attached to the current activation; its turn carries their bytes. A
+    /// follow-up replaces them (nil: none). Earlier activations keep theirs in durable history.
+    public var attachments: [ProjectAttachment]?
     public var phase: Phase
     public var revision: UInt64
     public var error: String?
@@ -169,6 +172,21 @@ public struct ProjectInputImage: Codable, Hashable, Sendable {
     public init(id: UUID, mimeType: String, name: String? = nil, byteCount: Int) {
         self.id = id; self.mimeType = mimeType; self.name = name; self.byteCount = byteCount
     }
+}
+
+/// One of the person's conversation images, cited by its input id (`project_assign`/`project_follow_up` attachments). The bytes stay
+/// the owner's private blob under the message that carried them; this is only the reference.
+public struct ProjectAttachment: Codable, Hashable, Sendable, Identifiable {
+    public var id: UUID
+    /// The person's message whose stored input holds the bytes.
+    public var messageID: UUID
+    public var mimeType: String
+    public var name: String?
+    public var byteCount: Int
+    public init(messageID: UUID, image: ProjectInputImage) {
+        id = image.id; self.messageID = messageID; mimeType = image.mimeType; name = image.name; byteCount = image.byteCount
+    }
+    public var input: ProjectInputImage { .init(id: id, mimeType: mimeType, name: name, byteCount: byteCount) }
 }
 
 /// Durable provenance doubles as the event receipt: one task activation/dialog wakes at most once.

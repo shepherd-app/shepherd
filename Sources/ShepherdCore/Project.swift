@@ -133,6 +133,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public var historyNext: Int64?
     /// One explicit `.outcomes` page, newest first; `historyNext` continues it.
     public var outcomePage: [ProjectArchivedOutcome]?
+    /// The coordinator's `project_read` only: the newest of the person's images it may attach to a task (`conversationAttachments`).
+    public var attachments: [ProjectAttachment]?
     /// A pause request may precede an actual native interruption acknowledgement.
     public var interruptPending: Bool = false
 
@@ -153,7 +155,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage
+        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, attachments
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -185,6 +187,14 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         historyPage = try c.decodeIfPresent([ProjectHistoryEntry].self, forKey: .historyPage)
         historyNext = try c.decodeIfPresent(Int64.self, forKey: .historyNext)
         outcomePage = try c.decodeIfPresent([ProjectArchivedOutcome].self, forKey: .outcomePage)
+        attachments = try c.decodeIfPresent([ProjectAttachment].self, forKey: .attachments)
+    }
+
+    /// The person's images in the retained conversation, oldest first: the only ones a task may be given. Worker events and
+    /// synthetic messages carry none.
+    public var conversationAttachments: [ProjectAttachment] {
+        messages.filter { $0.humanSubmitted == true && $0.source == nil }
+            .flatMap { message in (message.images ?? []).map { ProjectAttachment(messageID: message.id, image: $0) } }
     }
 
     // Aggregate byte limits also bound JSON-escaped, four-byte characters. The server checks
