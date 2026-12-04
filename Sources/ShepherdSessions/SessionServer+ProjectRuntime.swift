@@ -721,6 +721,22 @@ extension SessionServer {
         changeRuntimeProject(id, { $0.interruptPending = false })
     }
 
+    /// Once the runtime is served after a restart: each running Project whose local worker turn the restart cut off starts its run
+    /// again, so its coordinator receives the interruption events (durable since start) and can follow up. Nothing else resumes: the
+    /// worker stays stopped until the coordinator's follow-up, a paused Project stays paused, and a task the restart cut off
+    /// `ProjectTask.restartWakeLimit` times in a row wakes no one (its event waits for the person's next message).
+    public func wakeProjectsInterruptedByRestart() async {
+        try? await enqueue {
+            let ids = self.projectRestartWakes
+            self.projectRestartWakes = []
+            for id in ids where self.projectsEnabled && self.projectRunStarts[id] == nil
+                && self.store.state.projects.contains(where: { $0.id == id && !$0.paused }) {
+                self.projectRunStarts[id] = Date()
+                self.pumpProject(id)
+            }
+        }
+    }
+
     func pumpProject(_ id: ProjectID) {
         guard projectsEnabled else { return }
         guard projectPumps.insert(id).inserted else { projectPumpAgain.insert(id); return }
@@ -1149,6 +1165,7 @@ extension SessionServer {
             if let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == task.operationID && ($0.phase.occupiesSlot || retentionRetry && $0.phase == .failed) }) {
                 p.tasks[i].phase = .settled; p.tasks[i].settledAt = Date().timeIntervalSince1970 * 1000
                 p.tasks[i].question = nil; p.tasks[i].error = failed ? "Worker turn ended with an error; inspect its conversation." : nil; p.tasks[i].revision += 1
+                p.tasks[i].restartInterruptions = nil
                 Self.appendProjectEvent(&p, source: source, data: data, result: result)
             }
         }) { p in

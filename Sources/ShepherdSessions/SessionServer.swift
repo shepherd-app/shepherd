@@ -1001,6 +1001,8 @@ public final class SessionServer: @unchecked Sendable {
     var projectPumps: Set<ProjectID> = []
     var projectPumpAgain: Set<ProjectID> = []
     var projectRunStarts: [ProjectID: Date] = [:]
+    /// Running Projects whose local worker turn the last restart cut off; `wakeProjectsInterruptedByRestart` wakes them once.
+    var projectRestartWakes: Set<ProjectID> = []
     public var onProjectExecutionLaunch: (@Sendable (ProjectExecutionAssignment, @escaping @Sendable (Result<AgentID, Error>) -> Void) -> Void)?
     var executionPending: Set<ProjectExecutionKey> = []
     var executionWorkers: Set<AgentID> = []
@@ -2564,6 +2566,7 @@ public final class SessionServer: @unchecked Sendable {
         if !stale.isEmpty || deadInspectors || deadReviews || splitTerminals || staleRuns || !shellTabs.isEmpty
             || !runAgents.isEmpty || staleDesigns || !store.state.projects.isEmpty || !store.state.projectExecutions.isEmpty
             || store.state.agents.contains(where: { $0.coordinatorFor != nil }) {
+            var restartWakes = Set<ProjectID>()
             do {
                 try store.reconcileStartup { state in
                     for id in stale {
@@ -2622,8 +2625,9 @@ public final class SessionServer: @unchecked Sendable {
                         let staleCoordinator = state.projects[i].coordinatorAgentID.map { id in
                             !state.agents.contains { $0.id == id }
                         } ?? false
-                        // A restart resumes no work, and never pauses a Project either: nothing runs until the person's next
-                        // message starts it again. A Project the person paused stays paused.
+                        // A restart never pauses a Project, and a Project the person paused stays paused. It resumes no work on
+                        // its own except one thing: a running Project whose local worker turn the restart cut off wakes its
+                        // coordinator with that interruption (`wakeProjectsInterruptedByRestart`), so it can follow up.
                         if staleCoordinator || state.projects[i].interruptPending
                             || state.projects[i].tasks.contains(where: { $0.phase.occupiesSlot || $0.pendingAnswer?.phase == .queued || $0.pendingAnswer?.phase == .delivering })
                             || state.projects[i].messages.contains(where: { $0.phase == .delivering }) {
@@ -2639,6 +2643,16 @@ public final class SessionServer: @unchecked Sendable {
                                 state.projects[i].tasks[t].settledAt = Date().timeIntervalSince1970 * 1000
                                 state.projects[i].tasks[t].question = nil
                                 state.projects[i].tasks[t].error = "Interrupted when Shepherd quit. Its conversation is as it was; follow up to continue."
+                                let count = (state.projects[i].tasks[t].restartInterruptions ?? 0) + 1
+                                state.projects[i].tasks[t].restartInterruptions = count
+                                state.projects[i].tasks[t].revision += 1
+                                // The coordinator hears of it like any other stop: a durable, once-only worker event.
+                                let task = state.projects[i].tasks[t]
+                                Self.appendProjectEvent(&state.projects[i], source: .init(kind: .settled, taskID: task.id, operationID: task.operationID,
+                                    workerAgentID: task.workerAgentID, sessionID: task.workerSessionID),
+                                    data: "{\"hostEvent\":\"turn interrupted by a Shepherd restart; its conversation is intact\",\"consecutiveInterruptions\":\(count)}")
+                                if !state.projects[i].paused, count <= ProjectTask.restartWakeLimit { restartWakes.insert(state.projects[i].id) }
+                                continue
                             } else {
                                 state.projects[i].tasks[t].phase = .unknown
                             }
@@ -2655,6 +2669,7 @@ public final class SessionServer: @unchecked Sendable {
             } catch {
                 throw SessionServerError.persistFailed(String(describing: error))
             }
+            projectRestartWakes = restartWakes
         }
         guard !store.didRecover else { return }
         // Runs still open died with the previous launch, their agents with them.
@@ -2763,7 +2778,7 @@ public final class SessionServer: @unchecked Sendable {
         executionUnconfirmedStops.removeAll()
         executionConsumed.removeAll()
         projectPlacementReads.removeAll(); projectPlacementAgain.removeAll()
-        projectRunStarts.removeAll()
+        projectRunStarts.removeAll(); projectRestartWakes.removeAll()
         projectPumps.removeAll(); projectPumpAgain.removeAll(); projectPersistenceFailed.removeAll()
         projectInterrupts.removeAll()
         projectInterruptAcknowledged.removeAll()

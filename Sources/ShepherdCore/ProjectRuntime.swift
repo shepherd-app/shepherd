@@ -42,6 +42,10 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     /// What the person answered on a question card during the current activation, as "question → answer", recorded by the owner when
     /// the worker took it. The coordinator never sees that answer otherwise: it goes straight to the worker. nil (legacy or none).
     public var personAnswers: [String]?
+    /// How many of this task's turns in a row a host restart cut off (a turn that settles on its own clears it). Bounds the
+    /// coordinator wake-ups a restart makes for the task (`restartWakeLimit`); nil is none.
+    public var restartInterruptions: Int?
+    public static let restartWakeLimit = 3
     /// The newest review/delivery facts (at most `ProjectTaskOutcome.hotPerTask`), each bound to one exact activation. Older facts
     /// are archived to durable history before they leave this working copy and are paged with `.outcomes`. nil (legacy or none
     /// recorded) is unknown, never success.
