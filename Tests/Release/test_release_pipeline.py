@@ -120,8 +120,35 @@ class JobGraphTests(unittest.TestCase):
         self.assertIn("github.ref == 'refs/heads/nightly'", plan)
         self.assertIn("if: github.ref != 'refs/heads/nightly'\n        run: python3 -m unittest discover -s Tests/Release", plan)
 
+    def test_the_testflight_job_runs_on_the_release_mac_and_falls_back_to_xcode_27(self):
+        job = jobs(RELEASE)["testflight"]
+        self.assertIn("runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'xcode-27' || 'shepherd-release' }}", job)
+        self.assertIn("/Applications/Xcode-27.1.0.app/Contents/Developer", job)
+        self.assertIn("/Applications/Xcode_27.1.app/Contents/Developer", job)
+        # The Metal toolchain downloads only when this Xcode cannot already run `metal`.
+        metal = script(job, "Metal toolchain")
+        self.assertLess(metal.index("xcrun metal --version"), metal.index("xcodebuild -downloadComponent MetalToolchain"))
+
+    def test_the_testflight_job_leaves_nothing_behind_on_the_persistent_runner(self):
+        job = jobs(RELEASE)["testflight"]
+        names = re.findall(r"(?m)^      - name: (.+)$", job)
+        cleanup = "Restore keychains and remove signing material"
+        self.assertEqual(names[-1], cleanup)
+        self.assertIn("if: always()", job.split(f"- name: {cleanup}", 1)[1].split("run:", 1)[0])
+        # Other apps on the release Mac save to the default keychain; the job never swaps it.
+        self.assertNotIn("default-keychain", job)
+        text = job.split(f"- name: {cleanup}", 1)[1]
+        for leftover in ("ios-release.keychain-db", "delete-keychain", "ios-keychains.txt",
+                         "Provisioning Profiles", '"asc"', '"export"', '"Shepherd-iOS.xcarchive"'):
+            self.assertIn(leftover, text)
+        # Its keychain is its own, and the job starts from none a dead job left.
+        setup = job.split("- name: Use a temporary keychain and note the installed profiles", 1)[1].split("- name:", 1)[0]
+        self.assertLess(setup.index("delete-keychain"), setup.index("create-keychain"))
+        self.assertIn("unlock-keychain", setup)
+        self.assertIn("ios-release.keychain-db", setup)
+        self.assertNotIn("release-build.keychain-db", job)
+
     def test_the_ios_jobs_and_their_runners_are_untouched(self):
-        self.assertIn("runs-on: xcode-27", jobs(RELEASE)["testflight"])
         self.assertIn("runs-on: ubuntu-24.04", jobs(RELEASE)["retire-testflight"])
         self.assertIn("needs: [plan, testflight]", jobs(RELEASE)["retire-testflight"])
 

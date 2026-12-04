@@ -13,8 +13,8 @@ name: Release
 #                         (gh workflow run release.yml --ref nightly -f testflight=true)
 #
 # No push uploads the iOS client (Shepherd iOS): Apple caps TestFlight uploads per
-# day (ITMS-90382), so only a manual TestFlight run does, in its own job on an
-# Xcode 27 runner. It is skipped with a notice when the App Store Connect key
+# day (ITMS-90382), so only a manual TestFlight run does, in its own job with
+# Xcode 27.1 (on the release Mac, or GitHub's xcode-27 runner when hosted). It is skipped with a notice when the App Store Connect key
 # below is not configured, and refused on a re-run (the build number would
 # repeat). Beta and stable tags upload nothing yet. After a successful upload,
 # retire-testflight expires every older TestFlight build, so only the newest
@@ -44,7 +44,8 @@ name: Release
 # (runner label shepherd-release) from plan to appcasts, with no hop to a hosted runner between the
 # build and the feeds: the build leaves its package on the runner and the publish job verifies and
 # publishes it from there. Repository variable SHEPHERD_RELEASE_RUNNER=hosted moves every one of
-# those jobs back to GitHub's runners, where the package travels as a workflow artifact. A tag's
+# those jobs back to GitHub's runners, where the package travels as a workflow artifact. The
+# TestFlight job follows the same switch (release Mac, or xcode-27 when hosted). A tag's
 # plan job stays hosted either way: it also runs the release tests, which have no business on the
 # signing machine.
 #
@@ -456,15 +457,21 @@ jobs:
     steps: *publish-appcasts-steps
 
   # The iOS client, archived unsigned and signed only at export with the team's
-  # cloud-managed Apple Distribution certificate: no .p12, no keychain. Signing
+  # cloud-managed Apple Distribution certificate: no .p12 to import. Signing
   # the archive instead would mint an Apple Development certificate on every
-  # clean runner until the account refuses. Nothing here touches the Mac job.
+  # clean runner until the account refuses. On the release Mac (the persistent
+  # runner) the job also works in a throwaway keychain and removes whatever it
+  # wrote when it ends; its build products live in build-ios, never in the Mac
+  # build's build/ or .build/.
   testflight:
     name: iOS to TestFlight (internal)
     needs: plan
     if: github.event_name != 'pull_request' && fromJSON(needs.plan.outputs.plan).ios
-    # GitHub's xcode-27 image includes the pinned Xcode 27.1 and iOS 27.1 SDK.
-    runs-on: xcode-27
+    # The release Mac unless SHEPHERD_RELEASE_RUNNER is `hosted` (the same switch as the Mac jobs). GitHub's
+    # xcode-27 image includes the pinned Xcode 27.1 and iOS 27.1 SDK. The release Mac keeps the Mac build's
+    # Xcode as its default; this job picks its own below. Its guard accepts this job: a manual run of
+    # Release on nightly (docs/releases.md). No concurrency group: the one runner serializes jobs on its own.
+    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'xcode-27' || 'shepherd-release' }}
     timeout-minutes: 60
     # Read-only: the archive runs package plugins and macros, and nothing here writes the repo.
     permissions:
@@ -472,7 +479,11 @@ jobs:
     env:
       # Never a beta Xcode: App Store Connect refuses its builds (ITMS-90534). 27.1, because only
       # an iOS 27.1 SDK build fills iPhone Duo's displays and moves its bars to the side.
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      # xcodes names the release Mac's copy Xcode-27.1.0.app; GitHub's image names its own Xcode_27.1.app.
+      DEVELOPER_DIR: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && '/Applications/Xcode_27.1.app/Contents/Developer' || '/Applications/Xcode-27.1.0.app/Contents/Developer' }}
+      # Naming the hostname as a secret masks the runner's own machine-name lines in the job log
+      # of this public repository. Empty (and harmless) on a GitHub-hosted runner.
+      SELFHOSTED_LOG_MASK: ${{ secrets.SELFHOSTED_HOSTNAME }}
       SCHEME: ${{ fromJSON(needs.plan.outputs.plan).ios_scheme }}
       CONFIGURATION: ${{ fromJSON(needs.plan.outputs.plan).ios_configuration }}
       PRODUCT: ${{ fromJSON(needs.plan.outputs.plan).ios_product }}
@@ -482,12 +493,34 @@ jobs:
       # project's: the Mac nightly's 0.0.0-nightly.<stamp> is not a valid iOS version.
       BUILD: ${{ github.run_number }}
     steps:
+      # Same check as the Mac build's: the release Mac's workspace is on the storage volume, with room.
+      - name: Check the runner's workspace
+        if: runner.environment == 'self-hosted'
+        run: |
+          mount=$(df -P "$GITHUB_WORKSPACE" | awk 'NR == 2 { print $NF }')
+          free_gb=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 { print int($4 / 1048576) }')
+          echo "Workspace volume: $mount, ${free_gb} GB free"
+          if [[ "$mount" == / || "$mount" == /System/Volumes/Data ]]; then
+            echo "::error::The runner's work directory is on the startup disk; it belongs on the storage volume."
+            exit 1
+          fi
+          if (( free_gb < 20 )); then
+            echo "::error::Under 20 GB free for the persistent build; clear build-ios/ in the workspace."
+            exit 1
+          fi
+
+      # The release Mac keeps its workspace (the Mac build's build/ and .build/ among it), so checkout
+      # must not git clean there; a hosted VM is fresh and may.
       - uses: actions/checkout@v4
         with:
+          clean: ${{ runner.environment == 'github-hosted' }}
           persist-credentials: false
 
       - name: Xcode
         run: |
+          if [[ ! -d "$DEVELOPER_DIR" ]]; then
+            echo "::error::$DEVELOPER_DIR is not installed on this runner." && exit 1
+          fi
           xcodebuild -version
           sdk=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iOS SDK $sdk"
@@ -499,10 +532,41 @@ jobs:
             echo "::error::$DEVELOPER_DIR is a beta Xcode, which App Store Connect refuses." && exit 1
           fi
 
-      # SwiftTerm, the iOS terminal's view, compiles Metal shaders, and the runner's Xcode ships
-      # without the Metal toolchain ("cannot execute tool 'metal'").
+      # SwiftTerm, the iOS terminal's view, compiles Metal shaders, and a fresh Xcode ships
+      # without the Metal toolchain ("cannot execute tool 'metal'"). A hosted VM downloads it every
+      # run; the release Mac keeps it, so this downloads only when this Xcode cannot run `metal`.
       - name: Metal toolchain
-        run: xcodebuild -downloadComponent MetalToolchain
+        run: |
+          if xcrun metal --version >/dev/null 2>&1; then
+            echo "Metal toolchain already installed for $DEVELOPER_DIR"
+          else
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+
+      # The release Mac is a persistent machine. Whatever the signing steps below write outside
+      # this job's temp directory is undone by the always() step at the end: the export (cloud
+      # signing) can add a certificate, key or provisioning profile for the team. So the job works in
+      # its own unlocked keychain, first in the search list as the Mac build's is, and lists the
+      # provisioning profiles already installed so only new ones are removed. The user's default
+      # keychain is never changed: other apps on the release Mac keep saving to their own keychain.
+      - name: Use a temporary keychain and note the installed profiles
+        if: runner.environment == 'self-hosted'
+        run: |
+          umask 077
+          KEYCHAIN="$RUNNER_TEMP/ios-release.keychain-db"
+          # A job that died before its cleanup may have left its keychain; drop it from the search list too.
+          security delete-keychain "$KEYCHAIN" 2>/dev/null || true
+          rm -f "$KEYCHAIN"
+          security list-keychains -d user > "$RUNNER_TEMP/ios-keychains.txt"
+          find "$HOME/Library/MobileDevice/Provisioning Profiles" \
+               "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles" \
+               -maxdepth 1 -type f > "$RUNNER_TEMP/ios-profiles.txt" 2>/dev/null || true
+          KEYCHAIN_PASSWORD=$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          python3 -c 'import os,shlex,subprocess; old=shlex.split(open(os.environ["RUNNER_TEMP"]+"/ios-keychains.txt").read()); subprocess.run(["security","list-keychains","-d","user","-s",os.environ["RUNNER_TEMP"]+"/ios-release.keychain-db",*old],check=True)'
 
       # The public DSN; unset, the build reports nothing.
       - name: Archive ${{ env.SCHEME }} (unsigned)
@@ -590,9 +654,39 @@ jobs:
             --p8-file-path "$RUNNER_TEMP/asc/AuthKey.p8"
           echo "::notice title=TestFlight::Uploaded $SCHEME build $BUILD for internal testing."
 
-      - name: Remove the App Store Connect key
+      # Always runs, even after a failure or cancellation: nothing signed, no key and no archive
+      # stays on a persistent runner. The profiles removed are only those this job installed.
+      - name: Restore keychains and remove signing material
         if: always()
-        run: rm -rf "$RUNNER_TEMP/asc"
+        run: |
+          python3 - <<'PYTHON'
+          import os, pathlib, shlex, shutil, subprocess
+          temp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          keychain = temp / "ios-release.keychain-db"
+          home = pathlib.Path.home()
+          try:
+              saved = temp / "ios-keychains.txt"
+              if saved.exists():
+                  old = [path for path in shlex.split(saved.read_text()) if path != str(keychain)]
+                  subprocess.run(["security", "list-keychains", "-d", "user", "-s", *old], check=True)
+          finally:
+              try:
+                  if keychain.exists():
+                      subprocess.run(["security", "delete-keychain", str(keychain)], check=True)
+              finally:
+                  snapshot = temp / "ios-profiles.txt"
+                  if snapshot.exists():
+                      before = set(snapshot.read_text().splitlines())
+                      for folder in ("Library/MobileDevice/Provisioning Profiles",
+                                     "Library/Developer/Xcode/UserData/Provisioning Profiles"):
+                          for profile in (home / folder).glob("*"):
+                              if str(profile) not in before and profile.is_file():
+                                  profile.unlink(missing_ok=True)
+                  for name in ("asc", "export", "Shepherd-iOS.xcarchive"):
+                      shutil.rmtree(temp / name, ignore_errors=True)
+                  for name in ("ios-keychains.txt", "ios-profiles.txt"):
+                      (temp / name).unlink(missing_ok=True)
+          PYTHON
 
   # Keeps only the newest Shepherd iOS build installable in TestFlight. It waits
   # for Apple to process the build the testflight job just uploaded (up to 45
