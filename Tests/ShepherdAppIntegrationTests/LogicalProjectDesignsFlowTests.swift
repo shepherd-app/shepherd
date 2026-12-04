@@ -16,7 +16,7 @@ import Testing
 @Suite("Project designs on the Mac", .mainActorExclusive)
 @MainActor
 struct LogicalProjectDesignsFlowTests {
-    @Test func addDesignLinksADesignOnTheOwnerAndItsRowOpensIt() async {
+    @Test func addDesignLinksADesignOnTheOwnerItsRowOpensItAndADeletedOneReadsAsGone() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.link() } }
         expectScenarioCompleted(result)
     }
@@ -73,6 +73,18 @@ struct LogicalProjectDesignsFlowTests {
         }
         try window.press(try #require(window.controls().first { $0.label?.hasPrefix("Checkout widget") == true }?.label))
         try await eventuallyOnMain("the design opens") { vm.designsPageSelection == widget.id }
+
+        // Deleted elsewhere while linked: the row stops offering to open it and says why, without a press of Files.
+        vm.openLogicalProject(ref)
+        vm.logicalProjectPaneOpen = true
+        vm.logicalProjectPaneTab = .files
+        _ = try await app.server.deleteDesign(widget.id, undoable: false)
+        try await eventuallyOnMain("the gone design reads as gone") {
+            window.layout()
+            return window.elements().contains { $0.label == "Deleted design, No longer on this project's Mac" }
+                && !window.controls().contains { $0.label == "Checkout widget, No boards yet" }
+        }
+        #expect(app.server.state.projects.first?.linkedDesigns.map(\.designID) == [widget.id], "the link stays until the person removes it")
     }
 
     private struct FlowError: Error { let message: String; init(_ message: String) { self.message = message } }

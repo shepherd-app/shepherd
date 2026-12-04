@@ -75,8 +75,10 @@ struct ProjectDesignSections: View {
 
     /// The owner's links as last pushed: another device changing them reads them again.
     private var reloadKey: [String] {
-        let project = projects.model.project(ref)
-        return [projects.host(ref)?.session.map { "\($0)" } ?? ""] + (project?.linkedDesigns.map(\.designID.rawValue) ?? []) + [project?.designSystem ?? ""]
+        let project = projects.model.project(ref), designs = projects.host(ref)?.state.designs ?? []
+        // Each linked design's name as the owner last pushed it: one deleted, restored or renamed reads again.
+        let links = project?.linkedDesigns.map { link in link.designID.rawValue + ":" + (designs.first { $0.id == link.designID }?.name ?? "-") } ?? []
+        return [projects.host(ref)?.session.map { "\($0)" } ?? ""] + links + [project?.designSystem ?? ""]
     }
 
     private func row(_ title: String, _ detail: String, symbol: String) -> some View {

@@ -103,6 +103,11 @@ struct LogicalProjectOverview: View {
                        detail: spaceNames.isEmpty ? "None yet · add in settings"
                            : spaceNames.prefix(2).joined(separator: ", ") + (spaceNames.count > 2 ? " +\(spaceNames.count - 2)" : "") + " · add more in settings",
                        tab: .spaces)
+            // Designs (Projects · Designs "1 · Files"), where the owner links them: opens the pane's Files tab, where they are added.
+            if vm.projectCanLinkDesigns(ref.home) {
+                SHHairline()
+                contextRow(symbol: "pencil.tip", title: "Designs", detail: designsDetail) { vm.showLogicalProjectFiles(ref) }
+            }
             SHHairline()
             contextRow(symbol: SHGlyph.document.symbolName, title: "Instructions, memory", detail: "In project settings", tab: .memory)
         }
@@ -110,8 +115,21 @@ struct LogicalProjectOverview: View {
         .shBorder(Color.sh.lineStrong, radius: SH.Radius.l)
     }
 
+    /// "2 linked · Acme web", or how to add one.
+    private var designsDetail: String {
+        let count = project.linkedDesigns.count
+        let linked = count == 0 ? "None yet · add in Files" : count == 1 ? "1 linked" : "\(count) linked"
+        // Named when this Mac's catalog has read it; never by its raw namespace (the Files tab names it in full).
+        let system = project.designSystem.flatMap { vm.designSystems.summary($0)?.info.title }
+        return [linked, system].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private func contextRow(symbol: String, title: String, detail: String, tab: LogicalProjectSettingsTab) -> some View {
-        Button { vm.openLogicalProjectSettings(ref, tab: tab) } label: {
+        contextRow(symbol: symbol, title: title, detail: detail) { vm.openLogicalProjectSettings(ref, tab: tab) }
+    }
+
+    private func contextRow(symbol: String, title: String, detail: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: SH.Space.l) {
                 Image(systemName: symbol).font(.system(size: SHLeadMetrics.toolbarGlyph)).foregroundStyle(Color.sh.textSecondary)
                     .accessibilityHidden(true)

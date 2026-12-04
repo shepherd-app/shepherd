@@ -109,7 +109,12 @@ struct LogicalProjectDesignSections: View {
         }
     }
 
-    private var linkChange: [String] { project.linkedDesigns.map(\.designID.rawValue) + [project.designSystem ?? ""] }
+    /// The links, and each linked design's name as the owner last pushed it: a design deleted, restored or renamed elsewhere reads
+    /// again, so a gone design never stays openable here.
+    private var linkChange: [String] {
+        project.linkedDesigns.map { $0.designID.rawValue + ":" + (vm.projectDesignName($0.designID, of: ref.home) ?? "-") }
+            + [project.designSystem ?? ""]
+    }
 
     @ViewBuilder private func systemSection(_ loaded: LogicalProjectDesigns) -> some View {
         SHLeadSectionTitle("Design system", action: (loaded.designSystem == nil ? "Choose…" : "Change", { begin(loaded) }), actionSymbol: nil)
@@ -117,7 +122,7 @@ struct LogicalProjectDesignSections: View {
             let system = loaded.systems.first { $0.namespace == namespace }
             SHLeadDesignRow(name: system?.title ?? namespace,
                             detail: system.map(LogicalProjectDesignsModel.systemDetail) ?? "No longer on this project's Mac",
-                            available: system != nil) { vm.openProjectDesignSystem(namespace, of: ref) }
+                            available: system != nil, hint: "Opens the design system") { vm.openProjectDesignSystem(namespace, of: ref) }
                 .equatable()
         } else {
             Text("New screens follow the design system you choose.")
@@ -242,7 +247,16 @@ extension ShepherdViewModel {
     /// Whether the Project's owner links designs (`logicalProjectDesigns.v1`, served while its Design tool is on).
     func projectCanLinkDesigns(_ home: LogicalProjectHome) -> Bool {
         guard case .host(let id) = projectOwner(home) else { return false }
-        return remoteHosts.allConnections.first { $0.id == id }?.supportsLogicalProjectDesigns == true
+        // Through `supportsDesignCapability`: the connection's designs availability is observed, so turning the Design tool off
+        // or on redraws an open Files tab (the capability set alone is not).
+        return remoteHosts.allConnections.first { $0.id == id }?.supportsDesignCapability(RemoteProtocol.logicalProjectDesignsCapability) == true
+    }
+
+    /// The overview's Designs row: the pane open on its Files tab, where designs are linked.
+    func showLogicalProjectFiles(_ ref: LogicalProjectRef) {
+        logicalProjectPaneOpen = true
+        logicalProjectPaneTask = nil
+        logicalProjectPaneTab = .files
     }
 
     /// A linked design's row: this Mac's own opens as any design does; a paired Mac's through that host.

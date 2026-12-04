@@ -217,8 +217,6 @@ final class RemoteHostStore {
         var supportsLogicalProjectAutomations: Bool { client?.supports(.logicalProjectAutomations) == true }
         /// The host archives Projects (`logicalProjectArchive.v1`).
         var supportsLogicalProjectArchive: Bool { client?.supports(.logicalProjectArchive) == true }
-        /// The host links designs and a design system to Projects (`logicalProjectDesigns.v1`).
-        var supportsLogicalProjectDesigns: Bool { client?.supports(.logicalProjectDesigns) == true }
         var supportsProjectDetails: Bool { client?.supports(.projectDetails) == true }
         var supportsProjectMCP: Bool { client?.supports(.projectMCP) == true }
         var supportsProjectResources: Bool { client?.supports(.projectResources) == true }

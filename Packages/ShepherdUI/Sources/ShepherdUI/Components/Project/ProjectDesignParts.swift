@@ -50,13 +50,16 @@ public struct SHLeadDesignRow: View, Equatable {
     let detail: String
     let badge: String?
     let available: Bool
+    let hint: String
     let action: () -> Void
 
-    public init(name: String, detail: String, badge: String? = nil, available: Bool = true, action: @escaping () -> Void) {
+    public init(name: String, detail: String, badge: String? = nil, available: Bool = true, hint: String = "Opens the design",
+                action: @escaping () -> Void) {
         self.name = name
         self.detail = detail
         self.badge = badge
         self.available = available
+        self.hint = hint
         self.action = action
     }
 
@@ -93,6 +96,6 @@ public struct SHLeadDesignRow: View, Equatable {
         .buttonStyle(SHLeadRowPress())
         .disabled(!available)
         .accessibilityLabel([name, detail, badge].compactMap { $0 }.joined(separator: ", "))
-        .accessibilityHint(available ? "Opens the design" : "This design is no longer on the host")
+        .accessibilityHint(available ? hint : "No longer on this project's Mac")
     }
 }
