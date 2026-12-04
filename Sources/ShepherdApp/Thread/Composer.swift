@@ -870,8 +870,8 @@ struct Composer: View, Equatable {
         } leading: {
             ComposerControls(model: controlsModel, actions: controlsActions, store: store, part: .leading).equatable()
             if dictates {
-                // DictationAIdle and DictationA: the hint, or while listening the dot, the waveform and the time.
-                ComposerDictationStrip(live: dictationLive, hint: !store.hasDraft && input.attachments.isEmpty && input.capture == nil)
+                // DictationA: while listening, the dot, the waveform and the time.
+                if let dictationLive { ComposerDictationStrip(live: dictationLive) }
                 // The line's own gaps (`lineGap`) part the words from the controls.
                 Spacer(minLength: 0)
             }

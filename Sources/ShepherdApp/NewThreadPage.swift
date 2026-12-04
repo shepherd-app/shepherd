@@ -353,7 +353,7 @@ struct NewThreadPage: View {
                 .background { ComposerMenuRegion(dismissal: dismissal) }
                 .help(draft.worktree ? "In a new worktree of \(chip.project) on \(host)" : "\(chip.project) on \(host)")
             // While it listens, the dot, the waveform and the time follow where it runs (the place chip keeps its spot).
-            if dictates, let live = DictationController.shared.live(for: dictation) { ComposerDictationStrip(live: live, hint: false) }
+            if dictates, let live = DictationController.shared.live(for: dictation) { ComposerDictationStrip(live: live) }
         }
         .layoutPriority(1)
     }

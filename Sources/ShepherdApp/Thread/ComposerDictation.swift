@@ -182,39 +182,32 @@ final class DictationController {
 
 // MARK: The composer's parts
 
-/// What sits after the attach plus on a dictating composer's line (DictationAIdle, DictationA): "Hold right ⌘ to talk"
-/// while the draft is empty; while listening the recording dot, the waveform, how long, and how to stop or cancel.
+/// What sits after the attach plus on a dictating composer's line while listening (DictationA): the recording dot, the
+/// waveform, how long, and how to stop or cancel.
 struct ComposerDictationStrip: View {
-    let live: DictationLive?
-    /// The idle hint shows (an empty draft, nothing else on the line).
-    let hint: Bool
+    let live: DictationLive
     var keys: KeybindingsStore = .shared
 
     var body: some View {
-        if let live {
-            HStack(spacing: SH.Space.m) {
-                SHRecordingDot()
-                ComposerDictationWaveform(meter: live.meter)
-                TimelineView(.periodic(from: live.startedAt, by: 1)) { context in
-                    Text(DictationText.elapsed(context.date.timeIntervalSince(live.startedAt)))
-                        .font(.sh(.ui))
-                        .monospacedDigit()
-                        .foregroundStyle(Color.sh.textSecondary)
-                        .accessibilityLabel("Listening for \(Int(context.date.timeIntervalSince(live.startedAt))) seconds")
-                }
-                // The words go first when the line is short.
-                ViewThatFits(in: .horizontal) {
-                    stopHint(live)
-                    Color.clear.frame(width: 0, height: 0)
-                }
+        HStack(spacing: SH.Space.m) {
+            SHRecordingDot()
+            ComposerDictationWaveform(meter: live.meter)
+            TimelineView(.periodic(from: live.startedAt, by: 1)) { context in
+                Text(DictationText.elapsed(context.date.timeIntervalSince(live.startedAt)))
+                    .font(.sh(.ui))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.sh.textSecondary)
+                    .accessibilityLabel("Listening for \(Int(context.date.timeIntervalSince(live.startedAt))) seconds")
             }
-            // Ahead of the line's spacer, behind its controls: the words drop only when the controls need the room.
-            .layoutPriority(0.5)
-            .shTransition(.content)
-        } else if hint {
-            Self.words([.text("Hold"), .key(keys.display(.dictate)), .text("to talk")])
-                .shTransition(.content)
+            // The words go first when the line is short.
+            ViewThatFits(in: .horizontal) {
+                stopHint(live)
+                Color.clear.frame(width: 0, height: 0)
+            }
         }
+        // Ahead of the line's spacer, behind its controls: the words drop only when the controls need the room.
+        .layoutPriority(0.5)
+        .shTransition(.content)
     }
 
     private func stopHint(_ live: DictationLive) -> some View {
