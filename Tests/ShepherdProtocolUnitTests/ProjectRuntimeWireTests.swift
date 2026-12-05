@@ -59,7 +59,9 @@ struct ProjectRuntimeWireTests {
                       .followUp(taskID: task, operationID: operation, text: "Again", attachments: [operation]),
                       .resolve(taskID: task), .reopen(taskID: task), .pause, .resume,
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .needsChanges),
-                      .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .merged, evidence: "PR #12")])
+                      .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .merged, evidence: "PR #12"),
+                      .createDesign(operationID: operation, title: "Pricing page", prompt: "Draw it"),
+                      .createDesign(operationID: operation, title: "Pricing page", prompt: "Draw it", requestedBy: task)])
     func everyLocalActionRoundTrips(_ request: ProjectRuntimeRequest) throws {
         #expect(try Wire.roundTrip(request) == request)
     }
@@ -131,6 +133,58 @@ struct ProjectRuntimeWireTests {
         project.tasks = [task]
         project.attachments = task.attachments
         #expect(try Wire.roundTrip(project) == project)
+    }
+
+    /// Project designs are additive: the model tool's frame decodes with no asking thread, an older task, design, assignment or
+    /// receipt decodes as before, and a design task survives the state round trip.
+    @Test func projectDesignShapesAreAdditive() throws {
+        let tool = Data("{\"createDesign\":{\"operationID\":\"\(Self.operation.uuidString.lowercased())\",\"title\":\"Pricing page\",\"prompt\":\"Draw it\"}}".utf8)
+        #expect(try JSONDecoder().decode(ProjectRuntimeRequest.self, from: tool)
+            == .createDesign(operationID: Self.operation, title: "Pricing page", prompt: "Draw it"))
+        #expect(ProjectDesignNaming.designID(Self.operation).rawValue == Self.operation.uuidString.lowercased())
+        #expect(ProjectRuntimeRequest.createDesign(operationID: Self.operation, title: "T", prompt: "P").operationID == Self.operation)
+
+        var task = ProjectTask(operationID: Self.operation, spaceID: Self.space, title: "Pricing page", prompt: "Draw it")
+        let legacy = try JSONDecoder().decode(ProjectTask.self, from: try JSONEncoder().encode(task))
+        #expect(legacy.drawnDesignID == nil && legacy.requestedByTaskID == nil)
+        task.drawnDesignID = ProjectDesignNaming.designID(Self.operation)
+        task.requestedByTaskID = Self.task
+        var project = Project(name: "Acme Pay")
+        project.tasks = [task]
+        #expect(try Wire.roundTrip(project) == project)
+        try project.validate()
+        // A design task never runs on another Mac.
+        project.tasks[0].host = .remote(hostID: UUID(), bindingID: UUID())
+        #expect(throws: ProjectValidationError.self) { try project.validate() }
+
+        let design = Design(name: "Pricing page", createdAt: 1, projectID: project.id)
+        #expect(try Wire.roundTrip(design).projectID == project.id)
+        let older = Data("{\"id\":\"d\",\"name\":\"Old\",\"createdAt\":1,\"lastActiveAt\":1}".utf8)
+        #expect(try JSONDecoder().decode(Design.self, from: older).projectID == nil)
+
+        let summary = LogicalProjectDesign(id: DesignID(rawValue: "d"), name: "Pricing page", lastActiveAt: 1, madeHere: true)
+        #expect(try Wire.roundTrip(summary) == summary)
+        let olderSummary = Data("{\"id\":\"d\",\"name\":\"Checkout\",\"lastActiveAt\":1,\"available\":true}".utf8)
+        #expect(try JSONDecoder().decode(LogicalProjectDesign.self, from: olderSummary).madeHere == nil)
+    }
+
+    @Test func aDesignBriefLeadIsOnlyThePromptsAndDesignRequestsAreBounded() throws {
+        let sent = ProjectDesignNaming.fencedBrief("You draw this design for the Project \"Acme Pay\".", brief: "Draw a pricing page")
+        #expect(DesignViewRecord.strippingFence(from: sent) == "Draw a pricing page")
+        #expect(DesignViewRecord.strippingFence(from: "Draw a pricing page") == "Draw a pricing page")
+        #expect(ProjectDesignNaming.strippingBrief(ProjectDesignNaming.briefOpen + "never closed") == ProjectDesignNaming.briefOpen + "never closed")
+
+        let request = ProjectDesignRequest(operationID: Self.operation, title: "Plan card", prompt: "Draw the plan card", requestedAt: 1)
+        try ProjectDesignRequest.validateCollection([request])
+        #expect(throws: ProjectValidationError.self) { try ProjectDesignRequest.validateCollection([request, request]) }
+        #expect(throws: ProjectValidationError.self) {
+            try ProjectDesignRequest.validateCollection([.init(operationID: UUID(), title: "Big", prompt: String(repeating: "x", count: 5_000), requestedAt: 1)])
+        }
+        var receipt = ProjectExecutionReceipt(key: Wire.projectKey, phase: .cancelled)
+        let older = try JSONDecoder().decode(ProjectExecutionReceipt.self, from: try JSONEncoder().encode(receipt))
+        #expect(older.designRequests == nil)
+        receipt.designRequests = [request]
+        #expect(try Wire.roundTrip(receipt) == receipt)
     }
 
     @Test func failedMessageDetailSurvivesStateAndOwnerReplyRoundTrips() throws {

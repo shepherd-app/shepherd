@@ -61,6 +61,12 @@ enum ProjectAge {
         if seconds < 86_400 { return "\(Int(seconds / 3600))h" }
         return "\(Int(seconds / 86_400))d"
     }
+
+    /// "just now", "5m ago", "2h ago", "3d ago".
+    static func since(_ milliseconds: Double, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince1970 - milliseconds / 1000)
+        return seconds < 60 ? "just now" : text(milliseconds, now: now) + " ago"
+    }
 }
 
 extension ProjectTaskRow {

@@ -71,14 +71,16 @@ private struct ProjectTaskHistoryRow: View, Equatable {
     let row: ProjectTaskRow
     let age: String?
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(MobileProjects.self) private var projects
 
     static func == (a: Self, b: Self) -> Bool { a.ref == b.ref && a.row == b.row && a.age == b.age }
 
     var body: some View {
         let _ = SHRenderProbe.tick("ios.projectTask.row")
-        Button { navigator.open(.projects(.task(ref, row.id))) } label: {
-            SettingsRow(row.title, subtitle: row.line, subtitleMono: false,
-                      leading: .state(row.mobileState),
+        Button { projects.open(ref, row: row, navigator: navigator) } label: {
+            // A design the Project made: the design glyph, and what it is drawing (Projects · Designs).
+            SettingsRow(row.title, subtitle: row.drawnDesignID == nil ? row.line : projects.designDetail(ref, row: row), subtitleMono: false,
+                      leading: row.drawnDesignID == nil ? .state(row.mobileState) : .symbol("pencil.tip"),
                       trailing: age.map { .meta($0) } ?? .none)
         }
         .buttonStyle(.shRow(radius: 0))

@@ -178,7 +178,7 @@ private struct LogicalProjectGeneralTab: View {
                     }
                 }
                 SettingsRow(title: "Delete project",
-                            subtitle: "Removes its conversation, memory and automations. Threads and branches stay.") {
+                            subtitle: "Removes its conversation, memory and automations. Threads, designs and branches stay.") {
                     Button("Delete…") {
                         // After the dialog's "Don't ask again" it deletes at once; a failure is the action error.
                         guard vm.settings.skipped(.deleteProject) != nil else { confirmingDelete = true; return }
@@ -252,7 +252,7 @@ struct DeleteLogicalProjectDialog: View {
         DialogSheet(
             title: "Delete project",
             subtitle: "Removes \(project.name)’s conversation, memory and automations from \(vm.ownerName(of: ref.home)). "
-                + "Threads stay in their spaces; branches and pull requests are untouched. "
+                + "Threads stay in their spaces, and its designs stay in Designs; branches and pull requests are untouched. "
                 + "The project’s files stay on that host: Shepherd does not delete them.",
             status: failure,
             actions: [

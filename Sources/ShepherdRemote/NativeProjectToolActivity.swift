@@ -7,7 +7,7 @@ import Foundation
 public enum NativeProjectToolActivity {
     public static let names: Set<String> = [
         "project_read", "project_list_spaces", "project_inspect", "project_publish", "project_assign", "project_follow_up", "project_resolve",
-        "project_propose_space", "project_remember", "project_answer", "project_question",
+        "project_propose_space", "project_remember", "project_answer", "project_question", "project_create_design",
     ]
 
     public static func isTool(_ name: String) -> Bool { names.contains(name) }
@@ -32,6 +32,8 @@ public enum NativeProjectToolActivity {
             // The thread's title. A follow-up names its task by ID, so its title comes from the owner's result when it is there.
             let task = argument("taskID").flatMap { id in (result?["tasks"] as? [[String: Any]])?.first { $0["id"] as? String == id }?["title"] as? String }
             return argument("title") ?? task ?? ""
+        case "project_create_design":
+            return argument("title") ?? ""
         case "project_question":
             // The question the worker asked, from the call's own arguments; the person's answer rides in the same line once given.
             let asked = argument("question").map { $0.split(whereSeparator: \.isNewline).first.map(String.init) ?? $0 } ?? ""
@@ -83,6 +85,7 @@ public enum NativeProjectToolActivity {
         case "project_resolve": words = "Resolving a thread"
         case "project_propose_space": words = "Adding a space"
         case "project_remember": words = "Saving a memory"
+        case "project_create_design": words = "Starting design"
         default: words = "Relaying an answer"
         }
         if name == "project_question" { return subject.isEmpty ? "Waiting for your answer" : "Waiting for your answer · " + subject }
@@ -101,6 +104,7 @@ public enum NativeProjectToolActivity {
         case "project_resolve": "Couldn’t resolve the thread"
         case "project_propose_space": "Couldn’t add the space"
         case "project_remember": "Couldn’t save the memory"
+        case "project_create_design": "Couldn’t start the design"
         default: "Couldn’t relay the answer"
         }
     }
@@ -148,6 +152,10 @@ public enum NativeProjectToolActivity {
             }
             return many("Asked a question")
         case "project_remember": return calls.count == 1 ? one("Saved a memory") : many("Saved memories")
+        case "project_create_design":
+            // "Started 1 design" (Projects · Designs "2 · The project starts a design"); a thread on another Mac only asks for one.
+            let requested = calls.allSatisfy { object($0.output)?["status"] as? String == "requested" }
+            return (requested ? "Asked for \(nativeCount(calls.count, "design"))" : "Started \(nativeCount(calls.count, "design"))", time)
         default: return calls.count == 1 ? one("Relayed an answer") : many("Relayed answers")
         }
     }

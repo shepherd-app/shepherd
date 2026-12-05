@@ -89,7 +89,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools: value => { active = value; } });
     hooks.get('session_start')();
     assert.deepEqual(new Set(active), new Set(tools.keys()));
-    assert.equal(tools.size, 13);
+    assert.equal(tools.size, 14);
     assert.equal((await hooks.get('tool_call')({ toolName: 'project_plan' })).block, true);
     assert.equal((await hooks.get('tool_call')({ toolName: 'agent_spawn' })).block, true);
     for (const toolName of ['shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent', 'codemode']) {
@@ -228,7 +228,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.equal(assigns[0].projectID, 'project');
     // Worker launch policy needs no owner heartbeat and survives settled/manual turns.
     process.env.SHEPHERD_PROJECT_COORDINATOR = '0'; process.env.SHEPHERD_AGENT_ID = 'worker'; hooks.clear();
-    install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => assert.ok(['project_publish', 'project_plan', 'project_question'].includes(tool.name), 'workers get no coordinator tools') });
+    install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => assert.ok(['project_publish', 'project_plan', 'project_question', 'project_create_design'].includes(tool.name), 'workers get no coordinator tools') });
     project.tasks = [{ workerAgentID: 'worker', phase: 'running' }];
     for (const phase of ['running', 'settled', 'unknown']) {
       project.tasks[0].phase = phase;
@@ -547,7 +547,7 @@ test('worker plan is a bounded pure current-turn report with persisted v1 output
     Object.assign(process.env, { SHEPHERD_PROJECT_CONTEXT: '{"projectID":"project"}', SHEPHERD_AGENT_ID: 'worker', SHEPHERD_PROJECT_COORDINATOR: '0', SHEPHERD_SOCKET: '/no-plan-socket' });
     // No hooks fire and no owner exists: registration is static and execution needs no authority.
     install({ on() {}, registerTool: tool => tools.set(tool.name, tool) });
-    assert.deepEqual([...tools.keys()], ['project_question', 'project_plan', 'project_publish']);
+    assert.deepEqual([...tools.keys()], ['project_create_design', 'project_question', 'project_plan', 'project_publish']);
     const plan = tools.get('project_plan');
     assert.equal(plan.parameters.properties.steps.maxItems, 20);
     assert.equal(plan.parameters.properties.steps.items.properties.text.maxLength, 500);
@@ -656,5 +656,65 @@ test('linked designs reach the brief as data and project_assign hands exact desi
     for (const key of ['SHEPHERD_PROJECT_CONTEXT', 'SHEPHERD_PROJECT_COORDINATOR', 'SHEPHERD_AGENT_ID', 'SHEPHERD_SOCKET']) {
       if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
     }
+  }
+});
+
+test('project_create_design asks the owner under the call identity, for the coordinator and a working thread but never a design chat', async () => {
+  const dir = await mkdtemp('/tmp/prj-'), saved = { ...process.env };
+  const calls = [];
+  let remote = false;
+  const server = net.createServer(socket => {
+    let buffer = '';
+    socket.on('data', bytes => {
+      buffer += bytes;
+      if (!buffer.includes('\n')) return;
+      const request = JSON.parse(buffer.split('\n')[0]); calls.push(request);
+      const create = request.request.createDesign;
+      // The owner names the task's operation in upper case, as Swift encodes a UUID; a thread on another Mac gets its own context.
+      const tasks = create && !remote ? [{ id: 'design-task', operationID: create.operationID.toUpperCase(), drawnDesignID: create.operationID }] : [];
+      socket.end(JSON.stringify({ type: 'projectRuntime', id: request.id, project: { id: 'project', revision: 4, tasks, memory: [], settings: {} } }) + '\n');
+    });
+  });
+  await new Promise(resolve => server.listen(dir + '/s', resolve));
+  const keys = ['SHEPHERD_PROJECT_CONTEXT', 'SHEPHERD_PROJECT_COORDINATOR', 'SHEPHERD_AGENT_ID', 'SHEPHERD_SOCKET', 'SHEPHERD_DESIGN_ID'];
+  const load = env => {
+    for (const key of keys) delete process.env[key];
+    Object.assign(process.env, { SHEPHERD_PROJECT_CONTEXT: '{"projectID":"project"}', SHEPHERD_SOCKET: dir + '/s', ...env });
+    const tools = new Map(), hooks = new Map();
+    install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools() {} });
+    return { tools, hooks };
+  };
+  try {
+    const coordinator = load({ SHEPHERD_PROJECT_COORDINATOR: '1', SHEPHERD_AGENT_ID: 'coordinator' });
+    const tool = coordinator.tools.get('project_create_design');
+    assert.ok(tool, 'the coordinator has it');
+    assert.equal(coordinator.hooks.get('tool_call')({ toolName: 'project_create_design' }), undefined, 'and may call it');
+    const result = await tool.execute('draw-call', { title: 'Pricing page', prompt: 'Draw a pricing page' });
+    const request = calls.at(-1).request.createDesign;
+    assert.deepEqual(Object.keys(request).sort(), ['operationID', 'prompt', 'title']);
+    const output = JSON.parse(result.content[0].text);
+    assert.equal(output.designID, request.operationID, "the design's ID is the call's operation");
+    assert.equal(output.status, 'started');
+    // The owner's receipt, as project_assign returns it, so the conversation draws the design card from it.
+    assert.equal(output.id, 'project'); assert.equal(output.revision, 4);
+    assert.deepEqual(output.tasks.map(task => task.id), ['design-task']);
+    assert.equal(result.details.taskID, 'design-task', 'the conversation draws its card from the typed task reference');
+    assert.equal(result.details.operationID, request.operationID);
+    // The same tool call again is the same operation: a retry never starts a second design.
+    await tool.execute('draw-call', { title: 'Pricing page', prompt: 'Draw a pricing page' });
+    assert.equal(calls.at(-1).request.createDesign.operationID, request.operationID);
+
+    const worker = load({ SHEPHERD_AGENT_ID: 'worker' });
+    assert.ok(worker.tools.get('project_create_design'), 'a working thread has it');
+    remote = true;
+    const asked = JSON.parse((await worker.tools.get('project_create_design').execute('ask-call', { title: 'Plan card', prompt: 'Draw it' })).content[0].text);
+    assert.equal(asked.status, 'requested', "on another Mac it only asks the Project's Mac");
+
+    const chat = load({ SHEPHERD_AGENT_ID: 'design-chat', SHEPHERD_DESIGN_ID: 'design-1' });
+    assert.equal(chat.tools.get('project_create_design'), undefined, "a design's own chat never starts another design");
+    assert.equal(chat.tools.get('project_publish'), undefined);
+  } finally {
+    server.close(); await rm(dir, { recursive: true, force: true });
+    for (const key of keys) { if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key]; }
   }
 });

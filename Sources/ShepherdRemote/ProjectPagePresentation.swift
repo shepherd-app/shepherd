@@ -48,6 +48,8 @@ public struct ProjectTaskRow: Identifiable, Equatable {
     public let assignmentOperations: Set<UUID>
     /// Linked designs the coordinator handed this task: its card's chips and the worker thread's design cards.
     public var designIDs: [DesignID] = []
+    /// A design task: the design the Project made, which its row and card open (its worker is that design's own chat).
+    public var drawnDesignID: DesignID?
     /// The owner already holds the person's answer to this task's question (any phase of it but delivered).
     public var answerHeld = false
 }
@@ -118,7 +120,7 @@ public struct ProjectPagePresentation: Equatable {
         rows = built
         waiting = built.filter { $0.group == .waiting }.count
         working = built.filter { $0.group == .working }.count
-        settled = built.filter { $0.phase == .settled }.count
+        settled = built.filter { $0.group == .stopped }.count
         resolved = built.filter { $0.group == .resolved }.count
     }
 
@@ -175,6 +177,9 @@ public struct ProjectPagePresentation: Equatable {
             group = .working; lead = "Queued"; detail = nil
         case .reserved, .running:
             group = .working
+        case .settled where task.drawnDesignID != nil && task.error == nil:
+            // A design's chat that finished its turn has drawn the design: it is done (the board's "3 boards · done"), not stopped.
+            group = .resolved
         case .settled:
             group = .stopped
             // Settled proves only that the turn stopped. Review is optional, so without a fact for THIS run nothing is claimed.
@@ -184,6 +189,6 @@ public struct ProjectPagePresentation: Equatable {
                               workerAgentID: task.workerAgentID, spaceID: task.spaceID, revision: task.revision,
                               canResolve: task.phase == .settled, settledAt: task.settledAt, files: files,
                               assignmentOperations: Set([task.operationID] + [task.nativeDeliveryID].compactMap { $0 }),
-                              designIDs: task.designIDs ?? [], answerHeld: task.pendingAnswer != nil)
+                              designIDs: task.designIDs ?? [], drawnDesignID: task.drawnDesignID, answerHeld: task.pendingAnswer != nil)
     }
 }

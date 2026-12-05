@@ -109,6 +109,20 @@ private struct ProjectConversation: View {
                 ThreadTranscript(ref: synthetic, store: store, banner: banner(host: host, store: store))
                     .environment(\.projectTranscript, true)
                     .environment(\.projectWakeups, ProjectWakeups.operations(project))
+                    // A design the Project made, named on a line of its own in the coordinator's reply, draws its card there; a design
+                    // named mid-sentence is a chip that opens it. Other task references stay words here.
+                    .environment(\.shProseTaskLinks, ProjectDesignLinks.table(ref, rows: page?.rows ?? []))
+                    .environment(\.shProseTaskCard, { [ref, page] url in
+                        guard let row = ProjectDesignLinks.row(url, ref: ref, rows: page?.rows ?? []) else { return AnyView(EmptyView()) }
+                        return AnyView(ProjectDesignTaskCard(ref: ref, row: row))
+                    })
+                    .environment(\.openURL, OpenURLAction { [ref, page, projects, navigator] url in
+                        guard url.scheme == SHProseTaskLinks.scheme else { return .systemAction }
+                        if let row = ProjectDesignLinks.row(url.absoluteString, ref: ref, rows: page?.rows ?? []) {
+                            projects.open(ref, row: row, navigator: navigator)
+                        }
+                        return .handled
+                    })
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {

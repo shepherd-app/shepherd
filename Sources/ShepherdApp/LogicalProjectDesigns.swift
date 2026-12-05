@@ -42,16 +42,30 @@ final class LogicalProjectDesignsModel {
     }
 
     /// "3 boards · Acme web", "Deleted from this Mac".
-    static func detail(_ design: LogicalProjectDesign, systems: [LogicalProjectDesignSystem]) -> String {
+    /// `provenance`: a linked design's row says where it came from ("drawn here just now", "linked").
+    static func detail(_ design: LogicalProjectDesign, systems: [LogicalProjectDesignSystem], provenance: Bool = false,
+                       now: Date = Date()) -> String {
         guard design.available else { return "No longer on this project's Mac" }
         let boards = design.boardCount.flatMap { $0 == 0 ? nil : $0 == 1 ? "1 board" : "\($0) boards" }
         let system = design.systemNamespace.map { name in systems.first { $0.namespace == name }?.title ?? name }
-        return [boards, system].compactMap { $0 }.joined(separator: " · ").nilIfEmpty ?? "No boards yet"
+        // In the Add designs sheet, a made design's locked tick says why.
+        let origin = provenance ? (design.madeHere == true ? "drawn here " + Self.since(design.lastActiveAt, now: now) : "linked")
+            : design.madeHere == true ? "made here" : nil
+        return [boards, system, origin].compactMap { $0 }.joined(separator: " · ").nilIfEmpty ?? "No boards yet"
+    }
+
+    /// "just now", "5m ago", "2h ago", "3d ago".
+    static func since(_ milliseconds: Double, now: Date) -> String {
+        let seconds = max(0, now.timeIntervalSince1970 - milliseconds / 1000)
+        if seconds < 60 { return "just now" }
+        if seconds < 3600 { return "\(Int(seconds / 60))m ago" }
+        if seconds < 86_400 { return "\(Int(seconds / 3600))h ago" }
+        return "\(Int(seconds / 86_400))d ago"
     }
 
     /// "14 colors · 9 components".
     static func systemDetail(_ system: LogicalProjectDesignSystem) -> String {
-        "Design system · \(system.colors) colors · \(system.components) components"
+        "Design system · \(nativeCount(system.colors, "color")) · \(nativeCount(system.components, "component"))"
     }
 }
 
@@ -88,7 +102,8 @@ struct LogicalProjectDesignSections: View {
                         .padding(.horizontal, SH.Space.m)
                 }
                 ForEach(loaded.linked) { design in
-                    SHLeadDesignRow(name: design.name, detail: LogicalProjectDesignsModel.detail(design, systems: loaded.systems),
+                    SHLeadDesignRow(name: design.name, detail: LogicalProjectDesignsModel.detail(design, systems: loaded.systems, provenance: true),
+                                    badge: design.madeHere == true ? "Made here" : nil,
                                     available: design.available) { vm.openProjectDesign(design.id, of: ref) }
                         .equatable()
                         .contextMenu {
@@ -213,7 +228,8 @@ struct AddProjectDesignsSheet: View {
                                     }
                                 }
                                 .toggleStyle(.shCheckbox)
-                                .disabled(!design.available && !draft.chosen.contains(design.id))
+                                // A design this Project made stays filed under it ("Made here"); it is never unticked here.
+                                .disabled(!design.available && !draft.chosen.contains(design.id) || design.madeHere == true)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)

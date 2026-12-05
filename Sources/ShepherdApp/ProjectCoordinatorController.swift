@@ -146,15 +146,20 @@ final class ProjectCoordinatorController {
             try await hosting.restartAgent(existing, tab, pane, nil)
             return existing.id
         }
-        return try await hosting.startAgent(NewAgentConfig(spaceID: request.spaceID, workingDirectory: request.cwd,
-                                                     reservedAgentID: request.agentID,
-                                                     coordinatorFor: request.coordinator ? request.projectID : nil,
-                                                     // The coordinator's own choice for a task, else the owner's default model and
-                                                     // level, as every other thread starts on; pi left to itself picks its own fallback.
-                                                     model: request.model ?? hosting.settings.defaultModel(piHome: server.pi.home),
-                                                     thinking: request.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
-                                                     initialPrompt: nil,
-                                                     initialName: request.name))
+        var config = NewAgentConfig(spaceID: request.spaceID, workingDirectory: request.cwd,
+                                    reservedAgentID: request.agentID,
+                                    coordinatorFor: request.coordinator ? request.projectID : nil,
+                                    // The coordinator's own choice for a task, else the owner's default model and
+                                    // level, as every other thread starts on; pi left to itself picks its own fallback.
+                                    model: request.model ?? hosting.settings.defaultModel(piHome: server.pi.home),
+                                    thinking: request.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
+                                    initialPrompt: nil,
+                                    initialName: request.name)
+        // A design task's worker is the design's own chat: a design agent, recorded as the one that draws it.
+        config.designID = request.designID
+        let id = try await hosting.startAgent(config)
+        if let design = request.designID { try await server.setDesignAgent(design, agentID: id) }
+        return id
     }
 }
 

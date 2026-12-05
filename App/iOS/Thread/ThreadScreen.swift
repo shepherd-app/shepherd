@@ -99,6 +99,10 @@ struct ThreadScreen: View {
                 }
             } else {
                 transcript
+                    // A Project design's chat: "Part of Acme Pay" and Open project (Projects · Designs).
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if agent?.designID != nil { DesignProjectNote(host: ref.host, designID: nil, agent: ref.agent) }
+                    }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
                         if agent != nil {
                             composer(verticalBars: verticalBars)
@@ -323,6 +327,7 @@ struct ThreadTranscript: View {
     @Environment(\.projectTranscript) private var projectTranscript
     @Environment(\.projectWakeups) private var projectWakeups
     @Environment(\.projectAssignments) private var projectAssignments
+    @Environment(MobileProjects.self) private var projects
     /// Follows the tail until the reader drags away from it. The body reads only the parts of it that it draws
     /// (`follows`, `unseen`, `restoresTurn`, `visibleTurn`): the follower itself changes with every scroll frame.
     private var presentation: ComposerPresentation { navigator.composerPresentation.state(for: ref) }
@@ -694,6 +699,11 @@ struct ThreadTranscript: View {
             // A design's chat reads Pencil markup as the line the agent read it with (iPadDesign).
             if designChat, let counts = row.designMarkup {
                 PadMarkupReadLine(counts: counts).equatable()
+            } else if designChat || hosts.host(ref.host)?.agent(ref.agent)?.designID != nil, let brief = projects.designBrief(host: ref.host, agent: ref.agent),
+                      row.turn.messages.contains(where: { $0.operationID.map(brief.operations.contains) == true }) {
+                // A Project design's brief: "From Acme Pay" over the words the Project sent.
+                SHProjectBriefTurn(from: brief.from, text: row.turn.messages.flatMap(\.blocks).filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n"))
+                    .equatable()
             } else {
                 UserTurnView(turn: row.turn, host: ref.host).equatable()
                     .environment(\.threadImages, store.supportedActions.contains("images") ? store.images : nil)

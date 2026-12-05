@@ -15,7 +15,11 @@ extension SessionServer {
     /// Server queue: the linked designs in link order, one gone since kept as unavailable so the person sees why it left.
     func projectLinkedDesigns(_ project: Project, in state: ShepherdState) -> [LogicalProjectDesign] {
         project.linkedDesigns.map { link in
-            projectDesignSummary(link.designID, in: state)
+            projectDesignSummary(link.designID, in: state).map { summary in
+                var summary = summary
+                if state.designs.contains(where: { $0.id == link.designID && $0.projectID == project.id }) { summary.madeHere = true }
+                return summary
+            }
                 ?? LogicalProjectDesign(id: link.designID, name: "Deleted design", lastActiveAt: link.linkedAt, available: false)
         }
     }

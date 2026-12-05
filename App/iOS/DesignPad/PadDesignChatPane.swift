@@ -29,6 +29,7 @@ struct PadDesignChatPane: View {
             SHDesignPaneTabs(Self.tabs(open: canvas.openComments.count), selection: tab.rawValue, size: .touch) { id in
                 canvas.paneTab = PadDesignPaneTab(rawValue: id) ?? .chat
             }
+            if chat { DesignProjectNote(host: canvas.ref.host, designID: canvas.ref.design) }
             ZStack {
                 Group {
                     if let agent {

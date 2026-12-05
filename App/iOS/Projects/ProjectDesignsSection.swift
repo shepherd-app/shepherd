@@ -30,7 +30,7 @@ struct ProjectDesignSections: View {
                     if let namespace = loaded.designSystem {
                         let system = loaded.systems.first { $0.namespace == namespace }
                         Button { openSystem(namespace) } label: {
-                            row(system?.title ?? namespace, system.map { "\($0.colors) colors · \($0.components) components" } ?? "No longer on this project's Mac",
+                            row(system?.title ?? namespace, system.map { "\(nativeCount($0.colors, "color")) · \(nativeCount($0.components, "component"))" } ?? "No longer on this project's Mac",
                                 symbol: "swatchpalette")
                         }
                         .disabled(system == nil)
@@ -45,7 +45,8 @@ struct ProjectDesignSections: View {
                     }
                     ForEach(loaded.linked) { design in
                         Button { open(design) } label: {
-                            row(design.name, Self.detail(design, systems: loaded.systems), symbol: "pencil.tip")
+                            row(design.name, Self.detail(design, systems: loaded.systems, provenance: true), symbol: "pencil.tip",
+                                badge: design.madeHere == true ? "Made here" : nil)
                         }
                         .disabled(!design.available)
                         .swipeActions {
@@ -81,22 +82,36 @@ struct ProjectDesignSections: View {
         return [projects.host(ref)?.session.map { "\($0)" } ?? ""] + links + [project?.designSystem ?? ""]
     }
 
-    private func row(_ title: String, _ detail: String, symbol: String) -> some View {
+    private func row(_ title: String, _ detail: String, symbol: String, badge: String? = nil) -> some View {
         Label {
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(title).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
-                Text(detail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+            HStack(spacing: SH.Space.s) {
+                VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                    Text(title).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
+                    Text(detail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                }
+                Spacer(minLength: SH.Space.s)
+                // "Made here": the Project made this design (Projects · Designs "iPhone · Files").
+                if let badge {
+                    Text(badge).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                        .padding(.horizontal, SH.Space.s).padding(.vertical, SH.Space.xxs)
+                        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+                }
             }
         } icon: {
             Image(systemName: symbol).foregroundStyle(Color.sh.textSecondary)
         }
     }
 
-    static func detail(_ design: LogicalProjectDesign, systems: [LogicalProjectDesignSystem]) -> String {
+    /// `provenance`: a linked design's row says where it came from ("3 boards · just now" for one the Project made, "· linked").
+    static func detail(_ design: LogicalProjectDesign, systems: [LogicalProjectDesignSystem], provenance: Bool = false,
+                       now: Date = Date()) -> String {
         guard design.available else { return "No longer on this project's Mac" }
         let boards = design.boardCount.flatMap { $0 == 0 ? nil : $0 == 1 ? "1 board" : "\($0) boards" }
-        let system = design.systemNamespace.map { name in systems.first { $0.namespace == name }?.title ?? name }
-        let line = [boards, system].compactMap { $0 }.joined(separator: " · ")
+        let system = provenance ? nil : design.systemNamespace.map { name in systems.first { $0.namespace == name }?.title ?? name }
+        // In the Add designs sheet, a made design's locked tick says why.
+        let origin = provenance ? (design.madeHere == true ? ProjectAge.since(design.lastActiveAt, now: now) : "linked")
+            : design.madeHere == true ? "made here" : nil
+        let line = [boards, system, origin].compactMap { $0 }.joined(separator: " · ")
         return line.isEmpty ? "No boards yet" : line
     }
 
@@ -172,7 +187,8 @@ struct AddProjectDesignsScreen: View {
                                 if chosen.contains(design.id) { Image(systemName: "checkmark").foregroundStyle(Color.sh.textPrimary) }
                             }
                         }
-                        .disabled(!design.available && !chosen.contains(design.id))
+                        // A design this Project made stays filed under it ("Made here"); it is never unticked here.
+                        .disabled(!design.available && !chosen.contains(design.id) || design.madeHere == true)
                         .accessibilityAddTraits(chosen.contains(design.id) ? .isSelected : [])
                     }
                 }

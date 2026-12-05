@@ -74,6 +74,7 @@ struct ThreadView: View {
     @Environment(\.projectComposerSend) private var projectSend
     @Environment(\.projectActionCards) private var projectActionCards
     @Environment(\.projectWorkerThread) private var workerStyle
+    @Environment(\.shProjectBrief) private var projectBrief
     /// A design's Git merge, in its chat (GitDesignMerge): the card after the last turn, and the
     /// intro in an empty chat of a design opened from Git.
     @Environment(\.designGitChat) private var designGitChat
@@ -768,7 +769,12 @@ struct ThreadView: View {
         let card = row.designComment.flatMap { commentCards?.cards[$0] }
         if row.isUser {
             let segments = userOrigins.segments(row.turn)
-            if let card {
+            if let brief = projectBrief, row.turn.messages.contains(where: { $0.operationID.map(brief.operations.contains) == true }) {
+                // A Project design's brief: "From Acme Pay" over the words the Project sent.
+                SHProjectBriefTurn(from: brief.from, text: row.turn.messages.flatMap(\.blocks).filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n"))
+                    .equatable()
+                    .shArrival(arriving, .list, edge: .bottom)
+            } else if let card {
                 SHCommentCard(number: card.number, target: card.target, meta: card.meta, text: card.text,
                               continues: row.commentAnswered)
                     .equatable()

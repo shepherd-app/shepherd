@@ -99,3 +99,47 @@ public struct SHLeadDesignRow: View, Equatable {
         .accessibilityHint(available ? hint : "No longer on this project's Mac")
     }
 }
+
+/// A Project design's chat (Projects · Designs "2 · A project design open"): the brief the Project sent, under "From Acme Pay", as a
+/// full-width bubble rather than the person's own. Which messages are the brief comes from the design task's operations, never text.
+public struct SHProjectBrief: Equatable, Sendable {
+    public let from: String
+    public let operations: Set<UUID>
+
+    public init(from: String, operations: Set<UUID>) {
+        self.from = from
+        self.operations = operations
+    }
+}
+
+extension EnvironmentValues {
+    /// Set around a Project design's chat; nil everywhere else.
+    @Entry public var shProjectBrief: SHProjectBrief? = nil
+}
+
+public struct SHProjectBriefTurn: View, Equatable {
+    let from: String
+    let text: String
+
+    public init(from: String, text: String) {
+        self.from = from
+        self.text = text
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: SH.Space.xs) {
+            Text(from).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+            Text(text).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, SHUserBubbleMetrics.standard.vertical)
+                .padding(.horizontal, SHUserBubbleMetrics.standard.horizontal)
+                .background {
+                    RoundedRectangle(cornerRadius: SHUserBubbleMetrics.radius).fill(Color.sh.bgBubble)
+                        .shBorder(SHUserBubbleMetrics.line, radius: SHUserBubbleMetrics.radius)
+                }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}

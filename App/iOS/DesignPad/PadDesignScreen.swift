@@ -21,6 +21,7 @@ struct PadDesignScreen: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(ThreadStores.self) private var threads
+    @Environment(MobileProjects.self) private var projects
     @Environment(\.dismiss) private var dismiss
     @State private var showingChat = false
     @State private var exporting: [URL]?
@@ -40,10 +41,11 @@ struct PadDesignScreen: View {
             let canvasWidth = fold?.lowerBound ?? proxy.size.width - (wide ? MobileLayout.padDesignChatWidth : 0)
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    PadDesignHeader(title: name, wide: wide, compact: canvasWidth < MobileLayout.padDesignCompactCanvasWidth,
+                    PadDesignHeader(title: name, backTitle: project(design).flatMap { projects.model.project($0)?.name } ?? "Designs",
+                                    wide: wide, compact: canvasWidth < MobileLayout.padDesignCompactCanvasWidth,
                                     subtitle: wide ? Self.subtitle(canvas: canvas, design: design) : nil,
                                     swatches: canvas.systemSwatches,
-                                    back: back,
+                                    back: { back(project: project(design)) },
                                     chat: wide ? nil : { showingChat = true },
                                     pages: canvas.pageList, page: canvas.page,
                                     pageMenuWidth: Self.pageMenuWidth(canvas: canvasWidth),
@@ -138,12 +140,24 @@ struct PadDesignScreen: View {
 
     /// "‹ Designs": back to the list under the design, or to it when the design opened on its own
     /// (a new window).
-    private func back() {
+    private func back(project: LogicalProjectRef?) {
+        // A design the Project made: its breadcrumb is the Project's name, and goes to it (Projects · Designs).
+        if let project {
+            if navigator.layout == .pad { navigator.padPath = [.projects(.project(project))] } else { navigator.open(.projects(.project(project))) }
+            return
+        }
         if navigator.layout == .pad, !navigator.padPath.contains(.padDesign(.list)) {
             PadDesignHooks.openList(navigator: navigator)
         } else {
             dismiss()
         }
+    }
+
+    /// The Project that made the design, when this device lists it.
+    private func project(_ design: Design?) -> LogicalProjectRef? {
+        guard let id = design?.projectID else { return nil }
+        let project = LogicalProjectRef(home: .host(ref.host), id: id)
+        return projects.model.project(project) == nil ? nil : project
     }
 
     /// The header's page popup's widest, by the canvas's width: nil for its glyph alone.
@@ -166,6 +180,8 @@ struct PadDesignScreen: View {
 /// page popup before Export.
 private struct PadDesignHeader: View {
     let title: String
+    /// "Designs", or the name of the Project that made the design.
+    var backTitle = "Designs"
     let wide: Bool
     /// Wide, over a canvas too narrow for the full-size pills (iPhone Duo's half).
     let compact: Bool
@@ -191,7 +207,7 @@ private struct PadDesignHeader: View {
                     Image(systemName: "chevron.left")
                         .font(.shSans(wide ? (compact ? MobileLayout.padDesignBackGlyphCompact : MobileLayout.padDesignBackGlyph)
                                       : MobileLayout.padDesignHeaderText, .semibold))
-                    if wide { Text("Designs").font(.shSans(backText, .medium)) }
+                    if wide { Text(backTitle).font(.shSans(backText, .medium)).lineLimit(1) }
                 }
                 .foregroundStyle(sh.textPrimary)
                 .padding(.leading, wide ? SH.Space.m : 0)
@@ -203,7 +219,7 @@ private struct PadDesignHeader: View {
             .glassEffect(wide ? .regular : .identity, in: Capsule())
             // Back and Export keep their size; the title, the chip and the page's name give way.
             .fixedSize()
-            .accessibilityLabel("Designs")
+            .accessibilityLabel(backTitle)
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
                     .font(wide ? .shSans(compact ? MobileLayout.padDesignTitleCompact : MobileLayout.padDesignTitle, .semibold) : .sh(.headline))

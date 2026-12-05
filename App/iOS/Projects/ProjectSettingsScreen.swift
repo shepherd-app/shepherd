@@ -52,7 +52,7 @@ struct ProjectSettingsScreen: View {
                                 .disabled(!editable || deleting)
                             }
                         }
-                        SettingsControlRow("Delete project", note: "Removes its conversation, memory and automations. Threads and branches stay.") {
+                        SettingsControlRow("Delete project", note: "Removes its conversation, memory and automations. Threads, designs and branches stay.") {
                             Button("Delete…", role: .destructive) { confirmingDelete = true }
                                 .buttonStyle(.settingsLink(.failed))
                                 .disabled(!editable || deleting)
@@ -75,7 +75,7 @@ struct ProjectSettingsScreen: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Removes \(project?.name ?? "the project")’s conversation, memory and automations from \(host?.name ?? "its host"). "
-                 + "Threads stay in their spaces; branches and pull requests are untouched. "
+                 + "Threads stay in their spaces, and its designs stay in Designs; branches and pull requests are untouched. "
                  + "The project’s files stay on that host: Shepherd does not delete them.")
         }
     }

@@ -105,6 +105,8 @@ extension SessionServer {
         assignment.memoryOmittedCount = memory.count - (assignment.memoryFacts?.count ?? 0)
         assignment.thinking = task.thinking
         assignment.publicationsEnabled = true
+        // The thread may ask this owner for designs (`project_create_design`) while the Design tool is on here.
+        if designsServed { assignment.designsEnabled = true }
         try assignment.validate()
         guard assignment.nativePrompt.utf8.count <= RPCThreadState.textLimit else {
             throw LogicalProjectsError("invalid_execution", "Assignment plus selected Project context exceeds 16 KiB. Shorten it before dispatch.")
@@ -173,6 +175,7 @@ extension SessionServer {
                 case .success(let value):
                     self.applyProjectExecution(value.receipt, task: task)
                     self.reconcileProjectPublications(value.receipt, task: task)
+                    self.reconcileProjectDesignRequests(value.receipt, task: task)
                 case .failure(let error):
                     let detail = Self.executionText(NativeRedaction.projectData(String(describing: error)))
                     // A timeout/disconnect is not a refusal or free capacity. Reconnect reads
@@ -252,7 +255,10 @@ extension SessionServer {
             startPublicationTransfer(artifact)
         }
         for task in p.tasks {
-            if let receipt = task.executionReceipt { reconcileProjectPublications(receipt, task: task) }
+            if let receipt = task.executionReceipt {
+                reconcileProjectPublications(receipt, task: task)
+                reconcileProjectDesignRequests(receipt, task: task)
+            }
         }
         for task in p.tasks where task.phase.occupiesSlot {
             guard let assignment = task.executionAssignment,

@@ -76,10 +76,14 @@ public struct SHLeadThreadRow: View, Equatable {
     let detail: String?
     let tone: Tone
     let age: String?
+    /// A glyph in the dot's place, tinted by the status: a design task's "pencil.tip" (Projects · Designs "2 · The project starts a
+    /// design"). nil draws the status dot.
+    let symbol: String?
     let action: () -> Void
 
-    public init(title: String, lead: String? = nil, detail: String? = nil, tone: Tone, age: String? = nil,
+    public init(title: String, lead: String? = nil, detail: String? = nil, tone: Tone, age: String? = nil, symbol: String? = nil,
                 action: @escaping () -> Void) {
+        self.symbol = symbol
         self.title = title
         self.lead = lead
         self.detail = detail
@@ -90,13 +94,18 @@ public struct SHLeadThreadRow: View, Equatable {
 
     /// By its words: a worker's streamed chunk redraws its own row, never the whole list.
     public nonisolated static func == (a: SHLeadThreadRow, b: SHLeadThreadRow) -> Bool {
-        a.title == b.title && a.lead == b.lead && a.detail == b.detail && a.tone == b.tone && a.age == b.age
+        a.title == b.title && a.lead == b.lead && a.detail == b.detail && a.tone == b.tone && a.age == b.age && a.symbol == b.symbol
     }
 
     public var body: some View {
         Button(action: action) {
             HStack(spacing: SH.Space.m) {
-                if tone != .resolved {
+                if let symbol {
+                    Image(systemName: symbol).font(.system(size: SHLeadMetrics.designCardGlyph))
+                        .foregroundStyle(tone == .resolved ? Color.sh.textTertiary : tone == .attention ? Color.sh.lanternText : Color.sh.textSecondary)
+                        .frame(width: SHLeadMetrics.groupChevron)
+                        .accessibilityHidden(true)
+                } else if tone != .resolved {
                     // The dot sits centered in a 12pt slot, so a row's title lines up with its group's (ProjectLead-Started).
                     Circle().fill(tone.dot)
                         .frame(width: SHLeadMetrics.threadRowDot, height: SHLeadMetrics.threadRowDot)
@@ -518,5 +527,70 @@ public struct SHLeadFileRow: View {
         }
         .buttonStyle(SHLeadRowPress())
         .accessibilityLabel([name, detail, trailing].compactMap { $0 }.joined(separator: ", "))
+    }
+}
+
+
+/// A design the Project made, in its conversation (Projects · Designs "2 · The project starts a design", "2 · Done"): its boards'
+/// pictures over a footer with the design glyph, its name, a line ("Design · Acme web · 3 boards") and "Open design". Pressing
+/// anywhere on it opens the design. The pictures are the caller's (`preview`); none yet draws the dashed "drawing…" frame.
+public struct SHLeadDesignCard<Preview: View>: View {
+    let title: String
+    let detail: String
+    let hasPreview: Bool
+    let open: (() -> Void)?
+    let preview: Preview
+
+    public init(title: String, detail: String, hasPreview: Bool, open: (() -> Void)?, @ViewBuilder preview: () -> Preview) {
+        self.title = title
+        self.detail = detail
+        self.hasPreview = hasPreview
+        self.open = open
+        self.preview = preview()
+    }
+
+    public var body: some View {
+        Button { open?() } label: {
+            VStack(spacing: 0) {
+                HStack(spacing: SH.Space.l) {
+                    if hasPreview {
+                        preview
+                            .frame(width: SHLeadMetrics.designCardBoardWidth, height: SHLeadMetrics.designCardBoardHeight)
+                            .clipShape(RoundedRectangle(cornerRadius: SHLeadMetrics.designCardBoardRadius))
+                            .shBorder(Color.sh.lineSubtle, radius: SHLeadMetrics.designCardBoardRadius)
+                    } else {
+                        Text("drawing…").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .frame(width: SHLeadMetrics.designCardBoardWidth, height: SHLeadMetrics.designCardBoardHeight)
+                            .overlay(RoundedRectangle(cornerRadius: SHLeadMetrics.designCardBoardRadius)
+                                .strokeBorder(Color.sh.lineStrong, style: StrokeStyle(lineWidth: SHLeadMetrics.stepsPendingStroke, dash: SHLeadMetrics.stepsPendingDash)))
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(SHLeadMetrics.designCardPreviewPadding)
+                .background(Color.sh.bgWindow)
+                HStack(spacing: SHLeadMetrics.designCardFooterGap) {
+                    Image(systemName: "pencil.tip").font(.system(size: SHLeadMetrics.designCardGlyph)).foregroundStyle(Color.sh.textSecondary)
+                        .frame(width: SHLeadMetrics.designCardGlyphBox, height: SHLeadMetrics.designCardGlyphBox)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(title).font(.sh(.headline)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
+                        Text(detail).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
+                    }
+                    Spacer(minLength: SH.Space.s)
+                    if open != nil { Text("Open design").font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary) }
+                }
+                .padding(SHLeadMetrics.designCardFooterPadding)
+            }
+            .background(Color.sh.bgRaised)
+            .clipShape(RoundedRectangle(cornerRadius: SHLeadMetrics.designCardRadius))
+            .shBorder(Color.sh.lineStrong, radius: SHLeadMetrics.designCardRadius)
+            .contentShape(RoundedRectangle(cornerRadius: SHLeadMetrics.designCardRadius))
+        }
+        .buttonStyle(.plain)
+        .disabled(open == nil)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(title), \(detail)")
+        .accessibilityHint(open == nil ? "" : "Opens the design")
+        .accessibilityAddTraits(.isButton)
     }
 }

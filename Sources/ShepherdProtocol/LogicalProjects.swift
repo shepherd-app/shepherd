@@ -109,9 +109,13 @@ public struct LogicalProjectDesign: Codable, Hashable, Sendable, Identifiable {
     /// Milliseconds since 1970.
     public var lastActiveAt: Double
     public var available: Bool
-    public init(id: DesignID, name: String, boardCount: Int? = nil, systemNamespace: String? = nil, lastActiveAt: Double, available: Bool = true) {
+    /// The Project made it ("Made here", `Design.projectID`); nil from older owners and for a design made elsewhere.
+    public var madeHere: Bool?
+    public init(id: DesignID, name: String, boardCount: Int? = nil, systemNamespace: String? = nil, lastActiveAt: Double, available: Bool = true,
+                madeHere: Bool? = nil) {
         self.id = id; self.name = name; self.boardCount = boardCount
         self.systemNamespace = systemNamespace; self.lastActiveAt = lastActiveAt; self.available = available
+        self.madeHere = madeHere
     }
 }
 

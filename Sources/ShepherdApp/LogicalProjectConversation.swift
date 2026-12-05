@@ -115,6 +115,12 @@ struct ConversationThread: View {
             .environment(\.shProseHalfLeading, true)     // and CSS's half-leading above and below a paragraph's lines
             .environment(\.projectActionCards, actionCards)
             .environment(\.shProseTaskLinks, ProjectTaskLinks.table(project: ref.id, presentation: presentation))
+            // A design the Project made, named on a line of its own in the coordinator's reply: its card (Projects · Designs "2 · Done").
+            .environment(\.shProseTaskCard, { [vm, ref, presentation] url in
+                guard let link = URL(string: url), let id = ProjectTaskLinks.task(in: link, project: ref.id, presentation: presentation),
+                      let row = presentation.rows.first(where: { $0.id == id }) else { return AnyView(EmptyView()) }
+                return AnyView(ProjectDesignTaskCard(vm: vm, ref: ref, row: row).frame(maxWidth: SHLeadMetrics.columnWidth, alignment: .leading))
+            })
             .environment(\.shThreadLinks, vm.threadLinks)
             .environment(\.threadLinkSelf, agent?.rawValue)
             // A login that no longer works: the error card's Sign in again, as an ordinary thread's. This Mac signs in its own
@@ -122,8 +128,8 @@ struct ConversationThread: View {
             .environment(\.turnErrorSignIn, ref.home == .local ? { [vm, agent, model = project.settings.conversationModel] in
                 vm.openSignIn(model.flatMap(ShepherdViewModel.provider(ofModel:)) ?? agent.flatMap { vm.provider(of: $0) }, origin: .agentCard)
             } : nil)
-            .environment(\.openURL, OpenURLAction { [vm, projectID = ref.id] url in
-                ProjectTaskLinks.open(url, in: vm, project: projectID, presentation: presentation) ? .handled : .systemAction
+            .environment(\.openURL, OpenURLAction { [vm, ref] url in
+                ProjectTaskLinks.open(url, in: vm, ref: ref, presentation: presentation) ? .handled : .systemAction
             })
             .id(agent?.rawValue ?? "empty")
             // This Mac's own coordinator is held off by the view model from the owner's state (`coordinatorHeldOff`), on every adoption and
@@ -200,9 +206,11 @@ struct ConversationThread: View {
     /// The typed results the transcript draws inline. Each is resolved against the owner's CURRENT project here: the task or the
     /// proposal must still exist, and the reference's own project must be this one. A gone task or a consumed proposal draws nothing.
     private var actionCards: ProjectActionCards {
+        let messages = store.rows.flatMap(\.turn.messages) + store.messages
         let resolver = ProjectActionResolver(project: project, presentation: presentation, firstReferences:
-            ProjectActionResolver.firstTaskReferences(store.rows.flatMap(\.turn.messages) + store.messages),
-            namedInReply: ProjectActionResolver.namedInReply(store.rows.map(\.turn.messages), project: project.id))
+            ProjectActionResolver.firstTaskReferences(messages),
+            namedInReply: ProjectActionResolver.namedInReply(store.rows.map(\.turn.messages), project: project.id),
+            cardedInProse: ProjectActionResolver.cardedInProse(messages, project: project.id, presentation: presentation))
         return ProjectActionCards(resolved: { resolver.resolve($0) }, card: { [vm, ref] card in
             switch card {
             case .task(let row): AnyView(ProjectTaskCard(vm: vm, ref: ref, row: row))
@@ -401,6 +409,14 @@ struct ProjectTaskCard: View {
     let row: ProjectTaskRow
 
     var body: some View {
+        if row.drawnDesignID != nil {
+            ProjectDesignTaskCard(vm: vm, ref: ref, row: row)
+        } else {
+            taskCard
+        }
+    }
+
+    @ViewBuilder private var taskCard: some View {
         let waiting = row.group == .waiting
         SHLeadTaskCard(
             title: row.title,
@@ -444,12 +460,16 @@ struct ProjectActionResolver {
     var firstReferences: [ProjectTaskID: UUID] = [:]
     /// The receipts whose own reply links the same task in its prose (`namedInReply`).
     var namedInReply: Set<UUID> = []
+    /// Designs the Project made that a reply names on a line of their own, which draws their card there (`cardedInProse`): the
+    /// receipt that started one draws nothing, so the conversation shows each design once, where it was last summed up.
+    var cardedInProse: Set<ProjectTaskID> = []
 
     func resolve(_ action: NativeProjectAction) -> Card? {
         guard action.projectID == project.id else { return nil }
         if let taskID = action.taskID {
             if let first = firstReferences[taskID], first != action.operationID { return nil }
             guard let row = presentation.rows.first(where: { $0.id == taskID }) else { return nil }
+            if row.drawnDesignID != nil { return cardedInProse.contains(taskID) ? nil : .task(row) }
             // The reply names the task as a chip, which shows its status and opens it: a card would only say it twice. A card that
             // holds what a chip can't (the question it waits on you with, or files it published) stays.
             if namedInReply.contains(action.operationID), row.group != .waiting, row.files.isEmpty { return nil }
@@ -488,6 +508,23 @@ struct ProjectActionResolver {
         }
         return named
     }
+
+    /// The design tasks a reply names on a line of their own: `[words](shepherd-project-task://<project>/<task>)` alone.
+    static func cardedInProse(_ messages: [NativeThreadMessage], project: ProjectID, presentation: ProjectPagePresentation) -> Set<ProjectTaskID> {
+        let designs = presentation.rows.filter { $0.drawnDesignID != nil }
+        guard !designs.isEmpty else { return [] }
+        var carded: Set<ProjectTaskID> = []
+        for message in messages where message.role == "assistant" {
+            for block in message.blocks where block.kind == .text {
+                for line in block.text.split(whereSeparator: \.isNewline) {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    guard trimmed.hasPrefix("["), trimmed.hasSuffix(")") else { continue }
+                    for row in designs where trimmed.hasSuffix("](\(ProjectTaskLinks.url(project: project, task: row.id)))") { carded.insert(row.id) }
+                }
+            }
+        }
+        return carded
+    }
 }
 
 /// The typed task references of the coordinator's prose: `[words](shepherd-project-task://<projectID>/<taskID>)`, a standard Markdown
@@ -512,17 +549,17 @@ enum ProjectTaskLinks {
     static func table(project: ProjectID, presentation: ProjectPagePresentation) -> SHProseTaskLinks {
         SHProseTaskLinks(links: Dictionary(uniqueKeysWithValues: presentation.rows.map { row in
             (url(project: project, task: row.id),
-             .init(title: row.title, tone: row.tone))
+             .init(title: row.title, tone: row.tone, card: row.drawnDesignID != nil))
         }))
     }
 
     /// A press on a link in the Project's prose. A reference to a task of THIS Project opens it in the pane. Any other reference with
     /// the scheme is inert and is never handed to the system, so nothing internal can reach a browser or another app; every other
     /// link is the system's, as in any thread (the result is whether this handled it).
-    @MainActor static func open(_ url: URL, in vm: ShepherdViewModel, project: ProjectID, presentation: ProjectPagePresentation) -> Bool {
+    @MainActor static func open(_ url: URL, in vm: ShepherdViewModel, ref: LogicalProjectRef, presentation: ProjectPagePresentation) -> Bool {
         guard url.scheme == SHProseTaskLinks.scheme else { return false }
-        if let task = task(in: url, project: project, presentation: presentation) {
-            vm.openProjectTask(task)
+        if let task = task(in: url, project: ref.id, presentation: presentation), let row = presentation.rows.first(where: { $0.id == task }) {
+            vm.openProjectRow(ref, row)
         }
         return true
     }
