@@ -108,7 +108,9 @@ struct ProjectDesignSections: View {
         guard design.available else { return "No longer on this project's Mac" }
         let boards = design.boardCount.flatMap { $0 == 0 ? nil : $0 == 1 ? "1 board" : "\($0) boards" }
         let system = provenance ? nil : design.systemNamespace.map { name in systems.first { $0.namespace == name }?.title ?? name }
-        let origin = provenance ? (design.madeHere == true ? ProjectAge.since(design.lastActiveAt, now: now) : "linked") : nil
+        // In the Add designs sheet, a made design's locked tick says why.
+        let origin = provenance ? (design.madeHere == true ? ProjectAge.since(design.lastActiveAt, now: now) : "linked")
+            : design.madeHere == true ? "made here" : nil
         let line = [boards, system, origin].compactMap { $0 }.joined(separator: " · ")
         return line.isEmpty ? "No boards yet" : line
     }

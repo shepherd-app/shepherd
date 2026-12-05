@@ -48,7 +48,9 @@ final class LogicalProjectDesignsModel {
         guard design.available else { return "No longer on this project's Mac" }
         let boards = design.boardCount.flatMap { $0 == 0 ? nil : $0 == 1 ? "1 board" : "\($0) boards" }
         let system = design.systemNamespace.map { name in systems.first { $0.namespace == name }?.title ?? name }
-        let origin = provenance ? (design.madeHere == true ? "drawn here " + Self.since(design.lastActiveAt, now: now) : "linked") : nil
+        // In the Add designs sheet, a made design's locked tick says why.
+        let origin = provenance ? (design.madeHere == true ? "drawn here " + Self.since(design.lastActiveAt, now: now) : "linked")
+            : design.madeHere == true ? "made here" : nil
         return [boards, system, origin].compactMap { $0 }.joined(separator: " · ").nilIfEmpty ?? "No boards yet"
     }
 

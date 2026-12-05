@@ -217,6 +217,8 @@ private struct ProjectTaskListRow: View {
                 vm.openProjectRow(ref, row)
             }
             .equatable()
+            // Its system's title ("Acme web", not "acme-web") needs this Mac's system list, which nothing else here may have read yet.
+            .task { if ref.home == .local, !vm.designSystems.loaded { await vm.loadDesignSystems() } }
         } else {
             let detail = row.group == .working ? row.detail ?? vm.workerActivity(row.workerAgentID, home: home, polled: polled) : row.detail
             SHLeadThreadRow(title: row.title, lead: row.lead, detail: detail, tone: row.tone, age: age) {
