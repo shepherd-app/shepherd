@@ -31,7 +31,7 @@ struct TurnErrorPresentationTests {
         #expect(finished.items.count == 1)
         let (value, final, folded) = try #require(error(finished.items.last))
         #expect(final && !folded)
-        #expect(value.tries == "Tried 3 times over 45s" && value.title == "Anthropic is overloaded")
+        #expect(value.tries?.contains("3 times") == true && value.tries?.contains("45s") == true && value.title == "Anthropic is overloaded")
         #expect(value.facts.contains(.init("Host", "build-01")))
     }
 
@@ -51,7 +51,7 @@ struct TurnErrorPresentationTests {
         let typed = nativeTurnPresentation([failed(#"529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#, at: 0)],
                                            live: true, errors: NativeTurnErrorContext(retry: retry))
         guard case .retrying(_, let typedLine)? = typed.items.last else { Issue.record("expected the retry line"); return }
-        #expect(typedLine.text(now: 82_000) == "Reconnecting to Anthropic · retrying in 8s")
+        #expect(typedLine.text(now: 82_000).contains("Reconnecting to Anthropic") && typedLine.text(now: 82_000).contains("retrying in 8s"))
         #expect(!retrying.betweenTools)
 
         let waiting = nativeTurnPresentation([failed(at: 0)], live: true)

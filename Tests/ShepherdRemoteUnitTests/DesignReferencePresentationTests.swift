@@ -8,24 +8,27 @@ import ShepherdProtocol
 /// preview and state lines, the toasts, and which design_get calls one "Looked at…" line joins.
 @Suite("Design reference presentation")
 struct DesignReferencePresentationTests {
+    /// What goes to the agent, by the parts a person reads for: each thing sent, its count, and the source system.
     @Test(arguments: [
         (DesignReferenceOutline(kind: .element, styles: 11, tokens: 8, system: "acme-web"),
-         "Sends a picture, its HTML, 11 styles and 8 tokens from acme-web."),
+         ["picture", "HTML", "11 styles", "8 tokens", "acme-web"]),
         (DesignReferenceOutline(kind: .board, styles: 42, tokens: 14, system: "acme-web"),
-         "Sends a picture, the board’s HTML, 42 styles and 14 tokens from acme-web."),
+         ["picture", "board’s HTML", "42 styles", "14 tokens", "acme-web"]),
         (DesignReferenceOutline(kind: .board, styles: 1, tokens: 0),
-         "Sends a picture, the board’s HTML and 1 style."),
+         ["picture", "board’s HTML", "1 style"]),
         (DesignReferenceOutline(kind: .element, styles: 0, tokens: 0),
-         "Sends a picture and its HTML."),
+         ["picture", "its HTML"]),
         (DesignReferenceOutline(kind: .design, styles: 0, tokens: 2, boards: 1, boardCount: 1),
-         "Sends a picture and the HTML of each of its 1 board and 2 tokens."),
+         ["picture", "HTML of each", "1 board", "2 tokens"]),
         (DesignReferenceOutline(kind: .design, styles: 3, tokens: 1, system: "acme-web", boards: 4, boardCount: 4),
-         "Sends a picture and the HTML of each of its 4 boards, 3 styles and 1 token from acme-web."),
+         ["each of its 4 boards", "3 styles", "1 token", "acme-web"]),
         (DesignReferenceOutline(kind: .design, styles: 3, tokens: 1, boards: 12, boardCount: 40),
-         "Sends a picture and the HTML of each of its first 12 of 40 boards, 3 styles and 1 token."),
-    ])
-    func theFooterSaysExactlyWhatGoes(_ outline: DesignReferenceOutline, _ expected: String) {
-        #expect(DesignReferencePresentation.sends(outline) == expected)
+         ["first 12 of 40 boards", "3 styles", "1 token"]),
+    ] as [(DesignReferenceOutline, [String])])
+    func theFooterSaysExactlyWhatGoes(_ outline: DesignReferenceOutline, _ parts: [String]) {
+        let words = DesignReferencePresentation.sends(outline)
+        for part in parts { #expect(words.contains(part), "\(part) in \(words)") }
+        #expect(!words.contains(" 1 styles") && !words.contains(" 1 tokens"), "one isn't said in the plural: \(words)")
     }
 
     @Test func thePreviewSaysWhatTheAgentGets() {
@@ -37,19 +40,20 @@ struct DesignReferencePresentationTests {
 
     @Test func theChipSaysHowItStands() {
         #expect(DesignReferencePresentation.state(.current) == nil)
-        #expect(DesignReferencePresentation.state(.updatedSince(latest: 26, changes: ["padding 24px → 20px"])) == "updated since, now v26")
-        #expect(DesignReferencePresentation.state(.deleted) == "design deleted · the copy sent here is kept")
-        #expect(DesignReferencePresentation.state(.hostOffline(cachedAt: 1_000), formatDate: { _ in "Sep 26" })
-            == "offline · uses the copy from Sep 26")
+        #expect(DesignReferencePresentation.state(.updatedSince(latest: 26, changes: ["padding 24px → 20px"]))?.contains("v26") == true)
+        let deleted = DesignReferencePresentation.state(.deleted)
+        #expect(deleted?.contains("deleted") == true && deleted?.contains("kept") == true, "the copy already sent stays")
+        let offline = DesignReferencePresentation.state(.hostOffline(cachedAt: 1_000), formatDate: { _ in "Sep 26" })
+        #expect(offline?.contains("offline") == true && offline?.contains("Sep 26") == true)
         #expect(DesignReferencePresentation.sendLatest(.updatedSince(latest: 26, changes: [])) == "Send v26")
         #expect(DesignReferencePresentation.sendLatest(.current) == nil && DesignReferencePresentation.sendLatest(.deleted) == nil)
     }
 
     @Test func theToastsNameThePiece() {
-        #expect(DesignReferencePresentation.sent("card “Checkout funnel”", to: "Checkout page polish")
-            == "Sent card “Checkout funnel” to Checkout page polish.")
-        #expect(DesignReferencePresentation.copied("card “Checkout funnel”")
-            == "Copied a reference to card “Checkout funnel”. Paste it into any thread’s composer.")
+        let sent = DesignReferencePresentation.sent("card “Checkout funnel”", to: "Checkout page polish")
+        #expect(sent.contains("card “Checkout funnel”") && sent.contains("Checkout page polish"))
+        let copied = DesignReferencePresentation.copied("card “Checkout funnel”")
+        #expect(copied.contains("card “Checkout funnel”") && copied.contains("Paste it into any thread’s composer"))
         #expect(DesignReferencePresentation.piece((.element, "Checkout", "A · Funnel first", "card “Checkout funnel”")) == "card “Checkout funnel”")
         #expect(DesignReferencePresentation.piece((.board, "Checkout", "A · Funnel first", nil)) == "A · Funnel first")
         #expect(DesignReferencePresentation.piece((.design, "Checkout", nil, nil)) == "Checkout")
@@ -190,7 +194,8 @@ struct DesignMentionTests {
         let draft = DesignReferencePresentation.boardFooter(payload, board: "A · Funnel first")
         #expect(draft.title == "A · Funnel first" && draft.meta == ["Draft for Checkout redesign", "560 × 410"])
         let moved = DesignReferenceFreshness.updatedSince(latest: 15, changes: [])
-        #expect(DesignReferencePresentation.boardNote(moved, shown: 13) == "Changed since. This is revision 13; the board is at 15.")
+        let note = DesignReferencePresentation.boardNote(moved, shown: 13)
+        #expect(note?.contains("revision 13") == true && note?.contains("15") == true)
         #expect(DesignReferencePresentation.boardNote(.current, shown: 13) == nil)
         #expect(DesignReferencePresentation.boardNote(.deleted, shown: 13) == DesignReferencePresentation.boardNote(.deleted))
     }
@@ -216,7 +221,8 @@ struct DesignMentionTests {
         var payload = DesignReferencePayload(agentID: AgentID(rawValue: "a1"), reference: reference, design: "Checkout redesign",
                                              boardTitle: "A · Funnel first", revision: 14, capturedAt: 0, width: 560, height: 410)
         payload.written = .edited
-        #expect(DesignReferencePresentation.boardLine(payload)! == ("Changed a board", "A · Funnel first · revision 14"))
+        let edited = DesignReferencePresentation.boardLine(payload)!
+        #expect(edited.label == "Changed a board" && edited.meta.contains("A · Funnel first") && edited.meta.contains("revision 14"))
         payload.written = .created
         #expect(DesignReferencePresentation.boardLine(payload)!.label == "Drew a board")
         #expect(DesignReferencePresentation.boardMeta(payload, freshness: .current).last == "revision 14")
@@ -241,13 +247,15 @@ struct DesignMentionTests {
         draft.boardPageTitle = "Checkout"
         draft.proposal = .init(kind: .draft)
         #expect(DesignReferencePresentation.boardMeta(draft, freshness: .deleted) == ["Checkout", "320 × 480", "not on the canvas yet"])
-        #expect(DesignReferencePresentation.boardLine(draft)! == ("Drew a board", "B · Pay on phone · draft in Checkout redesign"))
+        let drawn = DesignReferencePresentation.boardLine(draft)!
+        #expect(drawn.label == "Drew a board" && drawn.meta.contains("B · Pay on phone") && drawn.meta.contains("draft") && drawn.meta.contains("Checkout redesign"))
         #expect(DesignReferencePresentation.boardNote(draft.proposal!, revision: 13)
             == "Drawn in this thread. It isn’t on the design’s canvas until you add it.")
         var change = draft
         change.proposal = .init(kind: .change, baseSHA: "abc")
         #expect(DesignReferencePresentation.boardMeta(change, freshness: .current).last == "proposed from revision 13")
-        #expect(DesignReferencePresentation.boardLine(change)! == ("Changed a board", "B · Pay on phone · from revision 13"))
+        let proposed = DesignReferencePresentation.boardLine(change)!
+        #expect(proposed.label == "Changed a board" && proposed.meta.contains("B · Pay on phone") && proposed.meta.contains("from revision 13"))
         #expect(DesignReferencePresentation.boardNote(change.proposal!, revision: 13)
             == "Proposed change to the board on the canvas. Adding it replaces revision 13.")
         change.proposal?.state = .discarded

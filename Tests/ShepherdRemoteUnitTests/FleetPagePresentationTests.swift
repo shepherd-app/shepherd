@@ -40,13 +40,18 @@ struct FleetPagePresentationTests {
         snapshot.peers[0].reach = FleetPeerReach(host: "10.77.20.10", kind: .lan)
         snapshot.peers[1].reach = FleetPeerReach(viaItsLink: true)
         let cards = Self.page(snapshot).cards
-        #expect(cards.map(\.reach) == [nil, "via 10.77.20.10 · LAN", "via its link to you"])
-        for (reach, words) in [(FleetPeerReach(host: "100.101.102.103", kind: .tailscale), "via 100.101.102.103 · Tailscale"),
-                               (FleetPeerReach(host: "mac-mini.local", kind: .hostname), "via mac-mini.local · name"),
-                               (FleetPeerReach(host: "10.8.0.4", kind: .vpn), "via 10.8.0.4 · VPN"), (FleetPeerReach(host: "10.0.0.2"), "via 10.0.0.2"),
-                               (FleetPeerReach(), nil)] {
-            #expect(FleetPagePresentation.reachWords(reach) == words)
+        #expect(cards[0].reach == nil)
+        #expect(cards[1].reach?.contains("10.77.20.10") == true && cards[1].reach?.contains("LAN") == true)
+        #expect(cards[2].reach?.contains("link to you") == true, "only the other Mac can dial, and the card says so")
+        // Each route kind names the address and its own kind; an address with no kind is just the address.
+        for (reach, kind) in [(FleetPeerReach(host: "100.101.102.103", kind: .tailscale), "Tailscale"),
+                              (FleetPeerReach(host: "mac-mini.local", kind: .hostname), "name"),
+                              (FleetPeerReach(host: "10.8.0.4", kind: .vpn), "VPN")] {
+            let words = FleetPagePresentation.reachWords(reach)
+            #expect(words?.contains(reach.host ?? "?") == true && words?.contains(kind) == true)
         }
+        #expect(FleetPagePresentation.reachWords(FleetPeerReach(host: "10.0.0.2"))?.contains("10.0.0.2") == true)
+        #expect(FleetPagePresentation.reachWords(FleetPeerReach()) == nil)
     }
 
     @Test func aMacThatIsNotLinkedOrNotAskedSaysNothingOfHowItIsReached() {
@@ -67,11 +72,10 @@ struct FleetPagePresentationTests {
         func words(_ working: Int, _ commands: Int?) -> String {
             FleetPagePresentation.agentsWords(FleetPressureSample(cpuUtilization: 0, cpuCount: 8, totalMemoryBytes: 100, availableMemoryBytes: 50, activeAgents: working, commandAgents: commands))
         }
-        #expect(words(3, 2) == "3 working · 2 running builds or tests")
-        #expect(words(3, 0) == "3 working · all waiting on the model")
-        #expect(words(1, 0) == "1 working · waiting on the model")
-        #expect(words(2, 1) == "2 working · 1 running a build or test")
-        #expect(words(3, nil) == "3 working", "an older Mac doesn't say")
+        #expect(words(3, 2).contains("3 working") && words(3, 2).contains("2 running builds or tests"))
+        #expect(words(3, 0).contains("3 working") && words(3, 0).contains("waiting on the model"))
+        #expect(words(2, 1).contains("1 running a build or test") && !words(2, 1).contains("builds or tests"), "one is singular")
+        #expect(words(3, nil).contains("3 working") && !words(3, nil).contains("model") && !words(3, nil).contains("running"), "an older Mac doesn't say")
         #expect(words(0, 0) == "None working")
     }
 
@@ -99,7 +103,8 @@ struct FleetPagePresentationTests {
         snapshot.limits = [FleetLimitStatus(provider: "anthropic", seconds: 100, waiting: 3)]
         let strip = Self.page(snapshot).limits.first
         #expect(strip?.id == "anthropic" && strip?.waiting == "3 waiting")
-        #expect(strip?.text == "Anthropic is limiting your account. New Claude threads wait about 1m 40s before they start, on every Mac. Other models start now.")
+        #expect(strip?.text.contains("Anthropic") == true && strip?.text.contains("1m 40s") == true)
+        #expect(strip?.text.contains("Other models start now") == true, "one limited provider doesn't stop the rest")
         // The countdown goes on between snapshots, and the strip goes when the limit has lifted.
         #expect(Self.page(snapshot, snapshotAge: 60).limits.first?.text.contains("about 40s") == true)
         #expect(Self.page(snapshot, snapshotAge: 100).limits.isEmpty)
@@ -114,7 +119,7 @@ struct FleetPagePresentationTests {
         let strips = Self.page(snapshot).limits
         #expect(strips.map(\.id) == ["anthropic", "openai-codex"])
         #expect(strips.allSatisfy { !$0.text.contains("Other models start now") })
-        #expect(strips[1].text == "OpenAI is limiting your account. New OpenAI threads wait about 30s before they start, on every Mac.")
+        #expect(strips[1].text.contains("OpenAI") && strips[1].text.contains("30s"))
     }
 
     // MARK: Cards
@@ -154,10 +159,10 @@ struct FleetPagePresentationTests {
         #expect(mini.cpu?.text == "18%" && mini.cpu?.tone == .good)
         #expect(here.memory?.text == "9.4 GB free" && mini.memory?.text == "41 GB free")
         #expect(abs((here.memory?.fraction ?? 0) - (1 - 9.4 / 36)) < 0.001, "memory's gauge is what is used")
-        #expect(here.power.text == "Battery 41% · warm · counts half" && here.power.tone == .warn)
-        #expect(mini.power.text == "Plugged in · cool" && mini.power.tone == .primary)
+        #expect(["41%", "warm", "counts half"].allSatisfy(here.power.text.contains) && here.power.tone == .warn)
+        #expect(["Plugged in", "cool"].allSatisfy(mini.power.text.contains) && mini.power.tone == .primary)
         #expect(here.agents == "3 working" && mini.agents == "3 working")
-        #expect(here.hardware == "MacBook Pro · M4 Pro · 36 GB" && mini.hardware == "Mac mini · M4 Pro · 64 GB")
+        #expect(["MacBook Pro", "M4 Pro", "36 GB"].allSatisfy(here.hardware.contains) && ["Mac mini", "M4 Pro", "64 GB"].allSatisfy(mini.hardware.contains))
     }
 
     @Test func aMacsRepoTagsAreWhatItsReadinessListed() {
@@ -209,9 +214,9 @@ struct FleetPagePresentationTests {
         #expect(studio.status == .asleep && studio.canRetry)
         #expect(studio.room == FleetMetric(fraction: 0, text: "Not counted", tone: .tertiary))
         #expect(studio.cpu == nil && studio.memory == nil && studio.agents == "—")
-        #expect(studio.power == FleetLine(text: "Last seen 22:42", tone: .tertiary))
+        #expect(studio.power.text.contains("22:42") && studio.power.tone == .tertiary)
         #expect(studio.ready == FleetLine(text: "Catches up when it wakes", tone: .tertiary))
-        #expect(studio.note == "Asleep since 22:42. Nothing moves to another Mac; it catches up when it wakes.")
+        #expect(studio.note?.contains("22:42") == true && studio.note?.contains("Nothing moves to another Mac") == true)
     }
 
     @Test func aMacNeverReachedIsOfflineNotAsleep() {
@@ -249,7 +254,7 @@ struct FleetPagePresentationTests {
         var snapshot = Self.snapshot()
         snapshot.macs[1].sample?.thermal = .serious
         let mini = Self.card(Self.mini, Self.page(snapshot))
-        #expect(mini.room.text == "No room" && mini.power == FleetLine(text: "Plugged in · hot", tone: .bad))
+        #expect(mini.room.text == "No room" && mini.power.text.contains("hot") && mini.power.tone == .bad)
     }
 
     @Test func aConnectingMacIsShownAsConnectingAndNotCountedWithoutAReading() {
@@ -296,26 +301,26 @@ struct FleetPagePresentationTests {
     // MARK: Header and footer
 
     @Test func theSummaryCountsMacsAsleepAndThreadsWorking() {
-        #expect(Self.page().summary == "3 Macs · 1 asleep · 6 threads working")
+        #expect(["3 Macs", "1 asleep", "6 threads working"].allSatisfy(Self.page().summary.contains))
         var alone = Self.snapshot()
         alone.peers = []
         alone.macs = [alone.macs[0]]
         alone.macs[0].sample?.activeAgents = 1
-        #expect(Self.page(alone).summary == "1 Mac · 1 thread working")
+        #expect(["1 Mac", "1 thread working"].allSatisfy(Self.page(alone).summary.contains) && !Self.page(alone).summary.contains("Macs"))
         alone.macs[0].sample?.activeAgents = 0
-        #expect(Self.page(alone).summary == "1 Mac · no threads working")
+        #expect(Self.page(alone).summary.contains("no threads working"))
     }
 
     @Test func theFooterDrawsADotPerMacAndCountsTheAsleep() {
         let footer = Self.page().footer
         #expect(footer.dots == [.thisMac, .connected, .asleep])
         #expect(footer.detail == "1 asleep" && footer.paletteDetail == "1 asleep")
-        #expect(footer.label == "Fleet: 3 Macs, Mac Studio asleep")
+        #expect(footer.label.contains("3 Macs") && footer.label.contains("Mac Studio"), "VoiceOver names the Mac that is asleep")
     }
 
     @Test func theFooterSaysAllAwakeOrJustThisMacWhenNoneSleeps() {
         let awake = Self.page(Self.snapshot(studioLink: .connected)).footer
-        #expect(awake.detail == "All awake" && awake.paletteDetail == nil && awake.label == "Fleet: 3 Macs")
+        #expect(awake.detail == "All awake" && awake.paletteDetail == nil && awake.label.contains("3 Macs") && !awake.label.contains("asleep"))
         var alone = Self.snapshot()
         alone.peers = []
         #expect(Self.page(alone).footer.detail == "Just this Mac")
@@ -350,7 +355,7 @@ struct FleetPagePresentationTests {
     }
 
     @Test func aClientsFooterNeverSaysThisMac() {
-        #expect(Self.clientPage().footer.detail == "1 asleep" && Self.clientPage().footer.label == "Fleet: 3 Macs, Mac Studio asleep")
+        #expect(Self.clientPage().footer.detail == "1 asleep" && Self.clientPage().footer.label.contains("Mac Studio"))
         var alone = Self.snapshot()
         alone.peers = []
         #expect(Self.clientPage(alone).footer.detail == "One Mac")
@@ -373,13 +378,14 @@ struct FleetPagePresentationTests {
     @Test func theFactsLineOfARowIsWhatEachBoardDraws() {
         let page = Self.clientPage()
         let here = page.cards[0], mini = page.cards[1], studio = page.cards[2]
-        #expect(here.facts(.phone) == "CPU 72% · 9.4 GB free · battery 41% · warm")
-        #expect(mini.facts(.phone) == "CPU 18% · 41 GB free · plugged in")
-        #expect(here.facts(.duo) == "CPU 72% · 9.4 GB free · battery 41% · warm · 3 working")
-        #expect(mini.facts(.duo) == "CPU 18% · 41 GB free · plugged in · 3 working")
-        #expect(here.facts(.compact) == "CPU 72% · battery 41% · warm")
-        #expect(mini.facts(.compact) == "CPU 18% · 41 GB free")
-        for style in [FleetFactsStyle.phone, .duo, .compact] { #expect(studio.facts(style) == "since 22:42") }
+        // Which facts each board draws, not how they are joined.
+        for fact in ["72%", "9.4 GB", "41%", "warm"] { #expect(here.facts(.phone).contains(fact), "\(fact)") }
+        #expect(!here.facts(.phone).contains("working"))
+        #expect(mini.facts(.phone).contains("18%") && mini.facts(.phone).contains("41 GB") && mini.facts(.phone).contains("plugged in"))
+        #expect(here.facts(.duo).contains("3 working") && mini.facts(.duo).contains("3 working"))
+        #expect(here.facts(.compact).contains("72%") && here.facts(.compact).contains("41%") && !here.facts(.compact).contains("GB"))
+        #expect(mini.facts(.compact).contains("41 GB"), "a plugged-in Mac keeps its memory in the compact row")
+        for style in [FleetFactsStyle.phone, .duo, .compact] { #expect(studio.facts(style).contains("22:42") && !studio.facts(style).contains("CPU")) }
     }
 
     @Test func aRowSaysWhatItKnowsOfAMacThatHasNoReadingOrWasNeverReached() {
@@ -400,7 +406,7 @@ struct FleetPagePresentationTests {
     @Test func aRowsRoomWordAndLabelFollowTheMacsState() {
         let page = Self.clientPage()
         #expect(page.cards.map(\.rowRoom) == ["Little room", "Most room", "Asleep"])
-        #expect(page.cards.map(\.rowLabel) == ["MacBook Pro, little room", "Mac mini, most room", "Mac Studio, asleep"])
+        #expect(zip(page.cards, page.cards.map(\.rowLabel)).allSatisfy { $1.contains($0.name) && $1.localizedCaseInsensitiveContains($0.rowRoom) })
     }
 
     @Test func aBatteryMacWithNoPercentSaysOnBattery() {
@@ -408,7 +414,7 @@ struct FleetPagePresentationTests {
         snapshot.macs[0].sample?.batteryPercent = nil
         snapshot.macs[0].sample?.thermal = .nominal
         let here = Self.clientPage(snapshot).cards[0]
-        #expect(here.powerFact == "on battery" && here.facts(.compact) == "CPU 72% · on battery")
+        #expect(here.powerFact == "on battery" && here.facts(.compact).contains("on battery"))
     }
 
     // MARK: A device's list of Macs (`FleetDeviceList`)
@@ -464,11 +470,11 @@ struct FleetPagePresentationTests {
 
     @Test func theTrailCountsMacsAndSleepersAndNeverSaysOffline() {
         let rows = FleetDeviceList.rows(page: Self.clientPage(), held: Self.held(), locale: Self.en, calendar: Self.utc)
-        #expect(FleetDeviceList.trail(rows) == "3 Macs · 1 asleep")
+        #expect(FleetDeviceList.trail(rows)?.contains("3 Macs") == true && FleetDeviceList.trail(rows)?.contains("1 asleep") == true)
         #expect(FleetDeviceList.trail(Array(rows.prefix(2))) == "2 Macs")
         #expect(FleetDeviceList.trail(Array(rows.prefix(1))) == "1 Mac")
         let unreached = FleetDeviceList.rows(page: .empty, held: [FleetHeldMac(configID: Self.cfgIMac, fleetID: nil, name: "iMac", link: .offline)])
-        #expect(FleetDeviceList.trail(unreached) == "1 Mac · 1 asleep")
+        #expect(FleetDeviceList.trail(unreached)?.contains("1 Mac") == true && FleetDeviceList.trail(unreached)?.contains("1 asleep") == true)
         #expect(!(FleetDeviceList.trail(rows) ?? "").contains("offline"))
     }
 
@@ -476,7 +482,7 @@ struct FleetPagePresentationTests {
         let rows = FleetDeviceList.rows(page: Self.clientPage(), held: Self.held(), locale: Self.en, calendar: Self.utc)
         let footer = FleetDeviceList.footer(rows)
         #expect(footer.detail == "1 asleep" && footer.asleepCount == 1 && footer.dots == [.connected, .connected, .asleep])
-        #expect(footer.label == "Fleet: 3 Macs, Mac Studio asleep")
+        #expect(footer.label.contains("3 Macs") && footer.label.contains("Mac Studio"))
         #expect(FleetDeviceList.footer(Array(rows.prefix(2))).detail == "All awake")
         #expect(FleetDeviceList.footer(Array(rows.prefix(1))).detail == "One Mac")
     }

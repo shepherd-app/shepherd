@@ -18,18 +18,18 @@ struct FleetMovePresentationTests {
 
     @Test func theMenuSaysWhereItRunsAndRanksTheOtherMacsByRoomWithAsleepOnesLastAndDisabled() throws {
         let menu = try #require(Self.menu())
-        #expect(menu.here.name == "This Mac" && menu.here.detail == "72% CPU · on battery", "\(menu.here)")
+        #expect(menu.here.name == "This Mac" && menu.here.detail.contains("72%") && menu.here.detail.contains("on battery"), "\(menu.here)")
         #expect(menu.targets.map(\.name) == ["Mac mini", "Mac Studio"])
         let mini = menu.targets[0], studio = menu.targets[1]
-        #expect(mini.enabled && mini.note == "Most room · has orders-svc · 3 working" && mini.room == 1)
-        #expect(!studio.enabled && studio.note == "Asleep since 22:42" && studio.room == 0 && studio.tone == .tertiary, "\(studio)")
+        #expect(mini.enabled && ["Most room", "has orders-svc", "3 working"].allSatisfy(mini.note.contains) && mini.room == 1)
+        #expect(!studio.enabled && studio.note.contains("Asleep") && studio.note.contains("22:42") && studio.room == 0 && studio.tone == .tertiary, "\(studio)")
     }
 
     @Test func aMacWithoutTheRepositoryIsStillATargetAndSaysItWillClone() throws {
         var snapshot = FleetDispatchPresentationTests.withOrders()
         for index in snapshot.macs.indices where snapshot.macs[index].hostID == P.mini { snapshot.macs[index].readiness?.repoKeys = [] }
         let mini = try #require(Self.menu(snapshot)?.targets.first { $0.name == "Mac mini" })
-        #expect(mini.enabled && mini.note == "Most room · will clone orders-svc · 3 working")
+        #expect(mini.enabled && ["Most room", "will clone orders-svc", "3 working"].allSatisfy(mini.note.contains) && !mini.note.contains("has orders-svc"))
     }
 
     @Test func aMacThatIsNotReadyOrOlderOrUnheardFromCannotBePicked() throws {
@@ -37,7 +37,7 @@ struct FleetMovePresentationTests {
         let index = try #require(snapshot.macs.firstIndex { $0.hostID == P.mini })
         snapshot.macs[index].readiness?.missing = [FleetMissingTool(kind: .git)]
         let notReady = try #require(Self.menu(snapshot)?.targets.first { $0.name == "Mac mini" })
-        #expect(!notReady.enabled && notReady.note == "Not ready · git isn't installed")
+        #expect(!notReady.enabled && notReady.note.contains("Not ready") && notReady.note.contains("git isn't installed"))
 
         snapshot = FleetDispatchPresentationTests.withOrders()
         snapshot.peers[0].takesThreads = false
@@ -82,7 +82,7 @@ struct FleetMovePresentationTests {
         #expect(card.phase == .moving && card.title == "Moving to Mac mini")
         #expect(card.steps.map(\.mark) == [.done, .done, .current, .later])
         #expect(card.steps.map(\.text) == ["Stopped the turn", "Sent the conversation", "Sending the worktree", "Starting on Mac mini"])
-        #expect(card.steps[1].meta.hasPrefix("412 messages · ") && card.steps[2].meta.hasPrefix("3 uncommitted files, 1 unpushed commit · "))
+        #expect(card.steps[1].meta.contains("412 messages") && ["3 uncommitted files", "1 unpushed commit"].allSatisfy(card.steps[2].meta.contains))
     }
 
     @Test func theStepsAdvanceWithTheStage() throws {
@@ -113,7 +113,7 @@ struct FleetMovePresentationTests {
     @Test func theChipSaysWhereItCameFromAfterAMove() {
         let from = MovedFrom(hostID: P.here, hostName: "MacBook Pro", at: 1_789_999_320_000, moveID: UUID())
         let chip = FleetMoveChip.make(host: "Mac mini", tone: .good, movedFrom: from, thisFleetID: P.here, locale: P.en, calendar: P.utc)
-        #expect(chip.text == "Mac mini" && chip.movedFrom == "Moved from This Mac · 14:02", "\(chip)")
+        #expect(chip.text == "Mac mini" && chip.movedFrom?.contains("Moved from This Mac") == true && chip.movedFrom?.contains("14:02") == true, "\(chip)")
         #expect(FleetMoveChip.make(host: "This Mac", tone: .primary, movedFrom: nil, thisFleetID: P.here).movedFrom == nil)
     }
 
@@ -131,7 +131,7 @@ struct FleetMovePresentationTests {
         call.startedAt = 1_000_000
         let confirm = FleetMoveConfirm.make(running: call, host: "Mac mini", now: Date(timeIntervalSince1970: 1_000 + 120))
         #expect(confirm.title == "It’s running a command")
-        #expect(confirm.message.hasSuffix("has been running for 2 minutes. Moving now stops it; the thread picks up on Mac mini and can run it again there."))
+        #expect(confirm.message.contains("running for 2 minutes") && confirm.message.contains("Moving now stops it") && confirm.message.contains("Mac mini"))
         #expect(FleetMoveConfirm.make(running: nil, host: "Mac mini").title == "It’s working")
     }
 

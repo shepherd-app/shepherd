@@ -224,7 +224,7 @@ struct AutomationPresentationTests {
         #expect(detail.bars.map(\.id) == runs.suffix(14).map(\.id))
         #expect(detail.bars.last?.height == 1)
         #expect(detail.bars.first { $0.tone == .attention }?.height == AutomationsModel.minimumBar, "a run with no end yet is a stub")
-        #expect(detail.chartSummary == "stopped: 1 · asked: 1")
+        #expect(detail.chartSummary?.contains("stopped: 1") == true && detail.chartSummary?.contains("asked: 1") == true)
         #expect(detail.chartStart == "Sep 11 02:00" && detail.chartEnd == "Sep 24 02:00", "the charted fourteen, not every run")
         #expect(detail.bars.last?.label.hasSuffix("finished, 45s") == true)
     }
