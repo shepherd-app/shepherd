@@ -59,6 +59,7 @@ enum DesignRuleAllowlist {
         .init(.symbolRenameUnderAnimation, "App/Widgets/ShepherdWidgets.swift", 1, "A widget draws one snapshot per timeline entry, so a symbol is never renamed on screen."),
         .init(.symbolRenameUnderAnimation, "App/iOS/Files/ThreadFilesSplit.swift", 1, unanimated("a folder's open state; nothing in the files tree or its store animates it")),
         .init(.symbolRenameUnderAnimation, "App/iOS/Forge/ForgeDiffScreen.swift", 1, menu),
+        .init(.symbolRenameUnderAnimation, "App/iOS/Home/PadSidebar.swift", 1, menu),
         .init(.symbolRenameUnderAnimation, "App/iOS/Home/ThreadRowMenu.swift", 2, menu),
         .init(.symbolRenameUnderAnimation, "App/iOS/Projects/ProjectFilesScreen.swift", 1, kind),
         .init(.symbolRenameUnderAnimation, "App/iOS/Projects/ProjectScreen.swift", 1, menu),

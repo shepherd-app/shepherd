@@ -45,7 +45,7 @@ not a checklist; replace the suite, test or file with the one relevant to the ch
 scripts/check.py ShepherdCoreUnitTests PaneNodeTests
 scripts/check.py --tier fast        # every *UnitTests target; --tier slow for the integration targets and previews
 SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews SHEPHERD_PREVIEW_ONLY=threadActivityIdle scripts/check.py ShepherdPreviewTests ThreadPreviewTests
-python3 scripts/pi_engine.py stage   # once; re-run after the pin changes
+python3 scripts/pi_engine.py stage   # for Node; check.py stages it itself before an integration or preview target
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" NODE="$PWD/.build/pi-engine/Helpers/node" python3 scripts/node_tests.py fast   # or pi, canary, all
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" .build/pi-engine/Helpers/node --test Tests/Extensions/instructions.test.mjs
 python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'

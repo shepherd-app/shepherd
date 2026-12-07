@@ -7,7 +7,8 @@
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
 dependencies. Builds from every worktree take one lock, so a second agent waits instead of
 competing for cores and memory. A whole integration or preview suite (no filter) takes a second
-lock while it runs, so helpers working in parallel run those one at a time.
+lock while it runs, so helpers working in parallel run those one at a time. Before an integration or preview
+target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it is missing or stale, as CI does.
 Output keeps errors, failing tests and the summary.
 
 The tiers are CI's (docs/testing.md#ci). `fast` is every `*UnitTests` target; `slow` is every
@@ -114,11 +115,23 @@ def main():
     return check(args.target, args.filter, extra, args.build_only, args.verbose)
 
 
+def stage_engine():
+    """Integration and preview tests launch the staged pi engine or check profiles with it, so CI stages it
+    before every Swift lane. Do the same here when it is missing or was staged from another pin."""
+    staged, pin = BUILD / "pi-engine" / "pin.json", ROOT / "scripts" / "pi-engine-pin.json"
+    if staged.exists() and staged.read_bytes() == pin.read_bytes():
+        return 0
+    print("Staging the pinned pi engine: python3 scripts/pi_engine.py stage", flush=True)
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "pi_engine.py"), "stage"], cwd=ROOT).returncode
+
+
 def check(target, test_filter, extra, build_only, verbose):
     with LOCK.open("w") as lock:
         wait(lock, "build")
         status = build(target, verbose)
     if status or build_only:
+        return status
+    if HEAVY.search(target) and (status := stage_engine()):
         return status
     if HEAVY.search(target) and test_filter in (None, "", ".*"):
         with SUITE_LOCK.open("w") as lock:

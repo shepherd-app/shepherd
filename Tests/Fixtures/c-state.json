@@ -670,6 +670,7 @@
           "projects": [
             {
               "artifacts": [],
+              "decisions": [],
               "goal": "Review the sample.",
               "id": "00000000-0000-4000-8000-000000000032",
               "interruptPending": false,
@@ -740,6 +741,7 @@
             {
               "archivedResolvedTaskCount": 0,
               "artifacts": [],
+              "decisions": [],
               "goal": "Review the sample.",
               "historyPending": false,
               "id": "00000000-0000-4000-8000-000000000032",
@@ -1374,6 +1376,7 @@
                 "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
               },
               "coordinatorAgentID": "00000000-0000-4000-8000-000000000044",
+              "decisions": [],
               "goal": "Review the sample.",
               "historyPending": false,
               "id": "00000000-0000-4000-8000-000000000032",
@@ -1890,6 +1893,7 @@
                 "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
               },
               "coordinatorAgentID": "00000000-0000-4000-8000-000000000044",
+              "decisions": [],
               "goal": "Review the sample.",
               "historyPending": false,
               "id": "00000000-0000-4000-8000-000000000032",
