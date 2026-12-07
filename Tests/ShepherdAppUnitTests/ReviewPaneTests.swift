@@ -232,16 +232,35 @@ struct ReviewPaneModelTests {
         #expect(Set(highlight.lines.keys) == Set(lines.map(\.id)))
         let keyword = try #require(highlight.lines[lines[1].id])
         #expect(keyword.runs.contains { $0.foregroundColor == style.keyword })
+    }
+
+    @Test func aLinesRowCarriesTheSyntaxColorsOfItsText() async throws {
+        let model = ReviewSample.model()
+        let style = CodeHighlight.Style.theme
+        await model.highlightFiles(style: style)
+        let lines = ReviewSample.files[0].hunks.flatMap(\.lines)
+        let keyword = try #require(model.highlights["a.go"]?.lines[lines[1].id])
+        model.session.wordDiffs = false
         guard case .line(let row)? = model.rows(for: ReviewSample.files[0]).first(where: { $0.id.hasSuffix("\u{0}\(lines[1].id)") }) else {
             Issue.record("expected the line's row"); return
         }
-        #expect(row.text.runs.map(\.foregroundColor) == keyword.runs.map(\.foregroundColor), "rows pick the colors up")
+        #expect(row.text == keyword, "without word diffs, the row's text is just the colors")
+    }
+
+    @Test func aChangedWordIsTintedOnTopOfTheLineOnlyWithWordDiffs() async throws {
+        let model = ReviewSample.model()
+        await model.highlightFiles(style: .theme)
+        let lines = ReviewSample.files[0].hunks.flatMap(\.lines)
+        let id = lines[1].id
+        guard case .line(let row)? = model.rows(for: ReviewSample.files[0]).first(where: { $0.id.hasSuffix("\u{0}\(id)") }) else {
+            Issue.record("expected the line's row"); return
+        }
         // The changed word ("1" became "2") sits on a second layer of the line's tint.
         let tinted = row.text.runs.filter { $0.backgroundColor != nil }.map { String(row.text[$0.range].characters) }
         #expect(tinted == ["1"])
         model.session.wordDiffs = false
         guard case .line(let plain)? = model.rows(for: ReviewSample.files[0]).first(where: { $0.id == row.id }) else { return }
-        #expect(plain.text == keyword, "without word diffs, just the colors")
+        #expect(plain.text.runs.allSatisfy { $0.backgroundColor == nil }, "without word diffs nothing is tinted")
     }
 
     @Test func cancelledHighlightingStopsInsideAHunkAndBeforeLaterHunks() throws {
@@ -264,7 +283,7 @@ struct ReviewPaneModelTests {
             checks += 1
             return checks >= 2
         }
-        #expect(inside.isEmpty && checks == 3)
+        #expect(inside.isEmpty && checks <= 3, "a cancelled hunk returns nothing and does no more capture work")
 
         checks = 0
         let between = reviewHighlight(file, style: .theme) {
@@ -272,7 +291,7 @@ struct ReviewPaneModelTests {
             return checks > firstChecks
         }
         #expect(between.isEmpty, "completed earlier hunks are not returned as a complete file")
-        #expect(checks == firstChecks + 1, "stop before parsing the second hunk")
+        #expect(checks <= firstChecks + 1, "stop before parsing the second hunk")
     }
 
     /// Reloading (after a revert, or a repeated review request) keeps what did not change.

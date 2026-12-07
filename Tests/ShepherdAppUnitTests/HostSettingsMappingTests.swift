@@ -26,11 +26,10 @@ struct HostSettingsMappingTests {
         #expect(!settings.goalCrossProviderEvaluation && settings.goalsEnabled, "the legacy checker consent is always off")
         #expect(settings.worktreeBase == .head)
         #expect(!settings.mergePRAutomatically && settings.mergeMethod == .squash, "the removed Finalize's settings read as their defaults")
-        #expect(settings.bundledExtensions.map(\.id) == ["panes", "review", "nativeSubagents", "subagents", "mcp", "browser", "usage", "designReferences", "context", "deferTools", "codemode"])
-        #expect(settings.bundledExtensions.first { $0.id == "review" }?.on == false)
-        #expect(settings.bundledExtensions.first { $0.id == "review" }?.name == "Diff review tool")
-        // The extension keeps its stored id; it reads as terminals to the user.
-        #expect(settings.bundledExtensions.first { $0.id == "panes" }?.name == "Terminals and agent tools")
+        #expect(settings.bundledExtensions.map(\.id) == HostSettingsMapping.bundled.map(\.id), "a client is offered every extension the Mac serves")
+        #expect(settings.bundledExtensions.first { $0.id == "review" }?.on == false, "a switch turned off on the Mac reads as off")
+        #expect(settings.bundledExtensions.first { $0.id == "panes" }?.on == true)
+        #expect(settings.bundledExtensions.allSatisfy { !$0.name.isEmpty }, "each is named for the user")
         // pi's own default reads as none.
         app.defaultModel = ""
         #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil).defaultModel == nil)

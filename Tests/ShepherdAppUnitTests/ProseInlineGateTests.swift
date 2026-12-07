@@ -59,7 +59,9 @@ struct ProseInlineGateTests {
         let gate = ProseInlineGate()
         let first: [NativeMarkdownBlock] = [.paragraph("Short \(UUID())")]
         #expect(gate.blocks(for: first) {}.blocks == first, "small prose draws at once")
-        for kib in [16, 64, 256] {
+        // Just past where parsing leaves the main actor, then twice and three times that: the gate's behavior is the same at any size above it.
+        let over = NativeThreadStore.offMainProseBytes / 1024 + 2
+        for kib in [over, over * 2, over * 3] {
             let grown: [NativeMarkdownBlock] = [.paragraph(paragraph(kib, UUID().uuidString)), .table(NativeMarkdownTable(
                 alignments: [.none], header: ["`a`"], rows: [["**b**"]], source: ""))]
             await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
