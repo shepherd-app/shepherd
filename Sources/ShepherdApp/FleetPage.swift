@@ -5,7 +5,7 @@ import ShepherdRemote
 import ShepherdUI
 
 // The Fleet page (FleetA): the Macs paired with this one as cards, with their room, CPU, memory,
-// power, readiness and agents, a Send work here choice each, and the Dispatches log. Plain values
+// power, readiness and agents, and a Send work here choice each. Plain values
 // in (`FleetPage`, from `FleetPagePresentation`); what a button does is the caller's.
 
 /// What the page's controls do.
@@ -54,7 +54,7 @@ extension FleetTone {
     }
 }
 
-/// The page: the header, then the Macs tab (the Auto line, a list of Macs beside the chosen one's detail, and the Recent work log) or the Check tab.
+/// The page: the header, then the Macs tab (the Auto line, a list of Macs beside the chosen one's detail) or the Check tab.
 struct FleetPageContent: View {
     let page: FleetPage
     let layout: FleetMacsLayout
@@ -87,7 +87,7 @@ struct FleetPageContent: View {
     }
 
     /// A Mac alone in its fleet has no list to choose from: the page invites the others.
-    private var alone: Bool { page.cards.count <= 1 && page.dispatches.isEmpty && page.attention.isEmpty }
+    private var alone: Bool { page.cards.count <= 1 && page.attention.isEmpty }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -129,7 +129,6 @@ struct FleetPageContent: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
-                if !page.dispatches.isEmpty { FleetDispatchesCard(rows: page.dispatches) }
             }
             .padding(.top, SH.Space.s)
             .padding(.bottom, SH.Space.xxl)
@@ -555,98 +554,6 @@ struct FleetWeightPicker: View {
     var body: some View {
         SHLiftSegments(label, selection: Binding(get: { selection }, set: choose),
                        segments: FleetSendWeight.allCases.map { SHLiftSegment($0, $0.title) }, style: .choice)
-    }
-}
-
-// MARK: Dispatches
-
-/// The Recent work log (FleetA): one line per thread started on a Mac, newest first, with where it went and why.
-struct FleetDispatchesCard: View {
-    let rows: [FleetDispatchRow]
-
-    var body: some View {
-        let sh = Color.sh
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Recent work")
-                .font(.sh(.headline))
-                .foregroundStyle(sh.textPrimary)
-                .padding(.vertical, SH.Space.l)
-                .padding(.horizontal, SH.Space.xl)
-                .accessibilityAddTraits(.isHeader)
-            SHHairline()
-            if rows.isEmpty {
-                Text("Nothing yet. When a thread starts work on another Mac, it shows here with why it went there.")
-                    .font(.sh(.ui, weight: .regular))
-                    .foregroundStyle(sh.textTertiary)
-                    .padding(.vertical, SH.Space.xl)
-                    .padding(.horizontal, SH.Space.xl)
-            } else {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(rows) { row in
-                        FleetDispatchRowView(row: row).equatable()
-                        if row.id != rows.last?.id { SHHairline() }
-                    }
-                }
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .shCard(radius: SH.Radius.xl, fill: sh.bgRaised, line: sh.lineStrong, lift: true)
-    }
-}
-
-/// One dispatch: its title and sender, an arrow and the Mac, why, its state and its age.
-struct FleetDispatchRowView: View, Equatable {
-    let row: FleetDispatchRow
-
-    nonisolated static func == (a: FleetDispatchRowView, b: FleetDispatchRowView) -> Bool { a.row == b.row }
-
-    var body: some View {
-        let sh = Color.sh
-        HStack(spacing: SH.Space.l) {
-            VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                Text(row.title).font(.sh(.ui, weight: .medium)).foregroundStyle(sh.textPrimary).lineLimit(1)
-                Text(row.sentBy).font(.sh(.caption, weight: .regular)).foregroundStyle(sh.textTertiary).lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "arrow.right")
-                .font(.sh(.caption, weight: .regular))
-                .foregroundStyle(sh.textTertiary)
-                .accessibilityHidden(true)
-            FleetHostTag(name: row.host)
-                .frame(width: AppLayout.fleetDispatchHostWidth, alignment: .leading)
-            Text(row.reason)
-                .font(.sh(.ui, weight: .regular))
-                .foregroundStyle(sh.textSecondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(width: AppLayout.fleetDispatchReasonWidth, alignment: .leading)
-            FleetDispatchStatePill(text: row.state, tone: row.tone)
-                .frame(width: AppLayout.fleetDispatchStateWidth, alignment: .trailing)
-            Text(row.age)
-                .font(.sh(.micro, weight: .regular))
-                .foregroundStyle(sh.textTertiary)
-                .frame(width: AppLayout.fleetDispatchAgeWidth, alignment: .trailing)
-        }
-        .padding(.vertical, SH.Space.m)
-        .padding(.horizontal, SH.Space.xl)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(row.accessibilityLabel)
-    }
-}
-
-struct FleetDispatchStatePill: View {
-    let text: String
-    let tone: FleetTone
-
-    var body: some View {
-        let sh = Color.sh
-        switch tone {
-        case .active: FleetPill(text: text, dot: sh.running, text: sh.running, fill: sh.runningTint)
-        case .good: FleetPill(text: text, dot: sh.done, text: sh.done, fill: sh.doneTint)
-        case .bad: FleetPill(text: text, dot: sh.failed, text: sh.failed, fill: sh.failedTint)
-        case .warn: FleetPill(text: text, dot: sh.lantern, text: sh.lanternText, fill: sh.lanternTint)
-        case .primary, .secondary, .tertiary: FleetPill(text: text, dot: sh.textTertiary, text: sh.textTertiary, fill: sh.bgSelected)
-        }
     }
 }
 

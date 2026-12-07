@@ -83,12 +83,7 @@ struct FleetScreen: View {
                             fleet.choose(weight, for: id, store.hosts)
                         }
                     }
-                    if tab == .check, serves {
-                        EmptyView()
-                    } else if serves {
-                        SettingsCaption(wide ? "Recent work today" : "Recent work", tone: wide ? .loud : .quiet)
-                        FleetDispatchesCard()
-                    } else {
+                    if !serves {
                         SettingsFootnote("Room and readings show for a Mac on the latest Shepherd. Update it to see them.")
                     }
                 }

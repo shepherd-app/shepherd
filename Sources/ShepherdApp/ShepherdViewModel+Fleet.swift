@@ -109,7 +109,7 @@ extension ShepherdViewModel {
     }
 
     /// Delete on a sidebar row that has no thread yet: stops one that hasn't started, and removes one that failed (hidden on this Mac only, as the host
-    /// keeps its record for the Recent work log). What no longer exists is forgotten with it.
+    /// keeps its record). What no longer exists is forgotten with it.
     func deleteDispatch(_ id: UUID) {
         let records = fleetPage.sidebarFleet.records
         guard let record = records.first(where: { $0.id == id }) else { return }

@@ -35,7 +35,7 @@ enum SettingsSearch {
                "Deleting a worktree agent", "Close threads when their pull request merges", "Worktree"],
         .apps: ["Run", "Stop", "Restart", "Output", "Command", "Folder", "Quick action", "Agents can start it"],
         .fleet: ["Macs", "Add a Mac", "Phones and tablets", "Add a device",
-                 "Threads can send work to other Macs", "Recent work", "Room"],
+                 "Threads can send work to other Macs", "Room"],
         .advanced: ["Share diagnostics"],
         .experiments: ["Suggested instructions", "Goals", "Projects", "Design tool",
                        "Computer use", "Automations", "Waiting for you", "Learn from",

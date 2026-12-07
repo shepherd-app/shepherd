@@ -63,11 +63,6 @@ struct FleetDispatchPresentationTests {
         let gone = try card(asking: UUID(uuidString: "00000000-0000-0000-0000-0000000000F9")!)
         #expect(gone.host == "a Mac that left" && gone.detail.hasPrefix("A Mac that left lacks"))
         #expect(!gone.detail.contains("00000000"))
-
-        var record = Self.record(.failed, target: nil, host: nil, kind: .userThread, parent: nil)
-        record.requestedHost = P.mini.uuidString
-        let row = FleetPagePresentation.dispatchRow(record, now: Date(timeIntervalSince1970: 100), macs: P.snapshot().macNames)
-        #expect(row.host == "Mac mini")
     }
 
     @Test func aCompactLineKeepsEveryButtonTheCardHad() throws {

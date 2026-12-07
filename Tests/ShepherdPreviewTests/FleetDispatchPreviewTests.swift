@@ -120,15 +120,7 @@ struct FleetDispatchPreviewTests {
         try await Preview.render("fleet-dispatch-provider-error", size: CGSize(width: 1000, height: 820), ready: { fixture.store.ready }) {
             fixture.thread(title: Self.senderTitle).environment(\.fleetThread, surface)
         }
-        var snapshot = P.snapshot
-        snapshot.dispatches = [record]
-        let page = FleetPagePresentation.make(snapshot: snapshot, weight: { _ in .normal })
-        #expect(page.dispatches.first?.reason.contains("Request timed out.") == true)
-        try await Preview.render("fleet-dispatch-log-provider-error", size: CGSize(width: 760, height: 260)) {
-            FleetDispatchesCard(rows: page.dispatches)
-                .padding(SH.Space.xxl)
-                .background(Color.sh.bgWindow)
-        }
+        let snapshot = P.snapshot
         let source = SidebarSource(local: ShepherdState(), localFleetID: P.here, fleet: SidebarFleet(records: [record], macs: snapshot.macNames))
         let row = try #require(SidebarDerivation.dispatchRows(source, threads: []).first?.row)
         #expect(row.subtitle?.text == "mini, model request failed")
