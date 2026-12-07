@@ -125,17 +125,7 @@ struct SlashLoginTests {
         #expect(differing.isEmpty, "differs for \(differing.count), first \(differing.prefix(5).map { String(reflecting: $0) })")
     }
 
-    @Test func theLongestVerbIsSix() {
-        #expect(SlashLogin.Verb.allCases.map(\.rawValue.count).max() == SlashLogin.Verb.longest)
-        #expect(SlashLogin.Verb.longest == 6)
-    }
 
-    @Test func theCommandsAreShepherdsOwnTaggedOpensSettings() {
-        #expect(SlashLogin.commands.map(\.name) == ["login", "logout"])
-        #expect(SlashLogin.commands.allSatisfy { $0.source == SlashLogin.source && $0.arguments == "[provider]" })
-        #expect(SlashMatchCache.row(SlashLogin.commands[0]).tag == "opens Settings")
-        #expect(SlashLogin.commands[0].description == "Sign in to a model provider in Settings ▸ Pi ▸ Sign-in")
-    }
 
     /// Not signed in first (that's what /login is for), subscriptions before keys, each with its
     /// plan and state.

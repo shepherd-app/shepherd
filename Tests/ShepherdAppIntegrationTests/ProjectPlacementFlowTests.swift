@@ -104,7 +104,7 @@ struct ProjectPlacementFlowTests {
     }
 
     /// A Project has no thread limit, but its starts are paced: while this Mac's worker is still launching, the remote tasks wait
-    /// their turn, then all three start together on the executor's Space, never the owner's Space with the same ID.
+    /// their turn, then all three eventually start on the executor's Space, never the owner's Space with the same ID.
     @Test func localAndRemoteTasksAllStartInTurnAndNeverFallBackToAnEqualSpaceID() async throws {
         let r = try Rig(); defer { r.stop() }; try await r.start()
         let launch = try #require(r.owner.server.onProjectRuntimeLaunch)

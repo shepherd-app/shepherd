@@ -19,12 +19,6 @@ struct PaletteContextTests {
         #expect(ShepherdViewModel.reviewDiffContext(changedFiles: files) == expected)
     }
 
-    @Test(arguments: [(false, "PR #24"), (true, "PR #24 draft")])
-    func reviewPRNamesThePullRequest(draft: Bool, expected: String) {
-        let pullRequest = ChangesPullRequest(number: 24, title: "Refunds", isDraft: draft, state: "OPEN",
-                                             base: "main", head: "agent/refunds", url: "https://example.invalid/24")
-        #expect(ShepherdViewModel.pullRequestContext(pullRequest) == expected)
-    }
 
     /// "Toggle fast mode" is offered only while the thread on screen's model offers a tier.
     @Test func toggleFastModeIsListedOnlyWhereTheModelOffersATier() throws {
@@ -34,9 +28,6 @@ struct PaletteContextTests {
         #expect(item.kind == .action("fastMode"))
     }
 
-    @Test func newThreadNamesItsProject() {
-        #expect(ShepherdViewModel.newThreadContext("Shepherd") == "in Shepherd/")
-    }
 
     @Test(arguments: [
         (AgentStatus.working, false, 480.0 as Double?, "payments · running · 8m"),

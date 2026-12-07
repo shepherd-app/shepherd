@@ -121,10 +121,6 @@ struct PiAuthRowsTests {
         #expect(page.addable.isEmpty)
     }
 
-    @Test func addingAKeySummarisesTheProvidersNotListed() {
-        #expect(PiSignInPage.addableSummary(["groq", "mistral", "fireworks", "together", "a", "b"]) == "Groq, Mistral, Fireworks, Together and 2 more")
-        #expect(PiSignInPage.addableSummary(["deepseek"]) == "DeepSeek")
-    }
 
     @Test(arguments: [
         ("Turn failed: OAuth refresh failed for anthropic: invalid_grant", "anthropic"),

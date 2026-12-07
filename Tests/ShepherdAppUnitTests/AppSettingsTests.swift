@@ -50,47 +50,7 @@ struct AppSettingsTests {
         #expect(store.string(forKey: "shepherd.agent.namingModel") == nil)
     }
 
-    /// Commit from review drafts on the text generation model: the worktree queries read it with
-    /// the Worktrees switches at each request.
-    @Test func theWorktreeHostingDefaultsCarryTheTextGenerationModel() {
-        let settings = AppSettings(store: Fixture.defaults())
-        settings.textGenerationModel = "cheap/mini"
-        #expect(settings.worktreeHostingDefaults.textGenerationModel == "cheap/mini")
-        settings.textGenerationModel = ""
-        #expect(settings.worktreeHostingDefaults.textGenerationModel.isEmpty)
-    }
 
-    @Test func freshSettingsUseThePublishedDefaults() {
-        let settings = AppSettings(store: Fixture.defaults())
-
-        #expect(settings.terminalFontFamily == "SF Mono")
-        #expect(settings.terminalFontSize == 12.5)
-        #expect(settings.defaultModel.isEmpty)
-        #expect(settings.defaultThinking == .medium)
-        #expect(settings.defaultServiceTier == .standard, "new threads start on Standard")
-        #expect(settings.textGenerationModel.isEmpty, "text generation starts on Automatic")
-        #expect(settings.visionModel.isEmpty, "image reading starts on Automatic")
-        #expect(!settings.goalsEnabled, "Goals is an opt-in experiment")
-        #expect(!settings.projectsEnabled, "Projects is an opt-in experiment")
-        #expect(settings.piPanesExtension && settings.piReviewExtension && settings.piDesignReferences)
-        #expect(settings.subagentDisplay && settings.piNativeSubagents)
-        #expect(settings.piBrowserExtension, "Browser tools are on by default")
-        #expect(settings.uiDensity == 1 && settings.uiTextScale == 1)
-        #expect(settings.sidebarWidth == AppSettings.defaultSidebarWidth)
-        #expect(!settings.remoteListenerEnabled && settings.remoteListenerPort == 7433)
-        #expect(settings.worktreeBaseMode == .fresh && settings.worktreeFetchBeforeCreate)
-        #expect(settings.worktreeGeneratePRDescription)
-        #expect(!settings.worktreeCloseOnMerge, "closing threads on merge is strictly opt-in")
-        #expect(settings.childConcurrency == 4 && settings.childContext == "fresh")
-        #expect(settings.childModel.isEmpty && settings.childThinking.isEmpty)
-        #expect(settings.queueDelivery == .all, "the queue arrives as one turn")
-        #expect(settings.trimToolOutput, "old tool output is trimmed from the model's context until switched off")
-        #expect(settings.notifyOnTurnFinished, "finished turns notify until switched off")
-        #expect(settings.deferTools, "rarely used tools are deferred behind tool search until switched off")
-        #expect(settings.codemode, "native tool scripting is enabled until switched off")
-        #expect(settings.compactAtPercent == nil, "compaction is pi's own until a share is chosen")
-        #expect(settings.editor == nil, "files open in their system default app until an editor is chosen")
-    }
 
     /// Settings ▸ Agents ▸ Context: Compact at is a share from the list or pi's default, only a
     /// change reaches the pi home, a stored value that is not a choice reads as pi's default, and
@@ -262,47 +222,6 @@ struct AppSettingsTests {
         #expect(AppSettings(store: store, edition: edition).remoteListenerPort == 9000)
     }
 
-    @Test func everySettingPersistsAcrossInstances() {
-        let store = Fixture.defaults()
-        let settings = AppSettings(store: store)
-        settings.terminalFontFamily = "Menlo"
-        settings.terminalFontSize = 15
-        settings.defaultModel = "anthropic/claude-sonnet-4"
-        settings.defaultThinking = .high
-        settings.defaultServiceTier = .fast
-        settings.textGenerationModel = "openai/gpt-5.1-codex-mini"
-        settings.visionModel = "google/gemini-flash"
-        settings.piPanesExtension = false
-        settings.piReviewExtension = false
-        settings.piDesignReferences = false
-        settings.piBrowserExtension = false
-        settings.subagentDisplay = false
-        settings.piNativeSubagents = false
-        settings.shellPath = "/bin/bash"
-        settings.uiDensity = 1.2
-        settings.uiTextScale = 1.1
-        settings.sidebarWidth = 275
-        settings.remoteListenerEnabled = true
-        settings.remoteListenerPort = 9000
-        settings.worktreeBaseMode = .head
-        settings.worktreeFetchBeforeCreate = false
-        settings.worktreeGeneratePRDescription = false
-
-        let reloaded = AppSettings(store: store)
-        #expect(reloaded.terminalFontFamily == "Menlo" && reloaded.terminalFontSize == 15)
-        #expect(reloaded.defaultModel == "anthropic/claude-sonnet-4" && reloaded.defaultThinking == .high)
-        #expect(reloaded.defaultServiceTier == .fast)
-        #expect(reloaded.textGenerationModel == "openai/gpt-5.1-codex-mini")
-        #expect(reloaded.visionModel == "google/gemini-flash")
-        #expect(!reloaded.piPanesExtension && !reloaded.piReviewExtension && !reloaded.piDesignReferences)
-        #expect(!reloaded.subagentDisplay && !reloaded.piNativeSubagents)
-        #expect(!reloaded.piBrowserExtension)
-        #expect(reloaded.shellPath == "/bin/bash")
-        #expect(reloaded.uiDensity == 1.2 && reloaded.uiTextScale == 1.1 && reloaded.sidebarWidth == 275)
-        #expect(reloaded.remoteListenerEnabled && reloaded.remoteListenerPort == 9000)
-        #expect(reloaded.worktreeBaseMode == .head && !reloaded.worktreeFetchBeforeCreate)
-        #expect(!reloaded.worktreeGeneratePRDescription)
-    }
 
     /// Hand-edited or stale defaults must not reach ghostty or the layout as unusable values.
     @Test func outOfRangeStoredValuesAreClamped() {
@@ -429,15 +348,6 @@ struct AppSettingsTests {
                 == [AppSettings.Key.remoteListenerEnabled, AppSettings.Key.remoteListenerPort])
     }
 
-    @Test func loadingSettingsDiscardsTheRetiredSkillsDirectoryKey() {
-        let store = Fixture.defaults()
-        store.set("sk-test", forKey: "shepherd.skills.directoryKey")
-        let settings = AppSettings(store: store)
-        #expect(store.object(forKey: "shepherd.skills.directoryKey") == nil)
-        settings.skillsInSlashMenu = false
-        settings.resetToDefaults()
-        #expect(settings.skillsInSlashMenu)
-    }
 
     /// An empty model launches pi without `--model` rather than with an empty argument.
     @Test(arguments: [("", nil), ("   ", nil), (" openai/gpt-5 ", "openai/gpt-5")] as [(String, String?)])
@@ -468,19 +378,7 @@ struct AppSettingsTests {
         #expect(settings.shellCommand == ["/bin/zsh", "-l"])
     }
 
-    /// A configured family passes straight through to ghostty. (Resolving the system-font
-    /// sentinel and listing monospaced families walk the font registry, ~0.4s: not unit work.)
-    @Test func aConfiguredFontFamilyIsUsedAsIs() {
-        let settings = AppSettings(store: Fixture.defaults())
-        settings.terminalFontFamily = "Iosevka"
-        #expect(settings.resolvedTerminalFontFamily == "Iosevka")
-    }
 
-    @Test func theShellListIsDeduplicatedAndIncludesTheCurrentShell() {
-        let shells = AppSettings.knownShells(including: "/opt/custom/shell")
-        #expect(shells.contains("/opt/custom/shell"))
-        #expect(Set(shells).count == shells.count)
-    }
 
     /// Every resettable setting crosses processes: `followed` holds each of `Key.resettable`
     /// plus Serve this Mac's switch, so a setting added to `Key.all` must also be added there

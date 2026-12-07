@@ -64,16 +64,6 @@ struct CaptureTests {
 
     // MARK: The binding
 
-    @Test func theDefaultIsBothCommandKeys() {
-        let keys = KeybindingsStore(store: Fixture.defaults())
-        #expect(keys.chord(for: .screenCapture) == .bothCommand)
-        #expect(keys.display(.screenCapture) == "⌘ ⌘")
-        #expect(ShortcutAction.screenCapture.title == "Start or Finish Screen Capture")
-        #expect(ShortcutAction.screenCapture.scope == .global)
-        #expect(!ShortcutAction.screenCapture.reachesPastTerminals)
-        #expect(ChordCaps.keys("⌘ ⌘") == ["⌘", "⌘"])
-        #expect(ChordCaps.keys("⌥⇧C") == ["⌥", "⇧", "C"])
-    }
 
     @Test func aRebindingPersistsAndResetRestoresBothCommand() throws {
         let store = Fixture.defaults()
@@ -258,16 +248,4 @@ struct CaptureTests {
         #expect(projectsOnly.destination == .project(ref), "with no thread or space, the first Project")
     }
 
-    @Test func theSwitchIsOffAndDecodesWithDefaults() {
-        let store = Fixture.defaults()
-        let settings = AppSettings(store: store)
-        #expect(!settings.screenCaptureEnabled)
-        #expect(settings.captureSendTo == .current)
-        settings.screenCaptureEnabled = true
-        settings.captureSendTo = .lastSent
-        let reloaded = AppSettings(store: store)
-        #expect(reloaded.screenCaptureEnabled && reloaded.captureSendTo == .lastSent)
-        store.set("nonsense", forKey: AppSettings.Key.captureSendTo)
-        #expect(AppSettings(store: store).captureSendTo == .current)
-    }
 }

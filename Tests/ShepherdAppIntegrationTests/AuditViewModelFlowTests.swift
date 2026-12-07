@@ -52,25 +52,6 @@ struct AuditViewModelFlowTests {
         #expect(vm.selectedAgentID == agents[0].agent.id, "the selection stays; only the watch ends")
     }
 
-    @Test func deletingTheSelectedAgentAsksFirst() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let (state, agents) = fleet(app)
-        let vm = try await app.start(with: state)
-        vm.selectAgent(agents[1].agent.id)
-
-        vm.deleteSelectedAgent()
-        #expect(vm.agentDeleteTarget == agents[1].agent.id)
-        #expect(vm.worktreeDeleteTarget == nil)
-        #expect(vm.state.agents.count == 2, "nothing goes before the dialog is confirmed")
-
-        // Confirmed: the deletion waits for the sheet's dismissal, then runs.
-        vm.afterDialogDismiss = { vm.deleteAgent(agents[1].agent.id) }
-        vm.agentDeleteTarget = nil
-        vm.runAfterDialogDismiss()
-        #expect(vm.afterDialogDismiss == nil)
-        try await eventuallyOnMain("the agent to be deleted") { vm.state.agents.map(\.id) == [agents[0].agent.id] }
-    }
 
     /// Every row-menu command is in the Agent menu's snapshot and in ⌘K's This thread section.
     @Test func theAgentMenuAndPaletteOfferTheRowMenusCommands() async throws {

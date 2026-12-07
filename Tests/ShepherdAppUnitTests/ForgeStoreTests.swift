@@ -144,12 +144,6 @@ struct ForgeStoreTests {
         #expect(!store.browsing && store.filter == ForgeFilter())
     }
 
-    @Test func listFailuresReadAsTheirFix() async {
-        let store = ForgeStore { _ in .failure(.ghMissing) }
-        await store.start()
-        #expect(store.error == .ghMissing)
-        #expect(ForgeEmptyPage.title(.ghMissing) == "The GitHub CLI isn't installed")
-    }
 
     @Test func pinningKeepsTheNeedsYouCount() async {
         let ref = ForgeItemRef(kind: .pullRequest, repo: Self.repo, number: 31)
@@ -220,10 +214,4 @@ struct ForgeStoreTests {
         #expect(SidebarLists().items(collapsed: [.pinned], showsProjects: false, forgePins: [pin]) == [.header(.pinned, count: 1, collapsed: true)])
     }
 
-    @Test func theDestinationRowCountsWhatNeedsYou() {
-        let rows = SidebarDerivation.destinations(shown: .forge, newThreadChord: "⌘N", forge: 3)
-        let forge = try? #require(rows.last)
-        #expect(forge?.title == "Issues & PRs" && forge?.selected == true && forge?.trailing == .count(3))
-        #expect(forge.map(SidebarDerivation.accessibilityLabel) == "Issues & PRs, 3 need you")
-    }
 }

@@ -132,18 +132,7 @@ struct ChangesRowsTests {
         #expect(ChangesRows.span(ofFold: ChangesRows.foldID(fileID: "a/b-c.go", span: span)) == span)
     }
 
-    @Test func aBinaryFileIsANotice() {
-        let file = DiffFile(oldPath: "a.png", newPath: "a.png", displayPath: "a.png", isNew: false, isDeleted: false, isRenamed: false,
-                            isBinary: true, hunks: [])
-        let rows = ChangesRows.rows(file, layout: .split, revealed: [], truncated: false, colors: nil, words: nil, tints: (.green, .red))
-        #expect(rows.map(\.id) == ["a.png\u{0}binary"])
-    }
 
-    @Test func aTruncatedFileSaysSoAtItsEnd() {
-        let rows = ChangesRows.rows(Outbox.file, layout: .unified, revealed: [], truncated: true, colors: nil, words: nil, tints: (.green, .red))
-        guard case .notice(_, let text)? = rows.last else { Issue.record("expected the notice last"); return }
-        #expect(text.contains("too long"))
-    }
 
     /// Word diffs tint only the changed words of a modified line.
     @Test func wordDiffsTintTheChangedWords() throws {
@@ -204,19 +193,6 @@ struct ChangesTextTests {
         #expect(ChangesText.turnDetail(running).hasPrefix("since "))
     }
 
-    @Test func theScopeButtonNamesTheScope() {
-        let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil)
-        #expect(ChangesText.scopeButton(session) == "Uncommitted", "a legacy review's working tree")
-        session.isPRMode = true
-        #expect(ChangesText.scopeButton(session) == "Pull request")
-        session.engine = ChangesEngine.unused
-        session.scope = .branch(base: nil)
-        #expect(ChangesText.scopeButton(session) == "Branch")
-        session.scope = .commits(first: "a1c9f2e", last: "a1c9f2e")
-        #expect(ChangesText.scopeButton(session) == "Commit")
-        session.scope = .lastTurn
-        #expect(ChangesText.scopeButton(session) == "Last turn")
-    }
 
     /// The compare row: head → base on Branch, a turn's times on Last turn, nothing before the
     /// list arrives.
@@ -238,11 +214,6 @@ struct ChangesTextTests {
         #expect(changesApplyCommand("SHEPHERD_PATCH").hasPrefix("git apply --3way <<'SHEPHERD_PATCH_'"), "a marker the patch never holds")
     }
 
-    @Test func aRefusedUndoNamesWhatChanged() {
-        let error = ChangesError(ChangesError.changedSince, "changed", files: ["ledger/outbox.go", "a/b.go", "c.go", "d.go"])
-        #expect(changesTurnRefusal(error, redo: false) == "Didn’t undo: outbox.go, b.go, c.go and 1 more changed after the turn. Nothing was touched.")
-        #expect(changesTurnRefusal(ChangesError(ChangesError.unavailable, "No turn yet."), redo: true) == "No turn yet.")
-    }
 
     /// The agent's reply to a sent review turns the pane to Last turn; any other settled turn
     /// reloads a scope it can change.

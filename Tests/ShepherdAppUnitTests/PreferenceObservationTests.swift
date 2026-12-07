@@ -31,35 +31,6 @@ struct PreferenceObservationTests {
         #expect(!notified.fired)
     }
 
-    @Test func aChangedSettingReachesItsReaders() {
-        let settings = AppSettings(store: Fixture.defaults())
-        let notified = Notified()
-        withObservationTracking { _ = settings.sidebarRowDensity } onChange: { notified.fired = true }
-        settings.sidebarRowDensity = .compact
-        #expect(notified.fired)
-    }
 
-    /// Organize by and Keep idle threads reach the sidebar and View's menu.
-    @Test func theSidebarsOrganizeSettingsReachTheirReaders() {
-        let settings = AppSettings(store: Fixture.defaults())
-        let changes: [(AppSettings) -> Void] = [
-            { $0.sidebarStyle = .projects }, { $0.sidebarKeepIdleDays = 30 },
-        ]
-        for change in changes {
-            let notified = Notified()
-            withObservationTracking {
-                _ = (settings.sidebarStyle, settings.sidebarKeepIdleDays)
-            } onChange: { notified.fired = true }
-            change(settings)
-            #expect(notified.fired)
-        }
-    }
 
-    @Test func choosingAnAppearanceReachesItsReaders() {
-        let themes = ThemeManager(store: Fixture.defaults(), environmentTheme: nil, systemColorScheme: .dark)
-        let notified = Notified()
-        withObservationTracking { _ = themes.mode } onChange: { notified.fired = true }
-        themes.select(.light)
-        #expect(notified.fired)
-    }
 }

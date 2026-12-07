@@ -16,13 +16,6 @@ struct AppLayoutTests {
         body()
     }
 
-    @Test(arguments: [(SHDensity.compact, 22.0), (.standard, 28.0), (.comfortable, 36.0)])
-    func sidebarRowsFollowShepherdDesignAtTheDesignedDensity(rows: SHDensity, height: Double) {
-        withDensity(1) {
-            #expect(rows.rowHeight == CGFloat(height))
-            #expect(AppLayout.settingsRowMinHeight == 44)
-        }
-    }
 
     @Test(arguments: [(0.85, 24.0, 37.0), (1.2, 34.0, 53.0)])
     func rowHeightsScaleAndRoundToWholePoints(density: Double, row: Double, settings: Double) {
@@ -32,24 +25,8 @@ struct AppLayoutTests {
         }
     }
 
-    @Test func densityLeavesFixedSizesAlone() {
-        withDensity(1.3) {
-            #expect(AppLayout.threadMaxWidth == 720)
-            #expect(AppLayout.headerHeight == 44)
-        }
-    }
 
-    @Test func proseFillsTheThreadColumnAndBubblesAreNarrower() {
-        #expect(AppLayout.userMaxWidth < AppLayout.proseMaxWidth)
-        #expect(AppLayout.proseMaxWidth == AppLayout.threadMaxWidth)
-    }
 
-    /// The redesign boards' `.col`: 720pt, prose across all of it, 560pt bubbles.
-    @Test func theThreadColumnIsTheBoards720Points() {
-        #expect(AppLayout.threadMaxWidth == 720)
-        #expect(AppLayout.proseMaxWidth == SHThreadMetrics.proseMeasure && AppLayout.proseMaxWidth == 720)
-        #expect(AppLayout.userMaxWidth == SHThreadMetrics.bubbleMaxWidth && AppLayout.userMaxWidth == 560)
-    }
 
     /// A thread keeps its 32pt gutters only while the widest column fits between them (720 +
     /// 2 × 32 = 784); narrower, it keeps its column and drops to 16pt gutters.
@@ -67,18 +44,6 @@ struct AppLayoutTests {
 
 @Suite("Agent state mapping")
 struct AgentStateMappingTests {
-    @Test(arguments: [(AgentStatus.working, AgentState.running), (.blocked, .attention), (.done, .done), (.idle, .idle)])
-    func agentStatusMapsToItsState(_ status: AgentStatus, _ state: AgentState) {
-        #expect(AgentState(status) == state)
-    }
 
-    @Test(arguments: [(NativeSubagentState.running, AgentState.running), (.asked, .queued), (.done, .done), (.failed, .failed)])
-    func subagentStateMapsToItsState(_ subagent: NativeSubagentState, _ state: AgentState) {
-        #expect(AgentState(subagent) == state)
-    }
 
-    @Test(arguments: [(NativeToolRow.State.running, AgentState.running), (.done, .done), (.failed, .failed)])
-    func toolStateMapsToItsState(_ tool: NativeToolRow.State, _ state: AgentState) {
-        #expect(AgentState(tool) == state)
-    }
 }

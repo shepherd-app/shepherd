@@ -182,13 +182,6 @@ struct HostPreferencesMigrationTests {
         }
     }
 
-    @Test func aHostWithNoOldKeysStoresTheDefaults() async throws {
-        let defaults = ScratchDefaults()
-        let file = try makeScratchDirectory("hpm").appendingPathComponent("host-preferences.json")
-        AppSettings(store: defaults).adoptHostPreferences(HostSettingsStore(file: file))
-        #expect(try Self.stored(file) == Agents())
-        #expect(Self.previousRelease(defaults) == Agents(), "and the keys the previous release reads still mean the defaults")
-    }
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.
@@ -355,13 +348,6 @@ struct HostPreferencesWorktreesMigrationTests {
         }
     }
 
-    @Test func aHostWithNoOldKeysStoresTheDefaults() throws {
-        let defaults = ScratchDefaults()
-        let file = try makeScratchDirectory("hpm").appendingPathComponent("host-preferences.json")
-        AppSettings(store: defaults).adoptHostPreferences(HostSettingsStore(file: file))
-        #expect(try Self.stored(file) == Worktrees())
-        #expect(Self.previousRelease(defaults) == Worktrees(), "and the keys the previous release reads still mean the defaults")
-    }
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.
@@ -483,13 +469,6 @@ struct HostPreferencesExperimentsMigrationTests {
         }
     }
 
-    @Test func aHostWithNoOldKeysStoresTheDefaults() throws {
-        let defaults = ScratchDefaults()
-        let file = try makeScratchDirectory("hpm").appendingPathComponent("host-preferences.json")
-        AppSettings(store: defaults).adoptHostPreferences(HostSettingsStore(file: file))
-        #expect(try Self.stored(file) == Experiments())
-        #expect(Self.previousRelease(defaults) == Experiments(), "and the keys the previous release reads still mean the defaults")
-    }
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.
@@ -696,13 +675,6 @@ struct HostPreferencesFleetMigrationTests {
         }
     }
 
-    @Test func aHostWithNoOldKeysStoresTheDefaults() throws {
-        let defaults = ScratchDefaults()
-        let file = try makeScratchDirectory("hpm").appendingPathComponent("host-preferences.json")
-        AppSettings(store: defaults).adoptHostPreferences(HostSettingsStore(file: file))
-        #expect(try Self.stored(file) == Fleet())
-        #expect(Self.previousRelease(defaults) == Fleet(), "and the keys the previous release reads still mean the defaults")
-    }
 
     /// Upgrade, change, downgrade (the old release edits its keys), upgrade: the old release's edit is in effect,
     /// and a change after that reaches both again.

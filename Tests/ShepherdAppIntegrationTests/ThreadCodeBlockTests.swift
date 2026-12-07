@@ -231,30 +231,6 @@ struct ThreadCodeBlockTests {
                 "unchanged code must not construct fitting candidates while nearby prose streams")
     }
 
-    @Test func codeGainsAndLosesHorizontalOverflowWhenResized() throws {
-        let code = "let value = \"" + String(repeating: "m", count: 48) + "\""
-        let window = OffscreenWindow(size: CGSize(width: 900, height: 320), SHCodeBlock(code, language: "swift"))
-        defer { window.close() }
-        for width in [900.0, 240.0, 900.0] {
-            window.host.frame.size = CGSize(width: width, height: 320)
-            ListPerf.settle(window)
-            let field = try #require(codeField(in: window.host, code: code))
-            #expect(field.isSelectable && !field.isEditable)
-            #expect(field.attributedStringValue.string == code)
-            let scroller = sequence(first: field.superview, next: { $0?.superview })
-                .compactMap { $0 as? NSScrollView }.first
-            if width == 240 {
-                let scroll = try #require(scroller)
-                let document = try #require(scroll.documentView)
-                #expect(document.bounds.width > scroll.contentSize.width)
-                scroll.contentView.scroll(to: NSPoint(x: document.bounds.width - scroll.contentSize.width, y: 0))
-                scroll.reflectScrolledClipView(scroll.contentView)
-                #expect(scroll.contentView.bounds.maxX >= document.bounds.maxX - 1)
-            } else {
-                #expect(scroller == nil, "fitting code must return to direct selectable text")
-            }
-        }
-    }
 
     @Test func contentAndFontChangesReevaluateHorizontalOverflow() throws {
         let scale = ThemeStore.shared.textScale

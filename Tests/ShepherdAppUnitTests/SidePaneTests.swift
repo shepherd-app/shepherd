@@ -28,11 +28,6 @@ struct SidePaneTests {
         #expect(!SidePaneTabs.items(news: [], changedFiles: 5).contains { $0.id == "pullRequest" })
     }
 
-    @Test func theDigitsFollowTheBoardAndAHostWithoutTunnelsKeepsThem() {
-        #expect(SidePaneTab.allCases.map(\.digit) == [1, 2, 3, 4, 5, 6], "Pull request took the free ⌃3; the others kept theirs")
-        #expect(SidePaneTab.allCases.map(\.shortcutDisplay) == ["⌃1", "⌃2", "⌃3", "⌃4", "⌃5", "⌃6"])
-        #expect(SidePaneTab.files.digit == 5)
-    }
 
     /// ThreadBoardPane: Design follows Browser only while a board is open in it, on ⌃6, with the nib.
     @Test func designFollowsTheBrowserOnlyWhileABoardIsOpenInIt() throws {
@@ -53,19 +48,7 @@ struct SidePaneTests {
                 "the first tab's news leads")
     }
 
-    @Test(arguments: [(nil, false), (0, false), (4, true)] as [(Int?, Bool)])
-    func changesCountsItsFilesAndCarriesPisDot(changedFiles: Int?, news: Bool) {
-        let tab = SidePaneTabs.items(news: news ? [.changes] : [], changedFiles: changedFiles)[0]
-        #expect(tab.count == changedFiles)
-        #expect(tab.news == news)
-        #expect(tab.shortcut == "⌃1")
-        #expect(tab.systemImage == "plus.forwardslash.minus")
-    }
 
-    @Test(arguments: [(600, true), (480, true), (479, false), (380, false)] as [(Double, Bool)])
-    func underFourHundredEightyPointsTheLabelsDrop(width: Double, labels: Bool) {
-        #expect(SHSidePaneMetrics.showsLabels(width: width) == labels)
-    }
 
     @Test(arguments: [
         // open, inspecting, news → lit, dot

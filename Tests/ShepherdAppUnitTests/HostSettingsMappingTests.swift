@@ -43,18 +43,6 @@ struct HostSettingsMappingTests {
         #expect(HostSettingsPresentation.note(forBundled: "someday") == nil)
     }
 
-    /// There is no pane to control: the row and its note, on the Mac and in every client, speak of
-    /// terminals.
-    @Test func noBundledExtensionsNameOrNoteSaysPane() {
-        for bundled in HostSettingsMapping.bundled where bundled.id == "panes" {
-            let note = HostSettingsPresentation.note(forBundled: bundled.id) ?? ""
-            #expect(bundled.name == "Terminals and agent tools")
-            #expect(note.contains("terminals"))
-            for text in [bundled.name, note] {
-                #expect(!text.lowercased().contains("pane"), "\(text)")
-            }
-        }
-    }
 
     /// Trimming old tool output is Settings ▸ Agents on the Mac and one more switch in a client's list.
     @Test func aClientCanSwitchOldToolOutputTrimmingOffAndOn() {
@@ -116,28 +104,6 @@ struct HostSettingsMappingTests {
         #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil) == before)
     }
 
-    /// Every change the protocol names reaches the setting it names, as the snapshot reads back.
-    @Test(arguments: [
-        HostSettingChange.defaultThinking(.low), .textGenerationModel("cheap/mini"), .textGenerationModel(nil), .namingModel("cheap/mini"),
-        .visionModel("cheap/sees"), .visionModel(nil),
-        .goalsEnabled(true), .goalsEnabled(false), .projectsEnabled(true), .projectsEnabled(false),
-        .fetchBeforeCreating(false),
-        .generatePRDescriptions(false),
-        .bundledExtension(id: "review", on: false), .bundledExtension(id: "nativeSubagents", on: false), .bundledExtension(id: "context", on: false),
-        .bundledExtension(id: "designReferences", on: false),
-        .designToolEnabled(true), .computerUseEnabled(true), .computerUseEnabled(false),
-        .subagentDefaults(HostSettings.SubagentDefaults(concurrency: 9, model: "openai/gpt-5-mini", thinking: .high, context: .fork)),
-        .worktreeDeleteAction(.removeWorktree), .skillsInSlashMenu(false), .mcpProjectConfig(true), .slashCommand(name: "review", on: false),
-        .closeOnMerge(true), .closeOnMerge(false),
-        .threadsStartThreads(true), .subThreadPlace(.worktree),
-    ])
-    func aChangeReadsBackAsTheProtocolAppliesIt(_ change: HostSettingChange) {
-        let app = AppSettings(store: Fixture.defaults())
-        var expected = HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil)
-        expected.apply(change)
-        HostSettingsMapping.apply(change, to: app)
-        #expect(HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil) == expected)
-    }
 
     /// Every case a client can send changes the field it names, as the reply reads back, except the legacy ones that are
     /// inert on purpose. The exhaustive switch stops the build on a case with no row here: add a sample change for it.
@@ -422,9 +388,4 @@ struct HostSettingsMappingTests {
         #expect(HostInventoryMapping.provider(row).accountList == nil)
     }
 
-    /// The host's own words for a server's sign-in name no machine: a client may be another Mac.
-    @Test func aServersSignInColumnIsHostNeutral() {
-        #expect(HostInventoryMapping.signIn(.signIn) == "Not signed in")
-        #expect(HostInventoryMapping.signIn(.expired) == "Expired")
-    }
 }

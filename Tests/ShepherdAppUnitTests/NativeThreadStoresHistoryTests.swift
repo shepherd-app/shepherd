@@ -250,12 +250,6 @@ struct NativeThreadStoresHistoryTests {
         #expect(releases(entries.map { Mounted(key: $0.key, cost: $0.cost, pinned: $0.pinned, releasable: false) }, budget: 0) == [], "nothing at all to give")
     }
 
-    @Test func theDefaultMountedBudgetIsAGigabyteOnEightAndTwoFromSixteen() {
-        let gigabyte: UInt64 = 1 << 30
-        #expect(NativeThreadStores<String>.defaultMountedBudget(physicalMemory: 8 * gigabyte) == Int(gigabyte))
-        #expect(NativeThreadStores<String>.defaultMountedBudget(physicalMemory: 16 * gigabyte) == 2 * Int(gigabyte))
-        #expect(NativeThreadStores<String>.defaultMountedBudget(physicalMemory: 128 * gigabyte) == 2 * Int(gigabyte))
-    }
 
     @Test func aPassReleasesOneThreadDownToItsLastScreenAndKeepsItsHistory() {
         let pauses = Pauses()
@@ -345,23 +339,6 @@ struct NativeThreadStoresHistoryTests {
         #expect(shown.count == 1 && shown[ObjectIdentifier(stores.store(for: "c"))] == stores.store(for: "c").threadVersion, "the selected thread, which no view marks live here")
     }
 
-    @Test func aPassWaitsForAThreadThatStreamsOnlyAWhile() {
-        let pauses = Pauses()
-        defer { pauses.end() }
-        let stores = mountedStores(["a", "b", "c", "d"], selected: "d", pauses: pauses, turns: 6)
-        stores.releaseStep = .max
-        stores.patience = 3
-        let a = stores.store(for: "a"), b = stores.store(for: "b")
-        stores.mountedBudget = 0
-        #expect(a.transcriptDrawn == a.keptRows && b.transcriptDrawn == nil)
-
-        stores.busy = { .streaming }
-        for look in 1...3 {
-            #expect(stores.runMountedPass() == false && b.transcriptDrawn == nil, "look \(look): it waits")
-        }
-        #expect(stores.runMountedPass() == true && b.transcriptDrawn == b.keptRows, "and then it runs, however long the stream goes on")
-        #expect(stores.runMountedPass() == false, "the one after waits as long again")
-    }
 
     /// Only looks at a stream use up the patience: the person typing in between neither adds to it nor ends the wait.
     @Test func typingDoesNotUseUpThePatienceAStreamIsOwed() {

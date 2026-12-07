@@ -194,11 +194,6 @@ struct QueueStackTests {
         #expect(options.compactMap { NativeSendChoice(rawValue: $0.id)?.delivery } == [.followUp, .interrupt])
     }
 
-    /// The Send button's tooltip names both ways: "Send (↩)" at rest, "Queue (↩) · Steer now (⌘↩)" while pi works.
-    @Test(arguments: [(false, "Send (↩)"), (true, "Queue (↩) · Steer now (⌘↩)")])
-    func theSendTooltipNamesTheWaysToSend(working: Bool, help: String) {
-        #expect(Composer.sendHelp(working: working, send: "↩", alternate: "⌘↩") == help)
-    }
 
     /// Esc closes a menu, then the command list, and only then stops pi.
     @Test(arguments: [

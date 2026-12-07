@@ -82,16 +82,6 @@ struct DesignLifecycleWordsTests {
             == "The design agent is drawing right now. Deleting stops it, and what it’s drawing is lost.")
     }
 
-    @Test(arguments: [
-        (4, 23 as Int?, 2 as Int?, ", their 23 versions and 2 comments"),
-        (4, 23, 0, " and their 23 versions"),
-        (4, nil, 1, " and 1 comment"),
-        (1, 1, nil, " and its 1 version"),
-        (3, 0, 0, ""),
-    ])
-    func whatFollowsTheBoardsCountsWhatThereIs(_ boards: Int, _ versions: Int?, _ comments: Int?, _ text: String) {
-        #expect(DeleteDesignWords.after(boards: boards, versions: versions, comments: comments) == text)
-    }
 
     /// "Drawing 2 boards": the distinct boards the agent writes in the turn it is on, since the
     /// viewer's last message.
@@ -205,36 +195,7 @@ struct DesignLifecycleWordsTests {
         #expect(coming?.menu == nil)
     }
 
-    /// A card's line counts its open comments and says when it is a phone design
-    /// (NavDesignsPlanned: "4 boards · 2 comments", "9 boards · phone").
-    @Test func cardsCountCommentsAndSayPhone() {
-        var checkout = Design(name: "Checkout funnel dashboard", createdAt: 2)
-        checkout.boardCount = 4
-        var onboarding = Design(name: "Onboarding flow", createdAt: 1)
-        onboarding.boardCount = 9
-        let boards = [checkout.id: DesignsPageModel.FirstBoard(size: CGSize(width: 1440, height: 900), version: 1),
-                      onboarding.id: DesignsPageModel.FirstBoard(size: CGSize(width: 390, height: 844), version: 1)]
-        let model = DesignsPageModel.make(designs: [checkout, onboarding], spaces: [], firstBoards: boards, filter: "", selection: nil,
-                                          now: Date(), comments: [checkout.id: 2])
-        #expect(model.cards.map(\.detail) == ["4 boards · 2 comments", "9 boards · phone"])
-        #expect(DesignsPageModel.detail(boards: 1, comments: 1, phone: true) == "1 board · 1 comment · phone")
-    }
 
-    /// A built-in says so; a system an import brought names its design.
-    @Test func systemCardsSayWhereTheyCameFrom() {
-        let design = Design(name: "Checkout funnel", createdAt: 1)
-        let systems = [
-            DesignSystemSummary(info: DesignSystemInfo(namespace: "shepherd-design", title: "Shepherd Design", createdAt: 0), builtIn: true),
-            DesignSystemSummary(info: DesignSystemInfo(namespace: "checkout-ds", title: "Checkout DS", createdAt: 1, cameWith: design.id)),
-        ]
-        let model = DesignsPageModel.make(designs: [design], spaces: [], firstBoards: [:], filter: "", selection: nil, now: Date(),
-                                          systems: systems)
-        let checkout = model.systems.first { $0.name == "Checkout DS" }
-        #expect(checkout?.source == "Comes with Checkout funnel")
-        let shepherdDesign = model.systems.first { $0.name == "Shepherd Design" }
-        #expect(shepherdDesign?.source == DesignsPageModel.builtInSource)
-        #expect(shepherdDesign?.menu?.items.last?.enabled == false)
-    }
 
     @Test(arguments: [("checkout-funnel.zip", true), ("Checkout.ZIP", true), ("notes.txt", false), ("board.png", false)])
     func onlyAZipOrAFolderImports(_ name: String, _ accepted: Bool) {

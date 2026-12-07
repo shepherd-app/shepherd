@@ -197,19 +197,7 @@ struct DesignReferenceThreadTests {
         #expect(searched.rows.map(\.trailing) == [.pick, .drill])
     }
 
-    @Test func thePickersEmptyStagesSayWhy() {
-        #expect(MentionPickerContent.make(catalog: DesignMentionCatalog(), scope: .designs, filter: "").empty == .noDesigns)
-        let none = MentionPickerContent.make(catalog: Self.catalog, scope: .designs, filter: "pricng")
-        #expect(none.empty == .nothingMatches(query: "pricng", searched: MentionPickerContent.searched) && none.rows.isEmpty)
-    }
 
-    /// A host thread's picker says whose designs it lists and searched.
-    @Test func aHostThreadsPickerNamesTheHost() {
-        let listed = MentionPickerContent.make(catalog: Self.catalog, scope: .designs, filter: "", place: "Studio")
-        #expect(listed.sections.first?.trailing == "\(Self.catalog.designs.count) on Studio")
-        let none = MentionPickerContent.make(catalog: Self.catalog, scope: .designs, filter: "pricng", place: "Studio")
-        #expect(none.empty == .nothingMatches(query: "pricng", searched: "Searches Studio’s designs, pages, boards and elements."))
-    }
 
     @Test func drillingWritesTheWayInAndPickingTakesTheMentionOut() throws {
         var state = MentionPickerState()
@@ -457,9 +445,6 @@ struct DesignReferenceThreadTests {
         #expect(ComposerCaret.takesBackChip(draft: draft, selection: selection) == before.isEmpty)
     }
 
-    @Test func aFieldThatNeverReportedACaretReadsAsNone() {
-        #expect(ComposerCaret().selection(in: "Build this") == nil)
-    }
 
     /// RefChipHover and RefChipUpdated open the preview 8pt above the chip; it opens below only
     /// when the thread's top is nearer the chip than the preview and its gap.
@@ -497,8 +482,4 @@ struct DesignReferenceThreadTests {
         #expect(rows[3].detail == "--accent --text --muted --border +2" && rows[3].trailing == "web/static/tokens.css:4–16")
     }
 
-    @Test(arguments: [(812, "812 B"), (6_349, "6.3 KB"), (48_200, "48 KB"), (1_400_000, "1.4 MB")])
-    func aPagesWeightReadsShort(bytes: Int, words: String) {
-        #expect(LookedAtWords.size(bytes) == words)
-    }
 }

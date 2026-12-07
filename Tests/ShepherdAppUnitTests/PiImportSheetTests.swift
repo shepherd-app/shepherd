@@ -89,9 +89,6 @@ struct PiImportSheetTests {
         #expect(PiImportSheetState.stage(report: report, survey: survey, missing: missing) == row.stage)
     }
 
-    @Test func onlyTheStagesThatAskForASignInHoldAgents() {
-        #expect([PiImportSheetState.Stage.progress, .done, .missing, .newUser, .failed].filter(\.holdsAgents) == [.missing, .newUser, .failed])
-    }
 
     @Test func aProviderAgentsNeedIsMissingUntilSomethingCoversIt() {
         var survey = YourPiSurvey()

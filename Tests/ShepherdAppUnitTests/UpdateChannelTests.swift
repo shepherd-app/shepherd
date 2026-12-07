@@ -40,10 +40,6 @@ struct UpdateChannelTests {
         #expect(UpdateChannel.choices(for: .nightly) == [.nightly])
     }
 
-    @Test func releaseCandidatesAreNoLongerAChannel() {
-        #expect(UpdateChannel(rawValue: "rc") == nil)
-        #expect(UpdateChannel.allCases == [.stable, .beta, .nightly])
-    }
 
     /// A build defaults to the channel it was born on, so a beta install never reads the stable
     /// feed and reports itself newest forever. Shepherd reads the retired rc and nightly

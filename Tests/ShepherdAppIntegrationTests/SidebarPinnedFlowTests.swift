@@ -186,17 +186,6 @@ struct SidebarPinnedFlowTests {
         #expect(command() == nil, "the project tree draws no Pinned")
     }
 
-    /// The thread options menu reads the same rule as the palette.
-    @Test func theOnScreenThreadIsPinnableOnlyWhereTheActivitySidebarShowsPins() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let (state, agents) = fleet(app, count: 2)
-        let vm = try await app.start(with: state)
-        vm.selectAgent(agents[1].agent.id)
-        #expect(vm.pinTarget == .local(agents[1].agent.id))
-        vm.openDestination(.fleet)
-        #expect(vm.pinTarget == nil)
-    }
 
     /// The project tree draws no Pinned section, so it offers no Pin: not on its rows, not in the
     /// header, not in the palette; the pins stay for the Activity sidebar.

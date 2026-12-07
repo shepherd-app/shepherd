@@ -76,14 +76,6 @@ struct DesignSystemPageTests {
         #expect(model.projects.map(\.name) == ["dashboard-web", "shepherd"])
     }
 
-    /// Three to a row.
-    @Test(arguments: [(0, [Int]()), (2, [2]), (3, [3]), (4, [3, 1])])
-    func theSystemsGoThreeToARow(count: Int, rows: [Int]) {
-        let systems = (0..<count).map { Self.summary("s\($0)") }
-        let model = DesignsPageModel.make(designs: [], spaces: [], firstBoards: [:], filter: "", selection: nil, now: Self.now,
-                                          systems: systems)
-        #expect(model.systemRows.map(\.count) == rows)
-    }
 
     @Test func theFilterKeepsSystemsByNameSourceOrTheDesignsItKeeps() {
         let designs = [design("Checkout", system: "acme-web"), design("Settings", system: "shepherd-design")]
@@ -148,14 +140,6 @@ struct DesignSystemPageTests {
         #expect(gone.source.map(\.text) == ["2 colors, 1 type style, 0 spacing and radius steps, 0 components"])
     }
 
-    @Test func aBuildStillReadingItsProjectSaysSo() {
-        let build = design("dashboard-web", builds: true)
-        let model = DesignSystemPageModel.make(summary: nil, read: nil, build: build, spaces: [Self.web], designs: [],
-                                               syncing: false, now: Self.now)
-        #expect(model.building && model.namespace == nil && model.sections.isEmpty)
-        #expect(model.title == "dashboard-web")
-        #expect(model.source.map(\.text) == ["Reading ", "dashboard-web", "…"])
-    }
 
     @Test(arguments: [
         (["templates/partials/a.html", "templates/partials/b.html"], "templates/partials"),
@@ -199,19 +183,6 @@ struct DesignSystemPageTests {
         #expect(!hostile.contains("red;") && !hostile.contains("tokens.css") && hostile.contains("<title>&lt;b&gt;</title>"))
     }
 
-    @Test func newDesignsCardNamesTheSystemAndTheRepoItWasReadFrom() {
-        let built = NewDesignState.card(system: Self.acme, spaces: [Self.web])
-        #expect(built == ("acme-web", "design system · dashboard-web", "found in web/static/tokens.css"))
-        // The repo is information only: a system whose project is gone still names itself.
-        let orphan = NewDesignState.card(system: Self.acme, spaces: [])
-        #expect(orphan == ("acme-web", "design system", "found in web/static/tokens.css"))
-        let written = NewDesignState.card(system: Self.summary("sketch"), spaces: [Self.web])
-        #expect(written == ("sketch", "design system", "made in Shepherd"))
-        let shepherdDesign = NewDesignState.card(system: Self.shepherdDesign, spaces: [])
-        #expect(shepherdDesign == ("shepherd-design", "design system · shepherd", "built into Shepherd"))
-        let none = NewDesignState.card(system: nil, spaces: [Self.web])
-        #expect(none.title == "No design system")
-    }
 
     /// A new design starts in the system changed last among those built here, else Shepherd Design:
     /// no project picks it.

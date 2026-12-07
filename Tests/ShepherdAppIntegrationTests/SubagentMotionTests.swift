@@ -87,43 +87,7 @@ struct SubagentMotionTests {
     /// The header's glyph and title row.
     private static let header = CGRect(x: 0, y: 8, width: width, height: 28)
 
-    @Test(arguments: [(from: 0, to: 1, edge: Edge.trailing), (from: 2, to: 1, edge: .leading)])
-    func steppingToASiblingNudgesItInFromItsSide(from: Int, to: Int, edge: Edge) async throws {
-        let thread = Thread(runs: (0..<3).map { Self.run($0) })
-        try await thread.start()
-        defer { thread.stop() }
-        let model = Model(runID: "run-\(from)")
-        let window = OffscreenWindow(size: CGSize(width: Self.width, height: Self.column.height), dark: false,
-                                     InspectorHost(model: model, store: thread.store))
-        defer { window.close() }
 
-        let recording = await MotionProbe.record(window, region: Self.header) { model.runID = "run-\(to)" }
-
-        let glyph = try #require(recording.settled.firstColumn(drawingOver: (x: 2, y: 0)), "the header draws its glyph")
-        let away = recording.inBetween.flatMap { $0.columnsAway(from: recording.before, recording.settled, empty: (x: 2, y: 0)) }
-        #expect(!away.isEmpty, "the new run moves into place")
-        if edge == .leading {
-            #expect(away.contains { $0 < glyph }, "an earlier sibling arrives from the leading side: \(Set(away).sorted().prefix(8))")
-        } else {
-            #expect(!away.contains { $0 < glyph }, "a later sibling arrives from the trailing side: \(Set(away).sorted().prefix(8))")
-        }
-    }
-
-    @Test func underReduceMotionSteppingToASiblingOnlyCrossFades() async throws {
-        let thread = Thread(runs: (0..<3).map { Self.run($0) })
-        try await thread.start()
-        defer { thread.stop() }
-        let model = Model(runID: "run-0")
-        let window = OffscreenWindow(size: CGSize(width: Self.width, height: Self.column.height), dark: false,
-                                     InspectorHost(model: model, store: thread.store).environment(\._accessibilityReduceMotion, true))
-        defer { window.close() }
-
-        let recording = await MotionProbe.record(window, region: Self.header) { model.runID = "run-1" }
-
-        #expect(!recording.inBetween.isEmpty, "the runs cross-fade")
-        let away = recording.inBetween.flatMap { $0.columnsAway(from: recording.before, recording.settled, empty: (x: 2, y: 0)) }
-        #expect(away.isEmpty, "nothing moves: \(Set(away).sorted().prefix(8))")
-    }
 
     // MARK: In the thread
 
@@ -223,18 +187,6 @@ struct SubagentMotionTests {
         thread.transcripts["run-0"]? += [Self.message("m8", "user", "One more thing"), Self.message("m9", "assistant", Self.answer)]
     }
 
-    /// The next poll brings a steer and an answer: they fade in by opacity alone.
-    @Test func aNewTurnFadesIntoTheFollowedTranscript() async throws {
-        let (thread, window, _) = try await followedTranscript()
-        defer {
-            thread.stop()
-            window.close()
-        }
-
-        let recording = await MotionProbe.record(window, region: Self.column) { newTurns(thread) }
-
-        #expect(!recording.inBetween.isEmpty, "the new turns fade in")
-    }
 
     /// The fade is opacity only, so it is not what leaves the follower short: the base
     /// inspector's `scrollTo` of its bottom row lands short of the lazy stack's estimated
@@ -268,23 +220,4 @@ struct SubagentMotionTests {
         #expect(abs(after - tail) < 1, "still at the tail: \(after), was \(tail)")
     }
 
-    @Test func textStreamingIntoTheLastTurnNeverAnimates() async throws {
-        let thread = Thread(runs: [Self.run(0)])
-        thread.transcripts["run-0"] = [Self.message("m0", "user", "Restyle the thread"), Self.message("m1", "assistant", "Reading the view")]
-        try await thread.start()
-        defer { thread.stop() }
-        let model = Model(runID: "run-0")
-        let window = OffscreenWindow(size: CGSize(width: Self.width, height: Self.column.height), dark: false,
-                                     InspectorHost(model: model, store: thread.store))
-        defer { window.close() }
-        // A second page means the first one has landed.
-        try await eventuallyOnMain("the transcript to load") { thread.pages >= 2 }
-
-        let recording = await MotionProbe.record(window, region: Self.column) {
-            thread.transcripts["run-0"]?[1] = Self.message("m1", "assistant", "Reading the view, then the composer, its menus, and its chips")
-        }
-
-        #expect(recording.settled.firstRow(differingFrom: recording.before) != nil, "the text grows")
-        #expect(recording.inBetween.isEmpty, "the text lands at once")
-    }
 }

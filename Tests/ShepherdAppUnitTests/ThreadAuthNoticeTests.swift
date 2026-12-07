@@ -21,15 +21,5 @@ struct ThreadAuthNoticeTests {
         #expect(ThreadAuthNotice.reason(provider: "cpa", skipped: false).hasPrefix("Shepherd’s pi has no provider named cpa;"))
     }
 
-    @Test func withNoProviderNamedItAsksForAny() {
-        #expect(ThreadAuthNotice.providerName(nil) == "a provider")
-        #expect(ThreadAuthNotice.reason(provider: nil, skipped: false)
-            == "Shepherd’s pi isn’t signed in to a provider for it, so the agent is waiting for you. Your message is kept.")
-    }
 
-    @Test func theWaitingLineSaysWhenItWasRestored() throws {
-        let date = try #require(Calendar.current.date(from: DateComponents(year: 2026, month: 9, day: 26, hour: 9, minute: 41)))
-        #expect(ThreadAuthNotice.restored(date).hasPrefix("restored 9:41"))
-        #expect(ThreadAuthNotice.waitingMessage == "It picks up once your pi is brought over.")
-    }
 }

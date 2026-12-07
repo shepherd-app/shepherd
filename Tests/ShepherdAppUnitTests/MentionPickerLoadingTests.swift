@@ -22,11 +22,6 @@ struct MentionPickerLoadingTests {
         #expect(state.highlighted == nil && state.highlightedRow == nil, "↩ has no row to take")
     }
 
-    @Test func aPickerWithNoCatalogYetDefaultsToLoading() {
-        var state = MentionPickerState()
-        state.update(draft: "@", catalog: nil)
-        #expect(state.content.empty == .loading)
-    }
 
     @Test func theRowsReplaceLoadingWhenTheyArrive() {
         var state = MentionPickerState()

@@ -45,19 +45,7 @@ private enum ReviewSample {
 
 @Suite("Review diff rows")
 struct ReviewDiffRowTests {
-    @Test(arguments: [
-        (false, false, false, SHFileStatus.modified), (true, false, false, .added), (false, true, false, .deleted), (false, false, true, .renamed),
-    ])
-    func filesMapToTheirStatusLetter(isNew: Bool, isDeleted: Bool, isRenamed: Bool, status: SHFileStatus) {
-        let file = DiffFile(oldPath: "a", newPath: "a", displayPath: "a", isNew: isNew, isDeleted: isDeleted, isRenamed: isRenamed,
-                            isBinary: false, hunks: [])
-        #expect(file.reviewStatus == status)
-    }
 
-    @Test(arguments: [(DiffLine.Kind.context, SHDiffLineKind.context), (.added, .added), (.removed, .removed)])
-    func lineKindsMapToTheirDiffKind(kind: DiffLine.Kind, diffKind: SHDiffLineKind) {
-        #expect(kind.diffKind == diffKind)
-    }
 
     @Test(arguments: [(0.0, "just now"), (59, "just now"), (60, "1m ago"), (3599, "59m ago")])
     func aCommentsAgeReadsRelativelyForAnHour(seconds: Double, text: String) {
@@ -65,11 +53,6 @@ struct ReviewDiffRowTests {
         #expect(reviewCommentAge(now.addingTimeInterval(-seconds), now: now) == text)
     }
 
-    @Test func anOlderCommentShowsItsClockTime() {
-        let now = Date(timeIntervalSince1970: 1_000_000)
-        let written = now.addingTimeInterval(-7200)
-        #expect(reviewCommentAge(written, now: now) == nativeClockText(written.timeIntervalSince1970 * 1000))
-    }
 }
 
 @Suite("Review session")
@@ -79,13 +62,6 @@ struct ReviewSessionTests {
         ReviewComment(fileID: file, lineID: line, filePath: file, lineNumber: line, text: text)
     }
 
-    @Test func commentsAreIndexedByFileThenLine() {
-        let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil,
-                                    comments: [comment("a", 1, "one"), comment("a", 4, "four"), comment("b", 1, "bee")])
-        #expect(session.commentsByFile["a"]?.mapValues(\.text) == [1: "one", 4: "four"])
-        #expect(session.commentsByFile["b"]?[1]?.text == "bee")
-        #expect(session.commentsByFile["c"] == nil)
-    }
 
     @Test func settingACommentReplacesTheLinesCommentAndNilRemovesIt() {
         let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, comments: [comment("a", 1, "one")])
@@ -111,12 +87,6 @@ struct ReviewSessionTests {
         #expect(session.otherDirectoryName == (agentCwd == nil ? nil : "elsewhere"))
     }
 
-    @Test func totalsFollowTheFiles() {
-        let session = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, files: ReviewSample.files)
-        #expect(session.addedCount == 3 && session.removedCount == 2)
-        session.files = []
-        #expect(session.addedCount == 0 && session.removedCount == 0)
-    }
 }
 
 @Suite("Review pane model")

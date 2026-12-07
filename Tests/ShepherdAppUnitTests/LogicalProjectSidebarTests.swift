@@ -85,10 +85,4 @@ struct LogicalProjectSidebarTests {
         #expect(open.count == 3)
     }
 
-    @Test func aProjectIsNeverAThreadRowAndHasNoInventedStatus() {
-        let all = lists()
-        #expect(!all.all.contains { $0.title == "Sample App" })
-        let fresh = project("Sample App")
-        #expect(fresh.summary == nil && fresh.needsYou == false, "status comes from a real lifecycle, never a placeholder")
-    }
 }

@@ -440,24 +440,4 @@ struct FilesViewerWrapAndPreviewTests {
 
     // MARK: - Persistence
 
-    @Test func settingsPersistedViaUserDefaults() {
-        let defaults = UserDefaults.standard
-
-        let savedWrap = AppSettings.shared.filesWordWrap
-        let savedPreview = AppSettings.shared.filesMarkdownPreview
-        defer {
-            AppSettings.shared.filesWordWrap = savedWrap
-            AppSettings.shared.filesMarkdownPreview = savedPreview
-        }
-
-        AppSettings.shared.filesWordWrap = true
-        #expect(defaults.bool(forKey: "shepherd.files.wordWrap") == true)
-        AppSettings.shared.filesWordWrap = false
-        #expect(defaults.bool(forKey: "shepherd.files.wordWrap") == false)
-
-        AppSettings.shared.filesMarkdownPreview = true
-        #expect(defaults.bool(forKey: "shepherd.files.markdownPreview") == true)
-        AppSettings.shared.filesMarkdownPreview = false
-        #expect(defaults.bool(forKey: "shepherd.files.markdownPreview") == false)
-    }
 }

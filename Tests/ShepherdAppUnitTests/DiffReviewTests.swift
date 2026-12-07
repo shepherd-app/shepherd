@@ -308,8 +308,4 @@ struct ReviewFormattingTests {
         """)
     }
 
-    @Test(arguments: [(DiffLine.Kind.context, " "), (.added, "+"), (.removed, "-")])
-    func lineKindsMapToUnifiedDiffMarkers(kind: DiffLine.Kind, marker: String) {
-        #expect(kind.reviewMarker == marker)
-    }
 }

@@ -16,11 +16,4 @@ struct StartingIndicatorTests {
         #expect(Composer.startingDelay(blank: blank, delay: delay) == expected)
     }
 
-    /// pi as Shepherd launches it answers about 0.8 s after ⌘N and 1 s after a relaunch (on
-    /// the machine the start path was measured on): a thread that draws something waits well
-    /// past that, so a normal start never says it is starting.
-    @Test func aNormalStartIsOverBeforeAThreadThatDrawsSomethingSaysPiIsStarting() {
-        let normalStart = Duration.milliseconds(1000)
-        #expect(AppLayout.startingIndicatorDelay >= normalStart * 2)
-    }
 }

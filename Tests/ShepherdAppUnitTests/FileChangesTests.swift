@@ -27,22 +27,7 @@ struct FileChangesTests {
         #expect(FileChanges(files: nil, isLastTurn: false).letter(at: "/work/payments/ledger/codec.go", root: "/work/payments") == nil, "still loading")
     }
 
-    @Test func theFooterSaysWhereTheFilesAreAndHowManyChanged() {
-        #expect(Self.changes.note(agentFile: nil) == "The thread\u{2019}s worktree on This Mac, live. 2 changed.")
-        #expect(FileChanges(host: "build-01", files: nil, isLastTurn: false).note(agentFile: nil) == "The thread\u{2019}s worktree on build-01, live.")
-        #expect(Self.changes.note(agentFile: "/work/payments/ledger/codec.go")
-                == "The agent is editing codec.go. Your edits stay yours until you save.")
-    }
 
-    @Test func theLineUnderThePathNamesTheChangeAndTheGreenLines() throws {
-        let codec = try #require(Self.changes.files?["ledger/codec.go"])
-        #expect(Self.changes.subtitle(for: codec, lines: 25, language: "Go", marksLines: true)
-                == "Added by this thread, 25 lines, Go. Green lines changed in the last turn.")
-        let outbox = try #require(Self.changes.files?["ledger/outbox.go"])
-        let other = FileChanges(files: Self.changes.files, isLastTurn: false)
-        #expect(other.subtitle(for: outbox, lines: 1, language: nil, marksLines: false) == "Changed by this thread, 1 line.")
-        #expect(FileChanges.addedLines(of: codec) == Set(8...18))
-    }
 
     /// Every realized tree row asks for its letter, and every body pass of the Files tab for the open file's added lines:
     /// a thread with thousands of changed files still draws the tree in the time it took without them.

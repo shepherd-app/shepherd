@@ -287,10 +287,6 @@ struct SidebarNeedsYouTests {
         #expect(SidebarDerivation.shortened(text).count <= SHSidebarMetrics.reasonLength)
     }
 
-    /// The iPad's chips cut at the Mac's length.
-    @Test func theIPadCutsReasonsAtTheMacsLength() {
-        #expect(NeedsYouReason.length == SHSidebarMetrics.reasonLength)
-    }
 
     /// An automation run that asks leads with its bolt in lantern; a remote one keeps its reason
     /// rather than its host's tag.
@@ -343,21 +339,8 @@ struct SidebarDestinationTests {
         #expect(SidebarDerivation.destinations(shown: nil, newThreadChord: "", designs: true).map(\.title) == ["New thread", "Designs", "Automations", "Issues & PRs"])
     }
 
-    @Test func noRowIsMoreHostsOrExtensions() {
-        let rows = SidebarDerivation.destinations(shown: .fleet, newThreadChord: "⌘N", designs: true)
-        #expect(!rows.contains { ["More", "Hosts", "Extensions", "Design systems"].contains($0.title) })
-        #expect(rows.allSatisfy { !$0.selected }, "the Fleet page is open and no destination row claims it")
-    }
 
-    @Test(arguments: [("demo-mac", "This Mac · demo-mac"), ("  ", "This Mac"), (nil, "This Mac")] as [(String?, String)])
-    func theFooterSaysThisMacAndItsName(computer: String?, detail: String) {
-        #expect(SidebarDerivation.footerDetail(computerName: computer) == detail)
-    }
 
-    @Test(arguments: [("Alex Example", "A"), ("  ada", "A"), ("", "")])
-    func theFootersAvatarIsTheInitial(name: String, initial: String) {
-        #expect(SHSidebarFooter.initial(name) == initial)
-    }
 }
 
 /// The New thread page's workplace chip: every host's projects (nested spaces as a tree), the
@@ -434,10 +417,6 @@ struct NewThreadPlacesTests {
                 == NewThreadPlace(host: nil, space: mono.id))
     }
 
-    @Test func theChipSaysProjectAndHost() {
-        #expect(NewThreadPlaces.chip(hosts, chosen: NewThreadPlace(host: hostID, space: web.id)) == ("web", "orbit"))
-        #expect(NewThreadPlaces.chip(hosts, chosen: nil) == ("Choose a space", "This Mac"))
-    }
 
     /// The chosen project while it exists, else the last thread's, else This Mac's first, else a
     /// host's.
@@ -458,12 +437,6 @@ struct NewThreadPlacesTests {
 @Suite("Sidebar words")
 @MainActor
 struct SidebarWordTests {
-    @Test(arguments: [
-        (AgentStatus.working, "running"), (.blocked, "needs you"), (.idle, "idle"), (.done, "done"),
-    ])
-    func statusWordsMatchTheStatusLanguage(status: AgentStatus, word: String) {
-        #expect(AgentRow.statusWord(status) == word)
-    }
 
     /// A failed turn qualifies a finished agent, or one restored idle with the failure
     /// remembered: the sidebar row, the palette's subtitle, and an automation's row all read

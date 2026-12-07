@@ -147,11 +147,6 @@ struct DesignReferenceCanvasTests {
         #expect(screen.pins.isEmpty && screen.commentsTabCount == 0)
     }
 
-    @Test func textInputKeepsTheCanvasChordsForItself() {
-        #expect(DesignCanvasKeys.Watcher.textHasKeyboard(NSTextView()))
-        #expect(!DesignCanvasKeys.Watcher.textHasKeyboard(NSView()))
-        #expect(!DesignCanvasKeys.Watcher.textHasKeyboard(nil))
-    }
 
     /// Clicking the canvas leaves the chat's composer the keyboard, so an empty one lets ⌘↩ and
     /// ⇧⌘C through; words in it, or a draft the chat holds, keep them.

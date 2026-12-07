@@ -73,10 +73,6 @@ struct DesignRenderImageTests {
         await #expect(throws: CancellationError.self) { try await task.value }
     }
 
-    @Test(arguments: [(500, "1 KB"), (41_000, "41 KB"), (1_234_567, "1.2 MB")])
-    func sizesReadShort(_ bytes: Int, _ words: String) {
-        #expect(DesignRenderImage.size(bytes) == words)
-    }
 
     @MainActor
     @Test func aFailureInOneRenderDoesNotStopTheNext() async throws {

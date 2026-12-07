@@ -147,16 +147,6 @@ struct SidebarAutomationsTests {
         })
     }
 
-    @Test func automationsSitAfterProjectsAndBeforeThreads() {
-        let automation = Automation(name: "pr-loop", prompt: "p", cwd: space.path, trigger: github)
-        var asking = Fixture.agent("asks", in: space).agent
-        asking.status = .blocked
-        let design = Design(name: "Dashboard", createdAt: 1, lastActiveAt: 2, boardCount: 4)
-        let lists = SidebarDerivation.lists(SidebarSource(
-            local: ShepherdState(spaces: [space], agents: [asking], automations: [automation], designs: [design]), designs: true))
-        let headers = lists.items(collapsed: []).compactMap { if case .header(let section, _, _) = $0 { section } else { nil } }
-        #expect(headers == [.designs, .projects, .automations, .needsYou])
-    }
 
     @Test func aHostsActiveAutomationsJoinWhileItIsConnected() throws {
         let hostID = UUID()

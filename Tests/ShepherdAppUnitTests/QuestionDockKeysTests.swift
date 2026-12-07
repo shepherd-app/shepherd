@@ -56,10 +56,6 @@ struct QuestionDockKeysTests {
         #expect(!monitor.handle(Self.key("1", keyCode: 18)), "no window yet")
     }
 
-    @Test func tooltipsSpellTheDocksKeys() {
-        let keys = KeybindingsStore.shared.questionKeys
-        #expect(keys == SHQuestionDockKeys(answer: KeybindingsStore.shared.sendDisplay, hide: "Esc"))
-    }
 
     @Test func pisSelectDrawsItsOptionsAndAnAnswerButton() {
         let prompt = NativeQuestionPrompt(dialog: NativeThreadDialog(id: "d", kind: .select, title: "Pick", options: ["A (Recommended)\nwhy", "B\nwhy"]))

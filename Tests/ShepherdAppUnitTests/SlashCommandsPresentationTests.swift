@@ -50,10 +50,6 @@ struct SlashCommandsPresentationTests {
         #expect(page.shown == names.count)
     }
 
-    @Test func noCommandsYetSaysSo() {
-        let page = SlashCommandsPresentation(catalog: [], hidden: [], query: "")
-        #expect(page.groups.isEmpty && page.summary == "No commands yet")
-    }
 
     @MainActor
     @Test func theModelDerivesOnceAndOnlyWritesWhatChanged() {

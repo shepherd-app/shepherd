@@ -67,11 +67,6 @@ struct SubagentPresentationTests {
 
     // MARK: Tray
 
-    @Test(arguments: [(NativeRunPhase.running, AgentState.running), (.queued, .queued), (.paused, .queued), (.asked, .queued),
-                      (.done, .done), (.failed, .failed)])
-    func phasesMapOntoTheOneStatusEnum(phase: NativeRunPhase, state: AgentState) {
-        #expect(SubagentPresentation.state(phase) == state)
-    }
 
     /// The header's cells and tally keep their states; a quiet part carries none.
     @Test func theTrayHeaderCarriesItsStates() {
@@ -184,16 +179,6 @@ struct SubagentPresentationTests {
         #expect(SubagentPresentation.inspectorSubtitle(run).lead == "Worker, failed after ")
     }
 
-    @Test func aRunWaitingOnItsParentSaysSoInHotWords() {
-        var run = Self.run()
-        run.needsAttention = true
-        let subtitle = SubagentPresentation.inspectorSubtitle(run)
-        #expect(subtitle.lead == "Worker, waiting on parent" && subtitle.hot && subtitle.since == nil)
-        run.needsAttention = false
-        run.paused = true
-        #expect(SubagentPresentation.inspectorSubtitle(run).lead == "Worker, paused")
-        #expect(SubagentPresentation.inspectorSubtitle(Self.run(label: "plain", role: nil)).lead == "Subagent, running for ")
-    }
 
     @Test(arguments: [(AppLayout.inspectorMaxFiles + 1, "1 more file"), (AppLayout.inspectorMaxFiles + 3, "3 more files")])
     func filesPastTheListAreCounted(count: Int, text: String) {

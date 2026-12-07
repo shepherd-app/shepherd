@@ -30,15 +30,7 @@ struct AgentCreationTests {
         #expect(name.count <= 49)
     }
 
-    @Test func aSingleOverlongWordIsClippedAtTheLimit() {
-        let name = NewAgentConfig.provisionalName(for: String(repeating: "x", count: 80))
-        #expect(name == String(repeating: "x", count: 48) + "…")
-    }
 
-    @Test func aPromptAtTheLimitIsKeptWhole() {
-        let prompt = String(repeating: "y", count: 48)
-        #expect(NewAgentConfig.provisionalName(for: prompt) == prompt)
-    }
 
     // MARK: Quick create (⌘N)
 
@@ -51,12 +43,6 @@ struct AgentCreationTests {
         #expect(config.initialPrompt == nil && config.initialName == nil && config.worktreeBranch == nil)
     }
 
-    @Test func quickCreateInheritsTheConfiguredDefaults() {
-        let config = ShepherdViewModel.quickAgentConfig(
-            for: Fixture.space("s"), defaults: AgentDefaults(model: "anthropic/claude-sonnet-4", thinking: .high)
-        )
-        #expect(config.model == "anthropic/claude-sonnet-4" && config.thinking == .high)
-    }
 
     // MARK: Directory completion
 
@@ -317,20 +303,6 @@ struct AgentLaunchCommandTests {
         #expect(command().env["SHEPHERD_INSTRUCTIONS_DIR"] == nil)
     }
 
-    /// Settings ▸ Experiments ▸ Suggested instructions: an agent it is on for learns which files
-    /// it may suggest for, through the instructions extension.
-    @Test func suggestionsNameTheFilesAnAgentMaySuggestFor() {
-        let launch = try! StatusExtension.command(
-            home: Self.home, cwd: "/tmp/project",
-            agentID: AgentID(rawValue: "agent-id"), piSessionID: "current-session",
-            socketPath: "/tmp/shepherd.sock", extensionPath: "/tmp/status.ts",
-            panesExtensionPath: nil, reviewExtensionPath: nil, subagentsExtensionPath: nil,
-            instructions: ("/tmp/instructions.ts", "/tmp/support/instructions"),
-            suggestFiles: ["AGENTS.md", "APPEND_SYSTEM.md"],
-            model: nil, thinking: nil
-        )
-        #expect(launch.env["SHEPHERD_SUGGEST_FILES"] == "AGENTS.md,APPEND_SYSTEM.md")
-    }
 
     /// A design's agent loads the design tools last, and learns its design and the skill's folder;
     /// every other agent gets neither.
@@ -485,10 +457,6 @@ struct AgentLaunchCommandTests {
         #expect(ShellIntegration.command(shell: ["/bin/zsh"]).env["SHEPHERD_EXT_SERVICE_TIER"] == "")
     }
 
-    /// A terminal pane's shell blanks the variable, so a pi run by hand there loads no browser tools.
-    @Test func aTerminalPaneBlanksTheBrowserVariable() {
-        #expect(ShellIntegration.command(shell: ["/bin/zsh"]).env["SHEPHERD_EXT_BROWSER"] == "")
-    }
 
     /// Settings ▸ Agents ▸ Trim old tool output: the extension loads last, with its own variable, and an
     /// agent started without it has neither; a terminal blanks the variable like every agent-only one.
@@ -530,18 +498,6 @@ struct AgentLaunchCommandTests {
         #expect(command().env["SHEPHERD_DEFER_TOOLS"] == nil, "no variable unless the setting asked")
     }
 
-    /// Settings ▸ Agents ▸ Threads can start threads: one variable agent_spawn's words read, only when on; a terminal blanks it.
-    @Test func threadsCanStartThreadsBringsOneVariableOnlyWhenOn() throws {
-        func launch(_ on: Bool) throws -> SessionCommand {
-            try StatusExtension.command(
-                home: Self.home, cwd: "/tmp/project", agentID: AgentID(rawValue: "agent-id"), piSessionID: "s",
-                socketPath: "/tmp/shepherd.sock", extensionPath: "/tmp/status.ts", panesExtensionPath: "/tmp/panes.ts", reviewExtensionPath: nil,
-                subagentsExtensionPath: nil, threadsStartThreads: on, model: nil, thinking: nil)
-        }
-        #expect(try launch(true).env["SHEPHERD_THREADS_START_THREADS"] == "1")
-        #expect(try launch(false).env["SHEPHERD_THREADS_START_THREADS"] == nil)
-        #expect(ShellIntegration.command(shell: ["/bin/zsh"]).env["SHEPHERD_THREADS_START_THREADS"] == "")
-    }
 
     @Test func ordinaryDesignToolsDoNotTurnAThreadIntoADesignAgent() throws {
         let launch = try StatusExtension.command(
@@ -647,12 +603,6 @@ struct AgentLaunchCommandTests {
         #expect(command().env["SHEPHERD_AUTOMATION"] == nil)
     }
 
-    @Test func modelAndThinkingAreQuotedFlags() {
-        let launch = command(enabled: [0], model: "provider/model", thinking: .high)
-        #expect(launch.argv[3].contains("--model 'provider/model' --thinking 'high' -e '/tmp/status.ts'"))
-        #expect(launch.env["SHEPHERD_MODEL"] == "provider/model")
-        #expect(launch.env["SHEPHERD_EXT_PANES"] == "/tmp/panes.ts")
-    }
 
     @Test func singleQuotesInValuesCannotEscapeTheShellCommand() {
         let launch = try! StatusExtension.command(

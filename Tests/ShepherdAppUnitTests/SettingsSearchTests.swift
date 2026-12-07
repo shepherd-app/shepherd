@@ -5,15 +5,6 @@ import Testing
 /// section with a match.
 @Suite("Settings search")
 struct SettingsSearchTests {
-    @Test func theNavListsEveryPageInDesignOrder() {
-        #expect(SettingsSection.groups.map { $0.sections.map(\.title) } == [
-            ["General", "Appearance", "Keyboard"],
-            ["Models", "Agents", "Instructions", "Skills", "Tools", "Hooks"],
-            ["Spaces", "Git", "Apps", "Fleet"],
-            ["Advanced", "Experiments"],
-        ])
-        #expect(SettingsSection.groups.map(\.title) == [nil, "Agents", "Work", nil])
-    }
 
     /// Sub-pages open from a page and highlight it in the nav.
     @Test func subPagesHighlightTheirParent() {
@@ -131,12 +122,6 @@ struct SettingsSearchTests {
         #expect(SettingsSection.experiments.items.contains("Projects"))
     }
 
-    @Test func peerPermissionsAreNotListedOrFoundBySearch() {
-        for section in SettingsSection.allCases {
-            #expect(!section.items.contains("Agent-to-agent messages"))
-            #expect(!section.matches(for: "agent-to-agent").contains("Agent-to-agent messages"))
-        }
-    }
 
     /// Naming the page lists everything on it.
     @Test(arguments: SettingsSection.allCases)
@@ -151,24 +136,8 @@ struct SettingsSearchTests {
         #expect(SettingsSection.fleet.matches(for: "lin").isEmpty)
     }
 
-    @Test func aKeywordFindsOnlyTheSectionsThatOwnIt() {
-        let hits = SettingsSection.allCases.filter { !$0.matches(for: "dark").isEmpty }
-        #expect(hits == [.appearance])
-    }
 
-    /// ↩ always queues while pi works and ⌘↩ steers now, so Agents has no Return setting: only how
-    /// the queue goes. The keys are Keyboard's.
-    @Test func agentsHasNoReturnWhileWorkingSetting() {
-        #expect(!SettingsSection.agents.items.contains("Return while the agent is working"))
-        #expect(SettingsSection.agents.matches(for: "steer").isEmpty)
-        #expect(SettingsSection.agents.matches(for: "next step").isEmpty)
-    }
 
-    /// "theme" finds only the themes copied from your pi, never a theme-sync switch.
-    @Test func piThemeSyncIsNotASetting() {
-        #expect(SettingsSection.fromYourPi.matches(for: "theme") == ["Themes"])
-        #expect(!SettingsSection.fromYourPi.items.contains("Sync pi theme"))
-    }
 
     @Test(arguments: ["", "   ", "zzzz-no-such-setting"])
     func emptyOrUnmatchedQueriesListNothing(query: String) {

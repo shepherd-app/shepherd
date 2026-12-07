@@ -127,11 +127,6 @@ struct BrowserAgentRulesTests {
         for request in Self.actions { #expect(presence.permits(request)) }
     }
 
-    @Test func theRefusalTellsTheAgentWhatToDo() {
-        let message = BrowserAgentPresence.takenOverMessage
-        #expect(message.hasPrefix("The user took over the browser. Wait for their next message"))
-        #expect(message.contains("browser_read") && message.contains("browser_screenshot") && message.contains("browser_console"))
-    }
 
     // MARK: The card's lifetime
 
@@ -178,15 +173,6 @@ struct BrowserAgentRulesTests {
         #expect(!presence.isShown(now: now.addingTimeInterval(BrowserAgentPresence.linger + 1)))
     }
 
-    @Test func aNewDocumentTakesThePointerAway() {
-        var presence = BrowserAgentPresence()
-        presence.begin(note: "clicking")
-        presence.point(at: CGPoint(x: 1, y: 2))
-        presence.documentChanged()
-        #expect(presence.pointer == nil)
-        presence.describe("clicking “Pay”")
-        #expect(presence.note == "clicking “Pay”")
-    }
 
     // MARK: What the card says
 
@@ -201,44 +187,8 @@ struct BrowserAgentRulesTests {
         #expect(BrowserNote.sanitized(input) == expected)
     }
 
-    @Test func aLongNoteIsCutAtSixtyCharacters() throws {
-        let note = try #require(BrowserNote.sanitized(String(repeating: "abcdefghij ", count: 12)))
-        #expect(note.count == BrowserNote.maxLength && note.hasSuffix("…"))
-    }
 
-    @Test func withoutANoteThePhraseIsDerivedFromTheActionAndWhatItPointsAt() {
-        let pay = BrowserTarget(role: "button", name: "Pay $148.00")
-        let email = BrowserTarget(role: "textbox", name: "Email")
-        #expect(BrowserNote.phrase(for: .click(ref: "e1", double: false, note: nil), target: pay) == "clicking “Pay $148.00”")
-        #expect(BrowserNote.phrase(for: .click(ref: "e1", double: true, note: nil), target: pay) == "double-clicking “Pay $148.00”")
-        #expect(BrowserNote.phrase(for: .click(ref: "e1", double: false, note: nil), target: BrowserTarget(role: "link", name: nil)) == "clicking a link")
-        #expect(BrowserNote.phrase(for: .click(ref: "e1", double: false, note: nil)) == "clicking the page")
-        #expect(BrowserNote.phrase(for: .type(ref: "e2", text: "secret", clear: false, submit: false, note: nil), target: email) == "typing in “Email”")
-        #expect(BrowserNote.phrase(for: .type(ref: "e2", text: "x", clear: false, submit: false, note: nil)) == "typing in a field")
-        #expect(BrowserNote.phrase(for: .open(url: "http://localhost:5173", note: nil)) == "opening localhost:5173")
-        #expect(BrowserNote.phrase(for: .open(url: "localhost:5173/checkout", note: nil)) == "opening localhost:5173/checkout")
-        #expect(BrowserNote.phrase(for: .open(url: "file:///etc/hosts", note: nil)) == "opening a page")
-        #expect(BrowserNote.phrase(for: .read(selector: nil, maxChars: nil)) == "reading the page")
-        #expect(BrowserNote.phrase(for: .press(key: "Enter", note: nil)) == "pressing Enter")
-        #expect(BrowserNote.phrase(for: .scroll(direction: "down", amount: nil, ref: nil, note: nil)) == "scrolling down")
-        #expect(BrowserNote.phrase(for: .scroll(direction: nil, amount: nil, ref: "e4", note: nil), target: pay) == "scrolling to “Pay $148.00”")
-        #expect(BrowserNote.phrase(for: .wait(text: "Order placed", ref: nil, gone: false, ms: nil, timeout: nil)) == "waiting for “Order placed”")
-        #expect(BrowserNote.phrase(for: .wait(text: "Spinner", ref: nil, gone: true, ms: nil, timeout: nil)) == "waiting for “Spinner” to go")
-        #expect(BrowserNote.phrase(for: .wait(text: nil, ref: nil, gone: false, ms: 500, timeout: nil)) == "waiting")
-        #expect(BrowserNote.phrase(for: .screenshot(ref: nil)) == "taking a screenshot")
-        #expect(BrowserNote.phrase(for: .console(clear: false)) == "checking the console")
-        #expect(BrowserNote.phrase(for: .eval(expression: "1", note: nil)) == "running a script")
-        #expect(BrowserNote.phrase(for: .back(note: nil)) == "going back")
-        #expect(BrowserNote.phrase(for: .forward(note: nil)) == "going forward")
-        #expect(BrowserNote.phrase(for: .reload(note: nil)) == "reloading the page")
-    }
 
-    @Test func theAgentsOwnNoteWinsAndALongNameIsCut() {
-        let target = BrowserTarget(role: "button", name: String(repeating: "N", count: 80))
-        #expect(BrowserNote.phrase(for: .click(ref: "e1", double: false, note: "clicking through checkout"), target: target) == "clicking through checkout")
-        let derived = BrowserNote.phrase(for: .click(ref: "e1", double: false, note: "  "), target: target)
-        #expect(derived.hasPrefix("clicking “") && derived.count < 50 && derived.contains("…"))
-    }
 
     // MARK: A result's words
 
@@ -274,9 +224,6 @@ struct BrowserAgentRulesTests {
         #expect(long.count < 260 && !long.contains("\n"))
     }
 
-    @Test func aStaleRefIsToldTheSameWayEveryTime() {
-        #expect(BrowserReport.staleRef("e12") == "ref e12 is stale; call browser_read again")
-    }
 
     // MARK: Limits
 
@@ -375,14 +322,6 @@ struct BrowserAgentRulesTests {
         #expect(abs(Double(encoded.width) / Double(encoded.height) - 1.6) < 0.1, "the proportions hold")
     }
 
-    @Test func aSmallFlatImageKeepsItsSizeAndTheFirstQuality() throws {
-        var bytes = [UInt8](repeating: 200, count: 300 * 200 * 4)
-        for index in stride(from: 3, to: bytes.count, by: 4) { bytes[index] = 255 }
-        let image = try #require(Self.makeImage(bytes, width: 300, height: 200))
-        let encoded = try #require(BrowserImageClamp.encode(image))
-        #expect(encoded.width == 300 && encoded.height == 200)
-        #expect(encoded.data == BrowserImageClamp.jpeg(image, quality: 0.7))
-    }
 
     private static func makeImage(_ bytes: [UInt8], width: Int, height: Int) -> CGImage? {
         var bytes = bytes

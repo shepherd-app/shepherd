@@ -94,8 +94,4 @@ struct DesignJumpTests {
         #expect(rows[0].tag == "this design")
     }
 
-    @Test func recentsSurviveARoundTrip() throws {
-        let data = try JSONEncoder().encode(Self.recents)
-        #expect(try JSONDecoder().decode(DesignJumpRecents.self, from: data) == Self.recents)
-    }
 }

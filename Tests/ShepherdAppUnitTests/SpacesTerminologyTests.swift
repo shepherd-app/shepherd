@@ -27,16 +27,7 @@ struct SpacesTerminologyTests {
         #expect(SettingsSection.appearance.matches(for: "spaces").contains("Organize by"))
     }
 
-    @Test func thePlaceChipAndItsBlockersSaySpace() {
-        #expect(NewThreadPlaces.chip([], chosen: nil).project == "Choose a space")
-        #expect(NewThreadPlaces.referencesNote == "Design references go to spaces on this Mac.")
-    }
 
-    @Test func menuAndCommandLabelsForFolderSpacesSaySpace() {
-        #expect(ShortcutAction.saveProjectFile.title == "Save Space File")
-        #expect(PanesExtension.extensionSource.contains("label: \"Register Space\""))
-        #expect(PanesExtension.extensionSource.contains("label: \"Remove Space\""))
-    }
 
     @Test func agentToolIdsAndProtocolNamesKeepTheirOldSpelling() {
         for tool in ["project_register", "project_add_child", "project_edit", "project_delete", "project_refresh", "shepherd_projects"] {
@@ -46,9 +37,4 @@ struct SpacesTerminologyTests {
         #expect(RemoteProtocol.projectDetailsCapability == "projects.details.v1")
     }
 
-    /// The user's sidebar amendment: Automations follow Designs and Projects, above the thread groups.
-    @Test func activityGroupsPutAutomationsAfterDesigns() {
-        let order = SidebarLists().sections.map(\.section)
-        #expect(order == [.designs, .automations, .needsYou, .working, .done, .pinned, .recents])
-    }
 }

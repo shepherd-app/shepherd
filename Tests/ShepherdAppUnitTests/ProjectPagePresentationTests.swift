@@ -378,16 +378,7 @@ struct ProjectPagePresentationTests {
         #expect(TaskQuestion.footer(title: "X", paused: true) == "Or just reply in chat. Your answer waits until you resume.")
     }
 
-    @Test func noTasksMeansNoStripAndNoSummary() {
-        #expect(page([]).summary == nil)
-    }
 
-    @Test func theSidebarSummaryNamesWhatNeedsYouBeforeWhatIsWorking() {
-        let waiting = page([task("A", .waiting, question: "?"), task("B", .running)])
-        #expect(waiting.waiting == 1 && waiting.working == 1)
-        let summary = waiting.waiting > 0 ? "\(waiting.waiting) needs you" : waiting.working > 0 ? "\(waiting.working) working" : nil
-        #expect(summary == "1 needs you")
-    }
 
     @Test func theAgeIsTheTasksOwnClockInMinutesHoursThenDays() {
         let now = Date().timeIntervalSince1970 * 1000

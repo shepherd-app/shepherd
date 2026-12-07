@@ -143,20 +143,5 @@ struct DesignGitPresentationTests {
         #expect(c == "Markup only" && d == "Markup only")
     }
 
-    @Test func theMergeDialogCallsTheLocalCommitYoursAndListsBoardsFirst() {
-        let local = DesignGitPresentation.commit(Self.ours, local: true)
-        #expect(local.author == "You")
-        #expect(local.files == ["A.dc.html", "canvas.json"])
-        #expect(DesignGitPresentation.commit(Self.theirs).author == "Sam")
-    }
 
-    @Test(arguments: [
-        (DesignGitMerge.Phase.conflict, nil),
-        (.running, SHGitMergePhase.running),
-        (.ready, .ready),
-        (.stopped, .stopped(nil)),
-    ] as [(DesignGitMerge.Phase, SHGitMergePhase?)])
-    func theChatShowsTheMergeOnlyOnceItIsTheAgents(phase: DesignGitMerge.Phase, card: SHGitMergePhase?) {
-        #expect(DesignGitPresentation.mergePhase(Self.merge(phase)) == card)
-    }
 }

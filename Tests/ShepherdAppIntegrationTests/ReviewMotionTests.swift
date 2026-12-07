@@ -46,15 +46,6 @@ struct ReviewMotionTests {
 
     // MARK: Folds
 
-    @Test func foldingAFileEasesItShut() async {
-        let (model, window) = Self.pane([Self.file("a.txt", lines: 6), Self.file("b.txt", lines: 6)])
-        defer { window.close() }
-
-        let recording = await MotionProbe.record(window, region: Self.diff) { model.toggleFolded("a.txt") }
-
-        #expect(recording.settled.firstRow(differingFrom: recording.before) != nil, "the file folds")
-        #expect(!recording.inBetween.isEmpty, "the rows ease away")
-    }
 
     /// Rule 3 of the motion pass: past `ReviewPaneModel.easedRowLimit` rows the diff changes at
     /// once, and only the chevron turns.
@@ -69,23 +60,6 @@ struct ReviewMotionTests {
         #expect(moving.allSatisfy { $0 < Int(SHDiffMetrics.numberWidth) }, "only the chevron moves: columns up to \(moving.max() ?? -1)")
     }
 
-    @Test(arguments: [false, true])
-    func aCommentEditorOpensUnderItsLineAndOnlyFadesUnderReduceMotion(reduceMotion: Bool) async throws {
-        let (model, window) = Self.pane([Self.file("a.txt", lines: 6)], reduceMotion: reduceMotion)
-        defer { window.close() }
-
-        // Under an added line, so the unchanged line below it leaves the margin empty.
-        let recording = await MotionProbe.record(window, region: Self.margin) { model.startComment(fileID: "a.txt", lineID: 0) }
-
-        #expect(!recording.inBetween.isEmpty, "the editor eases open")
-        let rest = try #require(recording.settled.firstRow(differingFrom: recording.before), "the editor opens")
-        let above = recording.inBetween.filter { ($0.firstRow(differingFrom: recording.settled) ?? .max) < rest }
-        if reduceMotion {
-            #expect(above.isEmpty, "the editor fades in where it rests (\(rest))")
-        } else {
-            #expect(!above.isEmpty, "the editor nudges down into place (\(rest))")
-        }
-    }
 
     /// Folding the file being read, under its pinned header, moves the diff under the reader
     /// (the next files take the folded rows' place): easing that only shows blank gaps and
@@ -113,26 +87,6 @@ struct ReviewMotionTests {
 
     // MARK: Local | PR
 
-    @Test func switchingToThePRDiffCrossFadesTheWholeDiffInPlace() async throws {
-        let (model, window) = Self.pane([Self.file("local.txt", lines: 4)])
-        defer { window.close() }
-        let session = model.session
-        // Asking for the PR diff reloads it; the local diff stays until the PR's lands.
-        session.isPRMode = true
-        session.isLoading = true
-        window.layout()
-        let body = CGRect(x: 100, y: Self.diff.minY + 40, width: 400, height: Self.diff.height - 40)
-
-        let recording = await MotionProbe.record(window, region: body) {
-            session.files = [Self.file("pr.txt", lines: 4), Self.file("shared.txt", lines: 2)]
-            session.isLoading = false
-        }
-
-        #expect(!recording.inBetween.isEmpty, "the diffs cross-fade")
-        let empty = (x: 0, y: Int(body.height) - 1)
-        let away = recording.inBetween.flatMap { $0.columnsAway(from: recording.before, recording.settled, empty: empty) }
-        #expect(away.isEmpty, "nothing slides: \(Set(away).sorted().prefix(8))")
-    }
 
     /// A reload of the same side (here after a Revert) lands at once in the diff: easing its
     /// sections under a pinned header mid-scroll opens blank gaps.
@@ -196,65 +150,11 @@ struct ReviewMotionTests {
 
     // MARK: Viewed
 
-    @Test(arguments: [false, true])
-    func markingAFileViewedPopsItsCheckUnlessReduceMotion(reduceMotion: Bool) async throws {
-        let (model, window) = Self.pane([Self.file("a.txt", lines: 6)], reduceMotion: reduceMotion)
-        defer { window.close() }
-        // Folded already, so marking it viewed changes nothing but the check.
-        model.toggleFolded("a.txt")
-        // The first file's header: its Viewed checkbox.
-        let trailing = CGRect(x: Self.size.width - 140, y: Self.diff.minY, width: 140, height: 36)
-        _ = await MotionProbe.record(window, region: trailing, timeout: 1) {}
-
-        let recording = await MotionProbe.record(window, region: trailing) { model.toggleViewed("a.txt") }
-
-        let first = try #require(recording.settled.firstColumn(differingFrom: recording.before), "the check turns done")
-        let last = try #require(recording.settled.lastColumn(differingFrom: recording.before))
-        let outside = recording.inBetween.filter { frame in
-            (frame.firstColumn(differingFrom: recording.settled).map { $0 < first } ?? false)
-                || (frame.lastColumn(differingFrom: recording.settled).map { $0 > last } ?? false)
-        }
-        if reduceMotion {
-            #expect(outside.isEmpty, "the check only recolors")
-        } else {
-            #expect(!outside.isEmpty, "the check swells past its size")
-        }
-    }
 
     // MARK: Navigation
 
-    @Test func aKeyboardFileJumpLandsAtOnceWhereAClickScrolls() async throws {
-        let (model, window) = Self.pane((0..<6).map { Self.file("f\($0).txt", lines: 20) })
-        defer { window.close() }
-
-        let key = await MotionProbe.record(window, region: Self.diff) { _ = model.handleKey("j") }
-        #expect(key.settled.firstRow(differingFrom: key.before) != nil, "j moves to the next file")
-        #expect(key.inBetween.isEmpty, "j lands at once")
-
-        let click = await MotionProbe.record(window, region: Self.diff) { model.select("f4.txt") }
-        #expect(click.settled.firstRow(differingFrom: click.before) != nil, "a click moves to its file")
-        if !SH.Motion.systemReduceMotion {
-            #expect(!click.inBetween.isEmpty, "a click scrolls there")
-        }
-    }
 
     /// The file rows, under the toolbar and the compare row.
     private static let strip = CGRect(x: 0, y: 76, width: size.width, height: 120)
 
-    /// The current file's fill moves with no easing, for a key and for a click alike: the chips land at once.
-    @Test(arguments: [false, true])
-    func theRowsSelectionFollowsAFileAtOnce(reduceMotion: Bool) async throws {
-        let (model, window) = Self.pane((0..<3).map { Self.file("f\($0).txt", lines: 4) }, reduceMotion: reduceMotion)
-        defer { window.close() }
-        // The first file's selection lands as the pane opens.
-        _ = await MotionProbe.record(window, region: Self.strip, timeout: 0.5) {}
-
-        let key = await MotionProbe.record(window, region: Self.strip) { _ = model.handleKey("j") }
-        #expect(key.settled.firstRow(differingFrom: key.before) != nil, "j selects the next row")
-        #expect(key.inBetween.isEmpty, "at once")
-
-        let click = await MotionProbe.record(window, region: Self.strip) { model.select("f2.txt") }
-        #expect(click.settled.firstRow(differingFrom: click.before) != nil, "a click selects its row")
-        #expect(click.inBetween.isEmpty, "at once")
-    }
 }

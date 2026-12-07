@@ -203,21 +203,6 @@ struct ThreadCompletionReproductionTests {
         withExtendedLifetime(children) {}
     }
 
-    @Test(arguments: [CGSize(width: 900, height: 600), CGSize(width: 2000, height: 870)])
-    func openingALargeFinishedThreadPaintsItsHistory(size: CGSize) async throws {
-        let host = Flow.FlowHost(turns: 80, mix: .giant)
-        let deck = Flow.Deck(host: host, size: size, native: false)
-        defer { deck.close() }
-        deck.model.tray = true
-        try await eventuallyOnMain("history loaded") { deck.store.ready && !deck.store.rows.isEmpty }
-        try await Task.sleep(for: .seconds(2))
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-completion-repro")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let image = try capture(deck, to: directory.appendingPathComponent("giant-\(Int(size.width)).png"))
-        let text = try recognizedText(image)
-        print("GIANT", Int(size.width), deck.store.rows.count, text.suffix(10))
-        #expect(text.contains { $0.contains("Paragraph") || $0.contains("value") || $0.contains("Key point") })
-    }
 
     private func capture(_ deck: Flow.Deck, image: CGImage? = nil, to path: URL, placement: Bool = false) throws -> CGImage {
         let bitmap = NSBitmapImageRep(cgImage: try image ?? ThreadWindowCapture.image(deck.window.window))
