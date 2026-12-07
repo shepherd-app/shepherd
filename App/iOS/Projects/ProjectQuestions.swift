@@ -67,3 +67,19 @@ struct ProjectSpaceOffer: View {
         }
     }
 }
+
+/// One coordinator decision (`project_ask_decision`) on the question panel a worker's question gets, answered through the Project
+/// as the person's own message. A closed one is disabled and says why (`ProjectDecision.state`).
+struct ProjectDecisionCard: View {
+    let ref: LogicalProjectRef
+    let decision: ProjectDecision
+    @Environment(MobileProjects.self) private var projects
+
+    var body: some View {
+        QuestionPanel(prompt: decision.prompt, enabled: decision.phase == .open && projects.canRun(ref), skips: false) { answer in
+            guard let request = decision.request(answer) else { return }
+            Task { _ = await projects.model.run(ref, request) }
+        }
+        .id(decision.id.uuidString + decision.phase.rawValue)
+    }
+}

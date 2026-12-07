@@ -62,6 +62,9 @@ enum ProjectFixtures {
                 check(app.projects.thread(ref).composer.matches?.commands.map(\.name) == ["skill:release-notes"],
                       "projects: the conversation's \"$\" lists the coordinator's skills, as a thread's does")
             }),
+            // The coordinator's decisions on the worker question panel: one open with its recommendation, one it closed, saying why.
+            FixtureScreen(name: "project-decisions", hosts: [ProjectFixtureBackend(decisions: true).host], routes: [.projects(.project(ref))],
+                          prepare: prepare),
             FixtureScreen(name: "project-task", hosts: [host], routes: [.projects(.task(ref, waitingID))], prepare: prepare),
             FixtureScreen(name: "project-task-origins-damaged", hosts: [ProjectFixtureBackend(damagedOrigins: true).host],
                           routes: [.projects(.task(ref, waitingID))], prepare: prepare),
@@ -169,7 +172,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
     private let skills: Bool
     static let wakeupID = UUID(uuidString: "0D3C5E8A-6F1B-4A2C-9E7D-2B4A6C8E0F13")!
 
-    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false) {
+    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false, decisions: Bool = false) {
         self.damagedOrigins = damagedOrigins
         self.wakeup = wakeup
         self.skills = skills
@@ -190,6 +193,18 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                                              prompt: "Verify the release requirements.", phase: phases[index % phases.count]))
         }
         project.coordinatorAgentID = AgentID(rawValue: "fixture-coordinator")
+        if decisions {
+            project.tasks.removeAll { $0.phase == .waiting }
+            var closed = ProjectDecision(id: UUID(), question: "Ship the iPad layout before the iPhone one?", options: [.init(label: "Yes"), .init(label: "No")])
+            closed.phase = .closed; closed.closure = .superseded; closed.closeNote = "The release target decides this."
+            project.decisions = [
+                ProjectDecision(id: UUID(), question: "Which release target should the client ship to first?",
+                                options: [.init(label: "TestFlight", tradeoff: "Testers get it this week; no review wait."),
+                                          .init(label: "App Store", tradeoff: "Everyone gets it; review takes a few days.")],
+                                recommended: "TestFlight", allowsText: true),
+                closed,
+            ]
+        }
         if wakeup {
             project.messages = [ProjectMessage(id: Self.wakeupID, text: "Worker event", phase: .delivered,
                                                source: .init(kind: .settled, taskID: running.id, operationID: running.operationID,
