@@ -149,6 +149,8 @@ public struct ProjectMessage: Codable, Hashable, Sendable, Identifiable {
     public var failureDetail: String?
     /// Only the owner's human `.message` admission sets this; legacy/synthetic messages are ineligible.
     public var humanSubmitted: Bool?
+    /// The decision card (`Project.decisions`) this human message answers; nil for an ordinary message.
+    public var decisionID: UUID?
     /// A worker event whose coordinator turn has started and not yet settled. A restart that finds it still open puts the event
     /// back in the queue (`SessionServer` startup), so the coordinator's review the restart cut off happens again. nil: none open.
     public var coordinatorTurnOpen: Bool?

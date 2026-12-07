@@ -7,7 +7,7 @@ import Foundation
 public enum NativeProjectToolActivity {
     public static let names: Set<String> = [
         "project_read", "project_list_spaces", "project_inspect", "project_publish", "project_assign", "project_follow_up", "project_resolve",
-        "project_propose_space", "project_remember", "project_answer", "project_question",
+        "project_propose_space", "project_remember", "project_answer", "project_question", "project_ask_decision", "project_close_decision",
     ]
 
     public static func isTool(_ name: String) -> Bool { names.contains(name) }
@@ -37,6 +37,8 @@ public enum NativeProjectToolActivity {
             let asked = argument("question").map { $0.split(whereSeparator: \.isNewline).first.map(String.init) ?? $0 } ?? ""
             if let answer = result?["answer"] as? String, !answer.isEmpty { return asked.isEmpty ? answer : "\(asked) · \(answer)" }
             return asked
+        case "project_ask_decision":
+            return argument("question").map { $0.split(whereSeparator: \.isNewline).first.map(String.init) ?? $0 } ?? ""
         case "project_read":
             guard let tasks = result?["tasks"] as? [Any] else { return "" }
             return tasks.isEmpty ? "no threads yet" : nativeCount(tasks.count, "thread")
@@ -83,8 +85,11 @@ public enum NativeProjectToolActivity {
         case "project_resolve": words = "Resolving a thread"
         case "project_propose_space": words = "Adding a space"
         case "project_remember": words = "Saving a memory"
+        case "project_ask_decision": words = "Asking for a decision"
+        case "project_close_decision": words = "Closing a decision"
         default: words = "Relaying an answer"
         }
+        if name == "project_ask_decision", !subject.isEmpty { return words + " · " + subject }
         if name == "project_question" { return subject.isEmpty ? "Waiting for your answer" : "Waiting for your answer · " + subject }
         return subject.isEmpty || name == "project_read" ? words : words + " " + subject
     }
@@ -101,6 +106,8 @@ public enum NativeProjectToolActivity {
         case "project_resolve": "Couldn’t resolve the thread"
         case "project_propose_space": "Couldn’t add the space"
         case "project_remember": "Couldn’t save the memory"
+        case "project_ask_decision": "Couldn’t ask for a decision"
+        case "project_close_decision": "Couldn’t close the decision"
         default: "Couldn’t relay the answer"
         }
     }
@@ -148,6 +155,8 @@ public enum NativeProjectToolActivity {
             }
             return many("Asked a question")
         case "project_remember": return calls.count == 1 ? one("Saved a memory") : many("Saved memories")
+        case "project_ask_decision": return calls.count == 1 ? one("Asked for a decision") : many("Asked for decisions")
+        case "project_close_decision": return calls.count == 1 ? one("Closed a decision") : many("Closed decisions")
         default: return calls.count == 1 ? one("Relayed an answer") : many("Relayed answers")
         }
     }
