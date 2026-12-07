@@ -8,13 +8,13 @@ import Testing
 struct PageComponentTests {
     private let columns: [SHTableColumns.Column] = [.flex(2), .fixed(76), .fixed(76), .flex(1.15)]
 
-    @Test(arguments: [(CGFloat(1000), [CGFloat(507.94), 76, 76, 292.06]), (CGFloat(400), [CGFloat(126.98), 76, 76, 73.02])] as [(CGFloat, [CGFloat])])
-    func flexibleColumnsShareWhatTheFixedOnesLeave(total: CGFloat, expected: [CGFloat]) {
+    @Test(arguments: [CGFloat(1000), 400])
+    func flexibleColumnsShareWhatTheFixedOnesLeave(total: CGFloat) {
         let widths = SHTableColumns.widths(columns, spacing: 16, total: total)
         #expect(widths.count == 4)
-        for (width, want) in zip(widths, expected) {
-            #expect(abs(width - want) < 0.01, "\(widths)")
-        }
+        #expect(widths[1] == 76 && widths[2] == 76, "fixed columns keep their width")
+        #expect(abs(widths.reduce(0, +) + 3 * 16 - total) < 0.01, "the columns and their gaps fill the row: \(widths)")
+        #expect(abs(widths[0] / widths[3] - 2 / 1.15) < 0.001, "flexible columns split what is left by their shares: \(widths)")
     }
 
     @Test func tooNarrowLeavesFlexibleColumnsEmptyAndFixedOnesWhole() {

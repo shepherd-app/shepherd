@@ -253,11 +253,11 @@ enum DesignRules {
         return code.withUTF8 { mightBreakARule($0) }
     }
 
-    /// Every violation under the scanned folders, in path then line order, and how many files it
+    /// Every violation under the scanned folders, in path then line order, and the files it
     /// read. About five hundred files, which a test run reads once.
-    static func scan() -> (violations: [DesignViolation], files: Int) {
+    static func scan() -> (violations: [DesignViolation], paths: [String]) {
         var violations: [DesignViolation] = []
-        var files = 0
+        var paths: [String] = []
         for folder in roots {
             let base = root.appendingPathComponent(folder)
             guard let walker = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { continue }
@@ -267,7 +267,7 @@ enum DesignRules {
                 let path = String(url.path.dropFirst(root.path.count + 1))
                 if exempt.contains(where: { path.hasPrefix($0.prefix) }) { continue }
                 guard let data = FileManager.default.contents(atPath: url.path) else { continue }
-                files += 1
+                paths.append(path)
                 data.withUnsafeBytes { raw in
                     let bytes = raw.bindMemory(to: UInt8.self)
                     guard let base = bytes.baseAddress else { return }
@@ -293,6 +293,6 @@ enum DesignRules {
                 }
             }
         }
-        return (violations, files)
+        return (violations, paths)
     }
 }

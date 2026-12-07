@@ -10,7 +10,7 @@ extension ThreadPreviewTests {
     /// "/" and "$" anywhere in a draft, Mac and touch side by side, each menu derived from the
     /// draft by `NativeSlashMatches`: "/" at the start, "/" mid-draft, "$" mid-draft, and what
     /// choosing a command leaves in the field (a skill becomes a chip: `composerSkillChip`).
-    @Test func composerCommandTokens() async throws {
+    func composerCommandTokens() async throws {
         let commands = [
             NativeCommand(name: "review", description: "Open the review pane on working-tree changes"),
             NativeCommand(name: "release-notes", description: "Draft release notes from commits since the last tag", source: "prompt", arguments: "[tag]"),

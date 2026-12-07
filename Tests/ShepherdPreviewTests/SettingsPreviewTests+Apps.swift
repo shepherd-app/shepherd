@@ -69,7 +69,7 @@ extension SettingsPreviewTests {
         }
     }
 
-    @Test func settingsApps() async throws {
+    func settingsApps() async throws {
         let fixture = try await AppsFixture()
         defer { fixture.workspace.stop() }
         try await fixture.run("Postgres", scope: .mac)
@@ -95,7 +95,7 @@ extension SettingsPreviewTests {
 
     /// The thread header's Run button at rest (AppsQuickAction), then with Web app running: its
     /// output in the terminal panel and the Browser waiting for its address (AppsRunning).
-    @Test func threadHeaderApps() async throws {
+    func threadHeaderApps() async throws {
         let fixture = try await AppsFixture()
         defer { fixture.workspace.stop() }
         let store = fixture.vm.threadStores.store(for: fixture.agent.id)
@@ -115,7 +115,7 @@ extension SettingsPreviewTests {
     }
 
     /// An app that exited: Exited (code 1) and Restart, in Settings and under its output.
-    @Test func appsExited() async throws {
+    func appsExited() async throws {
         let fixture = try await AppsFixture()
         defer { fixture.workspace.stop() }
         let key = AppKey(scope: .space(fixture.space.id), name: "Storybook")
@@ -131,7 +131,7 @@ extension SettingsPreviewTests {
         try await Preview.render("settings-apps-exited", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) { SettingsView(vm: fixture.vm) }
     }
 
-    @Test func newThreadApps() async throws {
+    func newThreadApps() async throws {
         let fixture = try await AppsFixture()
         defer { fixture.workspace.stop() }
         fixture.vm.openNewThread()

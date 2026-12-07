@@ -13,7 +13,7 @@ import Testing
 extension PreviewTests {
     nonisolated static let shownInstructions = "~/Library/Application Support/Shepherd/instructions"
 
-    @Test func localHostSettingsAndNoticeMatchTheInProcessBaseline() async throws {
+    @Test func localHostSettingsAndNoticeComeFromTheHost() async throws {
         let space = Space(name: "acme-web", path: try makeScratchDirectory("acme-web").path)
         let id = AgentID()
         let pane = LeafPane(cwd: space.path, agentID: id)
@@ -45,7 +45,7 @@ extension PreviewTests {
 
         await vm.instructions.refresh()
         vm.settingsSection = .instructions
-        // The store is in a scratch folder: show the baseline's made-up one, set
+        // The store is in a scratch folder: show a made-up one, set
         // again after the page's own refresh, until it holds for a few polls.
         var held = 0
         try await Preview.render("this-mac-settings-instructions", size: CGSize(width: 1440, height: 900), ready: {
@@ -59,6 +59,8 @@ extension PreviewTests {
         await vm.suggestions.refresh()
         vm.settingsSection = .experiments
         try await Preview.render("this-mac-settings-suggestions", size: CGSize(width: 1440, height: 900)) { SettingsView(vm: vm) }
-        for surface in ["this-mac-rotation-notice", "this-mac-settings-instructions", "this-mac-settings-suggestions"] { try expectBaseline(surface) }
+        #expect(vm.threadStores.existing(for: id)?.notice == notice, "the host's notice reaches the thread")
+        #expect(vm.instructions.local?.agents.isEmpty == false, "the host's instructions are the page's")
+        #expect(vm.suggestions.snapshot.waiting.count == 1, "the host's suggestion is waiting")
     }
 }

@@ -11,7 +11,7 @@ import ShepherdTestSupport
        .enabled(if: Preview.enabled && !Preview.liveModel, "set SHEPHERD_PREVIEW_DIR"))
 @MainActor
 struct SubagentSettingsPreviewTests {
-    @Test func theManagerAndEditorRenderFromOwnedMarkdownInEveryAppearance() async throws {
+    func theManagerAndEditorRenderFromOwnedMarkdownInEveryAppearance() async throws {
         for state in ["populated", "empty", "no-match", "long", "editor", "new", "error"] {
             let workspace = try PreviewWorkspace()
             defer { workspace.stop() }
@@ -44,7 +44,7 @@ struct SubagentSettingsPreviewTests {
     }
 
     /// A Large custom-provider catalog: the editor's Model field, and the picker it opens, unfiltered and searched.
-    @Test func theModelPickerSearchesAThousandProxyModels() async throws {
+    func theModelPickerSearchesAThousandProxyModels() async throws {
         let ids = (0..<1000).map { i in
             let provider = ["claude", "gpt", "gemini", "qwen", "glm"][i % 5]
             return "custom/\(provider)-\(["opus", "sonnet", "haiku", "mini", "pro", "flash"][i % 6])-\(i / 6)"

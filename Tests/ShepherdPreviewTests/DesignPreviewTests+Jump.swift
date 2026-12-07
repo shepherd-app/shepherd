@@ -59,7 +59,7 @@ extension DesignPreviewTests {
 
     /// A jump landed (JumpLanded): from A picked, C jumped to through the card, picked and in
     /// view, with the toast's Back and its chord over the canvas's bottom.
-    @Test func designJumpLanded() async throws {
+    func designJumpLanded() async throws {
         // Selecting the design reads NSApp (notifications), as rendering does.
         _ = NSApplication.shared
         let (workspace, checkout, _) = try await designWorkspace()

@@ -30,25 +30,25 @@ struct PreviewTests {
         }
     }
 
-    @Test func threadIdle() async throws {
+    func threadIdle() async throws {
         try await renderThread("thread-idle", ThreadFixture(Threads.idle))
     }
 
-    @Test func threadRunning() async throws {
+    func threadRunning() async throws {
         try await renderThread("thread-running", ThreadFixture(Threads.running))
     }
 
-    @Test func threadQuestion() async throws {
+    func threadQuestion() async throws {
         try await renderThread("thread-question", ThreadFixture(Threads.question))
     }
 
-    @Test func threadEmpty() async throws {
+    func threadEmpty() async throws {
         try await renderThread("thread-empty", ThreadFixture(Threads.empty), size: CGSize(width: 1180, height: 700))
     }
 
     // MARK: Composer menus
 
-    @Test func composerSlashMenu() async throws {
+    func composerSlashMenu() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         fixture.store.draft = "/"
@@ -58,7 +58,7 @@ struct PreviewTests {
     }
 
     /// SlashLogin: "/lo" lists Shepherd's /login and /logout, tagged "opens Settings".
-    @Test func composerSlashLogin() async throws {
+    func composerSlashLogin() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         fixture.store.draft = "/lo"
@@ -68,7 +68,7 @@ struct PreviewTests {
     }
 
     /// SlashLoginArgs: "/login " lists providers with their states, not signed in first.
-    @Test func composerSlashLoginArguments() async throws {
+    func composerSlashLoginArguments() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         fixture.store.draft = "/login "
@@ -85,7 +85,7 @@ struct PreviewTests {
         return SlashLogin.choices(PiSignInPage.make(survey: survey, expired: []))
     })
 
-    @Test func composerModelPicker() async throws {
+    func composerModelPicker() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         let entries = [("anthropic/claude-opus-4-5", "200K"), ("anthropic/claude-sonnet-4-5", "1M"), ("anthropic/claude-haiku-4-5", "200K"),
@@ -154,14 +154,14 @@ struct PreviewTests {
         }
     }
 
-    @Test func composerSpeedStandard() async throws { try await speedThread(tier: .standard) }
-    @Test func composerSpeedFast() async throws { try await speedThread(tier: .fast) }
-    @Test func composerSpeedMenuStandard() async throws { try await speedThread(tier: .standard, open: true) }
-    @Test func composerSpeedMenuFast() async throws { try await speedThread(tier: .fast, open: true) }
+    func composerSpeedStandard() async throws { try await speedThread(tier: .standard) }
+    func composerSpeedFast() async throws { try await speedThread(tier: .fast) }
+    func composerSpeedMenuStandard() async throws { try await speedThread(tier: .standard, open: true) }
+    func composerSpeedMenuFast() async throws { try await speedThread(tier: .fast, open: true) }
 
     /// The picker with legacy scroll bars (a mouse attached, or "Show scroll bars: Always"):
     /// a long catalog scrolls under the search row, the scroller inside the popover's edge.
-    @Test func composerModelPickerLegacyScrollers() async throws {
+    func composerModelPickerLegacyScrollers() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         let providers = ["anthropic", "openai", "google", "openrouter", "cpa"]
@@ -186,7 +186,7 @@ struct PreviewTests {
 
     // MARK: Gallery (the palette is in NavigationPreviewTests, the review pane in ReviewPreviewTests)
 
-    @Test func componentGallery() async throws {
+    func componentGallery() async throws {
         try await Preview.render("components", size: CGSize(width: 1440, height: 1320)) {
             ComponentGallery()
         }

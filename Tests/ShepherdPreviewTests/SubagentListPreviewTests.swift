@@ -85,20 +85,20 @@ struct SubagentListPreviewTests {
         try await Preview.renderMatrix(surface, size: size) { Pane(store: store, size: size) }
     }
 
-    @Test func theBoardsFiveRuns() async throws {
+    func theBoardsFiveRuns() async throws {
         try await render("subagent-list-board", Self.snapshot(Self.board, recent: ["worker", "reviewer", "tests"]), size: CGSize(width: 600, height: 410))
     }
 
-    @Test func aThreadWhoseRunsAllFinished() async throws {
+    func aThreadWhoseRunsAllFinished() async throws {
         let runs = Self.board.filter { $0.state != "running" }
         try await render("subagent-list-finished", Self.snapshot(runs, recent: ["tests"], running: false), size: CGSize(width: 600, height: 300))
     }
 
-    @Test func aThreadWithNoRunsYet() async throws {
+    func aThreadWithNoRunsYet() async throws {
         try await render("subagent-list-empty", Self.snapshot([], recent: [], running: false), size: CGSize(width: 600, height: 300))
     }
 
-    @Test func longNamesQuestionsAndFailuresTruncateAtTheTail() async throws {
+    func longNamesQuestionsAndFailuresTruncateAtTheTail() async throws {
         var runs = Self.board
         runs[0].task = "Restyle the desktop native thread view, the sidebar, the composer and every settings page to match the design spec, system fonts at the spec's sizes"
         runs[0].role = "worker-with-a-very-long-role-name"
@@ -108,7 +108,7 @@ struct SubagentListPreviewTests {
         try await render("subagent-list-long", Self.snapshot(runs, recent: ["worker", "reviewer", "tests"]), size: CGSize(width: 600, height: 410))
     }
 
-    @Test func aTabWithEveryRunLiveAndALongList() async throws {
+    func aTabWithEveryRunLiveAndALongList() async throws {
         var runs: [ChildRun] = []
         for index in 0..<14 {
             var run = Self.board[index % 3]
@@ -140,7 +140,7 @@ struct SubagentListPreviewTests {
         }
     }
 
-    @Test func theStatusDotInEveryState() async throws {
+    func theStatusDotInEveryState() async throws {
         let board = Self.board
         let working = board                                           // live, waiting on its parent, done, done, stopped
         let allDone = board.filter { $0.state == "complete" }         // none live, none failed

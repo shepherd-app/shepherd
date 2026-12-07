@@ -234,7 +234,7 @@ each rule. Add a budget with any new long list.
 ## Verifying visuals
 
 Render affected surfaces and states with
-`SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTests '<preview suite or test>'`.
+`SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTests '<preview suite or test>'` (add `SHEPHERD_PREVIEW_ONLY=<surface name>` to render one surface of a suite's `everySurfaceRenders`).
 Use real data and inspect the light and dark PNGs beside the design; unrelated previews need not run.
 Appearance-only changes do not also require launching the app. For changed interactions, focus, menus or
 app lifecycle, protect the behavior with focused tests and follow [feature acceptance](docs/testing.md#feature-acceptance):

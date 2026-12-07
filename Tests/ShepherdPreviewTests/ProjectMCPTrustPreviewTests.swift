@@ -9,7 +9,7 @@ import ShepherdUI
 @Suite("Project MCP previews", .mainActorExclusive, .enabled(if: Preview.enabled))
 @MainActor
 struct ProjectMCPTrustPreviewTests {
-    @Test func legacyRemoteNativeConfigurationRendersItsSelectedPathAndStates() async throws {
+    func legacyRemoteNativeConfigurationRendersItsSelectedPathAndStates() async throws {
         let project = ProjectSummary(directory: "/remote/project", name: "legacy project", displayPath: "~/project", summary: "MCP")
         let host = ProjectsHost(id: "legacy-remote", name: "build-01", known: [])
         let file = ProjectFile(path: ".pi/mcp.json", category: .mcp, exists: true)
@@ -41,7 +41,7 @@ struct ProjectMCPTrustPreviewTests {
         try await render("approved-long")
     }
 
-    @Test func everyApprovalAndCredentialStateRendersFromProjectRequests() async throws {
+    func everyApprovalAndCredentialStateRendersFromProjectRequests() async throws {
         let world = try await ProjectsPreviewWorld(detail: true)
         defer { world.stop() }
         let row = try #require(world.vm.projects.rows.first { $0.host.id == "local" })

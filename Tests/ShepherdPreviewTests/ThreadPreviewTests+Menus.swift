@@ -34,7 +34,7 @@ extension ThreadPreviewTests {
     /// an 820pt composer card (typed "/s", a long name, a prompt, the highlighted row's ⏎), the
     /// model picker searched for "opus" over long ids, and the model settings popover for a model
     /// with all seven levels and one with pi's standard five.
-    @Test func composerMenus() async throws {
+    func composerMenus() async throws {
         let column: CGFloat = 820
         let size = CGSize(width: 924, height: 1110)
         let commands = [

@@ -214,7 +214,7 @@ extension PreviewTests {
     /// Needs you's reasons (SHNavigation, Main): the agent's own word or two when its asking tool
     /// gave one ("retention?", "approve plan"), the question cut short when it gave none, and an
     /// asking subagent's own reason ("token names?") beside one that gave none (its name).
-    @Test func sidebarNeedsYouReasons() async throws {
+    func sidebarNeedsYouReasons() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "Shepherd", path: workspace.dir.path)
@@ -248,7 +248,7 @@ extension PreviewTests {
 
     /// Threads linked to their branch's pull request: the number after the title in its state's
     /// color (open, draft, merged, closed), and a merged one kept open in the attention color.
-    @Test func sidebarPullRequestBadges() async throws {
+    func sidebarPullRequestBadges() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "payments", path: workspace.dir.path)
@@ -281,7 +281,7 @@ extension PreviewTests {
 
     /// An agent whose pi stopped before it served, among healthy ones: "can't start" in red,
     /// with the red dot (Sidebar, Thread › Can't start).
-    @Test func sidebarCannotStart() async throws {
+    func sidebarCannotStart() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "Shepherd", path: workspace.dir.path)
@@ -305,7 +305,7 @@ extension PreviewTests {
 
     /// PiAuthStates' agents: one the first launch's copy holds ("waiting", a clock), one not signed
     /// in (in Needs you, "sign in"), among healthy ones (PiImportProgress, AgentNotSignedIn).
-    @Test func sidebarWaitingAndNotSignedIn() async throws {
+    func sidebarWaitingAndNotSignedIn() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "Shepherd", path: workspace.dir.path)
@@ -366,7 +366,7 @@ extension PreviewTests {
     }
 
     /// The same sidebar with ⌘ held: Pinned's rows wear the first digits, and Recents' follow.
-    @Test func sidebarPinnedDigits() async throws {
+    func sidebarPinnedDigits() async throws {
         let (workspace, agents) = try await populatedWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -447,7 +447,7 @@ extension PreviewTests {
 
     /// pi opened a review with the side pane closed (PaneStates · SidePaneButton · pane closed):
     /// nothing opens, the header's button takes the dot, and its tip says what pi opened.
-    @Test func appWindowSidePaneNews() async throws {
+    func appWindowSidePaneNews() async throws {
         let (workspace, store) = try await liveWindow()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -474,7 +474,7 @@ extension PreviewTests {
 
     /// The minimum window with the sidebar called up: it overlays the thread. Captured once its
     /// slide has settled to the last fraction of a point (about 1.7× the pane's anchor).
-    @Test func appWindowMinimumWithSidebarOverlay() async throws {
+    func appWindowMinimumWithSidebarOverlay() async throws {
         let (workspace, store) = try await liveWindow()
         defer { workspace.stop() }
         var shownAt: ContinuousClock.Instant?
@@ -492,7 +492,7 @@ extension PreviewTests {
     /// A terminal beside the thread with the review open: the terminal panel sits under the
     /// thread, and the review docks at the window's trailing edge beside the whole layout at its
     /// full height (the main column decides, not the thread's share).
-    @Test func appWindowReviewBesideASplitLayout() async throws {
+    func appWindowReviewBesideASplitLayout() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -584,7 +584,7 @@ extension PreviewTests {
 
     /// A tab that runs a command (Tab states): its spinner and the command's name in the strip,
     /// beside the tab on screen.
-    @Test func appWindowTerminalRunningTab() async throws {
+    func appWindowTerminalRunningTab() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -618,7 +618,7 @@ extension PreviewTests {
     }
 
     /// The menu on a tab (TerminalStates › NewTerminalMenu), opened from + over the panel.
-    @Test func appWindowTerminalMenu() async throws {
+    func appWindowTerminalMenu() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -653,7 +653,7 @@ extension PreviewTests {
     /// The terminal boards' parts (TerminalPane, TerminalStates): the thread folded over a
     /// maximized panel, the bar beside a selection, and the menu on a tab. The panel's edge draws
     /// no line while it is dragged, as the side pane's handle does not.
-    @Test func terminalParts() async throws {
+    func terminalParts() async throws {
         let size = CGSize(width: 760, height: 360)
         try await Preview.render("terminal-parts", size: size) {
             VStack(alignment: .leading, spacing: SH.Space.l) {
@@ -676,7 +676,7 @@ extension PreviewTests {
     }
 
     /// The window with the sidebar hidden: the toolbar runs under the window controls.
-    @Test func sidebarHiddenHeader() async throws {
+    func sidebarHiddenHeader() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "Shepherd", path: workspace.dir.path)
@@ -714,7 +714,7 @@ extension PreviewTests {
 
     /// The New thread page's slash menu (SlashMenu, under the card as the page's menus are): "/re"
     /// over the commands this Mac's pi has listed, less one switched off in Settings.
-    @Test func newThreadSlashMenu() async throws {
+    func newThreadSlashMenu() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -785,7 +785,7 @@ extension PreviewTests {
     /// The workplace chip's menu: the search field, This Mac's projects as a tree (the chosen
     /// one's parents open, another parent closed), a host's, Add folder… on each, and the
     /// worktree option.
-    @Test func newThreadPlaceMenu() async throws {
+    func newThreadPlaceMenu() async throws {
         let mac = SHPlaceSection(id: "local", title: "This Mac", options: [
             SHPlaceOption(id: "local/a", section: "local", title: "shepherd", detail: "~/Developer/Shepherd"),
             SHPlaceOption(id: "local/b", section: "local", title: "sub-project", detail: "~/Developer/Shepherd/sub", isCurrent: true,
@@ -807,7 +807,7 @@ extension PreviewTests {
     }
 
     /// Many spaces across hosts: the menu scrolls and the worktree controls stay reachable.
-    @Test func newThreadPlaceMenuOverflow() async throws {
+    func newThreadPlaceMenuOverflow() async throws {
         let locals = (1...8).map { i in
             SHPlaceOption(id: "local/\(i)", section: "local", title: "project-\(i)", detail: "~/Developer/project-\(i)")
         }
@@ -844,7 +844,7 @@ extension PreviewTests {
     }
 
     /// The palette as it opens (GXPalette): no query, the commands and This thread, the first row highlighted.
-    @Test func commandPaletteIdle() async throws {
+    func commandPaletteIdle() async throws {
         let (workspace, agents) = try await populatedWorkspace()
         defer { workspace.stop() }
         workspace.vm.selectAgent(agents[3].id)
@@ -857,7 +857,7 @@ extension PreviewTests {
     }
 
     /// "an" reaches the agents: a working one with its time ("Shepherd · running · 8m").
-    @Test func commandPaletteAgents() async throws {
+    func commandPaletteAgents() async throws {
         let (workspace, agents) = try await populatedWorkspace()
         defer { workspace.stop() }
         workspace.vm.selectAgent(agents[3].id)
@@ -870,7 +870,7 @@ extension PreviewTests {
     }
 
     /// "term" finds the Pane menu's terminal commands under This thread, with their keycaps.
-    @Test func commandPaletteTerminalCommands() async throws {
+    func commandPaletteTerminalCommands() async throws {
         let (workspace, agents) = try await populatedWorkspace()
         defer { workspace.stop() }
         workspace.vm.selectAgent(agents[3].id)
@@ -888,7 +888,7 @@ extension PreviewTests {
     /// with changed files and the pane closed; your checkout on another host with the pane open;
     /// a worktree with nothing changed and pi's news on the closed pane's button (its tip under
     /// it); no repository, with the sidebar hidden; and a narrow toolbar.
-    @Test func threadToolbar() async throws {
+    func threadToolbar() async throws {
         let running = ThreadFixture(Threads.subagents(Array(Threads.liveRuns.prefix(3)), running: true))
         let idle = ThreadFixture(Threads.idle)
         defer { running.store.stop(); idle.store.stop() }

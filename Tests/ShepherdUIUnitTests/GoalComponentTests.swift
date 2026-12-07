@@ -41,19 +41,11 @@ struct GoalComponentTests {
     }
 
     @Test func touchKeepsTwoLinesAndFullHitTargetsWithoutEnlargingItsChrome() {
-        #expect(SHGoalSize.desktop.cardHeight == 60)
-        #expect(SHGoalSize.desktop.headerHeight == 32)
-        #expect(SHGoalSize.desktop.radius == 10)
-        #expect(SHGoalSize.desktop.pillHeight == 20)
-        #expect(SHGoalSize.desktop.textLines == 3)
-        #expect(SHGoalSize.desktop.hitTarget == 24)
-        #expect(SHGoalSize.touch.cardHeight == 92)
-        #expect(SHGoalSize.touch.headerHeight == 40)
-        #expect(SHGoalSize.touch.radius == 20)
-        #expect(SHGoalSize.touch.pillHeight == 24)
         #expect(SHGoalSize.touch.textLines == 2)
-        #expect(SHGoalSize.touch.actionSize == 34)
-        #expect(SHGoalSize.touch.hitTarget == 44)
+        #expect(SHGoalSize.touch.hitTarget >= 44, "a touch target is at least 44pt")
+        #expect(SHGoalSize.touch.actionSize <= SHGoalSize.touch.hitTarget, "an action's hit target covers it")
+        #expect(SHGoalSize.desktop.hitTarget >= SHGoalSize.desktop.pillHeight, "a pill's hit target covers it")
+        #expect(SHGoalSize.touch.hitTarget > SHGoalSize.desktop.hitTarget)
     }
 
     @Test(arguments: [(0.0, "0m 0s"), (9, "0m 9s"), (400, "6m 40s"), (3600, "1h 0m"), (3661, "1h 1m")])

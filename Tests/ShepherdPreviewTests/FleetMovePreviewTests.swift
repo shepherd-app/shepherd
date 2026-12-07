@@ -108,7 +108,7 @@ struct FleetMovePreviewTests {
         }
     }
 
-    @Test func aMoveWaitingForTheTurnIsALineWithCancel() async throws {
+    func aMoveWaitingForTheTurnIsALineWithCancel() async throws {
         let card = try #require(FleetMoveCard.make(Self.record(.waitingTurn, .waitingTurn)))
         let fixture = ThreadFixture(Self.snapshot(moved: false, running: true))
         defer { fixture.store.stop() }
@@ -127,7 +127,7 @@ struct FleetMovePreviewTests {
         }
     }
 
-    @Test func aMoveThatFailedSaysItAndTheThreadIsStillHere() async throws {
+    func aMoveThatFailedSaysItAndTheThreadIsStillHere() async throws {
         var record = Self.record(.failed, .worktree)
         record.failure = FleetDispatchCode.peerGone
         let card = try #require(FleetMoveCard.make(record))

@@ -137,11 +137,11 @@ struct ProjectSettingsFidelityPreviewTests {
 
     /// The owner reports only itself (a second host is disconnected or unknown): the Hosts row reads This Mac only. The saved
     /// record is the same as the normal one, so only what the owner says about hosts differs.
-    @Test func spacesWithoutASecondHost() async throws { try await render(.normal, .spaces, name: "single-host") }
+    func spacesWithoutASecondHost() async throws { try await render(.normal, .spaces, name: "single-host") }
 
     /// Equal SpaceIDs on two hosts, from the owner's own inventory: this Mac's `library` and demo-mac's `library-api` share one ID, and
     /// both are linked. Each row is drawn against its own host; the caption names exactly one host, as the link holds exactly one.
-    @Test func spacesLinkedOnTwoHostsWithOneSpaceID() async throws {
+    func spacesLinkedOnTwoHostsWithOneSpaceID() async throws {
         let world = try PreviewWorkspace()
         world.settings.projectsEnabled = true  // Projects is an opt-in experiment
         defer { world.stop() }
@@ -200,7 +200,7 @@ struct ProjectSettingsFidelityPreviewTests {
 
     /// The narrowest window (the modal is over the whole window, at its 720pt) with a long path and a long host name: the caption
     /// wraps and the "can add spaces" help wraps beside its switch.
-    @Test func spacesInTheNarrowestColumnWithLongNames() async throws {
+    func spacesInTheNarrowestColumnWithLongNames() async throws {
         let world = try PreviewWorkspace()
         world.settings.projectsEnabled = true  // Projects is an opt-in experiment
         defer { world.stop() }

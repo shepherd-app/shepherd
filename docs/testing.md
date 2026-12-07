@@ -36,7 +36,7 @@ not a checklist; replace the suite, test or file with the one relevant to the ch
 
 ```bash
 scripts/check.py ShepherdCoreUnitTests PaneNodeTests
-SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTests ThreadPreviewTests/threadActivityIdle
+SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews SHEPHERD_PREVIEW_ONLY=threadActivityIdle scripts/check.py ShepherdPreviewTests ThreadPreviewTests
 python3 scripts/pi_engine.py stage   # once; re-run after the pin changes
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" .build/pi-engine/Helpers/node --test Tests/Extensions/instructions.test.mjs
 python3 -m unittest discover -s Tests/Release -p 'test_agent_docs.py'
@@ -141,10 +141,12 @@ Integration and preview targets use `Tests/ShepherdTestSupport`, which re-export
 
 Previews: each domain has a suite in `Tests/ShepherdPreviewTests` (`ThreadPreviewTests`,
 `NavigationPreviewTests`, `AgentsPreviewTests`, `ReviewPreviewTests`, `SettingsPreviewTests`,
-`DesignPreviewTests`, `PreviewTests` for the rest). `Preview.render` draws light and dark;
+`DesignPreviewTests`, `PreviewTests` for the rest). A suite's render-only surfaces are one parameterized
+`everySurfaceRenders` test; `SHEPHERD_PREVIEW_ONLY=<words>` renders only the surfaces whose test name has one of
+them. `Preview.render` draws light and dark;
 `Preview.renderMatrix` adds text scale 1.3. `PreviewWorkspace` serves its workspace as a host and
-draws the view model as its client; the `this-mac-*` renders (`LocalHostRuntimePreviewTests`) compare
-against the PNGs in `Tests/ShepherdPreviewTests/Baselines`. Drive a preview from the real producer (a store, an
+draws the view model as its client; the `localHost*` previews assert what the host holds (threads, notices,
+Projects) is what the app shows. Drive a preview from the real producer (a store, an
 extension's output, a formatter), not strings copied from a design.
 
 ## Rules

@@ -15,6 +15,15 @@ enum Preview {
     /// The live use case needs the user's real `pi`; the fixture previews put a stub first on
     /// PATH, so the two never run in one process.
     static let liveModel = ProcessInfo.processInfo.environment["SHEPHERD_LIVE_MODEL"]?.isEmpty == false
+    /// `SHEPHERD_PREVIEW_ONLY=a,b` limits a family's `everySurfaceRenders` to the surfaces whose name contains one of the
+    /// words, so one surface can still be rendered alone; unset, every surface renders.
+    static let only = ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_ONLY"].map {
+        $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+    } ?? []
+
+    static func selects(_ surface: String) -> Bool {
+        only.isEmpty || only.contains { surface.lowercased().contains($0) }
+    }
 
     /// Renders `content` in light and then dark, each in its own off-screen window (borderless,
     /// ordered to the back, never key), once `ready` holds, and writes both PNGs. `scrollers`

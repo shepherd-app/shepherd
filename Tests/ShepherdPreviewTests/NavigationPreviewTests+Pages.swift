@@ -42,7 +42,7 @@ extension PreviewTests {
         return (workspace, host, connection)
     }
 
-    @Test func automationsPage() async throws {
+    func automationsPage() async throws {
         let (workspace, host, connection) = try await automationsWorkspace()
         defer { workspace.stop(); host.server.stop() }
         let vm = workspace.vm
@@ -53,7 +53,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func automationsPageFiltered() async throws {
+    func automationsPageFiltered() async throws {
         let (workspace, host, _) = try await automationsWorkspace()
         defer { workspace.stop(); host.server.stop() }
         let vm = workspace.vm
@@ -64,7 +64,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func automationsPageEmpty() async throws {
+    func automationsPageEmpty() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         try await Preview.render("page-automations-empty", size: Self.pageSize) {
@@ -73,7 +73,7 @@ extension PreviewTests {
     }
 
     /// New automation, with a connected host to pick.
-    @Test func automationEditor() async throws {
+    func automationEditor() async throws {
         let (workspace, host, _) = try await automationsWorkspace()
         defer { workspace.stop(); host.server.stop() }
         try await Preview.render("sheet-automation-editor", size: CGSize(width: AppLayout.automationSheetWidth + 80, height: 560)) {

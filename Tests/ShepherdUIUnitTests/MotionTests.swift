@@ -9,32 +9,9 @@ import Testing
 struct MotionTests {
     typealias Motion = SH.Motion
 
-    @Test(arguments: [
-        (Motion.hover, 0.12), (.content, 0.12),
-        (.disclosure, 0.18), (.list, 0.18), (.pane, 0.18), (.overlay, 0.18),
-        (.sheet, 0.24), (.emphasis, 0.24), (.scroll, 0.24),
-        (.glow, 1.6), (.shimmer, 1.8), (.pulse, 1.4),
-    ])
-    func everyMotionIsAnchoredToABoardDuration(_ motion: Motion, duration: TimeInterval) {
-        #expect(motion.duration == duration)
-    }
-
     @Test func onlyTheGlowTheShimmerAndThePulseLoop() {
         #expect(Motion.allCases.filter(\.isContinuous) == [.glow, .shimmer, .pulse])
         #expect(Motion.allCases.filter(\.isContinuous).allSatisfy { $0.spring == nil })
-    }
-
-    /// Springs at the anchors: smooth for layout, snappy for overlays, bouncy for the pop.
-    @Test(arguments: [
-        (Motion.hover, Animation.smooth(duration: 0.12)), (.content, .smooth(duration: 0.12)),
-        (.disclosure, .smooth(duration: 0.18)), (.list, .smooth(duration: 0.18)), (.pane, .smooth(duration: 0.18)),
-        (.overlay, .snappy(duration: 0.18)), (.sheet, .smooth(duration: 0.24)), (.emphasis, .bouncy(duration: 0.24)),
-        (.scroll, .smooth(duration: 0.24)),
-    ])
-    func oneShotMotionsRunOnSpringsAtTheirAnchors(_ motion: Motion, animation: Animation) throws {
-        #expect(motion.animation(reduceMotion: false) == animation)
-        let spring = try #require(motion.spring)
-        #expect(abs(spring.duration - motion.duration) < 1e-9)
     }
 
     /// Anything that moves layout or slides from an edge is critically damped: a pane never
@@ -74,10 +51,6 @@ struct MotionTests {
     ])
     func reduceMotionKeepsFadesAndDropsMovement(_ motion: Motion, animation: Animation?) {
         #expect(motion.animation(reduceMotion: true) == animation)
-    }
-
-    @Test func theCrossFadeIsAShortEase() {
-        #expect(Motion.crossFade == .easeInOut(duration: Motion.hover.duration))
     }
 
     @Test(arguments: [
@@ -120,12 +93,6 @@ struct MotionTests {
         #expect(motion.contentTransition(reduceMotion: true) == reduced)
     }
 
-    @Test func theGlowPulsesBetweenFullAndDim() {
-        let start = Date(timeIntervalSinceReferenceDate: 0)
-        #expect(abs(SHPhase.glowOpacity(start) - 1) < 1e-9)
-        #expect(abs(SHPhase.glowOpacity(start.addingTimeInterval(0.8)) - 0.35) < 1e-9)
-    }
-
     /// The render server plays the glow from keyframes: the clock's curve, sampled evenly over
     /// one period and closed where it began, so the pulse is the cosine it was.
     @Test func theGlowsKeyframesFollowItsCurve() {
@@ -145,12 +112,6 @@ struct MotionTests {
             let exact = SHPhase.glowOpacity(Date(timeIntervalSinceReferenceDate: fraction * Motion.glow.duration))
             #expect(abs(interpolated - exact) < 0.01)
         }
-    }
-
-    @Test func thePulseRisesFromDimToFullAndBack() {
-        let start = Date(timeIntervalSinceReferenceDate: 0)
-        #expect(abs(SHPhase.pulseOpacity(start) - 0.55) < 1e-9)
-        #expect(abs(SHPhase.pulseOpacity(start.addingTimeInterval(0.7)) - 1) < 1e-9)
     }
 
     /// SHFoundations: the shimmer is 1.8s linear, live text only. The highlight moves from

@@ -59,7 +59,7 @@ struct SidePanePreviewTests {
     }
 
     /// GXSidePane: Changes, with Pull request, Files and Subagents beside it.
-    @Test func gxSidePane() async throws {
+    func gxSidePane() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         let session = ChangesBoard.session(comment: false)
@@ -75,7 +75,7 @@ struct SidePanePreviewTests {
     }
 
     /// Every tab the app has, restyled the same way: Browser and Design join the four of the board.
-    @Test func gxSidePaneTabs() async throws {
+    func gxSidePaneTabs() async throws {
         try await Preview.render("gx-side-pane-tabs", size: CGSize(width: AppLayout.paneDefaultWidth, height: 200)) {
             VStack(spacing: 0) {
                 tabs(.changes, browser: true)
@@ -91,7 +91,7 @@ struct SidePanePreviewTests {
 
     /// GXSubagents in the whole window: the real shell (sidebar, toolbar, workspace) with a thread whose store a fixture feeds, a tray row clicked
     /// (`toggleSubagentInspector`, which the row calls), and the inspector a card under the toolbar beside the thread.
-    @Test func gxSubagentInspectorInTheWindow() async throws {
+    func gxSubagentInspectorInTheWindow() async throws {
         _ = try await renderInspectorWindow("gx-subagent-inspector-window", width: 1440)
     }
 
@@ -172,7 +172,10 @@ struct SidePanePreviewTests {
         }, afterReady: {
             // The preview's window sits off screen. The toolbar is the band across the window's top: the pill is the rightmost thing
             // drawn in it, so its trailing edge is the last column, scanning in from the right, that differs from the window's fill.
-            guard let host = NSApplication.shared.windows.first(where: { $0.frame.origin.x <= -29_000 && $0.contentView != nil })?.contentView,
+            // This pass's window, by its size: a popover, menu or tooltip window another test left off screen is smaller.
+            guard let host = NSApplication.shared.windows.first(where: {
+                $0.frame.origin.x <= -29_000 && $0.frame.size == CGSize(width: width, height: 900) && $0.contentView != nil
+            })?.contentView,
                   let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
                 gaps.append((gaps.count % 2 == 0 ? .light : .dark, .nan))
                 return

@@ -58,9 +58,10 @@ struct DesignRulesTests {
         #expect(Set(keys).count == keys.count, "a file has one entry per rule")
     }
 
-    /// A scan that found no files would pass for the wrong reason.
-    @Test func theScanReadsTheWholeCodeBase() {
-        #expect(Self.scan.files > 300, "scanned \(Self.scan.files) files: did the folders move?")
+    /// A scan that found no files in a folder would pass for the wrong reason.
+    @Test(arguments: DesignRules.roots)
+    func theScanReadsEveryFolderItIsPointedAt(_ folder: String) {
+        #expect(Self.scan.paths.contains { $0.hasPrefix(folder + "/") }, "no file under \(folder) was scanned: did the folder move?")
     }
 
     // MARK: The patterns

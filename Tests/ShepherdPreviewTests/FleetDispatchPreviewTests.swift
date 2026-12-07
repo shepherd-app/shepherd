@@ -82,7 +82,7 @@ struct FleetDispatchPreviewTests {
         }
     }
 
-    @Test func checkoutNoticesOnTheResultCard() async throws {
+    func checkoutNoticesOnTheResultCard() async throws {
         let title = "Checkout notes", host = "Build Mac"
         let prefix = "[from: \(title) on \(host), an agent, not the user. Reply with agent_send only if this asks for a reply.] Result from \(title) on \(host):\nUpdated the checkout notes.\n\n"
         let branch = "Branch fleet/checkout-notes: 0 commits ahead of origin/main, not on origin, 0 files changed (+0 -0)."
@@ -177,7 +177,7 @@ struct FleetDispatchPreviewTests {
         .environment(\.fleetThread, surface)
     }
 
-    @Test func theDispatchedThreadOnlineAndOffline() async throws {
+    func theDispatchedThreadOnlineAndOffline() async throws {
         let from = DispatchedFrom(hostID: P.here, hostName: "MacBook Pro", agentID: Self.sender, agentTitle: Self.senderTitle, dispatchID: UUID(), at: 1_758_830_040_000)
         let sentBy = FleetSentBy(from, host: "Mac mini", viewer: P.mini)
         let fixture = ThreadFixture(Self.dispatchedSnapshot(sentBy: Self.senderTitle))
@@ -203,7 +203,7 @@ struct FleetDispatchPreviewTests {
 
     // MARK: FleetStates: a card per state
 
-    @Test func everyStateCard() async throws {
+    func everyStateCard() async throws {
         let records = [
             Self.record(.placing, title: "Index the changelog", at: 1),
             Self.record(.waitingRoom, title: "Migrate orders to Postgres 17", at: 2),
@@ -319,7 +319,7 @@ struct FleetDispatchPreviewTests {
 
     // MARK: Settings ▸ Fleet ▸ Dispatch, and the Fleet page's placement card
 
-    @Test func settingsDispatchSection() async throws {
+    func settingsDispatchSection() async throws {
         let model = FleetPreviewTests.model(peers: FleetPreviewTests.peers)
         let state = DispatchState()
         try await Preview.renderMatrix("fleet4d-settings-dispatch", size: CGSize(width: 1000, height: 1240)) {
@@ -331,7 +331,7 @@ struct FleetDispatchPreviewTests {
 
     final class DispatchState { let cap = 3 }
 
-    @Test func fleetPagePlacementCard() async throws {
+    func fleetPagePlacementCard() async throws {
         var snapshot = P.snapshot
         snapshot.dispatches = [Self.record(.running, at: 100), Self.record(.waitingWake, title: "Profile cold launch", target: P.studio, host: "Mac Studio", at: 90)]
         let on = FleetPagePresentation.make(snapshot: snapshot, weight: { _ in .normal }, autoDispatch: true)

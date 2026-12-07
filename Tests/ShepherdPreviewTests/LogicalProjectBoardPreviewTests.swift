@@ -239,7 +239,7 @@ extension LogicalProjectPreviewTests {
     /// The worker thread when a person steers it: the assignment and the person's own words are consecutive user messages, so one native
     /// user turn. The assignment draws as the board's plain prose, the person's words as a bubble (with an image, whose chip is the
     /// bubble's attachment). Nothing is typed in: the steer goes through the worker's own store and the engine reads it as pi does.
-    @Test func boardWorkerThreadWithAnAssignmentAndAPersonsSteer() async throws {
+    func boardWorkerThreadWithAnAssignmentAndAPersonsSteer() async throws {
         try StubPi.installAsEngine()
         let (world, projects) = try await world(projects: [("Sample App", "Build a shared reading list for a small team")])
         defer { world.stop() }

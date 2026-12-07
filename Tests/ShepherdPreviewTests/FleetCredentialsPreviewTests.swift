@@ -11,7 +11,7 @@ import Testing
 @Suite("Fleet credentials previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled && !Preview.liveModel, "set SHEPHERD_PREVIEW_DIR (without SHEPHERD_LIVE_MODEL)"))
 @MainActor
 struct FleetCredentialsPreviewTests {
-    @Test func signInPageInAFleet() async throws {
+    func signInPageInAFleet() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.settingsSection = .models
@@ -21,7 +21,7 @@ struct FleetCredentialsPreviewTests {
         }
     }
 
-    @Test func anMCPServersSignInIsSharedAcrossTheFleet() async throws {
+    func anMCPServersSignInIsSharedAcrossTheFleet() async throws {
         let row = MCPServerRowModel(name: "linear", kind: .remote, endpoint: "https://mcp.linear.app/mcp", status: .connected,
                                     signIn: .account("Signed in"), tools: 21)
         let detail = MCPServerDetailModel(

@@ -49,7 +49,7 @@ struct FilesPreviewTests {
         return false
     }
 
-    @Test func fileOpenSplit() async throws {
+    func fileOpenSplit() async throws {
         let (root, model) = try await fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let originalScale = ThemeStore.shared.textScale
@@ -64,7 +64,7 @@ struct FilesPreviewTests {
         }
     }
 
-    @Test func treeCollapsed() async throws {
+    func treeCollapsed() async throws {
         let (root, model) = try await fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         try await Preview.render("files-tree-collapsed", size: CGSize(width: 820, height: 700),
@@ -73,7 +73,7 @@ struct FilesPreviewTests {
         }
     }
 
-    @Test func noFileSelected() async throws {
+    func noFileSelected() async throws {
         let root = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         try "A local file\n".write(to: root.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
@@ -84,7 +84,7 @@ struct FilesPreviewTests {
         }
     }
 
-    @Test func wordWrapEnabled() async throws {
+    func wordWrapEnabled() async throws {
         let (root, model) = try await fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         let saved = AppSettings.shared.filesWordWrap
@@ -96,7 +96,7 @@ struct FilesPreviewTests {
         }
     }
 
-    @Test func markdownPreviewLightAndDark() async throws {
+    func markdownPreviewLightAndDark() async throws {
         let root = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let md = "# Shepherd\n\nA **native** macOS app for running agents.\n\n- First item\n- Second item\n\n```swift\nlet x = 42\n```\n"
@@ -203,7 +203,7 @@ struct FilesPreviewTests {
                  isBinary: false, hunks: [DiffHunk(header: "@@", lines: [DiffLine(kind: .added, text: "", oldLine: nil, newLine: 1, id: 1)])])
     }
 
-    @Test func paneFilesEditing() async throws {
+    func paneFilesEditing() async throws {
         let (root, model, _) = try await editingFixture()
         defer { try? FileManager.default.removeItem(at: root) }
         try await Preview.render("files-editing", size: CGSize(width: 736, height: 900),
@@ -281,7 +281,7 @@ struct FilesPreviewTests {
     }
 
     /// GXPaneFiles: the tree with its A and M letters and the thread's note, and a file the thread added, its changed lines washed green.
-    @Test func paneFilesReading() async throws {
+    func paneFilesReading() async throws {
         let (root, model, changes) = try await boardFixture()
         defer { try? FileManager.default.removeItem(at: root) }
         try await Preview.render("files-pane", size: CGSize(width: 736, height: 900), ready: { highlightingReady(prefix: "package ledger") }) {
@@ -289,7 +289,7 @@ struct FilesPreviewTests {
         }
     }
 
-    @Test func paneFilesConflict() async throws {
+    func paneFilesConflict() async throws {
         let (root, model, checkout) = try await editingFixture()
         defer { try? FileManager.default.removeItem(at: root) }
         try "// rewritten by the agent\n".write(to: checkout, atomically: true, encoding: .utf8)

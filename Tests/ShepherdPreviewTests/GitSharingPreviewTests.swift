@@ -27,7 +27,7 @@ struct GitSharingPreviewTests {
         }
     }
 
-    @Test func chip() async throws {
+    func chip() async throws {
         try await render("chip", size: CGSize(width: 260, height: 9 * 44 + 48)) {
             VStack(alignment: .trailing, spacing: SH.Space.m) {
                 ForEach(Self.chips, id: \.id) { chip in
@@ -124,14 +124,14 @@ struct GitSharingPreviewTests {
         }
     }
 
-    @Test func panelScrolls() async throws {
+    func panelScrolls() async throws {
         let (state, message) = Self.panel("changed")
         try await render("panel-short", size: CGSize(width: 580, height: 560)) {
             SHGitPanel(state: state, message: .constant(message), maxHeight: 480, close: {}, pull: {}, select: { _ in }, commit: { _ in }, push: {}, copyURL: {})
         }
     }
 
-    @Test func mergeDialog() async throws {
+    func mergeDialog() async throws {
         try await render("merge-dialog", size: CGSize(width: 752, height: 700)) {
             SHGitMergeDialog(branch: "main", upstream: "origin/main",
                              local: .init(subject: "Show absolute counts in the checkout funnel", author: "You", hash: "9e340b2",
@@ -141,7 +141,7 @@ struct GitSharingPreviewTests {
         }
     }
 
-    @Test func mergeCards() async throws {
+    func mergeCards() async throws {
         try await render("merge-card", size: CGSize(width: 760, height: 1040)) {
             VStack(alignment: .leading, spacing: SH.Space.xxl) {
                 SHGitMergeCard(phase: .running)
@@ -153,11 +153,11 @@ struct GitSharingPreviewTests {
         }
     }
 
-    @Test func intro() async throws {
+    func intro() async throws {
         try await render("intro", size: CGSize(width: 560, height: 260)) { SHGitDesignIntro() }
     }
 
-    @Test func notices() async throws {
+    func notices() async throws {
         try await render("notices", size: CGSize(width: 640, height: 280)) {
             VStack(alignment: .leading, spacing: SH.Space.xl) {
                 SHGitCanvasNotice(.opened, title: "Opened from Git", detail: "4 boards · acme-web · 2 comments", dismiss: {})

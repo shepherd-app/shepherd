@@ -111,7 +111,7 @@ extension DesignPreviewTests {
         }
     }
 
-    @Test func designGitOpened() async throws {
+    func designGitOpened() async throws {
         let (workspace, checkout, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -141,7 +141,7 @@ extension DesignPreviewTests {
         }
     }
 
-    @Test func designsPageOpenFromGit() async throws {
+    func designsPageOpenFromGit() async throws {
         let (workspace, _, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm

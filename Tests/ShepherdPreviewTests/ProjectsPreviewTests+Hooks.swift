@@ -10,7 +10,7 @@ import Testing
 
 /// A space's Hooks tab (HooksSpace board), from the space's own files through the real catalog.
 extension ProjectsPreviewTests {
-    @Test func detailsHooks() async throws {
+    func detailsHooks() async throws {
         let world = try await ProjectsPreviewWorld(detail: true)
         defer { world.stop() }
         let project = try #require(world.vm.projects.rows.first { $0.project.name == "payments" && $0.host.id == "local" })

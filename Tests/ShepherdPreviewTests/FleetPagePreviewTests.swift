@@ -55,7 +55,7 @@ struct FleetPagePreviewTests {
 
     /// How each Mac is reached: over a LAN address, over the name a Mac reports, over Tailscale, and over the link the other Mac opened
     /// because only that Mac can dial.
-    @Test func howEachMacIsReached() async throws {
+    func howEachMacIsReached() async throws {
         var snapshot = Self.snapshot
         let tailscale = UUID()
         snapshot.peers = [FleetPeerStatus(hostID: Self.mini, name: "Mac mini", pairedAt: 1, link: .connected, reach: FleetPeerReach(viaItsLink: true)),
@@ -71,7 +71,7 @@ struct FleetPagePreviewTests {
 
     /// FleetA's throttled state: Anthropic limits the account, so the strip shows under Auto dispatch, a dispatch for Claude waits with its note, and the
     /// Agents rows say which threads run builds or tests. Real derivations over the fixture Macs.
-    @Test func fleetPageSignals() async throws {
+    func fleetPageSignals() async throws {
         var snapshot = Self.snapshot
         snapshot.macs[0].sample?.commandAgents = 2
         snapshot.macs[0].sample?.cpuAverage = 0.66
@@ -96,7 +96,7 @@ struct FleetPagePreviewTests {
         }
     }
 
-    @Test func fleetPage() async throws {
+    func fleetPage() async throws {
         let page = Self.page()
         try await Preview.renderMatrix("fleet3a-page", size: CGSize(width: 1208, height: 900)) {
             FleetPageContent(page: page, actions: Self.noActions).frame(width: 1208, height: 900)
@@ -104,7 +104,7 @@ struct FleetPagePreviewTests {
     }
 
     /// A Mac with nothing reported yet, one connecting, a full one, and a lone Mac: the other states.
-    @Test func fleetPageStates() async throws {
+    func fleetPageStates() async throws {
         var snapshot = Self.snapshot
         snapshot.peers[0].link = .connecting
         snapshot.macs.removeAll { $0.hostID == Self.mini }
@@ -124,7 +124,7 @@ struct FleetPagePreviewTests {
     }
 
     /// FleetEmpty: a Mac alone in its fleet, the Macs found on its network, and the other ways in.
-    @Test func aLoneMacInvitesTheOthers() async throws {
+    func aLoneMacInvitesTheOthers() async throws {
         var alone = Self.snapshot
         alone.peers = []
         alone.macs = [alone.macs[0]]
@@ -140,7 +140,7 @@ struct FleetPagePreviewTests {
     }
 
     /// FleetMany and FleetMacAsleep: twelve Macs in groups with a provider limit, build-04 chosen; and the Mac Studio's detail while it sleeps.
-    @Test func manyMacsAndAMacAsleep() async throws {
+    func manyMacsAndAMacAsleep() async throws {
         var snapshot = FleetCornerPreviewTests.twelveMacs
         snapshot.limits = [FleetLimitStatus(provider: "anthropic", seconds: 100, waiting: 3)]
         let page = Self.page(snapshot)

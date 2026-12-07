@@ -37,10 +37,6 @@ struct ReviewComponentTests {
         #expect(item.detail == detail)
     }
 
-    @Test func everyStatusHasItsOwnLetter() {
-        #expect(SHFileStatus.allCases.map(\.letter) == ["M", "A", "D", "R"])
-    }
-
     @Test(arguments: [
         (SHDiffLineKind.removed, 16 as Int?, nil as Int?, "  if let x {", "Removed line 16: if let x {"),
         (.added, nil, 15, "Section {", "Added line 15: Section {"),

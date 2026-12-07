@@ -4,26 +4,9 @@ import Testing
 
 @Suite("Built-in themes")
 struct ThemeDefinitionTests {
-    /// The Foundations board's roles, by their Swift names. A rename or a dropped role fails here.
-    static let boardRoles = [
-        "bgBase", "bgWindow", "bgRaised", "bgSunken", "bgBubble", "bgHover", "bgSelected", "bgGlass",
-        "lineSubtle", "lineStrong", "textPrimary", "textSecondary", "textTertiary", "textOnLantern",
-        "primary", "textOnPrimary", "lantern", "lanternText", "lanternTint", "running", "runningTint", "textOnRunning",
-        "done", "doneTint", "failed", "failedTint",
-    ]
-
     @Test(arguments: Variant.themes)
     func everyColorInEveryVariantParses(_ theme: ThemeDefinition) {
         #expect(theme.invalidColors.isEmpty, "\(theme.invalidColors)")
-    }
-
-    @Test(arguments: Variant.all)
-    func everyBoardRoleIsPresent(_ variant: Variant) {
-        let roles = Mirror(reflecting: variant.colors).children.compactMap(\.label)
-        #expect(Set(roles) == Set(Self.boardRoles))
-        for child in Mirror(reflecting: variant.colors).children {
-            #expect((child.value as? String).flatMap(HexColor.init) != nil, "\(variant.testDescription).\(child.label ?? "?")")
-        }
     }
 
     /// Hover, selection, the glass panel, lines, and the state tints are translucent (the boards

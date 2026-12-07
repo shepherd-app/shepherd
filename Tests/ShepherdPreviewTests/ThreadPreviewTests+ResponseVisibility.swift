@@ -68,7 +68,7 @@ extension ThreadPreviewTests {
 
     /// A › Waiting: the request is sent and no model event came yet. The line says only that,
     /// with its clock from the send; it claims no thinking.
-    @Test func responseLiveWaiting() async throws {
+    func responseLiveWaiting() async throws {
         var snapshot = ActivityThreads.snapshot(Self.duoMessages(answered: true) + [
             ActivityThreads.user("u3", "Go ahead. Move it to the right screen and keep the thread on the left.", at: ActivityThreads.now - 5_000),
         ], running: true)
@@ -78,7 +78,7 @@ extension ThreadPreviewTests {
 
     /// A › Held for an update: Shepherd's host holds the turn before its next request until it
     /// restarts into an update. The line says that, not "Waiting for response".
-    @Test func responseLiveParkedForUpdate() async throws {
+    func responseLiveParkedForUpdate() async throws {
         var snapshot = ActivityThreads.snapshot(Self.duoMessages(answered: true) + [
             ActivityThreads.user("u3", "Go ahead. Move it to the right screen and keep the thread on the left.", at: ActivityThreads.now - 5_000),
         ], running: true)
@@ -87,7 +87,7 @@ extension ThreadPreviewTests {
     }
 
     /// A › Thinking: the model's thinking streams with nothing shared yet: "Thinking…" and its clock.
-    @Test func responseLiveThinking() async throws {
+    func responseLiveThinking() async throws {
         let snapshot = ActivityThreads.snapshot(Self.duoMessages(answered: true) + [
             ActivityThreads.user("u3", "Go ahead. Move it to the right screen and keep the thread on the left.", at: ActivityThreads.now - 22_000),
         ], running: true)
@@ -99,7 +99,7 @@ extension ThreadPreviewTests {
     }
 
     /// A › Generating: the model writes a file's call; its line counts the arguments that came.
-    @Test func responseLiveGenerating() async throws {
+    func responseLiveGenerating() async throws {
         let now = ActivityThreads.now
         let snapshot = ActivityThreads.snapshot(Self.duoMessages(answered: true) + [
             ActivityThreads.user("u3", "Go ahead. Move it to the right screen and keep the thread on the left.", at: now - 20_000),
@@ -114,7 +114,7 @@ extension ThreadPreviewTests {
     }
 
     /// A › Retrying: what the provider returned, and the countdown to pi's next try.
-    @Test func responseLiveRetrying() async throws {
+    func responseLiveRetrying() async throws {
         let now = ActivityThreads.now
         var snapshot = ActivityThreads.snapshot(Self.duoMessages(answered: true) + [
             ActivityThreads.user("u3", "Go ahead. Move it to the right screen and keep the thread on the left.", at: now - 20_000),
@@ -131,7 +131,7 @@ extension ThreadPreviewTests {
 
     /// B: live thinking whose summary the provider shared, opened: "Thinking… · 30s", the
     /// summary so far, and where it came from. No prose or footer yet; Stop is the action.
-    @Test func responseThinkingSummary() async throws {
+    func responseThinkingSummary() async throws {
         let now = ActivityThreads.now
         let snapshot = try Self.served(ActivityThreads.snapshot(Self.duoMessages(answered: false), running: true), live: [{
             var thinking = NativeThreadMessage(entryID: "provisional:assistant:1", role: "assistant",
