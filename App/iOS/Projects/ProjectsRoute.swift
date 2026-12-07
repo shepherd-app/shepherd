@@ -13,6 +13,7 @@ struct ProjectsDestination: View {
         case .tasks(let ref): ProjectTasksScreen(ref: ref)
         case .task(let ref, let task): ProjectTaskScreen(ref: ref, task: task)
         case .files(let ref, let path): ProjectFilesScreen(ref: ref, path: path)
+        case .usage(let ref): ProjectUsageScreen(ref: ref)
         case .settings(let ref): ProjectSettingsScreen(ref: ref)
         case .create(let host): NewProjectScreen(host: host)
         case .assign(let ref): AssignProjectTaskScreen(ref: ref)

@@ -1558,7 +1558,7 @@ struct RemoteProtocolConstantTests {
         let named = [RemoteProtocol.pushNotificationsCapability, RemoteProtocol.projectResultCapability, RemoteProtocol.moveThreadCapability, RemoteProtocol.projectConversationThinkingCapability,
             RemoteProtocol.logicalProjectsCapability, RemoteProtocol.logicalProjectAutomationsCapability, RemoteProtocol.logicalProjectArchiveCapability,
             RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectExecutionCapability,
-            RemoteProtocol.projectPlacementCapability, RemoteProtocol.logicalProjectFilesCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectPublicationsCapability,
+            RemoteProtocol.projectPlacementCapability, RemoteProtocol.logicalProjectFilesCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectUsageCapability, RemoteProtocol.projectPublicationsCapability,
             RemoteProtocol.nativeThreadCapability, RemoteProtocol.nativeThreadV2Capability,
             RemoteProtocol.nativeThreadRevisionsCapability, RemoteProtocol.nativeFleetDigestCapability,
             RemoteProtocol.nativeThreadStartingCapability, RemoteProtocol.nativeQueueCapability, RemoteProtocol.nativeStartupDialogsCapability,

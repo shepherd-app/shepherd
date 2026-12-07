@@ -227,6 +227,8 @@ public enum ProjectsRoute: Hashable, Codable, Sendable {
     /// One task's worker thread, read and steered through the owner.
     case task(LogicalProjectRef, ProjectTaskID)
     case files(LogicalProjectRef, path: String)
+    /// What the Project's threads and their helpers have spent.
+    case usage(LogicalProjectRef)
     case settings(LogicalProjectRef)
     /// Presented: New project on `host` (nil: the first owner that takes one).
     case create(host: UUID?)
@@ -238,7 +240,7 @@ public enum ProjectsRoute: Hashable, Codable, Sendable {
         switch self {
         case .list: return nil
         case .create(let host): return host
-        case .project(let r), .tasks(let r), .task(let r, _), .files(let r, _), .settings(let r), .assign(let r): ref = r
+        case .project(let r), .tasks(let r), .task(let r, _), .files(let r, _), .usage(let r), .settings(let r), .assign(let r): ref = r
         }
         if case .host(let id)? = ref?.home { return id }
         return nil

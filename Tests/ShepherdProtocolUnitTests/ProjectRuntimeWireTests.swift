@@ -58,7 +58,7 @@ struct ProjectRuntimeWireTests {
                       .followUp(taskID: task, operationID: operation, text: "Follow up"),
                       .assign(operationID: operation, spaceID: space, title: "Task", prompt: "Match it", attachments: [operation]),
                       .followUp(taskID: task, operationID: operation, text: "Again", attachments: [operation]),
-                      .resolve(taskID: task), .reopen(taskID: task), .pause, .resume,
+                      .resolve(taskID: task), .reopen(taskID: task), .pause, .resume, .usage,
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .needsChanges),
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .merged, evidence: "PR #12"),
                       .setReminder(operationID: operation, taskID: task, delaySeconds: 1200, note: "Check the build"),

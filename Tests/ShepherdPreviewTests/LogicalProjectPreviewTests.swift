@@ -346,6 +346,48 @@ struct LogicalProjectPreviewTests {
         vm.logicalProjectPane.width = 0
     }
 
+    /// The Usage tab: what the owner reads from the threads' own session files (the coordinator's, two tasks', and a helper's
+    /// under its task), largest first. The spend is written as pi writes it; the stub engine records none.
+    @Test func usagePaneFromTheThreadsSessionFiles() async throws {
+        let (world, ref) = try await running([("Reading list research", "hello"), ("Library API draft", "hello")])
+        defer { world.stop() }
+        let vm = world.vm
+        try await eventuallyOnMain("tasks settled") { vm.state.projects.first?.tasks.allSatisfy { $0.phase == .settled } == true }
+        let project = try #require(vm.state.projects.first), coordinator = try #require(project.coordinatorAgentID)
+        let folder = world.server.pi.sessionsRoot.appendingPathComponent("--usage-preview-\(UUID().uuidString)--", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let now = Date().timeIntervalSince1970 * 1000
+        func call(_ model: String, _ input: Int, _ output: Int, cached: Int = 0, cost: Double) throws -> String {
+            String(decoding: try JSONSerialization.data(withJSONObject: ["type": "message", "id": UUID().uuidString.prefix(8).description,
+                "timestamp": "2027-01-15T08:00:00.000Z", "message": ["role": "assistant", "provider": "anthropic", "model": model,
+                "timestamp": now - 60_000, "content": [], "usage": ["input": input, "output": output, "cacheRead": cached, "cacheWrite": 0,
+                "cost": ["total": cost]]]]), as: UTF8.self)
+        }
+        func write(_ session: String, _ lines: [String]) throws {
+            try (lines.joined(separator: "\n") + "\n").write(to: folder.appendingPathComponent("2027-01-15T08-00-00-000Z_\(session).jsonl"), atomically: true, encoding: .utf8)
+        }
+        let helper = "native-\(UUID().uuidString)"
+        try write(coordinator.rawValue, [try call("claude-opus-4-5", 42_000, 3_100, cached: 310_000, cost: 0.62)])
+        let tasks = project.tasks
+        try write(try #require(tasks[0].workerSessionID), [try call("claude-sonnet-4-5", 120_000, 18_000, cached: 2_400_000, cost: 1.94),
+            try call("claude-sonnet-4-5", 30_000, 4_200, cached: 380_000, cost: 0.31),
+            String(decoding: try JSONSerialization.data(withJSONObject: ["type": "custom", "customType": "shepherd-child", "id": "c1",
+                "timestamp": "2027-01-15T08:00:00.000Z", "data": ["id": helper, "name": "test-audit"]]), as: UTF8.self)])
+        // The stub engine gives every worker here the same session id, so one file is both tasks': the first counts it, and
+        // the second, whose calls were already counted, reads 0.
+        let children = URL(fileURLWithPath: world.scratch.socketPath).deletingLastPathComponent().appendingPathComponent("children/\(helper)")
+        try FileManager.default.createDirectory(at: children, withIntermediateDirectories: true)
+        try (try call("claude-haiku-4-5", 900_000, 22_000, cached: 4_100_000, cost: 1.12) + "\n")
+            .write(to: children.appendingPathComponent("session.jsonl"), atomically: true, encoding: .utf8)
+        vm.logicalProjectPaneTab = .usage
+        try await Preview.render("lead-pane-usage", size: CGSize(width: 1600, height: 900), untilGone: "Loading usage", showing: "By thread") {
+            window(vm, style: .projects)
+        }
+        vm.logicalProjectPaneTab = .threads
+        _ = ref
+    }
+
     /// ProjectLead-AddsSpace: a real pending proposal (from the owner's own `proposeSpace`), drawn as the offer card over the composer.
     @Test func addsSpaceOfferFromARealProposal() async throws {
         try StubPi.installAsEngine()

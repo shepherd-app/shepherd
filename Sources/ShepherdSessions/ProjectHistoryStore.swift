@@ -430,6 +430,12 @@ final class ProjectHistoryStore {
         return try record(project, kind: "task-index", id: id.rawValue, as: ProjectTask.self)
     }
 
+    /// Every task the history holds for the Project, each at its newest archived copy; resolved tasks retired from the working set
+    /// live only here.
+    func archivedTasks(_ project: Project) throws -> [ProjectTask] {
+        try rows("SELECT payload FROM records WHERE scope=? AND kind='task-index' ORDER BY sequence", [scope(project)], as: ProjectTask.self)
+    }
+
     func taskForWorker(_ project: Project, worker: AgentID) throws -> ProjectTask? {
         if let task = project.tasks.first(where: { $0.workerAgentID == worker }) { return task }
         // ponytail: a rare recovery scans the owner's cold task index; add a worker index if this becomes frequent.

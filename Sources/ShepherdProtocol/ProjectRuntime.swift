@@ -46,6 +46,9 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     case result(taskID: ProjectTaskID, operationID: UUID, offset: Int64 = 0, sha256: String? = nil)
     /// Explicit page of one task's durable outcome facts, newest first, optionally one exact activation. Not a success assertion.
     case outcomes(taskID: ProjectTaskID, operationID: UUID? = nil, beforeSequence: Int64? = nil)
+    /// What the Project's threads and their helpers have spent (`Project.usage`). The coordinator's `project_usage` and the owner's
+    /// Usage tab; a remote owner needs `projectUsageCapability`.
+    case usage
     case answer(operationID: UUID, taskID: ProjectTaskID, questionEventID: UUID, humanReplyID: UUID, answer: NativeDialogAnswer)
     case proposeSpace(operationID: UUID, path: String?, spaceID: SpaceID?, originTaskID: ProjectTaskID?)
     case decideSpace(proposalID: UUID, expectedProposalRevision: UInt64, accept: Bool)
@@ -105,6 +108,7 @@ public enum ProjectRuntimeTransport: Codable, Hashable, Sendable {
 public extension RemoteProtocol {
     static let projectWorkerCapability = Capability.projectWorker.rawValue
     static let projectResultCapability = Capability.projectResult.rawValue
+    static let projectUsageCapability = Capability.projectUsage.rawValue
 }
 
 public enum ProjectRuntimeResult: Codable, Hashable, Sendable {
