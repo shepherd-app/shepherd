@@ -301,6 +301,13 @@ private struct WorkerThread: View {
                    request: vm.projectWorkerRequest(LogicalProjectRef(home: home, id: projectID), task: task.id),
                    commandKey: ThreadCommandCenter.key(local: task.workerAgentID), agentName: task.title,
                    workingDirectory: workingDirectory,
+                   // Its helpers' tray and record lines, as in any thread; a run opens in the worker's own thread's inspector.
+                   inspectSubagent: { [vm, home, projectID, task = task.id] run in
+                       vm.openProjectWorkerThread(LogicalProjectRef(home: home, id: projectID), task: task, inspecting: run.runID)
+                   },
+                   steerSubagent: { [vm, home, projectID, task = task.id] run in
+                       vm.openProjectWorkerThread(LogicalProjectRef(home: home, id: projectID), task: task, inspecting: run.runID, steer: true)
+                   },
                    allowsLocalFiles: home == .local, retainedInput: vm.threadStores.input(for: task.workerAgentID))
             .environment(\.projectWorkerThread, ProjectWorkerThreadStyle(assignmentOperations: task.assignmentOperations,
                                                                           composerHidden: task.group == .resolved,

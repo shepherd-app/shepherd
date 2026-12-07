@@ -5,6 +5,8 @@
   "ask"    emits a confirm extension_ui_request and waits for the response (also as the last
            paragraph, after an executor's Project context)
   "hang"   never responds (timeout path)
+  "$b-mode" anywhere a word starts becomes "/skill:b-mode" in the user message, as Shepherd's status extension's input
+           handler rewrites a skill named that way (shepherd-status.ts `skillSigils`); the prompt sent stays as written
   "preflight-compact" compacts before answering a prompt, held by preflight-go then
            preflight-reply; add "-refuse" for a late refusal instead of a started turn
   "die"    exits 3 without responding
@@ -1915,7 +1917,7 @@ for raw in sys.stdin.buffer:
                 "willRetry": False})
             emit({"type": "agent_settled"})
     elif t == "prompt":
-        message = cmd.get("message", "")
+        message = re.sub(r"(^|\s)\$b-mode(?=\s|$)", r"\1/skill:b-mode", cmd.get("message", ""))
         if message.startswith("preflight-compact"):
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
             continue

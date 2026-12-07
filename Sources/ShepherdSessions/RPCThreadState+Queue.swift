@@ -1307,12 +1307,19 @@ extension RPCThreadState {
     }
 
     /// The prompt this user message is: the same text (pi may append image notes after it),
-    /// or, for a command or template pi expanded, the oldest such prompt pi has accepted.
+    /// or, for a command, template or skill pi or an input handler expanded, the oldest such prompt pi has accepted.
     private func boundDispatch(for text: String) -> Int? {
         if let index = dispatches.firstIndex(where: { $0.expectsMessage && (text == $0.text || text.hasPrefix($0.text + "\n\n")) }) {
             return index
         }
-        return dispatches.firstIndex { $0.expectsMessage && $0.responded && $0.text.hasPrefix("/") }
+        return dispatches.firstIndex { $0.expectsMessage && $0.responded && Self.mayBeRewritten($0.text) }
+    }
+
+    /// Text pi doesn't keep as sent: a "/" command or template it expands, and a "$name" skill or a later "/skill:name" that
+    /// the status extension's input handler expands (`skillSigils`, `expandExtraSkills` in shepherd-status.ts, same test).
+    /// A Project prompt naming "$b-mode" otherwise bound to no send, so its task never settled.
+    static func mayBeRewritten(_ text: String) -> Bool {
+        text.hasPrefix("/") || text.contains(#/(^|\s)\$\S|\s/skill:/#)
     }
 
     /// A new pi session: its queue is new, so steering items wait in the queue again.

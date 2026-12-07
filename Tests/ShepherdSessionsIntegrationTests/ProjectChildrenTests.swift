@@ -96,6 +96,42 @@ struct ProjectChildrenTests {
         try expectPeersRefused(pi)
     }
 
+    /// A helper that stops answering can't hold its task forever, silently. The task stays visibly working with the helper's
+    /// row in the worker's thread; the host keeps asking for its drain past each acknowledgement bound; and once the helper
+    /// ends (here as its stall watchdog fails it, shepherd-children.ts `stalledChild`) the task settles and the coordinator hears.
+    @Test func aStuckHelperEndsAndItsTaskSettlesAndWakesTheCoordinator() async throws {
+        let rig = try ProjectRuntimeTests.Rig(); defer { rig.stop() }
+        try await rig.host.server.enqueue { rig.host.server.projectChildDrainBound = 0.3 }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let coordinatorID = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "hello")).coordinatorAgentID)
+        try await eventually("coordinator prompted") { rig.agents.current[coordinatorID]?.stdin("prompt").count == 1 }
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Worker", prompt: "tools:1"))
+        try await eventually("worker consumed") { rig.agents.current.values.contains { $0.agent.id != coordinatorID && $0.stdin("prompt").count == 1 } }
+        let pi = try #require(rig.agents.current.values.first { $0.agent.id != coordinatorID })
+        let (controller, scope) = try await authorize(pi, on: rig.host)
+        defer { controller.closeConnection() }
+        let reviewer = ChildRun(runID: "reviewer-1", label: "reviewer: review the diff", state: "running", startedAt: 1, role: "reviewer", projectScope: scope)
+        try controller.send(.setAgentChildren(agentID: pi.agent.id, children: [reviewer]))
+        try await eventually("the helper's row is in the worker's thread") { try await pi.thread { $0.subagents.map(\.runID) } == ["reviewer-1"] }
+
+        pi.finishTool(1)
+        guard case .projectChildren(_, scope, .drain, _) = try controller.readReply() else { throw WireError("Expected helper drain") }
+        // Unanswered past the bound: asked again, and the task is still working.
+        guard case .projectChildren(let again, scope, .drain, _) = try controller.readReply() else { throw WireError("Drain was not asked again") }
+        #expect(rig.host.server.state.projects.first?.tasks.first?.phase == .running, "The turn waits for its helper")
+
+        var failed = reviewer
+        failed.state = "failed"; failed.endedAt = 2
+        failed.exitReason = "exit 143 · No response from the model in 10 minutes, so Shepherd stopped waiting. Start it again to retry."
+        try controller.send(.setAgentChildren(agentID: pi.agent.id, children: [failed]))
+        try controller.send(.childCommandResult(id: again, error: nil))
+        try await eventually("the task settled once its helper ended") { rig.host.server.state.projects.first?.tasks.first?.phase == .settled }
+        try await eventually("the coordinator heard") {
+            rig.agents.current[coordinatorID]?.stdin("prompt").contains { ($0["message"] as? String)?.contains("Worker event") == true } == true
+        }
+        #expect(try await pi.thread { $0.subagents.first?.exitReason }?.contains("No response from the model") == true)
+    }
+
     @Test func executorWorkerHelpersShareItsDeadlineAndPeersStayRefused() async throws {
         let rig = try ProjectExecutionTests.Rig(); defer { rig.stop() }
         let assignment = try await rig.assignment("tools:1")

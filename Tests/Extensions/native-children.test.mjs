@@ -132,6 +132,15 @@ test("queued helpers stop at time, turn and token bounds without limiting ordina
   assert.equal(mod.queuedChildLimit({ ...run, state: "complete" }, 1_800_000), undefined);
 });
 
+test("a running helper silent past the stall bound is stuck unless a tool runs, it is paused or it asked", () => {
+  const run = { state: "running", proc: {}, startedAt: 0, lastOutputAt: 1000 };
+  assert.equal(mod.stalledChild(run, 1000 + mod.CHILD_STALL_MS - 1), undefined);
+  assert.match(mod.stalledChild(run, 1000 + mod.CHILD_STALL_MS), /No response from the model in 10 minutes/);
+  for (const busy of [{ currentTool: "bash" }, { paused: true }, { needsReply: true }, { state: "queued" }, { proc: undefined }, { stopping: Promise.resolve() }]) {
+    assert.equal(mod.stalledChild({ ...run, ...busy }, 1000 + mod.CHILD_STALL_MS), undefined, JSON.stringify(Object.keys(busy)));
+  }
+});
+
 test("fork extracts selected branch, omits incomplete tool batch, preserves parent identity and bytes", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-fork-"));
   try {
@@ -197,6 +206,8 @@ function fixtureServer() {
         { index: 0, id: "write-call", type: "function", function: { name: "write", arguments: JSON.stringify({ path: file, content: "one\ntwo\n" }) } },
         { index: 1, id: "edit-call", type: "function", function: { name: "edit", arguments: JSON.stringify({ path: file, oldText: "two", newText: "two\nthree\nfour" }) } },
       ] }, "tool_calls");
+    } else if (last.role === "user" && text.includes("HANG_MODEL")) {
+      // A provider that never answers: the helper waits on its model until the stall watchdog stops it.
     } else if (last.role === "user" && text.includes("PROGRESS_PARENT")) {
       say({ tool_calls: [{ index: 0, id: "progress-call", type: "function", function: { name: "shepherd_parent_message", arguments: JSON.stringify({ message: "Routine progress" }) } }] }, "tool_calls");
     } else if (last.role === "user" && text.includes("ASK_PARENT")) {
@@ -1064,7 +1075,7 @@ test("a Project worker starts helpers in its activation, reads their results, an
       models: [{ id: "fixture", name: "fixture", reasoning: false, input: ["text"], contextWindow: 64000, maxTokens: 1024, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } }],
     } } }));
     await new Promise((r) => control.listen(process.env.SHEPHERD_SOCKET, r));
-    h = await harness(dir);
+    h = await harness(dir, [], { setInterval, clearInterval, stallBound: 1500 });
     for (const name of ["shepherd_child_start", "shepherd_child_result", "shepherd_child_cancel", "shepherd_workflow"]) assert(h.tools.has(name), `${name} is registered`);
     await until(() => frames.some((f) => f.type === "helloChildren" && f.projectScopes === true));
 
@@ -1075,6 +1086,18 @@ test("a Project worker starts helpers in its activation, reads their results, an
     const result = await h.call("result", { id: review.id });
     assert.match(JSON.stringify(result), /reply:REVIEW_THE_DIFF/);
     assert.deepEqual(h.entries.find((e) => e.customType === "shepherd-child" && e.data.id === review.id).data.projectScope, scope);
+
+    // A helper whose model never answers can't hold the activation: the stall watchdog fails it with a reason its row and
+    // parent read, and the host's drain (the worker's turn waiting on its helpers) is acknowledged, so the task settles.
+    const stuck = await h.call("start", { agent: "reviewer", task: "HANG_MODEL", delivery: "report" });
+    await h.events.get("agent_settled")({}, h.ctx); // the turn the review's notice woke has ended
+    send({ type: "projectChildren", id: 6, scope, action: "drain" });
+    await until(() => frames.some((f) => f.type === "childCommandResult" && f.id === 6), 30000);
+    assert.equal(frames.find((f) => f.type === "childCommandResult" && f.id === 6).error, undefined);
+    const stalled = await h.settled(stuck.id);
+    assert.equal(stalled.state, "failed");
+    assert.match(stalled.error, /No response from the model/);
+    assert.match(h.projections.at(-1).children.find((c) => c.runID === stuck.id).exitReason, /No response from the model/);
 
     // The activation stops: its running helper stops, and nothing more starts in it.
     const ready = path.join(dir, "busy.ready");

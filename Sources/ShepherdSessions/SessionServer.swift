@@ -1200,6 +1200,10 @@ public final class SessionServer: @unchecked Sendable {
     var designRelayReconnectWait: TimeInterval = 5
     /// How long a run may hear nothing from pi while it waits on the model (`RPCThreadState+Stall`).
     var threadStallBound = RPCThreadState.defaultStallBound
+    /// How long a Project helper drain waits for the children extension's answer before asking again (tests shorten it).
+    /// Past a helper's own stall bound (`CHILD_STALL_MS`, shepherd-children.ts), so a stuck helper ends inside one wait.
+    var projectChildDrainBound: TimeInterval = 615
+    static let projectChildAckTimedOut = "Project helper acknowledgement timed out; outcome is unknown."
     /// Agents whose account switched while their turn ran (`continueAfterAccountSwitch`).
     var continueOnSwitchedAccount: Set<AgentID> = []
 
@@ -3298,8 +3302,8 @@ public final class SessionServer: @unchecked Sendable {
         let id = nextChildCommandID
         childCommandPending[id] = (client, finish)
         reply(.projectChildren(id: id, scope: scope, action: action, sweepChildren: sweepChildren), to: client)
-        queue.asyncAfter(deadline: .now() + (action == .stop ? 15 : 615)) { [weak self] in
-            self?.childCommandPending.removeValue(forKey: id)?.completion("Project helper acknowledgement timed out; outcome is unknown.")
+        queue.asyncAfter(deadline: .now() + (action == .stop ? 15 : projectChildDrainBound)) { [weak self] in
+            self?.childCommandPending.removeValue(forKey: id)?.completion(Self.projectChildAckTimedOut)
         }
     }
 

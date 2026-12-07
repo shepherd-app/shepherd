@@ -29,6 +29,17 @@ export function queuedChildLimit(run, now = Date.now()) {
   if (run.turns >= 256) return "Queued subagent reached its 256-turn limit";
   if (run.tokens >= 1_000_000) return "Queued subagent reached its 1,000,000-token limit";
 }
+// A helper waiting on its model never waits silently forever, the same bound as a thread's turn (RPCThreadState+Stall.swift):
+// a running helper whose pi has written nothing for this long, with no tool running, not paused and not asking, is stuck.
+// The tick stops it as failed with this reason, so its row says so, its parent hears it, and a Project task it held settles.
+export const CHILD_STALL_MS = 600_000;
+export function stalledChild(run, now = Date.now(), bound = CHILD_STALL_MS) {
+  if (run.state !== "running" || !run.proc || run.exited || run.stopping || run.paused || run.currentTool || run.needsReply) return;
+  if (now - (run.lastOutputAt ?? run.startedAt) >= bound) {
+    const span = bound >= 60_000 ? `${Math.round(bound / 60_000)} minutes` : `${Math.round(bound / 1000)} seconds`;
+    return `No response from the model in ${span}, so Shepherd stopped waiting. Start it again to retry.`;
+  }
+}
 const clip = (text, limit = MAX_TEXT) => {
   const value = String(text ?? "");
   return Buffer.byteLength(value) <= limit ? value : Buffer.from(value).subarray(0, limit).toString("utf8").replace(/\uFFFD$/, "");
@@ -641,7 +652,7 @@ function abortRelays(run) {
   run.relays?.clear();
 }
 
-// `timers` lets tests observe the control tick, and `commandEnv` decides which commands register
+// `timers` lets tests observe the control tick (and shorten a helper's stall bound), and `commandEnv` decides which commands register
 // (shepherd-children-ui.ts); pi passes only `pi`.
 export default function shepherdChildren(pi, timers = { setInterval, clearInterval }, commandEnv = process.env) {
   // Registration is also the codemode boundary: hidden tools can still be called directly.
@@ -723,6 +734,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   }
   const bash = managedBash(requestBashSweep);
   const projectWorker = !!process.env.SHEPHERD_PROJECT_CONTEXT;
+  // Tests shorten it, as SessionServer.threadStallBound does a turn's.
+  const stallBound = timers.stallBound ?? CHILD_STALL_MS;
   const closedScopes = new Set(), scopeStops = new Map(), scopeRequests = new Map(), scopeTimers = new Map();
   const continuationScopes = new Set(), settleWaiters = new Set();
   const wakeSettlements = () => { for (const resolve of settleWaiters) resolve(); settleWaiters.clear(); };
@@ -861,8 +874,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (live && !timer) {
       timer = timers.setInterval(() => {
         for (const run of runs.values()) {
-          const limit = queuedChildLimit(run);
-          if (limit) void stop(run, limit); else void controls(run);
+          const limit = queuedChildLimit(run), stalled = limit ? undefined : stalledChild(run, Date.now(), stallBound);
+          if (stalled) run.stalled = true;
+          if (limit || stalled) void stop(run, limit || stalled); else void controls(run);
         }
         publish();
       }, 1000);
@@ -1047,8 +1061,8 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     abortRelays(run);
     clearTimeout(run.drainTimer);
     run.exitCode = code ?? undefined;
-    if (run.cancelled) run.state = "stopped";
-    else if (!run.settled || run.error || (code !== 0 && code !== null) || signal) {
+    if (run.cancelled && !run.stalled) run.state = "stopped";
+    else if (run.stalled || !run.settled || run.error || (code !== 0 && code !== null) || signal) {
       run.state = "failed";
       run.error ||= `Child exited before clean settlement (${signal ?? code})${run.stderr.trim() ? `: ${run.stderr}` : ""}`;
     } else run.state = "complete";
@@ -1169,6 +1183,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     pendingNotices.delete(run.id);
     run.questionNotified = false; run.attempt = randomUUID(); run.questionID = undefined;
     run.needsReply = false; run.questionOptions = undefined; run.questionText = undefined; run.questionShort = undefined; run.exitCode = undefined; run.endedAt = undefined; run.startedAt = Date.now(); run.state = "running";
+    run.stalled = false; run.lastOutputAt = run.startedAt;
     run.toolArgs = new Map(); run.files ??= new Map(); run.launchCounts = { toolCalls: run.toolCalls ?? 0, turns: run.turns ?? 0 };
     run.closed = new Promise((resolve) => { run.resolveClosed = resolve; });
     // A design agent's helper gets a proxy for each design tool its profile listed (the parent's tool
@@ -1210,6 +1225,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (run.proc.pid) atomic(path.join(leaseDir, "owner.json"), { pid: run.proc.pid, token: run.token });
     const proc = run.proc;
     proc.stdin.on("error", () => {});
+    proc.stdout.on("data", () => { run.lastOutputAt = Date.now(); });
     proc.stdout.on("data", jsonLines((event) => receive(run, event), (error) => { void stop(run, `Invalid child protocol: ${clip(error.message)}`); },
       { skip: (type) => !RECEIVED_FRAMES.has(type) }));
     proc.stderr.on("data", (chunk) => { run.stderr = (run.stderr + chunk.toString("utf8")).slice(-MAX_TEXT); });

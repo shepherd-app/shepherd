@@ -409,9 +409,9 @@ struct AgentTurn: View, Equatable {
         case .activity(_, let bursts):
             let lines = ActivityLinesView(bursts: bursts, review: review, cards: projectCards, planCallID: planCallID)
             if !lines.drawsNothing { lines.equatable() }
-        case .subagents where projectCards != nil || workerStyle != nil:
-            // A Project's agents delegate through ordinary Project threads, never subagents, and a Project thread has no inspector:
-            // the record line would be a control that opens nothing.
+        case .subagents where projectCards != nil:
+            // A Project's coordinator delegates through ordinary Project threads, never subagents, and its conversation has no
+            // inspector: the record line would be a control that opens nothing. A worker's helpers keep theirs, as in any thread.
             EmptyView()
         case .subagents(_, let lines):
             // Where they started, and where they finished: both open the first run in the
