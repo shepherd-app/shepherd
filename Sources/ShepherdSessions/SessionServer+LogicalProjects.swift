@@ -182,6 +182,11 @@ extension SessionServer {
                     throw LogicalProjectsError("no_such_memory", "Memory entry no longer exists.")
                 }
                 project.memory.removeAll { $0.id == id }
+            case .unpinBrief(_, _, let id):
+                guard let item = project.brief.first(where: { $0.id == id }) else {
+                    throw LogicalProjectsError("no_such_item", "That brief item is no longer pinned.")
+                }
+                project.unpinBrief(item, operationID: UUID(), at: now, by: nil)
             case .linkSpace(_, _, let spaceID, let host):
                 let destination = host ?? .local
                 try validateProjectDestination(destination, spaceID: spaceID)

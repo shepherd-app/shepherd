@@ -23,6 +23,8 @@ final class SidebarThreads {
     /// rows read them (`SidebarListing.swift`).
     private(set) var collapsedSections: Set<String>
     private(set) var openFolds: Set<String>
+    /// The Projects section's "Show archived (N)" is open. Session-only, as the Mac's (`showsArchivedProjects`).
+    var showsArchivedProjects = false
     /// What the shared sidebar's rows keep between redraws, and the chevrons a selected thread opens.
     @ObservationIgnored var listingCache: Any?
     @ObservationIgnored var foldsHoldingSelection: ((AgentRef) -> [String])?

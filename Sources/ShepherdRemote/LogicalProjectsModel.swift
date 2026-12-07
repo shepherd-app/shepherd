@@ -236,6 +236,10 @@ public final class LogicalProjectsModel {
         await mutate(ref) { .forgetMemory(projectID: ref.id, expectedRevision: $0.revision, memoryID: memory) }
     }
 
+    public func unpin(_ ref: LogicalProjectRef, brief item: UUID) async -> Bool {
+        await mutate(ref) { .unpinBrief(projectID: ref.id, expectedRevision: $0.revision, itemID: item) }
+    }
+
     /// One scoped automation action against the Project revision shown. A stale answer re-reads the owner and keeps the person's
     /// draft; the toggle is a revisioned `setEnabled`, never the legacy unscoped one.
     public func automation(_ ref: LogicalProjectRef, _ id: AutomationID, _ action: ProjectAutomationAction) async -> Bool {
@@ -262,6 +266,28 @@ public final class LogicalProjectsModel {
 
     public func unlink(_ ref: LogicalProjectRef, space: SpaceID, host: ProjectHostReference? = nil) async -> Bool {
         await mutate(ref) { .unlinkSpace(projectID: ref.id, expectedRevision: $0.revision, spaceID: space, host: host) }
+    }
+
+    // MARK: Usage (read-only)
+
+    /// What the Project's threads and their helpers have spent, read on its OWNER. Changes nothing, so it neither waits for nor
+    /// blocks a mutation in flight.
+    public func usage(_ ref: LogicalProjectRef) async throws -> ProjectUsage {
+        guard let shown = project(ref) else { throw LogicalProjectsError("not_found", "This project is gone.") }
+        guard let runtime else { throw LogicalProjectsError("unsupported", "This Project cannot be read from here.") }
+        guard let usage = try await runtime(ref, shown.revision, .usage).usage else {
+            throw LogicalProjectsError("protocol", "The host answered without usage.")
+        }
+        return usage
+    }
+
+    /// Words for a Usage refusal.
+    public static func usageMessage(_ error: Error) -> String {
+        switch code(error) {
+        case "update_required", "unsupported": "This host can't report usage yet. Update Shepherd on it."
+        case "disconnected": "The host is not connected."
+        default: message(error)
+        }
     }
 
     // MARK: Files (owner-relative, read-only)

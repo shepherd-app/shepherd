@@ -221,6 +221,8 @@ struct ConversationThread: View {
         // lost and never drawn twice. An accepted or denied proposal is consumed and drawn nowhere.
         let inline = Set((store.messages + store.rows.flatMap(\.turn.messages)).compactMap { $0.projectAction?.proposalID })
         let offers = project.spaceProposals.filter { $0.phase == .pending && !inline.contains($0.id) }
+        // The coordinator's decisions, on the worker question card: open ones, and one it just closed, saying why.
+        let decisions = project.decisionCards
         return ProjectComposerSend(
             placeholder: presentation.archived ? "Unarchive to send a message…"
                 : presentation.paused ? "Paused. Your message waits until you resume…" : "Ask \(name) a question or start a task…",
@@ -229,9 +231,10 @@ struct ConversationThread: View {
             send: { [vm, ref] text, images in await vm.sendProjectMessage(ref, text: text, images: images) },
             refusal: { [vm] in vm.logicalProjects.failure?.message },
             emptyState: agent == nil ? { AnyView(LogicalProjectOverview(vm: vm, ref: ref, project: project)) } : nil,
-            dock: (presentation.summary != nil || !offers.isEmpty) ? { [vm, ref] in
+            dock: (presentation.summary != nil || !offers.isEmpty || !decisions.isEmpty) ? { [vm, ref] in
                 AnyView(VStack(spacing: SHLeadMetrics.dockGap) {
                     ForEach(offers) { proposal in SpaceOffer(vm: vm, ref: ref, proposal: proposal) }
+                    ForEach(decisions) { decision in DecisionCard(vm: vm, ref: ref, decision: decision) }
                     // Read in the dock, not the thread's body: observed there, a refused send redraws the thread and leaves its Send
                     // disabled once the owner has dropped the coordinator.
                     if !questions.isEmpty, let questionFailure = vm.logicalProjects.failure?.message {
@@ -370,6 +373,34 @@ struct TaskQuestion: View {
         let request = NativeThreadRequest.answer(expectedSessionID: session.piSessionID, generation: session.generation,
                                                  operationID: UUID(), dialogID: dialog.id, answer: reply)
         Task { _ = await vm.logicalProjects.answer(ref, task: task.id, request: request) }
+    }
+}
+
+/// One coordinator decision (`project_ask_decision`) on the worker question card (`TaskQuestion`'s), answered through the Project as the person's own message.
+struct DecisionCard: View {
+    var vm: ShepherdViewModel
+    let ref: LogicalProjectRef
+    let decision: ProjectDecision
+
+    var body: some View {
+        let prompt = decision.prompt
+        let open = decision.phase == .open
+        SHLeadQuestionCard(
+            question: prompt.question,
+            options: prompt.options.map { SHLeadQuestionCard.Option(id: $0.number, title: $0.title, detail: $0.detail, recommended: $0.recommended) },
+            footer: prompt.blocked ?? "Or just reply in chat.",
+            enabled: open && !vm.logicalProjects.busy.contains(ref),
+            textPlaceholder: open && prompt.allowsText ? prompt.placeholder : nil,
+            submit: { words in send(.words(words)) }) { option in
+                guard let picked = prompt.options.first(where: { $0.number == option.id }) else { return }
+                send(.option(picked))
+            }
+            .id(decision.id)
+    }
+
+    private func send(_ answer: NativeQuestionAnswer) {
+        guard let request = decision.request(answer) else { return }
+        Task { _ = await vm.logicalProjects.run(ref, request) }
     }
 }
 

@@ -62,10 +62,14 @@ enum ProjectFixtures {
                 check(app.projects.thread(ref).composer.matches?.commands.map(\.name) == ["skill:release-notes"],
                       "projects: the conversation's \"$\" lists the coordinator's skills, as a thread's does")
             }),
+            // The coordinator's decisions on the worker question panel: one open with its recommendation, one it closed, saying why.
+            FixtureScreen(name: "project-decisions", hosts: [ProjectFixtureBackend(decisions: true).host], routes: [.projects(.project(ref))],
+                          prepare: prepare),
             FixtureScreen(name: "project-task", hosts: [host], routes: [.projects(.task(ref, waitingID))], prepare: prepare),
             FixtureScreen(name: "project-task-origins-damaged", hosts: [ProjectFixtureBackend(damagedOrigins: true).host],
                           routes: [.projects(.task(ref, waitingID))], prepare: prepare),
             FixtureScreen(name: "project-files", hosts: [host], routes: [.projects(.files(ref, path: ""))], prepare: prepare),
+            FixtureScreen(name: "project-usage", hosts: [host], routes: [.projects(.usage(ref))], prepare: prepare),
             FixtureScreen(name: "project-settings", hosts: [host], routes: [.projects(.settings(ref))], prepare: prepare),
             FixtureScreen(name: "project-new", hosts: [host], presented: .projects(.create(host: FixtureData.studio)), prepare: prepare),
             FixtureScreen(name: "project-assign", hosts: [host], presented: .projects(.assign(ref)), prepare: prepare),
@@ -169,7 +173,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
     private let skills: Bool
     static let wakeupID = UUID(uuidString: "0D3C5E8A-6F1B-4A2C-9E7D-2B4A6C8E0F13")!
 
-    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false) {
+    @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false, decisions: Bool = false) {
         self.damagedOrigins = damagedOrigins
         self.wakeup = wakeup
         self.skills = skills
@@ -190,6 +194,18 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                                              prompt: "Verify the release requirements.", phase: phases[index % phases.count]))
         }
         project.coordinatorAgentID = AgentID(rawValue: "fixture-coordinator")
+        if decisions {
+            project.tasks.removeAll { $0.phase == .waiting }
+            var closed = ProjectDecision(id: UUID(), question: "Ship the iPad layout before the iPhone one?", options: [.init(label: "Yes"), .init(label: "No")])
+            closed.phase = .closed; closed.closure = .superseded; closed.closeNote = "The release target decides this."
+            project.decisions = [
+                ProjectDecision(id: UUID(), question: "Which release target should the client ship to first?",
+                                options: [.init(label: "TestFlight", tradeoff: "Testers get it this week; no review wait."),
+                                          .init(label: "App Store", tradeoff: "Everyone gets it; review takes a few days.")],
+                                recommended: "TestFlight", allowsText: true),
+                closed,
+            ]
+        }
         if wakeup {
             project.messages = [ProjectMessage(id: Self.wakeupID, text: "Worker event", phase: .delivered,
                                                source: .init(kind: .settled, taskID: running.id, operationID: running.operationID,
@@ -287,6 +303,11 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
                     guard let index = records.firstIndex(where: { $0.id == projectID }), revision == records[index].revision else {
                         return .error(id: id, code: "stale_project", message: "The project changed.")
                     }
+                    if case .usage = action {
+                        var read = records[index]
+                        read.usage = Self.usage(read)
+                        return .logicalProjectRuntime(id: id, result: .project(read))
+                    }
                     if case .message(let operationID, _, _) = action {
                         operations.append(operationID)
                         if refuseMessage { refuseMessage = false; return .error(id: id, code: "unknown", message: "The reply did not arrive. Retry explicitly.") }
@@ -300,6 +321,29 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
             default: return nil
             }
         }
+    }
+
+    /// What the owner would read from the threads' session files: made-up spend, largest first, one helper under the first task.
+    private static func usage(_ project: Project) -> ProjectUsage {
+        let spend: [ProjectUsage.Tokens] = [.init(input: 310_000, output: 41_000, cacheRead: 4_900_000, cost: 6.12),
+                                            .init(input: 88_000, output: 12_500, cacheRead: 1_300_000, cost: 1.48),
+                                            .init(input: 21_000, output: 3_400, cacheRead: 240_000, cost: 0.31)]
+        var threads = project.tasks.prefix(spend.count).enumerated().map { index, task in
+            ProjectUsage.Thread(id: task.workerAgentID, role: .task, taskID: task.id, title: task.title, phase: task.phase, tokens: spend[index],
+                                models: [.init(model: "anthropic/claude-sonnet-4-5", tokens: spend[index])],
+                                helpers: index == 0 ? [.init(id: "native-fixture", name: "test-audit",
+                                                             tokens: .init(input: 200_000, output: 30_000, cacheRead: 3_600_000, cost: 4.4))] : [])
+        }
+        let coordinator = ProjectUsage.Tokens(input: 52_000, output: 6_100, cacheRead: 610_000, cost: 0.92)
+        threads.append(.init(id: project.coordinatorAgentID ?? AgentID(rawValue: "fixture-coordinator"), role: .coordinator, title: "Coordinator",
+                             tokens: coordinator, models: [.init(model: "anthropic/claude-opus-4-5", tokens: coordinator)]))
+        threads.sort { $0.tokens.total > $1.tokens.total }
+        var total = ProjectUsage.Tokens()
+        for thread in threads { total.add(thread.tokens) }
+        let sonnet = threads.filter { $0.role == .task }.reduce(into: ProjectUsage.Tokens()) { $0.add($1.tokens) }
+        return ProjectUsage(measuredAt: FixtureData.start, tokens: total,
+                            models: [.init(model: "anthropic/claude-sonnet-4-5", tokens: sonnet), .init(model: "anthropic/claude-opus-4-5", tokens: coordinator)],
+                            threads: threads)
     }
 
     private func nativeReply(_ request: NativeThreadRequest, worker: Bool) -> NativeThreadResult {

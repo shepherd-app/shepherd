@@ -9,18 +9,15 @@ import ShepherdRemote
 struct ProjectsScreen: View {
     @Environment(MobileProjects.self) private var projects
     @Environment(MobileNavigator.self) private var navigator
-    @Environment(\.horizontalSizeClass) private var sizeClass
     /// "Show archived (N)" is open. Session-only.
     @State private var showsArchived = false
-
-    private var creatable: Bool { projects.owners.contains { $0.connected && $0.supported } }
 
     var body: some View {
         let rows = projects.rows
         Group {
             if rows.isEmpty {
                 SHEmptyState(Text("No projects"), message: Self.emptyMessage(projects.owners)) {
-                    if creatable {
+                    if projects.serving {
                         Button("New project", systemImage: "plus") { navigator.present(.projects(.create(host: nil))) }
                             .buttonStyle(.settingsPill(.dark))
                     }
@@ -29,7 +26,9 @@ struct ProjectsScreen: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-                        if sizeClass != .regular { SettingsHeading("Projects") }
+                        // The screen's own heading on every layout, as Automations, Fleet and Needs you draw theirs: the bar's title would sit
+                        // over the first row where iPhone Duo's bars run down the side and the list starts at the top edge (`DuoTopEdge`).
+                        SettingsHeading("Projects")
                         ForEach(Self.groups(rows.filter { !$0.archived }), id: \.home) { group in
                             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                                 SettingsCaption(group.owner, count: group.rows.count)
@@ -63,9 +62,9 @@ struct ProjectsScreen: View {
         .background(Color.sh.bgWindow)
         .navigationTitle("Projects")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(removing: sizeClass == .regular ? nil : .title)
+        .toolbar(removing: .title)
         .toolbar {
-            if creatable {
+            if projects.serving {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("New project", systemImage: "plus") { navigator.present(.projects(.create(host: nil))) }
                         .labelStyle(.iconOnly)

@@ -19,6 +19,7 @@ enum LogicalProjectsSamples {
         .setArchived(projectID: id, expectedRevision: 4, archived: false),
         .addMemory(projectID: id, expectedRevision: 4, memoryID: memory, text: "Fact", source: "user"),
         .forgetMemory(projectID: id, expectedRevision: 4, memoryID: memory),
+        .unpinBrief(projectID: id, expectedRevision: 4, itemID: UUID(uuidString: "22222222-2222-4222-8222-222222222222")!),
         .linkSpace(projectID: id, expectedRevision: 4, spaceID: space),
         .unlinkSpace(projectID: id, expectedRevision: 4, spaceID: space),
         .linkSpace(projectID: id, expectedRevision: 4, spaceID: space, host: host),

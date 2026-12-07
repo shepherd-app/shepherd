@@ -61,6 +61,7 @@ extension SessionServer {
             return (project, self.logicalProjectEpoch, self.projectsGeneration, self.projectReadAuthority[id]!, self.projectExecutionSpaceAuthority)
         }
         if case .read = request { return current }
+        if case .usage = request { var project = current; project.usage = try await projectUsage(current); return project }
         switch request {
         case .worker, .inspect, .history, .result, .outcomes: return try await readProjectHistory(current, request: request,
             grant: .init(epoch: epoch, generation: generation, authority: readAuthority, caller: reader, routes: readRoutes))
@@ -133,12 +134,33 @@ extension SessionServer {
         if case .proposeSpace(let op, _, _, _) = request, current.spaceProposals.contains(where: { $0.operationID == op }) { return current }
         if case .recordOutcome(let op, let task, _, _, _) = request, current.tasks.contains(where: { $0.id == task && $0.outcomes?.contains { $0.id == op } == true }) { return current }
         if case .remember(let op, _, _) = request, current.memoryOperations.contains(op) || current.memory.contains(where: { $0.id.rawValue == op.uuidString.lowercased() }) { return current }
+        if case .rememberPerson(let op, _, _) = request, current.memoryOperations.contains(op) || current.memory.contains(where: { $0.id.rawValue == op.uuidString.lowercased() }) { return current }
+        switch request {
+        case .pin(let op, _, _), .unpin(let op, _): if current.briefHistory.contains(where: { $0.operationID == op }) { return current }
+        default: break
+        }
         if case .decideSpace(let proposal, _, _) = request, current.spaceProposals.contains(where: { $0.id == proposal && $0.phase != .pending }) { return current }
         if case .setReminder(let op, _, _, _, _) = request, current.reminders.contains(where: { $0.id == op }) { return current }
-        // A new thread, a remembered fact or a Space request only adds a record under its own operation identity, so it needs no
-        // whole-Project revision: the coordinator's parallel calls in one turn all land instead of all but one going stale.
+        // Decision cards: the coordinator asks and closes them; only the person answers, on the card.
+        switch request {
+        case .askDecision(let op, _, _, _, _):
+            guard coordinator != nil else { throw LogicalProjectsError("project_scope", "Only this Project's active coordinator asks decisions.") }
+            if current.decisions.contains(where: { $0.id == op }) { return current }
+        case .closeDecision(let op, _, _, _):
+            guard coordinator != nil else { throw LogicalProjectsError("project_scope", "Only this Project's active coordinator closes decisions.") }
+            if current.decisions.contains(where: { $0.closeOperationID == op }) { return current }
+        case .answerDecision(let op, _, _, _):
+            guard coordinator == nil else { throw LogicalProjectsError("project_scope", "Only the person answers a decision, on its card.") }
+            if current.messages.contains(where: { $0.id == op }) { return current }
+        default: break
+        }
+        // A new thread, a remembered fact, a Space request or a decision only adds or settles a record under its own identity, so it
+        // needs no whole-Project revision: the coordinator's parallel calls in one turn all land instead of all but one going stale.
         let additive: Bool
-        switch request { case .assign, .remember, .proposeSpace, .recordOutcome, .noReply, .setReminder, .cancelReminder: additive = true; default: additive = false }
+        switch request {
+        case .assign, .remember, .proposeSpace, .recordOutcome, .noReply, .setReminder, .cancelReminder, .askDecision, .closeDecision, .answerDecision, .rememberPerson, .pin, .unpin: additive = true
+        default: additive = false
+        }
         let fence: UInt64? = additive ? nil : expectedRevision
         guard additive || current.revision == expectedRevision else { throw LogicalProjectsError("stale_project", "Refresh the Project before trying again.") }
         if case .conversation = request {
@@ -210,6 +232,11 @@ extension SessionServer {
                 }
             }
         }
+        var briefItem: ProjectBriefItem?
+        if case .pin(let operation, let source, let text) = request {
+            briefItem = try await projectBriefSnapshot(id, operation: operation, source: source, text: text, by: coordinator)
+        }
+        let pinned = briefItem
         let acceptedImages = inputRefs
         let acceptedSpace = approvedSpace
         let project: Project
@@ -259,11 +286,17 @@ extension SessionServer {
                 var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
                                        model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))
                 task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model)
+                guard p.brief.isEmpty || Project.briefBlock(p.brief).utf8.count + prompt.utf8.count <= RPCThreadState.textLimit else {
+                    throw LogicalProjectsError("invalid_project", "The prompt plus the Project brief exceeds 16 KiB. Shorten the prompt or unpin something.")
+                }
                 p.tasks.append(task)
             case .followUp(let task, let op, let text, let model, let thinking, let attachments):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 guard p.tasks[i].phase != .resolved else { throw LogicalProjectsError("task_resolved", "Resolved Project tasks are terminal. Use project_assign for a new assignment in a fresh thread.") }
                 guard p.tasks[i].phase == .settled else { throw LogicalProjectsError("conflict", "Follow-up requires a settled turn on its original unresolved assignment; steer active work in its ordinary thread.") }
+                guard p.brief.isEmpty || Project.briefBlock(p.brief, updated: true).utf8.count + text.utf8.count <= RPCThreadState.textLimit else {
+                    throw LogicalProjectsError("invalid_project", "The follow-up plus the Project brief exceeds 16 KiB. Shorten it or unpin something.")
+                }
                 try self.validateProjectPlacement(p, host: p.tasks[i].destination, spaceID: p.tasks[i].spaceID)
                 p.tasks[i].executionAssignment = nil; p.tasks[i].executionReceipt = nil
                 p.tasks[i].previousOperations = (p.tasks[i].previousOperations ?? []) + [p.tasks[i].operationID]
@@ -311,6 +344,53 @@ extension SessionServer {
                     p.linkedSpaces.append(.init(spaceID: space, provenance: .project, linkedAt: Date().timeIntervalSince1970 * 1000))
                 }
                 p.spaceProposals[i].phase = accept ? .accepted : .denied; p.spaceProposals[i].revision += 1
+            case .askDecision(let op, let question, let options, let recommended, let allowsText):
+                func trimmed(_ text: String?) -> String? {
+                    text.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+                }
+                let decision = ProjectDecision(id: op, question: question.trimmingCharacters(in: .whitespacesAndNewlines),
+                    options: options.map { .init(label: trimmed($0.label) ?? "", tradeoff: trimmed($0.tradeoff)) },
+                    recommended: trimmed(recommended), allowsText: allowsText == true ? true : nil)
+                do { try decision.validate() } catch { throw LogicalProjectsError("invalid_decision", String(describing: error)) }
+                guard p.decisions.filter({ $0.phase == .open }).count < 16 else {
+                    throw LogicalProjectsError("conflict", "16 decisions are already open. Close stale ones with project_close_decision first.")
+                }
+                // Answered and closed decisions are history; the oldest leave the working set first. Open ones are never retired.
+                while p.decisions.count >= ProjectDecision.maximumCount, let i = p.decisions.firstIndex(where: { $0.phase != .open }) {
+                    p.decisions.remove(at: i)
+                }
+                p.decisions.append(decision)
+            case .closeDecision(let op, let decisionID, let reason, let note):
+                guard let i = p.decisions.firstIndex(where: { $0.id == decisionID }) else { throw LogicalProjectsError("no_such_decision", "Decision no longer exists.") }
+                guard p.decisions[i].phase == .open else {
+                    throw LogicalProjectsError("decision_settled", p.decisions[i].phase == .answered ? "The person already answered this decision." : "This decision is already closed.")
+                }
+                let note = note.map { NativeRedaction.projectData($0.trimmingCharacters(in: .whitespacesAndNewlines)) }.flatMap { $0.isEmpty ? nil : $0 }
+                guard (note?.count ?? 0) <= ProjectDecision.maximumNoteLength else { throw LogicalProjectsError("invalid_decision", "A close note is at most 300 characters.") }
+                p.decisions[i].phase = .closed; p.decisions[i].closure = reason; p.decisions[i].closeNote = note
+                p.decisions[i].closeOperationID = op; p.decisions[i].revision += 1
+                p.decisions[i].closedAfter = p.messages.last { $0.humanSubmitted == true }?.id
+            case .answerDecision(let op, let decisionID, let option, let text):
+                guard !p.archived else { throw LogicalProjectsError("project_archived", "This Project is archived. Unarchive it to answer.") }
+                guard let i = p.decisions.firstIndex(where: { $0.id == decisionID }) else { throw LogicalProjectsError("no_such_decision", "Decision no longer exists.") }
+                let decision = p.decisions[i]
+                // Checked against the committed decision, so a close that lands first always wins over a late answer.
+                guard decision.phase == .open else {
+                    throw LogicalProjectsError("decision_settled", decision.phase == .answered ? "This decision was already answered."
+                        : "The coordinator closed this decision (\(decision.closure?.rawValue ?? "closed")); answers are refused.")
+                }
+                let words = text.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+                guard (option == nil) != (words == nil), option.map({ label in decision.options.contains { $0.label == label } }) ?? true,
+                      words == nil || (decision.allowsText == true && words!.count <= ProjectDecision.maximumAnswerLength) else {
+                    throw LogicalProjectsError("invalid_answer", "Answer with exactly one offered option, or your own words where the card takes them.")
+                }
+                if !p.pausedByPerson { try restart() }
+                let answer = words.map(NativeRedaction.projectData)
+                p.decisions[i].phase = .answered; p.decisions[i].chosenOption = option; p.decisions[i].answerText = answer
+                p.decisions[i].answerMessageID = op; p.decisions[i].revision += 1
+                var message = ProjectMessage(id: op, text: Self.decisionAnswerText(decision, option: option, words: answer))
+                message.humanSubmitted = true; message.decisionID = decisionID
+                p.messages.append(message)
             case .remember(let op, let text, let taskID):
                 guard let task = p.tasks.first(where: { $0.id == taskID && ($0.phase == .settled || $0.phase == .resolved) }) else {
                     throw LogicalProjectsError("conflict", "Memory needs an inspectable settled task source.")
@@ -331,6 +411,21 @@ extension SessionServer {
                 let reason = NativeRedaction.projectData(reason.trimmingCharacters(in: .whitespacesAndNewlines))
                 guard !reason.isEmpty, reason.count <= 500 else { throw LogicalProjectsError("invalid_project", "Give a short reason (1–500 characters).") }
                 p.messages[i].noReply = reason
+            case .rememberPerson(let op, let text, let messageID):
+                // The same proof a relayed answer needs: the person's own message, consumed natively by this coordinator turn.
+                // A worker event, the coordinator's prose or an older message is not a source.
+                guard let coordinator, self.projectHumanReply(p, coordinator: coordinator)?.id == messageID else {
+                    throw LogicalProjectsError("memory_source", "Owner-sourced memory needs the ID of the person's message this turn is answering.")
+                }
+                p.memoryOperations.append(op)
+                p.memory.append(.init(id: .init(rawValue: op.uuidString.lowercased()), text: NativeRedaction.projectData(text),
+                                     source: "Owner message \(messageID.uuidString.lowercased())", createdAt: Date().timeIntervalSince1970 * 1000))
+            case .pin:
+                guard let pinned else { throw LogicalProjectsError("invalid_pin", "Nothing to pin.") }
+                do { try p.pinBrief(pinned) } catch let error as ProjectValidationError { throw LogicalProjectsError("brief_full", error.description) }
+            case .unpin(let op, let itemID):
+                guard let item = p.brief.first(where: { $0.id == itemID }) else { throw LogicalProjectsError("no_such_item", "That brief item is no longer pinned.") }
+                p.unpinBrief(item, operationID: op, at: Date().timeIntervalSince1970 * 1000, by: coordinator)
             case .recordOutcome(let op, let taskID, let activation, let kind, let evidence):
                 guard let i = p.tasks.firstIndex(where: { $0.id == taskID }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 let task = p.tasks[i]
@@ -370,7 +465,7 @@ extension SessionServer {
                 // Unarchive clears the flag first; Resume alone never brings an archived Project back.
                 guard !p.archived else { throw LogicalProjectsError("project_archived", "Unarchive this Project to resume it.") }
                 try restart()
-            case .read, .worker, .inspect, .history, .result, .outcomes, .conversation, .answer: break
+            case .read, .worker, .inspect, .history, .result, .outcomes, .usage, .conversation, .answer: break
             }
             if let command { p.commandReceipt = command }
         }
@@ -399,7 +494,7 @@ extension SessionServer {
                 }
             }
             let restarted: Bool
-            switch request { case .resume: restarted = true; case .message: restarted = current.paused && !project.paused; default: restarted = false }
+            switch request { case .resume: restarted = true; case .message, .answerDecision: restarted = current.paused && !project.paused; default: restarted = false }
             if restarted, current.paused, !project.paused,
                self.store.state.projects.first(where: { $0.id == id })?.paused == false {
                 for task in project.tasks where task.executionAssignment == nil && task.phase == .waiting {
@@ -413,7 +508,7 @@ extension SessionServer {
             if project.paused { self.projectRunStarts[id] = nil; self.interruptProject(id) }
             else {
                 let startsRun: Bool
-                switch request { case .message, .assign, .followUp, .resume: startsRun = true; default: startsRun = false }
+                switch request { case .message, .answerDecision, .assign, .followUp, .resume: startsRun = true; default: startsRun = false }
                 if self.projectRunStarts[id] == nil, startsRun,
                    project.coordinatorAgentID.map({ !self.projectLaunches.contains($0) }) ?? true {
                     // A run lasts until the person pauses it (or the app quits): no time or activation limit pauses it.
@@ -459,6 +554,8 @@ extension SessionServer {
             switch request {
             case .read:
                 if coordinator || p.tasks.contains(where: { $0.workerAgentID == agentID }) { return }
+            case .usage:
+                if coordinator { return }
             case .inspect(let task, _), .result(let task, _, _, _), .outcomes(let task, _, _):
                 if coordinator || p.tasks.contains(where: { $0.id == task && $0.workerAgentID == agentID }) { return }
             case .history(let task, _, _):
@@ -467,14 +564,14 @@ extension SessionServer {
             }
             guard coordinator, !p.paused, self.projectRunStarts[projectID] != nil else { throw LogicalProjectsError("project_scope", "Only this Project's active coordinator may dispatch work.") }
             switch request {
-            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome, .noReply, .setReminder, .cancelReminder: break
+            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome, .noReply, .setReminder, .cancelReminder, .askDecision, .closeDecision, .rememberPerson, .pin, .unpin: break
             case .resolve(_, let operation):
                 guard operation != nil else { throw LogicalProjectsError("invalid_project", "A model mutation needs an operation identity.") }
             default: throw LogicalProjectsError("project_scope", "This action requires a human Project control.")
             }
         }
         let actor: AgentID?
-        switch request { case .read, .worker, .inspect, .history, .result, .outcomes: actor = nil; default: actor = agentID }
+        switch request { case .read, .worker, .inspect, .history, .result, .outcomes, .usage: actor = nil; default: actor = agentID }
         var result = try await performProjectRuntime(projectID, expectedRevision: expectedRevision, request: request, coordinator: actor, reader: agentID)
         let responseSnapshot = result
         result.revision = try await enqueue { try self.validateHistoryRead(responseSnapshot, grant: responseGrant).revision }
@@ -526,6 +623,12 @@ extension SessionServer {
         case .outcomes(let task, _, _):
             result.tasks = result.tasks.filter { $0.id == task }
             result.messages = []
+        case .usage:
+            result.messages = []
+            if var usage = result.usage {
+                for i in usage.threads.indices { usage.threads[i].title = NativeRedaction.projectData(usage.threads[i].title) }
+                result.usage = usage
+            }
         default: result.messages = []
         }
         if let human, let index = context.messages.firstIndex(where: { $0.id == human.id }),
@@ -866,7 +969,10 @@ extension SessionServer {
                 guard !p.paused, self.projectRunStarts[id] != nil,
                       let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .queued }) else { throw LogicalProjectsError("project_paused", "Reservation changed.") }
                 try self.validateProjectPlacement(p, host: task.destination, spaceID: task.spaceID)
-                if task.destination != .local { p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, defaultModel: defaultModel) }
+                if task.destination != .local {
+                    let brief = p.tasks[i].carryBrief(p.brief)
+                    p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, brief: brief, defaultModel: defaultModel)
+                }
                 p.tasks[i].phase = .reserved; p.tasks[i].revision += 1
             }
             try await enqueue {
@@ -941,6 +1047,7 @@ extension SessionServer {
                       project.settings.hostPolicy == .anyConnected || project.settings.allowedHosts.contains(.local),
                       let i = project.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .reserved }) else { throw LogicalProjectsError("project_paused", "Assignment paused.") }
                 project.tasks[i].phase = .running; project.tasks[i].workerSessionID = session; project.tasks[i].revision += 1
+                _ = project.tasks[i].carryBrief(project.brief)
             }, failed: { _ in
                 self.projectAdmissionRevoked(agentID: agentID, operationID: task.operationID)
             }) { project in
@@ -953,6 +1060,9 @@ extension SessionServer {
                 }
                 self.projectStartedPrompts.remove(agentID)
                 let current = project.tasks.first(where: { $0.id == task.id }) ?? task
+                // The mutation above recorded whether this activation carries the brief; it renders from the same saved Project.
+                let brief = current.briefReceipt?.operationID == current.operationID
+                    ? Project.briefBlock(project.brief, updated: !(current.previousOperations ?? []).isEmpty) : ""
                 let completed: (NativeThreadResult) -> Void = { result in
                     if case .failure(let code, let message) = result {
                         if code != "outcome_unknown" { self.projectPromptInFlight[agentID] = nil }
@@ -969,7 +1079,7 @@ extension SessionServer {
                 let send: ([NativeImage]) -> Void = { images in
                     self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
                         request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID,
-                                       text: task.prompt, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
+                                       text: brief + task.prompt, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
                 }
                 guard let attachments = current.attachments, !attachments.isEmpty else { send([]); return }
                 // The attached images ride on the same send as the prompt, read off the queue like the coordinator's own
@@ -1257,6 +1367,12 @@ extension SessionServer {
         case .cancel: return nil
         }
         return NativeRedaction.projectData("\(String((question ?? "The question").prefix(300))) → \(value)")
+    }
+
+    /// The person's card answer as the coordinator reads it: their own message, naming the decision it settles.
+    static func decisionAnswerText(_ decision: ProjectDecision, option: String?, words: String?) -> String {
+        let answer = option.map { "Chosen option: \($0)" } ?? "Answer in my own words: \(words ?? "")"
+        return "Decision: \(decision.question)\n\(answer)\nDecision ID: \(decision.id.uuidString.lowercased())"
     }
 
     static func appendProjectEvent(_ p: inout Project, source: ProjectEventSource, data: String, result: ProjectVisibleResult? = nil) {

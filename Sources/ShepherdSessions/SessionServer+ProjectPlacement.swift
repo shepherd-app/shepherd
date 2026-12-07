@@ -94,7 +94,9 @@ extension SessionServer {
         if host != .local, onProjectPlacement == nil { throw LogicalProjectsError("unsupported", "Owner placement is unavailable.") }
     }
 
-    func projectAssignment(_ project: Project, task: ProjectTask, defaultModel: String?) throws -> ProjectExecutionAssignment {
+    /// `brief` is the Project brief block this activation carries (`ProjectTask.carryBrief`), put ahead of the prompt so an executor
+    /// of any version delivers it.
+    func projectAssignment(_ project: Project, task: ProjectTask, brief: String = "", defaultModel: String?) throws -> ProjectExecutionAssignment {
         // A nil executor model would silently pick that host's provider. Pin the owner's model.
         guard let model = task.model ?? project.settings.threadModel ?? defaultModel else {
             throw LogicalProjectsError("project_model", "Choose an explicit worker model before remote placement; the owner default is unavailable.")
@@ -103,7 +105,7 @@ extension SessionServer {
             entry.source = NativeRedaction.projectData(entry.source); return entry }
         var assignment = ProjectExecutionAssignment(key: .init(ownerID: project.ownerID, projectID: project.id, operationID: task.operationID),
             taskID: task.id, reservedWorkerID: task.workerAgentID, executorSpaceID: task.spaceID,
-            title: NativeRedaction.projectData(task.title), prompt: NativeRedaction.projectData(task.prompt),
+            title: NativeRedaction.projectData(task.title), prompt: brief + NativeRedaction.projectData(task.prompt),
             goal: NativeRedaction.projectData(project.goal), instructions: NativeRedaction.projectData(project.settings.instructions),
             memory: Project.briefMemory(memory), model: model)
         assignment.memoryFacts = Project.briefMemoryFacts(memory)

@@ -167,6 +167,24 @@ struct LogicalProjectMemoryTab: View {
                     .accessibilityLabel("\(draft.count) of \(limit) characters")
             }
             .shControlScale(.settings)
+            SettingsGroup(title: "Brief for new threads") {
+                if project.brief.isEmpty {
+                    SettingsActionRow(leading: {
+                        Text("Nothing pinned. Notes and files pinned here reach every new thread with its task, and you can unpin any of them.")
+                            .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }, actions: { EmptyView() })
+                } else {
+                    ForEach(project.brief) { item in
+                        SettingsRow(title: item.label, subtitle: item.preview) {
+                            Button("Unpin") { Task { _ = await model.unpin(ref, brief: item.id) } }
+                                .buttonStyle(.sh(.ghost, size: .s))
+                                .disabled(saving)
+                                .accessibilityLabel("Unpin: \(item.label)")
+                        }
+                    }
+                }
+            }
             SettingsGroup(title: "What the project remembers") {
                 if project.memory.isEmpty {
                     SettingsActionRow(leading: {

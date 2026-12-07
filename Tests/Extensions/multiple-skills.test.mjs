@@ -28,6 +28,11 @@ const expand = (text) => expandExtraSkills(text, skills, read);
 test("a skill after the leading one is expanded in place; the leading one is left to pi", () => {
   assert.equal(expand("/skill:a do x /skill:b"), `/skill:a do x\n\n${block("b", "BODY_B")}`);
   assert.equal(expand("/skill:a /skill:b"), `/skill:a ${block("b", "BODY_B")}`);
+  // pi reads the leading name up to the first space, so a line break after it (a coordinator's "$a\n\nRead …") gets one.
+  assert.equal(expand("/skill:a\n\ndo x"), "/skill:a \n\ndo x");
+  assert.equal(expand("/skill:a\tdo /skill:b"), `/skill:a \tdo\n\n${block("b", "BODY_B")}`);
+  assert.equal(expand("/skill:a\n"), "/skill:a \n");
+  assert.equal(expand("/skill:nope\nx"), "/skill:nope\nx");
   assert.equal(expand("/skill:a do /skill:b then /skill:c now"), `/skill:a do\n\n${block("b", "BODY_B")}\n\nthen\n\n${block("c", "BODY_C")}\n\nnow`);
 });
 
@@ -105,6 +110,14 @@ test("a dispatched Project prompt's $skill reaches the worker loaded, from a pat
     location(briefed);
     assert.match(briefed, /Ship small\.[\s\S]*ALPHA_BODY[\s\S]*fix it, then \$ghost and `echo \$beta`/);
     assert.doesNotMatch(briefed, /BETA_BODY/);
+    // As coordinators write it: the skill on its own line, the brief below. Read as "/skill:alpha\n\n…", pi took the whole
+    // first line and more as the name and sent the text unexpanded.
+    for (const sent of ["$alpha\n\nRead the brief, then fix it.", "/skill:alpha\n\nRead the brief, then fix it."]) {
+      const lined = userText(await pi.prompt(sent));
+      location(lined);
+      assert.doesNotMatch(lined, /\/skill:alpha/);
+      assert.match(lined, /<\/skill>\n\nRead the brief, then fix it\.$/);
+    }
   });
 });
 

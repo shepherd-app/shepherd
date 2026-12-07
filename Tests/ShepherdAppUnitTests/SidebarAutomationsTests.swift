@@ -52,28 +52,6 @@ struct SidebarAutomationsTests {
                 "hidden while none is active")
     }
 
-    @Test func theTouchSidebarListsOnlyRunningAutomationsBetweenNeedsYouAndWorking() {
-        let watching = Automation(name: "pr-loop", prompt: "p", cwd: space.path, trigger: github)
-        var watcher = Fixture.agent("merge", in: space).agent
-        watcher.status = .working
-        let live = Automation(name: "merge", prompt: "p", cwd: space.path, agentID: watcher.id)
-        var asking = Fixture.agent("asks", in: space).agent
-        asking.status = .blocked
-        var working = Fixture.agent("works", in: space).agent
-        working.status = .working
-        let state = ShepherdState(spaces: [space], agents: [watcher, asking, working], automations: [watching, live])
-        let lists = SidebarDerivation.lists(SidebarSource(local: state, designs: true))
-        let items = lists.items(collapsed: [], showsProjects: false, showsDesigns: false, runningAutomationsOnly: true, automationsFollowNeedsYou: true)
-        let headers = items.compactMap { item -> SidebarActivitySection? in if case .header(let section, _, _) = item { section } else { nil } }
-        #expect(headers == [.needsYou, .automations, .working])
-        #expect(items.contains(.header(.automations, count: 1, collapsed: false)), "pr-loop only waits for a trigger")
-        let rows = items.compactMap { item -> SidebarAutomation? in if case .automation(let row, let expanded) = item { #expect(expanded == nil); return row } else { return nil } }
-        #expect(rows.map(\.name) == ["merge"])
-        #expect(rows.first?.word == "running")
-        // The Mac's list still shows every active automation after Designs.
-        #expect(lists.items(collapsed: []).contains(.header(.automations, count: 2, collapsed: false)))
-    }
-
     @Test func askingFirstThenRunningThenTheRestByLatestRunThenName() {
         let asking = Automation(name: "zeta", prompt: "p", cwd: space.path, trigger: github)
         let running = Automation(name: "yak", prompt: "p", cwd: space.path, trigger: github)

@@ -26,6 +26,8 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
     case setArchived(projectID: ProjectID, expectedRevision: UInt64, archived: Bool)
     case addMemory(projectID: ProjectID, expectedRevision: UInt64, memoryID: ProjectMemoryID, text: String, source: String)
     case forgetMemory(projectID: ProjectID, expectedRevision: UInt64, memoryID: ProjectMemoryID)
+    /// The owner removes one item from the Project brief (`Project.brief`); the brief's history records it.
+    case unpinBrief(projectID: ProjectID, expectedRevision: UInt64, itemID: UUID)
     /// Host references are relative to the owner; absent means owner-local for older clients.
     case linkSpace(projectID: ProjectID, expectedRevision: UInt64, spaceID: SpaceID, host: ProjectHostReference? = nil)
     case unlinkSpace(projectID: ProjectID, expectedRevision: UInt64, spaceID: SpaceID, host: ProjectHostReference? = nil)
@@ -52,7 +54,7 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
         case .list: nil
         case .files(let id, _), .read(let id, _), .get(let id), .create(let id, _, _, _), .edit(let id, _, _, _),
              .settings(let id, _, _), .setPaused(let id, _, _), .setArchived(let id, _, _), .addMemory(let id, _, _, _, _),
-             .forgetMemory(let id, _, _), .linkSpace(let id, _, _, _), .unlinkSpace(let id, _, _, _),
+             .forgetMemory(let id, _, _), .unpinBrief(let id, _, _), .linkSpace(let id, _, _, _), .unlinkSpace(let id, _, _, _),
              .delete(let id, _), .automation(let id, _, _, _): id
         }
     }
@@ -62,7 +64,7 @@ public enum LogicalProjectsRequest: Codable, Hashable, Sendable {
         case .list, .get, .create, .files, .read: nil
         case .edit(_, let revision, _, _), .settings(_, let revision, _),
              .setPaused(_, let revision, _), .setArchived(_, let revision, _), .addMemory(_, let revision, _, _, _),
-             .forgetMemory(_, let revision, _), .linkSpace(_, let revision, _, _),
+             .forgetMemory(_, let revision, _), .unpinBrief(_, let revision, _), .linkSpace(_, let revision, _, _),
              .unlinkSpace(_, let revision, _, _), .delete(_, let revision), .automation(_, let revision, _, _): revision
         }
     }

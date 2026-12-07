@@ -32,7 +32,9 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     public var operationID: UUID? {
         switch self {
         case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
-             .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _): id
+             .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _),
+             .askDecision(let id, _, _, _, _), .closeDecision(let id, _, _, _), .answerDecision(let id, _, _, _),
+             .rememberPerson(let id, _, _), .pin(let id, _, _), .unpin(let id, _): id
         case .resolve(_, let id): id
         default: nil
         }
@@ -46,6 +48,9 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     case result(taskID: ProjectTaskID, operationID: UUID, offset: Int64 = 0, sha256: String? = nil)
     /// Explicit page of one task's durable outcome facts, newest first, optionally one exact activation. Not a success assertion.
     case outcomes(taskID: ProjectTaskID, operationID: UUID? = nil, beforeSequence: Int64? = nil)
+    /// What the Project's threads and their helpers have spent (`Project.usage`). The coordinator's `project_usage` and the owner's
+    /// Usage tab; a remote owner needs `projectUsageCapability`.
+    case usage
     case answer(operationID: UUID, taskID: ProjectTaskID, questionEventID: UUID, humanReplyID: UUID, answer: NativeDialogAnswer)
     case proposeSpace(operationID: UUID, path: String?, spaceID: SpaceID?, originTaskID: ProjectTaskID?)
     case decideSpace(proposalID: UUID, expectedProposalRevision: UInt64, accept: Bool)
@@ -53,6 +58,19 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     /// The coordinator ends a worker-event turn with no reply for the person; `reason` is recorded on that event, never shown as chat.
     /// Refused on a turn answering the person's own message.
     case noReply(reason: String)
+    /// A fact the person stated, sourced by the exact human message the coordinator's current turn answers (`projectHumanReply`).
+    case rememberPerson(operationID: UUID, text: String, messageID: UUID)
+    /// Pin a note (`text`) or a snapshot of a Project or linked-Space text file into the brief every new task receives. Pinning the
+    /// same file again replaces its snapshot.
+    case pin(operationID: UUID, source: ProjectBriefItem.Source, text: String? = nil)
+    case unpin(operationID: UUID, itemID: UUID)
+    /// The coordinator's decision card (`project_ask_decision`). The decision's ID is this operation's.
+    case askDecision(operationID: UUID, question: String, options: [ProjectDecision.Option], recommended: String? = nil, allowsText: Bool? = nil)
+    /// The coordinator closes an open decision that no longer applies (`project_close_decision`); a later answer is refused.
+    case closeDecision(operationID: UUID, decisionID: UUID, reason: ProjectDecision.Closure, note: String? = nil)
+    /// The person's answer on the card: exactly one of an offered option's label or their own words (when the card takes them).
+    /// Human controls only; it reaches the coordinator as the person's own message.
+    case answerDecision(operationID: UUID, decisionID: UUID, option: String? = nil, text: String? = nil)
     case message(operationID: UUID, text: String, images: [NativeImage]? = nil)
     /// `model` and `thinking` are the coordinator's choice for this one task; nil takes the Project's defaults. `attachments` cites
     /// the person's conversation images (`Project.conversationAttachments` ids) the turn carries; nil (and older callers) none.
@@ -105,6 +123,7 @@ public enum ProjectRuntimeTransport: Codable, Hashable, Sendable {
 public extension RemoteProtocol {
     static let projectWorkerCapability = Capability.projectWorker.rawValue
     static let projectResultCapability = Capability.projectResult.rawValue
+    static let projectUsageCapability = Capability.projectUsage.rawValue
 }
 
 public enum ProjectRuntimeResult: Codable, Hashable, Sendable {

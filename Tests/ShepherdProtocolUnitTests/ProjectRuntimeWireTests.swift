@@ -52,17 +52,27 @@ struct ProjectRuntimeWireTests {
                       .decideSpace(proposalID: operation, expectedProposalRevision: 1, accept: true),
                       .remember(operationID: operation, text: "Fact", taskID: task),
                       .noReply(reason: "Retry started; nothing new for the person"),
+                      .rememberPerson(operationID: operation, text: "Merge by default.", messageID: operation),
+                      .pin(operationID: operation, source: .note, text: "Read worker.md first."),
+                      .pin(operationID: operation, source: .artifact(path: "reports/plan.md")),
+                      .pin(operationID: operation, source: .file(spaceID: space, path: "docs/rules.md")),
+                      .unpin(operationID: operation, itemID: operation),
                       .message(operationID: operation, text: "hello"),
                       .message(operationID: operation, text: "", images: [.init(mimeType: "image/png", data: Data([1, 2, 3]))]),
                       .assign(operationID: operation, spaceID: space, title: "Task", prompt: "Assigned"),
                       .followUp(taskID: task, operationID: operation, text: "Follow up"),
                       .assign(operationID: operation, spaceID: space, title: "Task", prompt: "Match it", attachments: [operation]),
                       .followUp(taskID: task, operationID: operation, text: "Again", attachments: [operation]),
-                      .resolve(taskID: task), .reopen(taskID: task), .pause, .resume,
+                      .resolve(taskID: task), .reopen(taskID: task), .pause, .resume, .usage,
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .needsChanges),
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .merged, evidence: "PR #12"),
                       .setReminder(operationID: operation, taskID: task, delaySeconds: 1200, note: "Check the build"),
-                      .setReminder(operationID: operation, dueAt: 1_900_000_000_000, note: "Ask again"), .cancelReminder(reminderID: operation)])
+                      .setReminder(operationID: operation, dueAt: 1_900_000_000_000, note: "Ask again"), .cancelReminder(reminderID: operation),
+                      .askDecision(operationID: operation, question: "Which store?", options: [.init(label: "SQLite", tradeoff: "One file"), .init(label: "Files")],
+                                   recommended: "SQLite", allowsText: true),
+                      .closeDecision(operationID: operation, decisionID: operation, reason: .withdrawn, note: "Moot"),
+                      .answerDecision(operationID: operation, decisionID: operation, option: "SQLite"),
+                      .answerDecision(operationID: operation, decisionID: operation, text: "Either")])
     func everyLocalActionRoundTrips(_ request: ProjectRuntimeRequest) throws {
         #expect(try Wire.roundTrip(request) == request)
     }
@@ -72,6 +82,10 @@ struct ProjectRuntimeWireTests {
         let frame = "{\"type\":\"projectRuntime\",\"id\":1,\"agentID\":\"\(agent)\",\"projectID\":\"\(id)\",\"expectedRevision\":2,\"request\":{\"assign\":{\"operationID\":\"\(Self.operation)\",\"spaceID\":\"\(Self.space)\",\"title\":\"Task\",\"prompt\":\"Do it\"}}}"
         let message = try NDJSON.decode(ExtensionMessage.self, from: Data(frame.utf8))
         #expect(message.speaksFor == agent && message.replyID == 1)
+        // project_ask_decision's exact request: a lowercase operation, an option without its optional tradeoff, no recommendation.
+        let ask = "{\"askDecision\":{\"operationID\":\"\(Self.operation.uuidString.lowercased())\",\"question\":\"Which?\",\"options\":[{\"label\":\"A\",\"tradeoff\":\"Cheap\"},{\"label\":\"B\"}],\"allowsText\":false}}"
+        #expect(try JSONDecoder().decode(ProjectRuntimeRequest.self, from: Data(ask.utf8))
+            == .askDecision(operationID: Self.operation, question: "Which?", options: [.init(label: "A", tradeoff: "Cheap"), .init(label: "B")], allowsText: false))
         #expect(try Wire.roundTrip(message) == message)
         for request in Self.ownerRequests { #expect(try Wire.roundTrip(request) == request) }
         let result = ProjectRuntimeResult.hosts([.init(reference: .remote(hostID: Self.operation, bindingID: UUID()), name: "demo-mac")])

@@ -123,7 +123,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools: value => { active = value; } });
     hooks.get('session_start')();
     assert.deepEqual(new Set(active), new Set(tools.keys()));
-    assert.equal(tools.size, 20);
+    assert.equal(tools.size, 25);
     assert.equal((await hooks.get('tool_call')({ toolName: 'project_plan' })).block, true);
     assert.equal((await hooks.get('tool_call')({ toolName: 'agent_spawn' })).block, true);
     for (const toolName of ['shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent', 'codemode']) {
@@ -147,7 +147,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.ok(prompt.includes('ends in the same turn with one of three moves, after you read the full result'));
     assert.ok(prompt.includes('Waiting for the person to try it is not a reason to keep a task open; resolve and say what is unverified'));
     assert.ok(prompt.includes('interrupted (a Shepherd restart) or failed: project_follow_up') && prompt.includes('at most twice in a row'));
-    assert.ok(prompt.includes('ask one specific question. Decide everything else yourself'));
+    assert.ok(prompt.includes('ask it on a decision card with project_ask_decision (one decision per card') && prompt.includes('not as a question in prose. Decide everything else yourself. Close a decision that no longer applies'));
     assert.ok(prompt.includes("Don't repeat unchanged status or re-list tasks"));
     assert.ok(prompt.includes('only when actually observed') && prompt.includes('Settlement is not success'));
     assert.ok(tools.get('project_follow_up').description.includes('interrupted or failed'));
@@ -235,6 +235,15 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.ok(prompt.includes('set project_set_reminder so something wakes you'));
     assert.equal(JSON.parse(paged.content[0].text).historyNext, 41);
     delete project.outcomePage; delete project.historyNext;
+    // Usage is the owner's typed read; the coordinator sees each thread's share and recent growth.
+    project.usage = { measuredAt: 5, tokens: { input: 100, output: 300, cacheRead: 600, cacheWrite: 0, cost: 0.5 }, models: [],
+      threads: [{ id: 'worker', role: 'task', taskID: 'server-task', title: 'Audit', archived: false, unavailable: false,
+        tokens: { input: 50, output: 150, cacheRead: 550, cacheWrite: 0, cost: 0.4 }, lastHour: { input: 0, output: 100, cacheRead: 0, cacheWrite: 0, cost: 0 },
+        models: [], helpers: [{ id: 'native-1', name: 'scout', tokens: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0 } }] }] };
+    const usage = JSON.parse((await tools.get('project_usage').execute('usage-call', {})).content[0].text);
+    assert.deepEqual(calls.at(-1).request, { usage: {} });
+    assert.deepEqual([usage.tokens.total, usage.threads[0].share, usage.threads[0].lastHour, usage.threads[0].helpers[0].total], [1000, 0.75, 100, 30]);
+    delete project.usage;
     const answerParams = { expectedRevision: 8, taskID: 'typed-task', questionEventID: 'native-event', humanReplyID: 'human-message', answer: { select: { value: 'Staging' } } };
     await tools.get('project_answer').execute('answer-call', answerParams);
     await tools.get('project_answer').execute('answer-call', answerParams);
@@ -296,7 +305,7 @@ test('real extension tools use correlated owner requests and refresh memory each
 });
 
 test('coordinator results scope snapshots without losing native evidence, human proof or discovery', { timeout: 60000 }, async t => {
-  const dir = await mkdtemp('/tmp/pcb-'), saved = { ...process.env }, tools = new Map(), replies = [], disconnectedOperations = [];
+  const dir = await mkdtemp('/tmp/pcb-'), saved = { ...process.env }, tools = new Map(), replies = [], disconnectedOperations = [], actions = [];
   const remote = { remote: { hostID: 'owner-host-id', bindingID: 'owner-immutable-binding' } };
   const older = { remote: { hostID: 'older-host-id', bindingID: 'older-binding' } }, away = { remote: { hostID: 'away-host-id', bindingID: 'away-binding' } };
   const nativeText = 'Native evidence, not verified success. '.repeat(110);
@@ -329,7 +338,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
   const finalBytes = Buffer.from('Complete final response, not a success claim.\n'.repeat(200));
   const digest = createHash('sha256').update(finalBytes).digest('hex');
   const finalIdentity = { ownerID: 'owner', projectID: 'project', eventID: 'immutable-event', source: source('settled', 'operation-0'), host: remote, deliveryID: 'delivery-0', observedProjectRevision: 47 };
-  let failure, ownerRevision = 48, evidenceMode;
+  let failure, ownerRevision = 48, evidenceMode, lastAction;
   const server = net.createServer(socket => {
     let buffer = '';
     socket.on('data', bytes => {
@@ -341,6 +350,8 @@ test('coordinator results scope snapshots without losing native evidence, human 
         socket.end(JSON.stringify({ type: 'error', id: request.id, ...failure }) + '\n'); return;
       }
       const copy = structuredClone(project), action = request.request;
+      actions.push(action);
+      lastAction = action;
       copy.revision = ownerRevision;
       copy.messages = action.inspect ? structuredClone([...events, human]) : [human];
       if (evidenceMode === 'clipped') {
@@ -365,7 +376,10 @@ test('coordinator results scope snapshots without losing native evidence, human 
       }
       if (action.resolve) { copy.tasks[0].resolutionOperations.push(action.resolve.operationID); copy.tasks[0].phase = 'resolved'; }
       if (action.proposeSpace) copy.spaceProposals = [{ id: 'native-proposal', operationID: action.proposeSpace.operationID, phase: 'pending', spaceID: 'space', revision: 1 }];
+      if (action.askDecision) copy.decisions = [{ ...action.askDecision, id: action.askDecision.operationID.toUpperCase(), operationID: undefined, phase: 'open', revision: 1 }];
       if (action.remember) copy.memory.push({ id: action.remember.operationID, text: 'New sourced fact', source: 'Task task-0' });
+      if (action.pin) copy.brief = [{ id: action.pin.operationID, source: action.pin.source, label: 'Note', text: 'Pinned text', sha256: 'digest', pinnedAt: 1 }];
+      if (action.pin || action.unpin) copy.briefHistory = [{ operationID: (action.pin ?? action.unpin).operationID, itemID: 'item', action: action.pin ? 'pinned' : 'unpinned', label: 'Note', sha256: 'digest', at: 1 }];
       replies.push({ ...copy, linkedSpaceDetails: spaces, availableModels: models });
       socket.end(JSON.stringify({ type: 'projectRuntime', id: request.id, project: copy, spaces, models, hosts }) + '\n');
     });
@@ -458,6 +472,30 @@ test('coordinator results scope snapshots without losing native evidence, human 
       if (name === 'project_remember') assert.deepEqual(data.memory, [{ id: data.operationID, text: 'New sourced fact', source: 'Task task-0' }]);
       if (name === 'project_propose_space') assert.deepEqual(data.spaceProposals, [{ id: 'native-proposal', operationID: data.operationID, phase: 'pending', spaceID: 'space', revision: 1 }]);
     }
+    // Owner-sourced memory and the brief map to their typed owner actions; a call naming no source, or two, never leaves the extension.
+    const sent = async (name, parameters) => {
+      const before = actions.length, result = await tools.get(name).execute(`call-${name}-${before}`, { expectedRevision: 48, ...parameters });
+      return { action: actions.slice(before).find(action => !action.read), data: JSON.parse(result.content[0].text), isError: result.isError };
+    };
+    const owned = await sent('project_remember', { humanMessageID: human.id, text: 'Merge by default.' });
+    assert.deepEqual(owned.action, { rememberPerson: { operationID: owned.data.operationID, messageID: human.id, text: 'Merge by default.' } });
+    for (const parameters of [{ text: 'No source.' }, { taskID: 'task-0', humanMessageID: human.id, text: 'Two sources.' }]) {
+      const refused = await sent('project_remember', parameters);
+      assert.equal(refused.isError, true); assert.equal(refused.data.error, 'invalid_source'); assert.equal(refused.action, undefined);
+    }
+    for (const [parameters, source, text] of [[{ note: 'Read worker.md first.' }, { note: {} }, 'Read worker.md first.'],
+      [{ artifact: 'reports/plan.md' }, { artifact: { path: 'reports/plan.md' } }], [{ spaceID: 'space', path: 'docs/rules.md' }, { file: { spaceID: 'space', path: 'docs/rules.md' } }]]) {
+      const pinned = await sent('project_pin', parameters);
+      assert.deepEqual(pinned.action, { pin: { operationID: pinned.data.operationID, source, ...(text ? { text } : {}) } });
+      assert.deepEqual(pinned.data.brief, [{ id: pinned.data.operationID, source, label: 'Note', sha256: 'digest', pinnedAt: 1, bytes: 11 }], 'the reply lists the brief without its text');
+      assert.equal(pinned.data.briefChange[0].action, 'pinned');
+    }
+    for (const parameters of [{}, { note: 'Both', path: 'docs/rules.md' }, { path: 'docs/rules.md' }]) {
+      const refused = await sent('project_pin', parameters);
+      assert.equal(refused.isError, true); assert.equal(refused.data.error, 'invalid_pin'); assert.equal(refused.action, undefined);
+    }
+    const unpinned = await sent('project_unpin', { itemID: 'item' });
+    assert.deepEqual(unpinned.action, { unpin: { operationID: unpinned.data.operationID, itemID: 'item' } });
     const readDescription = tools.get('project_read').description, inspectDescription = tools.get('project_inspect').description;
     assert.ok(readDescription.includes('Default omits') && readDescription.includes('includeModels') && readDescription.includes('project_result'));
     assert.ok(inspectDescription.includes('Default omits') && inspectDescription.includes('possibly clipped/omitted') && inspectDescription.includes('project_result'));
@@ -516,6 +554,11 @@ test('coordinator results scope snapshots without losing native evidence, human 
     assert.deepEqual(history.historyPage.map(entry => entry.message), [...events, human]);
     assert.equal(history.historyNext, 37);
     assert.equal(history.resultScope, 'retained_receipts');
+    const options = [{ label: 'SQLite', tradeoff: 'One file; slower bulk writes' }, { label: 'Flat files' }];
+    const { data: asked, details: askedDetails } = await run('project_ask_decision', { question: 'Which store?', options, recommended: 'SQLite' });
+    assert.deepEqual(lastAction, { askDecision: { operationID: askedDetails.operationID, question: 'Which store?', options, recommended: 'SQLite', allowsText: false } });
+    assert.equal(askedDetails.decisionID, askedDetails.operationID, 'the decision is named by its asking operation');
+    assert.deepEqual([asked.decision.question, asked.decision.phase, asked.tasks], ['Which store?', 'open', undefined], 'the result is the decision, not the Project');
     const calls = [
       { name: 'project_read', arguments: {} },
       { name: 'project_inspect', arguments: { taskID: 'task-0' } },

@@ -8,8 +8,8 @@ import ShepherdSidebar
 /// GXThread), drawn by the same components (`SHSidebar`, `SHSidebarDestination`, `SHSidebarSectionHeader`, `SHSidebarRow`) from
 /// the same rows (`SidebarDerivation.lists`, `SidebarLists.items`): New thread, Designs, Automations and Issues & PRs, then Designs,
 /// Projects, Automations, Needs you, Working, Done, Pinned and Recents with the threads a thread sent under it, and the footer
-/// with the Fleet line and Settings. It floats as the boards' glass card. A thread row's long press is the Mac's row menu
-/// (`ThreadRowMenu`).
+/// with the Fleet line and Settings. It floats as the boards' glass card. A thread's or a Project's long press is the Mac's row menu
+/// (`ThreadRowMenu`, `SidebarProjectMenu`).
 struct PadSidebar: View {
     /// Sliding over the thread: the card is opaque there, since the thread shows through its glass.
     var overlays = false
@@ -101,6 +101,7 @@ struct SidebarItem: View, Equatable {
     var phone = false
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(MobileProjects.self) private var projects
 
     static func == (a: SidebarItem, b: SidebarItem) -> Bool {
         a.item == b.item && a.forgeHosts == b.forgeHosts && a.phone == b.phone && (!a.item.isDoneHeader || a.done == b.done)
@@ -115,6 +116,8 @@ struct SidebarItem: View, Equatable {
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { sidebar.toggle(section) },
                                        markAllSeen: section == .done ? { sidebar.markSeen(done) } : nil,
+                                       chip: section == .projects && projects.serving
+                                           ? ("New project", { navigator.present(.projects(.create(host: nil))) }) : nil,
                                        textAction: phone && section == .needsYou ? ("Answer in Needs you", { navigator.open(.home(.needsYou)) }) : nil)
             case .project(let project):
                 Button { navigator.open(.projects(.project(project.ref))) } label: {
@@ -122,9 +125,14 @@ struct SidebarItem: View, Equatable {
                         .equatable()
                 }
                 .buttonStyle(.plain)
-            case .archivedProjects:
-                // Never produced here: the iPad's list leaves archived Projects to the Projects screen.
-                EmptyView()
+                .accessibilityLabel([project.name, "project", project.archived ? "archived" : project.summary].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityAddTraits(project.selected ? .isSelected : [])
+                .contextMenu { SidebarProjectMenu(ref: project.ref) }
+            case .archivedProjects(let count, let shown):
+                let title = shown ? "Hide archived" : "Show archived (\(count))"
+                Button { sidebar.showsArchivedProjects.toggle() } label: { SHLeadArchivedToggleRow(title).equatable() }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(title)
             case .forgePin(let pin):
                 forgePin(pin)
             case .forgePinsProblem(let message):
@@ -251,6 +259,39 @@ private struct PadSidebarRowMenu: View {
             hosts.host(ref.hostID)?.agent(ref.agentID)?.designID.map { PadDesignRef(host: ref.hostID, design: $0) }
         case .remoteDesign(let ref): PadDesignRef(host: ref.hostID, design: ref.designID)
         case .local, .design, .dispatch: nil
+        }
+    }
+}
+
+/// A Project row's long press: the Mac's row menu (Open, Project settings…, Pause or Resume, Archive or Unarchive), offered as the
+/// Project's own screen offers them. Delete is on Project settings, behind its confirmation.
+private struct SidebarProjectMenu: View {
+    let ref: LogicalProjectRef
+    @Environment(MobileProjects.self) private var projects
+    @Environment(MobileNavigator.self) private var navigator
+
+    var body: some View {
+        Button("Open", systemImage: "square.stack.3d.up") { navigator.open(.projects(.project(ref))) }
+        Button("Project settings", systemImage: "gearshape") { navigator.open(.projects(.settings(ref))) }
+        if let project = projects.model.project(ref) {
+            let paused = project.paused && project.pausedByPerson
+            let editable = projects.canEdit(ref)
+            Divider()
+            if project.archived {
+                if projects.canArchive(ref) {
+                    Button("Unarchive", systemImage: "tray.and.arrow.up") { Task { _ = await projects.model.setArchived(ref, false) } }
+                        .disabled(!editable)
+                }
+            } else {
+                Button(paused ? "Resume" : "Pause", systemImage: paused ? "play" : "pause") {
+                    Task { _ = await projects.model.setPaused(ref, !paused) }
+                }
+                .disabled(!editable || (paused && project.interruptPending))
+                if projects.canArchive(ref) {
+                    Button("Archive", systemImage: "archivebox") { Task { _ = await projects.model.setArchived(ref, true) } }
+                        .disabled(!editable)
+                }
+            }
         }
     }
 }

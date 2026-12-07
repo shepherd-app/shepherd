@@ -54,6 +54,9 @@ struct ProjectScreen: View {
                     if projects.host(ref)?.supports(RemoteProtocol.logicalProjectFilesCapability) == true {
                         Button("Files", systemImage: "doc") { navigator.open(.projects(.files(ref, path: ""))) }
                     }
+                    if projects.host(ref)?.supports(RemoteProtocol.projectUsageCapability) == true {
+                        Button("Usage", systemImage: "chart.bar") { navigator.open(.projects(.usage(ref))) }
+                    }
                     // The person's Pause or Resume (ProjectLead-PausedV2), as on the Mac's Project settings.
                     let paused = project.paused && project.pausedByPerson
                     if project.archived {
@@ -191,6 +194,7 @@ private struct ProjectDock: View {
         let questions = (page?.rows ?? []).filter { $0.phase == .waiting && !$0.answerHeld }
         VStack(spacing: MobileLayout.composerSpacing) {
             ForEach(offers) { ProjectSpaceOffer(ref: ref, proposal: $0) }
+            ForEach(project.decisionCards) { ProjectDecisionCard(ref: ref, decision: $0) }
             if projects.thread(ref).store.dialogs.isEmpty {
                 ForEach(questions) { ProjectTaskQuestion(ref: ref, task: $0, runsWorker: true) }
             }

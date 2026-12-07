@@ -617,6 +617,43 @@ struct EngineThreadTests {
         #expect(after.messages.last?.role == "compactionSummary" && after.messages.contains { $0.blocks.contains { $0.text == "thought about it" } },
                 "the kept reply and the summary: \(summary(after.messages))")
     }
+
+    /// A Project worker gets its assignment as the coordinator wrote it (`aSkillReferenceReachesTheWorkerAsWritten`), and
+    /// coordinators put a skill on its own line above the brief. pi read "/skill:hello\n\nRead…" up to the first space as
+    /// the skill's name, so the worker got the text with no skill; it must arrive loaded, as a person's pick does.
+    @Test(arguments: ["$hello", "/skill:hello"])
+    func aSkillOnItsOwnLineInAProjectAssignmentReachesTheWorkerLoaded(skill: String) async throws {
+        let engine = try #require(EngineSmoke.engine)
+        let pi = try await RealPi.launch(engine: engine)
+        defer { pi.stop() }
+        let setup = pi.host.server.pi, status = try StatusExtension.installedPath()
+        let sessions = Locked<[String]>([])
+        // The worker's pi as the app starts one (`PiLaunch.agent`, the status extension every agent has), on the fixture model.
+        let rig = try ProjectRuntimeTests.Rig(host: pi.host) { launch in
+            let session = UUID().uuidString.lowercased()
+            sessions.withValue { $0.append(session) }
+            let line = try PiLaunch.agent(home: setup.files, cwd: launch.cwd, sessionID: session, model: "fixture/fixture",
+                                          thinking: nil, extensions: [status])
+            return (line.argv, ["HOME": setup.userHome, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"])
+        }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Skilled",
+                                                      prompt: "\(skill)\n\nRead the brief, then fix it."))
+        try await eventually("the worker's turn", timeout: .seconds(60)) { rig.host.server.state.projects[0].tasks.first?.phase == .settled }
+        let session = try #require(sessions.current.first)
+        let folder = setup.files.sessionDirectory(forCwd: rig.host.dir.path)
+        let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            .first { $0.lastPathComponent.hasSuffix("_\(session).jsonl") })
+        let sent = try String(contentsOf: file, encoding: .utf8).split(separator: "\n").compactMap { line -> String? in
+            guard let entry = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let message = entry["message"] as? [String: Any], message["role"] as? String == "user" else { return nil }
+            return (message["content"] as? [[String: Any]])?.compactMap { $0["text"] as? String }.joined()
+        }
+        let text = try #require(sent.first)
+        #expect(sent.count == 1)
+        #expect(text.hasPrefix("<skill name=\"hello\"") && text.contains("Say hello."), "the worker's message: \(text)")
+        #expect(text.hasSuffix("</skill>\n\nRead the brief, then fix it."), "the worker's message: \(text)")
+    }
 }
 
 /// A real pi, started the way the app starts an agent's (`PiLaunch.agent`, through the launcher in

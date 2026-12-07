@@ -246,6 +246,21 @@ struct ProjectSettingsScreen: View {
                 }
             }
         }
+        SettingsSection("Brief for new threads") {
+            SettingsCard {
+                if project.brief.isEmpty {
+                    SettingsControlRow("Nothing pinned", note: "Notes and files pinned here reach every new thread with its task, and you can unpin any of them.") { EmptyView() }
+                }
+                ForEach(project.brief) { item in
+                    SettingsControlRow(item.label, note: item.preview) {
+                        Button("Unpin") { Task { _ = await model.unpin(ref, brief: item.id) } }
+                            .buttonStyle(.settingsLink)
+                            .disabled(!editable)
+                            .accessibilityLabel("Unpin: \(item.label)")
+                    }
+                }
+            }
+        }
         SettingsSection("What the project remembers") {
             SettingsCard {
                 if project.memory.isEmpty {

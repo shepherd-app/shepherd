@@ -13,6 +13,7 @@ struct ProjectsDestination: View {
         case .tasks(let ref): ProjectTasksScreen(ref: ref)
         case .task(let ref, let task): ProjectTaskScreen(ref: ref, task: task)
         case .files(let ref, let path): ProjectFilesScreen(ref: ref, path: path)
+        case .usage(let ref): ProjectUsageScreen(ref: ref)
         case .settings(let ref): ProjectSettingsScreen(ref: ref)
         case .create(let host): NewProjectScreen(host: host)
         case .assign(let ref): AssignProjectTaskScreen(ref: ref)
@@ -79,10 +80,16 @@ extension String {
 }
 
 extension MobileRoute {
-    /// Any Projects screen, for the iPad sidebar's row.
+    /// Any Projects screen.
     var isProjects: Bool {
         if case .projects = self { return true }
         return false
+    }
+
+    /// The Project whose page this is, for its sidebar row.
+    var projectRef: LogicalProjectRef? {
+        if case .projects(.project(let ref)) = self { return ref }
+        return nil
     }
 }
 

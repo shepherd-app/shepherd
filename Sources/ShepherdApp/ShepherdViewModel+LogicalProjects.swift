@@ -152,12 +152,8 @@ extension ShepherdViewModel {
     private static func sidebarLogicalProjects(_ key: SidebarProjectsKey) -> [SidebarLogicalProject] {
         key.projects.map { owner in
             let ref = LogicalProjectRef(home: owner.home, id: owner.project.id)
-            let page = ProjectPagePresentation.memoized(owner.project)
-            // The summary is counted from the tasks the owner reports: "1 needs you" first, else "2 working", else nothing.
-            let summary = page.waiting > 0 ? "\(page.waiting) needs you" : page.working > 0 ? "\(page.working) working" : nil
-            return SidebarLogicalProject(ref: ref, name: owner.project.name, hostName: owner.hostName, summary: summary,
-                                         needsYou: page.waiting > 0, count: page.total - page.resolved,
-                                         selected: ref == key.selected && key.shown == .project, archived: owner.project.archived)
+            return SidebarLogicalProject(ref: ref, project: owner.project, page: .memoized(owner.project), hostName: owner.hostName,
+                                         selected: ref == key.selected && key.shown == .project)
         }
     }
 

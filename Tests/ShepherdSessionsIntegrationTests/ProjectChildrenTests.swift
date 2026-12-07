@@ -96,6 +96,46 @@ struct ProjectChildrenTests {
         try expectPeersRefused(pi)
     }
 
+    /// The smoke test's shape: the assignment names a skill (`$b-mode`, which the worker's input handler rewrites before pi keeps
+    /// the message) and the worker starts a reviewer helper, as b-check does. Its turn ends first; once the last helper finishes,
+    /// the task settles at once with the worker's final reply as its result, and the coordinator gets the settled event.
+    @Test func aSkillAssignmentsHelpersReleaseItsTaskWithItsResultWhenTheLastOneFinishes() async throws {
+        let rig = try ProjectRuntimeTests.Rig(); defer { rig.stop() }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let coordinatorID = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "hello")).coordinatorAgentID)
+        try await eventually("coordinator prompted") { rig.agents.current[coordinatorID]?.stdin("prompt").count == 1 }
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Smoke", prompt: "$b-mode review the diff tools:1"))
+        try await eventually("worker consumed") { rig.agents.current.values.contains { $0.agent.id != coordinatorID && $0.stdin("prompt").count == 1 } }
+        let pi = try #require(rig.agents.current.values.first { $0.agent.id != coordinatorID })
+        // The rewritten message is the assignment's turn, so its helpers belong to the activation.
+        let (controller, scope) = try await authorize(pi, on: rig.host)
+        defer { controller.closeConnection() }
+        let reviewer = ChildRun(runID: "bcheck-facts", label: "reviewer: review the diff", state: "running", startedAt: 1, role: "reviewer", projectScope: scope)
+        try controller.send(.setAgentChildren(agentID: pi.agent.id, children: [reviewer]))
+
+        pi.finishTool(1)
+        guard case .projectChildren(let drainID, scope, .drain, _) = try controller.readReply() else { throw WireError("Expected helper drain") }
+        _ = try await pi.snapshot("the worker's turn ended") { !$0.running }
+        #expect(rig.host.server.state.projects.first?.tasks.first?.phase == .running, "The task waits for its helper")
+        var done = reviewer
+        done.state = "complete"; done.endedAt = 2
+        try controller.send(.setAgentChildren(agentID: pi.agent.id, children: [done]))
+        try controller.send(.childCommandResult(id: drainID, error: nil))
+
+        try await eventually("the task settled once its last helper finished") { rig.host.server.state.projects.first?.tasks.first?.phase == .settled }
+        let current = try #require(rig.host.server.state.projects.first), task = try #require(current.tasks.first)
+        #expect(task.error == nil)
+        var grant = try await rig.host.server.projectWorkerReadGrant(project.id); grant.caller = coordinatorID
+        let read = try await rig.host.server.readProjectHistory(current, request: .result(taskID: task.id, operationID: task.operationID, offset: 0, sha256: nil), grant: grant)
+        #expect(read.resultPage?.availability == .complete, "the worker's final reply is the task's result")
+        try await eventually("the coordinator heard, with the final reply") {
+            rig.agents.current[coordinatorID]?.stdin("prompt").contains {
+                guard let text = $0["message"] as? String else { return false }
+                return text.contains("Worker event") && text.contains(#"Reply to \/skill:b-mode review the diff"#)
+            } == true
+        }
+    }
+
     /// A helper that stops answering can't hold its task forever, silently. The task stays visibly working with the helper's
     /// row in the worker's thread; the host keeps asking for its drain past each acknowledgement bound; and once the helper
     /// ends (here as its stall watchdog fails it, shepherd-children.ts `stalledChild`) the task settles and the coordinator hears.
