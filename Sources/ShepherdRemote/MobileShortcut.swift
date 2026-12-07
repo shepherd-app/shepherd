@@ -3,7 +3,7 @@ import SwiftUI
 /// The iOS client's shortcuts. macOS keeps its rebindable defaults in KeybindingsStore.
 public enum MobileShortcut: CaseIterable, Sendable {
     case search, newThread, newWindow, stop, rename, previousThread, nextThread
-    case toggleSidebar, toggleSidePane, chooseModel, toggleTerminal
+    case toggleSidebar, toggleSidePane, chooseModel, chooseSpace, toggleTerminal
     case saveFile, alternateSend
 
     public var shortcut: KeyboardShortcut {
@@ -19,6 +19,8 @@ public enum MobileShortcut: CaseIterable, Sendable {
         case .toggleSidebar: KeyboardShortcut("s", modifiers: [.command, .shift])
         case .toggleSidePane: KeyboardShortcut("b", modifiers: [.command, .shift])
         case .chooseModel: KeyboardShortcut("m", modifiers: [.command, .shift])
+        // New thread's repo, as the Mac's Choose Space… (⇧⌘P is Page Setup).
+        case .chooseSpace: KeyboardShortcut("p", modifiers: [.command, .option])
         case .toggleTerminal: KeyboardShortcut("j")
         case .saveFile: KeyboardShortcut("s")
         case .alternateSend: KeyboardShortcut(.return)

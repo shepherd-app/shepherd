@@ -177,6 +177,16 @@ final class NewThreadState {
     var error: String?
     /// Bumped to give the field the keyboard (⌘N, the destination).
     var focusRequest = 0
+    /// Choose Space… or Choose Model… pressed over the page: which menu to open, bumped each time.
+    private(set) var pickerRequest = PickerRequest(picker: .space, serial: 0)
+    struct PickerRequest: Equatable {
+        enum Picker { case space, model }
+        var picker: Picker
+        var serial: Int
+    }
+    func requestPicker(_ picker: PickerRequest.Picker) {
+        pickerRequest = PickerRequest(picker: picker, serial: pickerRequest.serial + 1)
+    }
     @ObservationIgnored private var edited = (model: false, thinking: false, speed: false)
     @ObservationIgnored private var defaultsRequest = UUID()
     @ObservationIgnored private var defaultsHost: UUID??

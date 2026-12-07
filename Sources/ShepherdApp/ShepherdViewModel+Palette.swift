@@ -373,7 +373,7 @@ extension ShepherdViewModel {
             case "newProject": showNewProject()
             case "rename": renameSelectedAgent()
             case "togglePin": if let target = pinTarget { togglePin(target) }
-            case "model": sendThreadCommand(.modelPicker)
+            case "model": chooseModel()
             case "fastMode": toggleFastMode()
             case "toggleSidebar": toggleSidebar()
             case "settings": showSettings = true
