@@ -48,6 +48,31 @@ struct SidebarPairedTests {
         #expect(headers == ["Needs you 1", "Working 1", "Done 1", "Recents 1"])
     }
 
+    /// The touch sidebars (iPhone, iPhone Duo, iPad) list what the Mac lists, from the same derivation: a paired Mac's Projects (with
+    /// their status), automations and threads come out in the same sections and order as the same state on This Mac.
+    @Test func aPairedMacsSidebarHasTheMacsSectionsWithItsProjects() {
+        let watch = Automation(name: "watch CI", prompt: "watch", cwd: "/tmp/acme-web", enabled: true,
+                               trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")))
+        let state = ShepherdState(agents: [agent("running", .working, at: 4), agent("idle", at: 1)], automations: [watch])
+        var project = Project(name: "acme-web")
+        project.tasks = [ProjectTask(operationID: UUID(), spaceID: SpaceID(), title: "Ask", prompt: "p", phase: .waiting),
+                         ProjectTask(operationID: UUID(), spaceID: SpaceID(), title: "Build", prompt: "p", phase: .running)]
+        let ref = LogicalProjectRef(home: .host(studio), id: project.id)
+        let row = SidebarLogicalProject(ref: ref, project: project, page: ProjectPagePresentation(project), hostName: "Studio", selected: true)
+        #expect(row.summary == "1 needs you" && row.needsYou && row.count == 2 && row.selected)
+
+        func headers(_ lists: SidebarLists) -> [SidebarActivitySection] {
+            lists.presented(selected: nil, shortcuts: false).items(collapsed: [], projects: [row], archivedProjectsShown: false)
+                .compactMap { if case .header(let section, _, _) = $0 { section } else { nil } }
+        }
+        let paired = lists([SidebarSource.Host(id: studio, name: "Studio", state: state)])
+        let mac = SidebarDerivation.lists(SidebarSource(local: state))
+        #expect(headers(paired) == [.projects, .automations, .working, .recents])
+        #expect(headers(paired) == headers(mac))
+        let items = paired.presented(selected: nil, shortcuts: false).items(collapsed: [], projects: [row], archivedProjectsShown: false)
+        #expect(items.contains(.project(row)), "each Project is a row of its own, not a Projects destination")
+    }
+
     @Test func noRowNamesItsMacEvenWithTwoPaired() {
         let watch = Automation(name: "watch CI", prompt: "watch", cwd: "/tmp/acme-web", enabled: true,
                                trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")))

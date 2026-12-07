@@ -194,6 +194,7 @@ private struct ProjectDock: View {
         let questions = (page?.rows ?? []).filter { $0.phase == .waiting && !$0.answerHeld }
         VStack(spacing: MobileLayout.composerSpacing) {
             ForEach(offers) { ProjectSpaceOffer(ref: ref, proposal: $0) }
+            ForEach(project.decisionCards) { ProjectDecisionCard(ref: ref, decision: $0) }
             if projects.thread(ref).store.dialogs.isEmpty {
                 ForEach(questions) { ProjectTaskQuestion(ref: ref, task: $0, runsWorker: true) }
             }

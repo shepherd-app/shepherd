@@ -32,7 +32,9 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     public var operationID: UUID? {
         switch self {
         case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
-             .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _), .rememberPerson(let id, _, _), .pin(let id, _, _), .unpin(let id, _): id
+             .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _),
+             .askDecision(let id, _, _, _, _), .closeDecision(let id, _, _, _), .answerDecision(let id, _, _, _),
+             .rememberPerson(let id, _, _), .pin(let id, _, _), .unpin(let id, _): id
         case .resolve(_, let id): id
         default: nil
         }
@@ -62,6 +64,13 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     /// same file again replaces its snapshot.
     case pin(operationID: UUID, source: ProjectBriefItem.Source, text: String? = nil)
     case unpin(operationID: UUID, itemID: UUID)
+    /// The coordinator's decision card (`project_ask_decision`). The decision's ID is this operation's.
+    case askDecision(operationID: UUID, question: String, options: [ProjectDecision.Option], recommended: String? = nil, allowsText: Bool? = nil)
+    /// The coordinator closes an open decision that no longer applies (`project_close_decision`); a later answer is refused.
+    case closeDecision(operationID: UUID, decisionID: UUID, reason: ProjectDecision.Closure, note: String? = nil)
+    /// The person's answer on the card: exactly one of an offered option's label or their own words (when the card takes them).
+    /// Human controls only; it reaches the coordinator as the person's own message.
+    case answerDecision(operationID: UUID, decisionID: UUID, option: String? = nil, text: String? = nil)
     case message(operationID: UUID, text: String, images: [NativeImage]? = nil)
     /// `model` and `thinking` are the coordinator's choice for this one task; nil takes the Project's defaults. `attachments` cites
     /// the person's conversation images (`Project.conversationAttachments` ids) the turn carries; nil (and older callers) none.

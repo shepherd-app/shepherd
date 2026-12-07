@@ -80,10 +80,16 @@ extension String {
 }
 
 extension MobileRoute {
-    /// Any Projects screen, for the iPad sidebar's row.
+    /// Any Projects screen.
     var isProjects: Bool {
         if case .projects = self { return true }
         return false
+    }
+
+    /// The Project whose page this is, for its sidebar row.
+    var projectRef: LogicalProjectRef? {
+        if case .projects(.project(let ref)) = self { return ref }
+        return nil
     }
 }
 
