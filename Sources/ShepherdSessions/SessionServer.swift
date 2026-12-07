@@ -1208,6 +1208,8 @@ public final class SessionServer: @unchecked Sendable {
     /// How long a Project helper drain waits for the children extension's answer before asking again (tests shorten it).
     /// Past a helper's own stall bound (`CHILD_STALL_MS`, shepherd-children.ts), so a stuck helper ends inside one wait.
     var projectChildDrainBound: TimeInterval = 615
+    /// How long a Project helper Stop waits for the children extension's answer (tests shorten it).
+    var projectChildStopBound: TimeInterval = 15
     static let projectChildAckTimedOut = "Project helper acknowledgement timed out; outcome is unknown."
     /// Agents whose account switched while their turn ran (`continueAfterAccountSwitch`).
     var continueOnSwitchedAccount: Set<AgentID> = []
@@ -3312,7 +3314,7 @@ public final class SessionServer: @unchecked Sendable {
         let id = nextChildCommandID
         childCommandPending[id] = (client, finish)
         reply(.projectChildren(id: id, scope: scope, action: action, sweepChildren: sweepChildren), to: client)
-        queue.asyncAfter(deadline: .now() + (action == .stop ? 15 : projectChildDrainBound)) { [weak self] in
+        queue.asyncAfter(deadline: .now() + (action == .stop ? projectChildStopBound : projectChildDrainBound)) { [weak self] in
             self?.childCommandPending.removeValue(forKey: id)?.completion(Self.projectChildAckTimedOut)
         }
     }

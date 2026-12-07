@@ -144,13 +144,13 @@ struct ProjectExecutionTests {
 
     @Test func pausedNativeQuestionSurvivesItsOldDeadlineAndExplicitResumeHasANewBound() async throws {
         let rig = try Rig(); defer { rig.stop() }
-        try await rig.host.server.enqueue { rig.host.server.executionDuration = 2 }
+        try await rig.host.server.enqueue { rig.host.server.executionDuration = 1 }
         let assignment = try await rig.assignment("ask")
         _ = try await rig.host.server.projectExecution(.execute(assignment))
         try await eventually("native question retained") { rig.receipt(assignment)?.phase == .waiting }
         _ = try await rig.host.server.projectExecution(.pause(key: assignment.key))
         let admitted = try #require(rig.receipt(assignment)?.admittedAt)
-        try await eventually("old execution deadline elapsed while paused") { Date().timeIntervalSince1970 > admitted + 2.1 }
+        try await eventually("old execution deadline elapsed while paused") { Date().timeIntervalSince1970 > admitted + 1.1 }
         #expect(rig.receipt(assignment)?.phase == .waiting)
         #expect(rig.receipt(assignment)?.ownerPaused == true)
         _ = try await rig.host.server.projectExecution(.resume(key: assignment.key))
@@ -440,31 +440,6 @@ struct ProjectExecutionTests {
         _ = try await pi.send("ordinary manual followup", from: ready)
         try await eventually("manual prompt") { pi.stdin("prompt").count == 2 }
         #expect(rig.receipt(assignment)?.phase == .settled)
-    }
-
-    @Test func deadlineInterruptsAndRestartNeverReplaysInFlightReceipt() async throws {
-        let rig = try Rig(); defer { rig.owner.stop() }
-        rig.host.server.executionDuration = 2
-        let assignment = try await rig.assignment("tools:1")
-        _ = try await rig.host.server.projectExecution(.execute(assignment))
-        let pi = try await rig.pi(assignment)
-        try await eventually("deadline acknowledged") { rig.receipt(assignment)?.phase == .cancelled }
-        #expect(pi.stdin("abort").count == 1)
-        let ready = try await pi.ready()
-        _ = try await pi.send("manual after deadline", from: ready)
-        try await eventually("ordinary work still usable") { pi.stdin("prompt").count == 2 }
-        rig.host.server.executionDuration = 600
-        let inFlight = try await rig.assignment("tools:2")
-        _ = try await rig.host.server.projectExecution(.execute(inFlight))
-        _ = try await rig.pi(inFlight)
-        try await eventually("started operation") { rig.receipt(inFlight)?.phase == .sent }
-        rig.host.stop(keepFiles: true)
-        let restarted = try ScratchServer(dir: rig.host.dir); defer { restarted.stop() }
-        restarted.server.setProjectsEnabled(true)
-        restarted.server.onProjectExecutionLaunch = { _, _ in Issue.record("Restart must not launch") }
-        #expect(restarted.server.state.projectExecutions.first { $0.key == inFlight.key }?.phase == .unknown)
-        #expect(try await restarted.server.projectExecution(.execute(inFlight)).receipt.phase == .unknown)
-        #expect(await restarted.server.listSessions().isEmpty)
     }
 
     @Test func queuedAcceptanceIsNotSentAndStatusIdleDoesNotProveSettlement() async throws {

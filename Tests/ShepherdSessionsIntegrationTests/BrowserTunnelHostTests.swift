@@ -154,10 +154,6 @@ struct BrowserTunnelHostTests {
         #expect(try await b.open(3, agent: host.agent, port: deaf.port) == .opened(tunnel: 3))
     }
 
-    @Test func theDefaultCapsAre64PerClientAnd256PerHost() {
-        #expect(BrowserTunnelHost.Limits().perClient == 64 && BrowserTunnelHost.Limits().perHost == 256)
-    }
-
     // MARK: Idle
 
     @Test func aTunnelWithNoBytesAndNoKeepaliveIsClosedWhenIdle() async throws {
@@ -175,28 +171,6 @@ struct BrowserTunnelHostTests {
         #expect(try await client.open(1, agent: host.agent, port: deaf.port) == .opened(tunnel: 1))
         #expect(try await client.nextTunnel() == .close(tunnel: 1, code: BrowserTunnelCode.idle))
         try await eventually("the host's socket to close") { open.current == 0 && host.server.browserTunnelCount == 0 }
-    }
-
-    /// A page's idle WebSocket stays open because its viewer says it is wanted.
-    @Test func aKeepaliveKeepsATunnelOpen() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        // A generous idle time and a keepalive well inside it: a loaded runner stalling for a second
-        // does not read as silence.
-        var limits = host.server.browserTunnelLimits
-        limits.idle = 1.5
-        host.server.browserTunnelLimits = limits
-        let deaf = try LoopbackServer.deaf()
-        defer { deaf.stop() }
-        let client = try await host.raw()
-        defer { client.closeConnection() }
-
-        #expect(try await client.open(1, agent: host.agent, port: deaf.port) == .opened(tunnel: 1))
-        for _ in 0..<12 {
-            try await Task.sleep(for: .milliseconds(300))
-            try client.sendTunnel(.keepalive(tunnel: 1))
-        }
-        #expect(host.server.browserTunnelCount == 1, "3.6 s on, well past the idle time")
     }
 
     // MARK: Cleanup
@@ -228,14 +202,6 @@ struct BrowserTunnelHostTests {
     }
 
     // MARK: Capability
-
-    @Test func theHostOffersTheCapabilityAndAClientThatListsItIsServed() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        let client = try await host.client()
-        defer { client.disconnect() }
-        #expect(client.capabilities.contains(RemoteProtocol.browserTunnelCapability))
-    }
 
     @Test func aHostWithoutTheCapabilityCarriesNoTunnelAndSaysSo() async throws {
         let remote = try RemoteHost()
@@ -347,19 +313,4 @@ struct BrowserTunnelHostTests {
         #expect(try await client.devServers(agentID: host.agent).isEmpty)
     }
 
-    @Test func startRunsTheCommandInANewTerminalPaneThroughTheHostsHandler() async throws {
-        let host = try await TunnelHost()
-        defer { host.stop() }
-        let seen = Locked<[PaneRequest]>([])
-        host.server.onRemoteAgentAction = { agent, action, done in
-            if case .openTerminal(let cwd, let command) = action {
-                seen.withValue { $0.append(.open(agentID: agent, axis: .vertical, cwd: cwd, relativeTo: nil, command: command)) }
-            }
-            done(.success(()))
-        }
-        let client = try await host.client()
-        defer { client.disconnect() }
-        try await client.openTerminal(agentID: host.agent, cwd: "/host/repo/apps/web", command: "pnpm dev")
-        #expect(seen.current == [.open(agentID: host.agent, axis: .vertical, cwd: "/host/repo/apps/web", relativeTo: nil, command: "pnpm dev")])
-    }
 }

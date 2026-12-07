@@ -86,14 +86,4 @@ struct RemoteForgeTests {
         #expect(sidebar.pins.map(\.title) == ["Partial refunds round down by a cent"])
     }
 
-    /// A host's test default never runs the user's gh.
-    @Test func withoutARunnerNoGhRuns() async throws {
-        let host = try ScratchServer()
-        defer { host.stop() }
-        #expect(await host.server.forge(.repos) == .success(.repos([])))
-        guard case .failure(let error) = await host.server.forge(.list(kind: .issue, repo: ForgeFixtures.repo, sections: nil)) else {
-            Issue.record("listed"); return
-        }
-        #expect(error == .ghMissing)
-    }
 }

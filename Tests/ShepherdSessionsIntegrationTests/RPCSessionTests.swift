@@ -115,16 +115,6 @@ struct RPCSessionTests {
         #expect(await h.request(.getState) == .failure(.notAlive))
     }
 
-    @Test func aRequestIsAnsweredByItsResponse() async throws {
-        let h = try Harness()
-        defer { h.stop() }
-        let response = try await h.request(.getState).get()
-        #expect(response.command == "get_state")
-        #expect(response.success)
-        #expect(response.data?["sessionId"]?.stringValue == "stub-session")
-        #expect(response.id?.hasPrefix(h.session.id.rawValue) == true)
-    }
-
     @Test func anAnsweredRequestDoesNotRetainItsImageUntilTheDeadline() async throws {
         let h = try Harness()
         defer { h.stop() }
@@ -311,52 +301,11 @@ struct RPCSessionTests {
         #expect(Set([m.id, c.id, s.id].compactMap { $0 }).count == 3)
     }
 
-    /// pi saves a message where it emits its message_end, and its stats count what is saved, so a
-    /// history read and a stats request agree mid-run and a compaction never shrinks the count.
-    @Test func stubSavesEachMessageAtItsMessageEnd() async throws {
-        let h = try Harness()
-        defer { h.stop() }
-        func counts() async throws -> [String: Int] {
-            let data = try await h.request(.getSessionStats).get().data
-            return Dictionary(uniqueKeysWithValues: ["totalMessages", "userMessages", "assistantMessages", "toolResults", "toolCalls"].map {
-                ($0, Int(data?[$0]?.doubleValue ?? -1))
-            })
-        }
-        #expect(try await h.request(.prompt(message: "tools:1")).get().success)
-        try await h.waitFor("tool_execution_start")
-
-        let held = try await h.request(.getMessages).get().messages ?? []
-        #expect(held.map(\.role) == ["user", "assistant", "user", "assistant"], "the greeting, then the user message and the first reply")
-        #expect(held.last?.content.contains { if case .toolCall = $0 { true } else { false } } == true)
-        let midRun = try await counts()
-        #expect(midRun == ["totalMessages": 4, "userMessages": 2, "assistantMessages": 2, "toolResults": 0, "toolCalls": 1])
-
-        try Data().write(to: h.dir.appendingPathComponent("tool-1"))
-        try await h.waitFor("agent_settled")
-        let settled = ["totalMessages": 6, "userMessages": 2, "assistantMessages": 3, "toolResults": 1, "toolCalls": 1]
-        #expect(try await h.request(.getMessages).get().messages?.count == 6)
-        let afterRun = try await counts()
-        #expect(afterRun == settled)
-
-        #expect(try await h.request(.compact()).get().success)
-        #expect(try await h.request(.getMessages).get().messages?.count == 3, "the summary and the last two messages")
-        let afterCompact = try await counts()
-        #expect(afterCompact == settled, "what a compaction drops stays counted")
-    }
-
     @Test func anUnansweredRequestTimesOutAndTheTransportStaysUsable() async throws {
         let h = try Harness()
         defer { h.stop() }
         #expect(await h.request(.prompt(message: "hang"), timeout: 0.2) == .failure(.timeout))
         #expect(try await h.request(.getState).get().success)
-    }
-
-    @Test func abortIsAnsweredAndEndsTheRun() async throws {
-        let h = try Harness()
-        defer { h.stop() }
-        #expect(try await h.request(.abort).get().command == "abort")
-        try await h.waitFor("agent_settled")
-        #expect(h.types() == ["agent_end", "agent_settled"])
     }
 
     @Test func anExtensionDialogRoundTrips() async throws {

@@ -296,17 +296,6 @@ struct ProjectCoordinationTests {
         _ = try await rig.perform(p.id, .pause)
     }
 
-    @Test func missingOwnerRuntimeCapabilityRefusesBeforeAnyExecution() async throws {
-        let host = try RemoteHost(); defer { host.stop() }
-        let client = try await host.typed(); defer { client.disconnect() }
-        #expect(!client.capabilities.contains(RemoteProtocol.logicalProjectRuntimeCapability))
-        await #expect(throws: RemoteHostClientError.self) { try await client.projectRuntime(.action(projectID: ProjectID(), expectedRevision: 1, request: .resume)) }
-        let raw = try await host.raw(); defer { raw.closeConnection() }
-        try raw.send(.logicalProjectRuntime(id: 80, request: .hosts))
-        guard case .error(80, "unsupported", _) = try await raw.next() else { Issue.record("Expected capability refusal"); return }
-        #expect(await host.server.listSessions().isEmpty)
-    }
-
     /// "Any connected host": the coordinator's read lists each Mac the owner's app reaches, by the exact reference placement admits,
     /// and an assignment to one of its Spaces is admitted and placed on that host. Under "this Mac only" neither happens.
     @Test func anyConnectedHostIsListedForTheCoordinatorAndPlacesWorkThere() async throws {

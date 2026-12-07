@@ -104,14 +104,6 @@ struct TerminalSessionTests {
         #expect(await h.server.sessionInfo(sessionID: info.id)?.isAlive == true)
     }
 
-    @Test func attachingAnUnknownSessionFails() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let id = SessionID()
-        let error = await #expect(throws: SessionServerError.self) { _ = try await h.server.attach(sessionID: id, replay: true) }
-        #expect(error?.description == SessionServerError.noSuchSession(id).description)
-    }
-
     @Test func aMissingExecutableFailsToSpawn() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

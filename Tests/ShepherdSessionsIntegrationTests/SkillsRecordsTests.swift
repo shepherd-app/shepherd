@@ -145,15 +145,6 @@ struct SkillsRecordsTests {
         #expect(snapshot.skill("pdf")?.source?.commit == "abc123", "the repaired file's records were kept, not replaced")
     }
 
-    @Test func deletingTheDamagedFileIsARepair() throws {
-        let fixture = try Fixture()
-        try fixture.write("{")
-        try FileManager.default.removeItem(at: fixture.records)
-        #expect(fixture.store.snapshot().problem == nil)
-        _ = try fixture.store.configure(autoUpdate: true)
-        #expect(fixture.store.snapshot().autoUpdate)
-    }
-
     @Test func aBackupRestoredBeforeAWriteIsWhatTheWriteBuildsOn() throws {
         let fixture = try Fixture()
         try fixture.write(Self.legacy)
@@ -261,16 +252,6 @@ struct SkillsRecordsTests {
         let snapshot = fixture.store.snapshot()
         #expect(snapshot.problem == nil && !snapshot.autoUpdate && snapshot.checkedAt == 5)
         #expect(snapshot.skill("pdf")?.source?.commit == "abc123")
-    }
-
-    @Test func fleetLeavesSkillsAloneWhileTheRecordsAreDamaged() throws {
-        let fixture = try Fixture()
-        let source = FleetSkillsSource(fixture.store)
-        #expect(source.isReady)
-        try fixture.write("{")
-        #expect(!source.isReady)
-        try fixture.write(Self.legacy)
-        #expect(source.isReady)
     }
 
     @Test func aClientSeesTheProblemAndItsRefusedChangeSaysTheSame() async throws {

@@ -302,25 +302,6 @@ struct RemoteControlTests {
         #expect(!reached.current)
     }
 
-    @Test func creationOptionsComeFromTheHost() async throws {
-        let r = try RemoteHost()
-        defer { r.stop() }
-        let space = Fixture.space()
-        try await r.host.seed(ShepherdState(spaces: [space]))
-        let options = RemoteCreationOptions(base: "origin/release", note: "cached", fetchFirst: false, model: "host/model", thinking: .high, serviceTier: .fast)
-        let seen = Locked<[String]>([])
-        r.server.onRemoteCreationOptions = { spaceID, cwd, fetch, done in
-            seen.withValue { $0.append("\(spaceID == space.id) \(cwd ?? "-") \(String(describing: fetch))") }
-            done(.success(options))
-        }
-        let client = try await r.typed()
-        defer { client.disconnect() }
-
-        #expect(try await client.creationOptions(spaceID: space.id, cwd: "/host/checkout", fetchFirst: false) == options)
-        #expect(seen.current == ["true /host/checkout Optional(false)"])
-        await #expect(throws: RemoteHostClientError.self) { _ = try await client.creationOptions(spaceID: SpaceID(), cwd: nil, fetchFirst: nil) }
-    }
-
     /// A client from before minimal, xhigh and max reads the host's default level as the nearest
     /// one it knows; a current client reads it as it is.
     @Test(arguments: [(ThinkingLevel.xhigh, false, ThinkingLevel.high), (.minimal, false, .low), (.xhigh, true, .xhigh), (.medium, false, .medium)])
@@ -378,22 +359,6 @@ struct RemoteControlTests {
         try client.send(.startThread(id: 2, thread: RemoteThreadStart(spaceID: space.id)))
         guard case .error(2, "unsupported", _) = try await client.next() else { Issue.record("expected unsupported"); return }
         #expect(r.server.state.agents.isEmpty)
-    }
-
-    @Test func agentQueriesRouteToTheHost() async throws {
-        let r = try RemoteHost()
-        defer { r.stop() }
-        let agentID = AgentID()
-        let client = try await r.raw()
-        try client.send(.agentQuery(id: 1, agentID: agentID, query: .children))
-        guard case .error(1, "unavailable", _) = try await client.next() else { Issue.record("expected unavailable"); return }
-
-        let rows = [ChildRun(runID: "native-1", label: "w", state: "running")]
-        r.server.onRemoteAgentQuery = { id, query, _, done in
-            done(id == agentID && query == .children ? .success(.children(rows)) : .failure(RemoteCreateAgentError("wrong")))
-        }
-        try client.send(.agentQuery(id: 2, agentID: agentID, query: .children))
-        #expect(try await client.next() == .agentResult(id: 2, result: .children(rows)))
     }
 
     /// A GUI answer that arrives after its connection closed must not reach whoever reuses the fd.

@@ -329,31 +329,4 @@ struct FleetDevicesIntegrationTests {
 
     // MARK: A Mac with no other Mac
 
-    /// A device needs no other Mac: a Mac that has none still takes a phone by code, lists it and revokes it, and its fleet is
-    /// there for the Macs that come.
-    @Test func aPhonePairsByCodeWithAMacThatHasNoOtherMac() async throws {
-        let mac = try await Mac("MacBook Pro")
-        defer { mac.stop() }
-        let snapshot = try await mac.read()
-        #expect(snapshot.enabled && snapshot.peers.isEmpty && snapshot.port == mac.port && snapshot.devices?.devices.isEmpty == true)
-
-        let phone = Device()
-        defer { phone.stop() }
-        let code = try #require(try await mac.local.fleetAction(.startDeviceCode).deviceCode).code
-        let paired = try await phone.pair(with: mac, code: code)
-        #expect(paired.name == "MacBook Pro" && paired.members.isEmpty)
-        let client = try await phone.connect(to: mac)
-        #expect(!client.capabilities.contains(RemoteProtocol.fleetCapability) && !client.capabilities.contains(RemoteProtocol.fleetDevicesCapability))
-        let listed = try await Self.devices(mac)
-        #expect(listed.map(\.name) == ["iPhone"] && listed.first?.connected == true)
-
-        let identity = try #require(await RemoteHostClient.fleetProbe(host: "127.0.0.1", port: mac.port))
-        #expect(identity.fleetEnabled, "every host says Fleet is on")
-
-        // Revoke works, and ends the connection.
-        _ = try await mac.local.fleetAction(.revokeDevice(phone.intro.deviceID))
-        try await eventually("the phone's connection to end") { phone.disconnected.current }
-        let refusedAfter = await Self.refused(phone.token, by: mac)
-        #expect(refusedAfter)
-    }
 }

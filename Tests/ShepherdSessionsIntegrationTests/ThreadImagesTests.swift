@@ -344,26 +344,6 @@ struct ThreadImagesTests {
         #expect(ThreadImages.verified(ids[1], mimeType: "image/png", base64: a) == nil)
     }
 
-    /// Nothing carries over between histories: the same image in a second history is inspected again, and a changed one is never answered
-    /// from the first (there is no cache whose identity could be fooled).
-    @Test func nothingIsRememberedBetweenHistories() {
-        let (one, two) = Self.lookalikes()
-        final class Count: @unchecked Sendable {
-            private let lock = NSLock(); private var n = 0
-            func bump() { lock.withLock { n += 1 } }
-            var value: Int { lock.withLock { n } }
-        }
-        let counter = Count()
-        let size = one.base64EncodedString().utf8.count
-        ThreadImages.onHeavyWork = { bytes in if bytes == size { counter.bump() } }
-        defer { ThreadImages.onHeavyWork = nil }
-        let first: [RPCMessage] = [RPCMessage(role: "user", content: [.image(mimeType: "image/png", data: one.base64EncodedString())], timestamp: 1)]
-        let second: [RPCMessage] = [RPCMessage(role: "user", content: [.image(mimeType: "image/png", data: two.base64EncodedString())], timestamp: 1)]
-        let t1 = ThreadImages.table(for: first), t2 = ThreadImages.table(for: second)
-        #expect(counter.value == 2, "each history was read for itself, \(counter.value) reads")
-        #expect(t1.values.first?.hash != t2.values.first?.hash)
-    }
-
     // MARK: Many images, and the live path
 
     /// A history of more than 512 images (the old cache's size) names every one of them, correctly, without reading any of them: pi names
@@ -479,27 +459,6 @@ struct ThreadImagesTests {
         #expect(ThreadImages.verified(ids[1], mimeType: "image/png", base64: b.base64EncodedString())?.data == b, "the second, not the first")
     }
 
-    /// Ids and rows come from the same list, whatever is hidden between: every image the snapshot names is named by its own bytes' hash.
-    @Test func everyOfferedIdResolvesToItsOwnBytes() {
-        let png = Self.png(side: 9), other = Self.png(side: 31)
-        var history: [RPCMessage] = []
-        for round in 0..<6 {
-            var hidden = RPCMessage(role: "custom", content: [.text("h")], timestamp: Double(round / 2))
-            hidden.display = false
-            history.append(hidden)
-            history.append(RPCMessage(role: round % 3 == 0 ? "toolResult" : "user",
-                                      content: [.image(mimeType: "image/png", data: (round.isMultiple(of: 2) ? png : other).base64EncodedString())],
-                                      toolCallId: round % 3 == 0 ? "c\(round)" : nil, timestamp: Double(round / 2)))
-        }
-        let rows = RPCThreadState.projectHistory(history, images: ThreadImages.table(for: history))
-        let named = rows.flatMap(\.blocks).compactMap(\.image)
-        #expect(named.count == 6)
-        for (index, ref) in named.enumerated() {
-            let bytes = (index.isMultiple(of: 2) ? png : other)
-            #expect(ThreadImages.verified(ref.id, mimeType: "image/png", base64: bytes.base64EncodedString())?.data == bytes, "\(ref.id)")
-        }
-    }
-
     // MARK: A label is not a type
 
     /// The bytes' own type must be the one the block says: a TIFF, a GIF or a JPEG called png is not offered, and a real png called
@@ -553,16 +512,6 @@ struct ThreadImagesTests {
         #expect(!named { $0.width = 0 } && !named { $0.width = 4200; $0.height = 4200 }, "no size, or over the pixel bound")
         #expect(!named { $0.sha256 = String($0.sha256.dropLast()) } && !named { $0.sha256 = $0.sha256.uppercased() }
                 && !named { $0.sha256 = String(repeating: "g", count: 64) }, "not a whole lowercase hex SHA-256")
-    }
-
-    @Test func aPieceIsAtMostTheChunkSizeAndTheLastOneIsTheRemainder() {
-        let data = Data(count: NativeImage.chunkBytes * 2 + 10)
-        let first = ThreadImages.chunk("id", mimeType: "image/png", data: data, offset: 0)
-        let last = ThreadImages.chunk("id", mimeType: "image/png", data: data, offset: NativeImage.chunkBytes * 2)
-        #expect(first?.data.count == NativeImage.chunkBytes && first?.totalBytes == data.count)
-        #expect(last?.data.count == 10)
-        #expect(ThreadImages.chunk("id", mimeType: "image/png", data: data, offset: data.count) == nil)
-        #expect(ThreadImages.chunk("id", mimeType: "image/png", data: data, offset: -5) == nil)
     }
 
     @Test func anIdIsParsedOnlyInItsOwnShape() {

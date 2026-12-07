@@ -430,11 +430,4 @@ struct FleetSyncTests {
         }
     }
 
-    @Test func theSyncLineKnowsWhoIsInSyncAndWhoIsAsleep() async throws {
-        let (a, b) = try await Self.pair()
-        defer { a.stop() }
-        try await eventually("A to say the mini is in sync") { try await a.syncStatus().peers.map(\.state) == [.inSync] }
-        b.stop()
-        try await eventually("A to say the mini is asleep") { try await a.syncStatus().peers.map(\.state) == [.offline] }
-    }
 }

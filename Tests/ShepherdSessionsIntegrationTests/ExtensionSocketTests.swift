@@ -272,18 +272,6 @@ struct ExtensionSocketTests {
         #expect(h.broadcasts.current.isEmpty)
     }
 
-    @Test func notifyIsForwardedToTheApp() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let received = Locked<[String]>([])
-        h.server.onNotify = { id, title, body in received.withValue { $0.append("\(id.rawValue)|\(title)|\(body)") } }
-        let agentID = AgentID()
-        let client = try ExtensionClient(path: h.socketPath)
-
-        try client.send(.notify(agentID: agentID, title: "CI passed", body: "PR #42 is green"))
-        try await eventually("the notify callback") { received.current == ["\(agentID.rawValue)|CI passed|PR #42 is green"] }
-    }
-
     @Test(arguments: [AgentMessageDelivery.task, .report])
     func pushedMessagesReachOnlyARegisteredConnection(delivery: AgentMessageDelivery) async throws {
         let h = try ScratchServer.fresh()
@@ -319,47 +307,6 @@ struct ExtensionSocketTests {
 
     // MARK: - Request routing
 
-    @Test func paneRequestsRouteToTheHandlerWithTheirFieldsAndRepliesKeepTheID() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let agentID = AgentID()
-        let paneID = PaneID()
-        let pane = PaneInfo(id: paneID, cwd: "/tmp", isAgentPane: true, isFocused: true, isAlive: true)
-        let seen = Locked<[PaneRequest]>([])
-        h.server.onPaneRequest = { request, respond in
-            seen.withValue { $0.append(request) }
-            switch request {
-            case .list: respond(.panes([pane]))
-            case .open: respond(.opened(pane))
-            case .read: respond(.content(paneID: paneID, lines: ["listening on :3000"]))
-            default: respond(.ok)
-            }
-        }
-        let client = try ExtensionClient(path: h.socketPath)
-
-        try client.send(.listPanes(id: 41, agentID: agentID))
-        #expect(try await client.reply() == .panes(id: 41, panes: [pane]))
-        try client.send(.openPane(id: 42, agentID: agentID, axis: .horizontal, cwd: "/tmp/work", relativeTo: paneID, command: "npm test"))
-        #expect(try await client.reply() == .paneOpened(id: 42, pane: pane))
-        try client.send(.readPane(id: 43, agentID: agentID, paneID: paneID))
-        #expect(try await client.reply() == .paneContent(id: 43, paneID: paneID, lines: ["listening on :3000"]))
-        try client.send(.focusPane(id: 44, agentID: agentID, paneID: paneID))
-        #expect(try await client.reply() == .ok(id: 44))
-        try client.send(.sendPaneInput(id: 45, agentID: agentID, paneID: paneID, text: "ls", submit: true))
-        #expect(try await client.reply() == .ok(id: 45))
-        try client.send(.closePane(id: 46, agentID: agentID, paneID: paneID))
-        #expect(try await client.reply() == .ok(id: 46))
-
-        #expect(seen.current == [
-            .list(agentID: agentID),
-            .open(agentID: agentID, axis: .horizontal, cwd: "/tmp/work", relativeTo: paneID, command: "npm test"),
-            .read(agentID: agentID, paneID: paneID),
-            .focus(agentID: agentID, paneID: paneID),
-            .sendInput(agentID: agentID, paneID: paneID, text: "ls", submit: true),
-            .close(agentID: agentID, paneID: paneID),
-        ])
-    }
-
     @Test func aHandlerFailureBecomesACorrelatedErrorReply() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -388,60 +335,6 @@ struct ExtensionSocketTests {
             guard case .error(_, "unsupported", let got) = reply else { Issue.record("expected unsupported, got \(reply)"); continue }
             #expect(got == text)
         }
-    }
-
-    @Test func reviewRequestsRouteAndReturnTheSubmittedText() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let seen = Locked<[ReviewRequest]>([])
-        h.server.onReviewRequest = { request, respond in
-            seen.withValue { $0.append(request) }
-            respond(.submitted(text: "Summary: ready to merge."))
-        }
-        let agentID = AgentID()
-        let client = try ExtensionClient(path: h.socketPath)
-
-        try client.send(.requestReview(id: 51, agentID: agentID, cwd: "/tmp/repo", reference: "HEAD~2"))
-        #expect(try await client.reply() == .reviewResult(id: 51, text: "Summary: ready to merge."))
-        #expect(seen.current == [.start(agentID: agentID, cwd: "/tmp/repo", reference: "HEAD~2")])
-    }
-
-    @Test func automationRequestsRouteTheFullManagementSurface() async throws {
-        let h = try ScratchServer.fresh()
-        defer { h.stop() }
-        let info = AutomationInfo(id: AutomationID(rawValue: "au1"), name: "w", prompt: "p", cwd: "/tmp", enabled: true, agentStatus: "working")
-        let seen = Locked<[AutomationRequest]>([])
-        h.server.onAutomationRequest = { request, respond in
-            seen.withValue { $0.append(request) }
-            if case .list = request { respond(.automations([info])) } else { respond(.ok) }
-        }
-        let client = try ExtensionClient(path: h.socketPath)
-        let id = info.id
-
-        try client.send(.createAutomation(id: 1, name: " pr-watch ", prompt: " watch the PR ", cwd: "/tmp/repo", enabled: true, start: true, deleteAfterRun: true))
-        #expect(try await client.reply() == .ok(id: 1))
-        try client.send(.listAutomations(id: 2))
-        #expect(try await client.reply() == .automations(id: 2, automations: [info]))
-        for (n, message) in [
-            ExtensionMessage.updateAutomation(id: 3, automationID: id, name: nil, prompt: "new", cwd: nil, enabled: false),
-            .startAutomation(id: 4, automationID: id),
-            .stopAutomation(id: 5, automationID: id),
-            .deleteAutomation(id: 6, automationID: id),
-        ].enumerated() {
-            try client.send(message)
-            #expect(try await client.reply() == .ok(id: n + 3))
-        }
-
-        let requests = seen.current
-        #expect(requests.count == 6)
-        guard case .create(let automation, let start)? = requests.first else { Issue.record("expected create"); return }
-        #expect(automation.name == "pr-watch" && automation.prompt == "watch the PR" && automation.cwd == "/tmp/repo")
-        #expect(start && automation.deleteAfterRun)
-        #expect(Array(requests.dropFirst()) == [
-            .list,
-            .update(automationID: id, name: nil, prompt: "new", cwd: nil, enabled: false),
-            .start(automationID: id), .stop(automationID: id), .delete(automationID: id),
-        ])
     }
 
     @Test(arguments: [

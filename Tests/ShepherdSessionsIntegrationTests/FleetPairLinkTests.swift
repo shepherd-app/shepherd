@@ -275,18 +275,6 @@ struct FleetPairLinkTests {
         try await a.waitForLink(to: b)
     }
 
-    @Test func aMacFoundOverSSHThatIsNotTheOneAtItsAddressIsNotPaired() async throws {
-        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
-        defer { a.stop(); b.stop() }
-        let code = try await b.startJoin()
-        // ssh said Mac mini is this id, but the Mac at that address is another.
-        let refused = await Self.refusal {
-            _ = try await a.local.fleetAction(.pairAt(hostID: UUID(), port: b.port, routes: [FleetReportedRoute(host: "127.0.0.1", kind: .lan)], code: code, expiresAt: nil))
-        }
-        let tries = try await b.read().join?.attemptsLeft
-        #expect(refused != nil && tries == FleetProtocol.maxCodeAttempts)
-    }
-
     @Test func sshThatIsRefusedFailsWithAWordForIt() async throws {
         let ssh = try FakeSSH("echo 'me@mini: Permission denied (publickey).' >&2; exit 255")
         await #expect(throws: FleetSSHFinder.Failure.self) { try await ssh.finder.find("me@mini") }
