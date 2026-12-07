@@ -970,10 +970,11 @@ final class FleetDispatch: @unchecked Sendable {
         record.targetHostName = record.targetHostName ?? theirs.targetHostName
         // Where a clone on the target stands, while it is cloning.
         record.clone = theirs.state == .preparing ? theirs.clone : nil
-        // The target lacks a commit no remote holds (it has the repository): the commits it lacks go as a bundle of their own, once.
-        // Only for commits no remote holds: one a remote has and this Mac can't reach is no bundle's to bring.
+        // The target has the repository and can't fetch the commit from its origin: the commits it lacks go as a bundle of their own,
+        // once. Its word decides, not this Mac's remote-tracking refs: a branch GitHub deleted after a squash merge stays in them until
+        // a prune, so a commit that looks pushed here can be one origin no longer serves.
         if theirs.state == .failed, theirs.failure == FleetDispatchCode.commitUnreachable, record.state == .preparing, canSendRepository(record),
-           pins[record.id]?.unpushed == true, snapshots[record.id]?.header.bundle == nil {
+           snapshots[record.id]?.header.bundle == nil {
             record.failure = nil
             record.failureDetail = nil
             record.updatedAt = now

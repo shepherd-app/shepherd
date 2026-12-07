@@ -143,7 +143,11 @@ struct ProjectSettingsScreen: View {
                 }
                 ForEach(linked, id: \.id) { link in
                     let space = link.destination == .local ? owned.first { $0.id == link.spaceID } : nil
-                    SettingsControlRow(space?.name ?? "A space on another host", note: Self.provenance(link)) {
+                    // Where it can run: its own host, then the other Macs with a checkout of it (ProjectHostsPresentation).
+                    let runsOn = [link.destination == .local ? host?.name : hostOptions?.first { $0.reference == link.destination }?.name].compactMap { $0 }
+                        + ProjectHostsPresentation.runners(of: link, space: space ?? remoteSpace(link), options: hostOptions, settings: project.settings)
+                    SettingsControlRow(space?.name ?? remoteSpace(link)?.name ?? "A space on another host",
+                                       note: ([runsOn.joined(separator: ", ")].filter { !$0.isEmpty } + [Self.provenance(link)]).joined(separator: " · ")) {
                         Button("Remove", role: .destructive) {
                             Task { _ = await model.unlink(ref, space: link.spaceID, host: link.host) }
                         }
@@ -175,7 +179,9 @@ struct ProjectSettingsScreen: View {
                     Task { _ = await model.saveSettings(ref) { $0.canRequestSpaceLinks = value } }
                 }
                 .disabled(!editable)
-                SettingsControlRow("Hosts", note: "Where threads may run. A space must be set up on a host first.") {
+                SettingsControlRow("Hosts", note: ProjectHostsPresentation.note(
+                    linked: linked.map { link in (link, link.destination == .local ? owned.first { $0.id == link.spaceID } : remoteSpace(link)) },
+                    options: hostOptions, settings: project.settings, ownerName: host?.name ?? "the host")) {
                     hostsPicker(project, owner: host?.name ?? "The host", editable: editable)
                 }
             }
@@ -198,6 +204,12 @@ struct ProjectSettingsScreen: View {
             Task { _ = await model.saveSettings(ref) { $0.hostPolicy = choice.policy; $0.allowedHosts = choice.hosts } }
         }
         .disabled(!editable || hostOptions == nil)
+    }
+
+    /// A link to another Mac's Space, as the owner's inventory lists it there.
+    private func remoteSpace(_ link: ProjectSpaceLink) -> Space? {
+        guard link.destination != .local else { return nil }
+        return hostOptions?.first { $0.reference == link.destination }?.spaces?.first { $0.id == link.spaceID }
     }
 
     static func provenance(_ link: ProjectSpaceLink) -> String {

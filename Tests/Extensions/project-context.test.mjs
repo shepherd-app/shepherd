@@ -328,11 +328,12 @@ test('coordinator results scope snapshots without losing native evidence, human 
   const events = [{ id: 'previous-result', text: nativeText, phase: 'delivered', source: source('settled', 'prior-0') },
     { id: 'current-result', text: nativeText, phase: 'delivered', source: source('settled', 'operation-0') }, question];
   const models = Array.from({ length: 1200 }, (_, i) => `provider-${i % 20}/model-${i}-long-valid-catalogue-identifier`);
-  const spaces = [{ id: 'local-space', name: 'Owner Space', path: '/owner/path/not-executor-path' },
+  const spaces = [{ id: 'local-space', name: 'Owner Space', path: '/owner/path/not-executor-path', repoKey: 'github.com/acme/api' },
     { id: 'unlinked-space', name: 'Available Space', path: '/owner/available' }];
   // The owner's connected Macs as it reports them: one that runs Project threads, one too old to.
   const hosts = [{ reference: remote, name: 'studio', spaces: [{ id: 'space', name: 'acme-web', path: '/Users/dev/acme-web', repoKey: 'github.com/acme/web' },
-    { id: 'studio-docs', name: 'docs', path: '/Users/dev/docs' }] }, { reference: older, name: 'older-mac' }];
+    { id: 'studio-docs', name: 'docs', path: '/Users/dev/docs' }, { id: 'studio-api', name: 'api', path: '/Users/dev/api', repoKey: 'github.com/acme/api' }] },
+    { reference: older, name: 'older-mac' }];
   const stored = JSON.stringify(project);
   const finalBytes = Buffer.from('Complete final response, not a success claim.\n'.repeat(200));
   const digest = createHash('sha256').update(finalBytes).digest('hex');
@@ -404,12 +405,13 @@ test('coordinator results scope snapshots without losing native evidence, human 
     assert.deepEqual(read.linkedSpaceDetails, [spaces[0]], 'discovery never mislabels an unlinked Space');
     assert.deepEqual(read.hosts, [
       { host: remote, name: 'studio', connected: true, spaces: [{ id: 'space', name: 'acme-web', path: '/Users/dev/acme-web', repoKey: 'github.com/acme/web', linked: true },
-        { id: 'studio-docs', name: 'docs', path: '/Users/dev/docs', linked: false }] },
+        { id: 'studio-docs', name: 'docs', path: '/Users/dev/docs', linked: false },
+        { id: 'studio-api', name: 'api', path: '/Users/dev/api', repoKey: 'github.com/acme/api', linked: true }] },
       { host: older, name: 'older-mac', connected: true, spaces: [], note: "This Mac's Shepherd cannot run Project threads; update it there." },
       { host: away, connected: false, linkedSpaceIDs: ['away-space'] },
     ], 'other Macs carry the exact owner references, their own Spaces, and whether they are reachable');
     const { data: spaceList } = await run('project_list_spaces');
-    assert.deepEqual(spaceList.spaces, spaces.map((space, index) => ({ ...space, linked: index === 0 })));
+    assert.deepEqual(spaceList.spaces, spaces.map(({ repoKey, ...space }, index) => ({ ...space, linked: index === 0 })));
     assert.equal(spaceList.tasks, undefined);
     assert.match(tools.get('project_propose_space').description, /without human approval/);
     assert.deepEqual(read.settings, project.settings);
