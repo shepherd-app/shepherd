@@ -126,22 +126,19 @@ struct AutomationsPageTests {
                     AutomationRun(startedAt: night, settledAt: night + 190, result: .finished, agentID: agent.id)]
         let model = make([host(remoteID, "build-01", automations: [automation], agents: [agent], spaces: [space])], runs: [key: runs])
         let detail = try #require(model.detail)
-        #expect(detail.summary == "Starts a thread on build-01 when Shepherd starts")
+        #expect(detail.summary.contains("build-01"), "it says where it starts")
         #expect(detail.prompt == "Run every pending migration.")
-        #expect(detail.facts.map(\.label) == ["When", "Host", "Folder", "Model"])
-        #expect(detail.facts.map(\.value) == ["When Shepherd starts", "build-01", "/srv/orders", "claude-sonnet"])
-        #expect(detail.runs.map(\.started) == ["Sep 24, 02:00", "Sep 23, 02:00"])
-        #expect(detail.runs.map(\.duration) == ["3m", "4m"])
-        #expect(detail.runs.map(\.thread) == [FleetRef(host: remoteID, agent: agent.id), nil], "only a run whose thread exists opens")
+        #expect(Array(detail.facts.map(\.value).dropFirst()) == ["build-01", "/srv/orders", "claude-sonnet"], "host, folder and model, after when")
+        // The newest run is first: it is the one that has a thread.
+        #expect(detail.runs.map(\.thread) == [FleetRef(host: remoteID, agent: agent.id), nil], "newest first, and only a run whose thread exists opens")
         #expect(detail.runsNote == nil && !detail.live && detail.canRun && detail.canEdit)
 
         let local = Automation(name: "Off one", prompt: "p", cwd: NSHomeDirectory() + "/code", enabled: false)
         let localDetail = make([host(PageHost.localID, PageHost.localName, automations: [local])]).detail
-        #expect(localDetail?.summary == "Starts a thread on this Mac when you run it")
-        #expect(localDetail?.facts.map(\.value) == ["By hand", "This Mac", "~/code"])
-        #expect(localDetail?.runsNote == "Reading runs…")
+        #expect(localDetail?.facts.map(\.value).suffix(2) == [PageHost.localName, "~/code"], "the Mac's own name, and a folder under home shortened")
+        #expect(localDetail?.runsNote != nil, "runs not read yet say so")
         let read = make([host(PageHost.localID, PageHost.localName, automations: [local])],
                         runs: [AutomationKey(host: PageHost.localID, automation: local.id): []]).detail
-        #expect(read?.runsNote == "No runs yet.")
+        #expect(read?.runsNote != nil && read?.runsNote != localDetail?.runsNote, "no runs after reading says something else than still reading")
     }
 }

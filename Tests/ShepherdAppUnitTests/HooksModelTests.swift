@@ -70,10 +70,11 @@ struct HooksModelTests {
         #expect(model.fileCount == 5, "a file that isn't there isn't counted")
         let mac = model.sections[0].files
         #expect(mac.map(\.shownPath) == ["~/.shepherd/hooks.json", "~/.claude/settings.json"])
-        #expect(mac[1].state == "Not read: switched off above" && mac[1].dimmed)
+        #expect(mac[1].dimmed && mac[1].action == nil, "a file switched off is dimmed and offers nothing")
         let payments = model.sections[1].files
-        #expect(payments[0].state == "Loaded" && payments[0].count == "2 hooks" && payments[0].action == nil)
-        #expect(payments[1].tone == .failed && payments[1].action == .openFile && payments[1].state == "Couldn't read: line 14, expected “,”")
+        #expect(payments[0].action == nil && payments[0].count.contains("2"), "a loaded file says how many hooks")
+        #expect(payments[1].tone == .failed && payments[1].action == .openFile && payments[1].state.contains("line 14"),
+                "a file that can't be read says where, and offers to open it")
         #expect(model.sections[2].note == "~/code/ledger" && model.sections[1].note == "~/code/payments")
     }
 

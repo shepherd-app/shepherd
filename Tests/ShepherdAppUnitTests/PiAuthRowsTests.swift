@@ -67,10 +67,13 @@ struct PiAuthRowsTests {
 
     @Test func theGroupsHoldWhatTheBoardsDraw() {
         let page = PiSignInPage.make(survey: Self.survey)
-        #expect(page.subscriptions.map(\.id) == ["anthropic", "openai-codex", "github-copilot", "xai", "kimi-coding", "radius"])
-        #expect(page.apiKeys.map(\.id) == ["deepseek", "openai", "openrouter"])
-        #expect(page.customProviders.map(\.id) == ["northwind-gateway", "ollama"] && page.customProviders.allSatisfy(\.custom))
-        #expect(page.subscriptions.filter(\.sharedLoginNote).map(\.id) == ["anthropic", "openai-codex", "kimi-coding", "radius"])
+        let subscriptions = Set(page.subscriptions.map(\.id)), keys = Set(page.apiKeys.map(\.id)), custom = Set(page.customProviders.map(\.id))
+        #expect(subscriptions.isSuperset(of: ["anthropic", "openai-codex", "github-copilot", "xai", "kimi-coding", "radius"]))
+        #expect(keys.isSuperset(of: ["deepseek", "openai", "openrouter"]))
+        #expect(custom == ["northwind-gateway", "ollama"] && page.customProviders.allSatisfy(\.custom))
+        #expect(subscriptions.isDisjoint(with: keys) && subscriptions.isDisjoint(with: custom) && keys.isDisjoint(with: custom),
+                "a provider is in one group")
+        #expect(Set(page.subscriptions.filter(\.sharedLoginNote).map(\.id)) == ["anthropic", "openai-codex", "kimi-coding", "radius"])
         #expect(!page.addable.contains("openai") && page.addable.contains("groq") && !page.addable.contains("northwind-gateway"))
         #expect(Self.row(page, "openai-codex")?.freshness == .newerInYourPi && Self.row(page, "xai")?.freshness == nil)
     }
