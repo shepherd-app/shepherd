@@ -7,7 +7,7 @@ import ShepherdProtocol
 public enum ProjectWakeups {
     /// Every delivery the owner made for `project`'s worker events: each event, its native delivery, and the ones already retired.
     public static func operations(_ project: Project) -> Set<UUID> {
-        Set(project.messages.filter { $0.source != nil }.flatMap { [$0.id] + [$0.nativeDeliveryID].compactMap { $0 } } + project.retiredWakeups)
+        Set(project.messages.filter(\.isWakeup).flatMap { [$0.id] + [$0.nativeDeliveryID].compactMap { $0 } } + project.retiredWakeups)
     }
 
     /// Whether `message` is one of those deliveries, by the send the host recorded for it (never by its text).

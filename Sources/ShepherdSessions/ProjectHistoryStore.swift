@@ -289,7 +289,7 @@ final class ProjectHistoryStore {
                 for message in pending where project.coordinatorAgentID != nil && project.messages.count < 64 && !project.messages.contains(where: { $0.id == message.id }) {
                     var trial = project
                     let committed = Set((old?.messages ?? []).map(\.id))
-                    let insertion = trial.messages.firstIndex { !committed.contains($0.id) && $0.source == nil } ?? trial.messages.endIndex
+                    let insertion = trial.messages.firstIndex { !committed.contains($0.id) && !$0.isWakeup } ?? trial.messages.endIndex
                     trial.messages.insert(message, at: insertion)
                     var frame = next; frame.projects[i] = trial
                     guard (try? trial.validate()) != nil,
@@ -297,7 +297,7 @@ final class ProjectHistoryStore {
                     project = trial
                 }
                 project.historyPending = pending.contains { event in !project.messages.contains(where: { $0.id == event.id }) }
-                if project.coordinatorAgentID != nil, project.historyPending == true, project.messages.contains(where: { message in message.source == nil && !(old?.messages.contains(where: { $0.id == message.id }) ?? false) }) {
+                if project.coordinatorAgentID != nil, project.historyPending == true, project.messages.contains(where: { message in !message.isWakeup && !(old?.messages.contains(where: { $0.id == message.id }) ?? false) }) {
                     throw LogicalProjectsError("project_busy", "Older worker receipts await live capacity. No new message was accepted; retry the same message identity after delivery progresses.")
                 }
                 if let old {

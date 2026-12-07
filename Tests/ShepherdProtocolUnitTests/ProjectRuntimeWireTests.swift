@@ -60,7 +60,9 @@ struct ProjectRuntimeWireTests {
                       .followUp(taskID: task, operationID: operation, text: "Again", attachments: [operation]),
                       .resolve(taskID: task), .reopen(taskID: task), .pause, .resume,
                       .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .needsChanges),
-                      .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .merged, evidence: "PR #12")])
+                      .recordOutcome(operationID: operation, taskID: task, taskOperationID: operation, kind: .merged, evidence: "PR #12"),
+                      .setReminder(operationID: operation, taskID: task, delaySeconds: 1200, note: "Check the build"),
+                      .setReminder(operationID: operation, dueAt: 1_900_000_000_000, note: "Ask again"), .cancelReminder(reminderID: operation)])
     func everyLocalActionRoundTrips(_ request: ProjectRuntimeRequest) throws {
         #expect(try Wire.roundTrip(request) == request)
     }

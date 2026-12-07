@@ -159,8 +159,33 @@ public struct ProjectMessage: Codable, Hashable, Sendable, Identifiable {
     public var nativeDeliveryID: UUID?
     /// Private owner input blobs, not artifacts or model-tool context. Bytes never enter state.json.
     public var images: [ProjectInputImage]?
+    /// The coordinator's own reminder coming due (`ProjectReminder`): an owner wake-up like a worker event, never the person's words.
+    public var reminder: ProjectReminder?
+    /// A wake-up the owner made for the coordinator (a worker event or a reminder), not something the person sent.
+    public var isWakeup: Bool { source != nil || reminder != nil }
     public init(id: UUID, text: String, phase: Phase = .queued, source: ProjectEventSource? = nil, images: [ProjectInputImage]? = nil) {
         self.id = id; self.text = text; self.phase = phase; self.source = source; self.images = images
+    }
+}
+
+/// A follow-up the coordinator set for itself (`project_set_reminder`), held in its Project until due. It fires once, as a
+/// queued wake-up message carrying the note and the task's phase then; it is dropped if its task is resolved first, and held
+/// (not fired) while the Project is paused, so it comes due on resume.
+public struct ProjectReminder: Codable, Hashable, Sendable, Identifiable {
+    /// Pending reminders per Project.
+    public static let maximumCount = 16
+    public static let maximumNoteLength = 500
+    public static let minimumDelay: Double = 60
+    public static let maximumDelay: Double = 7 * 24 * 3600
+    /// The setting operation's identity (its replay receipt).
+    public var id: UUID
+    /// nil: about the Project as a whole.
+    public var taskID: ProjectTaskID?
+    public var note: String
+    /// Milliseconds since 1970, host clock.
+    public var dueAt: Double
+    public init(id: UUID, taskID: ProjectTaskID?, note: String, dueAt: Double) {
+        self.id = id; self.taskID = taskID; self.note = note; self.dueAt = dueAt
     }
 }
 
