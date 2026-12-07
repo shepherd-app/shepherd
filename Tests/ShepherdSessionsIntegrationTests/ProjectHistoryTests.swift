@@ -52,7 +52,8 @@ struct ProjectHistoryTests {
         let files = try Files(Self.project())
         let first = Self.source(files.project)
         // Well past the 32 retained messages and the 3 tasks' follow-ups; 240 added only time.
-        for index in 0..<100 {
+        let total = 100
+        for index in 0..<total {
             try files.update { p in
                 for i in p.messages.indices { p.messages[i].phase = .delivered }
                 if index.isMultiple(of: 2) {
@@ -74,7 +75,7 @@ struct ProjectHistoryTests {
             if index.isMultiple(of: 30) { files.reload() }
         }
         try files.update(); files.reload()
-        #expect(try files.history().count == 240)
+        #expect(try files.history().count == total)
         let original = try #require(try files.history().first { $0.source == first })
         let selected = try ProjectHistoryStore(beside: files.url).result(files.project, task: first.taskID, operation: first.operationID, offset: 0, hash: nil)
         #expect(selected.availability == .complete && String(decoding: selected.data, as: UTF8.self) == "complete final 0")
@@ -82,7 +83,7 @@ struct ProjectHistoryTests {
         #expect(!files.project.messages.contains { $0.source == first })
         try files.update { p in SessionServer.appendProjectEvent(&p, source: first, data: "delayed duplicate", result: Self.full("must not replace the result")) }
         try files.update(); files.reload()
-        #expect(try files.history().count == 240)
+        #expect(try files.history().count == total)
         #expect(!files.project.messages.contains { $0.source == first }, "Archived duplicates cannot wake the coordinator again.")
         let replay = try ProjectHistoryStore(beside: files.url).result(files.project, task: first.taskID, operation: first.operationID, offset: 0, hash: nil)
         #expect(replay.data == selected.data && replay.sha256 == selected.sha256 && replay.identity == selected.identity)
