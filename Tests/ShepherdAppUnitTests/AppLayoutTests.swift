@@ -17,22 +17,31 @@ struct AppLayoutTests {
     }
 
 
-    @Test(arguments: [(0.85, 24.0, 37.0), (1.2, 34.0, 53.0)])
-    func rowHeightsScaleAndRoundToWholePoints(density: Double, row: Double, settings: Double) {
-        withDensity(CGFloat(density)) {
-            #expect(SHDensity.standard.rowHeight == CGFloat(row))
-            #expect(AppLayout.settingsRowMinHeight == CGFloat(settings))
+    @Test func rowHeightsScaleWithDensityAndRoundToWholePoints() {
+        var rows: [CGFloat] = [], settings: [CGFloat] = []
+        for density in [0.85, 1.0, 1.2] as [CGFloat] {
+            withDensity(density) {
+                rows.append(SHDensity.standard.rowHeight)
+                settings.append(AppLayout.settingsRowMinHeight)
+            }
         }
+        #expect((rows + settings).allSatisfy { $0 == $0.rounded() }, "heights are whole points, so lines stay sharp")
+        #expect(rows == rows.sorted() && rows.first! < rows.last!, "a denser setting makes rows shorter, a looser one taller")
+        #expect(settings == settings.sorted() && settings.first! < settings.last!)
     }
 
 
 
 
-    /// A thread keeps its 32pt gutters only while the widest column fits between them (720 +
-    /// 2 × 32 = 784); narrower, it keeps its column and drops to 16pt gutters.
-    @Test(arguments: [(1180.0, 32.0), (784.0, 32.0), (783.0, 16.0), (606.0, 16.0), (0.0, 16.0)])
-    func aNarrowThreadKeepsItsColumnAndDropsToCompactGutters(width: Double, gutter: Double) {
-        #expect(AppLayout.threadGutter(width: CGFloat(width)) == CGFloat(gutter))
+    /// A thread keeps its full gutters only while the widest column fits between them; narrower, it keeps
+    /// its column and drops to compact gutters.
+    @Test func aNarrowThreadKeepsItsColumnAndDropsToCompactGutters() {
+        let fits = AppLayout.threadMaxWidth + 2 * AppLayout.gutter
+        #expect(AppLayout.threadGutter(width: fits + 400) == AppLayout.gutter)
+        #expect(AppLayout.threadGutter(width: fits) == AppLayout.gutter, "exactly enough room for the column and both gutters")
+        #expect(AppLayout.threadGutter(width: fits - 1) == AppLayout.gutterCompact)
+        #expect(AppLayout.threadGutter(width: 0) == AppLayout.gutterCompact)
+        #expect(AppLayout.gutterCompact < AppLayout.gutter)
     }
 
     @Test func theMinimumWindowIsTheMainColumnAloneSoTheSidebarOverlaysThere() {

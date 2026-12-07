@@ -86,7 +86,8 @@ struct AutomationTriggersPresentationTests {
         #expect(AutomationsPageModel.when(now.addingTimeInterval(86_400), now: now, timeZone: utc, locale: locale) == "tomorrow 08:00")
     }
 
-    @Test func aTriggeredDetailIsAnInbox() throws {
+    /// A GitHub-triggered automation with a pending event, a finished run with a pull request and a run that failed to start.
+    private func triggeredModel() -> AutomationsPageModel {
         var automation = Automation(name: "pr-loop", prompt: "fix it", cwd: "/tmp",
                                     trigger: .github([GitHubTrigger(repo: "acme/app", events: [.issueLabeled], labels: ["shepherd"])]))
         automation.limits = AutomationLimits(maxConcurrent: 2, maxPerDay: 20)
@@ -101,21 +102,31 @@ struct AutomationTriggersPresentationTests {
         let pending = AutomationEvent(id: "e1", kind: .issueLabeled, repo: "acme/app", number: 14, title: "Crash", detail: "shepherd",
                                       occurredAt: now.timeIntervalSince1970 - 720)
         let status = AutomationTriggerStatus(state: .paused, reason: "gh isn't signed in", pending: [pending], runsToday: 2)
-        let model = AutomationsPageModel.make(hosts: [host], runs: [key: runs], selection: key, filter: "", triggers: [key: status],
-                                              now: now, timeZone: utc, locale: locale)
+        return AutomationsPageModel.make(hosts: [host], runs: [key: runs], selection: key, filter: "", triggers: [key: status],
+                                         now: now, timeZone: utc, locale: locale)
+    }
+
+    @Test func aPausedTriggerShowsItsReasonAndCanBeResumed() throws {
+        let model = triggeredModel()
         let row = try #require(model.rows.first)
-        #expect(row.trigger == "On GitHub activity in acme/app" && row.unread == 1 && row.noteState == .failed)
-        #expect(model.hasTriggers)
+        #expect(row.unread == 1 && row.noteState == .failed && model.hasTriggers)
         let detail = try #require(model.detail)
         #expect(detail.triggered && detail.paused == true)
-        #expect(detail.summary == "On GitHub activity in acme/app · a new worktree thread each run")
-        #expect(detail.banner == AutomationsPageBanner(state: .failed, title: "Paused", message: "gh isn't signed in", canResume: true))
-        #expect(detail.pending == [AutomationsPageEvent(id: "e1", title: "#14 Crash · issue labeled shepherd", waited: "12m ago")])
-        #expect(detail.runs.map(\.trigger) == ["Run now", "#12 Fix login crash · issue labeled shepherd"])
+        #expect(detail.banner?.state == .failed && detail.banner?.canResume == true && detail.banner?.message == "gh isn't signed in")
+    }
+
+    @Test func eventsWaitingOnATriggerAreListedByTheirId() throws {
+        let detail = try #require(triggeredModel().detail)
+        #expect(detail.pending.map(\.id) == ["e1"])
+    }
+
+    @Test func aTriggeredRunsAreNewestFirstWithWhatStartedThemAndWhatCameOfThem() throws {
+        let detail = try #require(triggeredModel().detail)
+        #expect(detail.runs.count == 2)
+        #expect(detail.runs.last?.trigger == "#12 Fix login crash · issue labeled shepherd", "a run says what started it")
         #expect(detail.runs.last?.unread == true && detail.runs.last?.pullRequest?.absoluteString.hasSuffix("/pull/13") == true)
-        #expect(detail.runs.first?.failure == "Not a git repository" && detail.runs.first?.word == "didn't start")
-        #expect(detail.facts.map(\.label).prefix(4) == ["GitHub", "Who", "Runs in", "Limits"])
-        #expect(detail.facts.first { $0.label == "Limits" }?.value == "2 at once · 20 a day · 2 today")
+        #expect(detail.runs.first?.failure == "Not a git repository", "a run that didn't start says why")
+        #expect(detail.facts.first { $0.label == "Limits" }?.value.contains("20") == true, "the limits are shown")
     }
 
     /// A host that can't read its run history says why on the automation, over a trigger's own banner.

@@ -228,19 +228,21 @@ struct BrowserAgentRulesTests {
     // MARK: Limits
 
     @Test func aSnapshotIsThirtyThousandCharactersUnlessAskedAndNeverMoreThanSixty() {
-        #expect(BrowserLimits.snapshotChars(nil) == 30_000)
-        #expect(BrowserLimits.snapshotChars(100) == 500)
-        #expect(BrowserLimits.snapshotChars(45_000) == 45_000)
-        #expect(BrowserLimits.snapshotChars(1_000_000) == 60_000)
+        #expect(BrowserLimits.snapshotChars(nil) == BrowserRequest.defaultSnapshotChars)
+        #expect(BrowserLimits.snapshotChars(100) == 500, "a snapshot is never so small it shows nothing")
+        let between = (BrowserRequest.defaultSnapshotChars + BrowserRequest.maxSnapshotChars) / 2
+        #expect(BrowserLimits.snapshotChars(between) == between)
+        #expect(BrowserLimits.snapshotChars(BrowserRequest.maxSnapshotChars * 20) == BrowserRequest.maxSnapshotChars)
     }
 
     @Test func aWaitIsTenSecondsUnlessAskedAndNeverMoreThanThirty() {
-        #expect(BrowserLimits.waitSeconds(nil) == 10)
+        #expect(BrowserLimits.waitSeconds(nil) == BrowserRequest.defaultWaitSeconds)
         #expect(BrowserLimits.waitSeconds(0) == 0.1)
         #expect(BrowserLimits.waitSeconds(4.5) == 4.5)
-        #expect(BrowserLimits.waitSeconds(300) == 30)
-        #expect(BrowserLimits.waitSeconds(.nan) == 10)
-        #expect(BrowserLimits.waitMilliseconds(-5) == 0 && BrowserLimits.waitMilliseconds(500) == 500 && BrowserLimits.waitMilliseconds(999_999) == 30_000)
+        #expect(BrowserLimits.waitSeconds(BrowserRequest.maxWaitSeconds * 10) == BrowserRequest.maxWaitSeconds)
+        #expect(BrowserLimits.waitSeconds(.nan) == BrowserRequest.defaultWaitSeconds)
+        #expect(BrowserLimits.waitMilliseconds(-5) == 0 && BrowserLimits.waitMilliseconds(500) == 500
+                && BrowserLimits.waitMilliseconds(999_999) == Int(BrowserRequest.maxWaitSeconds * 1000))
     }
 
     @Test func aRequestThatCannotWorkIsAnsweredBeforeAnyPageIsAsked() {

@@ -448,15 +448,12 @@ struct DesignReferenceThreadTests {
 
     /// RefChipHover and RefChipUpdated open the preview 8pt above the chip; it opens below only
     /// when the thread's top is nearer the chip than the preview and its gap.
-    @Test(arguments: [
-        (CGFloat(455), CGFloat(343), true),
-        (CGFloat(351), CGFloat(343), true),
-        (CGFloat(350), CGFloat(343), false),
-        (CGFloat(120), CGFloat(343), false),
-        (CGFloat.infinity, CGFloat(251), true),
-    ])
-    func aSentChipsPreviewOpensAboveItWheneverItFits(room: CGFloat, previewHeight: CGFloat, above: Bool) {
-        #expect(DesignReferenceChips.previewFitsAbove(room: room, previewHeight: previewHeight) == above)
+    @Test(arguments: [(CGFloat(1), true), (0, true), (-1, false), (-300, false)] as [(CGFloat, Bool)])
+    func aSentChipsPreviewOpensAboveItWheneverItFits(spare: CGFloat, above: Bool) {
+        // `spare` is the room left over once the preview and its gap are placed: the boundary is where it just fits.
+        let previewHeight: CGFloat = 343
+        #expect(DesignReferenceChips.previewFitsAbove(room: previewHeight + SH.Space.m + spare, previewHeight: previewHeight) == above)
+        #expect(DesignReferenceChips.previewFitsAbove(room: .infinity, previewHeight: previewHeight), "an unbounded room always fits")
     }
 
     @Test func aSentMessagesChipsStandForItsReferencesLine() throws {

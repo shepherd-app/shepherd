@@ -301,9 +301,11 @@ struct AppSettingsTests {
         #expect(AppSettings(store: store).skipped(.quit) == nil)
     }
 
-    @Test(arguments: [(100.0, 190.0), (275, 275), (500, 340)])
-    func sidebarWidthClampsToItsDragRange(width: Double, clamped: Double) {
-        #expect(AppSettings.clampSidebarWidth(width) == clamped)
+    @Test func sidebarWidthClampsToItsDragRange() {
+        let range = AppSettings.sidebarWidthRange, middle = (range.lowerBound + range.upperBound) / 2
+        #expect(AppSettings.clampSidebarWidth(range.lowerBound - 100) == range.lowerBound)
+        #expect(AppSettings.clampSidebarWidth(middle) == middle)
+        #expect(AppSettings.clampSidebarWidth(range.upperBound + 100) == range.upperBound)
     }
 
     @Test func resetRestoresDefaultsInMemoryAndClearsEveryStoredKey() {
