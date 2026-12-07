@@ -5,7 +5,7 @@ import ShepherdRemote
 import ShepherdUI
 
 // A thread another thread started, here (`agent_spawn`) or on any Mac, is a thread like any other (FleetSubthreads): the same dot, second line and menu as
-// one that is here, tagged with the Mac that has it. The one relationship a row shows is that it nests under the thread that started it while it works. Work that has no
+// one that is here, tagged with the Mac that has it. The one relationship a row shows is that it nests under the thread that started it, working or finished. Work that has no
 // thread yet is a row in a starting state ("starting on mini") that becomes the real thread when it starts. Plain values derived with the lists,
 // never in a view's body.
 
@@ -15,8 +15,10 @@ public struct SidebarSentInfo: Equatable {
     public var sender: SidebarRowID?
     /// When it was started, in epoch milliseconds: a thread lists the ones it started in this order.
     public var at: Double
-    /// The second line of a thread another Mac was sent, in the boards' words: "mini, delivering", "mini, sent by Speed up checkout CI".
+    /// The second line of a thread another Mac was sent, in the boards' words: "mini, delivering", "mini, done".
     public var line: String? = nil
+    /// The line in place of `line` when the thread isn't under the thread that sent it and is back: "mini, sent by Speed up checkout CI".
+    public var alone: String? = nil
     public var tone: FleetSentStage.Mark? = nil
 }
 
@@ -51,8 +53,10 @@ extension SidebarDerivation {
         var info = SidebarSentInfo(sender: fleetSender(of: agent, source), at: from.at)
         if let record = source.fleet.record(from.dispatchID) {
             let stage = FleetSentStage.of(record, viewer: source.localFleetID, macs: source.fleet.macs)
-            let words = stage.phase == .back ? "sent by \(from.agentTitle.isEmpty ? "a thread" : from.agentTitle)" : record.state == .delivering ? "delivering" : stage.words
-            info.line = [stage.tag, words].compactMap { $0 }.joined(separator: ", ")
+            info.line = [stage.tag, record.state == .delivering ? "delivering" : stage.words].compactMap { $0 }.joined(separator: ", ")
+            if stage.phase == .back {
+                info.alone = [stage.tag, "sent by \(from.agentTitle.isEmpty ? "a thread" : from.agentTitle)"].compactMap { $0 }.joined(separator: ", ")
+            }
             info.tone = stage.tone
             // A thread that asks you says whose it is, as the boards' Needs you rows do.
             if agent.status == .blocked { info.line = "From \(from.agentTitle.isEmpty ? "a thread" : from.agentTitle)"; info.tone = nil }
@@ -114,12 +118,11 @@ public enum SidebarSent {
     /// More than this many threads nested under one thread fold under it until it is opened or one of them is on screen.
     public static let foldsAbove = 2
 
-    /// Places every thread another thread started among `lists` (the rows of one or more groups, in order): under the thread that started it while it
-    /// works or asks, and in its own group, as the thread it is, once it is finished or when that thread isn't among the rows. One that asks you stays
-    /// in Needs you as well. Activity only: the Spaces tree keeps every thread in its own space.
-    /// `working` is the index of the Working list: a sender whose sent thread is working moves there with it from Done or Recents,
-    /// so the two always sit together and live work is always under Working. A sender that is pinned or asks you stays where it is.
-    public static func arrange(_ lists: inout [[SidebarListRow]], by infos: [SidebarRowID: SidebarSentInfo], working: Int? = nil) {
+    /// Places every thread another thread started among `lists` (the rows of one or more groups, in order) directly under the thread that started
+    /// it, in the order they were started, working or finished: the group is one unit, placed where the starter's own state puts it, so a sent thread
+    /// starting, finishing or being read never moves its starter or splits the group. One that asks you stays in Needs you as well; one that is pinned,
+    /// or whose starter isn't among the rows, stays in its own group. Activity only: the Spaces tree keeps every thread in its own space.
+    public static func arrange(_ lists: inout [[SidebarListRow]], by infos: [SidebarRowID: SidebarSentInfo]) {
         guard !infos.isEmpty else { return }
         let present = Set(lists.flatMap { $0.map(\.id) })
         // The top of each chain of threads that started one another that this Mac can see.
@@ -133,8 +136,8 @@ public enum SidebarSent {
             }
             return top
         }
-        // A thread that is finished, or pinned, or whose starter isn't here stays in its group.
-        func nests(_ row: SidebarListRow) -> Bool { !row.pinned && [.working, .needsYou].contains(row.section) && root(of: row.id) != nil }
+        // A thread that is pinned, or whose starter isn't here, stays in its group.
+        func nests(_ row: SidebarListRow) -> Bool { !row.pinned && root(of: row.id) != nil }
         var children: [SidebarRowID: [(row: SidebarListRow, at: Double)]] = [:]
         for row in lists.joined() {
             guard let info = infos[row.id], nests(row), let top = root(of: row.id) else { continue }
@@ -150,14 +153,13 @@ public enum SidebarSent {
             sentCount[sender] = count
         }
         /// A sent thread's line replaces the Mac's tag: the Mac is in the words (FleetSidebar).
-        func lined(_ row: SidebarListRow) -> SidebarListRow {
-            guard let line = infos[row.id]?.line, !line.isEmpty, row.subtitle == nil else { return row }
+        func lined(_ row: SidebarListRow, nested: Bool) -> SidebarListRow {
+            guard let info = infos[row.id], let line = nested ? info.line : info.alone ?? info.line, !line.isEmpty, row.subtitle == nil else { return row }
             var row = row
-            row.subtitle = .init(line, tone: .init(infos[row.id]?.tone))
+            row.subtitle = .init(line, tone: .init(info.tone))
             if case .tag = row.accessory { row.accessory = .none }
             return row
         }
-        var moved: [SidebarListRow] = []
         for list in lists.indices {
             var out: [SidebarListRow] = []
             for var row in lists[list] {
@@ -175,24 +177,17 @@ public enum SidebarSent {
                 if infos[id] != nil, nests(row), row.section != .needsYou { continue }
                 if let kids = children[id]?.sorted(by: { $0.at < $1.at }) {
                     if kids.count > foldsAbove { row.fold = SidebarFold(key: foldKey(id)) }
-                    let tree = [row] + kids.map {
-                        var nested = lined($0.row)
+                    out += [row] + kids.map {
+                        var nested = lined($0.row, nested: true)
                         nested.fleetNested = true
                         nested.sentRoot = id
                         return nested
                     }
-                    if let working, list != working, !row.pinned, row.section != .needsYou,
-                       kids.contains(where: { $0.row.section == .working }) {
-                        moved += tree
-                    } else {
-                        out += tree
-                    }
                     continue
                 }
-                out.append(lined(row))
+                out.append(lined(row, nested: false))
             }
             lists[list] = out
         }
-        if let working, !moved.isEmpty { lists[working] += moved }
     }
 }

@@ -686,12 +686,13 @@ public enum SidebarDerivation {
             return leftTime != rightTime ? leftTime > rightTime : (left?.generation ?? 0) > (right?.generation ?? 0)
         }
         lists.activity = entries.filter(\.needsYou).map(\.row) + calm
+        // Next and Review Next read each thread by its own state, before a sent thread is drawn under its starter's group.
+        lists.supervisionQueues = supervisionQueues(source, lists: lists, seen: seen)
         // A sent thread under the thread that sent it, in whichever group that is (FleetSubthreads). `activity` and the digits read the rows
         // as derived, so they never see a thread twice.
         var grouped = [lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents]
-        SidebarSent.arrange(&grouped, by: sent, working: 1)
+        SidebarSent.arrange(&grouped, by: sent)
         (lists.needsYou, lists.working, lists.done, lists.pinned, lists.recents) = (grouped[0], grouped[1], grouped[2], grouped[3], grouped[4])
-        lists.supervisionQueues = supervisionQueues(source, lists: lists, seen: seen)
         return lists
     }
 
