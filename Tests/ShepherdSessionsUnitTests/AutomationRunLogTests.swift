@@ -62,11 +62,13 @@ struct AutomationRunLogTests {
 
     /// The result the log keeps and the rule Run now follows (`AutomationRun.isLive`) agree, so
     /// a run that reads finished can always be run again and a live one never is.
-    @Test(arguments: [AgentStatus.idle, .working, .blocked, .done], [false, true])
-    func aKeptRunIsLiveExactlyWhenRunNowWaits(_ status: AgentStatus, settled: Bool) {
+    @Test(arguments: [(AgentStatus.working, false, true), (.blocked, false, true), (.done, false, false),
+                      (.idle, false, true), (.idle, true, false)])
+    func aKeptRunIsLiveExactlyWhenRunNowWaits(_ status: AgentStatus, settled: Bool, live: Bool) {
         let open = AutomationRun(startedAt: 0, settledAt: settled ? 5 : nil, result: .running)
         let followed = AutomationRunLog.following(open, status: status, at: 10)
-        #expect(followed.result.isLive == AutomationRun.isLive(agentStatus: status, run: followed))
+        #expect(followed.result.isLive == live)
+        #expect(AutomationRun.isLive(agentStatus: status, run: followed) == live)
     }
 
     /// An agent whose run never settled and whose pi stops on its own stays, idle: its run is over,
@@ -515,6 +517,7 @@ struct AutomationRunLogDamageTests {
         try Data("{".utf8).write(to: url)
         #expect(!log.markRead())
         #expect(log.problem == nil)
+        #expect(try Data(contentsOf: url) == Data("{".utf8), "a no-op update leaves the file as it was")
     }
 
     /// The server's recheck waits only for the writer's short commit, not for it to stage its replacement.

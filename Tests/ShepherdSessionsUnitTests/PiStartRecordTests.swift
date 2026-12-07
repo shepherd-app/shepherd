@@ -146,14 +146,8 @@ struct PiStartRecordTests {
         #expect(lines?.count == NativeStartProblem.maxLines)
         #expect(lines?.last?.count == PiStartRecord.maxLineLength)
         #expect(lines?.dropLast().last == "line \(PiStartRecord.keptLines + 5)")
-    }
-
-    @Test func theTailKeepsOnlyTheNewestLines() {
-        var record = PiStartRecord()
-        record.served()
-        for n in 1...(PiStartRecord.keptLines * 2) { _ = record.note(stderr: "line \(n)") }
-        #expect(record.tail.count == PiStartRecord.keptLines)
-        #expect(record.tail.first?.line == "line \(PiStartRecord.keptLines + 1)")
+        // The tail keeps the newest keptLines of keptLines + 6 entries, so it starts at entry 7.
+        #expect(record.tail.count == PiStartRecord.keptLines && record.tail.first?.line == "line 7")
     }
 
     /// A signal is carried on a start problem too: pi killed while it starts.
