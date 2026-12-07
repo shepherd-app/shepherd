@@ -18,7 +18,8 @@ The coordinator forwards the person's conversation images to a worker by id (`pr
 `project_assign` and `project_follow_up` take up to four, and the worker's turn receives them as images. A worker on
 another Mac, or one whose model takes no image input, is refused rather than sent the text alone.
 A worker in a git space starts in a worktree of its own (`project/<title>-<id>`, from the space's base), never in the
-space's checkout, on this Mac or another; it stays with the worker thread for follow-ups. Another Mac whose Shepherd
+space's checkout, on this Mac or another, and in the space's folder of it when the space is a folder of a larger
+repository; it stays with the worker thread for follow-ups. Another Mac whose Shepherd
 predates this refuses the task until it is updated.
 
 ## Worktrees

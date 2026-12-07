@@ -128,16 +128,161 @@ struct ProjectExecutionWorktreeTests {
         #expect(try git(["worktree", "list"], in: checkout) == worktrees, "no other worktree was made")
     }
 
+    /// A settled worker whose pi died (a crash, out of memory, killed) while the host kept running: a follow-up starts the same
+    /// thread again in its worktree and delivers there, as a host restart does, instead of failing on the dead process.
+    @Test func aFollowUpAfterTheWorkersPiDiedStartsItAgainInItsWorktree() async throws {
+        let (checkout, _, _) = try Self.repository()
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let runtime = Self.serve(host.server)
+        defer { _ = runtime }
+        try await host.server.addSpace(Space(name: "acme-web", path: checkout.path, worktreeBase: "origin/nightly"))
+        let space = try #require(host.server.state.spaces.first { $0.name == "acme-web" })
+        let project = try await LocalProject(host.server, runtime.coordinator, space: space)
+        try await project.perform(.assign(operationID: UUID(), spaceID: space.id, title: "Fix the checkout", prompt: "tools:0"))
+        try await eventuallyOnMain("the task settles", timeout: .seconds(60)) { project.tasks.first?.phase == .settled }
+        let task = try #require(project.tasks.first)
+        let path = try #require(host.server.state.agents.first { $0.id == task.workerAgentID }?.worktreePath)
+
+        try await Self.killPi(host.server, task.workerAgentID)
+        let follow = UUID()
+        try await project.perform(.followUp(taskID: task.id, operationID: follow, text: "tools:0"))
+        try await eventuallyOnMain("the follow-up settles", timeout: .seconds(60)) {
+            project.tasks.first.map { $0.operationID == follow && ($0.phase == .settled || $0.phase == .failed) } == true
+        }
+        #expect(project.tasks.first?.phase == .settled, "\(project.tasks.first?.error ?? "")")
+        let launches = StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == task.workerAgentID.rawValue }
+        #expect(launches.count == 2, "the same thread started again")
+        #expect(launches.last.map { URL(fileURLWithPath: $0.cwd).resolvingSymlinksInPath() }
+                == URL(fileURLWithPath: path).resolvingSymlinksInPath(), "in the task's own worktree")
+    }
+
+    /// A Space that is a folder of a larger repository: the worktree is of the whole repository, and the worker starts in the
+    /// Space's folder of it, as an `agent_spawn` or Fleet thread does. A follow-up after its pi died starts there again.
+    @Test func aLocalTaskInASubfolderSpaceStartsInThatFolderOfItsWorktree() async throws {
+        let (checkout, _, _) = try Self.repository()
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let runtime = Self.serve(host.server)
+        defer { _ = runtime }
+        let folder = checkout.appendingPathComponent("apps/web")
+        try await host.server.addSpace(Space(name: "web", path: folder.path, worktreeBase: "origin/nightly"))
+        let space = try #require(host.server.state.spaces.first { $0.name == "web" })
+        let project = try await LocalProject(host.server, runtime.coordinator, space: space)
+        try await project.perform(.assign(operationID: UUID(), spaceID: space.id, title: "Fix the page", prompt: "tools:0"))
+        try await eventuallyOnMain("the task settles", timeout: .seconds(60)) { project.tasks.first?.phase == .settled }
+        let task = try #require(project.tasks.first)
+        let worker = try #require(host.server.state.agents.first { $0.id == task.workerAgentID })
+        let root = try #require(worker.worktreePath, "the worktree is the repository's")
+        #expect(Self.canonical(root) != Self.canonical(checkout.path) && FileManager.default.fileExists(atPath: root + "/README.md"))
+        let expected = Self.canonical(root + "/apps/web")
+        #expect(host.server.state.tabs.first { $0.id == worker.tabID }?.layout.leaves.first.map { Self.canonical($0.cwd) } == expected)
+        #expect(StubPi.launches().last { $0.env["SHEPHERD_AGENT_ID"] == worker.id.rawValue }.map { Self.canonical($0.cwd) } == expected)
+
+        try await Self.killPi(host.server, task.workerAgentID)
+        let follow = UUID()
+        try await project.perform(.followUp(taskID: task.id, operationID: follow, text: "tools:0"))
+        try await eventuallyOnMain("the follow-up settles", timeout: .seconds(60)) {
+            project.tasks.first.map { $0.operationID == follow && ($0.phase == .settled || $0.phase == .failed) } == true
+        }
+        #expect(project.tasks.first?.phase == .settled, "\(project.tasks.first?.error ?? "")")
+        #expect(StubPi.launches().last { $0.env["SHEPHERD_AGENT_ID"] == worker.id.rawValue }.map { Self.canonical($0.cwd) } == expected)
+    }
+
+    /// The same for a task another Mac placed here, and for its follow-up after the worker's pi died.
+    @Test func aPlacedTaskInASubfolderSpaceStartsInThatFolderOfItsWorktree() async throws {
+        // A follow-up here continues only the conversation pi named by the thread's ID, and resumes it after a restart, as pi
+        // does and the stub does when told to.
+        let messages = try makeScratchDirectory("messages").appendingPathComponent("messages.json").path
+        let (checkout, _, _) = try Self.repository(later: ["apps/web/stub-pi-startup.json":
+            #"{"sessionIdFromArgs": true, "messagesFile": "\#(messages)"}"#])
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let runtime = Self.serve(host.server)
+        defer { _ = runtime }
+        try await host.server.addSpace(Space(name: "web", path: checkout.appendingPathComponent("apps/web").path, worktreeBase: "origin/nightly"))
+        let space = try #require(host.server.state.spaces.first { $0.name == "web" })
+        let key = ProjectExecutionKey(ownerID: UUID(), projectID: ProjectID(), operationID: UUID())
+        let first = ProjectExecutionAssignment(key: key, taskID: ProjectTaskID(), reservedWorkerID: AgentID(), executorSpaceID: space.id,
+                                               title: "Fix the page", prompt: "tools:0")
+        _ = try await host.server.projectExecution(.execute(first))
+        try await eventuallyOnMain("the placed task settles", timeout: .seconds(60)) {
+            host.server.state.projectExecutions.first { $0.key == key }?.phase == .settled
+        }
+        let worker = try #require(host.server.state.agents.first { $0.id == first.reservedWorkerID })
+        let root = try #require(worker.worktreePath)
+        let expected = Self.canonical(root + "/apps/web")
+        #expect(host.server.state.tabs.first { $0.id == worker.tabID }?.layout.leaves.first.map { Self.canonical($0.cwd) } == expected)
+        #expect(StubPi.launches().last { $0.env["SHEPHERD_AGENT_ID"] == worker.id.rawValue }.map { Self.canonical($0.cwd) } == expected)
+
+        // Shepherd checks the conversation pi would resume from holds the settled turn: the line pi wrote for it.
+        let entry = try #require(host.server.state.projectExecutions.first { $0.key == key }?.matchedUserEntryID)
+        let file = try #require(PiSessionFile.file(sessionID: worker.effectivePiSessionID, cwd: root + "/apps/web",
+                                                   sessionsRoot: host.server.pi.sessionsRoot))
+        let line = #"{"type":"message","id":"e0","parentId":null,"timestamp":"2026-09-24T00:00:01.000Z","message":{"role":"user","content":"tools:0","timestamp":\#(entry.dropFirst("user:".count))}}"#
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd(); try handle.write(contentsOf: Data((line + "\n").utf8)); try handle.close()
+
+        try await Self.killPi(host.server, worker.id)
+        var next = first
+        next.key.operationID = UUID()
+        _ = try await host.server.projectExecution(.execute(next))
+        try await eventuallyOnMain("the follow-up settles", timeout: .seconds(60)) {
+            host.server.state.projectExecutions.first { $0.key == next.key }.map { $0.phase == .settled || $0.phase == .failed } == true
+        }
+        let receipt = host.server.state.projectExecutions.first { $0.key == next.key }
+        #expect(receipt?.phase == .settled, "\(receipt?.outcome ?? "")")
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == worker.id.rawValue }.count == 2, "the same thread started again")
+        #expect(StubPi.launches().last { $0.env["SHEPHERD_AGENT_ID"] == worker.id.rawValue }.map { Self.canonical($0.cwd) } == expected)
+    }
+
+    /// A Project on this Mac with `space` linked, and its revision-fenced owner actions.
+    @MainActor private struct LocalProject {
+        let server: SessionServer
+        let coordinator: ProjectCoordinatorController
+        let id: ProjectID
+        init(_ server: SessionServer, _ coordinator: ProjectCoordinatorController, space: Space) async throws {
+            guard case .project(let created) = try await server.logicalProjects(.create(projectID: ProjectID(), name: "Acme", goal: "Fix it",
+                                                                                         linkedSpaceIDs: [space.id])) else {
+                throw CancellationError()
+            }
+            (self.server, self.coordinator, id) = (server, coordinator, created.id)
+        }
+        var tasks: [ProjectTask] { server.state.projects.first { $0.id == id }?.tasks ?? [] }
+        func perform(_ request: ProjectRuntimeRequest) async throws {
+            try await eventuallyAsync("revision-fenced owner action") {
+                do {
+                    let revision = server.state.projects.first { $0.id == id }?.revision ?? 0
+                    _ = try await coordinator.perform(projectID: id, expectedRevision: revision, request: request)
+                    return true
+                } catch let error as LogicalProjectsError where ["stale_project", "project_busy"].contains(error.code) { return false }
+            }
+        }
+    }
+
+    /// Kills the worker's pi as a crash would, and waits until the host has seen it exit. The host stays up.
+    private static func killPi(_ server: SessionServer, _ agentID: AgentID) async throws {
+        let pid = try await server.enqueue { @Sendable in try #require(server.rpcThread(forAgent: agentID)).session.processIdentifier }
+        #expect(kill(pid, SIGKILL) == 0)
+        try await eventuallyAsync("the host sees pi exit") {
+            (try? await server.enqueue { @Sendable in server.rpcThread(forAgent: agentID)?.session.isAlive != true }) == true
+        }
+    }
+
+    private static func canonical(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardized.path }
+
     /// origin has nightly; this Mac's checkout of it sits on main, and nightly moves on after it was cloned,
-    /// so only a fetch reaches its tip.
-    private static func repository() throws -> (checkout: URL, tip: String, checkoutHead: String) {
+    /// so only a fetch reaches its tip. `apps/web` is a folder of it, for a Space that is one.
+    private static func repository(later files: [String: String] = [:]) throws -> (checkout: URL, tip: String, checkoutHead: String) {
         try StubPi.installAsEngine()
-        let origin = try makeScratchRepo(files: ["README.md": "# acme-web\n"])
+        let origin = try makeScratchRepo(files: ["README.md": "# acme-web\n", "apps/web/index.html": "<p>web</p>\n"])
         try git(["branch", "nightly"], in: origin)
         let checkout = try makeScratchDirectory("checkout")
         try git(["clone", "-q", origin.path, checkout.path], in: origin)
         try git(["checkout", "-q", "nightly"], in: origin)
-        try "later\n".write(to: origin.appendingPathComponent("later.txt"), atomically: true, encoding: .utf8)
+        for (path, contents) in files.merging(["later.txt": "later\n"], uniquingKeysWith: { a, _ in a }) {
+            try contents.write(to: origin.appendingPathComponent(path), atomically: true, encoding: .utf8)
+        }
         try git(["add", "."], in: origin)
         try git(["commit", "-qm", "later"], in: origin)
         let tip = try head(origin), checkoutHead = try head(checkout)

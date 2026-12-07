@@ -361,12 +361,20 @@ extension SessionServer {
             throw LogicalProjectsError("execution_cancelled", "Execution launch reservation was revoked.")
         }
         try validateExecutionTarget(assignment)
-        // The worker runs in the Space's folder, or in the worktree its launch made of it.
         guard let space = store.state.spaces.first(where: { $0.id == assignment.executorSpaceID }),
               let layout = tab ?? store.state.tabs.first(where: { $0.id == agent.tabID }),
-              layout.layout.leaves.allSatisfy({ ($0.cwd as NSString).expandingTildeInPath == ((agent.worktreePath ?? space.path) as NSString).expandingTildeInPath }) else {
+              layout.layout.leaves.allSatisfy({ Self.projectWorkerFolder($0.cwd, worktree: agent.worktreePath, space: space.path) }) else {
             throw LogicalProjectsError("execution_conflict", "Executor Space moved during launch.")
         }
+    }
+
+    /// Where a Project worker runs: the Space's folder, or the worktree its launch made of it, at its top or, for a Space that
+    /// is a folder of a larger repository, in that folder of it.
+    public static func projectWorkerFolder(_ cwd: String, worktree: String?, space: String) -> Bool {
+        let folder = (cwd as NSString).expandingTildeInPath
+        guard let worktree else { return folder == (space as NSString).expandingTildeInPath }
+        let root = (worktree as NSString).expandingTildeInPath
+        return folder == root || folder.hasPrefix(root + "/")
     }
 
     private func launchExecution(_ receipt: ProjectExecutionReceipt) {

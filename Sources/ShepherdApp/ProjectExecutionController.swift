@@ -30,7 +30,7 @@ final class ProjectExecutionController {
             agent.spaceID == space.id, agent.effectivePiSessionID == previous.sessionID,
             let tab = state.tabs.first(where: { $0.id == agent.tabID }),
             let pane = tab.layout.leaves.first(where: { $0.id == agent.paneID }),
-            (pane.cwd as NSString).expandingTildeInPath == ((agent.worktreePath ?? space.path) as NSString).expandingTildeInPath else {
+            SessionServer.projectWorkerFolder(pane.cwd, worktree: agent.worktreePath, space: space.path) else {
                 throw AgentStartFailure(message: "The original worker or conversation identity is no longer available.")
             }
             if let session = pane.sessionID, await server.sessionInfo(sessionID: session)?.isAlive == true {
@@ -51,13 +51,14 @@ final class ProjectExecutionController {
     /// Starts a Project task's new worker: a task placed here, or one this owner runs itself (`ProjectCoordinatorController.launch`).
     /// It gets its own worktree from the Space's base, never the checkout someone may be working in on this Mac, nor one another
     /// task writes. It stays with the worker thread, for its follow-ups, like any worktree thread's. A folder outside git runs as is.
+    /// A Space that is a folder of a larger repository starts its worker in that folder of the worktree, as `agent_spawn` does.
     static func startWorker(_ hosting: RuntimeHosting, _ config: NewAgentConfig, space: Space, title: String,
                             operationID: UUID) async throws -> AgentID {
         var config = config
         let worktree = try await makeWorktree(space: space, title: title, operationID: operationID,
                                               fetchFirst: hosting.settings.worktreeFetchBeforeCreate)
         if let worktree {
-            config.workingDirectory = worktree.path
+            config.workingDirectory = worktree.folder
             config.worktreeBranch = worktree.branch
             config.worktreeBase = worktree.base
             config.worktreePath = worktree.path
@@ -74,15 +75,19 @@ final class ProjectExecutionController {
 
     /// A new `project/<title>-<operation>` worktree of `space`'s repository from its base, as an automation run's: the Space's
     /// `worktreeBase`, else origin's default branch, fetched first when Settings ▸ Worktrees says so. Nil for a folder outside git.
-    nonisolated static func makeWorktree(space: Space, title: String, operationID: UUID,
-                                         fetchFirst: Bool) async throws -> (path: String, branch: String, base: String)? {
+    /// `folder` is the Space's folder in it: its top, unless the Space is a folder of the repository that the base has too.
+    nonisolated static func makeWorktree(space: Space, title: String, operationID: UUID, fetchFirst: Bool) async throws
+        -> (path: String, branch: String, base: String, folder: String)? {
         let repo = (space.path as NSString).expandingTildeInPath, projectBase = space.worktreeBase
         let slug = String(SkillsText.slug(title).prefix(40)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         let branch = "project/\(slug.isEmpty ? "task" : slug)-\(operationID.uuidString.lowercased().prefix(6))"
-        return try await Task.detached {
+        return try await Task.detached { () -> (path: String, branch: String, base: String, folder: String)? in
             guard (try? GitWorktree.primaryCheckout(at: repo)) != nil else { return nil }
             let resolution = GitWorktree.resolveBase(repo: repo, mode: .fresh, fetchFirst: fetchFirst, projectBase: projectBase)
-            return (try GitWorktree.add(repo: repo, branch: branch, from: resolution.startPoint), branch, resolution.display)
+            let path = try GitWorktree.add(repo: repo, branch: branch, from: resolution.startPoint)
+            // The base may not have the folder yet; the thread then starts at the top, as `agent_spawn`'s does.
+            let folder = GitWorktree.folderInCheckout(repo).map { URL(fileURLWithPath: path).appendingPathComponent($0).path }
+            return (path, branch, resolution.display, folder.flatMap { SessionServer.folderExists($0) ? $0 : nil } ?? path)
         }.value
     }
 

@@ -144,7 +144,8 @@ pi's queues, as pi 1.0.0 behaves (docs/rpc-commands.md, and transcripts of the r
     a prompt while compaction is in progress...").
   - "long:P" in the prompt makes a run's final reply P paragraphs and a code block long.
   - Idle, a prompt with a streamingBehavior is a plain prompt.
-$STUB_PI_SESSION_ID gives independent fixture workers distinct native session identities.
+$STUB_PI_SESSION_ID gives independent fixture workers distinct native session identities. A pi launched the way the app
+launches it takes `stub-pi-startup.json` {"sessionIdFromArgs": true} instead: the `--session-id` it was given, as pi does.
 $STUB_PI_MESSAGES_FILE, when set, loads the history from that file at start and saves it
 after every "tools:N" run, like pi resuming its session file.
 
@@ -1627,6 +1628,9 @@ def startup():
         STATE["model"] = dict(STATE["model"], **config["model"])
     if isinstance(config.get("thinkingLevel"), str):
         STATE["thinkingLevel"] = config["thinkingLevel"]
+    # "sessionIdFromArgs": names its conversation by the `--session-id` it was started with, as pi does.
+    if config.get("sessionIdFromArgs") and "--session-id" in sys.argv[1:-1]:
+        STATE["sessionId"] = sys.argv[sys.argv.index("--session-id") + 1]
     # "noThinkingLevels": a model that sets no reasoning level (pi answers an empty set), so the composer draws no level chip.
     if config.get("noThinkingLevels"):
         os.environ["STUB_PI_THINKING_LEVELS"] = "{\"*\": []}"
