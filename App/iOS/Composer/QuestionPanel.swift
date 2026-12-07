@@ -16,6 +16,9 @@ struct QuestionPanel: View {
     /// The thread's images, where the options' pictures (AskPics) are fetched from.
     let images: NativeThreadImages?
     let hide: (() -> Void)?
+    /// Skip tells the asker the person didn't answer. A coordinator's decision has no such answer (it stays open until answered or
+    /// closed), so its panel draws none.
+    let skips: Bool
     let answer: (NativeQuestionAnswer) -> Void
     @Environment(\.composerMaxHeight) private var maxHeight
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -29,7 +32,8 @@ struct QuestionPanel: View {
     @State private var looking: Int?
 
     init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, images: NativeThreadImages? = nil, hide: (() -> Void)? = nil,
-         answer: @escaping (NativeQuestionAnswer) -> Void) {
+         skips: Bool = true, answer: @escaping (NativeQuestionAnswer) -> Void) {
+        self.skips = skips
         self.prompt = prompt
         self.count = count
         self.enabled = enabled
@@ -243,13 +247,15 @@ struct QuestionPanel: View {
         let canSkip = enabled && prompt.blocked == nil
         HStack(spacing: SHTouchQuestionMetrics.footerSpacing) {
             Spacer(minLength: 0)
-            Button("Skip") { skip() }
-                .buttonStyle(.plain)
-                .font(.sh(.ui))
-                .foregroundStyle(Color.sh.textSecondary)
-                .shTouchTarget(height: SHTouchQuestionMetrics.pillHeight)
-                .disabled(!canSkip)
-                .accessibilityHint("The agent is told you didn't answer")
+            if skips {
+                Button("Skip") { skip() }
+                    .buttonStyle(.plain)
+                    .font(.sh(.ui))
+                    .foregroundStyle(Color.sh.textSecondary)
+                    .shTouchTarget(height: SHTouchQuestionMetrics.pillHeight)
+                    .disabled(!canSkip)
+                    .accessibilityHint("The agent is told you didn't answer")
+            }
             Button("Answer") { send() }.buttonStyle(.shTouchPill(.primary)).disabled(!ready)
         }
         .padding(.top, SHTouchQuestionMetrics.footerTop)

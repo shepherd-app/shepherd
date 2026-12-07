@@ -123,7 +123,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools: value => { active = value; } });
     hooks.get('session_start')();
     assert.deepEqual(new Set(active), new Set(tools.keys()));
-    assert.equal(tools.size, 21);
+    assert.equal(tools.size, 23);
     assert.equal((await hooks.get('tool_call')({ toolName: 'project_plan' })).block, true);
     assert.equal((await hooks.get('tool_call')({ toolName: 'agent_spawn' })).block, true);
     for (const toolName of ['shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent', 'codemode']) {
@@ -147,7 +147,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.ok(prompt.includes('ends in the same turn with one of three moves, after you read the full result'));
     assert.ok(prompt.includes('Waiting for the person to try it is not a reason to keep a task open; resolve and say what is unverified'));
     assert.ok(prompt.includes('interrupted (a Shepherd restart) or failed: project_follow_up') && prompt.includes('at most twice in a row'));
-    assert.ok(prompt.includes('ask one specific question. Decide everything else yourself'));
+    assert.ok(prompt.includes('ask it on a decision card with project_ask_decision (one decision per card') && prompt.includes('not as a question in prose. Decide everything else yourself. Close a decision that no longer applies'));
     assert.ok(prompt.includes("Don't repeat unchanged status or re-list tasks"));
     assert.ok(prompt.includes('only when actually observed') && prompt.includes('Settlement is not success'));
     assert.ok(tools.get('project_follow_up').description.includes('interrupted or failed'));
@@ -337,7 +337,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
   const finalBytes = Buffer.from('Complete final response, not a success claim.\n'.repeat(200));
   const digest = createHash('sha256').update(finalBytes).digest('hex');
   const finalIdentity = { ownerID: 'owner', projectID: 'project', eventID: 'immutable-event', source: source('settled', 'operation-0'), host: remote, deliveryID: 'delivery-0', observedProjectRevision: 47 };
-  let failure, ownerRevision = 48, evidenceMode;
+  let failure, ownerRevision = 48, evidenceMode, lastAction;
   const server = net.createServer(socket => {
     let buffer = '';
     socket.on('data', bytes => {
@@ -349,6 +349,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
         socket.end(JSON.stringify({ type: 'error', id: request.id, ...failure }) + '\n'); return;
       }
       const copy = structuredClone(project), action = request.request;
+      lastAction = action;
       copy.revision = ownerRevision;
       copy.messages = action.inspect ? structuredClone([...events, human]) : [human];
       if (evidenceMode === 'clipped') {
@@ -373,6 +374,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
       }
       if (action.resolve) { copy.tasks[0].resolutionOperations.push(action.resolve.operationID); copy.tasks[0].phase = 'resolved'; }
       if (action.proposeSpace) copy.spaceProposals = [{ id: 'native-proposal', operationID: action.proposeSpace.operationID, phase: 'pending', spaceID: 'space', revision: 1 }];
+      if (action.askDecision) copy.decisions = [{ ...action.askDecision, id: action.askDecision.operationID.toUpperCase(), operationID: undefined, phase: 'open', revision: 1 }];
       if (action.remember) copy.memory.push({ id: action.remember.operationID, text: 'New sourced fact', source: 'Task task-0' });
       replies.push({ ...copy, linkedSpaceDetails: spaces, availableModels: models });
       socket.end(JSON.stringify({ type: 'projectRuntime', id: request.id, project: copy, spaces, models, hosts }) + '\n');
@@ -523,6 +525,11 @@ test('coordinator results scope snapshots without losing native evidence, human 
     assert.deepEqual(history.historyPage.map(entry => entry.message), [...events, human]);
     assert.equal(history.historyNext, 37);
     assert.equal(history.resultScope, 'retained_receipts');
+    const options = [{ label: 'SQLite', tradeoff: 'One file; slower bulk writes' }, { label: 'Flat files' }];
+    const { data: asked, details: askedDetails } = await run('project_ask_decision', { question: 'Which store?', options, recommended: 'SQLite' });
+    assert.deepEqual(lastAction, { askDecision: { operationID: askedDetails.operationID, question: 'Which store?', options, recommended: 'SQLite', allowsText: false } });
+    assert.equal(askedDetails.decisionID, askedDetails.operationID, 'the decision is named by its asking operation');
+    assert.deepEqual([asked.decision.question, asked.decision.phase, asked.tasks], ['Which store?', 'open', undefined], 'the result is the decision, not the Project');
     const calls = [
       { name: 'project_read', arguments: {} },
       { name: 'project_inspect', arguments: { taskID: 'task-0' } },

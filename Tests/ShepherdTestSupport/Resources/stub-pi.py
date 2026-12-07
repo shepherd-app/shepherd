@@ -532,6 +532,11 @@ def owner_call(kind, spec):
         elif kind == "project_resolve":
             task = next(t for t in project["tasks"] if t["title"] == spec["title"])
             action = {"resolve": {"taskID": task["id"], "operationID": operation}}
+        elif kind == "project_ask_decision":
+            action = {"askDecision": {"operationID": operation, "question": spec["question"], "options": spec["options"],
+                                      "recommended": spec.get("recommended"), "allowsText": spec.get("allowText", False)}}
+        elif kind == "project_close_decision":
+            action = {"closeDecision": {"operationID": operation, "decisionID": spec["decisionID"], "reason": spec["reason"], "note": spec.get("note")}}
         else:
             action = {"proposeSpace": {"operationID": operation, "path": spec["path"], "spaceID": None, "originTaskID": None}}
         reply = request(action, project["revision"])
@@ -544,6 +549,12 @@ def owner_call(kind, spec):
     project = reply["project"]
     details = {"projectID": project["id"], "revision": project["revision"]}
     same = lambda value: isinstance(value, str) and value.lower() == operation
+    if kind in ("project_ask_decision", "project_close_decision"):
+        decision = operation if kind == "project_ask_decision" else spec["decisionID"].lower()
+        found = [x for x in project.get("decisions", []) if x["id"].lower() == decision]
+        details.update(operationID=operation, decisionID=decision)
+        return {"toolName": kind, "arguments": spec, "content": [{"type": "text", "text": json.dumps({"projectID": project["id"], "revision": project["revision"], "decision": found[0] if found else None})}],
+                "details": details, "isError": False}
     if kind == "project_propose_space":
         found = [x for x in project.get("spaceProposals", []) if same(x["operationID"])]
         if len(found) == 1:
@@ -585,7 +596,7 @@ def publish_call(call, spec):
 
 def script_turn(prompt, script):
     """A turn that plays `script` (a list from `project-script.json` in the cwd): {"text": ...} is an assistant reply,
-    {"tool": {"toolName", "content", "details", "isError"?}} a tool call and its result, {"bash": cmd, "output": ...} a bash call, {"publish": {"source", "name", "content"}} (a worker publishing a file through the owner's real publisher), {"owner": {"project_assign": {"title", "prompt"}}} (also `project_resolve` {"title"} and `project_propose_space` {"path"}) the coordinator calling the owner for real,
+    {"tool": {"toolName", "content", "details", "isError"?}} a tool call and its result, {"bash": cmd, "output": ...} a bash call, {"publish": {"source", "name", "content"}} (a worker publishing a file through the owner's real publisher), {"owner": {"project_assign": {"title", "prompt"}}} (also `project_resolve` {"title"}, `project_propose_space` {"path"}, `project_ask_decision` {"question", "options", …} and `project_close_decision` {"decisionID", "reason", "note"}) the coordinator calling the owner for real,
     {"wait": "<file>", "timeout": s} holds until that file exists, {"ask": {"title", "options"}} (last) leaves a select the worker waits on. The user's own words are the prompt, streamed first as pi does. Everything goes
     through the same events a real turn does, so the host's production projection draws it."""
     # {"startedAgo": seconds} puts the person's message (the assignment) that long ago: a worker that began half an hour back.

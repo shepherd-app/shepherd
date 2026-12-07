@@ -115,6 +115,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public var artifacts: [ProjectArtifactReceipt] = []
     public var messages: [ProjectMessage] = []
     public var spaceProposals: [ProjectSpaceProposal] = []
+    /// The coordinator's decision cards, open and settled (`ProjectDecision.maximumCount`). Older saved state has none.
+    public var decisions: [ProjectDecision] = []
     /// Receipts survive Forget so retrying an old tool call cannot resurrect forgotten memory.
     public var memoryOperations: [UUID] = []
     /// The coordinator's pending reminders; one leaves this list when it fires, is cancelled, or its task is resolved.
@@ -158,7 +160,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, reminders, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, usage, attachments
+        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, decisions, memoryOperations, reminders, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, usage, attachments
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -179,6 +181,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         messages = try c.decodeIfPresent([ProjectMessage].self, forKey: .messages) ?? []
         interruptPending = try c.decodeIfPresent(Bool.self, forKey: .interruptPending) ?? false
         spaceProposals = try c.decodeIfPresent([ProjectSpaceProposal].self, forKey: .spaceProposals) ?? []
+        decisions = try c.decodeIfPresent([ProjectDecision].self, forKey: .decisions) ?? []
         memoryOperations = try c.decodeIfPresent([UUID].self, forKey: .memoryOperations) ?? []
         reminders = try c.decodeIfPresent([ProjectReminder].self, forKey: .reminders) ?? []
         retiredWakeups = try c.decodeIfPresent([UUID].self, forKey: .retiredWakeups) ?? []
@@ -315,6 +318,9 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
             if let path = proposal.path { try require(path.hasPrefix("/") && !path.utf8.contains(0) && path.count <= 4096, "Invalid Space path.") }
             if let task = proposal.originTaskID { try require(tasks.contains { $0.id == task } || referencedTasks.contains { $0.taskID == task }, "Proposal task is not in this Project.") }
         }
+        try require(decisions.count <= ProjectDecision.maximumCount && Set(decisions.map(\.id)).count == decisions.count,
+                    "Invalid or excessive decisions.")
+        for decision in decisions { try decision.validate() }
         for model in [settings.conversationModel, settings.threadModel].compactMap({ $0 }) {
             try require(!model.isEmpty && model.count <= 512, "Model preference must contain 1...512 characters.")
         }
