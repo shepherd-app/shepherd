@@ -118,6 +118,14 @@ public enum GitWorktree {
             .resolvingSymlinksInPath().standardized.path
     }
 
+    /// `path`'s folder in its checkout, from the top ("apps/web"): where a new worktree's thread starts when its Space is a
+    /// folder of a larger repository. Nil at the top or outside git.
+    public static func folderInCheckout(_ path: String) -> String? {
+        guard let prefix = try? run(["-C", (path as NSString).expandingTildeInPath, "rev-parse", "--show-prefix"])
+            .trimmingCharacters(in: .whitespacesAndNewlines), !prefix.isEmpty else { return nil }
+        return prefix.hasSuffix("/") ? String(prefix.dropLast()) : prefix
+    }
+
     /// Read an existing linked worktree's primary checkout, branch, and best
     /// local base. A primary checkout is rejected because it belongs as a
     /// Space, not as a worktree Agent beneath itself.

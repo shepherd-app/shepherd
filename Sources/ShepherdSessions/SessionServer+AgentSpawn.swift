@@ -187,7 +187,7 @@ extension SessionServer {
             resuming: resuming)
     }
 
-    static func folderExists(_ path: String) -> Bool {
+    public static func folderExists(_ path: String) -> Bool {
         var isDirectory: ObjCBool = false
         return FileManager.default.fileExists(atPath: (path as NSString).expandingTildeInPath, isDirectory: &isDirectory) && isDirectory.boolValue
     }

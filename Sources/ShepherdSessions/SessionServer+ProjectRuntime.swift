@@ -981,8 +981,11 @@ extension SessionServer {
                     self.requestProjectPlacement(assigned, request: .execute(assignment)); return
                 }
                 guard let space = self.store.state.spaces.first(where: { $0.id == task.spaceID && !$0.hidden }) else { return }
-                if self.rpcThread(forAgent: task.workerAgentID)?.isServable == true { self.projectRuntimeReady(agentID: task.workerAgentID) }
-                else { self.launchProject(.init(projectID: id, agentID: task.workerAgentID, spaceID: space.id, cwd: space.path, name: task.title,
+                // A follow-up to a worker whose pi has since exited (a crash, out of memory) starts that thread again first, as a
+                // placed task's does (`launchExecution`): its dead process can't take the turn.
+                if let thread = self.rpcThread(forAgent: task.workerAgentID), thread.isServable, thread.session.isAlive {
+                    self.projectRuntimeReady(agentID: task.workerAgentID)
+                } else { self.launchProject(.init(projectID: id, agentID: task.workerAgentID, spaceID: space.id, cwd: space.path, name: task.title,
                                                 model: task.model ?? reserved.settings.threadModel, thinking: task.thinking, coordinator: false)) }
             }
         }
@@ -1033,7 +1036,7 @@ extension SessionServer {
         for p in store.state.projects where !p.paused && projectRunStarts[p.id] != nil {
             if p.coordinatorAgentID == agentID { pumpProject(p.id); return }
             guard let task = p.tasks.first(where: { $0.workerAgentID == agentID && $0.phase == .reserved && $0.executionAssignment == nil }),
-                  let thread = rpcThread(forAgent: agentID), thread.isServable, !thread.piBusy, thread.items.isEmpty,
+                  let thread = rpcThread(forAgent: agentID), thread.isServable, thread.session.isAlive, !thread.piBusy, thread.items.isEmpty,
                   projectPromptInFlight[agentID] == nil, let session = thread.piSessionID else { continue }
             guard p.linkedSpaces.contains(where: { $0.spaceID == task.spaceID && $0.destination == .local }), p.settings.hostPolicy == .anyConnected || p.settings.allowedHosts.contains(.local) else {
                 changeRuntimeProject(p.id, { p in
