@@ -585,6 +585,44 @@ public struct SHThinking: View {
     }
 }
 
+/// A finished turn's work, folded above its reply (WorkedFor boards): "Worked for 6m 21s" and its chevron, drawn as a finished
+/// thinking row is. Opening it shows the turn's thinking, activity lines and interim words in place, between it and the reply;
+/// the caller draws them.
+public struct SHWorkedFor: View {
+    let title: String
+    let spokenTitle: String
+    @Binding var isExpanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// `title` is "Worked for 6m 21s", `spokenTitle` how VoiceOver says it ("Worked for 6 minutes 21 seconds").
+    public init(_ title: String, spokenTitle: String? = nil, isExpanded: Binding<Bool>) {
+        self.title = title
+        self.spokenTitle = spokenTitle ?? title
+        _isExpanded = isExpanded
+    }
+
+    public var body: some View {
+        Button {
+            withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) { isExpanded.toggle() }
+        } label: {
+            HStack(spacing: SH.Space.s) {
+                SHThreadChevron(isExpanded: isExpanded)
+                Text(title).shThinkingTitle()
+            }
+            .foregroundStyle(Color.sh.textSecondary)
+            #if os(iOS)
+            .frame(minHeight: SH.Height.touch)
+            #endif
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .shFocusRing(radius: SH.Radius.xs)
+        .accessibilityLabel(spokenTitle)
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityHint("Shows what the agent did before its reply")
+    }
+}
+
 /// The thread's live line while nothing else moves (LiveText, ResponseVisibility › A): the words
 /// shimmering in 12.5 on a 26pt line ("Waiting for response", or "Thinking…" in italic), where a
 /// thinking row's words sit, and the clock beside them in mono 11 `textTertiary`. Nothing spins;

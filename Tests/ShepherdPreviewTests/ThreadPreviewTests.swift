@@ -52,14 +52,14 @@ struct ThreadPreviewTests {
         try await render("thread-long-prompt", snapshot)
     }
 
-    /// Main board: explored / edited / tests-and-build lines and the changes card, at rest (the
-    /// footer and the prompt's time wait for the pointer).
+    /// Main board, finished: its work folded under "Worked for" above the reply, and the changes card, at rest (the
+    /// footer and the prompt's time wait for the pointer; WorkedFor boards).
     @Test func threadActivityIdle() async throws {
         try await render("thread-activity-idle", ActivityThreads.idle)
     }
 
     /// The Main board's thread with the pointer resting on the reply: its footer shows (copy,
-    /// retry, time · duration · tool calls), while the prompt above keeps its time hidden.
+    /// retry, and its time alone, as "Worked for" says how long), while the prompt above keeps its time hidden.
     @Test func threadTurnHovered() async throws {
         let fixture = ThreadFixture(ActivityThreads.idle)
         defer { fixture.store.stop() }
@@ -88,8 +88,8 @@ struct ThreadPreviewTests {
         }
     }
 
-    /// A long stretch of work (asking, exploring, editing, commands that failed along the way):
-    /// one quiet line per burst between the prose around it, the failures red and visible.
+    /// A long stretch of work (asking, exploring, editing, commands that failed along the way), finished: it folds under
+    /// "Worked for" above the reply (WorkedFor boards; `threadWorkedFor` draws a fold opened).
     @Test func threadActivityLong() async throws {
         try await render("thread-activity-long", ActivityThreads.long)
     }

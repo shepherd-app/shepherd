@@ -33,6 +33,9 @@ final class ComposerPresentation {
     /// `visibleTurn` and `follows`, so the transcript draws again when the marker is kept for another tail.
     private(set) var markerTail: String?
     var openThinking: Set<String> = []
+    /// Finished turns whose "Worked for" fold the reader opened, by row: kept while the thread is open, so a row scrolled away and
+    /// back stays open.
+    var openWork: Set<String> = []
     var editing: NativeQueuedMessage?
     var editText = ""
     private(set) var findRequest: ThreadFindRequest?

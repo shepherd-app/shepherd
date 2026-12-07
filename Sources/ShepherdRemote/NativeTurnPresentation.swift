@@ -126,6 +126,40 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         return false
     }
 
+    /// A finished turn's work, folded under "Worked for 6m 21s" above its reply (WorkedFor boards): nil while the turn is live,
+    /// when it sent no reply at the end (an error, a stop, a last tool call), or when it called no tool. The work is everything
+    /// before the reply that the reader does not need to act on; the subagent record, questions, steers, a compaction (what the
+    /// agent kept, which explains what it forgot) and a failed request stay in place, so a closed fold shows them between its line
+    /// and the reply.
+    public func workFold(live: Bool) -> NativeWorkFold? {
+        guard !live else { return nil }
+        // The reply is the turn's last run of prose. Records that land after it (subagents that finished later, a question pi asked
+        // at the end) stay where they are and don't make it any less the reply.
+        var end = items.count
+        while end > 0, Self.recordAfterReply(items[end - 1]) { end -= 1 }
+        var start = end
+        while start > 0, case .prose = items[start - 1] { start -= 1 }
+        guard start < end, start > 0 else { return nil }
+        var hidden: Set<String> = []
+        var worked = false
+        for item in items[..<start] {
+            switch item {
+            case .activity: worked = true; hidden.insert(item.id)
+            case .thinking, .prose, .note, .images, .goalRecord, .hook: hidden.insert(item.id)
+            case .error(_, _, _, let folded): if folded { hidden.insert(item.id) }
+            case .subagents, .steer, .question, .compaction, .retrying: break
+            }
+        }
+        return worked ? NativeWorkFold(hidden: hidden) : nil
+    }
+
+    private static func recordAfterReply(_ item: Item) -> Bool {
+        switch item {
+        case .subagents, .question: true
+        default: false
+        }
+    }
+
     public init(items: [Item], changes: NativeTurnChanges?, toolCalls: Int, endedAt: Double?,
                 betweenTools: Bool = false, timing: NativeResponseTimingReport? = nil) {
         self.items = items
@@ -135,6 +169,39 @@ public struct NativeTurnPresentation: Equatable, Sendable {
         self.betweenTools = betweenTools
         self.timing = timing
     }
+}
+
+extension NativeActivityBurst {
+    /// A line that stands for one board the agent showed, wrote or drew: drawn as the board's card, which a closed "Worked for"
+    /// fold keeps in sight.
+    public var showsBoard: Bool { calls.count == 1 && calls.first?.designBoard != nil }
+}
+
+/// What a closed "Worked for" fold hides: its items, by id (`NativeTurnPresentation.workFold`).
+public struct NativeWorkFold: Equatable, Hashable, Sendable {
+    public var hidden: Set<String>
+
+    public init(hidden: Set<String>) {
+        self.hidden = hidden
+    }
+}
+
+/// The fold's line: "Worked for 6m 21s" from the user's message to the turn's last, or "Worked" when the turn was not timed
+/// (history from older hosts) or took under a second.
+public func nativeWorkedForText(startedAt: Double?, endedAt: Double?) -> String {
+    guard let seconds = nativeWorkedSeconds(startedAt: startedAt, endedAt: endedAt) else { return "Worked" }
+    return "Worked for " + nativeDurationText(seconds, live: true)
+}
+
+/// `nativeWorkedForText` as VoiceOver says it: "Worked for 6 minutes 21 seconds".
+public func nativeWorkedForSpokenText(startedAt: Double?, endedAt: Double?) -> String {
+    guard let seconds = nativeWorkedSeconds(startedAt: startedAt, endedAt: endedAt) else { return "Worked" }
+    return "Worked for " + nativeSpokenDuration(seconds)
+}
+
+private func nativeWorkedSeconds(startedAt: Double?, endedAt: Double?) -> Double? {
+    guard let startedAt, let endedAt, endedAt - startedAt >= 1000 else { return nil }
+    return (endedAt - startedAt) / 1000
 }
 
 /// Builds a turn's presentation, in the order things happened. Calls merge into activity lines, one per phase of work (exploring,
@@ -510,13 +577,18 @@ public func nativeThoughtText(_ seconds: Double?) -> String {
 /// 4 seconds".
 public func nativeThoughtSpokenText(_ seconds: Double?) -> String {
     guard let seconds, nativeThoughtIsTimed(seconds) else { return "Thought" }
+    return "Thought for " + nativeSpokenDuration(seconds)
+}
+
+/// A duration as VoiceOver says it: "4 seconds", "1 minute 4 seconds", "2 hours 5 minutes".
+func nativeSpokenDuration(_ seconds: Double) -> String {
     func unit(_ count: Int, _ name: String) -> String { "\(count) \(name)" + (count == 1 ? "" : "s") }
-    if seconds < 60 { return "Thought for " + unit(Int(seconds.rounded()), "second") }
+    if seconds < 60 { return unit(Int(seconds.rounded()), "second") }
     let whole = Int(seconds)
     let parts = whole < 3600
         ? [unit(whole / 60, "minute"), whole % 60 > 0 ? unit(whole % 60, "second") : nil]
         : [unit(whole / 3600, "hour"), (whole % 3600) / 60 > 0 ? unit((whole % 3600) / 60, "minute") : nil]
-    return "Thought for " + parts.compactMap { $0 }.joined(separator: " ")
+    return parts.compactMap { $0 }.joined(separator: " ")
 }
 
 // MARK: Question records (QuestionAnswered)
