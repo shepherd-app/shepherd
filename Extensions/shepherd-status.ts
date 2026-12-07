@@ -88,7 +88,16 @@ export function expandExtraSkills(text: string, skills: Map<string, { path: stri
     const name = text.slice(at + prefix.length, end);
     if (name && (at === 0 || /\s/.test(text[at - 1]))) {
       if (at === 0) {
-        if (skills.has(name)) done.add(name);
+        if (skills.has(name)) {
+          done.add(name);
+          // pi reads the leading name up to the first space, so one written on its own line ("$name\n\nRead …", as a
+          // coordinator writes a worker's brief) would reach it as "name\n\nRead", no skill. A space ahead of the break ends it.
+          if (end < text.length && text[end] !== " ") {
+            take(end);
+            out += " ";
+            from = end;
+          }
+        }
       } else if (done.has(name)) {
         take(at);
         out = out.replace(/[ \t]+$/, "");
@@ -217,7 +226,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
   // expands the first (expandExtraSkills).
   pi.on("input", (event) => {
     try {
-      if (event?.source === "extension" || typeof event?.text !== "string" || !/(^|\s)\$\S|\s\/skill:/.test(event.text)) return undefined;
+      if (event?.source === "extension" || typeof event?.text !== "string" || !/(^|\s)\$\S|\s\/skill:|^\/skill:\S+[^\S ]/.test(event.text)) return undefined;
       const skills = new Map<string, { path: string; baseDir?: string }>();
       for (const command of pi.getCommands()) {
         if (command?.source === "skill" && command.name.startsWith("skill:") && command.sourceInfo?.path) {
