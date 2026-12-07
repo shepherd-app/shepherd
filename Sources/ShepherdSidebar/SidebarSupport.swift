@@ -74,6 +74,16 @@ public struct SidebarLogicalProject: Identifiable, Equatable {
     }
 }
 
+extension SidebarLogicalProject {
+    /// A Project's row from what its owner reports, the same on the Mac and on the touch sidebars: the summary is counted from its
+    /// tasks, "1 needs you" first, else "2 working", else nothing (not the goal, which would squeeze the name).
+    public init(ref: LogicalProjectRef, project: Project, page: ProjectPagePresentation, hostName: String?, selected: Bool) {
+        self.init(ref: ref, name: project.name, hostName: hostName,
+                  summary: page.waiting > 0 ? "\(page.waiting) needs you" : page.working > 0 ? "\(page.working) working" : nil,
+                  needsYou: page.waiting > 0, count: page.total - page.resolved, selected: selected, archived: project.archived)
+    }
+}
+
 
 /// The Projects list as either sidebar mode draws it: the active Projects, then the archived ones only while "Show archived" is on.
 /// The count beside the header is the active Projects alone. The toggle row ("Show archived (N)" / "Hide archived") exists only while

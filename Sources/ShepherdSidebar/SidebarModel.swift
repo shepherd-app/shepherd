@@ -899,8 +899,6 @@ public enum SidebarDerivation {
     public struct Destination: Equatable, Identifiable {
         public enum Target: Hashable {
             case page(MainDestination)
-            /// The Projects list: a destination on the touch sidebar, which has no Projects section.
-            case projects
         }
 
         public let target: Target
@@ -909,14 +907,11 @@ public enum SidebarDerivation {
         public let selected: Bool
         public let child: Bool
         public let trailing: SHSidebarDestination.Trailing
-        /// Its count is what the row holds, not what is unread (`counts`).
-        public var counted = false
 
         public var id: Target { target }
 
         public init(target: Target, title: String, icon: SHSidebarDestination.Icon, selected: Bool, child: Bool,
-                    trailing: SHSidebarDestination.Trailing, counted: Bool = false) {
-            self.counted = counted
+                    trailing: SHSidebarDestination.Trailing) {
             self.target = target
             self.title = title
             self.icon = icon
@@ -926,52 +921,27 @@ public enum SidebarDerivation {
         }
     }
 
-    /// The counts the touch sidebar's destinations carry in place of Designs, Projects and Automations sections (DuoOpenOverview): what each
-    /// holds, and how many pull requests and issues need you. Without them (the Mac) a destination has no count.
-    public struct Counts: Equatable, Sendable {
-        public var designs: Int
-        public var projects: Int
-        public var automations: Int
-        public var forgeNeedsYou: Int
-
-        public init(designs: Int, projects: Int, automations: Int, forgeNeedsYou: Int) {
-            self.designs = designs
-            self.projects = projects
-            self.automations = automations
-            self.forgeNeedsYou = forgeNeedsYou
-        }
-    }
-
     /// New thread (with its chord), Designs while the Design tool is on (selected on its page and on New design), Automations
     /// and Issues & PRs (with its Needs you count),
     /// as every ProjectLead board draws them. Hosts, Design systems and Extensions have no sidebar row: the command palette
     /// opens them ("Open Hosts", "Open Design systems", "Open Extensions"), Settings ▸ Remote and Settings ▸ Extensions hold the
-    /// same settings, and a notification still opens Hosts. Archive is not built, so it is not shown.
+    /// same settings, and a notification still opens Hosts. Archive is not built, so it is not shown. The Mac and the touch sidebars
+    /// (iPhone, iPhone Duo, iPad) both draw these rows: Designs, Projects and Automations are the sections under them.
     public static func destinations(shown: MainDestination?, newThreadChord: String, designs: Bool = false,
-                             automations: SHSidebarDestination.Trailing = .none, forge: Int = 0, counts: Counts? = nil,
-                             projectsSelected: Bool = false) -> [Destination] {
+                             automations: SHSidebarDestination.Trailing = .none, forge: Int = 0) -> [Destination] {
         var rows = [
             Destination(target: .page(.newThread), title: "New thread", icon: .newThread, selected: shown == .newThread,
                         child: false, trailing: newThreadChord.isEmpty ? .none : .keycaps(newThreadChord)),
         ]
         if designs {
             rows.append(Destination(target: .page(.designs), title: "Designs", icon: .symbol("pencil.tip"),
-                                    selected: shown == .designs || shown == .newDesign, child: false,
-                                    trailing: counts.map { $0.designs > 0 ? .count($0.designs) : .none } ?? .none, counted: counts != nil))
-        }
-        if let counts {
-            rows.append(Destination(target: .projects, title: "Projects", icon: .symbol("square.stack.3d.up"), selected: projectsSelected,
-                                    child: false, trailing: counts.projects > 0 ? .count(counts.projects) : .none, counted: true))
+                                    selected: shown == .designs || shown == .newDesign, child: false, trailing: .none))
         }
         rows.append(Destination(target: .page(.automations), title: "Automations", icon: .symbol("bolt"),
-                                selected: shown == .automations, child: false,
-                                trailing: counts.map { $0.automations > 0 ? .count($0.automations) : .none } ?? automations,
-                                counted: counts != nil))
+                                selected: shown == .automations, child: false, trailing: automations))
         // PRSidebarPinned: what needs you across the repositories this host knows.
         rows.append(Destination(target: .page(.forge), title: "Issues & PRs", icon: .symbol(ForgeSymbol.pullRequest),
-                                selected: shown == .forge, child: false,
-                                trailing: counts.map { $0.forgeNeedsYou > 0 ? .attention("\($0.forgeNeedsYou) need you") : .none }
-                                    ?? (forge > 0 ? .count(forge) : .none)))
+                                selected: shown == .forge, child: false, trailing: forge > 0 ? .count(forge) : .none))
         return rows
     }
 
@@ -979,9 +949,13 @@ public enum SidebarDerivation {
     /// nobody opened, else "paused" while Pause all triggers holds them all.
     public static func automationsTrailing(runs: [AutomationID: [AutomationRun]], statuses: [AutomationID: AutomationTriggerStatus],
                                     allPaused: Bool) -> SHSidebarDestination.Trailing {
-        let failing = statuses.values.filter { $0.state == .paused && $0.reason != nil && !$0.allPaused }.count
+        automationsTrailing(unread: runs.values.reduce(0) { $0 + $1.filter(\.unread).count }, statuses: statuses.values, allPaused: allPaused)
+    }
+
+    /// The same, from runs already counted: the touch sidebars read every paired Mac's automations at once.
+    public static func automationsTrailing(unread: Int, statuses: some Sequence<AutomationTriggerStatus>, allPaused: Bool) -> SHSidebarDestination.Trailing {
+        let failing = statuses.filter { $0.state == .paused && $0.reason != nil && !$0.allPaused }.count
         if failing > 0, !allPaused { return .alert("\(failing) paused") }
-        let unread = runs.values.reduce(0) { $0 + $1.filter(\.unread).count }
         if unread > 0 { return .count(unread) }
         return allPaused ? .alert("paused") : .none
     }
@@ -989,7 +963,7 @@ public enum SidebarDerivation {
     /// What VoiceOver reads for a destination: its title and what its trailing says.
     public static func accessibilityLabel(_ row: Destination) -> String {
         switch row.trailing {
-        case .count(let count): "\(row.title), \(count)\(row.counted ? "" : row.target == .page(.forge) ? " need you" : " unread")"
+        case .count(let count): "\(row.title), \(count)\(row.target == .page(.forge) ? " need you" : " unread")"
         case .alert(let text), .attention(let text): "\(row.title), \(text)"
         case .none, .keycaps: row.title
         }
