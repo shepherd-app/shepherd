@@ -45,6 +45,7 @@ struct LogicalProjectPane: View {
                     if presentation.paused && !presentation.archived { pausedFooter }
                 case .files: LogicalProjectFiles(vm: vm, ref: ref, project: project)
                 case .automations: LogicalProjectPaneAutomations(vm: vm, ref: ref, project: project)
+                case .usage: LogicalProjectUsage(vm: vm, ref: ref, project: project)
                 }
             }
         }
@@ -104,6 +105,7 @@ struct LogicalProjectPane: View {
         case .threads: "bubble.left"
         case .files: SHGlyph.document.symbolName
         case .automations: "clock"
+        case .usage: "chart.bar"
         }
     }
 

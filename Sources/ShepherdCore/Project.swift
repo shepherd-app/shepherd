@@ -202,6 +202,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public var historyNext: Int64?
     /// One explicit `.outcomes` page, newest first; `historyNext` continues it.
     public var outcomePage: [ProjectArchivedOutcome]?
+    /// One explicit `.usage` read: what the Project's threads and their helpers have spent.
+    public var usage: ProjectUsage?
     /// The coordinator's `project_read` only: the newest of the person's images it may attach to a task (`conversationAttachments`).
     public var attachments: [ProjectAttachment]?
     /// A pause request may precede an actual native interruption acknowledgement.
@@ -224,7 +226,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, briefItems = "brief", briefEvents = "briefHistory", linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, reminders, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, attachments
+        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, briefItems = "brief", briefEvents = "briefHistory", linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, reminders, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, usage, attachments
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -259,6 +261,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         historyPage = try c.decodeIfPresent([ProjectHistoryEntry].self, forKey: .historyPage)
         historyNext = try c.decodeIfPresent(Int64.self, forKey: .historyNext)
         outcomePage = try c.decodeIfPresent([ProjectArchivedOutcome].self, forKey: .outcomePage)
+        usage = try c.decodeIfPresent(ProjectUsage.self, forKey: .usage)
         attachments = try c.decodeIfPresent([ProjectAttachment].self, forKey: .attachments)
     }
 

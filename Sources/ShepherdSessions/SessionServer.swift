@@ -1018,7 +1018,7 @@ public final class SessionServer: @unchecked Sendable {
     var executionSaves: [() -> Void] = []
     var executionDuration: TimeInterval = 600
     var executionCapacity = ProjectExecutionReceipt.maximumCount
-    private let socketPath: String
+    let socketPath: String
     /// The support folder the extension socket is in: where the local socket and token go.
     public var supportDirectory: URL { URL(fileURLWithPath: socketPath).deletingLastPathComponent() }
     let store: StateStore
@@ -1358,7 +1358,7 @@ public final class SessionServer: @unchecked Sendable {
         return advertisedCapabilities.filter {
             (isStarted || ($0 != RemoteProtocol.logicalProjectsCapability && $0 != RemoteProtocol.logicalProjectAutomationsCapability && $0 != RemoteProtocol.logicalProjectArchiveCapability && $0 != RemoteProtocol.logicalProjectFilesCapability
                                 && $0 != RemoteProtocol.projectConversationThinkingCapability))
-                && (!([RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability].contains($0)) || (isStarted && onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil))
+                && (!([RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectUsageCapability].contains($0)) || (isStarted && onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil))
                 && (isStarted && (onProjectExecutionLaunch != nil || onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil) || $0 != RemoteProtocol.projectResultCapability)
                 && (isStarted && onProjectExecutionLaunch != nil || $0 != RemoteProtocol.projectExecutionCapability)
                 && ($0 != RemoteProtocol.projectPublicationsCapability || (isStarted && (onProjectPlacement != nil || onProjectExecutionLaunch != nil || onProjectRuntimeLaunch != nil)))

@@ -123,7 +123,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools: value => { active = value; } });
     hooks.get('session_start')();
     assert.deepEqual(new Set(active), new Set(tools.keys()));
-    assert.equal(tools.size, 22);
+    assert.equal(tools.size, 23);
     assert.equal((await hooks.get('tool_call')({ toolName: 'project_plan' })).block, true);
     assert.equal((await hooks.get('tool_call')({ toolName: 'agent_spawn' })).block, true);
     for (const toolName of ['shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent', 'codemode']) {
@@ -235,6 +235,15 @@ test('real extension tools use correlated owner requests and refresh memory each
     assert.ok(prompt.includes('set project_set_reminder so something wakes you'));
     assert.equal(JSON.parse(paged.content[0].text).historyNext, 41);
     delete project.outcomePage; delete project.historyNext;
+    // Usage is the owner's typed read; the coordinator sees each thread's share and recent growth.
+    project.usage = { measuredAt: 5, tokens: { input: 100, output: 300, cacheRead: 600, cacheWrite: 0, cost: 0.5 }, models: [],
+      threads: [{ id: 'worker', role: 'task', taskID: 'server-task', title: 'Audit', archived: false, unavailable: false,
+        tokens: { input: 50, output: 150, cacheRead: 550, cacheWrite: 0, cost: 0.4 }, lastHour: { input: 0, output: 100, cacheRead: 0, cacheWrite: 0, cost: 0 },
+        models: [], helpers: [{ id: 'native-1', name: 'scout', tokens: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, cost: 0 } }] }] };
+    const usage = JSON.parse((await tools.get('project_usage').execute('usage-call', {})).content[0].text);
+    assert.deepEqual(calls.at(-1).request, { usage: {} });
+    assert.deepEqual([usage.tokens.total, usage.threads[0].share, usage.threads[0].lastHour, usage.threads[0].helpers[0].total], [1000, 0.75, 100, 30]);
+    delete project.usage;
     const answerParams = { expectedRevision: 8, taskID: 'typed-task', questionEventID: 'native-event', humanReplyID: 'human-message', answer: { select: { value: 'Staging' } } };
     await tools.get('project_answer').execute('answer-call', answerParams);
     await tools.get('project_answer').execute('answer-call', answerParams);
