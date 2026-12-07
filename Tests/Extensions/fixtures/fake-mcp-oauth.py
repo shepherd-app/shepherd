@@ -16,9 +16,13 @@ Prints its port on the first line of stdout, then serves until stdin closes:
                                                 refresh_token (rotating; a used one is
                                                 invalid_grant)
   GET  /log                                     every request as JSON, for assertions
+  FAKE_OAUTH_AUTH_BASE="http://host:%d"         where the metadata says the authorization server is (issuer and
+                                                endpoints; %d is the port), for a test whose pi reaches that host
+                                                through this server as its HTTP proxy; the MCP server stays here
+  CONNECT host:port                             as that proxy: a tunnel to this server, whatever the host
 No network beyond the loopback, stdlib only.
 """
-import base64, hashlib, json, os, socketserver, sys, threading, urllib.parse
+import base64, hashlib, json, os, select, socket, socketserver, sys, threading, urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 STATE = {"clients": {}, "codes": {}, "access": {}, "refresh": {}, "log": [], "n": 0}
@@ -41,6 +45,11 @@ class Handler(BaseHTTPRequestHandler):
     @property
     def base(self):
         return "http://127.0.0.1:%d" % self.server.server_address[1]
+
+    @property
+    def auth_base(self):
+        override = os.environ.get("FAKE_OAUTH_AUTH_BASE")
+        return override % self.server.server_address[1] if override else self.base
 
     def record(self, body=""):
         with LOCK:
@@ -66,11 +75,12 @@ class Handler(BaseHTTPRequestHandler):
         self.record()
         url = urllib.parse.urlparse(self.path)
         if url.path == "/.well-known/oauth-protected-resource/mcp":
-            return self.send(200, {"resource": self.base + "/mcp", "authorization_servers": [self.base + "/auth"],
+            return self.send(200, {"resource": self.base + "/mcp", "authorization_servers": [self.auth_base + "/auth"],
                                    "scopes_supported": ["read", "write"], "resource_name": "Fake MCP"})
         if url.path == "/.well-known/oauth-authorization-server/auth":
-            return self.send(200, {"issuer": self.base + "/auth", "authorization_endpoint": self.base + "/auth/authorize",
-                                   "token_endpoint": self.base + "/auth/token", "registration_endpoint": self.base + "/auth/register",
+            auth = self.auth_base
+            return self.send(200, {"issuer": auth + "/auth", "authorization_endpoint": auth + "/auth/authorize",
+                                   "token_endpoint": auth + "/auth/token", "registration_endpoint": auth + "/auth/register",
                                    "code_challenge_methods_supported": ["S256"], "response_types_supported": ["code"]})
         if url.path == "/auth/authorize":
             q = dict(urllib.parse.parse_qsl(url.query))
@@ -95,6 +105,28 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 return self.send(200, STATE["log"])
         self.send(404, {"error": "not_found"})
+
+    def do_CONNECT(self):
+        self.record()
+        upstream = socket.create_connection(self.server.server_address[:2])
+        self.send_response(200, "Connection Established")
+        self.end_headers()
+        ends = [self.connection, upstream]
+        try:
+            while True:
+                ready, _, _ = select.select(ends, [], [], 30)
+                if not ready:
+                    break
+                for end in ready:
+                    data = end.recv(65536)
+                    if not data:
+                        return
+                    (upstream if end is self.connection else self.connection).sendall(data)
+        except OSError:
+            pass
+        finally:
+            upstream.close()
+            self.close_connection = True
 
     def do_POST(self):
         raw = self.body()
