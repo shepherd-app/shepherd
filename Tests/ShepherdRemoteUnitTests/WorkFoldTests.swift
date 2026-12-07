@@ -48,6 +48,22 @@ struct WorkFoldTests {
         #expect(Self.shown(presentation) == ["steer", "prose"])
     }
 
+    /// Subagents that finished after the reply put their record at the end of the turn: the reply is still the reply, and the work
+    /// before it still folds.
+    @Test func aRecordAfterTheReplyStillLetsTheWorkFold() {
+        let record = NativeSubagentRecord(started: NativeSubagentRecordLine(title: "Started 1 subagent", meta: "a"),
+                                          finished: NativeSubagentRecordLine(title: "1 subagent finished", meta: "4m"), finishedAt: 50)
+        var spawn = F.tool("shepherd_child_start", callID: "s1")
+        spawn.timestamp = 2
+        var read = F.tool("read")
+        read.timestamp = 3
+        var reply = F.assistant("All done.")
+        reply.timestamp = 10
+        let presentation = nativeTurnPresentation([spawn, read, reply], live: false, cards: NativeCardLayout(callIDs: ["s1"], record: record))
+        #expect(presentation.workFold(live: false) != nil)
+        #expect(Self.shown(presentation) == ["subagents", "prose", "subagents"])
+    }
+
     @Test func theLineSaysHowLongTheTurnTook() {
         #expect(nativeWorkedForText(startedAt: 1_000, endedAt: 382_000) == "Worked for 6m 21s")
         #expect(nativeWorkedForText(startedAt: 1_000, endedAt: 49_000) == "Worked for 48s")

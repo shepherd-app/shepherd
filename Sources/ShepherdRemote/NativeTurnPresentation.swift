@@ -132,10 +132,17 @@ public struct NativeTurnPresentation: Equatable, Sendable {
     /// agent kept, which explains what it forgot) and a failed request stay in place, so a closed fold shows them between its line
     /// and the reply.
     public func workFold(live: Bool) -> NativeWorkFold? {
-        guard !live, let last = items.lastIndex(where: { if case .prose = $0 { false } else { true } }), last < items.count - 1 else { return nil }
+        guard !live else { return nil }
+        // The reply is the turn's last run of prose. Records that land after it (subagents that finished later, a question pi asked
+        // at the end) stay where they are and don't make it any less the reply.
+        var end = items.count
+        while end > 0, Self.recordAfterReply(items[end - 1]) { end -= 1 }
+        var start = end
+        while start > 0, case .prose = items[start - 1] { start -= 1 }
+        guard start < end, start > 0 else { return nil }
         var hidden: Set<String> = []
         var worked = false
-        for item in items[...last] {
+        for item in items[..<start] {
             switch item {
             case .activity: worked = true; hidden.insert(item.id)
             case .thinking, .prose, .note, .images, .goalRecord, .hook: hidden.insert(item.id)
@@ -144,6 +151,13 @@ public struct NativeTurnPresentation: Equatable, Sendable {
             }
         }
         return worked ? NativeWorkFold(hidden: hidden) : nil
+    }
+
+    private static func recordAfterReply(_ item: Item) -> Bool {
+        switch item {
+        case .subagents, .question: true
+        default: false
+        }
     }
 
     public init(items: [Item], changes: NativeTurnChanges?, toolCalls: Int, endedAt: Double?,
