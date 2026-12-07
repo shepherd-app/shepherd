@@ -56,13 +56,13 @@ struct FleetClonePreviewTests {
 
     // MARK: The Fleet page
 
-    @Test func theFleetPageShowsTheRepoBeingClonedAndTheDispatchesRow() async throws {
+    @Test func theFleetPageShowsTheRepoBeingCloned() async throws {
         var snapshot = P.snapshot
         // Mac Studio is up for this one.
         for index in snapshot.peers.indices where snapshot.peers[index].hostID == P.studio { snapshot.peers[index].link = .connected }
         snapshot.dispatches = [Self.cloning(FleetCloneProgress(name: "orders-svc", source: Self.orders, phase: "receiving objects", fraction: 0.37)), D.record(.running, at: 90)]
         let page = FleetPagePresentation.make(snapshot: snapshot, weight: { _ in .normal }, autoDispatch: true)
-        #expect(page.cards.first { $0.id == P.studio }?.cloning == ["orders-svc"] && page.dispatches.first?.state == "Cloning")
+        #expect(page.cards.first { $0.id == P.studio }?.cloning == ["orders-svc"])
         try await Preview.renderMatrix("fleet4f-page", size: CGSize(width: 1208, height: 900)) {
             FleetPageContent(page: page, actions: P.noActions).frame(width: 1208, height: 900)
         }

@@ -42,8 +42,5 @@ struct FleetSendingCardTests {
     @Test func aSnapshotThatCouldntGoIsToldInWordsWithTheBiggestPath() {
         #expect(FleetSendingCard.tooLargeWords("6200000000;node_modules/big.bin:3100000000;a.bin:100") == "Too big to send (6.2 GB), mostly node_modules/big.bin (3.1 GB)")
         #expect(FleetSendingCard.tooLargeWords(nil) == "Too big to send")
-        var record = Self.record(state: .failed)
-        record.failure = FleetDispatchCode.snapshotMismatch
-        #expect(FleetPagePresentation.dispatchRow(record, now: Date(timeIntervalSince1970: 100)).reason == "The files didn't arrive intact, so nothing started")
     }
 }

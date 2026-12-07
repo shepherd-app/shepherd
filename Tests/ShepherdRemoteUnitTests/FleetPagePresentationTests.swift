@@ -117,32 +117,6 @@ struct FleetPagePresentationTests {
         #expect(strips[1].text == "OpenAI is limiting your account. New OpenAI threads wait about 30s before they start, on every Mac.")
     }
 
-    @Test func aDispatchHeldForALimitSaysSoInTheLogWithTheTimeLeft() throws {
-        var snapshot = Self.snapshot()
-        snapshot.limits = [FleetLimitStatus(provider: "anthropic", seconds: 100, waiting: 1)]
-        var record = FleetDispatchPresentationTests.record(.waitingRoom, target: nil, host: nil)
-        record.limitProvider = "anthropic"
-        snapshot.dispatches = [record]
-        let row = try #require(Self.page(snapshot).dispatches.first)
-        #expect(row.state == "Waiting" && row.reason == "Waiting for Anthropic's limit · 1m 40s")
-        // The limit lifted a moment ago and the host hasn't placed it yet.
-        let lifted = try #require(Self.page(snapshot, snapshotAge: 200).dispatches.first)
-        #expect(lifted.reason == "Waiting for Anthropic's limit to lift")
-    }
-
-    @Test func theLogSaysWhatTheMacItWentToWasRunning() throws {
-        var snapshot = Self.snapshot()
-        var quiet = FleetDispatchPresentationTests.record(.running, reasons: [FleetPlacementReason(.mostRoom, ratio: 2, commands: 0)])
-        quiet.id = UUID()
-        var building = FleetDispatchPresentationTests.record(.running, reasons: [FleetPlacementReason(.onlyChoice, commands: 2)], at: 50)
-        building.id = UUID()
-        snapshot.dispatches = [quiet, building]
-        let rows = Self.page(snapshot).dispatches
-        #expect(rows.map(\.reason) == ["Auto: Mac mini, no builds running", "Auto: Mac mini, 2 running builds or tests"])
-        let memory = FleetDispatchPresentationTests.record(.running, reasons: [FleetPlacementReason(.localIneligible, skip: "memoryPressure"), FleetPlacementReason(.mostRoom)])
-        #expect(FleetPagePresentation.dispatchRow(memory, now: Date()).reason == "Auto: This Mac is under memory pressure")
-    }
-
     // MARK: Cards
 
     @Test func theCardsAreThisMacThenEachPairedMacInOrder() {
@@ -355,41 +329,6 @@ struct FleetPagePresentationTests {
     @Test(arguments: [(UInt64(9.4 * 1_073_741_824), "9.4 GB"), (UInt64(10 * 1_073_741_824), "10 GB"), (UInt64(41 * 1_073_741_824), "41 GB"), (0, "0.0 GB")] as [(UInt64, String)])
     func memoryIsInBinaryGigabytesWithADecimalUnderTen(bytes: UInt64, text: String) {
         #expect(FleetPagePresentation.memory(bytes) == text)
-    }
-
-    // MARK: Recent work log
-
-    @Test func theRecentWorkLogReadsNewestFirstWithWhereAndWhy() {
-        let now = Date(timeIntervalSince1970: 1_790_040_000)
-        func record(_ title: String, _ state: FleetDispatchState, ago: TimeInterval, kind: FleetDispatchRecord.Kind = .agentDispatch, host: String? = "Mac mini",
-                    reasons: [FleetPlacementReason] = [], failure: String? = nil) -> FleetDispatchRecord {
-            FleetDispatchRecord(kind: kind, parentHostID: Self.here, parentHostName: "MacBook Pro", parentTitle: kind == .userThread ? "" : "Speed up checkout CI",
-                                targetHostName: host, state: state, failure: failure, title: title, task: "", repoKey: "github.com/acme/web",
-                                reasonCodes: reasons, createdAt: (now.timeIntervalSince1970 - ago) * 1000)
-        }
-        var snapshot = Self.snapshot()
-        snapshot.dispatches = [
-            record("Old", .done, ago: 3_600, reasons: [FleetPlacementReason(.mostRoom)]),
-            record("Fix flaky payment test", .running, ago: 240, reasons: [FleetPlacementReason(.localIneligible, skip: "cpu"), FleetPlacementReason(.mostRoom)]),
-            record("Migrate orders", .running, ago: 1_320, kind: .userThread, reasons: [FleetPlacementReason(.named)]),
-            record("Profile cold launch", .waitingWake, ago: 7_200, kind: .userThread, host: "Mac Studio"),
-            record("Bump tools", .failed, ago: 60, host: nil, failure: FleetDispatchCode.repoMissing),
-        ]
-        let rows = FleetPagePresentation.make(snapshot: snapshot, weight: { _ in .normal }, locale: Self.en, calendar: Self.utc, now: now).dispatches
-        #expect(rows.map(\.title) == ["Bump tools", "Fix flaky payment test", "Migrate orders", "Old", "Profile cold launch"])
-        let byTitle = Dictionary(uniqueKeysWithValues: rows.map { ($0.title, $0) })
-        let fix = byTitle["Fix flaky payment test"]!
-        #expect(fix.sentBy == "Started by Speed up checkout CI" && fix.host == "Mac mini" && fix.state == "Working" && fix.tone == .active && fix.age == "4m ago")
-        #expect(fix.reason == "Auto: This Mac is busy")
-        #expect(byTitle["Migrate orders"]?.sentBy == "Started by you" && byTitle["Migrate orders"]?.reason == "You picked Mac mini")
-        #expect(byTitle["Old"]?.reason == "Auto: most room" && byTitle["Old"]?.state == "Done" && byTitle["Old"]?.tone == .good)
-        #expect(byTitle["Profile cold launch"]?.state == "Waiting" && byTitle["Profile cold launch"]?.reason == "Waiting for Mac Studio to wake")
-        let failed = byTitle["Bump tools"]!
-        #expect(failed.state == "Failed" && failed.tone == .bad && failed.host == "No Mac yet" && failed.reason == "That Mac doesn't have this repository and couldn't clone it")
-    }
-
-    @Test func noDispatchesLeavesTheLogEmpty() {
-        #expect(Self.page().dispatches.isEmpty)
     }
 
     // MARK: A phone or an iPad reads the page (`FleetViewer.client`)

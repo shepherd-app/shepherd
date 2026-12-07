@@ -46,23 +46,21 @@ struct FleetCloningCardTests {
         #expect(card.cloning?.progress == "receiving objects" && card.detail.hasPrefix("Cloning orders-svc from github.com/acme/orders-svc"))
     }
 
-    @Test func theMacCardNamesTheRepositoriesBeingClonedThereAndTheLogSaysCloning() throws {
+    @Test func theMacCardNamesTheRepositoriesBeingClonedThere() throws {
         var snapshot = P.snapshot()
         snapshot.dispatches = [Self.record()]
         let page = FleetPagePresentation.make(snapshot: snapshot, weight: { _ in .normal }, locale: P.en, calendar: P.utc, now: Date(timeIntervalSince1970: 100))
         #expect(page.cards.first { $0.id == P.studio }?.cloning == ["orders-svc"])
         #expect(page.cards.filter { $0.id != P.studio }.allSatisfy { $0.cloning.isEmpty })
-        #expect(page.dispatches.first?.state == "Cloning")
     }
 
-    @Test func aDispatchThatCouldNotCloneSaysGitsWordsAndTheLogSaysTheMacCouldNot() throws {
+    @Test func aDispatchThatCouldNotCloneSaysGitsWords() throws {
         var record = Self.record(clone: nil, state: .failed)
         record.failure = FleetDispatchCode.repoMissing
         record.failureDetail = "fatal: repository 'https://example.test/acme/orders-svc.git/' not found"
         let context = FleetCardContext(snapshot: P.snapshot(), locale: P.en, calendar: P.utc)
         let card = FleetDispatchPresentation.card(record, among: [], in: context)
         #expect(card.detail == "The studio doesn't have orders-svc and couldn't clone it: fatal: repository 'https://example.test/acme/orders-svc.git/' not found. Run this here, or try again once it can.")
-        #expect(FleetPagePresentation.dispatchRow(record, now: Date(timeIntervalSince1970: 100)).reason.hasPrefix("That Mac doesn't have this repository and couldn't clone it: fatal:"))
     }
 
     @Test func aRepositoryWithNoRemoteIsOfferedLikeAnyOtherAndNamedByItsFirstCommit() throws {

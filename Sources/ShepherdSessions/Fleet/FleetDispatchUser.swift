@@ -5,7 +5,7 @@ import ShepherdProtocol
 /// What the person does about dispatches from this Mac's app (`FleetAction.sendThread`, `retryDispatch`,
 /// `cancelDispatch`; server queue): start a thread on the Mac Auto picks, and decide what becomes of a dispatch that
 /// waits, is held or wasn't sent. A thread the person starts is a `userThread` dispatch: no parent thread, its result
-/// is the thread, and it shows in the Recent work log as "started by you".
+/// is the thread.
 extension FleetDispatch {
     /// The code a first placement answers with when the work stays on this Mac: not a failure, the app starts the thread.
     static let keptHere = "kept_here"

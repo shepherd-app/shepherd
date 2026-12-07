@@ -102,28 +102,6 @@ public struct FleetMacCard: Identifiable, Equatable, Sendable {
     public var isThisMac: Bool { status == .thisMac }
 }
 
-/// One line of the Dispatches log: work this Mac sent, where it went and why.
-public struct FleetDispatchRow: Identifiable, Equatable, Sendable {
-    public var id: UUID
-    public var title: String
-    /// "Sent by Speed up checkout CI", or "Sent by you" for a thread started from New Thread.
-    public var sentBy: String
-    /// The Mac it went to, as the chip names it; "No Mac yet" while it is waiting to be placed.
-    public var host: String
-    /// Why it went there, or why it didn't start.
-    public var reason: String
-    public var state: String
-    public var tone: FleetTone
-    /// "4m ago".
-    public var age: String
-
-    public var accessibilityLabel: String { "\(title), \(sentBy.lowercasedFirst), \(host), \(state), \(reason), \(age)" }
-}
-
-private extension String {
-    var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
-}
-
 /// How much of a card a compact row (the iPhone's and iPhone Duo's Fleet list) says in its facts line.
 public enum FleetFactsStyle: Equatable, Sendable {
     /// FleetA-phone: "CPU 72% · 9.4 GB free · battery 41%".
@@ -167,8 +145,6 @@ public enum FleetViewer: Equatable, Sendable {
 /// The page: its cards, the header's summary and where the next work would go.
 public struct FleetPage: Equatable, Sendable {
     public var cards: [FleetMacCard]
-    /// The Dispatches log, newest first.
-    public var dispatches: [FleetDispatchRow] = []
     /// "3 Macs · 1 asleep · 6 threads working".
     public var summary: String
     /// The Mac Auto would pick now, by name; nil when no Mac counts.
@@ -337,7 +313,6 @@ public enum FleetPagePresentation {
         var page = FleetPage(cards: cards, summary: summary.joined(separator: " · "),
                              nextGoesTo: winner.flatMap { id in cards.first { $0.id == id }?.name }, nextGoesToID: winner,
                              footer: footer(cards, asleep: asleep, viewer: viewer))
-        page.dispatches = snapshot.dispatches.sorted { $0.createdAt > $1.createdAt }.prefix(fleetDispatchLogLimit).map { dispatchRow($0, now: now, limits: snapshot.limits, snapshotAge: snapshotAge, macs: snapshot.macNames) }
         page.autoDispatch = autoDispatch
         let context = FleetCardContext(snapshot: snapshot, cap: threadCap, locale: locale, calendar: calendar, snapshotAge: snapshotAge)
         page.dispatchCards = FleetDispatchPresentation.cards(Array(snapshot.dispatches.prefix(fleetDispatchLogLimit)), in: context)
@@ -395,79 +370,6 @@ public enum FleetPagePresentation {
         return "Waiting for \(name)'s limit · \(NativeTurnError.spanText(left))"
     }
 
-    /// The words of one record: the state, why it went where it did (or why it didn't start) and its age.
-    static func dispatchRow(_ record: FleetDispatchRecord, now: Date, limits: [FleetLimitStatus] = [], snapshotAge: TimeInterval = 0,
-                            macs: [UUID: String] = [:]) -> FleetDispatchRow {
-        let (state, tone): (String, FleetTone) = switch record.state {
-        case .placing: ("Starting", .tertiary)
-        case .waitingRoom, .waitingWake, .waitingTurn: ("Waiting", .tertiary)
-        case .heldLimit, .heldRestart: ("Waiting", .warn)
-        case .preparing: (record.clone == nil ? "Starting" : "Cloning", .active)
-        case .running: ("Working", .active)
-        case .delivering: ("Working", .active)
-        case .done: ("Done", .good)
-        case .failed: ("Failed", .bad)
-        case .cancelled: ("Cancelled", .tertiary)
-        }
-        let host = FleetDispatchPresentation.hostName(of: record, macs: macs) ?? "No Mac yet"
-        return FleetDispatchRow(
-            id: record.id, title: record.title.isEmpty ? "Untitled" : record.title,
-            sentBy: record.kind == .move ? "Moved by you" : record.kind == .userThread ? "Started by you" : record.parentTitle.isEmpty ? "Started by a thread" : "Started by \(record.parentTitle)",
-            host: host, reason: limitWords(record, limits: limits, snapshotAge: snapshotAge) ?? reason(record, host: host), state: state, tone: tone,
-            age: ForgePresentation.ago(Date(timeIntervalSince1970: record.createdAt / 1000), now: now))
-    }
-
-    private static func reason(_ record: FleetDispatchRecord, host: String) -> String {
-        switch record.state {
-        case .failed: return failureWords(record.failure, detail: record.failureDetail)
-        case .heldLimit: return "This thread already has its limit of threads going on other Macs"
-        case .heldRestart: return "Held since the restart; send it again from the thread"
-        case .waitingRoom: return "\(host) has no room for it yet"
-        case .waitingWake: return "Waiting for \(host) to wake"
-        default: break
-        }
-        let codes = record.reasonCodes
-        if let skip = codes.first(where: { $0.code == .localIneligible })?.skip {
-            let why = switch skip {
-            case "cpu": "is busy"
-            case "memory": "is low on memory"
-            case "memoryPressure": "is under memory pressure"
-            case "thermal": "is running hot"
-            case "manualOnly": "is set to Manual only"
-            default: "isn't counted"
-            }
-            return "Auto: This Mac \(why)"
-        }
-        // What the Mac it went to was running, when it said: "Auto: Mac mini, no builds running".
-        let running = codes.first?.commands.map { FleetDispatchPresentation.commandsWords($0) }
-        switch codes.first?.code {
-        case .named?: return record.kind == .userThread ? "You picked \(host)" : "Picked \(host)"
-        case .mostRoom?: return running.map { "Auto: \(host), \($0)" } ?? "Auto: most room"
-        case .onlyChoice?: return running.map { "Auto: \(host), \($0)" } ?? "Auto: the only Mac that counts"
-        case .keptLocal?: return "Auto: This Mac has room"
-        default: return ""
-        }
-    }
-
-    private static func failureWords(_ code: String?, detail: String?) -> String {
-        let words: String
-        switch code {
-        case FleetDispatchCode.repoMissing: words = "That Mac doesn't have this repository and couldn't clone it"
-        case FleetDispatchCode.cloneFailed: words = "That Mac couldn't clone this repository"
-        case FleetDispatchCode.repoAmbiguous: words = "That Mac has this repository more than once"
-        case FleetDispatchCode.commitUnreachable: words = "That Mac can't fetch this commit from origin"
-        case FleetDispatchCode.hostNotReady: words = "That Mac lacks something the thread needs"
-        case FleetDispatchCode.noSuchHost: words = "No Mac has that name"
-        case FleetDispatchCode.snapshotTooLarge: return FleetSendingCard.tooLargeWords(detail)
-        case FleetDispatchCode.snapshotMismatch: return "The files didn't arrive intact, so nothing started"
-        case FleetDispatchCode.snapshotFailed: return "The files couldn't be sent, so nothing started"
-        case FleetDispatchCode.peerGone: words = "The Mac went away"
-        case FleetDispatchCode.turnFailed: return detail ?? "The model request failed"
-        case FleetDispatchCode.refused: words = "That Mac refused it"
-        default: words = "Not started"
-        }
-        return detail.map { "\(words): \($0)" } ?? words
-    }
 
     private static func footer(_ cards: [FleetMacCard], asleep: [FleetMacCard], viewer: FleetViewer) -> FleetFooter {
         let dots: [FleetFooter.Dot] = cards.map {
