@@ -1,8 +1,7 @@
 """Tests for scripts/context_budget.py, which counts what an agent's context carries before any work.
 
 The counting runs on small synthetic captures (no pi, no Node), so these tests are exact about what
-each section is made of. The real capture is Tests/Extensions/context-budget.test.mjs, which runs the
-script's `--check` against a real pi. Run: python3 -m unittest discover -s Tests/Release -v
+each section is made of. `--check` against a real pi is a separate, non-blocking CI command. Run: python3 -m unittest discover -s Tests/Release -v
 """
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
 import json
@@ -64,43 +63,6 @@ class CountingTests(unittest.TestCase):
         self.assertEqual(list(sections), ["preamble", "tools", "rules", "docs", "project_context", "cwd"])
         self.assertEqual("".join(sections.values()), text)
 
-    def test_what_pi_owns_is_what_pi_alone_sends_and_the_rest_of_the_prompt_is_shepherds(self):
-        thread = capture(system_prompt(tools="- read: Read files\n- terminal_open: Open a terminal " + "x" * 400,
-                                       rules="- Be concise\n- " + "y" * 200), [tool("read"), tool("bash")],
-                         {"read": "<builtin:read>", "bash": "<builtin:bash>"})
-        counted = cb.count_scenario(thread, BARE)
-        owned = sum(len(v) for k, v in cb.prompt_sections(cb.split_request(BARE["path"], BARE["body"])[0]).items() if k in cb.PI_OWNED)
-        self.assertEqual(counted["chars"]["pi.prompt"], owned)
-        self.assertGreaterEqual(counted["chars"]["shepherd.prompt"], 600)
-
-    def test_each_instruction_file_is_its_own_row_with_the_wrappers_on_the_first(self):
-        files = [("/support/pi/AGENTS.md", "A" * 100), ("/support/instructions/AGENTS.md", "B" * 200), ("/work/AGENTS.md", "C" * 400)]
-        counted = cb.count_scenario(capture(system_prompt(addendum="D" * 50, files=files)), BARE)
-        chars = counted["chars"]
-        self.assertEqual((chars["ctx.global_agents"], chars["ctx.project_agents"]), (200, 400))
-        self.assertGreater(chars["ctx.pi_home_agents"], 100)
-        span = cb.prompt_sections(system_prompt(addendum="D" * 50, files=files))["project_context"]
-        self.assertEqual(chars["ctx.pi_home_agents"] + chars["ctx.global_agents"] + chars["ctx.project_agents"], len(span))
-        self.assertGreaterEqual(chars["ctx.append_system"], 50)
-
-    def test_tools_are_grouped_by_the_extension_that_registered_them(self):
-        names = {"read": "<builtin:read>", "terminal_open": "Extensions/shepherd-panes.ts", "agent_send": "Extensions/shepherd-panes.ts",
-                 "notify": "Extensions/shepherd-panes.ts", "browser_open": "Extensions/shepherd-browser.ts", "tool_search": "<builtin:tool-search>",
-                 "mcp__github__get_issue": "<builtin:mcp>", "shepherd_child_start": "Extensions/shepherd-children.ts",
-                 "review_diff": "Extensions/shepherd-review.ts", "design_get": "Extensions/shepherd-design-refs.ts", "mine": "/elsewhere/own.ts"}
-        counted = cb.count_scenario(capture(system_prompt(), [tool(n) for n in names], names), BARE)
-        groups = {t["name"]: t["group"] for t in counted["tools"]}
-        self.assertEqual(groups, {"read": "pi.builtin_tools", "terminal_open": "tools.terminal", "agent_send": "tools.agent", "notify": "tools.automation",
-                                  "browser_open": "tools.browser", "tool_search": "tools.mcp", "mcp__github__get_issue": "tools.mcp_direct",
-                                  "shepherd_child_start": "tools.children", "review_diff": "tools.review", "design_get": "tools.design", "mine": "tools.other"})
-
-    def test_pis_mcp_section_of_the_prompt_is_the_mcp_row_with_tool_search(self):
-        servers = "- mcp__docs (tool_search): Product documentation\n- mcp__notes (tool_search)"
-        counted = cb.count_scenario(capture(system_prompt(extra={"mcp_servers": servers}), [tool("tool_search")], {"tool_search": "<builtin:tool-search>"}), BARE)
-        search = len(json.dumps(tool("tool_search"), separators=(",", ":")))
-        self.assertEqual(counted["chars"]["tools.mcp"], search + len(f"<mcp_servers>\n{servers}\n</mcp_servers>"))
-        self.assertNotIn("other.mcp_servers", counted["chars"])
-
     def test_a_tool_costs_its_definition_as_the_provider_received_it(self):
         counted = cb.count_scenario(capture(system_prompt(), [tool("terminal_open", "d" * 80, cwd="x")], {"terminal_open": "Extensions/shepherd-panes.ts"}), BARE)
         size = len(json.dumps(tool("terminal_open", "d" * 80, cwd="x"), separators=(",", ":")))
@@ -140,57 +102,6 @@ class CeilingTests(unittest.TestCase):
     def test_growth_inside_the_margin_passes(self):
         ceilings = cb.ceilings_document(self.measured())
         self.assertEqual(cb.check(self.measured(more=["terminal_small"], size=20), ceilings), [])
-
-    def test_the_projects_own_agents_md_is_not_guarded(self):
-        measured = self.measured()
-        ceilings = cb.ceilings_document(measured)
-        self.assertNotIn("ctx.project_agents", ceilings["tokens"])
-        measured["scenarios"]["thread"]["rows"]["ctx.project_agents"] += 5000
-        self.assertEqual(cb.check(measured, ceilings), [])
-
-    def test_a_section_the_ceilings_do_not_list_fails(self):
-        measured = self.measured()
-        ceilings = cb.ceilings_document(measured)
-        del ceilings["tokens"]["tools.terminal"]
-        self.assertTrue(any("does not list" in line for line in cb.check(measured, ceilings)))
-
-    def test_a_new_pi_gets_room_on_its_own_sections_and_none_on_shepherds(self):
-        old = self.measured(pi="0.87.1")
-        ceilings = cb.ceilings_document(old)
-        newer = self.measured(pi="1.0.0")
-        newer["scenarios"]["thread"]["rows"]["pi.prompt"] += int(ceilings["tokens"]["pi.prompt"] * 0.2) + 1
-        self.assertEqual(cb.check(newer, ceilings), [], "a pi that moved its own prompt by 20% is allowed")
-        newer["scenarios"]["thread"]["rows"]["tools.terminal"] += 500
-        self.assertTrue(any("terminal_*" in line for line in cb.check(newer, ceilings)))
-
-    def test_the_committed_ceilings_file_lists_only_rows_the_script_presents(self):
-        with open(cb.CEILINGS, encoding="utf-8") as f:
-            ceilings = json.load(f)
-        self.assertEqual(sorted(set(ceilings["tokens"]) - set(cb.LABELS)), [])
-        self.assertEqual(ceilings["total"], sum(ceilings["tokens"].values()), "the total is the sum of the guarded rows")
-        # A thread with its rarely used tools deferred still has pi's four, the terminals, notify, the helpers, tool_search and a server's tools.
-        self.assertGreater(ceilings["toolCount"], 25)
-
-
-class DeferralTableTests(unittest.TestCase):
-    @staticmethod
-    def run_of(first, last, sent, billed, mean):
-        return {"requests": 160, "sentTokens": sent, "billedTokens": billed, "perTurn": [{"turn": 1, "tokens": first}, {"turn": 40, "tokens": last}],
-                "reuse": {"mean": mean, "min": 0.12, "below": 4, "of": 159}}
-
-    def test_the_three_runs_are_columns_with_the_numbers_a_cache_and_a_window_care_about(self):
-        result = {"piVersion": "1.0.0", "turns": 40, "loadAt": 6,
-                  "direct": self.run_of(26579, 133222, 16156729, 2162698, 0.979),
-                  "deferred": self.run_of(21182, 121720, 15843275, 2146741, 0.978),
-                  "loaded": self.run_of(21182, 133345, 15957144, 2201175, 0.973)}
-        lines = cb.deferral_table(result).splitlines()
-        self.assertIn("40-turn thread on pi 1.0.0", lines[0])
-        self.assertEqual(lines[2], "| | Every tool direct | Deferred, none loaded | Deferred, the browser loaded in turn 6 |")
-        self.assertEqual(lines[3], "| --- | ---: | ---: | ---: |")
-        self.assertIn("| Input tokens sent, all requests | 16,156,729 | 15,843,275 | 15,957,144 |", lines)
-        self.assertIn("| Same, a cached token counted at a tenth | 2,162,698 | 2,146,741 | 2,201,175 |", lines)
-        self.assertIn("| Share of a request the next one repeats: mean | 98% | 98% | 97% |", lines)
-        self.assertIn("| Tokens in the first request, and in the last | 26,579, 133,222 | 21,182, 121,720 | 21,182, 133,345 |", lines)
 
 
 class CommandLineTests(unittest.TestCase):

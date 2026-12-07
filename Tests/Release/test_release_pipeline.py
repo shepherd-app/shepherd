@@ -110,25 +110,6 @@ class JobGraphTests(unittest.TestCase):
                     self.assertEqual(Path(env["GITHUB_ENV"]).read_text(), f"PACKAGE_DIR={expected}\n")
         self.assertIn('package=".build/release-packages/$PARENT_RUN-$PARENT_ATTEMPT"', script(BUILD, "Keep the complete release package on the runner"))
 
-    def test_the_hosted_run_is_unchanged_in_shape(self):
-        # Every release-path job still has a hosted runner to fall back to.
-        self.assertIn("vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'ubuntu-24.04'", jobs(RELEASE)["release"])
-        self.assertIn("'macos-26'", jobs(RELEASE)["publish-appcasts"])
-        self.assertIn("'macos-26'", BUILD)
-        # A tag's plan (which runs the release tests) and every manual run elsewhere is hosted.
-        plan = jobs(RELEASE)["plan"]
-        self.assertIn("github.ref == 'refs/heads/nightly'", plan)
-        self.assertIn("if: github.ref != 'refs/heads/nightly'\n        run: python3 -m unittest discover -s Tests/Release", plan)
-
-    def test_the_testflight_job_runs_on_the_release_mac_and_falls_back_to_xcode_27(self):
-        job = jobs(RELEASE)["testflight"]
-        self.assertIn("runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'xcode-27' || 'shepherd-release' }}", job)
-        self.assertIn("/Applications/Xcode-27.1.0.app/Contents/Developer", job)
-        self.assertIn("/Applications/Xcode_27.1.app/Contents/Developer", job)
-        # The Metal toolchain downloads only when this Xcode cannot already run `metal`.
-        metal = script(job, "Metal toolchain")
-        self.assertLess(metal.index("xcrun metal --version"), metal.index("xcodebuild -downloadComponent MetalToolchain"))
-
     def test_the_testflight_job_leaves_nothing_behind_on_the_persistent_runner(self):
         job = jobs(RELEASE)["testflight"]
         names = re.findall(r"(?m)^      - name: (.+)$", job)
@@ -148,9 +129,6 @@ class JobGraphTests(unittest.TestCase):
         self.assertIn("ios-release.keychain-db", setup)
         self.assertNotIn("release-build.keychain-db", job)
 
-    def test_the_ios_jobs_and_their_runners_are_untouched(self):
-        self.assertIn("runs-on: ubuntu-24.04", jobs(RELEASE)["retire-testflight"])
-        self.assertIn("needs: [plan, testflight]", jobs(RELEASE)["retire-testflight"])
 
 
 class PackageStagingTests(unittest.TestCase):

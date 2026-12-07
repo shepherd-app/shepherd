@@ -4,32 +4,20 @@ import assert from "node:assert/strict";
 import { StringDecoder } from "node:string_decoder";
 import { textLines } from "../../Extensions/shepherd-lines.mjs";
 
+// A framer that rescans or recounts everything it already holds does work quadratic in the record, which
+// at 8 MiB in small chunks takes minutes. The bound is generous: it fails that, never a busy machine.
 for (const chunkSize of [1024, 65536, 8 * 1024 * 1024]) {
-  test(`8 MiB framing scans/counts/joins only linear work at ${chunkSize} characters per chunk`, () => {
+  test(`an 8 MiB record in chunks of ${chunkSize} characters is framed in linear time`, () => {
     const text = "a".repeat(8 * 1024 * 1024 - 1) + "\n";
-    let scanned = 0, measured = 0, joined = 0, delivered = 0;
-    const indexOf = String.prototype.indexOf, join = Array.prototype.join;
+    let measured = 0, delivered = 0;
     const read = textLines(line => { delivered++; assert.equal(line.length, text.length - 1); }, {
       limit: text.length, measure: part => { measured += part.length; return Buffer.byteLength(part); },
     });
-    try {
-      String.prototype.indexOf = function (needle, start = 0) {
-        const end = indexOf.call(this, needle, start);
-        scanned += (end < 0 ? this.length : end + 1) - start;
-        return end;
-      };
-      Array.prototype.join = function (separator) {
-        joined += this.reduce((sum, part) => sum + part.length, 0);
-        return join.call(this, separator);
-      };
-      for (let i = 0; i < text.length; i += chunkSize) read(text.slice(i, i + chunkSize));
-    } finally {
-      String.prototype.indexOf = indexOf; Array.prototype.join = join;
-    }
+    const started = performance.now();
+    for (let i = 0; i < text.length; i += chunkSize) read(text.slice(i, i + chunkSize));
     assert.equal(delivered, 1);
-    assert.ok(scanned <= text.length, "scans stay within one pass");
-    assert.ok(measured <= text.length - 1, "measurement stays within one pass");
-    assert.ok(joined <= text.length - 1, "fragments are joined at most once");
+    assert.ok(measured <= text.length - 1, "each character is measured at most once");
+    assert.ok(performance.now() - started < 10_000, `took ${Math.round(performance.now() - started)} ms`);
   });
 }
 

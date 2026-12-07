@@ -1,17 +1,22 @@
 name: CI
 
-# Full Swift coverage runs in four isolated hosted lanes, serial within each lane.
-# Affected suites and UI diagnostics use one lane.
+# Two tiers (docs/testing.md#ci). Pull requests into `nightly` run the fast tier: Swift unit tests,
+# the Python tests, the Node tests that do not launch pi, and the deterministic iOS checks. Everything
+# else (pull requests into `master`, pushes to `master`, the daily run, a `full-ci` label) runs the
+# full tier: the fast tier plus the Swift integration suites and previews on four hosted lanes and
+# the Node tests that launch a real pi. The pin-canary tier (pi's own upstream behaviour) runs only
+# when the engine pin or its patches change, or on request.
 # Diagnostics report `UI diagnostics`, never `CI`. Other checks run on Ubuntu.
 #
 # There are no path filters here: a filtered-out workflow never reports the `CI` check, so the
 # plan step decides instead, and `CI` always reports. A change to docs alone runs no Swift.
-# Tests whose verdict depends on the machine's speed skip here, where CI=true (`.timingSensitive`).
+# A failed Swift test is retried once by itself; one that passes the second time is reported as FLAKY
+# (scripts/ci_flaky.py), and one that keeps flaking fails the run.
 on:
   push:
     branches: [master]
   pull_request:
-    branches: [master]
+    branches: [master, nightly]
     types: [opened, synchronize, reopened, labeled, unlabeled, closed]
   schedule:
     # Only the default branch's copy of this file is scheduled, so this starts once master has it.
@@ -20,6 +25,10 @@ on:
     inputs:
       clean:
         description: Ignore the persistent build and build from scratch
+        type: boolean
+        default: false
+      canary:
+        description: Also run the pin-canary tier
         type: boolean
         default: false
       diagnostics:
@@ -41,7 +50,6 @@ defaults:
     shell: bash
 
 jobs:
-  # Only PRs targeting master run CI; nightly PRs do not start this workflow.
   plan:
     name: plan
     if: github.event.action != 'closed'
@@ -49,6 +57,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       swift: ${{ steps.plan.outputs.swift }}
+      tier: ${{ steps.plan.outputs.tier }}
+      canary: ${{ steps.plan.outputs.canary }}
       filters: ${{ steps.plan.outputs.filters }}
       lanes: ${{ steps.plan.outputs.lanes }}
     steps:
@@ -61,7 +71,8 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           DIAGNOSTICS: ${{ github.event.inputs.diagnostics }}
-          FULL: ${{ github.event_name != 'pull_request' || github.event.pull_request.base.ref != 'nightly' || contains(github.event.pull_request.labels.*.name, 'full-ci') }}
+          CANARY: ${{ github.event.inputs.canary }}
+          TIER: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'nightly' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'fast' || 'full' }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             # The merge checkout's first parent is the base.
@@ -69,12 +80,12 @@ jobs:
           else
             printf 'Package.swift\n' > changed.txt
           fi
-          args=()
-          if [ "$FULL" = true ]; then args=(--full); fi
+          if [ "$CANARY" = true ]; then printf 'scripts/pi-engine-pin.json\n' >> changed.txt; fi
+          args=(--tier "$TIER")
           if [ "$EVENT" = workflow_dispatch ] && [ "$DIAGNOSTICS" = ui ]; then args=(--ui-diagnostics); fi
           python3 scripts/ci_plan.py changed.txt "${args[@]}" | tee -a "$GITHUB_OUTPUT"
 
-  # Release packaging, CI planning and docs guards. Stdlib only; no macOS runner needed.
+  # Release packaging, CI planning, flaky-test bookkeeping and the docs guards. Stdlib only; no macOS runner needed.
   release-rules:
     name: release rules
     needs: plan
@@ -86,6 +97,7 @@ jobs:
           ref: ${{ github.sha }}
       - run: python3 -m unittest discover -s Tests/Release
 
+  # The extension tests that load the extensions in this process, against stand-ins.
   extensions:
     name: extension tests
     needs: plan
@@ -95,26 +107,43 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/pi-package
+      - name: Test extensions
+        run: python3 scripts/node_tests.py fast --test-concurrency=2 --test-reporter=spec
+
+  # The extension tests that launch a real pi against a fake provider. Full tier only.
+  extensions-pi:
+    name: extension tests (real pi)
+    needs: plan
+    if: ${{ needs.plan.outputs.tier == 'full' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
         with:
-          node-version: '24'
-      - name: Cache the pinned pi package
-        id: pi
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/pi-tests
-          key: pi-tests-${{ hashFiles('scripts/pi-engine-pin.json') }}
-      - name: Install the pinned modular pi package
-        if: steps.pi.outputs.cache-hit != 'true'
-        run: |
-          package=$(python3 -c 'import json; p=json.load(open("scripts/pi-engine-pin.json"))["pi"]; print(p["name"]+"@"+p["version"])')
-          npm install --prefix "$RUNNER_TEMP/pi-tests" --ignore-scripts --no-audit --no-fund "$package"
-      - name: Apply and verify shipping engine patches
-        run: python3 scripts/pi_engine.py patch-package "$RUNNER_TEMP/pi-tests/node_modules/@earendil-works/pi-coding-agent"
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/pi-package
       - name: Test extensions with isolated fake providers
-        env:
-          PI_PACKAGE_DIR: ${{ runner.temp }}/pi-tests/node_modules/@earendil-works/pi-coding-agent
-        run: node --test --test-concurrency=2 --test-reporter=spec Tests/Extensions/*.test.mjs
+        run: python3 scripts/node_tests.py pi --test-concurrency=2 --test-reporter=spec
+      # What the context costs. Informational: a growth is a decision for the pull request, not a failure.
+      - name: Context budget
+        continue-on-error: true
+        run: python3 scripts/context_budget.py --check --pi "$PI_PACKAGE_DIR"
+
+  # pi's own upstream behaviour at the pinned version. Runs when the pin or its patches change.
+  extensions-canary:
+    name: extension tests (pin canary)
+    needs: plan
+    if: ${{ needs.plan.outputs.canary == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: ./.github/actions/pi-package
+      - name: Test the pinned pi's behaviour
+        run: python3 scripts/node_tests.py canary --test-concurrency=2 --test-reporter=spec
 
   tests:
     name: swift tests (${{ matrix.lane }})
@@ -140,13 +169,22 @@ jobs:
         run: |
           python3 scripts/pi_engine.py stage
           echo "$PWD/.build/pi-engine/Helpers" >> "$GITHUB_PATH"
-      - name: Check mobile sidebar routing with isolated loopback hosts
-        if: ${{ matrix.lane == 'other' }}
-        timeout-minutes: 5
+      # The deterministic iOS checks: every one of run.sh but the pairing handshake, each against
+      # loopback hosts. Not the rendered UI.
+      - name: Check the mobile client with isolated loopback hosts
+        if: ${{ matrix.lane == 'other' || needs.plan.outputs.tier == 'fast' }}
+        timeout-minutes: 10
         run: |
           set -o pipefail
-          bash Tests/ShepherdIOSChecks/run.sh --sidebar-only 2>&1 | tee "$RUNNER_TEMP/mobile-sidebar-check.log"
+          bash Tests/ShepherdIOSChecks/run.sh --fast 2>&1 | tee "$RUNNER_TEMP/mobile-sidebar-check.log"
           grep -Fxq 'SIDEBAR CHECK COMPLETE' "$RUNNER_TEMP/mobile-sidebar-check.log"
+      # The lane's record of which tests flaked in earlier runs; a test that keeps flaking fails the run.
+      - name: Restore the flaky-test record
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/flaky-history
+          key: flaky-${{ matrix.lane }}-${{ github.run_id }}
+          restore-keys: flaky-${{ matrix.lane }}-
       # Each lane gets its own VM. Never run process/server/UI tests concurrently
       # within that VM: it exhausts resources and times out unrelated tests.
       - name: Run tests
@@ -154,6 +192,8 @@ jobs:
           CI: "true"
           SWIFT_FILTERS: ${{ needs.plan.outputs.filters }}
           SWIFT_LANE: ${{ matrix.lane }}
+          # Only the scheduled run and pushes add to the record; a pull request only reads it.
+          RECORD_FLAKY: ${{ github.event_name == 'schedule' || github.event_name == 'push' }}
         run: |
           set -o pipefail
           swift test list --skip-build $SWIFTPM_FLAGS > "$RUNNER_TEMP/swift-tests.txt"
@@ -164,7 +204,27 @@ jobs:
             filter=$(python3 scripts/ci_plan.py --validate "$RUNNER_TEMP/swift-tests.txt" "$SWIFT_FILTERS")
           fi
           printf 'Swift test flags: --no-parallel --skip-build %s; selection: %s\n' "$SWIFTPM_FLAGS" "$filter"
-          swift test --no-parallel --skip-build $SWIFTPM_FLAGS --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/swift-test.log"
+          first="$RUNNER_TEMP/results.xml"
+          retried="$RUNNER_TEMP/retry.xml"
+          status=0
+          swift test --no-parallel --skip-build $SWIFTPM_FLAGS --xunit-output "$first" --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/swift-test.log" || status=$?
+          # Failed tests run once more by themselves. A run that left no record of what failed (a crash)
+          # has nothing to retry and keeps its own status.
+          if [ "$status" -ne 0 ]; then
+            retry=$(python3 scripts/ci_flaky.py retry-filter "$first") || exit "$status"
+            printf 'Retrying the failed tests: %s\n' "$retry"
+            swift test --no-parallel --skip-build $SWIFTPM_FLAGS --xunit-output "$retried" --filter "$retry" 2>&1 | tee "$RUNNER_TEMP/swift-test-retry.log" || true
+          fi
+          record=()
+          if [ "${RECORD_FLAKY:-}" = true ]; then record=(--record); fi
+          python3 scripts/ci_flaky.py settle --first "$first" --retry "$retried" --lane "$SWIFT_LANE" \
+            --history "$RUNNER_TEMP/flaky-history/$SWIFT_LANE.json" "${record[@]}" --out "$RUNNER_TEMP/flaky" || exit 1
+      - name: Save the flaky-test record
+        if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/flaky-history
+          key: flaky-${{ matrix.lane }}-${{ github.run_id }}
       - name: Collect completion evidence
         if: ${{ failure() }}
         run: |
@@ -173,6 +233,14 @@ jobs:
               cp -R "$TMPDIR/$folder" "$RUNNER_TEMP/"
             fi
           done
+      - name: Upload the flaky tests
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: flaky-${{ matrix.lane }}
+          path: ${{ runner.temp }}/flaky
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Upload the log
         if: ${{ always() }}
         uses: actions/upload-artifact@v4
@@ -180,6 +248,7 @@ jobs:
           name: ci-swift-test-log-${{ matrix.lane }}
           path: |
             ${{ runner.temp }}/swift-test.log
+            ${{ runner.temp }}/swift-test-retry.log
             ${{ runner.temp }}/mobile-sidebar-check.log
             ${{ env.MOBILE_CLIENT_CHECK_BUILD }}
             ${{ runner.temp }}/swift-tests.txt
@@ -189,10 +258,44 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The nightly run says which tests flaked, so each is fixed or deleted rather than tolerated.
+  flaky-report:
+    name: flaky tests
+    needs: tests
+    if: ${{ always() && github.event_name == 'schedule' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: flaky-*
+          path: flaky
+      - name: Post the list
+        run: |
+          list=$(python3 scripts/ci_flaky.py digest flaky)
+          if [ -z "$list" ]; then echo 'No test flaked.'; exit 0; fi
+          title='Flaky tests in the daily run'
+          body=$(printf 'Passed only on retry in %s/%s/actions/runs/%s:\n\n%s' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$list")
+          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "$body"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi
+
   # The one required check. It passes when every job passed or was skipped on purpose.
   ci:
     name: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.diagnostics == 'ui' && 'UI diagnostics' || 'CI' }}
-    needs: [plan, release-rules, extensions, tests]
+    needs: [plan, release-rules, extensions, extensions-pi, extensions-canary, tests]
     if: ${{ !cancelled() && github.event.action != 'closed' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5

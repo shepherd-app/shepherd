@@ -41,7 +41,7 @@ struct EngineSmokeTests {
         ]
         environment["SHEPHERD_TEST_SPECKIT_PYTHON"] = ProcessInfo.processInfo.environment["SHEPHERD_TEST_SPECKIT_PYTHON"]
         let script = EngineSmoke.repository.appendingPathComponent("Tests/Extensions/engine-speckit.mjs")
-        let subprocess = EngineSmoke.repository.appendingPathComponent("Tests/Extensions/cli-subprocess.test.mjs")
+        let subprocess = EngineSmoke.repository.appendingPathComponent("Tests/Extensions/cli-subprocess.pi.test.mjs")
         let result = try EngineSmoke.runTool(engine.node.path, ["--test", "--test-concurrency=1", script.path, subprocess.path], environment: environment)
         #expect(result.status == 0, "\(result.output)")
     }

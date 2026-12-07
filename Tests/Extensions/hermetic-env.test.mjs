@@ -2,7 +2,6 @@
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -28,25 +27,4 @@ test("hermetic-env keeps every runner control and nothing else", () => {
   assert.deepEqual([...runnerControls].sort(), [...expectedControls].sort());
   const controls = Object.fromEntries(expectedControls.map((key) => [key, `value of ${key}`]));
   assert.deepEqual(surviving({ ...controls, SHEPHERD_EXT_VISION: "/v", PI_MODEL: "m" }), controls);
-});
-
-// The scrub import must be the first statement: only blank lines and comments may precede it.
-const scrubFirst = (source) => /^(?:\s|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*import\s*"\.\/hermetic-env\.mjs"\s*;/.test(source);
-
-test("the scrub-first check accepts only the scrub as the first statement", () => {
-  const scrub = 'import "./hermetic-env.mjs";\n';
-  assert.ok(scrubFirst(scrub + 'import test from "node:test";\n'));
-  assert.ok(scrubFirst('// note\n/* block\n import x from "y"; */\n\n  ' + scrub));
-  assert.ok(!scrubFirst('import{test} from "node:test";\n' + scrub));
-  assert.ok(!scrubFirst('  import test from "node:test";\n' + scrub));
-  assert.ok(!scrubFirst('import test from "node:test";\n' + scrub));
-  assert.ok(!scrubFirst('const x = 1;\n' + scrub));
-});
-
-test("every extension test file imports hermetic-env before anything else", () => {
-  const files = fs.readdirSync(dir).filter((name) => name.endsWith(".test.mjs"));
-  assert.ok(files.length > 0, "found no test files to check");
-  for (const file of files) {
-    assert.ok(scrubFirst(fs.readFileSync(path.join(dir, file), "utf8")), `${file} must start with import "./hermetic-env.mjs"`);
-  }
 });

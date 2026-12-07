@@ -10,8 +10,8 @@ breaking changes), one logical change per commit, with no AI or attribution line
 `nightly` is the integration branch. Feature branches (`feat/…`, `fix/…`) come off it and merge
 back through a PR, merged with `gh pr merge --squash`.
 Every push to `nightly` ships a Shepherd Nightly build. Nightly pushes build and publish without running tests, including the release
-test preflight. Signing, notarization and artifact verification still run. CI tests pull requests targeting `master`
-and pushes to `master`; its daily run also tests `master` (docs/testing.md).
+test preflight. Signing, notarization and artifact verification still run. CI runs its fast tier on pull requests into `nightly`, everything on pull requests targeting `master`
+and on pushes to `master`; its daily run also tests `master` (docs/testing.md).
 
 ## Releases
 

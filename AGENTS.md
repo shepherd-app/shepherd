@@ -20,7 +20,7 @@ Run the narrowest checks that cover the behavior, then widen for changes shared 
 - Prefer Xcode MCP when available to inspect app targets, run selected Xcode tests, and render SwiftUI previews. First confirm the workspace is in this worktree and the scheme and destination match the task. Otherwise follow [build and run](docs/build-and-run.md).
 - Focused Swift package tests: `scripts/check.py <TestTarget> '<suite or test>'`. For previews, set `SHEPHERD_PREVIEW_DIR` to an owned scratch directory.
 - Use [docs/testing.md](docs/testing.md) for platform, extension and CI checks. Named `scripts/validate.py` cases give evidence for the particular scenario they run.
-- Docs only: `python3 -m unittest discover -s Tests/Release -p 'test_agent_docs.py'`; no Swift build. Fix docs made stale by the change. Don't add feature docs unless asked.
+- Docs only: `python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'`; no Swift build. Fix docs made stale by the change. Don't add feature docs unless asked.
 
 ## Have someone who didn't build it use it
 
@@ -46,6 +46,6 @@ Docs, chores and behavior-preserving refactors need relevant guards, not an app 
 
 Use conventional commits; no AI attribution. Unless asked to hold, open a ready PR into `nightly`. Record actual checks for every PR. For changed behavior include platform outcomes and [independent verification](docs/testing.md#feature-acceptance); for UI changes record **Departures** (`none` counts) in the PR and final message. Keep private data out of screenshots and logs.
 
-Each merge into `nightly` publishes to users. PR CI targets `master`, so don't rely on a later CI run to catch a skipped local check. After the required checks pass, squash-merge, confirm the merge, and remove your worktree. Group concurrent landings. `master`, TestFlight and release tags are separate, explicitly requested work: see [releases](docs/releases.md).
+Each merge into `nightly` publishes to users. A pull request into `nightly` runs only CI's fast tier (unit, Python and non-pi Node tests, the iOS checks), so run the affected integration checks locally. After the required checks pass, squash-merge, confirm the merge, and remove your worktree. Group concurrent landings. `master`, TestFlight and release tags are separate, explicitly requested work: see [releases](docs/releases.md).
 
 For other boundaries, read the relevant reference: [bundled pi](docs/pi-engine.md), [remote protocol](docs/remote-protocol.md), [environment](docs/environment.md), [platform gotchas](docs/gotchas.md) or [tool and prompt costs](docs/context-budget.md). For feature behavior, read its code and tests.

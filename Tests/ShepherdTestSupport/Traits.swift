@@ -5,27 +5,23 @@ import Testing
 /// and cancels the test on the cooperative pool; this is not a process watchdog.
 private let integrationMinutes = 2
 
-/// Whether tests whose verdict depends on the machine run here: everywhere but CI (`CI=true`,
-/// which GitHub Actions sets), unless `SHEPHERD_TIMING_TESTS=1` asks for them there too.
+/// Whether tests whose verdict depends on the machine run here: everywhere, CI included, unless
+/// `SHEPHERD_TIMING_TESTS=0` turns them off (a machine too slow or too busy for them).
 ///
-/// Such a test checks a real rule, but the machine can fail it without a regression: frame
-/// sampling that has to catch a motion between its two ends, which a busy shared runner may not
-/// capture (CI's VM also drew slides as fades), or a wall-clock budget. CI skips them, since a
-/// failure there says nothing about the code, and every local `swift test` still runs them. A
-/// test that also guards an instant rule keeps that part on CI and checks only its motion
-/// control under `enabled`.
+/// Such a test checks a real rule, but a busy machine can fail it without a regression: frame
+/// sampling that has to catch a motion between its two ends, or a wall-clock budget. CI used to skip
+/// them, which hid that they never ran. Now a failure is retried once by itself; a pass on the retry is
+/// reported as FLAKY, and a test that keeps flaking fails the run (`scripts/ci_flaky.py`). A test that
+/// also guards an instant rule keeps checking it either way and gates only its motion control on
+/// `enabled`.
 public enum TimingTests {
-    public static let enabled: Bool = {
-        let environment = ProcessInfo.processInfo.environment
-        if environment["SHEPHERD_TIMING_TESTS"] == "1" { return true }
-        return !["true", "1"].contains(environment["CI"]?.lowercased() ?? "")
-    }()
+    public static let enabled: Bool = ProcessInfo.processInfo.environment["SHEPHERD_TIMING_TESTS"] != "0"
 }
 
 extension Trait where Self == ConditionTrait {
-    /// See `TimingTests`: skipped on CI unless `SHEPHERD_TIMING_TESTS=1`.
+    /// See `TimingTests`: runs everywhere unless `SHEPHERD_TIMING_TESTS=0`.
     public static var timingSensitive: Self {
-        .enabled(if: TimingTests.enabled, "depends on the machine's speed: skipped on CI unless SHEPHERD_TIMING_TESTS=1")
+        .enabled(if: TimingTests.enabled, "depends on the machine's speed: turned off by SHEPHERD_TIMING_TESTS=0")
     }
 }
 

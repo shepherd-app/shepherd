@@ -167,22 +167,15 @@ struct HerdrAgentNameTests {
         ]) == "Fix the flaky test")
     }
 
-    @Test func plainStringContentIsAccepted() throws {
-        #expect(try name(from: [#"{"type":"message","message":{"role":"user","content":"  Ship it  "}}"#]) == "Ship it")
-    }
-
-    @Test func longMessagesAreTruncatedTo60Characters() throws {
-        let long = String(repeating: "a", count: 80)
-        #expect(try name(from: [#"{"type":"message","message":{"role":"user","content":"\#(long)"}}"#])
-            == String(repeating: "a", count: 60) + "…")
-    }
-
-    @Test func aBlankFirstUserMessageGivesNoName() throws {
-        #expect(try name(from: [#"{"type":"message","message":{"role":"user","content":"   "}}"#]) == nil)
-    }
-
-    @Test func malformedLinesAreSkipped() throws {
-        #expect(try name(from: ["not json", #"{"type":"message","message":{"role":"user","content":"ok"}}"#]) == "ok")
+    /// What a session file's lines name the agent: plain or blocked content, trimmed, a blank message and
+    /// a malformed line both skipped.
+    @Test(arguments: [
+        ([#"{"type":"message","message":{"role":"user","content":"  Ship it  "}}"#], "Ship it" as String?),
+        ([#"{"type":"message","message":{"role":"user","content":"   "}}"#], nil),
+        (["not json", #"{"type":"message","message":{"role":"user","content":"ok"}}"#], "ok"),
+    ])
+    func aSessionFilesLinesNameTheAgentOrLeaveItUnnamed(lines: [String], expected: String?) throws {
+        #expect(try name(from: lines) == expected)
     }
 
     @Test func aMissingFileGivesNoName() {

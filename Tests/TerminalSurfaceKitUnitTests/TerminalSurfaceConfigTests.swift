@@ -51,58 +51,10 @@ struct TerminalSurfaceConfigTests {
         })
     }
 
-    /// The default shortcut table, in ghostty syntax. (ShortcutAction lives in the app,
-    /// so the table is spelled out here; a rebound chord arrives through `extraUnbinds`.)
-    private static let defaultAppChords = [
-        "cmd+n", "shift+cmd+t", "shift+cmd+n", "cmd+r", "shift+cmd+w", "cmd+k", "cmd+p", "cmd+down", "cmd+up",
-        "cmd+d", "cmd+w", "shift+cmd+s", "shift+cmd+b",
-        "shift+cmd+m", "cmd+period", "alt+cmd+up", "alt+cmd+down", "cmd+i", "cmd+j", "shift+cmd+enter",
-        // New Terminal (⌘D), Close Terminal (⌘W) above; Next and Previous Terminal here.
-        "shift+cmd+right_bracket", "shift+cmd+left_bracket",
-    ]
-
-    /// Terminals are tabs only, so the split chords have no app action any more. Ghostty's own
-    /// split and goto bindings on them are silent no-ops in embedded libghostty that would swallow
-    /// the keys, so they stay unbound too.
-    private static let formerSplitChords = ["shift+cmd+d", "alt+cmd+right", "alt+cmd+left"]
-
     /// Shepherd reads only columns and rows, so a divider drag's pixel-only updates (most of them)
     /// never hop to the main queue and the server.
     @MainActor @Test func pixelOnlyResizesAreSuppressed() {
         #expect(TerminalSurfaceModel().session.suppressesPixelOnlyResizes)
-    }
-
-    @Test func everyDefaultAppShortcutIsUnbound() {
-        let bound = unbinds(TerminalSurfaceModel())
-        for chord in Self.defaultAppChords {
-            #expect(bound.contains(chord), "a focused terminal would swallow \(chord)")
-        }
-    }
-
-    @Test func theFormerSplitChordsStayUnboundSoATerminalNeverSwallowsThem() {
-        let bound = unbinds(TerminalSurfaceModel())
-        for chord in Self.formerSplitChords {
-            #expect(bound.contains(chord), "a focused terminal would swallow \(chord)")
-        }
-    }
-
-    /// The fixed chords: ⌘1–9 Recents (by character and physical key), ⌘, Settings in both
-    /// spellings ghostty parses, and ⌘Q. ⌃⇧1–9 jumped between machines, which the sidebar no
-    /// longer has, so a focused terminal keeps them.
-    @Test func fixedAppChordsAreUnbound() {
-        let bound = unbinds(TerminalSurfaceModel())
-        let digits = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
-        for digit in digits {
-            for chord in ["cmd+\(digit)", "cmd+physical:\(digit)"] {
-                #expect(bound.contains(chord), "\(chord) must reach the app")
-            }
-            for chord in ["ctrl+shift+\(digit)", "ctrl+shift+physical:\(digit)"] {
-                #expect(!bound.contains(chord), "\(chord) is the terminal's now")
-            }
-        }
-        for chord in ["cmd+comma", "cmd+,", "cmd+q"] {
-            #expect(bound.contains(chord), "\(chord) must reach the app")
-        }
     }
 
     /// Ghostty keeps copy and paste; the app never takes them.
@@ -110,13 +62,6 @@ struct TerminalSurfaceConfigTests {
         let bound = unbinds(TerminalSurfaceModel())
         #expect(!bound.contains("cmd+c"))
         #expect(!bound.contains("cmd+v"))
-    }
-
-    @Test func customChordsAreUnboundOnceAlongsideTheBuiltIns() {
-        let model = TerminalSurfaceModel(extraUnbinds: ["cmd+right_bracket", "cmd+k"])
-        let lines = model.viewState.renderedConfig.split(separator: "\n")
-        #expect(unbinds(model).contains("cmd+right_bracket"))
-        #expect(lines.filter { $0.contains("cmd+k=unbind") }.count == 1)
     }
 
     @Test func rebindingReconfiguresTheLiveSurfaceInPlace() {

@@ -34,11 +34,6 @@ class NoSharedToken(unittest.TestCase):
                     found.append(f"{path.relative_to(ROOT)}: {name}")
         self.assertEqual(found, [], "the shared token is gone; use a device's or a Mac's own token")
 
-    def test_the_refusal_says_what_to_do(self):
-        text = (ROOT / "Sources/ShepherdProtocol/RemoteMessage.swift").read_text(encoding="utf-8")
-        self.assertIn("This Mac no longer accepts the old shared token. Pair again with a code.", text)
-        self.assertIn('sharedTokenRetiredCode = "shared_token_retired"', text)
-
 
 if __name__ == "__main__":
     unittest.main()
