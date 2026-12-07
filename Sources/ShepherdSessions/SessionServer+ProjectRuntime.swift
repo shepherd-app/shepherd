@@ -136,7 +136,7 @@ extension SessionServer {
         // A new thread, a remembered fact or a Space request only adds a record under its own operation identity, so it needs no
         // whole-Project revision: the coordinator's parallel calls in one turn all land instead of all but one going stale.
         let additive: Bool
-        switch request { case .assign, .remember, .proposeSpace, .recordOutcome: additive = true; default: additive = false }
+        switch request { case .assign, .remember, .proposeSpace, .recordOutcome, .noReply: additive = true; default: additive = false }
         let fence: UInt64? = additive ? nil : expectedRevision
         guard additive || current.revision == expectedRevision else { throw LogicalProjectsError("stale_project", "Refresh the Project before trying again.") }
         if case .conversation = request {
@@ -313,6 +313,19 @@ extension SessionServer {
                 p.memoryOperations.append(op)
                 p.memory.append(.init(id: .init(rawValue: op.uuidString.lowercased()), text: NativeRedaction.projectData(text),
                                      source: "Task \(task.id) · worker \(task.workerAgentID)", createdAt: Date().timeIntervalSince1970 * 1000))
+            case .noReply(let reason):
+                // Only the turn the owner opened to deliver a worker or runtime event may end silently. The person's own message always
+                // gets a reply, and a call outside any delivered turn has nothing to attach to.
+                guard let coordinator, self.projectStartedPrompts.contains(coordinator), let operation = self.projectPromptInFlight[coordinator],
+                      let i = p.messages.firstIndex(where: { $0.id == operation }) else {
+                    throw LogicalProjectsError("no_reply_refused", "project_no_reply needs an open turn woken by a worker event.")
+                }
+                guard p.messages[i].source != nil, p.messages[i].humanSubmitted != true else {
+                    throw LogicalProjectsError("no_reply_refused", "This turn answers the person's message; reply to them.")
+                }
+                let reason = NativeRedaction.projectData(reason.trimmingCharacters(in: .whitespacesAndNewlines))
+                guard !reason.isEmpty, reason.count <= 500 else { throw LogicalProjectsError("invalid_project", "Give a short reason (1–500 characters).") }
+                p.messages[i].noReply = reason
             case .recordOutcome(let op, let taskID, let activation, let kind, let evidence):
                 guard let i = p.tasks.firstIndex(where: { $0.id == taskID }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 let task = p.tasks[i]
@@ -429,7 +442,7 @@ extension SessionServer {
             }
             guard coordinator, !p.paused, self.projectRunStarts[projectID] != nil else { throw LogicalProjectsError("project_scope", "Only this Project's active coordinator may dispatch work.") }
             switch request {
-            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome: break
+            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome, .noReply: break
             case .resolve(_, let operation):
                 guard operation != nil else { throw LogicalProjectsError("invalid_project", "A model mutation needs an operation identity.") }
             default: throw LogicalProjectsError("project_scope", "This action requires a human Project control.")

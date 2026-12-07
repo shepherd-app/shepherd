@@ -50,6 +50,9 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     case proposeSpace(operationID: UUID, path: String?, spaceID: SpaceID?, originTaskID: ProjectTaskID?)
     case decideSpace(proposalID: UUID, expectedProposalRevision: UInt64, accept: Bool)
     case remember(operationID: UUID, text: String, taskID: ProjectTaskID)
+    /// The coordinator ends a worker-event turn with no reply for the person; `reason` is recorded on that event, never shown as chat.
+    /// Refused on a turn answering the person's own message.
+    case noReply(reason: String)
     case message(operationID: UUID, text: String, images: [NativeImage]? = nil)
     /// `model` and `thinking` are the coordinator's choice for this one task; nil takes the Project's defaults. `attachments` cites
     /// the person's conversation images (`Project.conversationAttachments` ids) the turn carries; nil (and older callers) none.

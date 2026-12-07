@@ -168,7 +168,7 @@ struct ThreadView: View {
         let restored = restore.plan(active: active, hiddenKept: kept, rows: rows, eagerRows: eagerCount, following: follower.sticky,
                                     tailParsed: !store.tailAwaitsParse(lastRows: eagerCount), keepsOnlyTail: store.keepsOnlyTail,
                                     covering: {
-            store.eagerTailRows(maxRows: eagerCount, costCap: 0, coveringHeight: eagerCover) { $0.isUser && origins.hides($0.turn) }
+            store.eagerTailRows(maxRows: eagerCount, costCap: 0, coveringHeight: eagerCover) { origins.drops($0) }
         }) { [store] drawn in
             store.restoreCost(drawn: drawn, upTo: eagerCount)
         }
@@ -561,7 +561,7 @@ struct ThreadView: View {
 
     /// The rows the thread draws: its list, less a Project's user turns made only of the runtime's wake-ups.
     private func listedRows(_ origins: ProjectUserOrigins) -> [NativeThreadRow] {
-        origins.runtime.isEmpty ? store.listRows : store.listRows.filter { !($0.isUser && origins.hides($0.turn)) }
+        origins.runtime.isEmpty ? store.listRows : store.listRows.filter { !origins.drops($0) }
     }
 
     /// How many rows at the end of the thread are laid out for real. At rest, the last rows its cost allows (`restingCount`). While the
@@ -600,7 +600,7 @@ struct ThreadView: View {
     /// How many rows the thread's cost allows at its end (`NativeThreadStore.eagerTailRows`), whatever it drew so far.
     private func ruleCount(_ origins: ProjectUserOrigins) -> Int {
         store.eagerTailRows(maxRows: Self.eagerRows, costCap: NativeMountedCost.eagerTailCap,
-                            coveringHeight: AppLayout.eagerTailHeight(cover: eagerCover)) { $0.isUser && origins.hides($0.turn) }
+                            coveringHeight: AppLayout.eagerTailHeight(cover: eagerCover)) { origins.drops($0) }
     }
 
     /// Whether the tail drawn is the one a thread at rest has (`restingCount`), and not the one that covers the window while it is
@@ -617,7 +617,7 @@ struct ThreadView: View {
 
     /// The tail that covers the window while it is being live-resized (`eagerCount`).
     private func liveEagerCount(_ origins: ProjectUserOrigins) -> Int {
-        store.eagerRowCount(coveringHeight: eagerCover, maxRows: Self.eagerRows) { $0.isUser && origins.hides($0.turn) }
+        store.eagerRowCount(coveringHeight: eagerCover, maxRows: Self.eagerRows) { origins.drops($0) }
     }
 
     /// Grows the eager tail back to full size after a live resize, a restore-sized step of

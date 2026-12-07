@@ -14,4 +14,13 @@ public enum ProjectWakeups {
     public static func contains(_ message: NativeThreadMessage, operations: Set<UUID>) -> Bool {
         message.role == "user" && message.operationID.map(operations.contains) == true
     }
+
+    /// Whether `turn` is a coordinator reply that ended with `project_no_reply` the owner accepted (a refused call is an error result
+    /// and the reply stays). The owner refuses it on a turn answering the person, so this only drops replies to worker events; the
+    /// event keeps the reason (`ProjectMessage.noReply`) and the native transcript keeps the turn.
+    public static func isSilent(_ turn: NativeTurn) -> Bool {
+        !turn.isUser && turn.messages.contains {
+            $0.role == "toolResult" && $0.toolName == "project_no_reply" && $0.isError != true && $0.status != "error"
+        }
+    }
 }

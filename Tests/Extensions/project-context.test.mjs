@@ -89,7 +89,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools: value => { active = value; } });
     hooks.get('session_start')();
     assert.deepEqual(new Set(active), new Set(tools.keys()));
-    assert.equal(tools.size, 13);
+    assert.equal(tools.size, 14);
     assert.equal((await hooks.get('tool_call')({ toolName: 'project_plan' })).block, true);
     assert.equal((await hooks.get('tool_call')({ toolName: 'agent_spawn' })).block, true);
     for (const toolName of ['shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent', 'codemode']) {
@@ -618,6 +618,36 @@ test('the brief separates owner instructions from data, omits an empty goal and 
     for (const key of ['SHEPHERD_PROJECT_CONTEXT', 'SHEPHERD_PROJECT_COORDINATOR', 'SHEPHERD_AGENT_ID', 'SHEPHERD_SOCKET']) {
       if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
     }
+    await new Promise(resolve => server.close(resolve)); await rm(dir, { recursive: true });
+  }
+});
+
+test('project_no_reply records a reason and never follows a change the person sees in the same run', async () => {
+  const dir = await mkdtemp('/tmp/pnr-'), saved = { ...process.env }, calls = [], tools = new Map(), hooks = new Map();
+  const server = net.createServer(socket => socket.on('data', bytes => {
+    const request = JSON.parse(String(bytes).split('\n')[0]); calls.push(request.request);
+    socket.end(JSON.stringify({ type: 'projectRuntime', id: request.id, project: { id: 'project', revision: 9, tasks: [] } }) + '\n');
+  }));
+  await new Promise(resolve => server.listen(dir + '/s', resolve));
+  try {
+    Object.assign(process.env, { SHEPHERD_PROJECT_CONTEXT: '{"projectID":"project"}', SHEPHERD_PROJECT_COORDINATOR: '1', SHEPHERD_AGENT_ID: 'coordinator', SHEPHERD_SOCKET: dir + '/s' });
+    install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools() {} });
+    const run = (name, parameters) => tools.get(name).execute(`${name}-${calls.length}`, parameters);
+    assert.deepEqual(tools.get('project_no_reply').parameters.required, ['reason']);
+    hooks.get('agent_start')();
+    const silent = await run('project_no_reply', { reason: 'Retry started' });
+    assert.equal(silent.isError, undefined);
+    assert.deepEqual(calls.at(-1), { noReply: { reason: 'Retry started' } });
+    const late = await run('project_resolve', { expectedRevision: 9, taskID: 'task' });
+    assert.equal(late.isError, true, 'a silent turn makes no change the person sees');
+    hooks.get('agent_start')();
+    await run('project_resolve', { expectedRevision: 9, taskID: 'task' });
+    const sent = calls.length, refused = await run('project_no_reply', { reason: 'Resolved' });
+    assert.equal(refused.isError, true, 'a resolved task gets a one-line reply');
+    assert.equal(calls.length, sent, 'refused before reaching the owner');
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+    Object.assign(process.env, saved);
     await new Promise(resolve => server.close(resolve)); await rm(dir, { recursive: true });
   }
 });
