@@ -24,7 +24,7 @@ enum ProjectSpaceLinks {
         let removeLabel: String
         /// The other Macs that can run it too (`ProjectHostsPresentation.runners`), by name.
         var runners: [String] = []
-        /// The host and the other Macs that can run it: "This Mac, horizon".
+        /// The host and the other Macs that can run it: "This Mac, studio".
         var hosts: String { ([hostName] + runners).joined(separator: ", ") }
     }
 
