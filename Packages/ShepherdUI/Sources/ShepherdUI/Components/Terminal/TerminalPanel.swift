@@ -59,8 +59,9 @@ public enum SHTerminalMetrics {
     public static let selectionBarPadding: CGFloat = 4
     public static let selectionBarRadius: CGFloat = 9
     public static let selectionBarInset: CGFloat = 8
-    /// The new terminal menu (NewTerminalMenu).
-    public static let menuWidth: CGFloat = 290
+    /// The new terminal menu (NewTerminalMenu): as wide as the Changes scope menu, so "<space> on
+    /// <host>" fits for a usual space name.
+    public static let menuWidth: CGFloat = 340
     public static let menuTallRowHeight: CGFloat = 36
     public static let menuRadius: CGFloat = 10
 }
@@ -591,6 +592,9 @@ public struct SHTerminalMenu<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) { content }
             .padding(SH.Space.s)
             .frame(width: SHTerminalMetrics.menuWidth)
+            // Its rows' empty glyph and check columns take any height offered, and the panel's
+            // layer offers the whole panel: keep to the rows' own height.
+            .fixedSize(horizontal: false, vertical: true)
             .shPopover(radius: SHTerminalMetrics.menuRadius)
             .accessibilityElement(children: .contain)
             .accessibilityAddTraits(.isModal)
