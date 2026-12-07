@@ -52,6 +52,23 @@ public struct ProjectTask: Codable, Hashable, Sendable, Identifiable {
     public var outcomes: [ProjectTaskOutcome]?
     /// How many earlier facts live only in durable history. Lifetime facts are never capped or deleted.
     public var archivedOutcomeCount: Int?
+    /// The Project brief this task last received (`Project.briefDigest`) and the activation that carried it. A turn carries the
+    /// brief when it is the task's first with one, or when the brief changed since; a retried delivery of the same activation keeps it.
+    public var briefReceipt: BriefReceipt?
+    public struct BriefReceipt: Codable, Hashable, Sendable {
+        public var sha256: String
+        public var operationID: UUID
+        public init(sha256: String, operationID: UUID) { self.sha256 = sha256; self.operationID = operationID }
+    }
+
+    /// Decides, in the mutation that delivers this activation, whether its turn carries `brief`, recording the receipt when it
+    /// does, and returns the block to put ahead of the prompt (empty when it carries none).
+    public mutating func carryBrief(_ brief: [ProjectBriefItem]) -> String {
+        guard let digest = Project.briefDigest(brief),
+              briefReceipt?.operationID == operationID || briefReceipt?.sha256 != digest else { return "" }
+        briefReceipt = .init(sha256: digest, operationID: operationID)
+        return Project.briefBlock(brief, updated: !(previousOperations ?? []).isEmpty)
+    }
     /// The newest fact recorded for the current activation; an older activation's facts are not this one's.
     public var currentOutcome: ProjectTaskOutcome? { outcomes?.last { $0.operationID == operationID } }
 

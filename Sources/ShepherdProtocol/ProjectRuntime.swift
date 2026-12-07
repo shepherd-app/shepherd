@@ -33,7 +33,8 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
         switch self {
         case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
              .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _),
-             .askDecision(let id, _, _, _, _), .closeDecision(let id, _, _, _), .answerDecision(let id, _, _, _): id
+             .askDecision(let id, _, _, _, _), .closeDecision(let id, _, _, _), .answerDecision(let id, _, _, _),
+             .rememberPerson(let id, _, _), .pin(let id, _, _), .unpin(let id, _): id
         case .resolve(_, let id): id
         default: nil
         }
@@ -57,6 +58,12 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     /// The coordinator ends a worker-event turn with no reply for the person; `reason` is recorded on that event, never shown as chat.
     /// Refused on a turn answering the person's own message.
     case noReply(reason: String)
+    /// A fact the person stated, sourced by the exact human message the coordinator's current turn answers (`projectHumanReply`).
+    case rememberPerson(operationID: UUID, text: String, messageID: UUID)
+    /// Pin a note (`text`) or a snapshot of a Project or linked-Space text file into the brief every new task receives. Pinning the
+    /// same file again replaces its snapshot.
+    case pin(operationID: UUID, source: ProjectBriefItem.Source, text: String? = nil)
+    case unpin(operationID: UUID, itemID: UUID)
     /// The coordinator's decision card (`project_ask_decision`). The decision's ID is this operation's.
     case askDecision(operationID: UUID, question: String, options: [ProjectDecision.Option], recommended: String? = nil, allowsText: Bool? = nil)
     /// The coordinator closes an open decision that no longer applies (`project_close_decision`); a later answer is refused.

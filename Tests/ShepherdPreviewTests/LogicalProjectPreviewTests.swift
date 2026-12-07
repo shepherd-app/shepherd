@@ -517,6 +517,18 @@ struct LogicalProjectPreviewTests {
                 .addMemory(projectID: project.id, expectedRevision: project.revision, memoryID: ProjectMemoryID(), text: text, source: "you")) else { return }
             project = next
         }
+        // A real brief: a note and a file from the linked Space, pinned through the runtime the coordinator's tools use.
+        if tab == .memory, let space = project.linkedSpaces.first?.spaceID,
+           let folder = world.server.state.spaces.first(where: { $0.id == space })?.path {
+            try "# Sample App API\nRun the API tests before opening a pull request.\nKeep endpoints under /v1."
+                .write(toFile: folder + "/AGENTS.md", atomically: true, encoding: .utf8)
+            for (source, text) in [(ProjectBriefItem.Source.note, "Merge into the main branch once checks pass (demo rule)." as String?),
+                                   (.file(spaceID: space, path: "AGENTS.md"), nil)] {
+                let current = try #require(world.server.state.projects.first { $0.id == project.id })
+                project = try await world.coordinator.perform(projectID: project.id, expectedRevision: current.revision,
+                                                              request: .pin(operationID: UUID(), source: source, text: text))
+            }
+        }
         project = try #require(world.server.state.projects.first { $0.id == project.id })
         var settings = project.settings
         settings.instructions = "Sample App helps a small team organize reading lists.\n- API work goes in sample-app-api, the widget in sample-app-web.\n- Ask before deleting any saved links, even in a demo."
