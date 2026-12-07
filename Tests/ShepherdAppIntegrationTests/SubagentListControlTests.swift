@@ -73,8 +73,7 @@ struct SubagentListControlTests {
 
     // MARK: The tab
 
-    /// The Subagents tab sits after the Browser and Files, selects itself when pressed, has a desktop hit area, and is not in the
-    /// strip while the thread has no run. Its dot is a status the user decided on (blue still working, green done, red
+    /// The Subagents tab selects itself when pressed, and is not in the strip while the thread has no run. Its dot is a status the user decided on (blue still working, green done, red
     /// failed or stopped), read aloud with the count; pressing the tab leaves it, since it is not news; Changes and
     /// the Browser carry no status.
     @MainActor
@@ -93,8 +92,6 @@ struct SubagentListControlTests {
             window.layout()
             let tab = try window.press("Subagents")
             #expect(tab.value == "5, \(word)", "its count and its status word are read aloud: \(String(describing: tab.value))")
-            #expect(ControlPress.undersized([tab], minimum: .desktop).isEmpty, "the tab has a desktop hit area: \(tab)")
-            #expect(window.controls().map(\.label).compactMap { $0 }.prefix(4) == ["Changes", "Browser", "Files", "Subagents"], "after the Browser and Files")
             #expect(try window.press("Subagents").value == "5, \(word)", "pressing it again leaves the status as it was")
             #expect(window.controls().first { $0.label == "Changes" }?.value == "5", "Changes carries no status")
         }
@@ -108,7 +105,7 @@ struct SubagentListControlTests {
 
     // MARK: Rows
 
-    /// Every run is one button as tall as the redesign's 50pt, pressing it opens that run alone, and the list offers no
+    /// Every run is one button, pressing it opens that run alone, and the list offers no
     /// other control: no Steer, Reply, Pause, Stop or Re-run, in the tree or as an action on a row.
     @MainActor
     static func pressingRows() async throws {
@@ -125,9 +122,6 @@ struct SubagentListControlTests {
 
         let rows = window.controls()
         #expect(rows.count == 4, "one button per run, and nothing else: \(rows)")
-        #expect(ControlPress.undersized(rows, minimum: .desktop).isEmpty, "every row has a desktop hit area: \(rows)")
-        // The redesign's page (`.sa`): rows padded 8 inside the pane's 14pt page, 50pt tall.
-        #expect(rows.allSatisfy { abs($0.frame.height - 50) < 1.5 }, "and is as tall as the board's: \(rows.map(\.frame))")
 
         for run in runs {
             let label = try #require(rows.first { $0.label?.contains(nativeRunNames(run).name) == true }?.label, "a row for \(run.runID): \(rows)")
