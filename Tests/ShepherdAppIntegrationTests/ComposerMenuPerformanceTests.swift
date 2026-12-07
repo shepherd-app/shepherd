@@ -180,10 +180,7 @@ struct ComposerMenuPerformanceTests {
         try await eventuallyOnMain("the menu to load") { window.layout(); return Self.menuScroll(in: window) != nil }
         // The first move after opening also settles the lazy rows beside it; count the ones after.
         model.selection = 1
-        for _ in 0..<3 {
-            try await Task.sleep(for: .milliseconds(20))
-            window.layout()
-        }
+        window.layout()
 
         var drawn: [Int] = []
         for index in 2...7 {
