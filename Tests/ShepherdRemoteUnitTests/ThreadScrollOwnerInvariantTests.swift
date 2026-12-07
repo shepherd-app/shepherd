@@ -2,7 +2,7 @@ import Foundation
 import Testing
 import ShepherdRemote
 
-/// Round 4: outstanding work is one value, so what it promises is checked as invariants over random event sequences, not as cases.
+/// Outstanding work is one value, so what it promises is checked as invariants over random event sequences, not as cases.
 /// Every run is `scripts` seeded scripts of `events` events each (the same on every run). The counters beside each invariant say how
 /// often its premise was met, so a pass cannot come from scripts that never got there.
 @Suite("Thread scroll owner: invariants over random scripts")

@@ -1,10 +1,10 @@
 import Testing
 import ShepherdRemote
 
-/// Round 4's two findings, as the sequences the review gave, and what the exhaustive walk found beside them
-/// (`ThreadScrollOwnerExhaustiveTests`).
-@Suite("Thread scroll owner: round 4 findings")
-struct ThreadScrollOwnerRound5Tests {
+/// Jumps to a row or to the tail while the reader's finger is down, sends, resizes and removed rows, as the sequences that went wrong and
+/// what the exhaustive walk found beside them (`ThreadScrollOwnerExhaustiveTests`).
+@Suite("Thread scroll owner: jumps, sends and resizes")
+struct ThreadScrollOwnerJumpAndResizeTests {
     typealias Owner = ThreadScrollOwner
     typealias Anchor = ThreadScrollOwner.Anchor
     typealias Fixture = ThreadScrollOwnerTests

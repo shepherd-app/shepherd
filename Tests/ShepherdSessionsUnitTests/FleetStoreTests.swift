@@ -57,7 +57,9 @@ struct FleetStoreTests {
         let record = try #require(peers.record(id))
         #expect(record.kind == .mac && record.addresses.isEmpty && record.myToken == nil && record.peerTokenHash == nil)
         #expect(!record.revoked && record.introduce.isEmpty && !record.isLinkable)
-        #expect(try FleetPeers.load(from: try makeTempDirectory()) == FleetPeers(), "no file is no peers")
+        let empty = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: empty) }
+        #expect(try FleetPeers.load(from: empty) == FleetPeers(), "no file is no peers")
     }
 
     @Test func aPeerIsLinkableOnlyWithATokenAndAnAddress() {

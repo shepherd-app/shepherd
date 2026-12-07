@@ -10,7 +10,9 @@ struct PiHomeTests {
     static let engine = PiEngine(command: ["/Apps/Shepherd.app/Contents/Helpers/node", "/Apps/Shepherd.app/Contents/Resources/pi-engine/dist/bundle/cli.js"],
                                  packageDirectory: "/Apps/Shepherd.app/Contents/Resources/pi-engine", version: "1.0.0",
                                  node: .executable("/Apps/Shepherd.app/Contents/Helpers/node"))
-    static let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi"), engine: engine)
+    /// An explicit `userHome`, so no test here reads the environment's HOME.
+    static let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi"), engine: engine,
+                             userHome: "/Users/me")
 
     // MARK: ~/.agents/skills
 
@@ -151,7 +153,7 @@ struct PiHomeTests {
         ("/s/support/pi", "/s/pi-agent", "/s/pi-sessions", false),
     ] as [(String, String, String?, Bool)])
     func aHomeThatOverlapsYourPiStartsNoPi(_ home: String, _ yours: String, _ sessions: String?, _ refused: Bool) {
-        let files = PiHome(directory: URL(fileURLWithPath: home), engine: Self.engine)
+        let files = PiHome(directory: URL(fileURLWithPath: home), engine: Self.engine, userHome: "/Users/me")
         let yourPi = YourPi(agentDirectory: URL(fileURLWithPath: yours), sessionDirectory: sessions.map { URL(fileURLWithPath: $0) })
         #expect((PiSetup.check(files, yourPi: yourPi) != nil) == refused)
     }
@@ -171,7 +173,7 @@ struct PiHomeTests {
         ("/s/other-edition/pi", false),
     ] as [(String, Bool)])
     func aFolderRefusedAsYourPiStillMayNotOverlapTheHome(_ refused: String, _ overlaps: Bool) {
-        let files = PiHome(directory: URL(fileURLWithPath: "/s/support/pi"), engine: Self.engine)
+        let files = PiHome(directory: URL(fileURLWithPath: "/s/support/pi"), engine: Self.engine, userHome: "/Users/me")
         #expect((PiSetup.check(files, yourPi: nil, refused: URL(fileURLWithPath: refused)) != nil) == overlaps)
     }
 

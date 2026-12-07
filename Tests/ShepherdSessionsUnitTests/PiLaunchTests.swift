@@ -13,7 +13,7 @@ struct PiLaunchTests {
                                  node: .executable("\(app)/Helpers/node"))
     /// Shepherd's pi home, in a support folder with a space in it.
     static let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi", isDirectory: true),
-                             engine: engine)
+                             engine: engine, userHome: "/Users/me")
     static let launcher = "'/Users/me/Library/Application Support/Shepherd/pi/bin/pi'"
     static let sessions = "/Users/me/Library/Application Support/Shepherd/pi/sessions"
 
@@ -182,7 +182,8 @@ struct PiSetupTests {
     @Test(arguments: ShepherdEdition.allCases)
     func eachEditionHasItsOwnHome(_ edition: ShepherdEdition) {
         let setup = PiSetup.resolve(environment: [:], app: PiEngineTests.app, edition: edition)
-        #expect(setup.home.path == ShepherdPaths.supportDirectory(environment: [:], edition: edition).appendingPathComponent("pi").path)
+        // Where the support folder is depends on the account's home, which this test doesn't read: it is the edition's folder, then `pi`.
+        #expect(setup.home.lastPathComponent == "pi")
         #expect(setup.home.deletingLastPathComponent().lastPathComponent == edition.supportDirectoryName)
     }
 

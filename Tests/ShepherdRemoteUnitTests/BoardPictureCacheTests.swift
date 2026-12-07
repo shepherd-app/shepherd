@@ -1,12 +1,18 @@
 import Foundation
 import Testing
 @testable import ShepherdRemote
+import ShepherdTestKit
 
 /// Finished board pictures kept on disk: keyed by the board's content, bounded, least recently used first out.
-@Suite struct BoardPictureCacheTests {
-    private func folder() -> URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("bpc-\(UUID().uuidString.prefix(8))", isDirectory: true)
-    }
+@Suite final class BoardPictureCacheTests {
+    /// Each test gets its own scratch root, removed when the test ends; the cache folder inside it is not created up front.
+    private let root: URL
+
+    init() throws { root = try makeScratchDirectory("bpc") }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    private func folder() -> URL { root.appendingPathComponent("pictures", isDirectory: true) }
 
     private func key(_ content: String = "aa", props: String? = nil, board: CGSize = CGSize(width: 1280, height: 800),
                      width: Int = 160, scale: Int = 2, renderer: String = "1") -> BoardPictureKey {

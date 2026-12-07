@@ -10,8 +10,10 @@ import Testing
 struct PiCompactionThresholdTests {
     static let engine = PiHomeTests.engine
 
+    private let scratch = ScratchDirectories()
+
     private func scratchHome() throws -> PiHome {
-        PiHome(directory: try makeScratchDirectory(), engine: Self.engine)
+        PiHome(directory: try scratch.make(), engine: Self.engine, userHome: "/Users/me")
     }
 
     private func settings(_ home: PiHome) throws -> [String: Any] {

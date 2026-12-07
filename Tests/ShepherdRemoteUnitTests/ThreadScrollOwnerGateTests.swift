@@ -1,7 +1,7 @@
 import Testing
 import ShepherdRemote
 
-/// Round 3: one gate for automatic writes, takeover decided by intent, obsolete automatic work cancelled on detach.
+/// One gate for automatic writes, takeover decided by intent, obsolete automatic work cancelled on detach.
 @Suite("Thread scroll owner: the automatic gate")
 struct ThreadScrollOwnerGateTests {
     typealias Owner = ThreadScrollOwner

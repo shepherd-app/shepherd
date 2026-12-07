@@ -8,7 +8,9 @@ import Testing
 /// The host's stored preferences: every field has a default a file may leave out, and the store keeps one file.
 @Suite("Host settings store")
 struct HostSettingsStoreTests {
-    private func file() throws -> URL { try makeScratchDirectory("hps").appendingPathComponent("host-preferences.json") }
+    private let scratch = ScratchDirectories()
+
+    private func file() throws -> URL { try scratch.make("hps").appendingPathComponent("host-preferences.json") }
 
     /// Mirror lists each stored field; a field added without a default does not build (`Agents()`), and one that is not
     /// encoded would not survive the file.
@@ -94,7 +96,7 @@ struct HostSettingsStoreTests {
 
     /// A write that fails is not remembered as done: the next update tries again, changed or not.
     @Test func aFailedWriteIsRetriedAtTheNextUpdate() throws {
-        let folder = try makeScratchDirectory("hps")
+        let folder = try scratch.make("hps")
         let url = folder.appendingPathComponent("later").appendingPathComponent("host-preferences.json")
         let store = HostSettingsStore(file: url)
         store.update { $0.agents.codemode = false } // the folder is not there: the write fails

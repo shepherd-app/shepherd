@@ -8,8 +8,10 @@ import ShepherdTestKit
 /// own kept as it was.
 @Suite("MCP config file")
 struct MCPConfigFileTests {
+    private let scratch = ScratchDirectories()
+
     private func scratchFile(_ text: String? = nil) throws -> MCPConfigFile {
-        let url = try makeScratchDirectory().appendingPathComponent("mcp.json")
+        let url = try scratch.make().appendingPathComponent("mcp.json")
         if let text { try Data(text.utf8).write(to: url) }
         return MCPConfigFile(url: url)
     }

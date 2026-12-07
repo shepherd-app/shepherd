@@ -35,6 +35,7 @@ struct FleetRepoCloneTests {
 
     @Test func aCloneMakesItsOwnFolderAndNeverUsesOneThatExists() throws {
         let base = try makeScratchDirectory("claim")
+        defer { try? FileManager.default.removeItem(at: base) }
         let developer = base.appendingPathComponent("Developer", isDirectory: true)
         let repos = base.appendingPathComponent("support/repos", isDirectory: true)
         let id = UUID()

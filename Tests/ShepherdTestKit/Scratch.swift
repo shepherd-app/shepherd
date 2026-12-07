@@ -27,3 +27,22 @@ public func makeScratchDirectory(_ label: String = "shepherd") throws -> URL {
     }
     return URL(fileURLWithPath: created, isDirectory: true)
 }
+
+/// Scratch directories a suite hands out one by one, removed when the suite's instance goes. Swift
+/// Testing makes a new instance of a suite for every test, so a `let scratch = ScratchDirectories()`
+/// property gives each test its own directories and removes them when the test ends, without a
+/// `defer` in every test that uses a helper to make one.
+public final class ScratchDirectories: @unchecked Sendable {
+    private let lock = NSLock()
+    private var made: [URL] = []
+
+    public init() {}
+
+    public func make(_ label: String = "shepherd") throws -> URL {
+        let directory = try makeScratchDirectory(label)
+        lock.withLock { made.append(directory) }
+        return directory
+    }
+
+    deinit { for directory in made { try? FileManager.default.removeItem(at: directory) } }
+}
