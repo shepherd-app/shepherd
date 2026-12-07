@@ -138,6 +138,11 @@ struct SettingsSearchTests {
 
 
 
+    /// "theme" finds only the themes copied from your pi, never a theme-sync switch.
+    @Test func piThemeSyncIsNotASetting() {
+        #expect(SettingsSection.fromYourPi.matches(for: "theme") == ["Themes"])
+        #expect(!SettingsSection.fromYourPi.items.contains("Sync pi theme"))
+    }
 
     @Test(arguments: ["", "   ", "zzzz-no-such-setting"])
     func emptyOrUnmatchedQueriesListNothing(query: String) {

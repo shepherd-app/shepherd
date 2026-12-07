@@ -45,4 +45,9 @@ struct ProjectThinkingClampTests {
 }
 
 extension CycleThinkingShortcutTests {
+    /// The chord changes a setting with cost behind it: VoiceOver hears the level it landed on.
+    @Test func theChosenLevelIsAnnouncedByItsTitle() {
+        #expect(CycleThinkingShortcut.announcement("xhigh").localizedCaseInsensitiveContains("high"), "VoiceOver hears the level it landed on")
+        #expect(CycleThinkingShortcut.announcement("future").localizedCaseInsensitiveContains("future"))
+    }
 }

@@ -96,9 +96,23 @@ struct RemotePresentationTests {
         #expect(hosted.presentation(hosted.host()) == .placeholder("agent has no layout on build-01", phase: .connected))
     }
 
+    @Test func thePanesCrossFadeFollowsThePhase() throws {
+        let hosted = Hosted()
+        #expect(try RemotePresentation.layout(hosted.model()).kind == .connected)
+        #expect(RemotePresentation.placeholder("x", phase: .connecting).kind == .connecting)
+        #expect(RemotePresentation.away(host: "h", hostID: UUID(), lastSeen: Date(), phase: .failed(.lost)).kind == .failed(.lost))
+    }
 
     // MARK: The thread and its layout
 
+    @Test func theThreadIsTheAgentsPrimaryPane() throws {
+        let hosted = Hosted()
+        let model = try hosted.model()
+        #expect(model.thread == .init(paneID: hosted.thread.id, agentName: "Checkout funnel", cwd: "/srv/acme-web"))
+        #expect(model.tab == hosted.tab)
+        #expect(model.hostName == "build-01" && model.connection === hosted.connection)
+        #expect(model.supportsChanges)
+    }
 
     @Test func aHostsUtilityTabHasNoThread() throws {
         let hosted = Hosted()
@@ -176,6 +190,10 @@ struct RemotePresentationTests {
         #expect(try hosted.model(nil, screen).focusedPaneID == nil)
     }
 
+    @Test func aModelOnScreenTargetsItsAgentsHostReview() throws {
+        let hosted = Hosted()
+        #expect(try hosted.model().hostReviewTarget == hosted.ref)
+    }
 
     @Test(arguments: [
         (settings: false, visible: true, starts: true),
@@ -191,6 +209,10 @@ struct RemotePresentationTests {
         #expect(try hosted.model(hosted.host(terminalTransport: transport), screen).terminalStart == (starts ? transport : nil))
     }
 
+    @Test func aHostWithoutTerminalStartGivesNoTransport() throws {
+        let hosted = Hosted()
+        #expect(try hosted.model(hosted.host(terminalTransport: nil)).terminalStart == nil)
+    }
 
     // MARK: Equality
 

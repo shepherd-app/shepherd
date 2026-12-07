@@ -287,6 +287,10 @@ struct SidebarNeedsYouTests {
         #expect(SidebarDerivation.shortened(text).count <= SHSidebarMetrics.reasonLength)
     }
 
+    /// The iPad's chips cut at the Mac's length.
+    @Test func theIPadCutsReasonsAtTheMacsLength() {
+        #expect(NeedsYouReason.length == SHSidebarMetrics.reasonLength)
+    }
 
     /// An automation run that asks leads with its bolt in lantern; a remote one keeps its reason
     /// rather than its host's tag.

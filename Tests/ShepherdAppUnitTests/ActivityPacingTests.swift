@@ -57,6 +57,13 @@ struct ActivityPacingTests {
         #expect(pacing.due(at: at(1_000)).publish.isEmpty)
     }
 
+    @Test func samplesTwoSecondsApartEachPublishAtOnce() {
+        var pacing = ActivityPacing()
+        for index in 0..<20 {
+            #expect(pacing.record(agent, samples: [Double(index)], at: at(Double(index) * 2_000)) == [Double(index)])
+        }
+        #expect(pacing.nextDue == nil)
+    }
 
     @Test func eachAgentIsPacedOnItsOwn() {
         var pacing = ActivityPacing()

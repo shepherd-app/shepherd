@@ -126,6 +126,18 @@ struct TerminalMotionTests {
         #expect(grids.count == 1, "one PTY resize, not one per column: \(grids)")
     }
 
+    /// The control: the same surface without `AppTerminalView`'s `shInstant()` is resized
+    /// frame by frame, so the check above is not vacuous.
+    @Test(.timingSensitive) func withoutInstantTheSameSurfaceIsResizedFrameByFrame() async throws {
+        let model = Model()
+        let terminal = AppTerminalModel(terminal: ShepherdTheme.shepherdDesignLight.terminal)
+        let view = PaneBesideTerminal(model: model) { TerminalSurfaceView(model: terminal.model, isFocused: false) }
+
+        let (grids, animated) = try await gridsWhileAPaneSlidesIn(terminal, view: view, model: model)
+
+        #expect(animated, "the pane slides")
+        #expect(Set(grids).count > 3, "\(grids)")
+    }
 }
 
 /// The same rule in the real shell: a shell pane split beside an agent's thread, in `RootView`,

@@ -114,6 +114,17 @@ struct DesignSystemReferenceTests {
         #expect(reference.radiusSub == "4 to 12px")
     }
 
+    @Test func thePageCopyAndSizesComeFromTheSystemsOwnTokens() {
+        let reference = Self.reference()
+        #expect(reference.tagline == "The app’s own components and tokens. Quiet chrome around agents at work.")
+        #expect(reference.summary == "Shepherd UI is what the Shepherd app draws with.")
+        #expect(reference.source == "Made in Shepherd chat UI from the app’s Shepherd Design values.")
+        #expect(reference.principles == [.init(lead: "Readable measure.", text: "The thread column is at most 820pt.")])
+        #expect(reference.voiceLead == "Write like an engineer handing over work.")
+        #expect(reference.examples == [.init(say: "Tests failed twice. Open the log?", avoid: "Oops! Something went wrong.")])
+        #expect(reference.voiceRules == ["Sentence case in drawn UI."])
+        #expect(reference.sizes == [.init(name: "control", value: "32px", use: "Buttons and popups")])
+    }
 
     @Test func aSystemWithoutPageCopyLeavesThoseParts() {
         var tokens = DesignSystemTokens(name: "acme-web", namespace: "acme-web")

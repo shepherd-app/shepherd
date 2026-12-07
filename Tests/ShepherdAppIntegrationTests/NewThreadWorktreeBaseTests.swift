@@ -68,6 +68,16 @@ struct NewThreadWorktreeBaseTests {
     }
 
     @MainActor
+    @Test func theServersBranchListOffersTheCheckedOutBranchAsABase() async throws {
+        try StubPi.installAsEngine()
+        let repo = try Self.repo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let app = try AppHarness()
+        defer { app.stop() }
+        let branches = try await app.server.changes.branches(agentID: nil, cwd: repo.path)
+        #expect(changesBaseOptions(branches, selected: "release", includeCurrent: true).filter(\.selected).map(\.name) == ["release"],
+                "the picked branch is the one with the check")
+    }
 
     /// Pressing a branch in the picker hands that exact name back.
     @Test func pressingABranchInThePickerChoosesIt() async {

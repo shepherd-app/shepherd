@@ -444,6 +444,22 @@ struct LocalClientTests {
         #expect(host.server.state.designs.count == 1 && idle.state.designs.isEmpty)
     }
 
+    /// Add Space opens This Mac's own picker; what it adds goes to the host (`LocalHostRoutingTests`).
+    @Test func addSpaceAddsToTheHost() async throws {
+        let host = try ScratchServer()
+        defer { host.stop() }
+        let socket = host.dir.appendingPathComponent("h.sock").path
+        let tokenURL = host.dir.appendingPathComponent("remote-token")
+        try host.server.startLocalListener(path: socket, tokenURL: tokenURL)
+        let token = try String(contentsOf: tokenURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let (vm, hosts, _, _, clientDir, _) = try await Self.app(socket: socket, token: token, host: host)
+        defer {
+            for connection in hosts.allConnections { hosts.removeHost(id: connection.id) }
+            try? FileManager.default.removeItem(at: clientDir)
+        }
+        vm.addSpaceFromPanel()
+        #expect(vm.spacePickerTarget == .local)
+    }
 
     @Test func theHostsAgentDrivesTheAppsPageWithNoTunnel() async throws {
         _ = NSApplication.shared

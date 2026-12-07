@@ -28,6 +28,50 @@ struct ThreadMotionTests {
     // MARK: Turns
 
 
+    /// A sent message brightens in place once pi has it (70% → 100%), and a queued follow-up
+    /// turns into a sent one in place when its turn ends. The bubble is one view throughout
+    /// (the echo and the saved message have different entries): its fill eases from its first
+    /// look to its last instead of being swapped for a new bubble.
+    @Test(.timingSensitive, arguments: [false, true]) func aSentMessageSettlesInPlace(queued: Bool) async throws {
+        let text = "Then open the PR against nightly."
+        let thread = MotionThread(Fixtures.snapshot(Fixtures.history(2), running: queued))
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        thread.store.draft = text
+        await thread.store.send()
+        try await eventuallyOnMain("the echo") { thread.store.pending.first?.status == (queued ? "queued" : "pending") }
+        try await thread.settle()
+        // Through the bubble's fill, right of its text.
+        let column = CGRect(x: Self.columnRight - 12, y: 0, width: 1, height: 560)
+
+        let recording = await MotionProbe.record(thread.window, region: column) {
+            thread.serve(Fixtures.snapshot(Fixtures.history(2) + [Fixtures.user("u2", text)], revision: 2))
+        }
+
+        // The sent bubble's middle row: its fill, between its top and bottom lines (the rows that
+        // changed and are drawn on).
+        let settled = recording.settled
+        let bubble = (0..<settled.bitmap.pixelsHigh).filter {
+            settled.lightness(x: 0, y: $0) < 0.975 && settled.lightness(x: 0, y: $0) != recording.before.lightness(x: 0, y: $0)
+        }
+        let resting = try #require(bubble.isEmpty ? nil : (bubble.first! + bubble.last!) / 2, "the sent bubble")
+        // A queued follow-up sits under the reply that was running, which takes its footer's
+        // place as it ends: the bubble moves down by it, so each frame is read at the bubble's
+        // own middle there (the lowest run of rows off the background, right of the prose).
+        let background = settled.lightness(x: 0, y: min(bubble.last! + 20, settled.bitmap.pixelsHigh - 1))
+        func middle(_ frame: MotionRecording.Frame) -> Int {
+            let rows = (0..<frame.bitmap.pixelsHigh).filter { abs(frame.lightness(x: 0, y: $0) - background) > 0.004 }
+            guard var top = rows.last, let bottom = rows.last else { return resting }
+            let set = Set(rows)
+            while set.contains(top - 1) { top -= 1 }
+            return (top + bottom) / 2
+        }
+        let first = recording.before.lightness(x: 0, y: middle(recording.before)), last = settled.lightness(x: 0, y: resting)
+        let path = recording.inBetween.map { $0.lightness(x: 0, y: middle($0)) }
+        #expect(abs(first - last) > 0.01, "the bubble's fill changed")
+        #expect(path.contains { abs($0 - first) < abs($0 - last) && abs($0 - first) > 0.001 },
+                "it eases from \(first) to \(last): \(path)")
+    }
 
     /// A lightness difference a reader would see.
     static let visible = 0.03
@@ -278,6 +322,14 @@ struct ThreadMotionTests {
         #expect(recording.inBetween.isEmpty, "\(recording.inBetween.count) frames between the stale queue and the caught-up one")
     }
 
+    /// The control: on screen, the same messages join the stack over frames.
+    @Test(.timingSensitive) func theSameQueueChangeOnScreenAnimates() async throws {
+        let shown = MotionThread(Self.queueSnapshot(Self.queued, revision: 1))
+        defer { shown.close() }
+        try await shown.waitUntilReady()
+        let onScreen = await MotionProbe.record(shown.window) { shown.serve(Self.grownQueue) }
+        #expect(!onScreen.inBetween.isEmpty)
+    }
 
 
     // MARK: Composer
@@ -378,6 +430,30 @@ struct ThreadComponentMotionTests {
     }
 
 
+    /// Thinking's chevron turns to point down as it opens; under Reduce Motion nothing turns,
+    /// and its two positions cross-fade. A fade only ever draws between its two ends: no pixel
+    /// on the way is darker or lighter than both.
+    @Test(arguments: [false, true]) func theChevronTurnsUnlessReduceMotion(reduceMotion: Bool) async throws {
+        let toggle = Toggle()
+        let window = OffscreenWindow(size: CGSize(width: 440, height: 160), dark: false,
+                                     Thinking(toggle: toggle).environment(\._accessibilityReduceMotion, reduceMotion))
+        defer { window.close() }
+        // Around the chevron, above the thinking text.
+        let chevron = CGRect(x: 16, y: 18, width: 18, height: 18)
+        try await atRest(window)
+
+        let recording = await MotionProbe.record(window, region: chevron) {
+            withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) { toggle.on = true }
+        }
+
+        #expect(!recording.inBetween.isEmpty, "the chevron changes over frames")
+        let outside = recording.inBetween.map { $0.pixelsOutside(recording.before, recording.settled) }
+        if reduceMotion {
+            #expect(outside.allSatisfy { $0 == 0 }, "it only fades: \(outside) pixels past both ends")
+        } else {
+            #expect(outside.contains { $0 > 0 }, "it turns through positions neither end has")
+        }
+    }
 }
 
 // MARK: Harness

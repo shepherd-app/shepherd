@@ -44,4 +44,9 @@ struct ComposerReturnKeyTests {
         #expect(action == press.expected, "\(press.name)")
     }
 
+    /// Only a line break touches the draft: it never sends, chooses, or leaves the field.
+    @Test func onlyAPlainReturnSends() {
+        let sends = Self.table.filter { if case .send = $0.expected { true } else { false } }
+        #expect(sends.allSatisfy { $0.modifiers.isDisjoint(with: [.shift, .option]) && !$0.menuOpen && !$0.composing })
+    }
 }

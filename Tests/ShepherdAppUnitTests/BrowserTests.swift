@@ -156,6 +156,11 @@ struct BrowserTests {
         #expect(Set(log.lines.map(\.id)).count == log.lines.count)
     }
 
+    @MainActor @Test func anErrorLineDrawsAsAWarningRow() {
+        let log = BrowserConsoleLog()
+        log.append(.error, "boom", at: Date(timeIntervalSince1970: 0))
+        #expect(log.lines.map(\.level) == [.warning])
+    }
 
 
     // MARK: Popover

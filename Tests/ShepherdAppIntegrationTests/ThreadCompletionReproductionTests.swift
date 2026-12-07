@@ -203,6 +203,15 @@ struct ThreadCompletionReproductionTests {
         withExtendedLifetime(children) {}
     }
 
+    @Test(arguments: [CGSize(width: 900, height: 600), CGSize(width: 2000, height: 870)])
+    func openingALargeFinishedThreadPaintsItsHistory(size: CGSize) async throws {
+        let host = Flow.FlowHost(turns: 80, mix: .giant)
+        let deck = Flow.Deck(host: host, size: size, native: false)
+        defer { deck.close() }
+        deck.model.tray = true
+        try await eventuallyOnMain("history loaded and painted") { deck.store.ready && !deck.store.rows.isEmpty }
+        #expect(deck.store.rows.count > 0, "the giant finished thread kept its history")
+    }
 
     private func capture(_ deck: Flow.Deck, image: CGImage? = nil, to path: URL, placement: Bool = false) throws -> CGImage {
         let bitmap = NSBitmapImageRep(cgImage: try image ?? ThreadWindowCapture.image(deck.window.window))

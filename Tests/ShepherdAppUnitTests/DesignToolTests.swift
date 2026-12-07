@@ -459,6 +459,13 @@ struct DesignToolTests {
         #expect(screen.pins.map(\.number) == [1, 2])
     }
 
+    @Test func cardsForARepeatedCommentKeepItsLaterCopy() {
+        let first = DesignComment(number: 1, board: Self.path("A.dc.html"), tid: 12, path: [1, 0, 2], text: "Old", createdAt: 0)
+        var later = first
+        later.text = "New"
+        let cards = DesignScreenModel.cards([first, later], now: Date(timeIntervalSince1970: 0))
+        #expect(cards.count == 1 && cards[first.id]?.text == "New")
+    }
 
 
     // MARK: The sidebar
