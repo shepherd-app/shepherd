@@ -12,9 +12,13 @@ struct ProjectRuntimeTests {
         let host: ScratchServer
         let agents = Locked<[AgentID: PiAgent]>([:])
         let heldWorkerPreparation = Locked<(() -> Void)?>(nil)
+        /// `host` and `pi`: an existing server, and the command line and environment its agents' pi starts with in place of
+        /// the stub's (a real engine's, `EngineThreadTests`).
         init(dir: URL? = nil, projectsEnabled: Bool = true, holdWorkerPreparation: Bool = false,
-             modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels }) throws {
-            host = try ScratchServer(dir: dir, modelCatalog: modelCatalog)
+             modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels },
+             host existing: ScratchServer? = nil,
+             pi: (@Sendable (ProjectRuntimeLaunch) throws -> (command: [String], env: [String: String]))? = nil) throws {
+            host = try existing ?? ScratchServer(dir: dir, modelCatalog: modelCatalog)
             host.server.setProjectsEnabled(projectsEnabled)
             let host = host, agents = agents, preparation = heldWorkerPreparation
             host.server.onProjectRuntimeLaunch = { launch, done in
@@ -28,11 +32,11 @@ struct ProjectRuntimeTests {
                                           paneID: pane.id, coordinatorFor: launch.coordinator ? launch.projectID : nil)
                         if existing == nil { try await host.server.addAgent(agent, withTab: tab) }
                         let log = host.dir.appendingPathComponent("\(agent.id).log")
-                        let session = try await host.server.createSession(params: .init(cwd: launch.cwd, command: StubPi.command,
-                            env: ["STUB_PI_LOG": log.path, "SHEPHERD_AGENT_ID": agent.id.rawValue,
-                                  "STUB_PI_SESSION_ID": agent.id.rawValue,
+                        let line = try pi?(launch) ?? (command: StubPi.command, env: ["STUB_PI_LOG": log.path, "STUB_PI_SESSION_ID": agent.id.rawValue])
+                        let session = try await host.server.createSession(params: .init(cwd: launch.cwd, command: line.command,
+                            env: line.env.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue,
                                   "SHEPHERD_SOCKET": host.socketPath,
-                                  "SHEPHERD_PROJECT_CONTEXT": "{\"projectID\":\"\(launch.projectID)\"}"], runtime: .rpc))
+                                  "SHEPHERD_PROJECT_CONTEXT": "{\"projectID\":\"\(launch.projectID)\"}"]) { _, rig in rig }, runtime: .rpc))
                         try await host.server.updatePaneSession(tabID: tab.id, paneID: pane.id, sessionID: session.id)
                         agents.withValue { $0[agent.id] = PiAgent(host: host, agent: agent, sessionID: session.id, log: log) }
                         if holdWorkerPreparation && !launch.coordinator {
