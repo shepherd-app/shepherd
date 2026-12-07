@@ -3,7 +3,7 @@
 // the server it was issued for; c06c149bb: sign-in only over https or to this Mac) and lost its tests when pi took sign-in
 // over (2b7280c00). pi's credential store is keyed by Shepherd's engine patch (`storeKeys`, scripts/pi-engine-patches), so a
 // change there or in pi that hands a token on fails here.
-// Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/pi-mcp-sign-in-trust.test.mjs
+// Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/pi-mcp-sign-in-trust.pi.test.mjs
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";

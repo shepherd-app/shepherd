@@ -6,6 +6,7 @@ extension ProjectSettingsFidelityPreviewTests {
     enum Surface: String, CaseIterable, Sendable {
         case spacesWithoutASecondHost
         case spacesLinkedOnTwoHostsWithOneSpaceID
+        case spacesRunnableOnAnotherMacWithTheSameRepository
         case spacesInTheNarrowestColumnWithLongNames
     }
 
@@ -15,6 +16,7 @@ extension ProjectSettingsFidelityPreviewTests {
         switch surface {
         case .spacesWithoutASecondHost: try await spacesWithoutASecondHost()
         case .spacesLinkedOnTwoHostsWithOneSpaceID: try await spacesLinkedOnTwoHostsWithOneSpaceID()
+        case .spacesRunnableOnAnotherMacWithTheSameRepository: try await spacesRunnableOnAnotherMacWithTheSameRepository()
         case .spacesInTheNarrowestColumnWithLongNames: try await spacesInTheNarrowestColumnWithLongNames()
         }
     }

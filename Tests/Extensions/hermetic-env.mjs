@@ -14,7 +14,7 @@ export const runnerControls = [
   "PI_TEST_KEEP_FIXTURES",       // "1" keeps each withPi temp directory for inspection (fixtures/pi-rpc-harness.mjs)
   "SHEPHERD_TEST_PI_LAUNCHER",   // the real Shepherd launcher to run pi through (EngineSmokeTests; cli-subprocess*.test.mjs)
   "SHEPHERD_TEST_PI_HOME",       // the home that launcher installed (EngineSmokeTests; cli-subprocess*.test.mjs)
-  "SHEPHERD_TEST_SPECKIT_PYTHON", // a Python with upstream specify-cli; unset skips the upstream case (cli-subprocess.test.mjs)
+  "SHEPHERD_TEST_SPECKIT_PYTHON", // a Python with upstream specify-cli; unset skips the upstream case (cli-subprocess.pi.test.mjs)
 ];
 // (PI_SMOKE_MODEL and PI_SMOKE_SINGLE belong to native-children.smoke.mjs, which is not a test file and does not import this.)
 

@@ -154,7 +154,7 @@ struct ProjectTaskLifecycleTests {
     }
 
     /// A skill the coordinator names ("$b-mode") reaches the worker's pi as written, on the assignment and its follow-up;
-    /// the worker's status extension loads it there (Tests/Extensions/multiple-skills.test.mjs). Its input handler rewrites
+    /// the worker's status extension loads it there (Tests/Extensions/multiple-skills.pi.test.mjs). Its input handler rewrites
     /// the message pi keeps (the stub does too), and the task still settles: the host binds the rewritten message to its send.
     @Test func aSkillReferenceReachesTheWorkerAsWritten() async throws {
         let rig = try Rig(); defer { rig.stop() }

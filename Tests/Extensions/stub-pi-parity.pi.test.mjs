@@ -5,7 +5,7 @@
 // #1045 ($skill in a dispatched prompt) and #1056 (the status extension rewrote "$b-mode …", the message bound to no send and
 // the task never settled). When the stub and pi disagree here, the stub's tests prove nothing about pi; fix the stub.
 // Real pi runs as Shepherd's agents do: with the status extension, whose input handler rewrites a "$skill" it knows.
-// Run: PI_PACKAGE_DIR=/path/to/pi/package node --test Tests/Extensions/stub-pi-parity.test.mjs
+// Run: PI_PACKAGE_DIR=/path/to/pi/package node --test Tests/Extensions/stub-pi-parity.pi.test.mjs
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";

@@ -1342,7 +1342,7 @@ enum ActivityThreads {
     }
 
     /// An agent asked to look at a page: it searches for the browser, which loads all 13 tools (the answer is what pi and the status
-    /// extension write, `Tests/Extensions/defer-tools.test.mjs`), opens the page and reads it.
+    /// extension write, `Tests/Extensions/defer-tools.pi.test.mjs`), opens the page and reads it.
     static var deferred: NativeThreadSnapshot {
         let t0 = now - 5 * 60_000
         let loaded = "Loaded 13 tools. They are available from your next call:\n"

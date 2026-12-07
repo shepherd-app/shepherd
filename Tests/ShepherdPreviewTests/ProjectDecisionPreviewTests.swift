@@ -10,7 +10,7 @@ import ShepherdTestSupport
 /// closes one through real `projectRuntime` requests (`owner_call` in stub-pi.py), so the dock holds an open card with its
 /// recommendation and a closed one saying why. The words are the fixture author's.
 extension LogicalProjectPreviewTests {
-    @Test func decisionCardsOpenAndClosed() async throws {
+    func decisionCardsOpenAndClosed() async throws {
         try StubPi.installAsEngine()
         let (world, projects) = try await world(projects: [("Sample App", "Build a shared reading list for a small team")])
         defer { world.stop() }

@@ -10,7 +10,7 @@ import ShepherdTestSupport
 /// now falls back to), and Steer now, which stops pi as Stop does and sends the message at once as
 /// the next turn (`RPCThreadState+Interrupt`).
 /// Against the stub's model of pi 1.0.0 (see `stub-pi.py`, and `Tests/Extensions/
-/// steer-interrupt.test.mjs` for the real thing): a "tools:N" run makes N tool calls, each waiting
+/// steer-interrupt.pi.test.mjs` for the real thing): a "tools:N" run makes N tool calls, each waiting
 /// for `finishTool(k)`; an abort fails the running call and ends the run, its answer coming after
 /// `agent_settled`, as pi's does.
 @Suite("Steer now", .integrationTimeLimit)

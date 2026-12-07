@@ -10,7 +10,7 @@ import ShepherdTestSupport
 /// written to the file its pi reads on every request, changed through the thread's own request,
 /// and shown in its snapshot. The stub pi logs what that file holds when it starts and before each
 /// prompt, which is what the real extension reads before each model call (the node test
-/// `Tests/Extensions/service-tier.test.mjs` runs real pi on that file).
+/// `Tests/Extensions/service-tier.pi.test.mjs` runs real pi on that file).
 @Suite("Service tier", .integrationTimeLimit)
 struct ServiceTierTests {
     static let openAI = #"{"provider":"openai","id":"gpt-6-luna","api":"openai-responses"}"#

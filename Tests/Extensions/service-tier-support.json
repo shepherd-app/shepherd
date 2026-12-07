@@ -1,5 +1,5 @@
 {
-  "comment": "Which models offer a service tier, and what a request carries for Fast. Read by ServiceTierSupportTests (Swift) and service-tier.test.mjs (Extensions/shepherd-service-tier.ts): both implementations must agree with every row.",
+  "comment": "Which models offer a service tier, and what a request carries for Fast. Read by ServiceTierSupportTests (Swift) and service-tier.pi.test.mjs (Extensions/shepherd-service-tier.ts): both implementations must agree with every row.",
   "rows": [
     { "provider": "openai", "api": "openai-responses", "id": "gpt-5.5", "tiers": ["standard", "fast"], "fast": "priority", "why": "OpenAI Responses" },
     { "provider": "openai", "api": "openai-responses", "id": "gpt-6-luna", "tiers": ["standard", "fast"], "fast": "priority" },

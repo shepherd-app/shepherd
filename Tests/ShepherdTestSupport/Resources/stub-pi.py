@@ -32,7 +32,7 @@
            pause ends it as pi ends a stopped request: toolcall_end with the arguments parsed so
            far, an `aborted` message_end that still carries the call, no tool_execution_start,
            then agent_end and agent_settled. Its events are the shapes pi 1.0.0 sends
-           (Tests/Extensions/tool-call-stream.test.mjs pins them against the real thing).
+           (Tests/Extensions/tool-call-stream.pi.test.mjs pins them against the real thing).
   "browser-peer <agentID> <socket>" the browser extension's registration, from this process and
            from a process it starts (as an agent's bash tool would), in one turn: this process says
            helloBrowser as <agentID> on <socket> and asks for a reload (the server's reply line goes

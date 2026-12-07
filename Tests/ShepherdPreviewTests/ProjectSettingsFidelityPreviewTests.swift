@@ -171,7 +171,7 @@ struct ProjectSettingsFidelityPreviewTests {
 
     /// Any connected host, and demo-mac has a checkout of the linked Space's repository: the row says both Macs run it, and the Hosts
     /// note names demo-mac. (`normal` is the other case: demo-mac lists no such checkout, and the note says threads stay here.)
-    @Test func spacesRunnableOnAnotherMacWithTheSameRepository() async throws {
+    func spacesRunnableOnAnotherMacWithTheSameRepository() async throws {
         let world = try PreviewWorkspace()
         world.settings.projectsEnabled = true  // Projects is an opt-in experiment
         defer { world.stop() }

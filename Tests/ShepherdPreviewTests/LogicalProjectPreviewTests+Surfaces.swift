@@ -19,6 +19,7 @@ extension LogicalProjectPreviewTests {
         case settingsWithNothingInThem
         case deleteConfirmationSaysTheFilesStay
         case projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff
+        case decisionCardsOpenAndClosed
     }
 
     @Test(arguments: Surface.allCases)
@@ -40,6 +41,7 @@ extension LogicalProjectPreviewTests {
         case .settingsWithNothingInThem: try await settingsWithNothingInThem()
         case .deleteConfirmationSaysTheFilesStay: try await deleteConfirmationSaysTheFilesStay()
         case .projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff: try await projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff()
+        case .decisionCardsOpenAndClosed: try await decisionCardsOpenAndClosed()
         }
     }
 }

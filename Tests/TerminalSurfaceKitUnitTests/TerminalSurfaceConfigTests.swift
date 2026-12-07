@@ -57,6 +57,14 @@ struct TerminalSurfaceConfigTests {
         #expect(TerminalSurfaceModel().session.suppressesPixelOnlyResizes)
     }
 
+    /// Splits are gone, but these chords were the app's for years: a focused terminal must still not take them.
+    @Test func theFormerSplitChordsStayUnboundSoATerminalNeverSwallowsThem() {
+        let bound = unbinds(TerminalSurfaceModel())
+        for chord in ["shift+cmd+d", "alt+cmd+right", "alt+cmd+left"] {
+            #expect(bound.contains(chord), "a focused terminal would swallow \(chord)")
+        }
+    }
+
     /// Ghostty keeps copy and paste; the app never takes them.
     @Test func copyAndPasteStayWithTheTerminal() {
         let bound = unbinds(TerminalSurfaceModel())
