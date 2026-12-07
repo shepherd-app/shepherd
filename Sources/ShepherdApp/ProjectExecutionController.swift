@@ -2,6 +2,7 @@ import Foundation
 import ShepherdCore
 import ShepherdSessions
 import ShepherdProtocol
+import ShepherdRemote
 
 /// Executor-only ordinary worker creation. No owner placement, hidden Space or caller path.
 @MainActor
@@ -29,7 +30,7 @@ final class ProjectExecutionController {
             agent.spaceID == space.id, agent.effectivePiSessionID == previous.sessionID,
             let tab = state.tabs.first(where: { $0.id == agent.tabID }),
             let pane = tab.layout.leaves.first(where: { $0.id == agent.paneID }),
-            (pane.cwd as NSString).expandingTildeInPath == (space.path as NSString).expandingTildeInPath else {
+            (pane.cwd as NSString).expandingTildeInPath == ((agent.worktreePath ?? space.path) as NSString).expandingTildeInPath else {
                 throw AgentStartFailure(message: "The original worker or conversation identity is no longer available.")
             }
             if let session = pane.sessionID, await server.sessionInfo(sessionID: session)?.isAlive == true {
@@ -38,12 +39,44 @@ final class ProjectExecutionController {
             try await hosting.restartAgent(agent, tab, pane, entry)
             return agent.id
         }
-        return try await hosting.startAgent(NewAgentConfig(spaceID: space.id, workingDirectory: space.path,
-                                                          reservedAgentID: assignment.reservedWorkerID,
-                                                          model: assignment.model,
-                                                          thinking: assignment.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
-                                                          initialPrompt: nil,
-                                                          initialName: assignment.title))
+        var config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path,
+                                    reservedAgentID: assignment.reservedWorkerID,
+                                    model: assignment.model,
+                                    thinking: assignment.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
+                                    initialPrompt: nil,
+                                    initialName: assignment.title)
+        // A placed task gets its own worktree from the Space's base, never the checkout someone may be working in on
+        // this Mac, nor one another task writes. It stays with the worker thread, for its follow-ups, like any worktree thread's.
+        let worktree = try await Self.makeWorktree(space: space, title: assignment.title, operationID: assignment.key.operationID,
+                                                   fetchFirst: hosting.settings.worktreeFetchBeforeCreate)
+        if let worktree {
+            config.workingDirectory = worktree.path
+            config.worktreeBranch = worktree.branch
+            config.worktreeBase = worktree.base
+            config.worktreePath = worktree.path
+        }
+        do { return try await hosting.startAgent(config) } catch {
+            // Nothing ran there yet.
+            if let worktree {
+                let repo = space.path
+                await Task.detached { try? GitWorktree.remove(repo: repo, branch: worktree.branch, worktree: worktree.path) }.value
+            }
+            throw error
+        }
+    }
+
+    /// A new `project/<title>-<operation>` worktree of `space`'s repository from its base, as an automation run's: the Space's
+    /// `worktreeBase`, else origin's default branch, fetched first when Settings ▸ Worktrees says so. Nil for a folder outside git.
+    nonisolated static func makeWorktree(space: Space, title: String, operationID: UUID,
+                                         fetchFirst: Bool) async throws -> (path: String, branch: String, base: String)? {
+        let repo = (space.path as NSString).expandingTildeInPath, projectBase = space.worktreeBase
+        let slug = String(SkillsText.slug(title).prefix(40)).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let branch = "project/\(slug.isEmpty ? "task" : slug)-\(operationID.uuidString.lowercased().prefix(6))"
+        return try await Task.detached {
+            guard (try? GitWorktree.primaryCheckout(at: repo)) != nil else { return nil }
+            let resolution = GitWorktree.resolveBase(repo: repo, mode: .fresh, fetchFirst: fetchFirst, projectBase: projectBase)
+            return (try GitWorktree.add(repo: repo, branch: branch, from: resolution.startPoint), branch, resolution.display)
+        }.value
     }
 
     /// Serves executions placed on this executor (`onProjectExecutionLaunch`).

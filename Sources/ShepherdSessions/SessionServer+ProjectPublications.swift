@@ -80,7 +80,8 @@ extension SessionServer {
                 }
                 return retained
             }
-            let bytes = try ProjectPublicationFiles.source(path, cwd: authority.cwd, protected: captured.2)
+            let bytes = try ProjectPublicationFiles.source(path, cwd: authority.cwd, protected: captured.2,
+                worktrees: ShepherdPaths.supportDirectory().appendingPathComponent("worktrees").path)
             let receipt = ProjectArtifactReceipt(id: id, key: scope.key, taskID: authority.taskID, workerAgentID: worker,
                 sessionID: scope.sessionID, generation: scope.generation, artifactName: name, size: Int64(bytes.count),
                 sha256: ProjectPublicationFiles.hash(bytes), sourceIdentity: identity)

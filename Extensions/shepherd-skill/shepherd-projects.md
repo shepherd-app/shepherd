@@ -17,6 +17,8 @@ has `project_read`, `project_assign`, `project_follow_up`, `project_resolve` and
 The coordinator forwards the person's conversation images to a worker by id (`project_read` lists them as `attachments`):
 `project_assign` and `project_follow_up` take up to four, and the worker's turn receives them as images. A worker on
 another Mac, or one whose model takes no image input, is refused rather than sent the text alone.
+A worker on another Mac starts in a worktree of its own (`project/<title>-<id>`, from the space's base), never in the
+space's checkout; it stays with the worker thread for follow-ups.
 
 ## Worktrees
 

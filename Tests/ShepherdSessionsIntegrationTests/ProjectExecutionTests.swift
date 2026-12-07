@@ -101,6 +101,47 @@ struct ProjectExecutionTests {
         }
     }
 
+    /// A placed task that settles normally reads as settled on its owner with no error, as a local task does, even from an
+    /// executor of an older build, which words every settle ("success was not inferred").
+    @Test func aNormalRemoteSettleRecordsNoError() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        var assignment = try await rig.assignment("tools:0")
+        guard case .project(let project) = try await rig.owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
+        assignment.key.ownerID = project.ownerID
+        let host = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
+        let space = try #require(rig.host.server.state.spaces.first { $0.id == assignment.executorSpaceID })
+        let assigned = assignment
+        _ = try await rig.owner.server.updateRuntimeProject(project.id) { owner in
+            owner.settings.allowedHosts = [host]
+            owner.linkedSpaces = [.init(spaceID: space.id, linkedAt: 0, host: host)]
+            var task = ProjectTask(id: assigned.taskID, operationID: assigned.key.operationID, workerAgentID: assigned.reservedWorkerID,
+                spaceID: space.id, title: assigned.title, prompt: assigned.prompt, phase: .running, host: host)
+            task.executionAssignment = assigned
+            owner.tasks = [task]
+        }
+        rig.owner.server.setProjectExecutionSpaces([host: [space]])
+        rig.owner.server.onProjectRuntimeLaunch = { _, done in done(.failure(WireError("No owner model turn expected"))) }
+        let client = try await rig.remote.typed(); defer { client.disconnect() }
+        // The owner hears of the settle in an older executor's words.
+        rig.owner.server.onProjectPlacement = { _, request, completion in
+            Task {
+                do {
+                    var result = try await client.projectExecution(request)
+                    if result.receipt.phase == .settled { result.receipt.outcome = SessionServer.legacySettledOutcome }
+                    completion(.success(result))
+                } catch { completion(.failure(error)) }
+            }
+        }
+        _ = try await rig.owner.server.projectRuntime(project.id, expectedRevision: rig.owner.server.state.projects[0].revision, request: .resume)
+        try await eventually("executor settled") { rig.receipt(assigned)?.phase == .settled }
+        #expect(rig.receipt(assigned)?.outcome == nil, "a normal settle is no error on the executor")
+        func task() -> ProjectTask? { rig.owner.server.state.projects.first?.tasks.first }
+        rig.owner.server.reconcileProjectExecutions(host: host)
+        try await eventually("owner settled") { task()?.phase == .settled }
+        #expect(task()?.executionReceipt?.outcome == SessionServer.legacySettledOutcome)
+        #expect(task()?.error == nil)
+    }
+
     @Test func pausedNativeQuestionSurvivesItsOldDeadlineAndExplicitResumeHasANewBound() async throws {
         let rig = try Rig(); defer { rig.stop() }
         try await rig.host.server.enqueue { rig.host.server.executionDuration = 2 }

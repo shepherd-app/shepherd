@@ -174,6 +174,7 @@ struct ProjectChildrenTests {
 
     @Test func executorWorkerHelpersShareItsDeadlineAndPeersStayRefused() async throws {
         let rig = try ProjectExecutionTests.Rig(); defer { rig.stop() }
+        try await rig.host.server.enqueue { rig.host.server.executionDuration = 600 }
         let assignment = try await rig.assignment("tools:1")
         let owner = try await rig.remote.typed()
         _ = try await owner.projectExecution(.execute(assignment))
@@ -187,7 +188,7 @@ struct ProjectChildrenTests {
                                        userTimestamp: (snapshot.messages + snapshot.provisional).last { $0.role == "user" }?.timestamp))
         guard case .childScope(101, scope, let deadline?) = try controller.readReply() else { throw WireError("Executor helpers got no deadline") }
         let receipt = try #require(rig.receipt(assignment))
-        let duration = try await rig.host.server.enqueue { rig.host.server.executionDuration }
+        let duration = try #require(try await rig.host.server.enqueue { rig.host.server.executionDuration })
         #expect(deadline == (receipt.admittedAt + duration) * 1000, "Helpers stop at the assignment's own deadline")
         try expectPeersRefused(pi, via: controller)
         pi.finishTool(1)

@@ -196,6 +196,9 @@ extension SessionServer {
         } }
     }
 
+    /// What an executor of an older build records on every normal settle.
+    static let legacySettledOutcome = "Native turn settled; success was not inferred."
+
     private func applyProjectExecution(_ receipt: ProjectExecutionReceipt, task: ProjectTask) {
         guard let assignment = task.executionAssignment, receipt.key == assignment.key,
               receipt.assignment == assignment || (receipt.assignment == nil && receipt.phase == .cancelled),
@@ -211,7 +214,8 @@ extension SessionServer {
             p.tasks[i].executionReceipt = receipt
             p.tasks[i].workerSessionID = receipt.sessionID
             p.tasks[i].question = receipt.phase == .waiting ? receipt.question : nil
-            p.tasks[i].error = receipt.outcome
+            // A normal settle is no error, as a local task's isn't; an executor before this said so in words.
+            p.tasks[i].error = receipt.phase == .settled && receipt.outcome == Self.legacySettledOutcome ? nil : receipt.outcome
             p.tasks[i].revision += 1
             switch receipt.phase {
             case .reserved, .sendReserved: p.tasks[i].phase = .reserved

@@ -1016,7 +1016,10 @@ public final class SessionServer: @unchecked Sendable {
     var executionUnconfirmedStops: Set<ProjectExecutionKey> = []
     var executionConsumed: [AgentID: UUID] = [:]
     var executionSaves: [() -> Void] = []
-    var executionDuration: TimeInterval = 600
+    /// A placed task's wall-clock bound. None, as a local task has none: the worker thread's stall watchdog
+    /// (`RPCThreadState.stallBound`) ends a run that stops making progress, and the owner can pause or cancel it.
+    /// Tests set one to exercise expiry.
+    var executionDuration: TimeInterval?
     var executionCapacity = ProjectExecutionReceipt.maximumCount
     let socketPath: String
     /// The support folder the extension socket is in: where the local socket and token go.
@@ -6309,9 +6312,11 @@ public final class SessionServer: @unchecked Sendable {
             }
             projectChildAdmitted.insert(scope)
             projectChildDrained.remove(scope)
-            // An executor's assignment is bounded; its controller stops the helpers at the same deadline if the host can't.
-            let deadline = store.state.projectExecutions.first(where: { $0.key == scope.key }).map {
-                (($0.childScopeResumedAt ?? $0.admittedAt) + executionDuration) * 1000
+            // A bounded executor assignment's controller stops the helpers at the same deadline if the host can't.
+            let deadline = executionDuration.flatMap { duration in
+                store.state.projectExecutions.first(where: { $0.key == scope.key }).map {
+                    (($0.childScopeResumedAt ?? $0.admittedAt) + duration) * 1000
+                }
             }
             reply(.childScope(id: id, scope: scope, deadline: deadline), to: client)
         case .stopBashProcesses(let agentID, let scope):
