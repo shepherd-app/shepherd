@@ -41,7 +41,7 @@ struct ProjectExecutorContextTests {
             rig.host.server.resumeProjectReplies()
         }
         switch try await reply.value {
-        case .projectRuntime(_, let context, _, _):
+        case .projectRuntime(_, let context, _, _, _):
             #expect(change != "restore")
             #expect(context.id == assignment.key.projectID)
             #expect(Project.briefMemory(context.memory).contains("Private whole owner fact"))

@@ -243,6 +243,14 @@ extension SessionServer {
                 p.messages.append(message)
                 if !p.paused, p.coordinatorAgentID == nil { p.coordinatorAgentID = AgentID() }
             case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let attachments):
+                // A coordinator links another Mac's Space the way it links an owner-local one (`canRequestSpaceLinks`), and the way
+                // Run on another host does: only the exact (host, Space) pair that host's live inventory lists. Placement still checks
+                // the host policy below, so a refused assignment leaves no link behind.
+                if let host, host != .local, coordinator != nil, p.settings.canRequestSpaceLinks,
+                   !p.linkedSpaces.contains(where: { $0.spaceID == space && $0.destination == host }),
+                   self.projectExecutionSpaces[host]?.contains(where: { $0.id == space && !$0.hidden }) == true {
+                    p.linkedSpaces.append(.init(spaceID: space, provenance: .project, linkedAt: Date().timeIntervalSince1970 * 1000, host: host))
+                }
                 try self.validateProjectPlacement(p, host: host ?? .local, spaceID: space)
                 var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
                                        model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))

@@ -253,6 +253,7 @@ test('real extension tools use correlated owner requests and refresh memory each
 test('coordinator results scope snapshots without losing native evidence, human proof or discovery', { timeout: 60000 }, async t => {
   const dir = await mkdtemp('/tmp/pcb-'), saved = { ...process.env }, tools = new Map(), replies = [], disconnectedOperations = [];
   const remote = { remote: { hostID: 'owner-host-id', bindingID: 'owner-immutable-binding' } };
+  const older = { remote: { hostID: 'older-host-id', bindingID: 'older-binding' } }, away = { remote: { hostID: 'away-host-id', bindingID: 'away-binding' } };
   const nativeText = 'Native evidence, not verified success. '.repeat(110);
   const source = (kind, operationID) => ({ kind, taskID: 'task-0', operationID, workerAgentID: 'worker-0', sessionID: 'session-0', generation: 'native-generation', dialogID: 'native-dialog' });
   const human = { id: 'actual-human-reply', text: 'Choose Staging for this question.', phase: 'delivered', humanSubmitted: true };
@@ -261,7 +262,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
   const project = { id: 'project', ownerID: 'owner', coordinatorAgentID: 'coordinator', revision: 48, paused: false, interruptPending: false,
     goal: 'Bounded work', settings: { instructions: 'Keep native authority', threadModel: 'provider/model-0', allowedHosts: [remote] },
     memory: [{ id: 'fact', text: 'A sourced fact', source: 'Task task-1' }],
-    linkedSpaces: [{ spaceID: 'space', host: remote, provenance: 'project' }, { spaceID: 'local-space', provenance: 'project' }],
+    linkedSpaces: [{ spaceID: 'space', host: remote, provenance: 'project' }, { spaceID: 'local-space', provenance: 'project' }, { spaceID: 'away-space', host: away, provenance: 'user' }],
     tasks: phases.map((phase, i) => ({ id: `task-${i}`, operationID: `operation-${i}`, previousOperations: [`prior-${i}`], resolutionOperations: [`resolution-${i}`],
       workerAgentID: `worker-${i}`, workerSessionID: `session-${i}`, nativeDeliveryID: `delivery-${i}`, revision: i + 1, spaceID: 'space', host: remote,
       title: `Work ${i}`, prompt: 'Bounded assignment. '.repeat(400), model: 'provider/model-0', thinking: 'high', phase,
@@ -275,6 +276,9 @@ test('coordinator results scope snapshots without losing native evidence, human 
   const models = Array.from({ length: 1200 }, (_, i) => `provider-${i % 20}/model-${i}-long-valid-catalogue-identifier`);
   const spaces = [{ id: 'local-space', name: 'Owner Space', path: '/owner/path/not-executor-path' },
     { id: 'unlinked-space', name: 'Available Space', path: '/owner/available' }];
+  // The owner's connected Macs as it reports them: one that runs Project threads, one too old to.
+  const hosts = [{ reference: remote, name: 'studio', spaces: [{ id: 'space', name: 'acme-web', path: '/Users/dev/acme-web', repoKey: 'github.com/acme/web' },
+    { id: 'studio-docs', name: 'docs', path: '/Users/dev/docs' }] }, { reference: older, name: 'older-mac' }];
   const stored = JSON.stringify(project);
   const finalBytes = Buffer.from('Complete final response, not a success claim.\n'.repeat(200));
   const digest = createHash('sha256').update(finalBytes).digest('hex');
@@ -317,7 +321,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
       if (action.proposeSpace) copy.spaceProposals = [{ id: 'native-proposal', operationID: action.proposeSpace.operationID, phase: 'pending', spaceID: 'space', revision: 1 }];
       if (action.remember) copy.memory.push({ id: action.remember.operationID, text: 'New sourced fact', source: 'Task task-0' });
       replies.push({ ...copy, linkedSpaceDetails: spaces, availableModels: models });
-      socket.end(JSON.stringify({ type: 'projectRuntime', id: request.id, project: copy, spaces, models }) + '\n');
+      socket.end(JSON.stringify({ type: 'projectRuntime', id: request.id, project: copy, spaces, models, hosts }) + '\n');
     });
   });
   await new Promise(resolve => server.listen(dir + '/s', resolve));
@@ -339,6 +343,12 @@ test('coordinator results scope snapshots without losing native evidence, human 
     assert.equal(read.revision, 48);
     assert.deepEqual(read.linkedSpaces, project.linkedSpaces);
     assert.deepEqual(read.linkedSpaceDetails, [spaces[0]], 'discovery never mislabels an unlinked Space');
+    assert.deepEqual(read.hosts, [
+      { host: remote, name: 'studio', connected: true, spaces: [{ id: 'space', name: 'acme-web', path: '/Users/dev/acme-web', repoKey: 'github.com/acme/web', linked: true },
+        { id: 'studio-docs', name: 'docs', path: '/Users/dev/docs', linked: false }] },
+      { host: older, name: 'older-mac', connected: true, spaces: [], note: "This Mac's Shepherd cannot run Project threads; update it there." },
+      { host: away, connected: false, linkedSpaceIDs: ['away-space'] },
+    ], 'other Macs carry the exact owner references, their own Spaces, and whether they are reachable');
     const { data: spaceList } = await run('project_list_spaces');
     assert.deepEqual(spaceList.spaces, spaces.map((space, index) => ({ ...space, linked: index === 0 })));
     assert.equal(spaceList.tasks, undefined);
