@@ -146,15 +146,22 @@ final class ProjectCoordinatorController {
             try await hosting.restartAgent(existing, tab, pane, nil)
             return existing.id
         }
-        return try await hosting.startAgent(NewAgentConfig(spaceID: request.spaceID, workingDirectory: request.cwd,
-                                                     reservedAgentID: request.agentID,
-                                                     coordinatorFor: request.coordinator ? request.projectID : nil,
-                                                     // The coordinator's own choice for a task, else the owner's default model and
-                                                     // level, as every other thread starts on; pi left to itself picks its own fallback.
-                                                     model: request.model ?? hosting.settings.defaultModel(piHome: server.pi.home),
-                                                     thinking: request.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
-                                                     initialPrompt: nil,
-                                                     initialName: request.name))
+        let config = NewAgentConfig(spaceID: request.spaceID, workingDirectory: request.cwd,
+                                    reservedAgentID: request.agentID,
+                                    coordinatorFor: request.coordinator ? request.projectID : nil,
+                                    // The coordinator's own choice for a task, else the owner's default model and
+                                    // level, as every other thread starts on; pi left to itself picks its own fallback.
+                                    model: request.model ?? hosting.settings.defaultModel(piHome: server.pi.home),
+                                    thinking: request.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
+                                    initialPrompt: nil,
+                                    initialName: request.name)
+        // A task's new worker starts as a task placed on another Mac does: in its own worktree of the Space, never in the
+        // Space's checkout, which the person and the Project's other workers share.
+        guard !request.coordinator, let task = project.tasks.first(where: { $0.workerAgentID == request.agentID }),
+              let space = state.spaces.first(where: { $0.id == request.spaceID }) else {
+            return try await hosting.startAgent(config)
+        }
+        return try await ProjectExecutionController.startWorker(hosting, config, space: space, title: request.name, operationID: task.operationID)
     }
 }
 
@@ -251,6 +258,11 @@ extension RemoteHostStore {
                 if case .execute(let assignment) = request,
                    !connection.state.spaces.contains(where: { $0.id == assignment.executorSpaceID && !$0.hidden }) {
                     throw AgentStartFailure(message: "Project placement was revoked or its executor Space is unavailable.")
+                }
+                // An older build would run the task in the Space's own checkout there. Refused before anything is sent.
+                if case .execute = request, !client.capabilities.contains(RemoteProtocol.projectWorktreesCapability) {
+                    throw LogicalProjectsError(SessionServer.executorOutdatedCode, "\(connection.config.name) runs an older Shepherd that would run "
+                        + "this task in the Space's own checkout instead of a worktree. Update Shepherd on \(connection.config.name), then assign the task again.")
                 }
                 return try await client.projectExecution(request)
             },

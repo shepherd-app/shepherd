@@ -39,16 +39,23 @@ final class ProjectExecutionController {
             try await hosting.restartAgent(agent, tab, pane, entry)
             return agent.id
         }
-        var config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path,
+        let config = NewAgentConfig(spaceID: space.id, workingDirectory: space.path,
                                     reservedAgentID: assignment.reservedWorkerID,
                                     model: assignment.model,
                                     thinking: assignment.thinking.flatMap(ThinkingLevel.init(rawValue:)) ?? hosting.settings.agentDefaults.thinking,
                                     initialPrompt: nil,
                                     initialName: assignment.title)
-        // A placed task gets its own worktree from the Space's base, never the checkout someone may be working in on
-        // this Mac, nor one another task writes. It stays with the worker thread, for its follow-ups, like any worktree thread's.
-        let worktree = try await Self.makeWorktree(space: space, title: assignment.title, operationID: assignment.key.operationID,
-                                                   fetchFirst: hosting.settings.worktreeFetchBeforeCreate)
+        return try await Self.startWorker(hosting, config, space: space, title: assignment.title, operationID: assignment.key.operationID)
+    }
+
+    /// Starts a Project task's new worker: a task placed here, or one this owner runs itself (`ProjectCoordinatorController.launch`).
+    /// It gets its own worktree from the Space's base, never the checkout someone may be working in on this Mac, nor one another
+    /// task writes. It stays with the worker thread, for its follow-ups, like any worktree thread's. A folder outside git runs as is.
+    static func startWorker(_ hosting: RuntimeHosting, _ config: NewAgentConfig, space: Space, title: String,
+                            operationID: UUID) async throws -> AgentID {
+        var config = config
+        let worktree = try await makeWorktree(space: space, title: title, operationID: operationID,
+                                              fetchFirst: hosting.settings.worktreeFetchBeforeCreate)
         if let worktree {
             config.workingDirectory = worktree.path
             config.worktreeBranch = worktree.branch
