@@ -22,7 +22,7 @@ struct RemoteListenerTests {
             RemoteProtocol.hostUpdateCapability, RemoteProtocol.fleetUpdateViewCapability,
             RemoteProtocol.filesCapability,
             RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectWorkerCapability,
-            RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectExecutionCapability,
+            RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectExecutionCapability, RemoteProtocol.projectWorktreesCapability,
             RemoteProtocol.projectPlacementCapability, RemoteProtocol.projectPublicationsCapability,
             RemoteProtocol.projectResultCapability,
         ])

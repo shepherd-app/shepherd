@@ -153,6 +153,21 @@ struct ProjectPlacementFlowTests {
         #expect(r.project.tasks.last?.workerAgentID == followed.workerAgentID)
     }
 
+    /// An executor of a build before Project worktrees would run the task in its Space's own checkout. The owner sends it nothing:
+    /// the task fails at once, saying to update that Mac, and the next one starts.
+    @Test func anExecutorThatWouldRunInTheSpaceCheckoutIsRefusedWithAnUpdateMessage() async throws {
+        let r = try Rig(); defer { r.stop() }
+        r.executor.server.advertisedCapabilities.removeAll { $0 == RemoteProtocol.projectWorktreesCapability }
+        try await r.start()
+        try await r.assign("hello")
+        try await eventuallyOnMain("the task fails with the reason") { r.project.tasks.first?.phase == .failed }
+        let error = try #require(r.project.tasks.first?.error)
+        #expect(error.contains("Update Shepherd on Executor"), "\(error)")
+        #expect(r.executor.server.state.projectExecutions.isEmpty && r.executor.server.state.agents.isEmpty, "nothing ran there")
+        try await r.assign("hello", remote: false)
+        try await eventuallyOnMain("the next task starts") { r.project.tasks.last?.phase == .settled }
+    }
+
     @Test(arguments: [(false, false), (true, false), (false, true), (true, true)])
     func aHumanProjectChatReplyClosesTheOriginalNativeSelectExactlyOnce(configuration: (Bool, Bool)) async throws {
         let (remote, paused) = configuration

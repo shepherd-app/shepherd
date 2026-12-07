@@ -167,6 +167,8 @@ extension SessionServer {
             self.queue.async {
                 guard self.logicalProjectEpoch == epoch else { return }
                 if case .snapshot = request { self.projectPlacementReads.remove(key) }
+                let outdated: Bool
+                if case .failure(let error as LogicalProjectsError) = result, error.code == Self.executorOutdatedCode { outdated = true } else { outdated = false }
                 if case .answer = request {
                     self.changeRuntimeProject(key.projectID, { p in
                         guard let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == key.operationID }) else { return }
@@ -180,6 +182,12 @@ extension SessionServer {
                 case .success(let value):
                     self.applyProjectExecution(value.receipt, task: task)
                     self.reconcileProjectPublications(value.receipt, task: task)
+                case .failure(let refusal as LogicalProjectsError) where outdated:
+                    // Refused before anything was sent, so the task can't be running there: it fails now and says why.
+                    self.changeRuntimeProject(key.projectID, { p in
+                        guard let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == key.operationID }), p.tasks[i].phase.occupiesSlot else { return }
+                        p.tasks[i].phase = .failed; p.tasks[i].error = Self.executionText(refusal.description); p.tasks[i].revision += 1
+                    }) { p in if !p.paused { self.pumpProject(p.id) } }
                 case .failure(let error):
                     let detail = Self.executionText(NativeRedaction.projectData(String(describing: error)))
                     // A timeout/disconnect is not a refusal or free capacity. Reconnect reads
@@ -190,7 +198,8 @@ extension SessionServer {
                         p.tasks[i].error = "Executor outcome unavailable; original reservation retained. " + detail
                     })
                 }
-                if case .execute = request { self.requestProjectPlacement(task, request: .snapshot(key: key, watch: true)) }
+                // A refused execute left nothing there to read.
+                if case .execute = request, !outdated { self.requestProjectPlacement(task, request: .snapshot(key: key, watch: true)) }
                 if self.projectPlacementAgain.remove(key) != nil { self.requestProjectPlacement(task, request: .snapshot(key: key, watch: true)) }
             }
         } }
@@ -198,11 +207,25 @@ extension SessionServer {
 
     /// What an executor of an older build records on every normal settle.
     static let legacySettledOutcome = "Native turn settled; success was not inferred."
+    /// The owner's app refused an execute because the executor's build would run it in the Space's own checkout
+    /// (no `projectWorktreesCapability`).
+    public static let executorOutdatedCode = "executor_outdated"
 
     private func applyProjectExecution(_ receipt: ProjectExecutionReceipt, task: ProjectTask) {
-        guard let assignment = task.executionAssignment, receipt.key == assignment.key,
-              receipt.assignment == assignment || (receipt.assignment == nil && receipt.phase == .cancelled),
-              (try? receipt.validate()) != nil else { return }
+        guard let assignment = task.executionAssignment, receipt.key == assignment.key else { return }
+        if let echoed = receipt.assignment, echoed != assignment {
+            // The executor read the assignment differently (a field one build has and the other doesn't), so none of its
+            // receipts can ever match: the task fails visibly instead of staying reserved.
+            changeRuntimeProject(assignment.key.projectID, { p in
+                guard let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == assignment.key.operationID }),
+                      p.tasks[i].phase.occupiesSlot else { return }
+                p.tasks[i].phase = .failed; p.tasks[i].revision += 1
+                p.tasks[i].error = "The other Mac read this assignment differently from what this Mac sent; one of them runs an older Shepherd. "
+                    + "Update Shepherd on both Macs, then assign the task again."
+            }) { p in if !p.paused { self.pumpProject(p.id) } }
+            return
+        }
+        guard receipt.assignment != nil || receipt.phase == .cancelled, (try? receipt.validate()) != nil else { return }
         if receipt.assignment != nil, receipt.previousOperationID != task.previousOperations?.last { return }
         guard let current = store.state.projects.first(where: { $0.id == assignment.key.projectID })?.tasks.first(where: { $0.id == task.id }),
               current.operationID == assignment.key.operationID,
