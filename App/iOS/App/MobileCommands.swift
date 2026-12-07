@@ -45,7 +45,8 @@ struct MobileCommandTarget {
     }
 
     var canChooseModel: Bool {
-        guard let ref = visibleThread, liveThread?.supports("setModel") == true else { return false }
+        // Over New thread, its own model chip answers ⇧⌘M.
+        guard navigator.presented == nil, let ref = visibleThread, liveThread?.supports("setModel") == true else { return false }
         // Full Changes replaces the thread, including the composer's sheet presenter.
         let pane = navigator.sidePane
         return !(pane.arranged == nil && pane.isOpen && pane.tab == .changes

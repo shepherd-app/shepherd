@@ -38,6 +38,8 @@ final class MenuState {
         var canSave = false
         /// A design's canvas is on screen: Jump to a Board… applies.
         var canJumpToBoard = false
+        /// The New thread page is on screen: Choose Space… and Choose Model… open its menus.
+        var showsNewThread = false
         var agents: [Item] = []
         var spaces: [Item] = []
     }
@@ -68,6 +70,7 @@ final class MenuState {
     private(set) var saveTitle: String?
     private(set) var canSave = false
     private(set) var canJumpToBoard = false
+    private(set) var showsNewThread = false
     private(set) var agents: [Item] = []
     private(set) var spaces: [Item] = []
 
@@ -90,6 +93,7 @@ final class MenuState {
         if saveTitle != snapshot.saveTitle { saveTitle = snapshot.saveTitle }
         if canSave != snapshot.canSave { canSave = snapshot.canSave }
         if canJumpToBoard != snapshot.canJumpToBoard { canJumpToBoard = snapshot.canJumpToBoard }
+        if showsNewThread != snapshot.showsNewThread { showsNewThread = snapshot.showsNewThread }
         if agents != snapshot.agents { agents = snapshot.agents }
         if spaces != snapshot.spaces { spaces = snapshot.spaces }
     }
@@ -119,6 +123,7 @@ extension MenuState.Snapshot {
             saveTitle: save?.title,
             canSave: save?.enabled ?? false,
             canJumpToBoard: vm.jumpableDesign != nil,
+            showsNewThread: vm.shownDestination == .newThread,
             agents: vm.sidebarShortcutRows.prefix(9).map { MenuState.Item(id: "\($0.id)", title: $0.title) },
             spaces: vm.visibleSpaces.map { MenuState.Item(id: $0.id.rawValue, title: $0.name) }
         )
@@ -157,7 +162,7 @@ struct WorkspaceCommands: Commands {
         FileCommands(launch: launch, keys: keys, bindings: keys.overrides)
         ViewCommands(launch: launch, keys: keys, bindings: keys.overrides, themes: themes)
         PaneCommands(launch: launch, keys: keys, bindings: keys.overrides)
-        SpaceCommands(launch: launch, keys: keys)
+        SpaceCommands(launch: launch, keys: keys, bindings: keys.overrides)
         AgentCommands(launch: launch, keys: keys, bindings: keys.overrides)
     }
 }
@@ -335,6 +340,8 @@ struct SpaceCommands: Commands {
     private var vm: ShepherdViewModel? { launch.model }
     private var menu: MenuState { vm?.menuState ?? .unavailable }
     let keys: KeybindingsStore
+    /// The rebindings, so a changed chord rebuilds these items.
+    let bindings: [ShortcutAction: KeyChord]
 
     var body: some Commands {
         CommandMenu("Space") {
@@ -348,6 +355,9 @@ struct SpaceCommands: Commands {
                     }
                     Divider()
                 }
+                Button("Choose Space…") { later { vm?.chooseNewThreadSpace() } }
+                    .keyboardShortcut(keys.shortcut(.chooseSpace))
+                    .disabled(!menu.showsNewThread)
                 // The empty state offers the next step.
                 Button("New Space…") { later { vm?.addSpaceFromPanel() } }
                     .keyboardShortcut(keys.shortcut(.newSpace))
@@ -378,9 +388,9 @@ struct AgentCommands: Commands {
                     .disabled(!menu.hasVisibleThread)
                 Button(menu.stopAllTitle) { later { vm?.requestStopAll() } }
                     .disabled(!menu.canStopAll)
-                Button("Choose Model…") { later { vm?.sendThreadCommand(.modelPicker) } }
+                Button("Choose Model…") { later { vm?.chooseModel() } }
                     .keyboardShortcut(keys.shortcut(.modelPicker))
-                    .disabled(!menu.hasVisibleThread)
+                    .disabled(!menu.hasVisibleThread && !menu.showsNewThread)
                 Button("Inspect Subagent") { later { vm?.sendThreadCommand(.inspectSubagent) } }
                     .keyboardShortcut(keys.shortcut(.inspectSubagent))
                     .disabled(!menu.hasVisibleThread)

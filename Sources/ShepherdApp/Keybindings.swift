@@ -48,6 +48,9 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// Shepherd ▸ Quit and Stop Agents, while the background service runs them (C6): turns the
     /// service off until the next launch, which stops its agents, then quits.
     case quitAndStopAgents
+    /// Space ▸ Choose Space…: the New thread page's place menu, while that page shows. The model
+    /// picker there answers `modelPicker`, the same Choose Model… a thread's composer answers.
+    case chooseSpace
     /// Settings ▸ Experiments ▸ Screen capture: starts a capture from any app, and finishes it.
     /// Answered by the system, not by a window (`CaptureHotkey`): both ⌘ keys by default, or a
     /// chord Carbon registers.
@@ -96,6 +99,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .browserNewTab: return "New Browser Tab"
         case .saveProjectFile: return "Save Space File"
         case .quitAndStopAgents: return "Quit and Stop Agents"
+        case .chooseSpace: return "Choose Space…"
         case .screenCapture: return "Start or Finish Screen Capture"
         case .dictate: return "Hold to Talk"
         }
@@ -184,6 +188,8 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .browserNewTab: return KeyChord(key: "t", command: true)
         case .saveProjectFile: return KeyChord(key: "s", command: true)
         case .quitAndStopAgents: return KeyChord(key: "q", command: true, option: true)
+        // ⇧⌘P is the system's Page Setup…, so the place menu takes ⌥⌘P.
+        case .chooseSpace: return KeyChord(key: "p", command: true, option: true)
         // The user's choice over the boards' ⌥⇧C: both ⌘ keys together.
         case .screenCapture: return .bothCommand
         case .dictate: return KeyChord(holdKey: .rightCommand)

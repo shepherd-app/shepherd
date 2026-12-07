@@ -17,7 +17,7 @@ struct KeyboardSettings: View {
     @State private var errorAction: ShortcutAction?
 
     private static let groups: [(title: String, actions: [ShortcutAction])] = [
-        ("Agents", [.newAgent, .newSpace, .newProject, .renameAgent, .nextAgent, .previousAgent, .nextNeedingYou, .reviewNext, .deleteAgent, .commandPalette, .quitAndStopAgents]),
+        ("Agents", [.newAgent, .chooseSpace, .newSpace, .newProject, .renameAgent, .nextAgent, .previousAgent, .nextNeedingYou, .reviewNext, .deleteAgent, .commandPalette, .quitAndStopAgents]),
         ("Thread", [.stopAgent, .modelPicker, .cycleThinkingLevel, .previousTurn, .nextTurn, .inspectSubagent]),
         ("Window", [.toggleSidebar, .toggleRightPane]),
         ("Terminal", [.newTerminal, .closeTerminal, .nextTerminal, .previousTerminal,

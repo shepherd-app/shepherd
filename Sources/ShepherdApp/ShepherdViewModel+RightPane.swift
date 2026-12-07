@@ -368,6 +368,18 @@ extension ShepherdViewModel {
         threadCommands.send(command, to: thread.key)
     }
 
+    /// ⇧⌘M: the model picker of the thread on screen, or of the New thread page.
+    func chooseModel() {
+        if shownDestination == .newThread { return newThread.requestPicker(.model) }
+        sendThreadCommand(.modelPicker)
+    }
+
+    /// ⌥⌘P: the New thread page's place menu, which picks the Space it works in.
+    func chooseNewThreadSpace() {
+        guard shownDestination == .newThread else { NSSound.beep(); return }
+        newThread.requestPicker(.space)
+    }
+
     /// ⌘. — stop the visible agent's turn.
     func stopVisibleAgent() {
         guard let store = visibleThread?.store, store.supports("abort") else { NSSound.beep(); return }

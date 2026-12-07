@@ -157,6 +157,14 @@ struct NewThreadPage: View {
             Text("The new worktree starts this branch from the base.")
         }
         .onChange(of: draft.focusRequest, initial: true) { composing = true }
+        // Choose Space… (⌥⌘P) and Choose Model… (⇧⌘M): each opens its menu, whose search takes the
+        // keyboard, or closes it when it is already open.
+        .onChange(of: draft.pickerRequest) { _, request in
+            switch request.picker {
+            case .space: toggle(.place)
+            case .model: openModels()
+            }
+        }
         .onChange(of: openMenu, initial: true) { _, open in
             let (menu, mentions, dismissedQuery, state) = ($menu, $mentions, $dismissedQuery, vm.newThread)
             dismissal.dismiss = {

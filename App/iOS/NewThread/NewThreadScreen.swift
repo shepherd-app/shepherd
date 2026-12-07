@@ -221,6 +221,8 @@ private struct NewThreadForm: View {
                 .contentShape(Rectangle())
             }
             // The host's name gives way first, as the row's note says: the repo is what the thread is about.
+            // ⌥⌘P and ⇧⌘M on a hardware keyboard, as the Mac's Choose Space… and Choose Model….
+            .keyboardShortcut(MobileShortcut.chooseSpace.shortcut)
             .layoutPriority(1)
             .accessibilityLabel("Repo, \(repo)")
             .popover(isPresented: pad ? panel(.repo) : .constant(false), arrowEdge: .top) { repoPopover }
@@ -255,6 +257,7 @@ private struct NewThreadForm: View {
             .frame(minHeight: SH.Height.touch)
             .contentShape(Rectangle())
         }
+        .keyboardShortcut(MobileShortcut.chooseModel.shortcut)
         .accessibilityLabel(model.offersThinking ? "Model and thinking" : "Model")
         .popover(isPresented: pad ? panel(.model) : .constant(false), arrowEdge: .top) {
             popover("Model") {
