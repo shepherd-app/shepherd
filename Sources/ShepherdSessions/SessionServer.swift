@@ -1037,8 +1037,8 @@ public final class SessionServer: @unchecked Sendable {
     private let refreshesModelCatalog: Bool
     /// Which pi this server's agents run, and its home (`PiSetup`).
     public let pi: PiSetup
-    /// Where each delivered message came from, per pi session (support directory).
-    private let originStore: ThreadOriginStore
+    /// Where each delivered message came from, per pi session (support directory). Internal for tests.
+    let originStore: ThreadOriginStore
     private let agentRecovery: AgentRecoveryStore
     /// How each automation's runs went (support directory), for remote clients.
     let runLog: AutomationRunLog
@@ -1331,6 +1331,8 @@ public final class SessionServer: @unchecked Sendable {
     /// Tests only: handed to every RPC session this server creates afterwards, to run on the
     /// decode queue before each record it decodes off the server queue.
     var beforeOffQueueDecode: (() -> Void)?
+    /// Tests only: handed to every RPC session this server creates afterwards (`RPCSession.dropsSignal`).
+    var dropsSignal: ((pid_t, Int32) -> Bool)?
     /// Tests only: what this host tells a remote client it can do, to stand in for an older host.
     /// Set before a client connects.
     var advertisedCapabilities = RemoteProtocol.capabilities
@@ -10559,6 +10561,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             let sid = session.id
             session.beforeOffQueueDecode = beforeOffQueueDecode
+            session.dropsSignal = dropsSignal
             let thread = RPCThreadState(session: session, queue: sessionQueue, originStore: originStore)
             thread.stallBound = threadStallBound
             thread.workAdmission = { [weak self] in self?.hostUpdateReserved == false }
