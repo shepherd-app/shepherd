@@ -159,7 +159,8 @@ struct ProjectPublicationCommitTests {
         let large = source.appendingPathComponent("large.txt")
         FileManager.default.createFile(atPath: large.path, contents: nil)
         let file = try FileHandle(forWritingTo: large); try file.truncate(atOffset: UInt64(ProjectArtifactReceipt.maximumBytes + 1)); try file.close()
-        for index in 0..<132 {
+        // Two refusals of each kind; none may leave a ledger identity behind (the directory check below), so more cannot find more.
+        for index in 0..<8 {
             let path = ["missing-\(index).txt", "secret.txt", "large.txt", "link.txt"][index % 4]
             await #expect(throws: LogicalProjectsError.self) {
                 try await rig.host.server.projectPublish(task.workerAgentID, request: .publish(publicationID: UUID(), sourcePath: path, artifactName: "rejected-\(index).txt"))

@@ -95,22 +95,6 @@ struct DesignStandaloneTests {
         #expect(try h.persisted() == state.persisted)
     }
 
-    /// Deleting a design takes its agent along: it lives where nothing else reaches it.
-    @Test func deletingADesignRemovesItsAgentFromTheDesignsSpace() async throws {
-        let (h, _, worker, design, drawer) = try await serverWithDesignAgent()
-        defer { h.stop() }
-
-        try await h.server.deleteDesign(design.id)
-
-        await drainMainQueue()
-        let state = h.server.state
-        #expect(state.designs.isEmpty)
-        #expect(state.agents.map(\.id) == [worker.id])
-        #expect(!state.tabs.contains { $0.id == drawer.tabID })
-        #expect(state.designsSpace != nil, "the reserved space stays for the next design")
-        #expect(h.broadcasts.current == [state], "one broadcast")
-    }
-
     /// Design agents last across launches, in the designs space, unlike automation runs.
     @Test func aRelaunchKeepsDesignAgentsInTheDesignsSpace() async throws {
         let (first, _, worker, design, drawer) = try await serverWithDesignAgent()

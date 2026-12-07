@@ -403,7 +403,11 @@ struct ProjectOutcomeCommitTests {
 struct ProjectOutcomeRouteTests {
     typealias Rig = ProjectRuntimeTests.Rig
 
-    @Test(arguments: ["remove", "restore", "unrelated", "noop", "disableRestore", "projectUnlinkRestore", "replaceBinding"], ["initial", "final", "tool", "delivery", "socket"])
+    /// Each change (a grant revoked, revoked then restored, replaced, or left alone) meets a distinct suspension point; the product of the two
+    /// was 35 scratch hosts that exercised the same classification.
+    @Test(arguments: zip(
+        ["remove", "restore", "replaceBinding", "disableRestore", "projectUnlinkRestore", "remove", "unrelated", "noop"],
+        ["initial", "final", "initial", "socket", "tool", "delivery", "final", "tool"]))
     func anOutcomeReadHonorsItsCapturedRouteAtBothBoundaries(change: String, boundary: String) async throws {
         let rig = try Rig(); defer { rig.stop() }
         let p = try await rig.create()

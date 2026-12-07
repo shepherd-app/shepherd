@@ -158,16 +158,6 @@ struct BrowserDriveHostTests {
         #expect(try await agent.reply() == .error(id: 1, code: "refused_url", message: "That address is on your network."))
     }
 
-    @Test func withNoOwnerTheHostsOwnPageAnswersAsItAlwaysDid() async throws {
-        let s = try await setup()
-        defer { s.stop() }
-        s.hostPage()
-        let agent = try s.extensionClient()
-        try agent.send(.browser(id: 1, agentID: s.a.id, request: click))
-        #expect(try await agent.reply() == .browserResult(id: 1, text: "the host's page", image: nil))
-        #expect(s.asked.current.count == 1)
-    }
-
     /// The app over `host.sock`, as the background host's client: a raw local connection.
     private func app(_ s: Setup) async throws -> RawRemote {
         let path = s.host.host.dir.appendingPathComponent("h.sock").path

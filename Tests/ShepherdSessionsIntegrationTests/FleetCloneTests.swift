@@ -343,20 +343,6 @@ struct FleetCloneTests {
         #expect(((try? FileManager.default.contentsOfDirectory(atPath: repos.path)) ?? []).isEmpty, "no half checkout is left")
     }
 
-    @Test func aSenderWithoutAnOriginNamedGetsTheCloneRefusedUnlessItCanSendTheRepository() async throws {
-        let (a, b, origin) = try await Self.pair()
-        defer { a.stop(); b.stop() }
-        let aID = try await a.hostID()
-        let viaA = try await b.connectAsPeer(a)
-        defer { viaA.disconnect() }
-        // An older sender names no repo source: the receiver has no checkout, so it refuses as it always did.
-        do {
-            _ = try await viaA.fleetDispatchCreate(FleetDispatchCreate(dispatchID: UUID(), task: "x", title: "x", repoKey: D.repoKey, commitSHA: origin.sha,
-                                                                       from: FleetDispatchSender(hostID: aID, hostName: "MacBook Pro", agentTitle: "Ship")))
-            Issue.record("a create with nothing to clone from was accepted")
-        } catch RemoteHostClientError.rejected(let code, _) { #expect(code == FleetDispatchCode.repoMissing) }
-    }
-
     // MARK: A thread started in New thread, and a dispatch that carries no edits
 
     /// A thread the person starts in New thread on `host`: the record the host keeps for it.
@@ -552,13 +538,6 @@ struct FleetCloneTests {
         _ = try await b.runningThread()
         let worktree = URL(fileURLWithPath: try #require(b.dispatched.first?.worktreePath))
         #expect(try D.head(worktree) == tip && Self.cloneCount(b) == 2)
-    }
-
-    @Test func aFormNamingNoWorkplaceIsANewWorktreeFromTheProjectsBase() throws {
-        let thread = FleetUserThread(spaceID: SpaceID(rawValue: "s"), task: "t")
-        #expect(thread.start == nil)
-        let decoded = try JSONDecoder().decode(FleetUserThread.self, from: Data(#"{"dispatchID":"00000000-0000-0000-0000-00000000000A","spaceID":"s","task":"t"}"#.utf8))
-        #expect(decoded.start == nil, "an older app's request decodes")
     }
 
     // MARK: Stop

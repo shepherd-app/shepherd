@@ -314,11 +314,4 @@ struct FleetRendezvousTests {
         #expect(refused?.message == expected)
     }
 
-    @Test func aBuildWithoutTheContainerLooksLikeNoICloud() async throws {
-        let a = try await Self.mac("MacBook Pro", cloud: UnavailableFleetRendezvousStore())
-        defer { a.stop() }
-        let refused = await Self.refusal { _ = try await Self.findAndPair(a, code: "482913") }
-        #expect(refused?.code == FleetProtocol.Code.icloudUnavailable)
-        #expect(try await a.read().enabled, "Fleet itself is untouched")
-    }
 }

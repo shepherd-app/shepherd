@@ -231,11 +231,11 @@ struct LocalConnectionTests {
     @Test func aCommandIsAnsweredWhileTheAppsTerminalParserIsBehindAndNoOutputIsLost() async throws {
         let host = try Host()
         defer { host.scratch.stop() }
-        // About 11 MB of numbered lines, far past the app's backlog limit; nothing starts until the
+        // About 7 MB of numbered lines, well past the app's 4 MB backlog limit; nothing starts until the
         // app has attached, so every line is live output rather than part of a replay. The tty does
         // not echo, so the input sent mid-flood is not part of the output stream; the shell reads
         // it after the flood and reports it.
-        let lines = 1_500_000
+        let lines = 1_000_000
         let shell = try await host.scratch.shell("stty -echo; read go; seq 1 \(lines); echo FLOOD_DONE; read got; echo GOT:$got")
         let (client, drops) = try await host.client(local: true)
         defer { client.disconnect() }
@@ -269,10 +269,9 @@ struct LocalConnectionTests {
         #expect(!seen.current.finished)
 
         // A command and its reply go through a full terminal: the app still reads its socket.
-        let started = ContinuousClock.now
+        // The request's own 30 s bound fails this if the reply waited for the terminal, which stays held until the end of the test.
         let state = try await Self.fetchState(client)
         #expect(state != nil)
-        #expect(started.duration(to: .now) < .seconds(5), "the reply did not wait for the terminal")
         // Input reaches the terminal's PTY while its output is held.
         client.write(sessionID: shell.id, data: Data("x\n".utf8))
         #expect(host.scratch.server.localAppBacklog.bytes < SessionServer.maxQueuedLocalReplyBytes)

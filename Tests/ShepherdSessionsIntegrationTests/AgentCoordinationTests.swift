@@ -196,10 +196,11 @@ struct AgentCoordinationTests {
         try target.send(.agentResponse(agentID: worker.id, requestID: token, result: .init(text: String(repeating: "x", count: 64 * 1024 + 1))))
         #expect(try await caller.reply() == .agentResult(id: 2, result: .init(text: "agent response exceeds 64 KiB", code: "reply_too_large")))
 
-        // Live requests time out after five seconds.
+        // A live request times out after its bound (five seconds in production; shortened here).
+        h.server.agentRequestBound = 0.5
         try caller.send(.coordinateAgent(id: 3, agentID: lead.id, targetAgentID: worker.id, request: .init(operation: .status)))
         guard case .agentRequest = try await target.reply() else { Issue.record("missing status"); return }
-        #expect(try await caller.reply(timeout: .seconds(20)) == .agentResult(id: 3, result: .init(text: "agent request timed out", code: "timeout")))
+        #expect(try await caller.reply(timeout: .seconds(10)) == .agentResult(id: 3, result: .init(text: "agent request timed out", code: "timeout")))
     }
 
     // MARK: - Deletion

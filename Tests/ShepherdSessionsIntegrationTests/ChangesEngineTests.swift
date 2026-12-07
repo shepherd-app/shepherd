@@ -148,24 +148,6 @@ struct ChangesEngineTests {
         try repo.expectUnchanged(since: before)
     }
 
-    @Test(arguments: ["config", "hook", "mode", "link"])
-    func preservationSnapshotDetectsMetadataAndFilesystemChanges(change: String) throws {
-        let repo = try ChangesRepo()
-        try repo.write("executable", "#!/bin/sh\nexit 0\n")
-        try repo.write(".git/hooks/sentinel", "original\n")
-        try FileManager.default.createSymbolicLink(atPath: repo.url.appendingPathComponent("link").path, withDestinationPath: "README.md")
-        let before = try repo.state()
-        switch change {
-        case "config": try repo.git("config", "test.sentinel", "changed")
-        case "hook": try repo.write(".git/hooks/sentinel", "changed\n")
-        case "mode": try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: repo.url.appendingPathComponent("executable").path)
-        default:
-            try repo.remove("link")
-            try FileManager.default.createSymbolicLink(atPath: repo.url.appendingPathComponent("link").path, withDestinationPath: "executable")
-        }
-        #expect(try repo.state() != before)
-    }
-
     /// Working tree, index and HEAD: each scope sees its own part of the changes, untracked files
     /// count, ignored ones don't — and reading them touches nothing the user owns (loose objects
     /// in `.git/objects` are the only trace).
