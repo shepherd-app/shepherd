@@ -77,6 +77,9 @@ final class MobileProjects {
         track()
     }
 
+    /// A connected Mac serves Projects: one can be made here.
+    var serving: Bool { owners.contains { $0.connected && $0.supported } }
+
     func host(_ ref: LogicalProjectRef) -> MobileHost? {
         guard case .host(let id) = ref.home else { return nil }
         return hosts.host(id)

@@ -329,20 +329,6 @@ struct SidebarDestinationTests {
         #expect(on[0].trailing == .keycaps("⇧⌘N"))
     }
 
-    @Test func theTouchSidebarsDestinationsCarryTheCountsInsteadOfSections() {
-        let counts = SidebarDerivation.Counts(designs: 4, projects: 2, automations: 4, forgeNeedsYou: 2)
-        let rows = SidebarDerivation.destinations(shown: nil, newThreadChord: "", designs: true, counts: counts)
-        #expect(rows.map(\.title) == ["New thread", "Designs", "Projects", "Automations", "Issues & PRs"])
-        #expect(rows.map(\.trailing) == [.none, .count(4), .count(2), .count(4), .attention("2 need you")])
-        #expect(rows[2].target == .projects)
-        #expect(rows.dropFirst().map(SidebarDerivation.accessibilityLabel) == ["Designs, 4", "Projects, 2", "Automations, 4", "Issues & PRs, 2 need you"])
-        let none = SidebarDerivation.destinations(shown: nil, newThreadChord: "", designs: false,
-                                                  counts: .init(designs: 0, projects: 0, automations: 0, forgeNeedsYou: 0))
-        #expect(none.map(\.trailing) == [.none, .none, .none, .none], "an empty destination says nothing")
-        // The Mac passes no counts: its destinations are as they were.
-        #expect(SidebarDerivation.destinations(shown: nil, newThreadChord: "", designs: true).map(\.title) == ["New thread", "Designs", "Automations", "Issues & PRs"])
-    }
-
     @Test func noRowIsMoreHostsOrExtensions() {
         let rows = SidebarDerivation.destinations(shown: .fleet, newThreadChord: "⌘N", designs: true)
         #expect(!rows.contains { ["More", "Hosts", "Extensions", "Design systems"].contains($0.title) })

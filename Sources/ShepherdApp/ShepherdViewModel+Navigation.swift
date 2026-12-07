@@ -183,8 +183,6 @@ extension ShepherdViewModel {
         switch target {
         case .page(.forge): openForge()
         case .page(let page): openDestination(page)
-        // The touch sidebar's Projects destination; the Mac has Projects as a section.
-        case .projects: break
         }
     }
 
