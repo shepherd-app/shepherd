@@ -8,8 +8,9 @@ import Testing
 @testable import ShepherdSidebar
 
 /// A thread another thread started on another Mac, in the sidebar (FleetSubthreads): it nests under the thread that sent it with its Mac and stage on a second line,
-/// work with no thread yet has a row of its own, a sender says what it sent and folds more than two, a thread that is back leaves the tree, one
+/// work with no thread yet has a row of its own, a sender says what it sent and folds more than two, a thread that is back stays under it, one
 /// that asks you stays in Needs you too, and one whose sender isn't here is a flat "sent by" row. Threads `agent_spawn` started here nest the same way.
+/// The sender and what it sent are one unit, placed by the sender's own state: a sent thread starting or finishing never moves the sender.
 /// The Spaces tree nests nothing.
 @Suite("Fleet sidebar sent threads")
 @MainActor
@@ -88,18 +89,55 @@ struct FleetNestingTests {
         #expect(built.working[1].fold == nil, "one or two don't fold")
     }
 
-    @Test func anIdleSenderJoinsWorkingWithItsWorkingThreadAndLeavesWhenItFinishes() {
-        // The sender is idle, so on its own it sits in Recents; the thread it sent is working.
+    @Test func anIdleSendersGroupStaysInPlaceWhileWhatItSentWorksAndFinishes() {
+        // The sender is idle, so it sits in Recents between two others; the thread it sent is working, then done, then read.
         let (sender, children, records) = self.sender(sending: [.running], status: .idle)
-        let built = lists(source(local: [sender], hosts: [host(children)], records: records))
-        #expect(built.working.map(\.title) == ["Speed up checkout CI", "Task 1"], "the pair sits together under Working")
-        #expect(built.working.map(\.fleetNested) == [false, true])
-        #expect(!built.recents.contains { $0.id == .local(sender.id) } && !built.done.contains { $0.id == .local(sender.id) },
-                "the sender is shown once")
-        // Once the sent thread is done, nothing is working: the sender is back where its own state puts it.
-        let (_, finished, doneRecords) = self.sender(sending: [.done], status: .idle)
-        let after = lists(source(local: [sender], hosts: [host(finished)], records: doneRecords))
-        #expect(!after.working.contains { $0.id == .local(sender.id) })
+        let newer = agent("Migrate orders", .idle, in: space, at: 30), older = agent("Bump Swift tools", .idle, in: space, at: 5)
+        let expected = ["Migrate orders", "Speed up checkout CI", "Task 1", "Bump Swift tools"]
+        let built = lists(source(local: [newer, sender, older], hosts: [host(children)], records: records))
+        #expect(built.recents.map(\.title) == expected, "the sender stays where its own state puts it, its thread under it")
+        #expect(built.recents.map(\.fleetNested) == [false, false, true, false])
+        #expect(built.working.isEmpty && built.done.isEmpty, "the group is shown once, in one place")
+        var finished = children
+        finished[0].status = .done
+        var back = records
+        back[0].state = .done
+        let source = source(local: [newer, sender, older], hosts: [host(finished)], records: back)
+        let after = lists(source)
+        #expect(after.recents.map(\.title) == expected, "neither moves when the sent thread finishes")
+        #expect(after.recents[2].fleetNested && after.recents[2].completion != nil && after.done.isEmpty)
+        #expect(line(after.recents[2]) == "mini, done", "under its sender it needn't say who sent it")
+        let read = SidebarDerivation.lists(source, seen: [after.recents[2].id: after.recents[2].completion!]).presented(selected: nil, shortcuts: false)
+        #expect(read.recents.map(\.title) == expected, "nor once it is read")
+    }
+
+    @Test func aWorkingSendersGroupKeepsItsPlaceAndOrderWhileItsThreadsFinish() {
+        let sender = agent("Speed up checkout CI", .working, in: space, at: 20)
+        let newer = agent("Migrate orders", .working, in: space, at: 30), older = agent("Bump Swift tools", .working, in: space, at: 5)
+        let first = started("Split slow UI tests", by: sender, at: 40), second = started("Shard UI tests", by: sender, at: 41)
+        let expected = ["Migrate orders", "Speed up checkout CI", "Split slow UI tests", "Shard UI tests", "Bump Swift tools"]
+        #expect(lists(source(local: [newer, sender, older, first, second])).working.map(\.title) == expected)
+        // The first one finishes (and was active last); then both have.
+        var done = first
+        done.status = .done
+        done.lastActiveAt = 50
+        let one = lists(source(local: [newer, sender, older, done, second]))
+        #expect(one.working.map(\.title) == expected && one.done.isEmpty, "a finished one keeps its place under its sender")
+        var other = second
+        other.status = .idle
+        let both = lists(source(local: [newer, sender, older, done, other]))
+        #expect(both.working.map(\.title) == expected && both.working.map(\.fleetNested) == [false, false, true, true, false])
+        #expect(both.recents.isEmpty && both.done.isEmpty)
+    }
+
+    @Test func aFinishedSentThreadIsStillNextForYou() {
+        let sender = agent("Speed up checkout CI", .idle, in: space)
+        var child = started("Split slow UI tests", by: sender)
+        child.status = .done
+        child.completedAt = 30
+        let built = SidebarDerivation.lists(source(local: [sender, child]))
+        #expect(built.recents.map(\.title) == ["Speed up checkout CI", "Split slow UI tests"] && built.done.isEmpty)
+        #expect(built.supervisionQueues.needingYou == [.local(child.id)], "Next reads its own state, not where it is drawn")
     }
 
     @Test func aPinnedSenderKeepsItsPlaceWithItsWorkingThread() {
@@ -185,10 +223,10 @@ struct FleetNestingTests {
         var stale = record(.failed, parent: sender.id, title: "Old failure", at: 16)
         stale.updatedAt = 1
         let built = lists(source(local: [sender], records: [failed, stale]))
-        #expect(built.working.map(\.title) == ["Speed up checkout CI"], "a failure is no work in progress, nor nested under its starter")
-        #expect(built.done.map(\.title) == ["Profile cold launch"])
-        #expect(built.done[0].subtitle == .init("studio, xcodebuild exited 65", tone: .failed) && built.done[0].accessory == SHSidebarRow.Accessory.none)
-        #expect(built.done[0].leading == .dot(.failed))
+        #expect(built.working.map(\.title) == ["Speed up checkout CI", "Profile cold launch"], "under its starter, as any thread it started")
+        #expect(built.done.isEmpty && built.working[1].fleetNested)
+        #expect(built.working[1].subtitle == .init("studio, xcodebuild exited 65", tone: .failed) && built.working[1].accessory == SHSidebarRow.Accessory.none)
+        #expect(built.working[1].leading == .dot(.failed))
     }
 
     /// What the person saw: a thread started from New thread on a Mac that failed before it had a thread. The Mac is named by id on the record.
@@ -238,15 +276,15 @@ struct FleetNestingTests {
 
     // MARK: Finished, asking, and a sender that isn't here
 
-    @Test func aFinishedThreadLeavesTheTreeAsAnyFinishedThreadDoes() {
+    @Test func aFinishedThreadStaysUnderItsSenderAndSaysWhoseItWasAlone() {
         let (sender, children, records) = self.sender(sending: [.running, .done])
         let built = lists(source(local: [sender], hosts: [host(children)], records: records))
-        #expect(built.working.map(\.title) == ["Speed up checkout CI", "Task 1"])
-        let finished = built.done.first
-        let alone = lists(source(local: [], hosts: [host(children)])).done.first
-        #expect(finished?.title == "Task 2" && finished?.fleetNested == false && finished?.accessory == SHSidebarRow.Accessory.none)
-        #expect(line(finished)?.hasPrefix("mini, sent by ") == true, "a finished thread says whose it was")
-        #expect(alone != nil)
+        #expect(built.working.map(\.title) == ["Speed up checkout CI", "Task 1", "Task 2"] && built.done.isEmpty)
+        let finished = built.working.last
+        #expect(finished?.fleetNested == true && finished?.accessory == SHSidebarRow.Accessory.none && line(finished) == "mini, done")
+        // Its sender isn't here (this Mac doesn't see it): a finished thread says whose it was.
+        let alone = lists(source(local: [], hosts: [host(children)], records: records)).done.first
+        #expect(alone?.title == "Task 2" && alone?.fleetNested == false && line(alone) == "mini, sent by Speed up checkout CI")
     }
 
     @Test func aThreadThatAsksYouIsInNeedsYouAndUnderItsStarter() {
@@ -287,10 +325,10 @@ struct FleetNestingTests {
         #expect(closed.working.map(\.title) == ["Speed up checkout CI"], "folded: only the starter, with its chevron")
         #expect(closed.working[0].fold == SidebarFold(key: SidebarSent.foldKey(.local(sender.id)), open: false))
         let open = lists(source, open: [SidebarSent.foldKey(.local(sender.id))])
-        #expect(open.working.map(\.title) == ["Speed up checkout CI", "Task 1", "Task 2", "Task 3"])
+        #expect(open.working.map(\.title) == ["Speed up checkout CI", "Task 1", "Task 2", "Task 3", "Task 4"])
         #expect(open.working[0].fold?.open == true)
         #expect(open.working.dropFirst().allSatisfy { $0.fleetNested })
-        #expect(open.done.map(\.title) == ["Task 4"], "the one that is finished is in Done either way")
+        #expect(open.done.isEmpty && closed.done.isEmpty, "the one that is finished folds with the rest")
     }
 
     @Test func shortcutTargetsSkipThreadsUnderAClosedSender() {
@@ -298,13 +336,13 @@ struct FleetNestingTests {
         let source = source(local: [sender], hosts: [host(children)], records: records)
         let key = SidebarSent.foldKey(.local(sender.id))
         let unfolded = SidebarDerivation.lists(source)
-        #expect(unfolded.shortcutRows(collapsed: [], openFolds: []).map(\.title) == ["Speed up checkout CI", "Task 4"], "closed: the starter, no Task 1-3")
+        #expect(unfolded.shortcutRows(collapsed: [], openFolds: []).map(\.title) == ["Speed up checkout CI"], "closed: the starter, no Task 1-4")
         #expect(unfolded.shortcutRows(collapsed: [], openFolds: [key]).map(\.title) == ["Speed up checkout CI", "Task 1", "Task 2", "Task 3", "Task 4"])
         let presented = unfolded.presented(selected: nil, shortcuts: true)
         let rows = unfolded.shortcutRows(collapsed: [], openFolds: [])
         let badges = (presented.working + presented.done).filter { $0.accessory != SHSidebarRow.Accessory.none }
         #expect(badges.map(\.title) == rows.map(\.title), "the badges and ⌘1–9 name the same rows")
-        #expect(badges.map(\.accessory) == [.shortcut("⌘1"), .shortcut("⌘2")])
+        #expect(badges.map(\.accessory) == [.shortcut("⌘1")])
     }
 
     @Test func aThreadAThreadStartedNestsFlatUnderTheTopOne() {
@@ -355,16 +393,16 @@ struct FleetNestingTests {
         return child
     }
 
-    @Test func aThreadAThreadStartedHereNestsUnderItInActivityAndLeavesWhenDone() {
+    @Test func aThreadAThreadStartedHereNestsUnderItInActivityWorkingOrDone() {
         let sender = agent("Speed up checkout CI", .working, in: space)
         let child = started("Split slow UI tests", by: sender)
         let grandchild = started("Shard UI tests", by: child, depth: 2, at: 21)
         let finished = started("Bump Swift tools", by: sender, status: .done, at: 22)
-        let built = lists(source(local: [sender, child, grandchild, finished]))
-        // A chain sits flat under its top, in the order it was started.
-        #expect(built.working.map(\.title) == ["Speed up checkout CI", "Split slow UI tests", "Shard UI tests"])
-        #expect(built.working.map(\.fleetNested) == [false, true, true])
-        #expect(built.done.map(\.title) == ["Bump Swift tools"])
+        let built = lists(source(local: [sender, child, grandchild, finished]), open: [SidebarSent.foldKey(.local(sender.id))])
+        // A chain sits flat under its top, in the order it was started, finished or not.
+        #expect(built.working.map(\.title) == ["Speed up checkout CI", "Split slow UI tests", "Shard UI tests", "Bump Swift tools"])
+        #expect(built.working.map(\.fleetNested) == [false, true, true, true])
+        #expect(built.done.isEmpty)
     }
 
     @Test func aThreadAThreadStartedOnAnotherHostNestsUnderItThere() {
