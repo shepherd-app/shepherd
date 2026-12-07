@@ -264,6 +264,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
 
     case projectRuntime(id: Int, agentID: AgentID, projectID: ProjectID, expectedRevision: UInt64, request: ProjectRuntimeRequest)
     case projectPublish(id: Int, agentID: AgentID, request: ProjectPublicationRequest)
+    /// A Project coordinator's read-only file, artifact and pull request reads (`ProjectContextRequest`), answered with
+    /// `ExtensionReply.projectContext`. Served only to `projectID`'s coordinator.
+    case projectContext(id: Int, agentID: AgentID, projectID: ProjectID, request: ProjectContextRequest)
     case registerProject(id: Int, agentID: AgentID, path: String, name: String)
     case refreshProjects(id: Int, agentID: AgentID)
     case addChildProject(id: Int, agentID: AgentID, parentPath: String, path: String, name: String, create: Bool)
@@ -303,12 +306,15 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case designSystemRead, designSystemWrite, designProposeComments
         case designGet, designNote, designPropose
         case helloBrowser, browser
-        case registerProject, refreshProjects, addChildProject, editProject, deleteProject, projectRuntime, projectPublish
+        case registerProject, refreshProjects, addChildProject, editProject, deleteProject, projectRuntime, projectPublish, projectContext
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
+        case .projectContext:
+            self = .projectContext(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                projectID: try c.decode(ProjectID.self, forKey: .projectID), request: try c.decode(ProjectContextRequest.self, forKey: .request))
         case .projectPublish:
             self = .projectPublish(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID), request: try c.decode(ProjectPublicationRequest.self, forKey: .request))
         case .projectRuntime:
@@ -725,6 +731,10 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(request, forKey: .request)
+        case .projectContext(let id, let agentID, let projectID, let request):
+            try c.encode(Kind.projectContext, forKey: .type)
+            try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
+            try c.encode(projectID, forKey: .projectID); try c.encode(request, forKey: .request)
         case .projectRuntime(let id, let agentID, let projectID, let expectedRevision, let request):
             try c.encode(Kind.projectRuntime, forKey: .type)
             try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
@@ -1583,6 +1593,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     /// the owner reaches now that the Project's host policy permits, each by its exact owner-relative reference, for a coordinator only.
     case projectRuntime(id: Int, project: Project, spaces: [Space] = [], models: [String] = [], hosts: [ProjectHostOption] = [])
     case projectPublish(id: Int, result: ProjectPublicationResult)
+    case projectContext(id: Int, result: ProjectContextResult)
 
     private enum CodingKeys: String, CodingKey {
         case requestID, targetAgentID, request, result
@@ -1607,7 +1618,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case designBatchEdited, designSearchResult, designCheckpoints, designRendered, designExported, designExtracted
         case designSystems, designSystem, designSystemWritten, designProposals
         case designReference, designNote
-        case browserResult, projectRuntime, projectPublish
+        case browserResult, projectRuntime, projectPublish, projectContext
         case fleetHosts, fleetDispatch, fleetDispatches
     }
 
@@ -1808,6 +1819,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             )
         case .projectPublish:
             self = .projectPublish(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectPublicationResult.self, forKey: .result))
+        case .projectContext:
+            self = .projectContext(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectContextResult.self, forKey: .result))
         case .projectRuntime:
             self = .projectRuntime(id: try c.decode(Int.self, forKey: .id), project: try c.decode(Project.self, forKey: .project),
                                    spaces: try c.decodeIfPresent([Space].self, forKey: .spaces) ?? [],
@@ -2012,6 +2025,10 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             try c.encode(note, forKey: .note)
         case .projectPublish(let id, let result):
             try c.encode(Kind.projectPublish, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(result, forKey: .result)
+        case .projectContext(let id, let result):
+            try c.encode(Kind.projectContext, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(result, forKey: .result)
         case .projectRuntime(let id, let project, let spaces, let models, let hosts):

@@ -6125,7 +6125,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         if coordinatorPeer {
             switch message {
-            case .setAgentStatus, .setAgentName, .setAgentSession, .helloAgent, .projectRuntime, .responseTiming, .nativeQueueBoundary, .parkForUpdate: break
+            case .setAgentStatus, .setAgentName, .setAgentSession, .helloAgent, .projectRuntime, .projectContext, .responseTiming, .nativeQueueBoundary, .parkForUpdate: break
             default:
                 if let id = message.replyID { reply(.error(id: id, code: "project_scope", message: "Coordinator peer, automation and external tools are unavailable."), to: client) }
                 return
@@ -6153,6 +6153,20 @@ public final class SessionServer: @unchecked Sendable {
         default: break
         }
         switch message {
+        case .projectContext(let id, let agentID, let projectID, let request):
+            Task {
+                let result: Result<ProjectContextResult, Error>
+                do { result = .success(try await self.projectContext(agentID: agentID, projectID: projectID, request: request)) }
+                catch { result = .failure(error) }
+                self.queue.async {
+                    guard self.clients[client.fd] === client else { return }
+                    switch result {
+                    case .success(let value): self.reply(.projectContext(id: id, result: value), to: client)
+                    case .failure(let error):
+                        self.reply(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "project_context_failed", message: String(describing: error)), to: client)
+                    }
+                }
+            }
         case .projectPublish(let id, let agentID, let request):
             Task {
                 let result: Result<ProjectPublicationResult, Error>
@@ -7568,7 +7582,7 @@ public final class SessionServer: @unchecked Sendable {
     private func replyID(_ message: ExtensionReply) -> Int {
         switch message {
         case .parentInput, .drainingForUpdate, .stopManagedBash: return 0
-        case .projectPublish(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
+        case .projectPublish(let id, _), .projectContext(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
              .error(let id, _, _),
              .panes(let id, _),
              .paneOpened(let id, _),

@@ -23,17 +23,20 @@ struct ExtensionMessageTests {
              .designList, .designRead, .designWriteBoard, .designEditBoard, .designUpdateIndex, .designComments, .designCommentReply,
              .designEditBoards, .designSearch, .designCheckpoint, .designRender, .designExport, .designExtract,
              .designSystemRead, .designSystemWrite, .designProposeComments, .designGet, .designNote, .designPropose,
-             .projectPublish, .projectRuntime, .helloBrowser, .browser, .registerProject, .refreshProjects, .addChildProject, .editProject, .deleteProject,
+             .projectPublish, .projectContext, .projectRuntime, .helloBrowser, .browser, .registerProject, .refreshProjects, .addChildProject, .editProject, .deleteProject,
              .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename, .fleetListDispatches:
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 74
+    static let caseCount = 75
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
         .projectRuntime(id: 75, agentID: agent, projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read),
         .projectPublish(id: 76, agentID: agent, request: .eligibility),
+        .projectContext(id: 81, agentID: agent, projectID: ProjectID(rawValue: "project"),
+                        request: .readFile(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", offset: 16384, sha256: String(repeating: "a", count: 64))),
+        .projectContext(id: 82, agentID: agent, projectID: ProjectID(rawValue: "project"), request: .pullRequest(spaceID: SpaceID(rawValue: "s1"), number: 12)),
         .projectPublish(id: 77, agentID: agent, request: .publish(publicationID: UUID(uuidString: "00000000-0000-0000-0000-000000000011")!, sourcePath: "report.txt", artifactName: "result.txt")),
         .registerProject(id: 70, agentID: agent, path: "/tmp/project", name: "Project"),
         .refreshProjects(id: 71, agentID: agent),
@@ -451,11 +454,11 @@ struct ExtensionReplyTests {
              .agents, .fleetHosts, .fleetDispatch, .fleetDispatches, .message, .agentRequest, .agentResult, .agentRenamed, .suggestion, .designList, .design, .designBoard, .designWritten, .designEdited,
              .designComments, .designComment, .designSystems, .designSystem, .designSystemWritten, .designProposals,
              .designBatchEdited, .designSearchResult, .designCheckpoints, .designRendered, .designExported, .designExtracted,
-             .projectPublish, .projectRuntime, .designReference, .designNote, .browserResult, .projectResult:
+             .projectPublish, .projectContext, .projectRuntime, .designReference, .designNote, .browserResult, .projectResult:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 47
+    static let caseCount = 48
     static let system = DesignSystemSummary(
         info: DesignSystemInfo(namespace: "acme-web", title: "acme-web", revision: 3, createdAt: 1_000, updatedAt: 2_000,
                                syncedAt: 2_000, ownerDesignID: DesignID(rawValue: "d1"), spaceID: SpaceID(rawValue: "s1"),
@@ -492,6 +495,12 @@ struct ExtensionReplyTests {
                                                                                           spaces: [Space(name: "acme-web", path: "/Users/dev/acme-web")]),
                                                                                     .init(reference: .remote(hostID: UUID(), bindingID: UUID()), name: "older")]),
         .projectPublish(id: 76, result: .init(active: false)),
+        .projectContext(id: 81, result: .init(file: .init(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", ref: "origin/main", commit: "abc123",
+                                                          totalBytes: 5, sha256: String(repeating: "b", count: 64), offset: 0, text: "notes", nextOffset: nil, redacted: false))),
+        .projectContext(id: 82, result: .init(pullRequest: .init(spaceID: SpaceID(rawValue: "s1"), repo: "acme/web", number: 12, title: "Add refunds",
+                                                                  state: .merged, merged: true, mergeCommit: "def456", headRef: "feat/refunds", baseRef: "main",
+                                                                  reviewDecision: .approved, mergeable: .unknown, behindBase: false, checks: .passed,
+                                                                  checkRuns: [.init(name: "test", workflow: "CI", state: .passed)]))),
         .projectResult(id: 70, space: Space(id: SpaceID(rawValue: "project"), name: "Project", path: "/tmp/project"), created: true),
         .projectResult(id: 71, space: nil, created: false),
         .parentInput,
