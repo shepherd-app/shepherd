@@ -24,7 +24,9 @@ enum ProjectPublicationFiles {
         return parts
     }
 
-    static func source(_ path: String, cwd: String, protected: [String]) throws -> Data {
+    /// `worktrees`: Shepherd's own worktrees folder (`GitWorktree.destination`), inside its support folder in ~/Library. A worker
+    /// whose assigned directory is a worktree there publishes from it; the roots holding that folder stay protected otherwise.
+    static func source(_ path: String, cwd: String, protected: [String], worktrees: String? = nil) throws -> Data {
         let parts = try sourceParts(path)
         // Only macOS's two system aliases are normalized. Resolving the whole cwd here
         // would let a replaced Space/worktree symlink redirect an already assigned worker.
@@ -33,8 +35,11 @@ enum ProjectPublicationFiles {
         let rootPath = (cwd == "/tmp" || cwd.hasPrefix("/tmp/") || cwd == "/var" || cwd.hasPrefix("/var/")) ? "/private" + cwd : cwd
         let forbidden = protected + ["/System", "/Library", "/Applications", "/usr", "/bin", "/sbin", "/private/etc", "/dev"]
             + [".ssh", ".config", ".aws", ".azure", ".kube", ".gnupg", ".pi", ".agents", "Library"].map { NSHomeDirectory() + "/" + $0 }
+        let checkouts = worktrees.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path.lowercased() }
+            .flatMap { rootPath.lowercased().hasPrefix($0 + "/") ? $0 : nil }
         guard rootPath != "/", rootPath.lowercased() != NSHomeDirectory().lowercased(), !forbidden.contains(where: {
             let canonical = URL(fileURLWithPath: $0).resolvingSymlinksInPath().path.lowercased()
+            if let checkouts, checkouts.hasPrefix(canonical + "/") { return false }
             let sourcePath = (rootPath + "/" + parts.joined(separator: "/")).lowercased()
             return rootPath.lowercased() == canonical || rootPath.lowercased().hasPrefix(canonical + "/")
                 || sourcePath == canonical || sourcePath.hasPrefix(canonical + "/")

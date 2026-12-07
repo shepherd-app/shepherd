@@ -255,11 +255,13 @@ extension SessionServer {
                         self.currentProjectChildScope[oldScope.workerAgentID] = self.projectChildScope(receipt)
                         self.deliverExecutionAnswer(receipt)
                         let epoch = self.logicalProjectEpoch
-                        self.queue.asyncAfter(deadline: .now() + self.executionDuration) { [weak self] in
-                            guard let self, self.logicalProjectEpoch == epoch,
-                                  let latest = self.store.state.projectExecutions.first(where: { $0.key == key }), latest.phase.active,
-                                  latest.childScopeEpoch == receipt.childScopeEpoch else { return }
-                            self.cancelExpiredExecution(key)
+                        if let duration = self.executionDuration {
+                            self.queue.asyncAfter(deadline: .now() + duration) { [weak self] in
+                                guard let self, self.logicalProjectEpoch == epoch,
+                                      let latest = self.store.state.projectExecutions.first(where: { $0.key == key }), latest.phase.active,
+                                      latest.childScopeEpoch == receipt.childScopeEpoch else { return }
+                                self.cancelExpiredExecution(key)
+                            }
                         }
                     }
                     completion(result.map { .init(receipt: $0) })
@@ -359,9 +361,10 @@ extension SessionServer {
             throw LogicalProjectsError("execution_cancelled", "Execution launch reservation was revoked.")
         }
         try validateExecutionTarget(assignment)
+        // The worker runs in the Space's folder, or in the worktree its launch made of it.
         guard let space = store.state.spaces.first(where: { $0.id == assignment.executorSpaceID }),
               let layout = tab ?? store.state.tabs.first(where: { $0.id == agent.tabID }),
-              layout.layout.leaves.allSatisfy({ ($0.cwd as NSString).expandingTildeInPath == (space.path as NSString).expandingTildeInPath }) else {
+              layout.layout.leaves.allSatisfy({ ($0.cwd as NSString).expandingTildeInPath == ((agent.worktreePath ?? space.path) as NSString).expandingTildeInPath }) else {
             throw LogicalProjectsError("execution_conflict", "Executor Space moved during launch.")
         }
     }
@@ -370,16 +373,18 @@ extension SessionServer {
         guard projectsEnabled, receipt.phase == .reserved, !executionCancelled.contains(receipt.key),
               let assignment = receipt.assignment, let launch = onProjectExecutionLaunch else { return }
         let epoch = logicalProjectEpoch
-        let remaining = executionDuration - (Date().timeIntervalSince1970 - receipt.admittedAt)
-        guard remaining > 0 else {
-            cancelExpiredExecution(receipt.key)
-            return
-        }
-        queue.asyncAfter(deadline: .now() + remaining) { [weak self] in
-            guard let self, self.logicalProjectEpoch == epoch,
-                  let current = self.store.state.projectExecutions.first(where: { $0.key == receipt.key }), current.phase.active,
-                  current.childScopeEpoch == receipt.childScopeEpoch else { return }
-            self.cancelExpiredExecution(receipt.key)
+        if let executionDuration {
+            let remaining = executionDuration - (Date().timeIntervalSince1970 - receipt.admittedAt)
+            guard remaining > 0 else {
+                cancelExpiredExecution(receipt.key)
+                return
+            }
+            queue.asyncAfter(deadline: .now() + remaining) { [weak self] in
+                guard let self, self.logicalProjectEpoch == epoch,
+                      let current = self.store.state.projectExecutions.first(where: { $0.key == receipt.key }), current.phase.active,
+                      current.childScopeEpoch == receipt.childScopeEpoch else { return }
+                self.cancelExpiredExecution(receipt.key)
+            }
         }
         if receipt.previousOperationID != nil, let thread = rpcThread(forAgent: assignment.reservedWorkerID), thread.session.isAlive {
             executionLaunched.insert(receipt.key)
@@ -589,7 +594,8 @@ extension SessionServer {
             r.phase = r.phase == .interruptPending ? .cancelled : .settled
             r.resultEntryID = assistant.map { Self.executionText($0.entryID, limit: 512) }
             r.resultText = text.map { Self.executionText($0) }
-            r.outcome = failed ? "Native turn settled with an error; inspect the thread." : "Native turn settled; success was not inferred."
+            // A normal settle is no error, as a local task's isn't.
+            r.outcome = failed ? "Native turn settled with an error; inspect the thread." : nil
         }
     }
 
