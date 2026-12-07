@@ -23,9 +23,10 @@ extension FleetDispatch {
             guard known.record.parentHostID == sender else {
                 return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That dispatch belongs to another Mac.")))
             }
-            // A clone that failed asked for the repository itself: this create carries it, and replaces the failed attempt.
+            // A clone that failed asked for the repository itself, and a commit origin didn't serve asked for that commit: this create
+            // carries it (the repository, or a snapshot with a bundle of the commits), and replaces the failed attempt.
             if known.record.state == .failed, [FleetDispatchCode.cloneFailed, FleetDispatchCode.commitUnreachable].contains(known.record.failure ?? ""),
-               create.snapshot.map({ $0.repoBundle || $0.repoOnly }) == true {
+               create.snapshot.map({ $0.repoBundle || $0.repoOnly || (known.record.failure == FleetDispatchCode.commitUnreachable && $0.bundle != nil) }) == true {
                 inbound[create.dispatchID] = nil
             } else {
                 return reply(.success(known.record))

@@ -21,6 +21,11 @@ extension SessionServer {
         }
     }
 
+    /// A link's Space as its own host lists it now: the owner's for this Mac, the app's inventory for another; nil when not listed.
+    func projectLinkedSpace(_ link: ProjectSpaceLink) -> Space? {
+        (link.destination == .local ? store.state.spaces : projectExecutionSpaces[link.destination] ?? []).first { $0.id == link.spaceID && !$0.hidden }
+    }
+
     func validateProjectDestination(_ host: ProjectHostReference, spaceID: SpaceID) throws {
         if host != .local, projectPlacementThroughApp, !appRelayConnected { throw LogicalProjectsError("app_closed", Self.appClosedForPlacement) }
         let spaces = host == .local ? store.state.spaces : projectExecutionSpaces[host] ?? []

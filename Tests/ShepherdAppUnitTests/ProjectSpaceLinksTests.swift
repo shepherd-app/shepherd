@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 import ShepherdCore
+import ShepherdRemote
 @testable import ShepherdApp
 
 /// Project settings' Spaces tab (ProjectLead-SettingsSpacesV2) resolves each link against its own destination. The same SpaceID, the
@@ -19,6 +20,25 @@ struct ProjectSpaceLinksTests {
         [ProjectHostOption(reference: .local, name: "This Mac"),
          ProjectHostOption(reference: build.reference, name: build.name, spaces: buildSpaces),
          ProjectHostOption(reference: studio.reference, name: studio.name, spaces: studioSpaces)]
+    }
+
+    /// A Space row says which Macs can run it: its own host, then each permitted Mac with a checkout of the same repository. The
+    /// Hosts note names them, or says plainly that no other Mac qualifies.
+    @Test func aRowAndTheHostsNoteNameTheOtherMacsWithTheSameRepository() {
+        let mine = Space(name: "web", path: "/Users/me/web", repoKey: "github.com/acme/web")
+        let link = ProjectSpaceLink(spaceID: mine.id, linkedAt: 1)
+        let hosts = options(build: [Space(name: "web", path: "/srv/web", repoKey: "github.com/acme/web")],
+                            studio: [Space(name: "docs", path: "/srv/docs", repoKey: "github.com/acme/docs")])
+        var any = LogicalProjectSettings(); any.hostPolicy = .anyConnected
+        let row = ProjectSpaceLinks.rows(links: [link], ownerSpaces: [mine], options: hosts, ownerName: "This Mac", abbreviatesHome: false, settings: any)[0]
+        #expect(row.hosts == "This Mac, demo-mac")
+        #expect(ProjectHostsPresentation.note(linked: [(link, mine)], options: hosts, settings: any, ownerName: "This Mac")
+            == "demo-mac can run these spaces too.")
+        let localOnly = ProjectSpaceLinks.rows(links: [link], ownerSpaces: [mine], options: hosts, ownerName: "This Mac", abbreviatesHome: false)[0]
+        #expect(localOnly.hosts == "This Mac", "This Mac only permits no other Mac")
+        var studioOnly = LogicalProjectSettings(); studioOnly.allowedHosts = [.local, studio.reference]
+        #expect(ProjectHostsPresentation.note(linked: [(link, mine)], options: hosts, settings: studioOnly, ownerName: "This Mac")
+            == "Only This Mac has these spaces right now.")
     }
 
     @Test func aRemoteLinkIsNamedFromItsOwnHostNotFromTheOwnersSpaceWithTheSameID() {

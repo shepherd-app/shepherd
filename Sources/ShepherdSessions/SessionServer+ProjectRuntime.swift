@@ -245,12 +245,14 @@ extension SessionServer {
                 p.messages.append(message)
                 if !p.paused, p.coordinatorAgentID == nil { p.coordinatorAgentID = AgentID() }
             case .assign(let op, let space, let title, let prompt, let host, let model, let thinking, let attachments):
-                // A coordinator links another Mac's Space the way it links an owner-local one (`canRequestSpaceLinks`), and the way
-                // Run on another host does: only the exact (host, Space) pair that host's live inventory lists. Placement still checks
-                // the host policy below, so a refused assignment leaves no link behind.
-                if let host, host != .local, coordinator != nil, p.settings.canRequestSpaceLinks,
-                   !p.linkedSpaces.contains(where: { $0.spaceID == space && $0.destination == host }),
-                   self.projectExecutionSpaces[host]?.contains(where: { $0.id == space && !$0.hidden }) == true {
+                // Another Mac's Space is linked here, only as the exact (host, Space) pair that host's live inventory lists: always
+                // when it is a checkout of a linked Space's repository (`ProjectSpaceMatch`), and otherwise when a coordinator may link
+                // Spaces (`canRequestSpaceLinks`), as Run on another host does. Placement still checks the host policy below, so a
+                // refused assignment leaves no link behind.
+                if let host, host != .local, !p.linkedSpaces.contains(where: { $0.spaceID == space && $0.destination == host }),
+                   let target = self.projectExecutionSpaces[host]?.first(where: { $0.id == space && !$0.hidden }),
+                   (coordinator != nil && p.settings.canRequestSpaceLinks)
+                       || p.linkedSpaces.contains(where: { link in self.projectLinkedSpace(link).map { ProjectSpaceMatch.matches(target, $0) } == true }) {
                     p.linkedSpaces.append(.init(spaceID: space, provenance: .project, linkedAt: Date().timeIntervalSince1970 * 1000, host: host))
                 }
                 try self.validateProjectPlacement(p, host: host ?? .local, spaceID: space)

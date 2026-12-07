@@ -1870,7 +1870,9 @@ struct FleetDispatchTests {
         #expect(b.taken().isEmpty && b.dispatched.isEmpty)
     }
 
-    @Test func aCommitTheTargetCannotReachFromItsOriginEndsTheDispatchWithTheCodeAndStartsNothing() async throws {
+    /// A commit this Mac's remote-tracking refs hold that the target's origin doesn't serve (here B's origin is an older copy; in
+    /// life, a branch GitHub deleted after a squash merge and this Mac never pruned) goes to the target as a bundle, and the thread starts.
+    @Test func aCommitTheTargetCannotFetchFromItsOriginIsSentAsABundleAndTheThreadStarts() async throws {
         // B's origin is another repository, a copy from before the commit that A pushes to its own.
         let (a, b, _) = try await Self.pair(originOfB: { origin in
             let elsewhere = try makeScratchDirectory("elsewhere").appendingPathComponent("origin.git")
@@ -1886,9 +1888,8 @@ struct FleetDispatchTests {
         let parent = try await a.parent()
         try parent.hello()
         _ = try parent.info(try await parent.dispatch(key: "call-1", host: "Mac mini"))
-        try await Self.wait("the dispatch to fail") { a.sent().first?.state == .failed }
-        #expect(a.sent().first?.failure == FleetDispatchCode.commitUnreachable)
-        #expect(b.taken().first?.failure == FleetDispatchCode.commitUnreachable && b.dispatched.isEmpty && b.sent().isEmpty)
+        try await Self.wait("Mac mini to run the dispatched thread") { !b.dispatched.isEmpty }
+        #expect(a.sent().first?.failure == nil && a.sent().first?.state != .failed)
     }
 
     // MARK: Results held for a parent whose pi is away

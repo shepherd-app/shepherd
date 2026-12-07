@@ -50,7 +50,8 @@ extension FleetDispatch {
         let caps = self.caps
         let began = ContinuousClock.now
         // The target couldn't clone the repository: this snapshot carries the repository itself.
-        let wholeRepository = repoBundles.contains(id)
+        // The target has the repository and lacks a commit: only those commits go (`incremental`), never every ref.
+        let incremental = incrementalBundles.contains(id), wholeRepository = repoBundles.contains(id) && !incremental
         Task.detached { [weak self] in
             var temporary: FleetContentIndex?
             let index: FleetContentIndex
@@ -74,7 +75,7 @@ extension FleetDispatch {
             defer { if let temporary { temporary.requestStop(); temporary.queue.sync { temporary.erase() } } }
             do {
                 let sender = FleetSnapshotSender(index: index, root: pin.root, commit: commit, target: held, directory: outgoing, warnAbove: caps.warn, refuseAbove: caps.refuse)
-                let built = try sender.build(id: id, unpushed: pin.unpushed, wholeRepository: wholeRepository)
+                let built = try sender.build(id: id, unpushed: pin.unpushed || incremental, wholeRepository: wholeRepository)
                 let millis = Int((ContinuousClock.now - began) / .milliseconds(1))
                 self?.queue.async { self?.timings[id] = (millis, 0); self?.snapshotBuilt(id, built, done: done) }
             } catch let failure as FleetSnapshotSender.Failure {

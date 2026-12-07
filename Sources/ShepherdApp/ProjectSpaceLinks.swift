@@ -1,5 +1,6 @@
 import Foundation
 import ShepherdCore
+import ShepherdRemote
 
 /// The Spaces tab's rows and Add choices (ProjectLead-SettingsSpacesV2), resolved against each link's own destination. A link is the
 /// pair (destination host, SpaceID): two hosts may hold the same SpaceID, and two Spaces may share a name or a path, so nothing here
@@ -21,6 +22,10 @@ enum ProjectSpaceLinks {
         let hostName: String
         /// What VoiceOver and `ControlPress` call Remove: the Space's name, and its host unless it is on the owner's own machine.
         let removeLabel: String
+        /// The other Macs that can run it too (`ProjectHostsPresentation.runners`), by name.
+        var runners: [String] = []
+        /// The host and the other Macs that can run it: "This Mac, horizon".
+        var hosts: String { ([hostName] + runners).joined(separator: ", ") }
     }
 
     /// One Space that can be added: a Space of one destination that is not linked there yet.
@@ -42,8 +47,9 @@ enum ProjectSpaceLinks {
 
     /// `ownerName` names the owner's own machine ("This Mac" when this device owns the project). `options` is the owner's inventory,
     /// nil while it is unknown. `abbreviatesHome` is true only when the owner's own machine is this one.
+    /// `settings` decides which other Macs may run a row's Space (`runners`); the default permits none.
     static func rows(links: [ProjectSpaceLink], ownerSpaces: [Space], options: [ProjectHostOption]?, ownerName: String,
-                     abbreviatesHome: Bool) -> [Row] {
+                     abbreviatesHome: Bool, settings: LogicalProjectSettings = LogicalProjectSettings()) -> [Row] {
         links.map { link in
             let destination = link.destination
             let option = destination == .local ? nil : options?.first { $0.reference == destination }
@@ -60,7 +66,8 @@ enum ProjectSpaceLinks {
             let path = space.map { abbreviatesHome && destination == .local ? ($0.path as NSString).abbreviatingWithTildeInPath : $0.path }
             let detail = [path, hostName].compactMap { $0 }.joined(separator: " · ")
             let remove = destination == .local ? "Remove \(name)" : "Remove \(name) on \(hostName ?? "an unknown host")"
-            return Row(link: link, name: name, path: path, detail: detail, hostName: hostName ?? "an unknown host", removeLabel: remove)
+            return Row(link: link, name: name, path: path, detail: detail, hostName: hostName ?? "an unknown host", removeLabel: remove,
+                       runners: ProjectHostsPresentation.runners(of: link, space: space, options: options, settings: settings))
         }
     }
 

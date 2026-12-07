@@ -347,6 +347,32 @@ struct ProjectCoordinationTests {
         try await eventually("placed on the exact host") { placed.current == [studio] }
     }
 
+    /// Fleet is seamless: another Mac with a checkout of a linked Space's repository runs the Project's work without anyone linking it,
+    /// even when the Project may not add spaces. A Space of another repository there still needs a link.
+    @Test func anotherMacWithTheSameRepositoryRunsALinkedSpaceWithoutAManualLink() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let server = rig.host.server
+        let local = Space(name: "acme-web", path: rig.host.dir.path, repoKey: "github.com/acme/web")
+        try await server.addSpace(local)
+        guard case .project(let project) = try await server.logicalProjects(.create(projectID: .init(), name: "Project", goal: "", linkedSpaceIDs: [local.id])) else { throw WireError("Project missing") }
+        _ = try await server.updateRuntimeProject(project.id) { $0.settings.hostPolicy = .anyConnected; $0.settings.canRequestSpaceLinks = false }
+        let coordinator = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "hello")).coordinatorAgentID)
+        try await eventually("coordinator installed") { rig.agents.current[coordinator] != nil }
+        let studio = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
+        let checkout = Space(name: "web", path: "/Users/dev/web", repoKey: "github.com/acme/web"), other = Space(name: "docs", path: "/Users/dev/docs", repoKey: "github.com/acme/docs")
+        server.onProjectDefaultModel = { "provider/model" }
+        server.onProjectPlacement = { _, _, done in done(.failure(WireError("No executor in this test"))) }
+        try await server.enqueue { server.applyProjectExecutors(.hosts([.init(reference: studio, name: "studio", spaces: [checkout, other])])) }
+        func assign(_ space: Space) async throws -> Project {
+            try await server.projectTool(agentID: coordinator, projectID: project.id, expectedRevision: 0,
+                                         request: .assign(operationID: UUID(), spaceID: space.id, title: "Remote", prompt: "work", host: studio))
+        }
+        await #expect(throws: LogicalProjectsError.self) { try await assign(other) }
+        let assigned = try await assign(checkout)
+        #expect(assigned.tasks.contains { $0.destination == studio && $0.spaceID == checkout.id })
+        #expect(assigned.linkedSpaces.filter { $0.destination == studio }.map(\.spaceID) == [checkout.id])
+    }
+
     @Test func coordinatorDiscoversAndLinksSpacesWithoutApprovalOrQueuedMessages() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create()

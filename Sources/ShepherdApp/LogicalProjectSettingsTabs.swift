@@ -24,7 +24,7 @@ struct LogicalProjectSpacesTab: View {
     /// bare SpaceID: see `ProjectSpaceLinks`.
     private var rows: [ProjectSpaceLinks.Row] {
         ProjectSpaceLinks.rows(links: project.linkedSpaces, ownerSpaces: vm.ownerSpaces(of: ref.home), options: hostOptions,
-                               ownerName: ownerName, abbreviatesHome: ref.home == .local)
+                               ownerName: ownerName, abbreviatesHome: ref.home == .local, settings: project.settings)
     }
     private var addable: [ProjectSpaceLinks.AddChoice] {
         ProjectSpaceLinks.addChoices(links: project.linkedSpaces, ownerSpaces: vm.ownerSpaces(of: ref.home), options: hostOptions,
@@ -64,11 +64,13 @@ struct LogicalProjectSpacesTab: View {
         }
     }
 
-    /// Where threads may run, from the owner's own host list. Choosing one saves the policy against the revision shown; nothing
-    /// pretends a Space can already be placed on another host before the owner's execution adapter runs there.
+    /// Where threads may run, from the owner's own host list. Choosing one saves the policy against the revision shown. Its note
+    /// names the other Macs that can run this Project's Spaces now, or says none can.
     private var hostsRow: some View {
-        let hosts = ProjectHostChoices(settings: project.settings, options: hostOptions, ownerName: vm.ownerName(of: ref.home))
-        return SettingsRow(title: "Hosts", subtitle: "Where threads may run. A space must be set up on a host first.") {
+        let hosts = ProjectHostChoices(settings: project.settings, options: hostOptions, ownerName: ownerName)
+        let note = ProjectHostsPresentation.note(linked: rows.map { row in (row.link, spaceOf(row.link)) }, options: hostOptions,
+                                                 settings: project.settings, ownerName: ownerName)
+        return SettingsRow(title: "Hosts", subtitle: note) {
             SHPopupMenu(hosts.current, maxWidth: AppLayout.settingsFieldWidth) {
                 ForEach(hosts.choices) { choice in
                     Button(choice.title) {
@@ -81,6 +83,12 @@ struct LogicalProjectSpacesTab: View {
             .shHelp("Hosts")
             .accessibilityLabel("Hosts")
         }
+    }
+
+    /// A link's Space as its own host lists it: the owner's for its own machine, that host's inventory otherwise.
+    private func spaceOf(_ link: ProjectSpaceLink) -> Space? {
+        let spaces = link.destination == .local ? vm.ownerSpaces(of: ref.home) : hostOptions?.first { $0.reference == link.destination }?.spaces
+        return spaces?.first { $0.id == link.spaceID }
     }
 
     /// "Add a space…" at the group label's right: the owner's other spaces, then a folder of its own. With nothing to offer (no
@@ -106,7 +114,7 @@ struct LogicalProjectSpacesTab: View {
     /// The space's name over `host · provenance · path`, then Remove. A Settings description is one line: the host that tells two
     /// links apart comes first, and the path, which is the long part, is the one cut short (whole in the row's tooltip).
     private func linkRow(_ row: ProjectSpaceLinks.Row) -> some View {
-        SettingsRow(title: row.name, subtitle: ([row.hostName, Self.provenance(row.link)] + [row.path].compactMap { $0 }).joined(separator: " · ")) {
+        SettingsRow(title: row.name, subtitle: ([row.hosts, Self.provenance(row.link)] + [row.path].compactMap { $0 }).joined(separator: " · ")) {
             // Remove names the link's own destination: another host's Space with the same ID is a different link and is left alone.
             Button("Remove") { Task { _ = await model.unlink(ref, space: row.link.spaceID, host: row.link.host) } }
                 .buttonStyle(.sh(.ghost, size: .s))

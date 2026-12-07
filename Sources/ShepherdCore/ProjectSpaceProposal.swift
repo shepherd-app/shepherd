@@ -35,3 +35,20 @@ public struct ProjectSpaceProposal: Codable, Hashable, Sendable, Identifiable {
         self.displayPath = displayPath; self.phase = phase; self.originTaskID = originTaskID; self.revision = revision
     }
 }
+
+/// Another Mac runs a Project's linked Space when it has a checkout of the same repository (the same `repoKey`). The owner links
+/// that Mac's Space on the first assignment there, so the person never links each Mac by hand.
+public enum ProjectSpaceMatch {
+    public static func matches(_ candidate: Space, _ linked: Space) -> Bool {
+        guard !candidate.hidden, let repo = candidate.repoKey, !repo.isEmpty else { return false }
+        return repo == linked.repoKey
+    }
+
+    /// The other hosts `settings` permit that can run `linked`, in the owner's order.
+    public static func runners(of linked: Space, options: [ProjectHostOption], settings: LogicalProjectSettings) -> [ProjectHostOption] {
+        options.filter { option in
+            option.reference != .local && (settings.hostPolicy == .anyConnected || settings.allowedHosts.contains(option.reference))
+                && (option.spaces ?? []).contains { matches($0, linked) }
+        }
+    }
+}

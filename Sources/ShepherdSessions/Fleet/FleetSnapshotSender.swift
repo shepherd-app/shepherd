@@ -191,8 +191,17 @@ struct FleetSnapshotSender {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let url = directory.appendingPathComponent("\(id.uuidString.lowercased()).bundle")
         try? FileManager.default.removeItem(at: url)
-        let arguments = wholeRepository ? ["bundle", "create", url.path, "--all"] : ["bundle", "create", url.path, rev, "--not", "--remotes"]
-        guard let made = FleetDispatchGit.run(arguments, in: root, timeout: wholeRepository ? 3_600 : 300), made.status == 0,
+        // Without every ref: what no remote ref holds. When a remote-tracking ref holds it all (one for a branch origin has since
+        // deleted, or an origin other than the target's), git refuses the empty bundle: then what the remotes' default branch lacks,
+        // then the commit's whole history.
+        let bases: [[String]] = wholeRepository ? [["--all"]] : [[rev, "--not", "--remotes"], [rev, "--not", "--remotes=*/HEAD"], [rev]]
+        var made: (status: Int32, output: String)?
+        for base in bases {
+            made = FleetDispatchGit.run(["bundle", "create", url.path] + base, in: root, timeout: wholeRepository ? 3_600 : 300)
+            if made?.status == 0 { break }
+            try? FileManager.default.removeItem(at: url)
+        }
+        guard let made, made.status == 0,
               let hash = FleetSnapshotBlobs.hash(of: url),
               let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value else { throw Failure.git("bundle") }
         return (FleetBlobRef(hash: hash, size: size), url)

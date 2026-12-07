@@ -169,6 +169,35 @@ struct ProjectSettingsFidelityPreviewTests {
         }
     }
 
+    /// Any connected host, and demo-mac has a checkout of the linked Space's repository: the row says both Macs run it, and the Hosts
+    /// note names demo-mac. (`normal` is the other case: demo-mac lists no such checkout, and the note says threads stay here.)
+    @Test func spacesRunnableOnAnotherMacWithTheSameRepository() async throws {
+        let world = try PreviewWorkspace()
+        world.settings.projectsEnabled = true  // Projects is an opt-in experiment
+        defer { world.stop() }
+        let folder = world.dir.appendingPathComponent("library")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let mine = Space(name: "library", path: folder.path, repoKey: "github.com/acme/library")
+        let theirs = Space(name: "library", path: "/Users/demo/library", repoKey: "github.com/acme/library")
+        try await world.seed(ShepherdState(spaces: [mine]))
+        let vm = world.vm
+        guard case .project(let created) = try await world.server.logicalProjects(.create(projectID: ProjectID(), name: "Sample App", goal: "", linkedSpaceIDs: [mine.id])) else {
+            throw PreviewFixtureError("the owner refused the project")
+        }
+        var settings = created.settings
+        settings.hostPolicy = .anyConnected
+        guard case .project(let any) = try await world.server.logicalProjects(.settings(projectID: created.id, expectedRevision: created.revision, settings: settings)) else {
+            throw PreviewFixtureError("settings")
+        }
+        try await eventuallyOnMain("adopted") { vm.state.projects.first?.revision == any.revision }
+        let remote = ProjectHostOption(reference: Self.secondHost.reference, name: Self.secondHost.name, spaces: [theirs])
+        vm.logicalProjects.ownerHosts = { _ in [ProjectHostOption(reference: .local, name: "This Mac"), remote] }
+        vm.openLogicalProjectSettings(LogicalProjectRef(home: .local, id: any.id), tab: .spaces)
+        try await Preview.renderMatrix("settings-spaces-same-repository", size: Self.size) {
+            Color.sh.bgWindow.overlay { LogicalProjectSettingsOverlay(vm: vm) }
+        }
+    }
+
     /// The narrowest window (the modal is over the whole window, at its 720pt) with a long path and a long host name: the caption
     /// wraps and the "can add spaces" help wraps beside its switch.
     @Test func spacesInTheNarrowestColumnWithLongNames() async throws {
