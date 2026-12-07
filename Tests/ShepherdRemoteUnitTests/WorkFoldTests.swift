@@ -64,6 +64,15 @@ struct WorkFoldTests {
         #expect(Self.shown(presentation) == ["subagents", "prose", "subagents"])
     }
 
+    /// A board the agent showed is drawn as its card, which a closed fold keeps; an ordinary line is not.
+    @Test func aBoardLineIsOneAClosedFoldKeeps() {
+        var shown = F.tool("design_show")
+        shown.designBoard = UUID()
+        let presentation = nativeTurnPresentation([shown, F.tool("read"), F.assistant("Here it is.")], live: false)
+        let bursts = presentation.items.compactMap { if case .activity(_, let bursts) = $0 { bursts } else { nil } }.flatMap { $0 }
+        #expect(bursts.map(\.showsBoard) == [true, false])
+    }
+
     @Test func theLineSaysHowLongTheTurnTook() {
         #expect(nativeWorkedForText(startedAt: 1_000, endedAt: 382_000) == "Worked for 6m 21s")
         #expect(nativeWorkedForText(startedAt: 1_000, endedAt: 49_000) == "Worked for 48s")

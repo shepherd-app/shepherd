@@ -352,8 +352,10 @@ struct AgentTurn: View, Equatable {
                 let folded = !workOpen && fold?.hidden.contains(item.id) == true
                 switch item {
                 case .activity(_, let bursts):
-                    if !folded {
-                        let lines = ActivityLinesView(bursts: bursts, review: review, entering: entering, cards: projectCards, planCallID: planCallID)
+                    // A closed fold keeps the boards the agent showed: they are what it put in front of the reader, as a picture is.
+                    let shown = folded ? bursts.filter(\.showsBoard) : bursts
+                    if !shown.isEmpty {
+                        let lines = ActivityLinesView(bursts: shown, review: review, entering: entering, cards: projectCards, planCallID: planCallID)
                         if !lines.drawsNothing { lines.equatable() }
                     }
                     if let fleet {

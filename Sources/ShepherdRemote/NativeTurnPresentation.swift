@@ -171,6 +171,12 @@ public struct NativeTurnPresentation: Equatable, Sendable {
     }
 }
 
+extension NativeActivityBurst {
+    /// A line that stands for one board the agent showed, wrote or drew: drawn as the board's card, which a closed "Worked for"
+    /// fold keeps in sight.
+    public var showsBoard: Bool { calls.count == 1 && calls.first?.designBoard != nil }
+}
+
 /// What a closed "Worked for" fold hides: its items, by id (`NativeTurnPresentation.workFold`).
 public struct NativeWorkFold: Equatable, Hashable, Sendable {
     public var hidden: Set<String>

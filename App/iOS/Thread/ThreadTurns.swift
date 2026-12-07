@@ -163,7 +163,12 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
                             }))
             }
             ForEach(presentation.items) { item in
-                if open || fold?.hidden.contains(item.id) != true { itemView(item) }
+                if open || fold?.hidden.contains(item.id) != true {
+                    itemView(item)
+                } else if case .activity(_, let bursts) = item, bursts.contains(where: \.showsBoard) {
+                    // A closed fold keeps the boards the agent showed: they are what it put in front of the reader.
+                    ActivityLinesView(bursts: bursts.filter(\.showsBoard), review: actions.review, thread: thread).equatable()
+                }
             }
             if proposals != nil, !live { proposalsView() }
             if thinking { LiveWaitLine(wait: wait) }
