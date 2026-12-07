@@ -275,6 +275,9 @@ extension SessionServer {
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 guard p.tasks[i].phase != .resolved else { throw LogicalProjectsError("task_resolved", "Resolved Project tasks are terminal. Use project_assign for a new assignment in a fresh thread.") }
                 guard p.tasks[i].phase == .settled else { throw LogicalProjectsError("conflict", "Follow-up requires a settled turn on its original unresolved assignment; steer active work in its ordinary thread.") }
+                guard p.brief.isEmpty || Project.briefBlock(p.brief, updated: true).utf8.count + text.utf8.count <= RPCThreadState.textLimit else {
+                    throw LogicalProjectsError("invalid_project", "The follow-up plus the Project brief exceeds 16 KiB. Shorten it or unpin something.")
+                }
                 try self.validateProjectPlacement(p, host: p.tasks[i].destination, spaceID: p.tasks[i].spaceID)
                 p.tasks[i].executionAssignment = nil; p.tasks[i].executionReceipt = nil
                 p.tasks[i].previousOperations = (p.tasks[i].previousOperations ?? []) + [p.tasks[i].operationID]
