@@ -323,7 +323,7 @@ extension SessionServer {
                       let i = p.messages.firstIndex(where: { $0.id == operation }) else {
                     throw LogicalProjectsError("no_reply_refused", "project_no_reply needs an open turn woken by a worker event.")
                 }
-                guard p.messages[i].source != nil, p.messages[i].humanSubmitted != true else {
+                guard p.messages[i].isWakeup, p.messages[i].humanSubmitted != true else {
                     throw LogicalProjectsError("no_reply_refused", "This turn answers the person's message; reply to them.")
                 }
                 let reason = NativeRedaction.projectData(reason.trimmingCharacters(in: .whitespacesAndNewlines))
