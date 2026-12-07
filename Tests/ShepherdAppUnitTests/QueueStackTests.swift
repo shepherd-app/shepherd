@@ -82,14 +82,17 @@ struct QueueStackTests {
     /// Past the middle of a neighbour a dragged message takes its side; short of it, it stays.
     @Test(arguments: [
         // [A, B, C]: C up past B lands second; a nudge stays; A down past the end lands last.
-        ("C", -46.0, QueueStackLayout.Drop(boundary: 1, index: 1)),
-        ("C", -10.0, nil),
-        ("B", 30.0, nil),
-        ("B", 46.0, QueueStackLayout.Drop(boundary: 3, index: 2)),
-        ("A", 400.0, QueueStackLayout.Drop(boundary: 3, index: 2)),
-        ("C", -400.0, QueueStackLayout.Drop(boundary: 0, index: 0)),
+        // Translations are in rows, so a change to the row height moves the drag with it.
+        ("C", -1.5, QueueStackLayout.Drop(boundary: 1, index: 1)),
+        ("C", -0.3, nil),
+        ("C", -0.9, nil),
+        ("B", 0.9, nil),
+        ("B", 1.5, QueueStackLayout.Drop(boundary: 3, index: 2)),
+        ("A", 9.0, QueueStackLayout.Drop(boundary: 3, index: 2)),
+        ("C", -9.0, QueueStackLayout.Drop(boundary: 0, index: 0)),
     ] as [(String, Double, QueueStackLayout.Drop?)])
-    func aDraggedMessageLandsPastTheMiddleOfItsNeighbour(text: String, translation: Double, drop: QueueStackLayout.Drop?) {
+    func aDraggedMessageLandsPastTheMiddleOfItsNeighbour(text: String, rows moved: Double, drop: QueueStackLayout.Drop?) {
+        let translation = moved * SHQueueMetrics.rowHeight
         let queue = [Self.a, Self.b, Self.c]
         let rows = QueueStackLayout.rows(queue: queue, undo: [])
         let id = queue.first { $0.text == text }!.id.uuidString
@@ -118,7 +121,7 @@ struct QueueStackTests {
     @Test func undoRowsAreNotCountedInTheOrder() {
         let rows = QueueStackLayout.rows(queue: [Self.a, Self.c], undo: [Self.undo(Self.b, at: 1)])
         // [A, Deleted B, C]: C up past the Undo row lands after A, second in the order.
-        #expect(QueueStackLayout.drop(rows: rows, moving: Self.c.id.uuidString, translation: -46) == .init(boundary: 1, index: 1))
+        #expect(QueueStackLayout.drop(rows: rows, moving: Self.c.id.uuidString, translation: -1.5 * SHQueueMetrics.rowHeight) == .init(boundary: 1, index: 1))
     }
 
     // MARK: Keys

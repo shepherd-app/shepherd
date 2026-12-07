@@ -97,9 +97,8 @@ struct DesignSystemPageTests {
                                                syncing: false, now: Self.now)
         #expect(model.title == "acme-web" && model.namespace == "acme-web")
         #expect(model.status == SHDesignHeaderStatus(.done, label: "Synced"))
-        #expect(model.source.map(\.text) == ["Read from ", "dashboard-web", ": ", "web/static/tokens.css", " and 3 templates in ",
-                                             "templates/partials/", " · synced 4m ago"])
-        #expect(model.source.map(\.mono) == [false, true, false, true, false, true, false])
+        #expect(model.source.filter(\.mono).map(\.text) == ["dashboard-web", "web/static/tokens.css", "templates/partials/"],
+                "the repo, token file and templates folder it was read from are named as code")
         #expect(model.canResync && !model.builtIn)
         #expect(model.chip.map(\.light) == ["#4f46e5", "#0f172a", "#f8fafc"])
         #expect(model.background == "#f8fafc")

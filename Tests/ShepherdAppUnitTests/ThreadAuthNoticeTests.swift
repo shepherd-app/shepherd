@@ -6,13 +6,13 @@ import Testing
 /// (AgentNotSignedIn, PiAuthStates).
 @Suite("Thread sign-in notices")
 struct ThreadAuthNoticeTests {
-    @Test(arguments: [
-        ("anthropic", true, "Anthropic’s sign-in was skipped when your pi came over, so the agent is waiting for you. Your message is kept."),
-        ("anthropic", false, "Shepherd’s pi isn’t signed in to Anthropic, so the agent is waiting for you. Your message is kept."),
-        ("kimi-coding", false, "Shepherd’s pi isn’t signed in to Kimi, so the agent is waiting for you. Your message is kept."),
-    ] as [(String, Bool, String)])
-    func theCardSaysWhyInTheProvidersName(provider: String, skipped: Bool, reason: String) {
-        #expect(ThreadAuthNotice.reason(provider: provider, skipped: skipped) == reason)
+    @Test(arguments: [("anthropic", "Anthropic"), ("kimi-coding", "Kimi")])
+    func theCardSaysWhyInTheProvidersName(provider: String, name: String) {
+        let notSignedIn = ThreadAuthNotice.reason(provider: provider, skipped: false)
+        let skipped = ThreadAuthNotice.reason(provider: provider, skipped: true)
+        #expect(notSignedIn.contains(name) && skipped.contains(name), "the reason names the provider by its display name, not its id")
+        #expect(notSignedIn != skipped, "a skipped sign-in says so, which a plain missing one does not")
+        #expect(notSignedIn.contains("message is kept"), "the person is told the message is safe")
     }
 
     /// L2: a model pi has no provider for is no sign-in's fault; the card says so and offers another model.

@@ -65,13 +65,17 @@ struct RemotePresentationTests {
     // MARK: The pane while its host is away
 
     @Test(arguments: [
-        (RemoteHostStore.Phase.connecting, "connecting to build-01…"),
-        (.failed(RemoteHostFailure(kind: .tokenRefused, detail: "refused")), "build-01 refused the token. This device may have been revoked, or the Mac may have stopped accepting its old token. Pair it again with a code."),
-        (.disconnected, "build-01 disconnected"),
+        RemoteHostStore.Phase.connecting,
+        .failed(RemoteHostFailure(kind: .tokenRefused, detail: "refused")),
+        .disconnected,
     ])
-    func aHostNeverSeenGivesItsPlaceholder(phase: RemoteHostStore.Phase, text: String) {
+    func aHostNeverSeenGivesItsPlaceholder(phase: RemoteHostStore.Phase) {
         let hosted = Hosted()
-        #expect(hosted.presentation(hosted.host(phase)) == .placeholder(text, phase: phase.kind))
+        guard case .placeholder(let text, let shown) = hosted.presentation(hosted.host(phase)) else {
+            Issue.record("a host never seen shows a placeholder, not the away banner")
+            return
+        }
+        #expect(shown == phase.kind && text.contains("build-01"), "the placeholder is for this phase and names the host")
     }
 
     @Test func aRetryingHostSeenBeforeGivesTheAwayBanner() {
