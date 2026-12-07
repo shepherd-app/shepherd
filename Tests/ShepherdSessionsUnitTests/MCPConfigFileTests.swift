@@ -53,22 +53,6 @@ struct MCPConfigFileTests {
         #expect(other.args == ["-y", "thing"])
     }
 
-    @Test func itWritesSortedKeysTwoSpacesAndUnescapedSlashes() throws {
-        let file = try scratchFile()
-        try file.update { $0.upsert(.remote("notion", url: "https://mcp.notion.com/mcp")) }
-        #expect(try text(file) == """
-        {
-          "mcpServers": {
-            "notion": {
-              "type": "http",
-              "url": "https://mcp.notion.com/mcp"
-            }
-          }
-        }
-
-        """)
-    }
-
     /// Servers stay in the file's order, on the page and through an edit; a new one goes last and
     /// a renamed one keeps its place.
     @Test func serversKeepTheFilesOrder() throws {

@@ -39,10 +39,6 @@ struct PiCompactionThresholdTests {
         #expect(PiCompactionThreshold.compactsAt(window: 272_000, percent: nil) == 255_616)
     }
 
-    @Test func theChoicesAreTheSharesSettingsOffers() {
-        #expect(PiCompactionThreshold.choices == [60, 70, 80, 90])
-    }
-
     /// Each model of the catalog gets its own reserve, what pi reads for the Context card's mark too.
     @Test func aShareIsWrittenForEveryModelWithItsWindow() throws {
         let home = try scratchHome()

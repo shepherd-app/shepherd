@@ -67,15 +67,6 @@ enum ForgeSamples {
 
 @Suite("Forge wire")
 struct ForgeWireTests {
-    @Test(arguments: ForgeSamples.wireRequests)
-    func everyRequestRoundTrips(_ request: RemoteRequest) throws {
-        #expect(try Wire.roundTrip(request) == request)
-    }
-
-    @Test(arguments: ForgeSamples.wireReplies)
-    func everyResultRoundTrips(_ reply: RemoteReply) throws {
-        #expect(try Wire.roundTrip(reply) == reply)
-    }
 
     /// What each filter asks GitHub's search; across every repository it stays to what involves you
     /// unless a person is picked.

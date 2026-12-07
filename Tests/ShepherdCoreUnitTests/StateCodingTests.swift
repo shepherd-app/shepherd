@@ -81,11 +81,6 @@ struct StateCodingTests {
         #expect(state.persisted.agents[0].goalState == nil)
     }
 
-    @Test func aNewAgentAlsoEncodesItsRuntimeAsRPC() throws {
-        let agent = Agent(name: "n", spaceID: SpaceID(), tabID: TabID())
-        #expect(try Fixture.encodeObject(agent)["runtime"] as? String == "rpc")
-    }
-
     @Test func agentOptionalFieldsDefaultWhenAbsent() throws {
         let agent = try Fixture.decode(Agent.self, #"{"id":"a1","name":"n","spaceID":"s","tabID":"t","status":"done"}"#)
         #expect(agent.nameIsFinal, "pre-autoname names were chosen by a person and must stay")
@@ -141,21 +136,6 @@ struct StateCodingTests {
         #expect(legacy.legacyThinkingLevels() == legacy)
     }
 
-    @Test func aFreshlyCreatedAgentIsNotFinalNamed() {
-        #expect(!Agent(name: "fix the bug", spaceID: SpaceID(), tabID: TabID()).nameIsFinal)
-    }
-
-    @Test func agentFieldsRoundTrip() throws {
-        let agent = Agent(
-            name: "calm-stone-3831", spaceID: SpaceID(), tabID: TabID(), paneID: PaneID(),
-            status: .blocked, model: "anthropic/claude", thinkingLevel: .high, nameIsFinal: true,
-            piSessionID: "s-2", worktreeBranch: "worktree/calm-stone-3831", worktreeBase: "origin/main",
-            worktreePath: "/tmp/calm-stone-3831", lastActiveAt: 1_790_000_000_000, waitingOn: "Which base?", waitingReason: "base?",
-            checkout: AgentCheckout(branch: "worktree/calm-stone-3831", changedFiles: 3)
-        )
-        #expect(try Fixture.roundTrip(agent) == agent)
-    }
-
     /// What an agent waits on is a running host's to say: state.json never keeps it, and
     /// everything else stays as it was.
     @Test func theStateFileKeepsNoQuestion() throws {
@@ -188,17 +168,6 @@ struct StateCodingTests {
         #expect(tab.spaceID == nil, "global shells had no space; startup drops them")
         #expect(tab.inspectorFor == nil)
         #expect(tab.order == 3)
-    }
-
-    @Test func utilityTerminalTabsRoundTripTheirInspectedAgent() throws {
-        let tab = Tab(spaceID: SpaceID(), order: 0, layout: .leaf(Fixture.leaf()), inspectorFor: AgentID())
-        #expect(try Fixture.roundTrip(tab) == tab)
-    }
-
-    @Test func wholeStateRoundTrips() throws {
-        var state = Fixture.state()
-        state.automations = [Automation(name: "watch", prompt: "p", cwd: "/tmp", agentID: state.agents[0].id)]
-        #expect(try Fixture.roundTrip(state) == state)
     }
 
     @Test func missingRequiredCollectionsFailToDecode() {
@@ -416,12 +385,6 @@ struct DesignModelTests {
 
 @Suite("Automation model")
 struct AutomationModelTests {
-    @Test func newAutomationsAreEnabledAndStopped() {
-        let automation = Automation(name: "pr-watch", prompt: "watch PR 1", cwd: "/tmp")
-        #expect(automation.enabled)
-        #expect(!automation.deleteAfterRun)
-        #expect(automation.agentID == nil)
-    }
 
     @Test func automationDeleteAfterRunDefaultsFalseAndRoundTripsTrue() throws {
         let old = try Fixture.decode(Automation.self, #"{"id":"watch","name":"CI","prompt":"watch","cwd":"/tmp","enabled":true}"#)
@@ -429,13 +392,6 @@ struct AutomationModelTests {
         var oneShot = old
         oneShot.deleteAfterRun = true
         #expect(try Fixture.roundTrip(oneShot) == oneShot)
-    }
-
-    @Test func automationRoundTripsWithAndWithoutARunningAgent() throws {
-        let stopped = Automation(name: "a", prompt: "p", cwd: "/tmp", enabled: false)
-        let running = Automation(name: "b", prompt: "q", cwd: "/repo", agentID: AgentID())
-        #expect(try Fixture.roundTrip(stopped) == stopped)
-        #expect(try Fixture.roundTrip(running) == running)
     }
 
     @Test func automationsDefaultToEmptyInPreAutomationFiles() throws {

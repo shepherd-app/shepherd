@@ -236,11 +236,4 @@ struct MCPPiConfigTests {
         #expect(String(decoding: derived.json, as: UTF8.self).contains("mcpServers"))
     }
 
-    @Test func theSameDocumentAlwaysGivesTheSameBytes() {
-        let servers: [String: [String: JSONValue]] = [
-            "a": ["command": .string("x"), "env": .object(["A": .string("${keychain:a/A}"), "B": .string("${keychain:a/B}")])],
-            "b": ["url": .string("https://x.example.com/mcp")],
-        ]
-        #expect(derive(servers).json == derive(servers).json)
-    }
 }

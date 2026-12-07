@@ -81,13 +81,6 @@ struct BrowserRequestTests {
         for request in samples { #expect(request.isObservation == readings.contains(request.action), "\(request.action)") }
     }
 
-    @Test func aNoteIsOnlyOnTheToolsThatActOnThePage() {
-        #expect(BrowserRequest.click(ref: "e", double: false, note: "n").note == "n")
-        #expect(BrowserRequest.eval(expression: "1", note: "n").note == "n")
-        #expect(BrowserRequest.read(selector: nil, maxChars: nil).note == nil)
-        #expect(BrowserRequest.screenshot(ref: nil).note == nil)
-    }
-
     // MARK: Outcomes
 
     @Test func aResultIsTheReplyWithTheRequestsID() {

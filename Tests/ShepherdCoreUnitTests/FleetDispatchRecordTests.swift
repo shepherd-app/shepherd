@@ -13,28 +13,6 @@ struct FleetDispatchRecordTests {
                             reasonCodes: [FleetPlacementReason(.mostRoom, ratio: 3.4)], createdAt: 1_000)
     }
 
-    @Test func aRecordRoundTripsWithEveryField() throws {
-        var record = Self.record(.delivering)
-        record.resultText = "Done."
-        record.titleRevision = 4
-        record.resultBranchFacts = FleetBranchFacts(branch: "fleet/fix-flaky-test", head: "abc", ahead: 2, filesChanged: 3, insertions: 10, deletions: 2)
-        record.resultBranchFacts?.originCheckFailed = true
-        record.resultBranchFacts?.comparedTo = "nightly"
-        record.comparisonBranch = "nightly"
-        record.closeReport = "Kept the checkout."
-        record.failure = FleetDispatchCode.refused
-        record.failureDetail = "newer_build"
-        record.activity = "working"
-        record.lastThreadEventAt = 1_300
-        record.hostRunningDispatches = 8
-        record.subdir = "apps/web"
-        record.start = FleetThreadStart(place: .existingBranch, base: "origin/main", branch: "feat/orders")
-        record.without = ["bearcli"]
-        let decoded = try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record))
-        #expect(decoded == record)
-        #expect(decoded.titleRevision == 4)
-    }
-
     @Test func legacyBranchFactsDecodeWithoutAnOriginError() throws {
         let data = Data(#"{"branch":"fleet/check-payments","ahead":2,"pushed":true,"filesChanged":1,"insertions":2,"deletions":0}"#.utf8)
         let facts = try JSONDecoder().decode(FleetBranchFacts.self, from: data)

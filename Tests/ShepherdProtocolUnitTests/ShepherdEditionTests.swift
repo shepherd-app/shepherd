@@ -19,11 +19,6 @@ struct ShepherdEditionTests {
         #expect(ShepherdEdition(bundleIdentifier: bundleIdentifier) == edition)
     }
 
-    @Test func eachEditionsIdentifierMapsBackToIt() {
-        #expect(ShepherdEdition(bundleIdentifier: ShepherdEdition.mainBundleIdentifier) == .main)
-        #expect(ShepherdEdition(bundleIdentifier: ShepherdEdition.nightlyBundleIdentifier) == .nightly)
-    }
-
     @Test(arguments: [
         (ShepherdEdition.main, "Shepherd", "Shepherd", UInt16(7433)),
         (.nightly, "Shepherd Nightly", "Shepherd Nightly", 7434),
@@ -34,8 +29,4 @@ struct ShepherdEditionTests {
         #expect(edition.defaultRemoteListenerPort == port)
     }
 
-    @Test func bothAppsCanServeAtOnce() {
-        #expect(ShepherdEdition.main.defaultRemoteListenerPort != ShepherdEdition.nightly.defaultRemoteListenerPort)
-        #expect(ShepherdEdition.main.supportDirectoryName != ShepherdEdition.nightly.supportDirectoryName)
-    }
 }

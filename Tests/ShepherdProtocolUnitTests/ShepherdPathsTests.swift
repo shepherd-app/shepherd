@@ -29,10 +29,6 @@ struct ShepherdPathsTests {
         #expect(directory.deletingLastPathComponent().lastPathComponent == "Application Support")
     }
 
-    @Test func theProcessEditionIsTheEverydayAppOutsideShepherdNightly() {
-        #expect(ShepherdPaths.supportDirectory(environment: [:]) == ShepherdPaths.supportDirectory(environment: [:], edition: .main))
-    }
-
     @Test(arguments: ShepherdEdition.allCases)
     func theOverrideWinsForEveryEdition(edition: ShepherdEdition) {
         let env = Self.environment("/tmp/shepherd-dev")

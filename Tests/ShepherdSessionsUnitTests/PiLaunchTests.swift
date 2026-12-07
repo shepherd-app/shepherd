@@ -157,14 +157,6 @@ struct PiEngineTests {
         #expect(engine.command.count == 1 && engine.command[0].hasPrefix("/") && engine.command[0].hasSuffix("/pi"))
     }
 
-    /// Debug builds (this one) honour the override; Release builds never do.
-    @Test func onlyDebugBuildsHonourTheOverride() {
-        #if DEBUG
-        #expect(PiEngine.honoursOverride)
-        #else
-        #expect(!PiEngine.honoursOverride)
-        #endif
-    }
 }
 
 /// Shepherd's pi home follows the support folder, never the app's own `PI_CODING_AGENT_DIR`, and

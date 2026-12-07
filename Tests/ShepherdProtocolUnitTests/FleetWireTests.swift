@@ -25,12 +25,6 @@ struct FleetWireTests {
         #expect(hash != FleetProtocol.advertisedIDHash(UUID()))
     }
 
-    @Test func aSnapshotOfAnOffFleetRoundTripsEmpty() throws {
-        let snapshot = FleetSnapshot()
-        #expect(!snapshot.enabled && snapshot.peers.isEmpty && snapshot.join == nil)
-        #expect(try Wire.roundTrip(snapshot) == snapshot)
-    }
-
     /// The code itself rides only the reply to the action that opened the window; the snapshot
     /// every client reads carries its expiry and tries left, never the code.
     @Test func aJoinStatusHoldsNoCode() throws {

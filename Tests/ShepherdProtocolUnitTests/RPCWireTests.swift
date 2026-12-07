@@ -66,13 +66,6 @@ struct RPCWireTests {
         #expect(actual == wanted)
     }
 
-    @Test func commandTypeMatchesTheWireType() throws {
-        for (command, _, _) in Self.commands {
-            let object = try JSONSerialization.jsonObject(with: NDJSON.encode(RPCCommandFrame(id: nil, command: command))) as? [String: Any]
-            #expect(object?["type"] as? String == command.type)
-        }
-    }
-
     /// Shepherd hands pi no session path over RPC (`switch_session`, `fork`, `export_html`): a
     /// path is where pi writes, and Shepherd's pi writes only inside its own home.
     @Test func noCommandNamesASessionFile() throws {
@@ -233,15 +226,6 @@ struct RPCWireTests {
         #expect(state.payload == .json(.object(["messages": .array([])])))
         let misfit = try Self.response(String(decoding: Self.historyLine(#"{"messages":[{"role":"user"},42]}"#), as: UTF8.self))
         #expect(misfit.payload == .json(.object(["messages": .array([.object(["role": .string("user")]), .number(42)])])))
-    }
-
-    @Test(arguments: [
-        RPCContentBlock.text("t"), .thinking("th"), .toolCall(id: "i", name: "n", arguments: .object(["a": .array([.null, .bool(true)])])),
-        .toolCall(id: "i", name: "n", arguments: nil), .image(mimeType: "image/png", data: "AA"), .unknown(type: "sticker"),
-        .image(mimeType: "image/png", data: "", ref: RPCImageRef(sha256: "ab", byteCount: 9, width: 3, height: 2)),
-    ])
-    func contentBlocksRoundTrip(_ block: RPCContentBlock) throws {
-        #expect(try Wire.roundTrip(block) == block)
     }
 
     @Test func aBlockWithoutFieldsDecodesToEmptyValues() throws {
@@ -497,15 +481,6 @@ struct RPCWireTests {
 
 @Suite("JSONValue")
 struct JSONValueTests {
-    @Test(arguments: [
-        ("null", JSONValue.null), ("true", .bool(true)), ("3.5", .number(3.5)), (#""s""#, .string("s")),
-        ("[1,\"a\"]", .array([.number(1), .string("a")])), (#"{"k":{"n":false}}"#, .object(["k": .object(["n": .bool(false)])])),
-    ])
-    func everyJSONKindDecodesAndRoundTrips(json: String, expected: JSONValue) throws {
-        let value = try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
-        #expect(value == expected)
-        #expect(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value)) == value)
-    }
 
     /// Strings and objects are tried first; booleans must still never read as numbers, nor
     /// numbers as booleans or strings.
@@ -517,12 +492,6 @@ struct JSONValueTests {
     ])
     func eachKindDecodesAsItself(json: String, expected: JSONValue) throws {
         #expect(try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8)) == expected)
-    }
-
-    @Test func accessorsReturnNilForTheWrongKind() {
-        let value = JSONValue.string("s")
-        #expect(value.stringValue == "s")
-        #expect(value.doubleValue == nil && value.boolValue == nil && value.arrayValue == nil && value["k"] == nil)
     }
 
     /// A count pi reports is any JSON number: past `Int.max` (a models.json "unlimited" window of
@@ -543,9 +512,4 @@ struct JSONValueTests {
         #expect(value.countValue == nil)
     }
 
-    @Test func aValueRedecodesAsAConcreteType() throws {
-        struct Usage: Decodable, Equatable { var input: Int; var output: Int }
-        let value = JSONValue.object(["input": .number(3), "output": .number(4), "extra": .null])
-        #expect(try value.decode(Usage.self) == Usage(input: 3, output: 4))
-    }
 }

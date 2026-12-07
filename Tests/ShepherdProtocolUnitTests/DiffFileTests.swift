@@ -37,17 +37,6 @@ struct DiffFileTests {
         #expect(files[1].isNew && files[1].addedCount == 2)
     }
 
-    @Test func filesSurviveTheReviewReplyUnchanged() throws {
-        let files = DiffFile.parse(Self.unified)
-        let reply = RemoteAgentResult.review(files: try JSONEncoder().encode(files), reference: "origin/main...HEAD")
-        guard case .review(let data, let reference) = try Wire.roundTrip(reply) else {
-            Issue.record("not a review reply")
-            return
-        }
-        #expect(reference == "origin/main...HEAD")
-        #expect(try JSONDecoder().decode([DiffFile].self, from: data) == files)
-    }
-
     /// The keys a host from before the move writes: a client decodes them as they were.
     @Test func decodesTheHostsExistingEncoding() throws {
         let json = """

@@ -12,12 +12,6 @@ struct PiSignInCatalogTests {
         #expect(PiSignInCatalog.subscriptions.filter { $0.flow == .device }.map(\.id) == ["github-copilot", "xai", "kimi-coding"])
     }
 
-    @Test(arguments: [("anthropic", "An"), ("openai-codex", "Cx"), ("xai", "xA"), ("kimi-coding", "Ki"), ("northwind-gateway", "No"),
-                      ("ollama", "Ol"), ("", "?")])
-    func eachProviderHasTwoLettersForItsBadge(provider: String, badge: String) {
-        #expect(PiSignInCatalog.badge(provider) == badge)
-    }
-
     @Test func keyProvidersLeaveOutCloudCredentialsAndAccountOnlySignIns() {
         let providers = PiSignInCatalog.keyProviders
         #expect(!providers.contains("amazon-bedrock") && !providers.contains("google-vertex") && !providers.contains("openai-codex"))

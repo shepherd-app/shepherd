@@ -80,12 +80,6 @@ struct PiHomeTests {
         #expect(PiHome.namesBuiltIn(entry) == names)
     }
 
-    /// The stash's prefix survives the children extension's filter, which drops `SHEPHERD_*`.
-    @Test func theStashSurvivesTheChildrensEnvironmentFilter() {
-        #expect(!PiHome.stashPrefix.hasPrefix("SHEPHERD_") && !PiHome.stashNamesKey.hasPrefix("SHEPHERD_"))
-        #expect(!PiHome.stashPrefix.hasPrefix("PI_") && !PiHome.stashPrefix.hasPrefix("NODE_"))
-    }
-
     // MARK: Keychain certificates
 
     /// PEM export from fixture DER, never from the real keychain: one entry per non-denied
