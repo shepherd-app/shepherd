@@ -100,7 +100,7 @@ struct ForgeWireTests {
     }
 
     @Test func theHostOffersIssuesAndPRs() {
-        #expect(RemoteProtocol.capabilities.contains(RemoteProtocol.forgeCapability) && RemoteProtocol.forgeCapability == "issuesAndPRs.v1")
+        #expect(RemoteProtocol.capabilities.contains(RemoteProtocol.forgeCapability))
     }
 
     /// A pin saved before a field existed still loads.

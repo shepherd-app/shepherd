@@ -107,7 +107,7 @@ struct PiLaunchTests {
     ])
     func aDraftRunsOnTheTextGenerationModel(_ configured: String, environment: [String: String], model: String) {
         #expect(LoginShell.draftModel(configured, environment: environment) == model)
-        #expect(LoginShell.draftCommand(prompt: "Write it", model: "cheap/mini", home: Self.home).contains("--model 'cheap/mini'"))
+        #expect(LoginShell.draftCommand(prompt: "Write it", model: model, home: Self.home).contains("--model '\(model)'"))
     }
 
     /// No pi line names a `pi` or `node` for the shell to look up: each execs the launcher.

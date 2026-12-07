@@ -72,6 +72,8 @@ struct PiHomeTests {
     @Test func anEntryThatIsNotAStringStaysInPlace() {
         let result = PiHome.disablingBuiltIns(["/h/a.ts", 3, ["x": 1]] as [Any])
         #expect(result.count == 6 && result[0] as? String == "/h/a.ts" && result[1] as? Int == 3)
+        #expect(result[2] as? [String: Int] == ["x": 1], "the object is kept as it was, not dropped or turned into text")
+        #expect(result.suffix(3).compactMap { $0 as? String } == Self.off, "the switches come after what was there")
     }
 
     @Test(arguments: [
