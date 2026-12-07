@@ -236,6 +236,10 @@ public final class LogicalProjectsModel {
         await mutate(ref) { .forgetMemory(projectID: ref.id, expectedRevision: $0.revision, memoryID: memory) }
     }
 
+    public func unpin(_ ref: LogicalProjectRef, brief item: UUID) async -> Bool {
+        await mutate(ref) { .unpinBrief(projectID: ref.id, expectedRevision: $0.revision, itemID: item) }
+    }
+
     /// One scoped automation action against the Project revision shown. A stale answer re-reads the owner and keeps the person's
     /// draft; the toggle is a revisioned `setEnabled`, never the legacy unscoped one.
     public func automation(_ ref: LogicalProjectRef, _ id: AutomationID, _ action: ProjectAutomationAction) async -> Bool {

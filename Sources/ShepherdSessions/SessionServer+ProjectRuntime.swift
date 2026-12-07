@@ -133,12 +133,17 @@ extension SessionServer {
         if case .proposeSpace(let op, _, _, _) = request, current.spaceProposals.contains(where: { $0.operationID == op }) { return current }
         if case .recordOutcome(let op, let task, _, _, _) = request, current.tasks.contains(where: { $0.id == task && $0.outcomes?.contains { $0.id == op } == true }) { return current }
         if case .remember(let op, _, _) = request, current.memoryOperations.contains(op) || current.memory.contains(where: { $0.id.rawValue == op.uuidString.lowercased() }) { return current }
+        if case .rememberPerson(let op, _, _) = request, current.memoryOperations.contains(op) || current.memory.contains(where: { $0.id.rawValue == op.uuidString.lowercased() }) { return current }
+        switch request {
+        case .pin(let op, _, _), .unpin(let op, _): if current.briefHistory.contains(where: { $0.operationID == op }) { return current }
+        default: break
+        }
         if case .decideSpace(let proposal, _, _) = request, current.spaceProposals.contains(where: { $0.id == proposal && $0.phase != .pending }) { return current }
         if case .setReminder(let op, _, _, _, _) = request, current.reminders.contains(where: { $0.id == op }) { return current }
         // A new thread, a remembered fact or a Space request only adds a record under its own operation identity, so it needs no
         // whole-Project revision: the coordinator's parallel calls in one turn all land instead of all but one going stale.
         let additive: Bool
-        switch request { case .assign, .remember, .proposeSpace, .recordOutcome, .noReply, .setReminder, .cancelReminder: additive = true; default: additive = false }
+        switch request { case .assign, .remember, .proposeSpace, .recordOutcome, .noReply, .setReminder, .cancelReminder, .rememberPerson, .pin, .unpin: additive = true; default: additive = false }
         let fence: UInt64? = additive ? nil : expectedRevision
         guard additive || current.revision == expectedRevision else { throw LogicalProjectsError("stale_project", "Refresh the Project before trying again.") }
         if case .conversation = request {
@@ -210,6 +215,11 @@ extension SessionServer {
                 }
             }
         }
+        var briefItem: ProjectBriefItem?
+        if case .pin(let operation, let source, let text) = request {
+            briefItem = try await projectBriefSnapshot(id, operation: operation, source: source, text: text, by: coordinator)
+        }
+        let pinned = briefItem
         let acceptedImages = inputRefs
         let acceptedSpace = approvedSpace
         let project: Project
@@ -257,6 +267,9 @@ extension SessionServer {
                 var task = ProjectTask(operationID: op, spaceID: space, title: title, prompt: prompt, host: host,
                                        model: try self.projectTaskModel(model), thinking: try Self.projectTaskThinking(thinking))
                 task.attachments = try self.projectAttachments(p, ids: attachments, host: task.destination, model: task.model)
+                guard p.brief.isEmpty || Project.briefBlock(p.brief).utf8.count + prompt.utf8.count <= RPCThreadState.textLimit else {
+                    throw LogicalProjectsError("invalid_project", "The prompt plus the Project brief exceeds 16 KiB. Shorten the prompt or unpin something.")
+                }
                 p.tasks.append(task)
             case .followUp(let task, let op, let text, let model, let thinking, let attachments):
                 guard let i = p.tasks.firstIndex(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
@@ -329,6 +342,21 @@ extension SessionServer {
                 let reason = NativeRedaction.projectData(reason.trimmingCharacters(in: .whitespacesAndNewlines))
                 guard !reason.isEmpty, reason.count <= 500 else { throw LogicalProjectsError("invalid_project", "Give a short reason (1–500 characters).") }
                 p.messages[i].noReply = reason
+            case .rememberPerson(let op, let text, let messageID):
+                // The same proof a relayed answer needs: the person's own message, consumed natively by this coordinator turn.
+                // A worker event, the coordinator's prose or an older message is not a source.
+                guard let coordinator, self.projectHumanReply(p, coordinator: coordinator)?.id == messageID else {
+                    throw LogicalProjectsError("memory_source", "Owner-sourced memory needs the ID of the person's message this turn is answering.")
+                }
+                p.memoryOperations.append(op)
+                p.memory.append(.init(id: .init(rawValue: op.uuidString.lowercased()), text: NativeRedaction.projectData(text),
+                                     source: "Owner message \(messageID.uuidString.lowercased())", createdAt: Date().timeIntervalSince1970 * 1000))
+            case .pin:
+                guard let pinned else { throw LogicalProjectsError("invalid_pin", "Nothing to pin.") }
+                do { try p.pinBrief(pinned) } catch let error as ProjectValidationError { throw LogicalProjectsError("brief_full", error.description) }
+            case .unpin(let op, let itemID):
+                guard let item = p.brief.first(where: { $0.id == itemID }) else { throw LogicalProjectsError("no_such_item", "That brief item is no longer pinned.") }
+                p.unpinBrief(item, operationID: op, at: Date().timeIntervalSince1970 * 1000, by: coordinator)
             case .recordOutcome(let op, let taskID, let activation, let kind, let evidence):
                 guard let i = p.tasks.firstIndex(where: { $0.id == taskID }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 let task = p.tasks[i]
@@ -465,7 +493,7 @@ extension SessionServer {
             }
             guard coordinator, !p.paused, self.projectRunStarts[projectID] != nil else { throw LogicalProjectsError("project_scope", "Only this Project's active coordinator may dispatch work.") }
             switch request {
-            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome, .noReply, .setReminder, .cancelReminder: break
+            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome, .noReply, .setReminder, .cancelReminder, .rememberPerson, .pin, .unpin: break
             case .resolve(_, let operation):
                 guard operation != nil else { throw LogicalProjectsError("invalid_project", "A model mutation needs an operation identity.") }
             default: throw LogicalProjectsError("project_scope", "This action requires a human Project control.")
@@ -864,7 +892,10 @@ extension SessionServer {
                 guard !p.paused, self.projectRunStarts[id] != nil,
                       let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .queued }) else { throw LogicalProjectsError("project_paused", "Reservation changed.") }
                 try self.validateProjectPlacement(p, host: task.destination, spaceID: task.spaceID)
-                if task.destination != .local { p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, defaultModel: defaultModel) }
+                if task.destination != .local {
+                    let brief = p.tasks[i].carryBrief(p.brief)
+                    p.tasks[i].executionAssignment = try self.projectAssignment(p, task: task, brief: brief, defaultModel: defaultModel)
+                }
                 p.tasks[i].phase = .reserved; p.tasks[i].revision += 1
             }
             try await enqueue {
@@ -939,6 +970,7 @@ extension SessionServer {
                       project.settings.hostPolicy == .anyConnected || project.settings.allowedHosts.contains(.local),
                       let i = project.tasks.firstIndex(where: { $0.id == task.id && $0.phase == .reserved }) else { throw LogicalProjectsError("project_paused", "Assignment paused.") }
                 project.tasks[i].phase = .running; project.tasks[i].workerSessionID = session; project.tasks[i].revision += 1
+                _ = project.tasks[i].carryBrief(project.brief)
             }, failed: { _ in
                 self.projectAdmissionRevoked(agentID: agentID, operationID: task.operationID)
             }) { project in
@@ -951,6 +983,9 @@ extension SessionServer {
                 }
                 self.projectStartedPrompts.remove(agentID)
                 let current = project.tasks.first(where: { $0.id == task.id }) ?? task
+                // The mutation above recorded whether this activation carries the brief; it renders from the same saved Project.
+                let brief = current.briefReceipt?.operationID == current.operationID
+                    ? Project.briefBlock(project.brief, updated: !(current.previousOperations ?? []).isEmpty) : ""
                 let completed: (NativeThreadResult) -> Void = { result in
                     if case .failure(let code, let message) = result {
                         if code != "outcome_unknown" { self.projectPromptInFlight[agentID] = nil }
@@ -967,7 +1002,7 @@ extension SessionServer {
                 let send: ([NativeImage]) -> Void = { images in
                     self.dispatchProjectInput(projectID: p.id, thread: thread, model: current.model ?? project.settings.threadModel, thinking: current.thinking,
                         request: .send(expectedSessionID: session, generation: thread.generation, operationID: task.nativeDeliveryID ?? task.operationID,
-                                       text: task.prompt, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
+                                       text: brief + task.prompt, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
                 }
                 guard let attachments = current.attachments, !attachments.isEmpty else { send([]); return }
                 // The attached images ride on the same send as the prompt, read off the queue like the coordinator's own

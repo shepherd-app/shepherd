@@ -32,7 +32,7 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     public var operationID: UUID? {
         switch self {
         case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
-             .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _): id
+             .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _), .rememberPerson(let id, _, _), .pin(let id, _, _), .unpin(let id, _): id
         case .resolve(_, let id): id
         default: nil
         }
@@ -53,6 +53,12 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     /// The coordinator ends a worker-event turn with no reply for the person; `reason` is recorded on that event, never shown as chat.
     /// Refused on a turn answering the person's own message.
     case noReply(reason: String)
+    /// A fact the person stated, sourced by the exact human message the coordinator's current turn answers (`projectHumanReply`).
+    case rememberPerson(operationID: UUID, text: String, messageID: UUID)
+    /// Pin a note (`text`) or a snapshot of a Project or linked-Space text file into the brief every new task receives. Pinning the
+    /// same file again replaces its snapshot.
+    case pin(operationID: UUID, source: ProjectBriefItem.Source, text: String? = nil)
+    case unpin(operationID: UUID, itemID: UUID)
     case message(operationID: UUID, text: String, images: [NativeImage]? = nil)
     /// `model` and `thinking` are the coordinator's choice for this one task; nil takes the Project's defaults. `attachments` cites
     /// the person's conversation images (`Project.conversationAttachments` ids) the turn carries; nil (and older callers) none.

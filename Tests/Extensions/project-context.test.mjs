@@ -296,7 +296,7 @@ test('real extension tools use correlated owner requests and refresh memory each
 });
 
 test('coordinator results scope snapshots without losing native evidence, human proof or discovery', { timeout: 60000 }, async t => {
-  const dir = await mkdtemp('/tmp/pcb-'), saved = { ...process.env }, tools = new Map(), replies = [], disconnectedOperations = [];
+  const dir = await mkdtemp('/tmp/pcb-'), saved = { ...process.env }, tools = new Map(), replies = [], disconnectedOperations = [], actions = [];
   const remote = { remote: { hostID: 'owner-host-id', bindingID: 'owner-immutable-binding' } };
   const older = { remote: { hostID: 'older-host-id', bindingID: 'older-binding' } }, away = { remote: { hostID: 'away-host-id', bindingID: 'away-binding' } };
   const nativeText = 'Native evidence, not verified success. '.repeat(110);
@@ -340,6 +340,7 @@ test('coordinator results scope snapshots without losing native evidence, human 
         socket.end(JSON.stringify({ type: 'error', id: request.id, ...failure }) + '\n'); return;
       }
       const copy = structuredClone(project), action = request.request;
+      actions.push(action);
       copy.revision = ownerRevision;
       copy.messages = action.inspect ? structuredClone([...events, human]) : [human];
       if (evidenceMode === 'clipped') {
@@ -365,6 +366,8 @@ test('coordinator results scope snapshots without losing native evidence, human 
       if (action.resolve) { copy.tasks[0].resolutionOperations.push(action.resolve.operationID); copy.tasks[0].phase = 'resolved'; }
       if (action.proposeSpace) copy.spaceProposals = [{ id: 'native-proposal', operationID: action.proposeSpace.operationID, phase: 'pending', spaceID: 'space', revision: 1 }];
       if (action.remember) copy.memory.push({ id: action.remember.operationID, text: 'New sourced fact', source: 'Task task-0' });
+      if (action.pin) copy.brief = [{ id: action.pin.operationID, source: action.pin.source, label: 'Note', text: 'Pinned text', sha256: 'digest', pinnedAt: 1 }];
+      if (action.pin || action.unpin) copy.briefHistory = [{ operationID: (action.pin ?? action.unpin).operationID, itemID: 'item', action: action.pin ? 'pinned' : 'unpinned', label: 'Note', sha256: 'digest', at: 1 }];
       replies.push({ ...copy, linkedSpaceDetails: spaces, availableModels: models });
       socket.end(JSON.stringify({ type: 'projectRuntime', id: request.id, project: copy, spaces, models, hosts }) + '\n');
     });
@@ -456,6 +459,30 @@ test('coordinator results scope snapshots without losing native evidence, human 
       if (name === 'project_remember') assert.deepEqual(data.memory, [{ id: data.operationID, text: 'New sourced fact', source: 'Task task-0' }]);
       if (name === 'project_propose_space') assert.deepEqual(data.spaceProposals, [{ id: 'native-proposal', operationID: data.operationID, phase: 'pending', spaceID: 'space', revision: 1 }]);
     }
+    // Owner-sourced memory and the brief map to their typed owner actions; a call naming no source, or two, never leaves the extension.
+    const sent = async (name, parameters) => {
+      const before = actions.length, result = await tools.get(name).execute(`call-${name}-${before}`, { expectedRevision: 48, ...parameters });
+      return { action: actions.slice(before).find(action => !action.read), data: JSON.parse(result.content[0].text), isError: result.isError };
+    };
+    const owned = await sent('project_remember', { humanMessageID: human.id, text: 'Merge by default.' });
+    assert.deepEqual(owned.action, { rememberPerson: { operationID: owned.data.operationID, messageID: human.id, text: 'Merge by default.' } });
+    for (const parameters of [{ text: 'No source.' }, { taskID: 'task-0', humanMessageID: human.id, text: 'Two sources.' }]) {
+      const refused = await sent('project_remember', parameters);
+      assert.equal(refused.isError, true); assert.equal(refused.data.error, 'invalid_source'); assert.equal(refused.action, undefined);
+    }
+    for (const [parameters, source, text] of [[{ note: 'Read worker.md first.' }, { note: {} }, 'Read worker.md first.'],
+      [{ artifact: 'reports/plan.md' }, { artifact: { path: 'reports/plan.md' } }], [{ spaceID: 'space', path: 'docs/rules.md' }, { file: { spaceID: 'space', path: 'docs/rules.md' } }]]) {
+      const pinned = await sent('project_pin', parameters);
+      assert.deepEqual(pinned.action, { pin: { operationID: pinned.data.operationID, source, ...(text ? { text } : {}) } });
+      assert.deepEqual(pinned.data.brief, [{ id: pinned.data.operationID, source, label: 'Note', sha256: 'digest', pinnedAt: 1, bytes: 11 }], 'the reply lists the brief without its text');
+      assert.equal(pinned.data.briefChange[0].action, 'pinned');
+    }
+    for (const parameters of [{}, { note: 'Both', path: 'docs/rules.md' }, { path: 'docs/rules.md' }]) {
+      const refused = await sent('project_pin', parameters);
+      assert.equal(refused.isError, true); assert.equal(refused.data.error, 'invalid_pin'); assert.equal(refused.action, undefined);
+    }
+    const unpinned = await sent('project_unpin', { itemID: 'item' });
+    assert.deepEqual(unpinned.action, { unpin: { operationID: unpinned.data.operationID, itemID: 'item' } });
     const readDescription = tools.get('project_read').description, inspectDescription = tools.get('project_inspect').description;
     assert.ok(readDescription.includes('Default omits') && readDescription.includes('includeModels') && readDescription.includes('project_result'));
     assert.ok(inspectDescription.includes('Default omits') && inspectDescription.includes('possibly clipped/omitted') && inspectDescription.includes('project_result'));
