@@ -35,7 +35,7 @@ extension ExtensionMessage {
              .editProject(_, let agentID, _, _), .deleteProject(_, let agentID, _),
              .addChildProject(_, let agentID, _, _, _, _),
              .registerProject(_, let agentID, _, _), .refreshProjects(_, let agentID),
-             .projectPublish(_, let agentID, _), .projectRuntime(_, let agentID, _, _, _), .helloBrowser(let agentID), .browser(_, let agentID, _):
+             .projectPublish(_, let agentID, _), .projectContext(_, let agentID, _, _), .projectRuntime(_, let agentID, _, _, _), .helloBrowser(let agentID), .browser(_, let agentID, _):
             return agentID
         case .childCommandResult,
              .createAutomation, .listAutomations, .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation:
@@ -68,7 +68,7 @@ extension ExtensionMessage {
              .editProject(let id, _, _, _), .deleteProject(let id, _, _),
              .addChildProject(let id, _, _, _, _, _),
              .registerProject(let id, _, _, _), .refreshProjects(let id, _),
-             .projectPublish(let id, _, _), .projectRuntime(let id, _, _, _, _), .browser(let id, _, _):
+             .projectPublish(let id, _, _), .projectContext(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .browser(let id, _, _):
             return id
         case .peerMessageReceived, .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .helloChildren, .responseTiming,
              .childCommandResult, .stopBashProcesses, .agentResponse, .cancelAgentRequest, .helloBrowser:

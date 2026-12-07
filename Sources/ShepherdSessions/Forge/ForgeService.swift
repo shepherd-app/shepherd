@@ -470,6 +470,27 @@ public final class ForgeService: @unchecked Sendable {
         return login.isEmpty ? nil : login
     }
 
+    // MARK: Project coordinator reads
+
+    /// A repository's open pull requests and its most recently merged ones (project_list_prs). Reads only, cached like the rest.
+    func projectPullRequests(repo: String) async -> Result<(open: [PullRequestSummary], merged: [PullRequestSummary]), ForgeError> {
+        async let open = pulls(pullList(repo, ["--state=open"], limit: 20), repo: repo, links: Links())
+        async let merged = pulls(pullList(repo, ["--state=merged"], limit: 10), repo: repo, links: Links())
+        switch (await open, await merged) {
+        case (.success(let open), .success(let merged)): return .success((open, merged))
+        case (.failure(let error), _), (_, .failure(let error)): return .failure(error)
+        }
+    }
+
+    /// One pull request's state, merge commit and checks (project_pr_status): only `gh pr view`, none of the detail page's
+    /// timeline, comment or repository reads.
+    func projectPullRequest(_ ref: ForgeItemRef) async -> Result<PullRequestDetail, ForgeError> {
+        await read(["gh", "pr", "view", String(ref.number), "--repo=\(ref.repo)", "--json", ForgeParse.pullDetailFields]).flatMap { data in
+            Result { try ForgeParse.pullRequestDetail(view: data, timeline: nil, lineComments: nil, repoSettings: nil, repo: ref.repo, viewer: nil) }
+                .mapError { _ in Self.unreadable }
+        }
+    }
+
     // MARK: Lists
 
     private func pullList(_ repo: String, _ filters: [String], limit: Int = 30) -> [String] {

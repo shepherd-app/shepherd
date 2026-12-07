@@ -134,6 +134,10 @@
       "projectChildren": [
         "{\"action\":\"stop\",\"id\":79,\"scope\":{\"epoch\":0,\"generation\":\"generation\",\"key\":{\"operationID\":\"00000000-0000-0000-0000-000000000002\",\"ownerID\":\"00000000-0000-0000-0000-000000000001\",\"projectID\":\"project\"},\"sessionID\":\"session\",\"workerAgentID\":\"worker\"},\"type\":\"projectChildren\"}\n"
       ],
+      "projectContext": [
+        "{\"id\":81,\"result\":{\"file\":{\"commit\":\"abc123\",\"offset\":0,\"path\":\"docs\\/notes.md\",\"redacted\":false,\"ref\":\"origin\\/main\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"spaceID\":\"s1\",\"text\":\"notes\",\"totalBytes\":5}},\"type\":\"projectContext\"}\n",
+        "{\"id\":82,\"result\":{\"pullRequest\":{\"baseRef\":\"main\",\"behindBase\":false,\"checkRuns\":[{\"name\":\"test\",\"state\":\"passed\",\"workflow\":\"CI\"}],\"checks\":\"passed\",\"headRef\":\"feat\\/refunds\",\"mergeCommit\":\"def456\",\"mergeable\":\"unknown\",\"merged\":true,\"number\":12,\"repo\":\"acme\\/web\",\"reviewDecision\":\"approved\",\"spaceID\":\"s1\",\"state\":\"merged\",\"title\":\"Add refunds\"}},\"type\":\"projectContext\"}\n"
+      ],
       "projectPublish": [
         "{\"id\":76,\"result\":{\"active\":false},\"type\":\"projectPublish\"}\n"
       ],
@@ -357,6 +361,10 @@
       ],
       "prepareProjectConfiguration": [
         "{\"agentID\":\"a1\",\"cwd\":\"/project\",\"id\":116,\"type\":\"prepareProjectConfiguration\"}\n"
+      ],
+      "projectContext": [
+        "{\"agentID\":\"a1\",\"id\":81,\"projectID\":\"project\",\"request\":{\"readFile\":{\"offset\":16384,\"path\":\"docs\\/notes.md\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"spaceID\":\"s1\"}},\"type\":\"projectContext\"}\n",
+        "{\"agentID\":\"a1\",\"id\":82,\"projectID\":\"project\",\"request\":{\"pullRequest\":{\"number\":12,\"spaceID\":\"s1\"}},\"type\":\"projectContext\"}\n"
       ],
       "projectPublish": [
         "{\"agentID\":\"a1\",\"id\":76,\"request\":{\"eligibility\":{}},\"type\":\"projectPublish\"}\n",
