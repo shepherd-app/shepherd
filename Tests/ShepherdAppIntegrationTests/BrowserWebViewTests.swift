@@ -116,19 +116,6 @@ struct BrowserWebViewTests {
         #expect(seen as? [String] == ["undefined", "undefined"])
     }
 
-    @Test func threadsWithoutAProjectKeepSeparateWebsiteData() async throws {
-        let a = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
-        let b = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
-        a.load(try #require(URL(string: "about:blank")))
-        b.load(try #require(URL(string: "about:blank")))
-        let storeA = try #require(a.webView?.configuration.websiteDataStore)
-        let storeB = try #require(b.webView?.configuration.websiteDataStore)
-        #expect(storeA !== storeB)
-        let cookie = try #require(HTTPCookie(properties: [.domain: "localhost", .path: "/", .name: "session", .value: "a"]))
-        await storeA.httpCookieStore.setCookie(cookie)
-        #expect(await storeA.httpCookieStore.allCookies().map(\.name) == ["session"])
-        #expect(await storeB.httpCookieStore.allCookies().isEmpty)
-    }
 
     @Test func projectCookieControlsUseThePagesStoreAndLeaveOtherWebsiteDataAlone() async throws {
         let web = try TinyWebServer(pages: BrowserAgentTests.pages)

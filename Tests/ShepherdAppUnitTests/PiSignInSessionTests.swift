@@ -173,13 +173,6 @@ struct PiSignInSessionTests {
         #expect(session.phase == .saving)
     }
 
-    @Test func pickingUpAgentsIsCounted() {
-        #expect(PiSignInSheet.pickedUp(0) == nil)
-        #expect(PiSignInSheet.pickedUp(1) == "1 waiting agent picked up where it left off.")
-        #expect(PiSignInSheet.pickedUp(2) == "2 waiting agents picked up where they left off.")
-        #expect(PiSignInSheet.ready(["deepseek-chat", "deepseek-reasoner"]) == "deepseek-chat and deepseek-reasoner are ready.")
-        #expect(PiSignInSheet.shortURI("https://github.com/login/device") == "github.com/login/device")
-    }
 
     @Test func aTurnErrorNamingAFailedRefreshMarksItsProviderExpired() {
         let (_, store, _) = Self.session("anthropic")

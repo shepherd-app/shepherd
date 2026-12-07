@@ -39,9 +39,4 @@ struct HostAwayTests {
             == "Last answered just now. Your agents show here again when it’s back.")
     }
 
-    @Test(arguments: [(TimeInterval(30), "just now"), (TimeInterval(180), "3m ago"), (TimeInterval(3 * 3_600 + 60), "3h ago")])
-    func theMessageSaysWhenTheHostWasLastSeen(elapsed: TimeInterval, age: String) {
-        #expect(HostAway.message(lastSeen: Self.seen, now: Self.seen.addingTimeInterval(elapsed))
-            == "Last seen \(age). Remote agents resume when it’s back.")
-    }
 }

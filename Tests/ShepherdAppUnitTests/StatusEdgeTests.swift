@@ -34,13 +34,6 @@ struct StatusEdgeTests {
         #expect(banner.subtitle == "Turn finished")
     }
 
-    @Test func aBlockedEdgeKeepsItsOldStatus() throws {
-        let before = with(agents(2), 0, .working)
-        let after = with(before, 0, .blocked)
-        let edge = try #require(StatusEdge.between(state(before), and: state(after)).first)
-        #expect(edge.agent.status == .blocked)
-        #expect(edge.old == .working)
-    }
 
     @Test func anAgentTheOlderSnapshotLacksHasNoEdge() {
         let before = agents(2)

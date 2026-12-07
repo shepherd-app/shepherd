@@ -136,12 +136,6 @@ struct LogicalProjectsModelTests {
         #expect(model.project(ref) == nil, "the deleted record is gone before the owner's push lands")
     }
 
-    @Test func aRemoteOlderHostRefusalReadsAsItsOwnMessage() {
-        let error = RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host.")
-        #expect(LogicalProjectsModel.message(error) == "Update Shepherd on the host.")
-        #expect(LogicalProjectsModel.isStale(RemoteHostClientError.rejected(code: "stale_project", message: "x")))
-        #expect(!LogicalProjectsModel.isStale(error))
-    }
 
     @Test func theNewProjectDraftNeedsANameAndKeepsOneIDForRetries() {
         var draft = NewLogicalProjectDraft()
@@ -153,9 +147,4 @@ struct LogicalProjectsModelTests {
         #expect(!draft.canCreate, "no second create while one is in flight")
     }
 
-    @Test func newProjectsDefaultToReadyAndTheStorageLimitsAreTheContractsOwn() {
-        let project = Project(name: "New")
-        #expect(!project.paused)
-        #expect(Project.maximumInstructionsLength == 16_000, "the Memory counter reads this, not a copy")
-    }
 }

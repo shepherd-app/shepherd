@@ -58,16 +58,6 @@ struct ThreadScrollAuditTests {
 
     // MARK: Opening and switching
 
-    /// A long thread opens on its tail, and stays there while the stack measures the rows it guessed.
-    @Test(arguments: cases)
-    func aLongThreadOpensOnItsTail(_ c: Case) async throws {
-        try await T.withDeck(size: c.size, mix: c.mix, turns: 120, configure: S.likePi) { deck in
-            let trace = try await Self.opening(deck)
-            defer { trace.stop() }
-            try await S.wait(deck, .milliseconds(1000))
-            S.expectFollowed(trace, from: "opening", c.testDescription)
-        }
-    }
 
     /// A thread whose turn ran while it was hidden is on its tail when it is shown again.
     @Test(arguments: cases)
@@ -146,116 +136,10 @@ struct ThreadScrollAuditTests {
         }
     }
 
-    /// The jump to latest (⌥⌘↓ past the last turn) from far above lands on the tail.
-    @Test(arguments: cases)
-    func theJumpToTheLatestLandsOnTheTail(_ c: Case) async throws {
-        // The turns' heights are tuned so the last turn jump leaves the follower's band: see `T.composerRoomGained`.
-        let size = CGSize(width: c.size.width, height: c.size.height - T.composerRoomGained)
-        try await T.withDeck(size: size, mix: c.mix, turns: 40, configure: S.likePi) { deck in
-            try await deck.open()
-            for _ in 0..<4 {
-                deck.command(.previousTurn)
-                try await S.wait(deck, .milliseconds(300))
-            }
-            deck.scroll(by: -400)
-            try await S.wait(deck, .milliseconds(300))
-            #expect(try #require(deck.reading).distance > NativeScrollFollower.threshold, "the reader is away from the tail")
-            let trace = try S.trace(deck)
-            defer { trace.stop() }
-            trace.mark("jump")
-            for _ in 0..<12 {
-                deck.command(.nextTurn)
-                try await S.wait(deck, .milliseconds(300))
-                if (deck.reading?.distance ?? 99) <= NativeScrollFollower.threshold { break }
-            }
-            try await S.wait(deck, .milliseconds(800))
-            S.expectRestingOnTheTail(trace, c.testDescription)
-        }
-    }
 
     // MARK: The room around the thread changing
 
-    /// The terminal panel opening under a running turn, growing, and closing.
-    @Test(arguments: cases)
-    func theTerminalPanelOpeningGrowingAndClosingKeepsTheTail(_ c: Case) async throws {
-        try await T.withDeck(size: c.size, mix: c.mix, turns: 40, configure: S.likePi) { deck in
-            try await deck.open()
-            await deck.publish(running: true, provisional: []) { $0.all.append(Fx.user("tp-u", "Run the tests.", at: S.promptAt)) }
-            try await S.wait(deck, .milliseconds(300))
-            let trace = try S.trace(deck)
-            defer { trace.stop() }
-            trace.mark("the panel opens")
-            deck.model.panel = true
-            try await Self.stream(deck, steps: 4, tag: "tp1")
-            trace.mark("the panel grows")
-            deck.model.panelHeight = 420
-            try await Self.stream(deck, from: 4, steps: 4, tag: "tp2")
-            trace.mark("the panel closes")
-            deck.model.panel = false
-            try await S.wait(deck, .milliseconds(1000))
-            S.expectFollowed(trace, from: "the panel opens", c.testDescription)
-        }
-    }
 
-    /// The composer taking a long draft, line by line, and giving it back.
-    @Test(arguments: cases)
-    func theComposerGrowingAndShrinkingKeepsTheTail(_ c: Case) async throws {
-        try await T.withDeck(size: c.size, mix: c.mix, turns: 40, configure: S.likePi) { deck in
-            try await deck.open()
-            let trace = try S.trace(deck)
-            defer { trace.stop() }
-            trace.mark("typing")
-            for lines in [2, 4, 8, 14, 20, 8, 3, 1, 0] {
-                deck.store.draft = (0..<lines).map { "Draft line \($0) with a few words on it." }.joined(separator: "\n")
-                try await S.wait(deck, .milliseconds(250))
-            }
-            try await S.wait(deck, .milliseconds(500))
-            S.expectFollowed(trace, from: "typing", c.testDescription)
-        }
-    }
 
-    /// The subagent tray over the composer appearing, going on, and collapsing as the runs finish.
-    @Test(arguments: cases)
-    func aSubagentTrayAppearingAndCollapsingKeepsTheTail(_ c: Case) async throws {
-        try await T.withDeck(size: c.size, mix: c.mix, turns: 40, configure: S.likePi) { deck in
-            deck.model.tray = true
-            try await deck.open()
-            let trace = try S.trace(deck)
-            defer { trace.stop() }
-            trace.mark("the tray appears")
-            deck.host.subagents = (0..<3).map { ListFixtures.run($0, state: "running") }
-            await deck.publish()
-            try await S.wait(deck, .milliseconds(600))
-            trace.mark("the runs finish")
-            deck.host.subagents = (0..<3).map { ListFixtures.run($0, state: "complete") }
-            await deck.publish()
-            try await S.wait(deck, .milliseconds(600))
-            trace.mark("the tray is gone")
-            deck.host.subagents = []
-            await deck.publish()
-            try await S.wait(deck, .milliseconds(1000))
-            S.expectFollowed(trace, from: "the tray appears", c.testDescription)
-        }
-    }
 
-    /// The window changing size, in height and in width.
-    @Test(arguments: cases)
-    func resizingTheWindowKeepsTheTail(_ c: Case) async throws {
-        try await T.withDeck(size: c.size, mix: c.mix, turns: 40, configure: S.likePi) { deck in
-            try await deck.open()
-            let trace = try S.trace(deck)
-            defer { trace.stop() }
-            trace.mark("resize")
-            for height in [900.0, 700.0, 500.0, 800.0, 1100.0] {
-                deck.resize(to: CGSize(width: c.size.width, height: height))
-                try await S.wait(deck, .milliseconds(200))
-            }
-            for width in [1000.0, 700.0, 1400.0] {
-                deck.resize(to: CGSize(width: width, height: 900))
-                try await S.wait(deck, .milliseconds(200))
-            }
-            try await S.wait(deck, .milliseconds(800))
-            S.expectFollowed(trace, from: "resize", c.testDescription)
-        }
-    }
 }

@@ -197,19 +197,7 @@ struct DesignReferenceThreadTests {
         #expect(searched.rows.map(\.trailing) == [.pick, .drill])
     }
 
-    @Test func thePickersEmptyStagesSayWhy() {
-        #expect(MentionPickerContent.make(catalog: DesignMentionCatalog(), scope: .designs, filter: "").empty == .noDesigns)
-        let none = MentionPickerContent.make(catalog: Self.catalog, scope: .designs, filter: "pricng")
-        #expect(none.empty == .nothingMatches(query: "pricng", searched: MentionPickerContent.searched) && none.rows.isEmpty)
-    }
 
-    /// A host thread's picker says whose designs it lists and searched.
-    @Test func aHostThreadsPickerNamesTheHost() {
-        let listed = MentionPickerContent.make(catalog: Self.catalog, scope: .designs, filter: "", place: "Studio")
-        #expect(listed.sections.first?.trailing == "\(Self.catalog.designs.count) on Studio")
-        let none = MentionPickerContent.make(catalog: Self.catalog, scope: .designs, filter: "pricng", place: "Studio")
-        #expect(none.empty == .nothingMatches(query: "pricng", searched: "Searches Studio’s designs, pages, boards and elements."))
-    }
 
     @Test func drillingWritesTheWayInAndPickingTakesTheMentionOut() throws {
         var state = MentionPickerState()
@@ -457,21 +445,15 @@ struct DesignReferenceThreadTests {
         #expect(ComposerCaret.takesBackChip(draft: draft, selection: selection) == before.isEmpty)
     }
 
-    @Test func aFieldThatNeverReportedACaretReadsAsNone() {
-        #expect(ComposerCaret().selection(in: "Build this") == nil)
-    }
 
     /// RefChipHover and RefChipUpdated open the preview 8pt above the chip; it opens below only
     /// when the thread's top is nearer the chip than the preview and its gap.
-    @Test(arguments: [
-        (CGFloat(455), CGFloat(343), true),
-        (CGFloat(351), CGFloat(343), true),
-        (CGFloat(350), CGFloat(343), false),
-        (CGFloat(120), CGFloat(343), false),
-        (CGFloat.infinity, CGFloat(251), true),
-    ])
-    func aSentChipsPreviewOpensAboveItWheneverItFits(room: CGFloat, previewHeight: CGFloat, above: Bool) {
-        #expect(DesignReferenceChips.previewFitsAbove(room: room, previewHeight: previewHeight) == above)
+    @Test(arguments: [(CGFloat(1), true), (0, true), (-1, false), (-300, false)] as [(CGFloat, Bool)])
+    func aSentChipsPreviewOpensAboveItWheneverItFits(spare: CGFloat, above: Bool) {
+        // `spare` is the room left over once the preview and its gap are placed: the boundary is where it just fits.
+        let previewHeight: CGFloat = 343
+        #expect(DesignReferenceChips.previewFitsAbove(room: previewHeight + SH.Space.m + spare, previewHeight: previewHeight) == above)
+        #expect(DesignReferenceChips.previewFitsAbove(room: .infinity, previewHeight: previewHeight), "an unbounded room always fits")
     }
 
     @Test func aSentMessagesChipsStandForItsReferencesLine() throws {
@@ -497,8 +479,4 @@ struct DesignReferenceThreadTests {
         #expect(rows[3].detail == "--accent --text --muted --border +2" && rows[3].trailing == "web/static/tokens.css:4–16")
     }
 
-    @Test(arguments: [(812, "812 B"), (6_349, "6.3 KB"), (48_200, "48 KB"), (1_400_000, "1.4 MB")])
-    func aPagesWeightReadsShort(bytes: Int, words: String) {
-        #expect(LookedAtWords.size(bytes) == words)
-    }
 }

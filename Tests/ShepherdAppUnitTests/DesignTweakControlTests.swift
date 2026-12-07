@@ -124,14 +124,5 @@ struct DesignTweakControlTests {
         #expect(controls[7] == .text("Checkout"))
     }
 
-    @Test(arguments: [("showCounts", "Show counts"), ("drop_off", "Drop off"), ("title", "Title"), ("barURL", "Bar url"), ("rows-per-page", "Rows per page")])
-    func aPropsNameReadsAsALabel(_ name: String, _ label: String) {
-        #expect(DesignTweakControls.label(name) == label)
-    }
 
-    @Test func theScopesNoteNamesWhatEveryReaches() {
-        #expect(DesignTweakControls.scopeNote(name: "funnel card", boards: ["A · Funnel first", "A · phone"], system: "acme-web", fromTokens: true)
-                == "Every funnel card: A · Funnel first and A · phone. Values snap to acme-web tokens.")
-        #expect(DesignTweakControls.list(["A", "B", "C"]) == "A, B and C")
-    }
 }

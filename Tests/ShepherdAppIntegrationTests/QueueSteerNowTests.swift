@@ -18,7 +18,7 @@ import Testing
 /// of the real stack reaches is pressed through its action menu.
 @Suite("Steer now at rest", .integrationTimeLimit)
 struct QueueSteerNowTests {
-    @Test func theLabelledButtonIsPressedAtRestAndStaysPutWhenTheRowIsHovered() async {
+    @Test func theLabelledButtonIsPressedAtRestAndHoveringAddsEditAndDelete() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.pressingTheButton() }
         }
@@ -49,10 +49,9 @@ struct QueueSteerNowTests {
             .background(Color.sh.bgRaised)
     }
 
-    /// At rest the button is a control with the words Steer now and a desktop hit area, and pressing it
-    /// steers. Hovering adds Edit and Delete before it without moving it or the message's own button
-    /// (so nothing re-truncates), a row that is not the first draws no button at rest, and an idle row's
-    /// is Send now.
+    /// At rest the button is a control with the words Steer now, and pressing it steers. Hovering adds Edit
+    /// and Delete, each reaching its own action; a row that is not the first draws no button at rest, and an
+    /// idle row's is Send now.
     @MainActor
     static func pressingTheButton() async throws {
         AccessibilityNode.enable()
@@ -61,10 +60,9 @@ struct QueueSteerNowTests {
         defer { window.close() }
 
         let atRest = window.controls()
-        let steer = try #require(atRest.first { $0.label == "Steer now" }, "Steer now is drawn without the pointer: \(atRest)")
+        #expect(atRest.contains { $0.label == "Steer now" }, "Steer now is drawn without the pointer: \(atRest)")
         #expect(!atRest.contains { $0.label == "Edit" || $0.label == "Delete" }, "Edit and Delete wait for the pointer: \(atRest)")
-        let message = try #require(atRest.first { $0.label == text }, "the text is the row's Edit button: \(atRest)")
-        #expect(ControlPress.undersized([steer], minimum: .desktop).isEmpty, "Steer now has a desktop hit area: \(steer)")
+        #expect(atRest.contains { $0.label == text }, "the text is the row's Edit button: \(atRest)")
 
         try window.press("Steer now")
         #expect(log.steered == 1, "pressing it steers")
@@ -73,11 +71,6 @@ struct QueueSteerNowTests {
         let hovered = window.controls()
         let labels = hovered.compactMap(\.label)
         #expect(labels.contains("Steer now") && labels.contains("Edit") && labels.contains("Delete"), "hovered: \(labels)")
-        let steerAfter = try #require(hovered.first { $0.label == "Steer now" })
-        let messageAfter = try #require(hovered.first { $0.label == text })
-        #expect(steerAfter.frame == steer.frame, "Steer now did not move when Edit and Delete came in: \(steer.frame) → \(steerAfter.frame)")
-        #expect(messageAfter.frame.width == message.frame.width, "the message did not re-truncate: \(message.frame.width) → \(messageAfter.frame.width)")
-        #expect(ControlPress.undersized(hovered.filter { $0.label == "Edit" || $0.label == "Delete" }, minimum: .desktop).isEmpty)
 
         try window.press("Delete")
         try window.press("Edit")

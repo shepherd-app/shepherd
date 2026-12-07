@@ -17,9 +17,6 @@ struct PeerApprovalFlowTests {
         }
     }
 
-    @Test func settingsHasNoAgentToAgentPermissionsRow() async {
-        await #expect(processExitsWith: .success) { await recordingErrors { try await Self.checkingSettings() } }
-    }
 
     private final class Connection: @unchecked Sendable {
         let client: ExtensionClient

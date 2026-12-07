@@ -910,7 +910,7 @@ struct ListPerformanceTests {
         let thread = FakeThread(snapshot, header: true, deckHosting: true)
         try await thread.waitUntilReady()
         // What loading sets off (the catch-up, the composer's models) lands before counting.
-        try await Task.sleep(for: .milliseconds(200))
+        try await atRest(thread.window)
         ListPerf.settle(thread.window)
         return thread
     }
@@ -1085,7 +1085,7 @@ struct ListPerformanceTests {
         let thread = FakeThread(snapshot, header: true)
         defer { thread.close() }
         try await thread.waitUntilReady()
-        try await Task.sleep(for: .milliseconds(200))
+        try await atRest(thread.window)
         ListPerf.settle(thread.window)
         #expect(thread.store.queue.count == 3)
 
@@ -1277,7 +1277,7 @@ struct ListPerformanceTests {
         let thread = FakeThread(ThreadFixture.snapshot(ThreadFixture.history(4)), size: CGSize(width: 1800, height: 800))
         defer { thread.close() }
         try await thread.waitUntilReady()
-        try await Task.sleep(for: .milliseconds(200))
+        try await atRest(thread.window)
         ListPerf.settle(thread.window)
 
         let frames = 10
@@ -1398,7 +1398,7 @@ struct ListPerformanceTests {
                                 size: CGSize(width: 1180, height: 900))
         defer { thread.close() }
         try await thread.waitUntilReady()
-        try await Task.sleep(for: .milliseconds(200))
+        try await atRest(thread.window)
         ListPerf.settle(thread.window)
         let first = SHRenderProbe.stop()
         #expect(first["prose.tableCell", default: 0] > 0, "the table was built: \(first)")
@@ -1792,7 +1792,7 @@ struct ListPerformanceTests {
         let visible = vm.threadStores.store(for: agents[0].agent.id)
         try await eventuallyOnMain("the visible thread to load", timeout: .seconds(60)) { visible.ready }
         try await eventuallyOnMain("every layout to mount") { vm.mountedTabs.count == agents.count }
-        try await Task.sleep(for: .milliseconds(300))
+        try await atRest(window)
         ListPerf.settle(window)
 
         let sidebar = CGRect(x: 0, y: 80, width: 160, height: 320)

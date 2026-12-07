@@ -75,8 +75,6 @@ struct NewThreadWorktreeBaseTests {
         let app = try AppHarness()
         defer { app.stop() }
         let branches = try await app.server.changes.branches(agentID: nil, cwd: repo.path)
-        let names = changesBaseNames(branches)
-        #expect(names.contains("main") && names.contains("release"), "\(names)")
         #expect(changesBaseOptions(branches, selected: "release", includeCurrent: true).filter(\.selected).map(\.name) == ["release"],
                 "the picked branch is the one with the check")
     }

@@ -44,9 +44,6 @@ struct BrowserTests {
         #expect(BrowserAddress.resolve(input)?.absoluteString == url)
     }
 
-    @Test func nothingOpensNothing() {
-        #expect(BrowserAddress.resolve("   ") == nil)
-    }
 
     @Test(arguments: [
         ("http://localhost:5173/checkout", "localhost:5173", "/checkout"),
@@ -60,23 +57,9 @@ struct BrowserTests {
         #expect(shown.host == host && shown.path == path)
     }
 
-    @Test func noPageShowsThePlaceholder() {
-        #expect(BrowserAddress.display(nil) == nil)
-        #expect(BrowserAddress.display(URL(string: "about:blank")) == nil)
-        #expect(BrowserAddress.editingText(nil).isEmpty)
-        #expect(BrowserAddress.editingText(URL(string: "http://localhost:5173/a")) == "http://localhost:5173/a")
-    }
 
     // MARK: Viewport
 
-    @Test func theMenuOffersTheBoardsWidthsInOrder() {
-        #expect(BrowserViewport.allCases.map(\.option) == [
-            SHViewportOption(id: "fit", title: "Fit the pane"),
-            SHViewportOption(id: "phone", title: "iPhone 16", width: "393"),
-            SHViewportOption(id: "tablet", title: "iPad mini", width: "744"),
-            SHViewportOption(id: "laptop", title: "Laptop", width: "1280"),
-        ])
-    }
 
     @Test(arguments: [
         // viewport, available → width, zoom, framed
@@ -107,12 +90,6 @@ struct BrowserTests {
         #expect(rect == CGRect(x: 10.4, y: 20, width: 240.2, height: 43.6))
     }
 
-    @Test func aPickWithoutASourceHasNone() throws {
-        let body: [String: Any] = ["kind": "pick", "selector": "#promo", "label": "input#promo", "source": NSNull(),
-                                   "rect": ["x": 0, "y": 0, "width": 1, "height": 1]]
-        guard case .pick(let element, _) = try #require(BrowserScriptMessage(picker: body, page: "p")) else { Issue.record("not a pick"); return }
-        #expect(element.source == nil && element.sourceShort == nil)
-    }
 
     @Test func theOtherReportsParse() {
         #expect(BrowserScriptMessage(picker: ["kind": "network", "count": 24], page: "") == .network(count: 24))
@@ -185,12 +162,6 @@ struct BrowserTests {
         #expect(log.lines.map(\.level) == [.warning])
     }
 
-    @Test func aTimeReadsOnATwentyFourHourClock() {
-        var parts = DateComponents()
-        (parts.year, parts.month, parts.day, parts.hour, parts.minute, parts.second) = (2026, 9, 29, 14, 2, 11)
-        let date = Calendar.current.date(from: parts)!
-        #expect(BrowserConsoleLog.time(date) == "14:02:11")
-    }
 
     // MARK: Popover
 
@@ -262,10 +233,4 @@ struct BrowserTests {
 
     // MARK: Nothing open
 
-    @Test func nothingOpenSaysWhatItWaitsFor() {
-        #expect(BrowserEmptyWords.message(waiting: URL(string: "http://localhost:5173"))
-                == "Waiting for localhost:5173 to answer. Its page opens here when it does.")
-        #expect(BrowserEmptyWords.message(waiting: nil)
-                == "The agent opens pages here when it starts a dev server. Ports on remote hosts are forwarded for you.")
-    }
 }

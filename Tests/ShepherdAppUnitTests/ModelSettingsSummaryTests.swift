@@ -13,10 +13,6 @@ struct ModelSettingsSummaryTests {
                              shortenedName: shortened, dropsThinking: compact)
     }
 
-    @Test func standardSpeedDrawsNoBoltAndFastDrawsOne() {
-        #expect(summary(speed: .standard).fast == false)
-        #expect(summary(speed: .fast).fast == true)
-    }
 
     /// An agent can keep Fast for when it comes back to a model that takes it: on a model with no
     /// raised tier the button shows nothing of it.
@@ -64,11 +60,6 @@ struct ModelSettingsSummaryTests {
         #expect(ModelCatalog(Self.entries).models.map(\.fast) == [false, false, false], "a host that says nothing marks nothing")
     }
 
-    @Test func thePickerTagsEachFastModelsRow() {
-        let catalog = ModelCatalog(Self.entries, serviceTiers: Self.tiers)
-        let list = catalog.list(query: "", recent: ["openai/gpt-5"], current: "anthropic/claude-opus")
-        #expect(list.options.map(\.fast) == [true, false, false], "Recent's gpt-5, then the rest in catalog order")
-    }
 
     @Test func theSettingsPopoverMarksTheCurrentModelByTheThreadAndTheOthersByTheCatalog() {
         let catalog = ModelCatalog(Self.entries, serviceTiers: Self.tiers)

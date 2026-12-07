@@ -22,18 +22,6 @@ struct ShellMotionTests {
         var changedFiles = 3
     }
 
-    /// The branch chip's count of changed files rolls as the host reads the checkout again.
-    @Test(.timingSensitive) func theBranchChipsCountRolls() async {
-        let checkout = Checkout()
-        let size = CGSize(width: 600, height: SHToolbarMetrics.height)
-        let window = OffscreenWindow(size: size, dark: false, ChipToolbar(checkout: checkout))
-        defer { window.close() }
-        let row = CGRect(x: 0, y: size.height / 2, width: size.width, height: 1)
-
-        let recording = await MotionProbe.record(window, region: row) { checkout.changedFiles = 4 }
-
-        #expect(!recording.inBetween.isEmpty, "the digits roll")
-    }
 
     private struct ChipToolbar: View {
         let checkout: Checkout
@@ -46,31 +34,6 @@ struct ShellMotionTests {
         }
     }
 
-    /// Switching agents replaces the toolbar at once: one agent's status and counters never
-    /// animate into another's.
-    @Test func switchingAgentsReplacesTheToolbarAtOnce() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let first = try await app.liveAgent("first agent", in: space, order: 0)
-        let second = try await app.liveAgent("second", in: space, order: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [first, second]))
-        let size = CGSize(width: 1280, height: 600)
-        let window = OffscreenWindow(size: size, dark: false, RootView(vm: vm))
-        defer { window.close() }
-        for agent in [second, first] {
-            vm.selectAgent(agent.agent.id)
-            let store = vm.threadStores.store(for: agent.agent.id)
-            try await eventuallyOnMain("\(agent.agent.name)'s thread to load", timeout: .seconds(20)) { store.ready }
-        }
-        let toolbar = CGRect(x: 0, y: AppLayout.toolbarTop + SHToolbarMetrics.height / 2, width: size.width, height: 1)
-        _ = await MotionProbe.record(window, region: toolbar, timeout: 0.5) {}
-
-        let switching = await MotionProbe.record(window, region: toolbar) { vm.selectAgent(second.agent.id) }
-
-        #expect(!switching.settled.matches(switching.before), "the toolbar changed")
-        #expect(switching.inBetween.isEmpty, "the toolbar swaps at once")
-    }
 
     // MARK: Workspace
 

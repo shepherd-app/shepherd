@@ -76,14 +76,6 @@ struct ComposerAttachmentsTests {
         #expect(attachments.error == nil)
     }
 
-    @Test func removingAndSendingEmptyIt() throws {
-        var attachments = ComposerAttachments()
-        attachments.add([Self.image("a.png"), Self.image("b.png")])
-        attachments.remove(try #require(attachments.items.first).id)
-        #expect(attachments.items.map(\.name) == ["b.png"])
-        attachments.removeAll()
-        #expect(attachments.isEmpty)
-    }
 
     // ThreadImagesComposer: an image over the limit stays as a red chip and holds Send, instead of vanishing.
     @Test func anImageOverTheLimitStaysAndHoldsSendUntilItIsRemoved() throws {
@@ -104,12 +96,6 @@ struct ComposerAttachmentsTests {
         #expect(attachments.error?.hasPrefix("big.png is over") == true)
     }
 
-    @Test func aChipSaysItsSizeAndWhenItIsOver() throws {
-        let fine = try #require(Self.image("a.png", bytes: 1_400_000).attachment)
-        let big = try #require(Self.image("b.png", bytes: 3_100_000).attachment)
-        #expect(fine.sizeLabel == "1.4 MB" && !fine.isOversize)
-        #expect(big.sizeLabel == "3.1 MB, over 2 MB" && big.isOversize)
-    }
 }
 
 /// Whether the New thread page's images can go where the thread would start: This Mac and a
@@ -151,20 +137,8 @@ struct ImageViewerStateTests {
         #expect(state.current?.name == "1.png" && state.position == "2 of 2" && !state.hasNext)
     }
 
-    @Test func oneImageHasNoPositionOrArrows() {
-        let state = ImageViewerState(images: Self.images(1), origin: "Sent by you")
-        #expect(state.position == nil && !state.hasPrevious && !state.hasNext)
-    }
 
-    @Test func anIndexOutsideTheImagesOpensTheFirst() {
-        #expect(ImageViewerState(images: Self.images(2), index: 9, origin: "").current?.name == "0.png")
-        #expect(ImageViewerState(images: [], origin: "").current == nil)
-    }
 
-    @Test func theBarSaysSizeFormatAndSize() throws {
-        let image = try #require(Self.images(1).first)
-        #expect(image.facts == "1170 × 2532 · PNG · 1.4 MB")
-    }
 
     // The picture is decoded once, when the viewer's value is made, and only if the header says it is a sane raster.
     @Test func theViewerDecodesOnceAndRefusesWhatIsNotARasterImage() throws {

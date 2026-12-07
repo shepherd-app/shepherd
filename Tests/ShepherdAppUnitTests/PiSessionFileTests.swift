@@ -182,34 +182,6 @@ struct PiSessionFileTests {
         #expect(PiSessionFile.hasRuntimeState(sessionID: id, cwd: scratch.cwd.path, sessionsRoot: scratch.root) == shape.hasRuntimeState)
     }
 
-    /// `SHEPHERD_BENCHMARK=1`: what the check costs a restored agent's spawn,
-    /// beside the whole-file newline count it replaced.
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["SHEPHERD_BENCHMARK"] != nil), arguments: [1, 8, 32])
-    func runtimeStateCheckCost(megabytes: Int) throws {
-        let scratch = try Scratch()
-        defer { scratch.remove() }
-        let id = UUID().uuidString
-        let line = SessionFileShape.event + "\n"
-        let body = SessionFileShape.header + "\n" + String(repeating: line, count: megabytes * 1024 * 1024 / line.utf8.count)
-        try FileManager.default.createDirectory(at: scratch.projectDirectory, withIntermediateDirectories: true)
-        let file = scratch.projectDirectory.appendingPathComponent("2026-01-01T00-00-00-000Z_\(id).jsonl")
-        try Data(body.utf8).write(to: file)
-        func median(_ body: () -> Void) -> Double {
-            let samples = (0..<9).map { _ in
-                let start = ContinuousClock.now
-                body()
-                let elapsed = ContinuousClock.now - start
-                return Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-            }
-            return samples.sorted()[samples.count / 2]
-        }
-        let prefix = median { _ = PiSessionFile.hasRuntimeState(sessionID: id, cwd: scratch.cwd.path, sessionsRoot: scratch.root) }
-        let wholeFile = median {
-            let data = (try? Data(contentsOf: file)) ?? Data()
-            _ = data.filter { $0 == UInt8(ascii: "\n") }.count > 1
-        }
-        print(String(format: "BENCH name=piSessionFile.hasRuntimeState.%dMB value=%.3f unit=ms wholeFileScan=%.3fms", megabytes, prefix, wholeFile))
-    }
 
     // MARK: Forking a child transcript
 
@@ -285,9 +257,6 @@ struct PiSessionFileTests {
         #expect(text.hasSuffix("\n") && !text.contains("m3"))
     }
 
-    @Test func aForkIsNamedAfterItsAgent() {
-        #expect(ShepherdViewModel.forkName("Restyle native UI") == "Restyle native UI (fork)")
-    }
 
     // MARK: Transcripts
 

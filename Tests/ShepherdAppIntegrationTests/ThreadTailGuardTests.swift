@@ -290,9 +290,8 @@ struct ThreadTailGuardTests {
         rig.guardian.scrollView = { nil }
         rig.guardian.targets([])
         try await eventuallyOnMain("bounded attempts are exhausted", timeout: .seconds(10)) {
-            rig.landings == ThreadTailGuard.maxAttempts
+            rig.landings == ThreadTailGuard.maxAttempts && rig.guardian.attempts == ThreadTailGuard.maxAttempts && !rig.guardian.repairing
         }
-        try await Task.sleep(for: .milliseconds(250))
         rig.guardian.scrollView = { rig.scroll }
         rig.onFirstMove { rig.guardian.targets(["completed-reply", "thread-bottom"]) }
         rig.guardian.rowIDs = ["completed-reply"]

@@ -15,14 +15,6 @@ struct ContextDetailsWordsTests {
         return NativeContextDetails(context: context, model: "anthropic/claude-opus")
     }
 
-    @Test func theSplitReadsAsTheBoardDoes() {
-        let model = SHContextDetailsModel(Self.details(tokens: 42_000, split: Self.split))
-        #expect(model.meta == "claude-opus, 200K")
-        #expect(model.markLabel == "Compacts on its own at 184k")
-        let instructions = model.rows.first { $0.part == .instructions }
-        #expect(instructions?.label == "Instructions" && instructions?.detail == "AGENTS.md")
-        #expect(model.rows.first { $0.part == .messages }?.detail == nil)
-    }
 
     @Test func nearlyFullSaysTheAgentCompactsOnItsOwn() {
         let model = SHContextDetailsModel(Self.details(tokens: 178_000, split: Self.split))

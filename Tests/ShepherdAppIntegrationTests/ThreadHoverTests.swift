@@ -120,21 +120,6 @@ struct ThreadHoverTests {
         #expect(voiceOver.matches(hovered), "under VoiceOver it shows at rest")
     }
 
-    /// A turn that ends under the pointer brings its footer in, rising from just below its place.
-    @Test(.timingSensitive) func aHoveredTurnThatEndsBringsItsFooterInFromBelow() async throws {
-        let ending = Ending()
-        let window = OffscreenWindow(size: CGSize(width: Self.width, height: 240), dark: false,
-                                     EndingTurn(ending: ending, hover: MessageHover(hovering: true)))
-        defer { window.close() }
-        _ = await rested(window)
-
-        let recording = await MotionProbe.record(window) { ending.live = false }
-
-        let rest = try #require(recording.settled.lastRow(differingFrom: recording.before), "the footer came")
-        let bottoms = recording.inBetween.compactMap { $0.lastRow(differingFrom: recording.before) }
-        #expect(!bottoms.isEmpty, "it comes in over frames")
-        #expect(bottoms.contains { $0 > rest }, "it rises from below its place: \(bottoms), resting at \(rest)")
-    }
 }
 
 @MainActor

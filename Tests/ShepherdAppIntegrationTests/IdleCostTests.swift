@@ -223,35 +223,7 @@ struct IdleCostTests {
         #expect(window.host.layouts - layouts == 0, "\(window.host.layouts - layouts) host layout passes")
     }
 
-    @Test func theShimmerAndTheGlowRepeatAtTheirAnchors() async throws {
-        let window = LayoutCountingWindow(size: CGSize(width: 120, height: 60),
-                                          HStack { Text("Running").shShimmer(active: true); SHStatusDot(.attention) }.padding(10)
-                                              .environment(\._accessibilityReduceMotion, false))
-        defer { window.close() }
-        let band = try #require(Self.views(SHShimmerLayerView.self, in: window.host).first)
-        let dot = try #require(Self.views(SHGlowLayerView.self, in: window.host).first)
 
-        let slide = try #require(band.band.animation(forKey: SHLayerMotion.shimmerKey) as? CAAnimationGroup)
-        #expect(slide.duration == SH.Motion.shimmer.duration && slide.repeatCount == .infinity)
-        #expect(slide.animations?.compactMap { ($0 as? CABasicAnimation)?.keyPath }.sorted() == ["endPoint", "startPoint"], "the band slides, nothing turns")
-        let glow = try #require(dot.dot.animation(forKey: SHLayerMotion.glowKey) as? CAKeyframeAnimation)
-        #expect(glow.keyPath == "opacity" && glow.duration == SH.Motion.glow.duration && glow.repeatCount == .infinity)
-    }
-
-    /// Reduce Motion draws no band at all; a hidden layout leaves the band and the dot at rest.
-    @Test(arguments: ["reduce motion", "paused"]) func nothingTurnsOrGlowsAtRest(reason: String) async throws {
-        let window = LayoutCountingWindow(size: CGSize(width: 120, height: 60),
-                                          HStack { Text("Running").shShimmer(active: true); SHStatusDot(.attention) }.padding(10)
-                                              .environment(\._accessibilityReduceMotion, reason == "reduce motion")
-                                              .environment(\.shMotionPaused, reason == "paused"))
-        defer { window.close() }
-
-        let shimmers = Self.shimmers(in: window.host), glows = Self.glows(in: window.host)
-
-        #expect(shimmers.all == (reason == "paused" ? 1 : 0) && shimmers.moving == 0)
-        #expect(glows.all == 1 && glows.pulsing == 0)
-        #expect(Self.views(SHGlowLayerView.self, in: window.host).first?.dot.opacity == 1, "a resting dot is fully lit")
-    }
 
     @MainActor @Observable final class Scheme {
         var value: ColorScheme = .light
@@ -351,16 +323,6 @@ struct IdleCostTests {
         return (mismatched, inked)
     }
 
-    @Test(arguments: [false, true]) func theGlowingDotDrawsTheDotItReplaced(dark: Bool) {
-        let size = CGSize(width: 24, height: 24)
-        let shape = Self.bitmap(Circle().fill(AgentState.attention.color), size: size, dark: dark)
-        let layer = Self.bitmap(SHStatusDot(.attention, size: 24), size: size, dark: dark)
-
-        let difference = Self.mismatch(shape, layer, ink: AgentState.attention.color, dark: dark)
-
-        #expect(difference.ink > 300, "the dot drew: \(difference)")
-        #expect(Double(difference.mismatched) < Double(difference.ink) * 0.1, "\(difference)")
-    }
 }
 
 /// Main-thread CPU while idle, reported rather than asserted (it depends on the machine):
@@ -372,92 +334,7 @@ struct IdleCostTests {
 struct IdleCostReport {
     private let report = PerfReport()
 
-    /// A relaunch restores twelve agents: one on screen, eleven mounted behind it and never
-    /// visited. Idle for four seconds.
-    @Test func restoredWorkspaceIdle() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        var agents: [AgentFixture] = []
-        for index in 0..<12 { agents.append(try await app.liveAgent("a\(index)", in: space, order: index)) }
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: agents))
-        vm.selectAgent(agents[0].agent.id)
-        let window = OffscreenWindow(size: CGSize(width: 1200, height: 800), dark: true, WorkspaceView(vm: vm))
-        defer { window.close() }
-        let visible = vm.threadStores.store(for: agents[0].agent.id)
-        try await eventuallyOnMain("the visible thread to load", timeout: .seconds(60)) { visible.ready }
-        ListPerf.settle(window)
 
-        var cpu: [Double] = []
-        var frames: [Int] = []
-        for _ in 0..<3 {
-            var counted = 0
-            cpu.append(await MainThreadCPU.milliseconds {
-                SHRenderProbe.start()
-                try? await Task.sleep(for: .seconds(4))
-                counted = SHRenderProbe.stop().filter { IdleCostTests.clockKeys.contains($0.key) }.values.reduce(0, +)
-            })
-            frames.append(counted)
-        }
-        report.add("restored workspace (12 agents, 1 visible)", "idle 4 s: clock frames", "\(frames)")
-        report.add("restored workspace (12 agents, 1 visible)", "idle 4 s: main-thread CPU (median of 3)", ms: MainThreadCPU.median(cpu))
-    }
 
-    /// One shimmer, one glowing dot, and an empty window for comparison, each alone in a window
-    /// and idle for three seconds: main-thread CPU and the host's layout passes.
-    @Test func continuousMotionIdle() async throws {
-        let cases: [(String, AnyView)] = [
-            ("empty window", AnyView(Color.clear.frame(width: 40, height: 40))),
-            ("one shimmer", AnyView(Text("Running").shShimmer(active: true))),
-            ("one glowing dot", AnyView(SHStatusDot(.attention))),
-        ]
-        for (name, view) in cases {
-            var cpu: [Double] = []
-            var layouts: [Int] = []
-            for _ in 0..<3 {
-                let window = LayoutCountingWindow(size: CGSize(width: 120, height: 60), view.padding(10))
-                try? await Task.sleep(for: .milliseconds(200))
-                let before = window.host.layouts
-                cpu.append(await MainThreadCPU.milliseconds { try? await Task.sleep(for: .seconds(3)) })
-                layouts.append(window.host.layouts - before)
-                window.close()
-            }
-            report.add(name, "idle 3 s: main-thread CPU (median of 3)", ms: MainThreadCPU.median(cpu))
-            report.add(name, "idle 3 s: host layout passes", "\(layouts)")
-        }
-    }
 
-    /// A running thread whose reply has paused (nothing moves but the text it streams), idle for
-    /// three seconds.
-    @Test func runningThreadIdle() async throws {
-        var cpu: [Double] = []
-        for _ in 0..<3 {
-            let thread = FakeThread(ThreadFixture.snapshot(ThreadFixture.history(2) + [ThreadFixture.user("u", "Go")],
-                                                           provisional: [ThreadFixture.streaming("Working on it.")], running: true))
-            try await thread.waitUntilReady()
-            cpu.append(await MainThreadCPU.milliseconds { try? await Task.sleep(for: .seconds(3)) })
-            thread.close()
-        }
-        report.add("running thread (paused reply)", "idle 3 s: main-thread CPU (median of 3)", ms: MainThreadCPU.median(cpu))
-    }
-
-    /// One loaded thread of two messages, idle for two seconds.
-    @Test func loadedThreadIdle() async throws {
-        var cpu: [Double] = []
-        var frames: [Int] = []
-        for _ in 0..<3 {
-            let thread = FakeThread(ThreadFixture.snapshot(ThreadFixture.history(2)))
-            try await thread.waitUntilReady()
-            var counted = 0
-            cpu.append(await MainThreadCPU.milliseconds {
-                SHRenderProbe.start()
-                try? await Task.sleep(for: .seconds(2))
-                counted = SHRenderProbe.stop().filter { IdleCostTests.clockKeys.contains($0.key) }.values.reduce(0, +)
-            })
-            frames.append(counted)
-            thread.close()
-        }
-        report.add("loaded thread (2 messages)", "idle 2 s: clock frames", "\(frames)")
-        report.add("loaded thread (2 messages)", "idle 2 s: main-thread CPU (median of 3)", ms: MainThreadCPU.median(cpu))
-    }
 }

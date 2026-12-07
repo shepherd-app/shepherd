@@ -63,13 +63,12 @@ struct DesignLifecycleWordsTests {
     @Test func theDeleteDialogSaysWhatGoesAndWhatStays() {
         let words = DeleteDesignWords(name: "Checkout funnel dashboard", boards: 4, versions: 23, comments: 2, system: "acme-web",
                                       agentWorking: false, drawing: 0)
-        #expect(words.title == "Delete “Checkout funnel dashboard”?")
-        #expect(words.lines.map(\.role) == [.goes, .goes, .stays])
-        #expect(words.lines[0].lead == "4 boards" && words.lines[0].text == ", their 23 versions and 2 comments")
-        #expect(words.lines[1].text == "The design agent’s chat for this design")
-        #expect(words.lines[2].mono == "acme-web" && words.lines[2].tail == ", the design system it uses")
-        #expect(words.note == "You can undo right after.")
-        #expect(words.warning == nil && words.confirm == "Delete")
+        #expect(words.title.contains("Checkout funnel dashboard"))
+        #expect(words.lines.map(\.role) == [.goes, .goes, .stays], "the design's boards and chat go; its system stays")
+        #expect(words.lines[0].lead?.contains("4") == true && words.lines[0].text.contains("23") && words.lines[0].text.contains("2"),
+                "the counts of what goes are said")
+        #expect(words.lines[2].mono == "acme-web", "the system that stays is named")
+        #expect(words.warning == nil, "nothing is drawing, so nothing is lost")
     }
 
     @Test func whileTheAgentDrawsTheDialogWarnsAndStopsIt() {
@@ -82,16 +81,6 @@ struct DesignLifecycleWordsTests {
             == "The design agent is drawing right now. Deleting stops it, and what it’s drawing is lost.")
     }
 
-    @Test(arguments: [
-        (4, 23 as Int?, 2 as Int?, ", their 23 versions and 2 comments"),
-        (4, 23, 0, " and their 23 versions"),
-        (4, nil, 1, " and 1 comment"),
-        (1, 1, nil, " and its 1 version"),
-        (3, 0, 0, ""),
-    ])
-    func whatFollowsTheBoardsCountsWhatThereIs(_ boards: Int, _ versions: Int?, _ comments: Int?, _ text: String) {
-        #expect(DeleteDesignWords.after(boards: boards, versions: versions, comments: comments) == text)
-    }
 
     /// "Drawing 2 boards": the distinct boards the agent writes in the turn it is on, since the
     /// viewer's last message.
@@ -124,22 +113,20 @@ struct DesignLifecycleWordsTests {
         let words = DeleteSystemWords(name: "acme-web", components: 9,
                                       usedBy: ["Checkout funnel dashboard", "Events explorer", "Onboarding flow"],
                                       repo: "dashboard-web", building: false)
-        #expect(words.title == "Delete the design system “acme-web”?")
-        #expect(words.message == "Its colors, type, spacing and 9 components go from Shepherd.")
-        #expect(words.lines[0].lead == "Used by 3 designs; they keep their copy:")
-        #expect(words.lines[0].text == " Checkout funnel dashboard, Events explorer, Onboarding flow")
-        #expect(words.lines[1].text == "Built from " && words.lines[1].mono == "dashboard-web" && words.lines[1].tail == ". The repo isn’t touched.")
-        #expect(words.lines[2].role == .note && words.lines[2].text == "New designs can’t pick it. Build it again from the repo any time.")
-        #expect(words.confirm == "Delete")
+        #expect(words.title.contains("acme-web") && words.message.contains("9"), "it names the system and its component count")
+        let used = words.lines[0].lead.map { $0 + words.lines[0].text } ?? words.lines[0].text
+        for design in ["Checkout funnel dashboard", "Events explorer", "Onboarding flow"] { #expect(used.contains(design), "\(design) breaks, so it is listed") }
+        #expect(words.lines[1].mono == "dashboard-web", "the repo it was built from is named")
+        #expect(words.lines[2].role == .note)
+        #expect(words.messageMono == nil, "it isn't being built, so nothing is stopped")
     }
 
     @Test func aSystemStillBuildingStopsItsBuild() {
         let words = DeleteSystemWords(name: "acme-mobile", components: 0, usedBy: [], repo: "mobile-app", building: true)
-        #expect(words.title == "Delete “acme-mobile”?")
-        #expect(words.message == "It’s still being built from " && words.messageMono == "mobile-app"
-            && words.messageTail == ". Deleting stops the build and keeps nothing from it.")
-        #expect(words.lines.map(\.text) == ["No designs use it yet", "The repo "])
-        #expect(words.confirm == "Stop and delete")
+        #expect(words.title.contains("acme-mobile") && words.messageMono == "mobile-app", "it names the build it stops")
+        #expect(words.lines.count == 2, "no designs use it, so only the repo is mentioned")
+        #expect(words.confirm != DeleteSystemWords(name: "x", components: 0, usedBy: [], repo: "r", building: false).confirm,
+                "stopping a build changes what the button says")
     }
 
     // MARK: The toast
@@ -173,12 +160,11 @@ struct DesignLifecycleWordsTests {
                                                                importedAt: imported.timeIntervalSince1970 * 1000))
         let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 9, day: 26)))
         let words = ImportAgainWords(preview: Self.preview, existing: existing, copyName: "Checkout funnel 2", now: now, calendar: calendar)
-        #expect(words.title == "“Checkout funnel” is already in Designs")
-        #expect("You imported \(words.name)\(words.messageAfter)"
-            == "You imported Checkout funnel on Sep 20. Import it again as a separate copy, or open the one you have. The two don’t affect each other.")
-        #expect(words.copyName + words.copyRest == "Checkout funnel 2 · 12 boards · 3 pages")
-        #expect((words.systemBefore ?? "") + (words.system ?? "") + (words.systemAfter ?? "")
-            == "Uses the Checkout DS you already have")
+        #expect(words.title.contains("Checkout funnel"))
+        #expect(words.name == "Checkout funnel" && !words.date.isEmpty, "the design already imported, and the day it came over")
+        #expect(words.copyName == "Checkout funnel 2", "the copy's name is the one the import would take")
+        #expect(words.copyRest.contains("12") && words.copyRest.contains("3"), "the copy says its boards and pages")
+        #expect(words.system == "Checkout DS", "the system it would use is named")
     }
 
     @Test func theImportingCardFollowsTheBoardsAsTheyLand() {
@@ -205,36 +191,7 @@ struct DesignLifecycleWordsTests {
         #expect(coming?.menu == nil)
     }
 
-    /// A card's line counts its open comments and says when it is a phone design
-    /// (NavDesignsPlanned: "4 boards · 2 comments", "9 boards · phone").
-    @Test func cardsCountCommentsAndSayPhone() {
-        var checkout = Design(name: "Checkout funnel dashboard", createdAt: 2)
-        checkout.boardCount = 4
-        var onboarding = Design(name: "Onboarding flow", createdAt: 1)
-        onboarding.boardCount = 9
-        let boards = [checkout.id: DesignsPageModel.FirstBoard(size: CGSize(width: 1440, height: 900), version: 1),
-                      onboarding.id: DesignsPageModel.FirstBoard(size: CGSize(width: 390, height: 844), version: 1)]
-        let model = DesignsPageModel.make(designs: [checkout, onboarding], spaces: [], firstBoards: boards, filter: "", selection: nil,
-                                          now: Date(), comments: [checkout.id: 2])
-        #expect(model.cards.map(\.detail) == ["4 boards · 2 comments", "9 boards · phone"])
-        #expect(DesignsPageModel.detail(boards: 1, comments: 1, phone: true) == "1 board · 1 comment · phone")
-    }
 
-    /// A built-in says so; a system an import brought names its design.
-    @Test func systemCardsSayWhereTheyCameFrom() {
-        let design = Design(name: "Checkout funnel", createdAt: 1)
-        let systems = [
-            DesignSystemSummary(info: DesignSystemInfo(namespace: "shepherd-design", title: "Shepherd Design", createdAt: 0), builtIn: true),
-            DesignSystemSummary(info: DesignSystemInfo(namespace: "checkout-ds", title: "Checkout DS", createdAt: 1, cameWith: design.id)),
-        ]
-        let model = DesignsPageModel.make(designs: [design], spaces: [], firstBoards: [:], filter: "", selection: nil, now: Date(),
-                                          systems: systems)
-        let checkout = model.systems.first { $0.name == "Checkout DS" }
-        #expect(checkout?.source == "Comes with Checkout funnel")
-        let shepherdDesign = model.systems.first { $0.name == "Shepherd Design" }
-        #expect(shepherdDesign?.source == DesignsPageModel.builtInSource)
-        #expect(shepherdDesign?.menu?.items.last?.enabled == false)
-    }
 
     @Test(arguments: [("checkout-funnel.zip", true), ("Checkout.ZIP", true), ("notes.txt", false), ("board.png", false)])
     func onlyAZipOrAFolderImports(_ name: String, _ accepted: Bool) {

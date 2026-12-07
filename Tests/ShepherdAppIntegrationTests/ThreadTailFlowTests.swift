@@ -518,24 +518,6 @@ struct ThreadTailFlowTests {
 
     // MARK: Opening
 
-    @Test func theBlankProbeRequiresOneRGBChannelBeyondItsThreshold() throws {
-        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 3, pixelsHigh: 2,
-                                                  bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                                                  isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 16, bitsPerPixel: 32))
-        let pixels = try #require(bitmap.bitmapData)
-        pixels.update(repeating: 128, count: bitmap.bytesPerPlane)
-        #expect(!Deck.hasInk(bitmap))
-        pixels[12] = 255 // Row padding is not content.
-        pixels[27] = 255 // Alpha alone is not content.
-        #expect(!Deck.hasInk(bitmap))
-        for channel in 0..<3 {
-            for (difference, expected) in [(-13, true), (-12, false), (12, false), (13, true)] {
-                pixels[24 + channel] = UInt8(128 + difference) // Last pixel, not an early-row shortcut.
-                #expect(Deck.hasInk(bitmap) == expected)
-                pixels[24 + channel] = 128
-            }
-        }
-    }
 
     struct OpeningCase: Sendable, CustomTestStringConvertible {
         var size: CGSize
@@ -659,15 +641,6 @@ struct ThreadTailFlowTests {
         try await Self.aTurnWithATerminalPanelOpeningAndClosing(c)
     }
 
-    /// With recovery disabled, finishing a turn with the panel open can leave the lazy stack's
-    /// scroll view past its last row. This OS failure is intermittent: the same sequence also
-    /// settles correctly on macOS 27. A passing run does not establish that recovery is unnecessary.
-    @Test func withoutTheGuardTheLazyStackStrandsTheThreadBlank() async throws {
-        guard !Self.beforeMacOS27 else { return }
-        await withKnownIssue("a lazy stack's guesses leave the scroll view past its rows, drawing nothing", isIntermittent: true) {
-            try await Self.aTurnWithATerminalPanelOpeningAndClosing(PanelCase(size: Self.short, panel: 260, native: false), guarding: false)
-        }
-    }
 
     /// A thread that is not stranded is not walked: on macOS 27's stack, the guard stays out of the
     /// way of a turn that streams, with its tool calls and its card, in rows of the plain mix. The

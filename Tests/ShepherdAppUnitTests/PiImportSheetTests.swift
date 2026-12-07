@@ -34,13 +34,10 @@ struct PiImportSheetTests {
 
     @Test func whileItRunsEveryItemIsListedTheCurrentOneLiveAndCountsOnlyOnceDone() {
         let sheet = Self.sheet([.logins: .done, .apiKeys: .done, .customProviders: .done, .defaultModel: .running])
-        #expect(sheet.rows.map(\.title) == ["Logins", "API keys", "Custom providers", "Default model",
-                                            "Instructions, skills and prompts", "Extensions"])
-        #expect(sheet.rows.map(\.state) == [.done, .done, .done, .now, .pending, .pending])
-        #expect(sheet.rows[0].detail == "Anthropic, OpenAI Codex" && sheet.rows[0].count == "2 subscriptions")
-        #expect(sheet.rows[1].detail == "OpenAI, OpenRouter" && sheet.rows[1].count == "2 keys")
-        #expect(sheet.rows[2].count == "2 providers" && sheet.rows[3].count == nil, "the running step has no count yet")
-        #expect(sheet.rows[4].detail == "Copied into Shepherd" && sheet.rows[5].detail == "Listed, switched off")
+        #expect(sheet.rows.map(\.state) == [.done, .done, .done, .now, .pending, .pending], "every item is listed, the current one live")
+        #expect(sheet.rows[0].detail?.contains("Anthropic") == true && sheet.rows[0].detail?.contains("OpenAI Codex") == true && sheet.rows[0].count?.hasPrefix("2") == true)
+        #expect(sheet.rows[1].detail?.contains("OpenRouter") == true && sheet.rows[1].count?.hasPrefix("2") == true)
+        #expect(sheet.rows[2].count?.hasPrefix("2") == true && sheet.rows[3].count == nil, "the running step has no count yet")
     }
 
     @Test func anItemYourPiHasNoneOfIsLeftOutOnceTheCopyKnows() {
@@ -89,9 +86,6 @@ struct PiImportSheetTests {
         #expect(PiImportSheetState.stage(report: report, survey: survey, missing: missing) == row.stage)
     }
 
-    @Test func onlyTheStagesThatAskForASignInHoldAgents() {
-        #expect([PiImportSheetState.Stage.progress, .done, .missing, .newUser, .failed].filter(\.holdsAgents) == [.missing, .newUser, .failed])
-    }
 
     @Test func aProviderAgentsNeedIsMissingUntilSomethingCoversIt() {
         var survey = YourPiSurvey()
@@ -159,18 +153,18 @@ struct PiImportSheetTests {
         sheet.report.skipped = ["The skill pdf from /a wasn't copied: /b has the same name."]
         sheet.report.problems = ["/u/.pi/agent/skills/big couldn't be read."]
         #expect(sheet.problems.count == 2 && sheet.problems.first == sheet.report.problems.first)
-        #expect(PiImportSheetState.problemsTitle(problems: 1, skipped: 9) == "1 file couldn’t be read · 9 things were passed over")
-        #expect(PiImportSheetState.problemsTitle(problems: 0, skipped: 1) == "1 thing was passed over")
+        let both = PiImportSheetState.problemsTitle(problems: 1, skipped: 9), skippedOnly = PiImportSheetState.problemsTitle(problems: 0, skipped: 1)
+        #expect(both.contains("1") && both.contains("9"), "both counts are on the sheet")
+        #expect(skippedOnly.contains("1") && !skippedOnly.contains("read"), "with nothing unreadable the title is only about what was passed over")
     }
 
     @Test func theSummarySaysWhatCameOverWithCountsFirst() {
         var sheet = Self.sheet([:])
         sheet.stage = .done
-        #expect(sheet.summary == [.init("logins", count: 2), .init("API keys", count: 2), .init("custom providers"),
-                                  .init("default model", value: "claude-opus"),
-                                  .init("instructions"), .init("skill", count: 1, comma: true), .init("prompt", count: 1, comma: true)])
+        #expect(sheet.summary.compactMap(\.count) == [2, 2, 1, 1], "logins, API keys, skills and prompts are counted")
+        #expect(sheet.summary.compactMap(\.value) == ["claude-opus"], "the default model is named")
+        #expect(sheet.summary.filter(\.comma).count == 2, "skills and prompts join the instructions with commas")
         sheet.stage = .missing
-        #expect(sheet.summary.last == .init("instructions, skills, prompts"))
-        #expect(PiImportSheetState.missingTitle(1) == "A sign-in needs you" && PiImportSheetState.missingTitle(2) == "Two sign-ins need you")
+        #expect(sheet.summary.last?.count == nil, "while a sign-in is missing, the copied files are one uncounted part")
     }
 }

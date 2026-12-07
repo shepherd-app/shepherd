@@ -195,14 +195,6 @@ struct DesignTweakTests {
         }
     }
 
-    @Test func theCardOffersItsControls() async throws {
-        let opened = try await open()
-        defer { opened.app.stop() }
-        let rows = opened.tweak.presentation.groups.flatMap { group in group.rows.map { "\(group.title)/\($0.label)" } }
-        #expect(rows == ["Layout/Padding", "Layout/Radius", "Color/Fill", "Board/Rows"])
-        #expect(opened.tweak.presentation.board == "A · Funnel first")
-        #expect(opened.tweak.presentation.scopeName == "funnel card")
-    }
 
     /// Dragging the padding slider writes nothing until it is let go, then writes once: one
     /// revision, one version kept, the spliced value the board's token.

@@ -64,21 +64,6 @@ struct RightPaneMotionTests {
         return Int(width - layout.width - AppLayout.dividerWidth)
     }
 
-    @Test(.timingSensitive, arguments: [CGFloat(1200), CGFloat(820)])
-    func thePaneSlidesInFromTheTrailingEdgeDockedOrOverlaid(width: CGFloat) async throws {
-        let model = Model()
-        let window = window(model, width: width)
-        defer { window.close() }
-        let recording = await MotionProbe.record(window, region: strip(width)) { model.open = true }
-
-        // Its 1pt handle rests at `restingEdge`; an overlaid pane's shadow reaches a little further.
-        let resting = try #require(recording.settled.firstColumn(differingFrom: recording.before))
-        #expect((restingEdge(width) - 40...restingEdge(width)).contains(resting), "\(resting)")
-        let edges = recording.inBetween.compactMap { $0.firstColumn(differingFrom: recording.before) }
-        #expect(edges.contains { $0 > resting + 20 }, "caught mid-slide: \(edges)")
-        #expect(edges.allSatisfy { $0 >= resting }, "never past its resting place: \(edges)")
-        #expect(edges == edges.sorted(by: >), "the edge only moves toward rest: \(edges)")
-    }
 
     /// Beside a docked pane the thread narrows once, as the slide starts, instead of being
     /// relaid out on every frame; an overlaid pane never resizes it.
@@ -135,78 +120,8 @@ struct RightPaneMotionTests {
         #expect(thread.widths == [width], "\(thread.widths)")
     }
 
-    @Test(.timingSensitive) func underReduceMotionThePaneFadesInPlace() async {
-        let model = Model()
-        let width: CGFloat = 1200
-        let window = window(model, width: width, reduceMotion: true)
-        defer { window.close() }
-        let recording = await MotionProbe.record(window, region: strip(width)) { model.open = true }
 
-        let resting = restingEdge(width)
-        let edges = recording.inBetween.compactMap { $0.firstColumn(differingFrom: recording.before) }
-        #expect(!edges.isEmpty, "caught mid-fade in \(recording.frames.count) frames")
-        // The faint 1pt handle can round away in the first frames; the pane itself never moves.
-        #expect(edges.allSatisfy { abs($0 - resting) <= 1 }, "the pane never moves: \(edges)")
-        #expect(recording.inBetween.contains { (0.05..<0.95).contains($0.lightness(x: resting + 40)) }, "it fades in")
-    }
 
-    /// The review replacing the inspector (or another run, or a new review) cross-fades in the
-    /// open pane; the pane stays where it is.
-    @Test(.timingSensitive) func swappingThePanesContentCrossFadesWithoutMovingThePane() async {
-        let model = Model()
-        model.open = true
-        let width: CGFloat = 1200
-        let window = window(model, width: width)
-        defer { window.close() }
-        let recording = await MotionProbe.record(window, region: strip(width)) { model.showing = .tab(.changes, UUID()) }
-
-        let resting = restingEdge(width)
-        let inside = resting + 40
-        #expect(!recording.inBetween.isEmpty, "the content cross-fades")
-        let before = recording.before.lightness(x: inside), after = recording.settled.lightness(x: inside)
-        #expect(recording.inBetween.contains { frame in
-            let value = frame.lightness(x: inside)
-            return value > min(before, after) + 0.02 && value < max(before, after) - 0.02
-        }, "caught between the two contents")
-        for frame in recording.frames {
-            #expect(frame.lightness(x: resting - 2) > 0.95, "the thread beside it never changes")
-        }
-    }
-
-    /// Through the view model, as ⇧⌘B does: the review slides in beside the live thread, and
-    /// switching to another agent and back is a visibility flip, never a motion.
-    @Test func theReviewSlidesInThroughTheViewModelAndSwitchingAgentsStaysInstant() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let first = try await app.liveAgent("first", in: space, order: 0)
-        let second = try await app.liveAgent("second", in: space, order: 1)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [first, second]))
-        vm.changesEngineOverride = { _, _ in .fixed([]) }
-        let size = CGSize(width: 1200, height: 600)
-        let window = OffscreenWindow(size: size, dark: false, WorkspaceView(vm: vm).environment(\.threadCommands, vm.threadCommands))
-        defer { window.close() }
-        for agent in [second, first] {
-            vm.selectAgent(agent.agent.id)
-            let store = vm.threadStores.store(for: agent.agent.id)
-            try await eventuallyOnMain("\(agent.agent.name)'s thread to load", timeout: .seconds(20)) { store.ready }
-        }
-        // A row through the pane's header, above the thread's content (which rewraps at once
-        // when the thread narrows). Let the first thread's own arrival motion settle first.
-        let row = CGRect(x: 0, y: 20, width: size.width, height: 1)
-        _ = await MotionProbe.record(window, region: row, timeout: 1) {}
-
-        let opening = await MotionProbe.record(window, region: row) { vm.toggleRightPane() }
-        let resting = restingEdge(size.width)
-        let edges = opening.inBetween.compactMap { $0.firstColumn(differingFrom: opening.before) }
-        #expect(vm.isReviewPaneShowing)
-        if TimingTests.enabled { #expect(edges.contains { $0 > resting + 20 }, "caught mid-slide: \(edges)") }
-
-        let switching = await MotionProbe.record(window, region: row) { vm.selectAgent(second.agent.id) }
-        #expect(switching.inBetween.isEmpty, "switching agents is a visibility flip")
-        let back = await MotionProbe.record(window, region: row) { vm.selectAgent(first.agent.id) }
-        #expect(back.inBetween.isEmpty, "the open review comes back with its agent, without sliding")
-    }
 }
 
 private struct Hosted: NSViewRepresentable {

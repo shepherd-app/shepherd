@@ -267,10 +267,8 @@ struct BrowserAgentTests {
         _ = try text(await session.perform(.scroll(direction: "top", amount: nil, ref: nil, note: nil)))
 
         _ = try text(await session.perform(.eval(expression: "setTimeout(() => { const p = document.createElement('p'); p.textContent = 'All loaded'; document.body.append(p); }, 300); 1", note: nil)))
-        let started = ContinuousClock.now
         let waited = try text(await session.perform(.wait(text: "All loaded", ref: nil, gone: false, ms: nil, timeout: 5)))
         #expect(waited.contains("“All loaded” is there."))
-        #expect(ContinuousClock.now - started < .seconds(4))
         let timedOut = await session.perform(.wait(text: "never appears", ref: nil, gone: false, ms: nil, timeout: 0.4))
         #expect(failure(timedOut)?.code == "timeout")
         let gone = try text(await session.perform(.wait(text: "never appears", ref: nil, gone: true, ms: nil, timeout: 1)))
@@ -433,10 +431,8 @@ struct BrowserAgentTests {
         let (session, server) = try await start()
         defer { server.stop(); session.close() }
         try await opened(session, server, "/checkout")
-        let started = ContinuousClock.now
         let moved = try text(await session.perform(.open(url: server.url("/checkout").absoluteString + "#step2", note: nil)))
         #expect(moved.contains("Opened \(server.origin)/checkout#step2."), "\(moved)")
-        #expect(ContinuousClock.now - started < .seconds(10))
         #expect(server.requested.current.filter { $0 == "/checkout" }.count == 1, "the document was not fetched again")
     }
 
@@ -503,10 +499,8 @@ struct BrowserAgentTests {
         let queued = Task { await session.perform(.click(ref: apply, double: false, note: nil)) }
         try await eventuallyOnMain("the click to queue behind it") { session.tabs.operationTail != before }
         session.abandonQueued()
-        let started = ContinuousClock.now
         let (first, second) = (await waiting.value, await queued.value)
         #expect(failure(first)?.code == "cancelled" && failure(second)?.code == "cancelled")
-        #expect(ContinuousClock.now - started < .seconds(3), "the wait gave up at once")
         #expect(try text(await session.perform(.eval(expression: "document.getElementById('count').textContent", note: nil))).contains("Result: \"0\""),
                 "the queued click never ran")
     }

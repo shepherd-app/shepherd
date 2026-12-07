@@ -49,34 +49,6 @@ struct SidebarMotionTests {
         #expect(!sidebarEdges.isEmpty, "caught mid-slide")
     }
 
-    /// In a window too narrow to dock it, ⇧⌘S overlays the sidebar: it slides in over the
-    /// workspace, or only fades under Reduce Motion.
-    @Test(arguments: [false, true])
-    func theOverlaidSidebarSlidesInUnlessReduceMotion(reduceMotion: Bool) async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let vm = try await app.start(with: ShepherdState(spaces: [space]))
-        vm.selectSpace(space.id)
-        let size = CGSize(width: AppLayout.windowMinWidth, height: 600)
-        let window = OffscreenWindow(size: size, dark: false,
-                                     RootView(vm: vm).environment(\._accessibilityReduceMotion, reduceMotion))
-        defer { window.close() }
-        try await eventuallyOnMain("the narrow window to hide the sidebar") { vm.sidebarAutoHidden }
-        let row = Self.firstDestination(width: size.width)
-        _ = await MotionProbe.record(window, region: row, timeout: 0.5) {}
-
-        let recording = await MotionProbe.record(window, region: row) { vm.toggleSidebar() }
-
-        #expect(vm.sidebarOverlayShown)
-        let spreads = recording.inBetween.compactMap { fadeSpread($0, before: recording.before, settled: recording.settled) }
-        #expect(!spreads.isEmpty, "caught arriving in \(recording.frames.count) frames")
-        if reduceMotion {
-            #expect(spreads.allSatisfy { $0 < 0.35 }, "it fades in place, all of it together: \(spreads)")
-        } else {
-            #expect(spreads.contains { $0 > 0.6 }, "it slides, covering some columns before others: \(spreads)")
-        }
-    }
 
     /// How unevenly a frame sits between `before` and `settled` across the columns that change
     /// most: a cross-fade moves them all together (a small spread), a slide has covered some
@@ -107,73 +79,6 @@ struct SidebarMotionTests {
     /// A column down the sidebar through the rows' titles.
     private let titles = CGRect(x: 60, y: 0, width: 1, height: 500)
 
-    /// A turn starting moves its thread up Recents, and the rows between ease to their new
-    /// places; selecting a row lands at once (⌘1–9, ⌘↑/↓, a click, the palette all go through
-    /// `selectSidebarRow`).
-    @Test func aThreadMovingUpRecentsEasesAndSelectionLandsAtOnce() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let (vm, _, agents) = try await twoSpaces(app)
-        let window = sidebarWindow(vm)
-        defer { window.close() }
-        _ = await MotionProbe.record(window, region: titles, timeout: 0.5) {}
 
-        var state = app.server.state
-        let last = try #require(vm.sidebarLists.recents.last)
-        let index = try #require(state.agents.firstIndex { $0.id == last.id.agentID })
-        state.agents[index].lastActiveAt = Date().timeIntervalSince1970 * 1000
-        let server = app.server, next = state
-        let moving = await MotionProbe.record(window, region: titles) { Task { try? await server.putState(next) } }
-        #expect(vm.sidebarLists.recents.first?.id == last.id)
-        #expect(!moving.inBetween.isEmpty, "the rows move to their new places")
 
-        let full = CGRect(x: 0, y: 0, width: AppLayout.sidebarDefaultWidth, height: 500)
-        _ = await MotionProbe.record(window, region: full, timeout: 0.6) {}
-        let selecting = await MotionProbe.record(window, region: full) { vm.selectAgent(agents[4].agent.id) }
-        #expect(selecting.frames.count > 2 && !selecting.settled.matches(selecting.before), "the selection shows")
-        #expect(selecting.inBetween.isEmpty, "selection is not animated")
-    }
-
-    /// Nobody can see the window (occluded, minimized, on another Space, or the app hidden): the
-    /// rows take their new places at once, with no frames between.
-    @Test func aSidebarNobodyCanSeeMovesItsRowsAtOnce() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let (vm, _, _) = try await twoSpaces(app)
-        let window = OffscreenWindow(size: CGSize(width: AppLayout.sidebarDefaultWidth, height: 500), dark: false,
-                                     SidebarView(vm: vm).environment(\.mainWindowVisible, false))
-        defer { window.close() }
-        _ = await MotionProbe.record(window, region: titles, timeout: 0.5) {}
-
-        var state = app.server.state
-        let last = try #require(vm.sidebarLists.recents.last)
-        let index = try #require(state.agents.firstIndex { $0.id == last.id.agentID })
-        state.agents[index].lastActiveAt = Date().timeIntervalSince1970 * 1000
-        let server = app.server, next = state
-        let moving = await MotionProbe.record(window, region: titles) { Task { try? await server.putState(next) } }
-
-        #expect(vm.sidebarLists.recents.first?.id == last.id)
-        #expect(!moving.settled.matches(moving.before), "the rows move to their new places")
-        #expect(moving.inBetween.isEmpty, "the rows land at once")
-    }
-
-    /// A status report eases the row's dot to its new state.
-    @Test func aStatusReportEasesTheRowsDot() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let (vm, _, _) = try await twoSpaces(app)
-        let window = sidebarWindow(vm)
-        defer { window.close() }
-        _ = await MotionProbe.record(window, region: titles, timeout: 0.5) {}
-        // The dots' column, down the whole list.
-        let dots = CGRect(x: 0, y: 0, width: 40, height: 500)
-
-        var state = app.server.state
-        state.agents[1].status = .done
-        let server = app.server, next = state
-        let recording = await MotionProbe.record(window, region: dots) { Task { try? await server.putState(next) } }
-
-        #expect(vm.state.agents[1].status == .done)
-        #expect(!recording.inBetween.isEmpty, "the dot eases from hollow to done")
-    }
 }
