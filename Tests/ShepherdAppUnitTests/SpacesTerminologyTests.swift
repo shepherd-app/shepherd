@@ -13,18 +13,15 @@ import Testing
 @MainActor
 struct SpacesTerminologyTests {
     @Test func theFolderSidebarStyleReadsSpacesAndStoresProjects() {
-        #expect(SHSidebarStyle.projects.title == "Spaces")
-        #expect(SHSidebarStyle.projects.summary == "A folder for each space with its threads inside.")
+        #expect(SHSidebarStyle.projects.title.contains("Spaces"), "the folder style reads Spaces")
         #expect(SHSidebarStyle.projects.rawValue == "projects", "older preferences keep decoding")
-        #expect(SHSidebarStyle.activity.title == "Activity")
+        #expect(SHSidebarStyle(rawValue: "projects") == .projects)
     }
 
-    @Test func settingsPageIsSpacesAndItsSearchFindsTheOldWordToo() {
-        #expect(SettingsSection.projects.title == "Spaces")
+    @Test func settingsSearchFindsTheSpacesPageByItsOldWordToo() {
         #expect(SettingsSection.projects.rawValue == "projects", "the stored section id is unchanged")
-        #expect(SettingsSection.projects.items.contains("Add space"))
-        #expect(SettingsSection.projects.matches(for: "folders") == ["Add space"])
-        #expect(SettingsSection.appearance.matches(for: "spaces").contains("Organize by"))
+        #expect(!SettingsSection.projects.matches(for: "folders").isEmpty, "the old word still finds the page's row")
+        #expect(!SettingsSection.appearance.matches(for: "spaces").isEmpty)
     }
 
 

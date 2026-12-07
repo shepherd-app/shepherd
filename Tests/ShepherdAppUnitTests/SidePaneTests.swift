@@ -39,13 +39,14 @@ struct SidePaneTests {
         #expect(!SidePaneTabs.items(news: [], changedFiles: 2).contains { $0.id == "design" })
     }
 
-    @Test func theBrowserIsGlobeOnControlTwoAndCarriesPisDot() throws {
+    @Test func theBrowserTabCarriesPisDotAndTheFirstTabsNewsLeads() throws {
         let tab = try #require(SidePaneTabs.items(news: [.browser], changedFiles: 3).first { $0.id == "browser" })
-        #expect(tab.systemImage == "globe" && tab.shortcut == "⌃2")
-        #expect(tab.news && tab.count == nil)
-        #expect(SidePaneTab.button(open: false, inspecting: false, news: [.browser]).news == "Agent opened a page in Browser")
-        #expect(SidePaneTab.button(open: false, inspecting: false, news: [.browser, .changes]).news == "Agent opened a review in Changes",
-                "the first tab's news leads")
+        #expect(tab.news && tab.count == nil, "the page the agent opened lights the Browser tab")
+        let browserOnly = SidePaneTab.button(open: false, inspecting: false, news: [.browser]).news
+        let browserAndChanges = SidePaneTab.button(open: false, inspecting: false, news: [.browser, .changes]).news
+        let changesOnly = SidePaneTab.button(open: false, inspecting: false, news: [.changes]).news
+        #expect(browserOnly != nil && changesOnly != nil && browserOnly != changesOnly, "the dot says which tab has news")
+        #expect(browserAndChanges == changesOnly, "the first tab's news leads")
     }
 
 

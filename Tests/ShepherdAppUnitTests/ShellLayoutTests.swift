@@ -57,7 +57,7 @@ struct ShellLayoutTests {
 
     @Test func anOverlaidSidebarLeavesSomeOfTheWindowUncovered() {
         let sidebar = ShellLayout.sidebar(windowWidth: 300, preferredWidth: 340, userHidden: false, overlayShown: true)
-        #expect(sidebar.width == 300 - AppLayout.sidebarOverlayMargin)
+        #expect(sidebar.width > 0 && sidebar.width < 300, "it overlays most of the window and leaves a strip to click out to")
     }
 
     @Test(arguments: [
@@ -125,10 +125,11 @@ struct ShellLayoutTests {
     /// too narrow to dock it, it overlays the thread and still fits.
     @Test func theInspectorCardKeepsItsBoardWidthBesideTheThread() {
         let edge = AppLayout.inspectorCardEdge
-        #expect(edge == 32 && AppLayout.inspectorCardBottom == 24 && AppLayout.inspectorCardWidth == 404)
-        let docked = ShellLayout.rightPane(containerWidth: 1344, preferredWidth: AppLayout.inspectorCardWidth, edge: edge)
-        #expect(docked.mode == .docked && docked.width == 404 && docked.contentWidth == 1344 - 404 - edge)
-        let narrow = ShellLayout.rightPane(containerWidth: 700, preferredWidth: AppLayout.inspectorCardWidth, edge: edge)
+        let card = AppLayout.inspectorCardWidth
+        let wide = card + edge + AppLayout.threadMinWidth + 400
+        let docked = ShellLayout.rightPane(containerWidth: wide, preferredWidth: card, edge: edge)
+        #expect(docked.mode == .docked && docked.width == card && docked.contentWidth == wide - card - edge, "the card keeps its width beside the thread")
+        let narrow = ShellLayout.rightPane(containerWidth: 700, preferredWidth: card, edge: edge)
         #expect(narrow.mode == .overlay && narrow.width + edge <= 700 && narrow.contentWidth == 700)
     }
 

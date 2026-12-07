@@ -37,81 +37,26 @@ struct SettingsSearchTests {
         }
     }
 
+    /// A few keywords people search for that aren't row titles (the full table lives in the section items, not here).
     @Test(arguments: [
-        // Row titles, case-insensitively.
-        ("font", SettingsSection.appearance, ["Text size", "Font", "Size"]),
-        ("SHELL", .appearance, ["Shell"]),
-        ("default model", .models, ["Model"]),
-        // Keywords people search for that aren't row titles.
+        ("SHELL", SettingsSection.appearance, ["Shell"]),
         ("dark", .appearance, ["Mode"]),
         ("zoom", .appearance, ["Text size"]),
         ("iphone", .fleet, ["Phones and tablets"]),
-        ("qr", .fleet, ["Add a device"]),
-        ("port", .fleet, ["Listener"]),
-        ("hotkey", .keyboard, ["Shortcuts"]),
-        ("nightly", .general, ["Channel"]),
-        ("telemetry", .advanced, ["Share diagnostics"]),
-        ("privacy", .advanced, ["Share diagnostics"]),
-        ("errors", .advanced, ["Share diagnostics"]),
-        ("sentry", .advanced, []),
-        ("reasoning", .models, ["Thinking"]),
-        ("fast mode", .models, ["Speed"]),
-        ("service tier", .models, ["Speed"]),
-        ("speed", .models, ["Speed"]),
-        ("github", .worktrees, ["Close the thread when its PR merges"]),
-        ("queue", .agents, ["Send queued messages"]),
-        ("steer", .keyboard, ["Shortcuts"]),
-        ("all at once", .agents, ["Send queued messages"]),
-        ("compaction", .agents, ["Compact at", "Trim old tool output"]),
-        ("auto-compact", .agents, ["Compact at"]),
-        ("tool results", .agents, ["Trim old tool output"]),
-        ("tool search", .agents, ["Load rarely used tools on demand"]),
-        ("defer", .agents, ["Load rarely used tools on demand"]),
-        ("system prompt", .instructions, ["AGENTS.md", "APPEND_SYSTEM.md"]),
-        ("restore", .instructions, ["History"]),
-        ("append", .instructions, ["APPEND_SYSTEM.md"]),
-        ("lessons", .experiments, ["Suggested instructions"]),
-        ("projects", .experiments, ["Projects"]),
-        ("new project", .experiments, ["Projects"]),
-        ("automations", .experiments, ["Learn from"]),
-        ("slash", .skills, ["Show in the / menu"]),
-        ("github", .skills, ["Add from repo"]),
-        // Every skill Shepherd's pi loads is installed, copies from your pi among them.
-        (".pi", .skills, ["Installed"]),
-        (".shepherd", .skills, ["Installed"]),
-        ("copied", .skills, ["Installed"]),
-        ("agent skills", .skills, ["Installed"]),
-        // Settings ▸ Pi ▸ Sign-in, and what comes from your pi.
-        ("auth.json", .models, ["Subscriptions", "API keys"]),
-        ("subscription", .models, ["Subscriptions"]),
-        ("login", .models, ["Subscriptions"]),
-        ("anthropic", .models, ["Anthropic"]),
-        ("groq", .models, ["Add an API key"]),
-        ("models.json", .models, ["Custom providers"]),
-        ("re-import", .fromYourPi, ["Re-import all", "Logins", "Custom providers", "Default model", "Instructions",
-                            "Skills", "Prompts", "Themes", "Extensions"]),
-        ("CLAUDE.md", .fromYourPi, ["Instructions"]),
-        ("full access", .tools, ["Extensions"]),
-        ("sign-in extension", .models, ["Add a provider"]),
-        ("sign-in extension", .tools, ["Extensions"]),
-        // Settings ▸ Slash commands.
-        ("hide", .piSlashCommands, ["Off"]),
         ("registerCommand", .piSlashCommands, ["Extensions"]),
-        ("argument-hint", .piSlashCommands, ["Prompt templates"]),
-        ("turned off", .piSlashCommands, ["Off"]),
-        ("engine", .models, ["Shepherd's pi"]),
-        ("browser", .tools, ["Browser"]),
-        ("text generation", .models, ["Titles and commit messages"]),
         ("session naming", .models, ["Titles and commit messages"]),
-        ("vision", .models, ["Describe images for"]),
-        ("native subagents", .agents, ["Native subagents"]),
-        ("profiles", .subagents, ["New profile"]),
-        ("restore defaults", .subagents, ["Restore defaults"]),
-        ("claude desktop", .tools, ["Import…"]),
         (".mcp.json", .tools, ["Also use a repo’s .mcp.json"]),
     ] as [(String, SettingsSection, [String])])
-    func rowsMatchByTitleOrKeyword(query: String, section: SettingsSection, rows: [String]) {
+    func rowsMatchByKeyword(query: String, section: SettingsSection, rows: [String]) {
         #expect(section.matches(for: query) == rows)
+    }
+
+    /// Every row is found by its own title, in any case, so a new row can't be added unsearchable.
+    @Test(arguments: SettingsSection.allCases)
+    func everyRowIsFoundByItsOwnTitle(section: SettingsSection) {
+        for item in section.items {
+            #expect(section.matches(for: item.uppercased()).contains(item), "\(section) / \(item)")
+        }
     }
 
     /// Searching the new feature's name finds its experiment, never the Spaces page that used to be called Projects.

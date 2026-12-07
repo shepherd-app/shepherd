@@ -1,3 +1,4 @@
+import Observation
 import Testing
 import ShepherdProtocol
 @testable import ShepherdApp
@@ -61,5 +62,18 @@ struct SlashCommandsPresentationTests {
         #expect(model.presentation.shown == 1)
         model.catalog = Self.catalog + [NativeCommand(name: "more-tests", description: nil, source: "prompt")]
         #expect(model.presentation.shown == 2, "a new command lists as soon as the server says so")
+
+        // The same inputs again derive the same presentation, and the model leaves it alone: nothing watching it redraws.
+        let rewritten = Flag()
+        withObservationTracking { _ = model.presentation } onChange: { rewritten.set = true }
+        model.query = model.query
+        model.catalog = model.catalog
+        model.setHidden(["fix-tests"])
+        #expect(!rewritten.set, "unchanged inputs write nothing")
+        model.query = "nothing like it"
+        #expect(rewritten.set, "a changed input does")
     }
 }
+
+/// Observation's change callback is `@Sendable`; the flag it sets is read back on the same actor.
+private final class Flag: @unchecked Sendable { var set = false }

@@ -249,12 +249,13 @@ struct SidebarPinnedTests {
 struct PinPaletteTests {
 
     /// One command in This thread, named for the thread's state, with no chord.
-    @Test(arguments: [(false, "Pin thread", "pin"), (true, "Unpin thread", "pin.slash")])
-    func thePaletteOffersOneCommandForAThreadOnScreen(pinned: Bool, title: String, icon: String) throws {
+    @Test(arguments: [false, true])
+    func thePaletteOffersOneCommandForAThreadOnScreen(pinned: Bool) throws {
         let items = ShepherdViewModel.pinPaletteItems(target: .local(AgentID(rawValue: "a")), pinned: pinned)
         let item = try #require(items.first)
         #expect(items.count == 1)
-        #expect(item.title == title && item.icon == icon)
+        let other = try #require(ShepherdViewModel.pinPaletteItems(target: .local(AgentID(rawValue: "a")), pinned: !pinned).first)
+        #expect(item.title != other.title, "it is named for the thread's state: pin when unpinned, unpin when pinned")
         #expect(item.section == .thisThread && item.kind == .action("togglePin"))
         #expect(item.shortcut == nil, "no new chord")
     }

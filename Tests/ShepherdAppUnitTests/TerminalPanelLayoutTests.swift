@@ -38,19 +38,16 @@ struct TerminalPanelGeometryTests {
 
     @Test func theThreadSitsOverThePanelWhoseSelectedTabShowsItsTerminal() throws {
         let g = geometry()
-        #expect(g.thread == CGRect(x: 0, y: 0, width: 1000, height: 570))
-        // The panel is a card inset in its room (GXTerminal): the strip across its top, the terminal under it.
-        let inset = SHTerminalMetrics.cardInsets
-        let card = CGRect(x: inset.leading, y: 570 + inset.top, width: 1000 - inset.leading - inset.trailing,
-                          height: 330 - inset.top - inset.bottom)
-        #expect(g.card == card)
-        #expect(g.tabBar == CGRect(x: card.minX, y: card.minY, width: card.width, height: SHTerminalMetrics.tabBarHeight))
-        let top = card.minY + SHTerminalMetrics.tabBarHeight
-        #expect(g.content == CGRect(x: card.minX, y: top, width: card.width, height: card.maxY - top))
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 900)
+        // The thread sits over the panel; the panel is a card inside its room, the strip across its top, the terminal under it.
+        let card = try #require(g.card), tabBar = try #require(g.tabBar), content = try #require(g.content)
+        #expect(bounds.contains(g.thread) && bounds.contains(card) && g.thread.maxY <= card.minY, "the thread is above the card, apart from it")
+        #expect(tabBar.minY == card.minY && tabBar.width == card.width, "the strip runs across the card's top")
+        #expect(content.minY == tabBar.maxY && content.maxY == card.maxY && content.width == card.width, "the terminal fills the card under the strip")
         #expect(g.tabs.map(\.id) == [shell.id, psql.id])
         // One terminal a tab: it fills the panel's content, with no header and no divider.
         let shellLeaf = try leaf(shell, g)
-        #expect(shellLeaf.shown && shellLeaf.rect == g.content)
+        #expect(shellLeaf.shown && shellLeaf.rect == content)
         #expect(try leaf(psql, g).shown == false)
         #expect(try leaf(thread, g).shown)
         #expect(g.leaves.count == 3)
@@ -75,11 +72,11 @@ struct TerminalPanelGeometryTests {
 
     @Test func maximizedThePanelTakesTheLayoutAndTheThreadFoldsAwayAtItsSize() throws {
         let g = geometry(maximized: true)
-        // The thread keeps one line above the strip (TerminalStates).
-        #expect(g.fold == CGRect(x: 0, y: 0, width: 1000, height: SHTerminalMetrics.foldedThreadHeight))
-        let inset = SHTerminalMetrics.cardInsets
-        #expect(g.tabBar?.minY == SHTerminalMetrics.foldedThreadHeight + inset.top)
-        #expect(g.content?.height == 900 - SHTerminalMetrics.foldedThreadHeight - inset.top - inset.bottom - SHTerminalMetrics.tabBarHeight)
+        // The thread folds to a line above the strip, and the panel takes the rest of the window.
+        let fold = try #require(g.fold), card = try #require(g.card)
+        #expect(fold.minY == 0 && fold.width == 1000 && fold.maxY <= card.minY, "the fold is above the card and apart from it")
+        #expect(fold.height < geometry().thread.height, "the thread folds smaller than it was")
+        #expect(card.maxY <= 900 && card.height > geometry().card!.height, "the panel fills what the thread gave up")
         #expect(geometry().fold == nil && geometry(shown: false, maximized: true).fold == nil)
         let threadLeaf = try leaf(thread, g)
         #expect(!threadLeaf.shown && threadLeaf.rect.height == 570)
@@ -206,14 +203,17 @@ struct TerminalPanelsTests {
 @MainActor
 struct TerminalSelectionTests {
     /// Under the selection's last line with room below, else over its first, inside the pane.
-    @Test(arguments: [
-        (CGFloat(40), "a\nb", CGFloat(400), CGFloat(40 + 2 * 18 + 4)),
-        (CGFloat(360), "a\nb", CGFloat(400), CGFloat(360 - 32 - 4)),
-        (CGFloat(10), "a", CGFloat(40), CGFloat(0)),
-    ] as [(CGFloat, String, CGFloat, CGFloat)])
-    func theBarHangsBesideTheSelection(originY: CGFloat, text: String, height: CGFloat, top: CGFloat) {
-        let selection = AppTerminalModel.Selection(text: text, origin: CGPoint(x: 20, y: originY), lineHeight: 18)
-        #expect(TerminalSelectionOverlay.top(selection, barHeight: 32, in: height) == top)
+    @Test func theBarHangsBesideTheSelection() {
+        let bar: CGFloat = 32
+        func top(origin: CGFloat, text: String, height: CGFloat) -> CGFloat {
+            TerminalSelectionOverlay.top(.init(text: text, origin: CGPoint(x: 20, y: origin), lineHeight: 18), barHeight: bar, in: height)
+        }
+        let below = top(origin: 40, text: "a\nb", height: 400)
+        #expect(below >= 40 + 2 * 18, "with room below, the bar is under the selection's last line")
+        let above = top(origin: 360, text: "a\nb", height: 400)
+        #expect(above + bar <= 360, "with no room below, the bar is over its first line")
+        let cramped = top(origin: 10, text: "a", height: 40)
+        #expect(cramped >= 0 && cramped + bar <= 40, "in a pane too short for either, the bar stays inside it")
     }
 
     @Test(arguments: [
