@@ -61,6 +61,7 @@ extension SessionServer {
             return (project, self.logicalProjectEpoch, self.projectsGeneration, self.projectReadAuthority[id]!, self.projectExecutionSpaceAuthority)
         }
         if case .read = request { return current }
+        if case .usage = request { var project = current; project.usage = try await projectUsage(current); return project }
         switch request {
         case .worker, .inspect, .history, .result, .outcomes: return try await readProjectHistory(current, request: request,
             grant: .init(epoch: epoch, generation: generation, authority: readAuthority, caller: reader, routes: readRoutes))
@@ -368,7 +369,7 @@ extension SessionServer {
                 // Unarchive clears the flag first; Resume alone never brings an archived Project back.
                 guard !p.archived else { throw LogicalProjectsError("project_archived", "Unarchive this Project to resume it.") }
                 try restart()
-            case .read, .worker, .inspect, .history, .result, .outcomes, .conversation, .answer: break
+            case .read, .worker, .inspect, .history, .result, .outcomes, .usage, .conversation, .answer: break
             }
             if let command { p.commandReceipt = command }
         }
@@ -457,6 +458,8 @@ extension SessionServer {
             switch request {
             case .read:
                 if coordinator || p.tasks.contains(where: { $0.workerAgentID == agentID }) { return }
+            case .usage:
+                if coordinator { return }
             case .inspect(let task, _), .result(let task, _, _, _), .outcomes(let task, _, _):
                 if coordinator || p.tasks.contains(where: { $0.id == task && $0.workerAgentID == agentID }) { return }
             case .history(let task, _, _):
@@ -472,7 +475,7 @@ extension SessionServer {
             }
         }
         let actor: AgentID?
-        switch request { case .read, .worker, .inspect, .history, .result, .outcomes: actor = nil; default: actor = agentID }
+        switch request { case .read, .worker, .inspect, .history, .result, .outcomes, .usage: actor = nil; default: actor = agentID }
         var result = try await performProjectRuntime(projectID, expectedRevision: expectedRevision, request: request, coordinator: actor, reader: agentID)
         let responseSnapshot = result
         result.revision = try await enqueue { try self.validateHistoryRead(responseSnapshot, grant: responseGrant).revision }
@@ -524,6 +527,12 @@ extension SessionServer {
         case .outcomes(let task, _, _):
             result.tasks = result.tasks.filter { $0.id == task }
             result.messages = []
+        case .usage:
+            result.messages = []
+            if var usage = result.usage {
+                for i in usage.threads.indices { usage.threads[i].title = NativeRedaction.projectData(usage.threads[i].title) }
+                result.usage = usage
+            }
         default: result.messages = []
         }
         if let human, let index = context.messages.firstIndex(where: { $0.id == human.id }),

@@ -4,7 +4,7 @@ import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
 
-// The Project pane's Files and Automations tabs (ProjectLead-Started header), and the New thread sheet over a Project.
+// The Project pane's Files, Usage and Automations tabs (ProjectLead-Started header), and the New thread sheet over a Project.
 
 // MARK: Files
 
@@ -120,6 +120,76 @@ struct LogicalProjectFiles: View {
         .padding(SHLeadMetrics.paneHeaderInset)
         .background(Color.sh.bgRaised)
         .overlay(alignment: .top) { SHHairline() }
+    }
+}
+
+// MARK: Usage
+
+/// What the Project has spent, read on its OWNER from its threads' own records: the total, each model's part, and each thread's
+/// share, largest first, with its helpers under it. A thread's row opens it beside the conversation.
+struct LogicalProjectUsage: View {
+    var vm: ShepherdViewModel
+    let ref: LogicalProjectRef
+    let project: Project
+    @State private var state: LoadState = .loading
+
+    enum LoadState: Equatable {
+        case loading
+        case loaded(ProjectUsagePresentation)
+        case failed(String)
+    }
+
+    var body: some View {
+        ScrollView(.vertical) {
+            VStack(alignment: .leading, spacing: SH.Space.m) {
+                switch state {
+                case .loading:
+                    Text("Loading usage…").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+                case .failed(let message):
+                    Text(message).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Try again") { Task { await load() } }.buttonStyle(SHLeadSecondaryButton())
+                case .loaded(let usage):
+                    loaded(usage)
+                }
+            }
+            .padding(SHLeadMetrics.paneHeaderInset)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .task(id: ref) { await load() }
+        // A thread starting or stopping has spent more: read again, keeping what is shown until the answer lands.
+        .onChange(of: project.tasks.map { "\($0.id.rawValue):\($0.phase.rawValue)" }) { Task { await load() } }
+    }
+
+    private func load() async {
+        do {
+            let usage = try await vm.logicalProjects.usage(ref)
+            state = .loaded(ProjectUsagePresentation(usage, listed: Set(project.tasks.map(\.id))))
+        } catch {
+            if case .loaded = state { return }
+            state = .failed(LogicalProjectsModel.usageMessage(error))
+        }
+    }
+
+    @ViewBuilder private func loaded(_ usage: ProjectUsagePresentation) -> some View {
+        VStack(alignment: .leading, spacing: SH.Space.xs) {
+            Text(usage.total).font(.sh(.title)).foregroundStyle(Color.sh.textPrimary)
+            Text(usage.detail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+        }
+        if !usage.models.isEmpty {
+            SHSectionHeader("By model") { EmptyView() }
+            VStack(spacing: 0) { ForEach(usage.models) { row($0) } }
+        }
+        SHSectionHeader("By thread") { EmptyView() }
+        if usage.threads.isEmpty {
+            Text("Nothing spent yet.").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+        }
+        LazyVStack(spacing: 0) { ForEach(usage.threads) { row($0) } }
+    }
+
+    private func row(_ line: ProjectUsagePresentation.Line) -> some View {
+        SHLeadUsageRow(title: line.title, detail: line.detail, tokens: line.tokens, share: line.share, indented: line.isHelper,
+                       action: line.taskID.map { task in { vm.logicalProjectPaneTask = task } })
     }
 }
 

@@ -125,6 +125,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let projectPublications = Capability("logicalProjects.publications.v1")
     public static let projectResources = Capability("projects.resources.v1")
     public static let projectResult = Capability("logicalProjects.result.v1")
+    public static let projectUsage = Capability("logicalProjects.usage.v1")
     public static let projectTrust = Capability("projects.trust.v1")
     public static let projectWorker = Capability("logicalProjects.worker.v1")
     public static let projects = Capability("projects.v1")

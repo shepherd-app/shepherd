@@ -487,3 +487,41 @@ public struct SHLeadFileRow: View {
         .accessibilityLabel([name, detail, trailing].compactMap { $0 }.joined(separator: ", "))
     }
 }
+
+/// A line of the Project pane's Usage tab: a thread (or, indented, a helper it started) or a model, what it spent and its share of
+/// the Project. `action` opens the thread; nil draws a plain line.
+public struct SHLeadUsageRow: View {
+    let title: String
+    let detail: String?
+    let tokens: String
+    let share: String
+    let indented: Bool
+    let action: (() -> Void)?
+
+    public init(title: String, detail: String? = nil, tokens: String, share: String, indented: Bool = false, action: (() -> Void)? = nil) {
+        self.title = title; self.detail = detail; self.tokens = tokens; self.share = share; self.indented = indented; self.action = action
+    }
+
+    public var body: some View {
+        Button { action?() } label: {
+            HStack(spacing: SH.Space.m) {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).font(.sh(.ui)).foregroundStyle(indented ? Color.sh.textSecondary : Color.sh.textPrimary)
+                        .lineLimit(1).truncationMode(.middle)
+                    if let detail { Text(detail).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
+                }
+                Spacer(minLength: SH.Space.m)
+                Text(tokens).font(.shMono(SHLeadMetrics.chipText)).foregroundStyle(Color.sh.textSecondary)
+                Text(share).font(.shMono(SHLeadMetrics.ageSize)).foregroundStyle(Color.sh.textTertiary)
+                    .frame(minWidth: SHLeadMetrics.toolbarIconWidth, alignment: .trailing)
+            }
+            .padding(.leading, indented ? SHLeadMetrics.sidebarTaskLeading : SH.Space.m)
+            .padding(.trailing, SH.Space.m)
+            .frame(maxWidth: .infinity, minHeight: SHLeadMetrics.threadRowHeight, alignment: .leading)
+            .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
+        }
+        .buttonStyle(SHLeadRowPress())
+        .disabled(action == nil)
+        .accessibilityLabel([title, detail, "\(tokens) tokens", "\(share) of the project"].compactMap { $0 }.joined(separator: ", "))
+    }
+}

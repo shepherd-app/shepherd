@@ -1421,6 +1421,9 @@ public final class RemoteHostClient: @unchecked Sendable {
            !supports(.projectPlacement) {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update the Project owner before selecting a remote executor.")
         }
+        if case .action(_, _, .usage) = request, !supports(.projectUsage) {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the Project owner to see its usage.")
+        }
         guard supports(.logicalProjectRuntime) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the Project owner to coordinate work.")
         }
