@@ -128,7 +128,6 @@ struct WindowDragTests {
         let visible = vm.threadStores.store(for: agents[0].agent.id)
         try await eventuallyOnMain("the visible thread to load", timeout: .seconds(60)) { visible.ready }
         try await eventuallyOnMain("every layout to mount") { vm.mountedTabs.count == agents.count }
-        try await Task.sleep(for: .milliseconds(300))
         ListPerf.settle(window)
 
         let counts = ListPerf.counting {

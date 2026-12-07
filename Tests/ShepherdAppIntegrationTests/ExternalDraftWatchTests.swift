@@ -44,7 +44,14 @@ struct ExternalDraftWatchTests {
         try? FileManager.default.createDirectory(at: a.folder, withIntermediateDirectories: true)
         try "late save".write(to: a.url, atomically: true, encoding: .utf8)
         a.check()
-        try await Task.sleep(for: .milliseconds(400))
+        // A live draft beside it: once its own save has been applied (events and debounce included), any
+        // late change `a` was going to make would already have been made.
+        let sentinel = ExternalDraft(name: "sentinel.txt", root: root)
+        var sentinelText = ""
+        sentinel.start(text: "before") { sentinelText = $0 }
+        defer { sentinel.stop() }
+        try "after".write(to: sentinel.url, atomically: true, encoding: .utf8)
+        try await eventuallyOnMain("the sentinel's save to be applied") { sentinelText == "after" }
         #expect(fieldsOfB == "b's text")
     }
 
