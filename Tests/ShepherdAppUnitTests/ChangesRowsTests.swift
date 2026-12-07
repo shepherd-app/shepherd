@@ -171,8 +171,9 @@ struct ChangesRowsTests {
 @Suite("Changes pane copy")
 @MainActor
 struct ChangesTextTests {
-    @Test(arguments: [(900.0, ChangesLayout.split), (899.0, .unified)] as [(Double, ChangesLayout)])
-    func splitFromNineHundredPoints(width: Double, layout: ChangesLayout) {
+    @Test(arguments: [(0.0, ChangesLayout.split), (-1.0, .unified)] as [(Double, ChangesLayout)])
+    func automaticSplitsFromItsThresholdWidthUp(offset: Double, layout: ChangesLayout) {
+        let width = ChangesLayoutChoice.splitMinWidth + offset
         #expect(ChangesLayoutChoice.automatic.resolved(width: width) == layout)
         #expect(ChangesLayoutChoice.unified.resolved(width: 2000) == .unified)
         #expect(ChangesLayoutChoice.split.resolved(width: 300) == .split)
@@ -180,9 +181,9 @@ struct ChangesTextTests {
 
     @Test func aTurnsTimesShareTheirHalfOfTheDay() {
         let start = ChangesTimeFixture.at(15, 7), end = ChangesTimeFixture.at(15, 11)
-        #expect(changesTimeRange(start: start, end: end) == "\(nativeClockText(start).dropLast(3))–\(nativeClockText(end))")
+        #expect(changesTimeRange(start: start, end: end) == "3:07–3:11 PM", "the shared half of the day is said once")
         let morning = ChangesTimeFixture.at(11, 58), noon = ChangesTimeFixture.at(12, 4)
-        #expect(changesTimeRange(start: morning, end: noon) == "\(nativeClockText(morning))–\(nativeClockText(noon))")
+        #expect(changesTimeRange(start: morning, end: noon) == "11:58 AM–12:04 PM", "different halves each say theirs")
     }
 
     @Test func aTurnsDetailNamesTheMessageThatStartedIt() {

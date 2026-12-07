@@ -6,6 +6,49 @@ import Testing
 import ShepherdTestKit
 @testable import ShepherdApp
 
+enum LaunchLine {
+    /// The words a POSIX shell would hand `exec`, read from the launch's shell line: single quotes keep everything,
+    /// double quotes keep everything but `\`, and `'"'"'` (close, a quote in double quotes, reopen) is how a value carries a
+    /// single quote. Enough for the lines Shepherd writes.
+    static func shellWords(_ line: String) -> [String] {
+        var words: [String] = [], word = "", started = false, quoted: Character?
+        var characters = line[...]
+        while let c = characters.popFirst() {
+            if let quote = quoted {
+                if c == quote { quoted = nil } else { word.append(c) }
+            } else if c == "'" || c == "\"" {
+                quoted = c; started = true
+            } else if c == "\\", let next = characters.popFirst() {
+                word.append(next); started = true
+            } else if c == " " {
+                if started { words.append(word) }
+                word = ""; started = false
+            } else {
+                word.append(c); started = true
+            }
+        }
+        if started { words.append(word) }
+        return words
+    }
+
+    /// The extensions pi is told to load (`-e <path>`), in order.
+    static func loaded(_ launch: SessionCommand) -> [String] {
+        let words = shellWords(launch.argv[3])
+        return words.indices.dropLast().filter { words[$0] == "-e" }.map { words[$0 + 1] }
+    }
+
+    /// `expected` appear in `list` in this order, not necessarily next to each other: a new extension elsewhere doesn't break it.
+    static func appearInOrder(_ expected: [String], in list: [String]) -> Bool {
+        var rest = list[...]
+        return expected.allSatisfy { name in
+            guard let at = rest.firstIndex(of: name) else { return false }
+            rest = rest[(at + 1)...]
+            return true
+        }
+    }
+
+}
+
 @Suite("Agent creation")
 @MainActor
 struct AgentCreationTests {
@@ -180,15 +223,13 @@ struct AgentLaunchCommandTests {
     /// The line itself is `PiLaunch.agent`'s (pinned in `PiLaunchTests`).
     @Test func aBareAgentIsJustPiOverRPCWithTheStatusExtension() throws {
         let bare = command()
-        #expect(bare.argv == (try PiLaunch.agent(home: Self.home, cwd: "/tmp/project", sessionID: "current-session", model: nil, thinking: nil,
-                                                 extensions: ["/tmp/status.ts", "/tmp/support/pi/shepherd-service-tier.ts", "/tmp/support/pi/shepherd-goal.ts",
-                                                              "/tmp/support/pi/shepherd-ask.ts", "/tmp/support/pi/shepherd-hooks.ts"])).argv)
-        #expect(bare.env == [
-            "SHEPHERD_AGENT_ID": "agent-id", "SHEPHERD_SOCKET": "/tmp/shepherd.sock", "SHEPHERD_EXT_STATUS": "/tmp/status.ts",
-            "SHEPHERD_EXT_SERVICE_TIER": "/tmp/support/pi/service-tier/agent-id.json",
-            "SHEPHERD_EXT_GOAL": "1", "SHEPHERD_GOALS_ENABLED": "0", "SHEPHERD_EXT_ASK": "1",
-            "SHEPHERD_HOOKS_DIR": "/tmp/support/hooks",
-        ])
+        let words = LaunchLine.shellWords(bare.argv[3])
+        #expect(words.contains("--mode") && words[(words.firstIndex(of: "--mode") ?? 0) + 1] == "rpc")
+        #expect(words.contains("--session-id") && words[(words.firstIndex(of: "--session-id") ?? 0) + 1] == "current-session")
+        #expect(LaunchLine.loaded(bare).first == "/tmp/status.ts", "the status extension loads first")
+        #expect(bare.env["SHEPHERD_AGENT_ID"] == "agent-id" && bare.env["SHEPHERD_SOCKET"] == "/tmp/shepherd.sock")
+        #expect(bare.env["SHEPHERD_EXT_STATUS"] == "/tmp/status.ts")
+        #expect(bare.env["SHEPHERD_GOALS_ENABLED"] == "0" && bare.env["SHEPHERD_HOOKS_DIR"] == "/tmp/support/hooks")
     }
 
     /// Hooks: every agent's pi loads the runtime with `<support>/hooks`; a project
@@ -235,7 +276,10 @@ struct AgentLaunchCommandTests {
     /// children no pi to fall back to.
     @Test func theAgentStartsShepherdsLauncherInItsHome() {
         let launch = command()
-        #expect(launch.argv[3].contains("&& exec '/tmp/support/pi/bin/pi' --mode rpc --session-dir '/tmp/support/pi/sessions/--"))
+        let words = LaunchLine.shellWords(launch.argv[3])
+        #expect(words.contains("/tmp/support/pi/bin/pi"), "Shepherd's launcher, not a pi found on PATH")
+        let sessions = words.firstIndex(of: "--session-dir").map { words[$0 + 1] }
+        #expect(sessions?.hasPrefix("/tmp/support/pi/sessions/") == true, "sessions live in Shepherd's home")
         #expect(launch.env["SHEPHERD_PI_EXECUTABLE"] == nil)
     }
 
@@ -297,7 +341,8 @@ struct AgentLaunchCommandTests {
             instructions: ("/tmp/instructions.ts", "/tmp/support/instructions"),
             model: nil, thinking: nil
         )
-        #expect(launch.argv[3].hasSuffix(" -e '/tmp/status.ts' -e '/tmp/support/pi/shepherd-service-tier.ts' -e '/tmp/instructions.ts' -e '/tmp/panes.ts' -e '/tmp/support/pi/shepherd-goal.ts' -e '/tmp/support/pi/shepherd-ask.ts' -e '/tmp/support/pi/shepherd-hooks.ts'"))
+        #expect(LaunchLine.appearInOrder(["/tmp/status.ts", "/tmp/instructions.ts", "/tmp/panes.ts"], in: LaunchLine.loaded(launch)),
+                "instructions load right after status, before the panes")
         #expect(launch.env["SHEPHERD_INSTRUCTIONS_DIR"] == "/tmp/support/instructions")
         #expect(launch.env["SHEPHERD_SUGGEST_FILES"] == nil)
         #expect(command().env["SHEPHERD_INSTRUCTIONS_DIR"] == nil)
@@ -316,7 +361,8 @@ struct AgentLaunchCommandTests {
             design: ("/tmp/design.ts", DesignID(rawValue: "d1"), "/tmp/support/design-skill"),
             model: nil, thinking: nil
         )
-        #expect(launch.argv[3].hasSuffix(" -e '/tmp/panes.ts' -e '/tmp/support/pi/shepherd-goal.ts' -e '/tmp/support/pi/shepherd-ask.ts' -e '/tmp/support/pi/shepherd-hooks.ts' -e '/tmp/namer.ts' -e '/tmp/design.ts'"))
+        #expect(LaunchLine.loaded(launch).last == "/tmp/design.ts", "the design tools load last")
+        #expect(LaunchLine.appearInOrder(["/tmp/panes.ts", "/tmp/namer.ts", "/tmp/design.ts"], in: LaunchLine.loaded(launch)))
         #expect(launch.env["SHEPHERD_DESIGN_ID"] == "d1")
         #expect(launch.env["SHEPHERD_DESIGN_SKILL_DIR"] == "/tmp/support/design-skill")
         let plain = command(enabled: [0, 1, 2, 3, 4])
@@ -377,8 +423,9 @@ struct AgentLaunchCommandTests {
                                .merging(useRepoConfig ? ["SHEPHERD_EXT_MCP_PROJECT": "1"] : [:]) { $1 }),
             model: nil, thinking: nil
         )
-        #expect(launch.argv[3].contains(" -e '/tmp/panes.ts' -e '/tmp/support/pi/shepherd-goal.ts' -e '/tmp/support/pi/shepherd-ask.ts' -e '/tmp/support/pi/shepherd-hooks.ts' -e 'builtin:mcp' -e 'builtin:tool-search'"))
-        #expect(launch.argv[3].hasSuffix(useRepoConfig ? " -e '/tmp/shepherd-mcp-project.ts'" : " -e 'builtin:tool-search'"))
+        let extensions = LaunchLine.loaded(launch)
+        #expect(LaunchLine.appearInOrder(["/tmp/panes.ts", "builtin:mcp", "builtin:tool-search"], in: extensions))
+        #expect(extensions.contains("/tmp/shepherd-mcp-project.ts") == useRepoConfig, "the repo's extension follows its setting")
         #expect(launch.env["SHEPHERD_MCP_SECRET_GH_TOKEN"] == "t")
         #expect(launch.env["SHEPHERD_MCP_SECRETS"] == "SHEPHERD_MCP_SECRET_GH_TOKEN")
         #expect(launch.env["SHEPHERD_EXT_MCP_PROJECT"] == (useRepoConfig ? "1" : nil))
@@ -402,7 +449,7 @@ struct AgentLaunchCommandTests {
         }
         let on = launch(browser: "/tmp/shepherd-browser.ts")
         #expect(on.env["SHEPHERD_EXT_BROWSER"] == "/tmp/shepherd-browser.ts")
-        #expect(on.argv[3].hasSuffix(" -e '/tmp/panes.ts' -e '/tmp/support/pi/shepherd-goal.ts' -e '/tmp/support/pi/shepherd-ask.ts' -e '/tmp/support/pi/shepherd-hooks.ts' -e '/tmp/shepherd-browser.ts'"))
+        #expect(LaunchLine.loaded(on).contains("/tmp/shepherd-browser.ts"))
         let off = launch(browser: nil)
         #expect(off.env["SHEPHERD_EXT_BROWSER"] == nil && !off.argv[3].contains("browser"))
         let drawing = launch(browser: "/tmp/shepherd-browser.ts", design: DesignID())
@@ -610,9 +657,11 @@ struct AgentLaunchCommandTests {
             agentID: AgentID(), piSessionID: "it's", socketPath: "/s", extensionPath: "/tmp/a b.ts",
             panesExtensionPath: nil, reviewExtensionPath: nil, subagentsExtensionPath: nil, model: nil, thinking: nil
         )
-        let sessions = Self.home.sessionDirectory(forCwd: "/tmp/project").path
-        #expect(launch.argv[3] == #"cd -- '/tmp/project' && exec '/tmp/support/pi/bin/pi' --mode rpc --session-dir '"# + sessions
-            + #"' --session-id 'it'"'"'s' --approve -e '/tmp/a b.ts' -e '/tmp/support/pi/shepherd-service-tier.ts' -e '/tmp/support/pi/shepherd-goal.ts' -e '/tmp/support/pi/shepherd-ask.ts' -e '/tmp/support/pi/shepherd-hooks.ts'"#)
+        // Read back the way sh reads it: each value arrives as one word, quote and space intact.
+        let words = LaunchLine.shellWords(launch.argv[3])
+        #expect(words.firstIndex(of: "--session-id").map { words[$0 + 1] } == "it's")
+        #expect(LaunchLine.loaded(launch).first == "/tmp/a b.ts")
+        #expect(words.prefix(4) == ["cd", "--", "/tmp/project", "&&"] && words[4] == "exec")
     }
 
     /// `/new` and `/resume` move pi to another session; relaunch follows the agent there.

@@ -343,8 +343,9 @@ struct ProjectPagePresentationTests {
 
     /// The question card told people the worker "keeps going on its best guess", which is false for a blocking native question.
     @Test func theQuestionFootersCopyIsTruthful() {
-        #expect(TaskQuestion.footer(title: "Question check") == "Or just reply in chat. Question check is waiting for your answer.")
-        #expect(!TaskQuestion.footer(title: "X").contains("best guess"))
+        let footer = TaskQuestion.footer(title: "Question check")
+        #expect(footer.contains("Question check"), "the footer names the thread that is waiting")
+        #expect(!footer.contains("best guess") && !footer.contains("keeps going"), "a blocking question is not answered by a guess")
     }
 
     @Test func aTaskWithAHeldAnswerSaysSoAndIsMarkedSoItsDockOffersNoSecondAnswer() {

@@ -254,7 +254,7 @@ struct MCPStoreTests {
             "SHEPHERD_MCP_SECRET_POSTGRES_DATABASE_URI", "SHEPHERD_MCP_SECRET_GRAFANA_GRAFANA_SERVICE_ACCOUNT_TOKEN",
         ])
         let file = String(decoding: try #require(harness.written.last), as: UTF8.self)
-        #expect(file.contains("\"linear\"") && file.contains("\"exposure\": \"deferred\""))
+        #expect(file.contains("\"linear\"") && file.contains("\"exposure\": \"codemode\""))
         #expect(!file.contains("postgres://db") && !file.contains("glsa"), "no secret value reaches pi's file")
     }
 

@@ -58,16 +58,21 @@ struct ComposerDraftsTests {
     }
 
     /// Typing notes the draft on every key, so noting costs nothing in its length: the check
-    /// belongs to the write, which a pause (not a key) brings.
+    /// belongs to the write, which a pause (not a key) brings. Asserted as scaling, not a wall-clock
+    /// budget: a draft 100 times longer must not make a note meaningfully slower.
     @Test(.timingSensitive) func notingADraftOnEveryKeystrokeCountsNothing() {
         let drafts = ComposerDrafts(defaults: defaults)
-        // 1 MB, 500K Characters: counting them takes milliseconds.
-        let draft = String(repeating: "é", count: 500_000)
-        let best = (0..<3).map { _ in
-            ContinuousClock().measure { for _ in 0..<200 { drafts.note("agent", draft: draft) } }
-        }.min() ?? .zero
+        func best(characters: Int) -> Duration {
+            let draft = String(repeating: "é", count: characters)
+            return (0..<5).map { _ in
+                ContinuousClock().measure { for _ in 0..<200 { drafts.note("agent", draft: draft) } }
+            }.min() ?? .zero
+        }
+        let short = best(characters: 5_000)
+        let long = best(characters: 500_000)
+        // Counting Characters scales ~100x; a note that only stores the string stays level.
+        #expect(long < short * 10 + .milliseconds(1), "200 keystrokes noted in \(long) on a long draft vs \(short) on a short one")
         drafts.flush()
-        #expect(best < .milliseconds(10), "200 keystrokes noted in \(best)")
         #expect(defaults.object(forKey: ComposerDrafts.key) == nil, "the document-sized draft is dropped when written")
     }
 
@@ -84,7 +89,7 @@ struct ComposerDraftsTests {
 
         store.draft = "Before the quit, and after"
         // The change is noted on the main actor after the store's willSet; the write itself waits for the pause.
-        for _ in 0..<10 where stores.drafts?.restore(id.rawValue) != store.draft { await Task.yield() }
+        try await eventuallyOnMain("the typed words are noted") { stores.drafts?.restore(id.rawValue) == store.draft }
         #expect(stores.drafts?.restore(id.rawValue) == "Before the quit, and after")
         stores.drafts?.flush()
         #expect(ComposerDrafts(defaults: defaults).restore(id.rawValue) == "Before the quit, and after")
