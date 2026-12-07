@@ -57,6 +57,11 @@ Docs-only changes need the applicable docs guards, not Swift builds or tests.
 The five rebuild checks each run one filtered suite and save evidence under `.build/validation/`. Each exits
 non-zero on failure. `c-launch` is an optional diagnostic, not a required gate.
 
+To re-baseline `c-wire` (codec section) or `c-state` after a deliberate change, run
+`scripts/regenerate_golden.py c-wire` or `scripts/regenerate_golden.py c-state`. It runs the golden's
+unit test with `SHEPHERD_REGENERATE_GOLDEN=1`, which writes the fixture instead of comparing. Review the
+fixture diff: every changed row must come from a commit you can name.
+
 | Case | What it holds |
 | --- | --- |
 | `c-state` | the `state.json` shapes earlier builds wrote still load and rewrite as recorded |

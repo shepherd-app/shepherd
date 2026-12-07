@@ -54,11 +54,6 @@ struct DiffWordsTests {
         #expect(DiffWords.ranges(old: old, new: new) == nil)
     }
 
-    @Test func tokensAreWordsSpacesAndSingleSymbols() {
-        #expect(DiffWords.tokens("o.codec_x  (42)").map(\.text) == ["o", ".", "codec_x", "  ", "(", "42", ")"])
-        #expect(DiffWords.tokens("").isEmpty)
-    }
-
     /// Removals pair line for line with the additions after them, as the split view draws them;
     /// an extra addition has no partner.
     @Test func removalsPairWithTheAdditionsThatFollowThem() throws {

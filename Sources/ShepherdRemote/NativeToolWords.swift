@@ -64,6 +64,10 @@ public enum NativeToolWords {
                      { "Couldn’t start" + ($0.map { " \($0)" } ?? " the app") }, { "Started \($0) apps" }),
         "app_stop": w({ "Stopping" + ($0.map { " \($0)" } ?? " an app") }, { "Stopped" + ($0.map { " \($0)" } ?? " an app") },
                       { _ in "Couldn’t stop the app" }, { "Stopped \($0) apps" }),
+        "app_save": w({ "Saving" + ($0.map { " \($0)" } ?? " an app") }, { "Saved" + ($0.map { " \($0)" } ?? " an app") },
+                      { "Couldn’t save" + ($0.map { " \($0)" } ?? " the app") }, { "Saved \($0) apps" }),
+        "app_remove": w({ "Removing" + ($0.map { " \($0)" } ?? " an app") }, { "Removed" + ($0.map { " \($0)" } ?? " an app") },
+                        { "Couldn’t remove" + ($0.map { " \($0)" } ?? " the app") }, { "Removed \($0) apps" }),
         "app_logs": w({ _ in "Reading app logs" }, { s in "Read the logs" + (s.map { " of \($0)" } ?? "") }, { _ in "Couldn’t read the logs" }, times("Read app logs")),
         // Helpers and threads
         "shepherd_child_message": w({ "Messaging" + s($0) }, { "Messaged" + ($0.map { " \($0)" } ?? " a helper") }, { _ in "Couldn’t message the helper" }, { "Sent \($0) messages to helpers" }),
@@ -134,7 +138,7 @@ public enum NativeToolWords {
         case "project_register", "project_add_child": return string("name")
         case "terminal_open": return string("command")
         case "terminal_run": return string("text")
-        case "app_run", "app_stop", "app_logs": return string("name") ?? string("app") ?? string("id")
+        case "app_run", "app_stop", "app_logs", "app_save", "app_remove": return string("name") ?? string("app") ?? string("id")
         case "shepherd_child_message", "shepherd_child_result", "shepherd_child_resume", "shepherd_child_cancel": return string("id")
         case "agent_spawn": return string("prompt").map { String($0.prefix(60)) }
         case "agent_rename": return string("title") ?? string("name")

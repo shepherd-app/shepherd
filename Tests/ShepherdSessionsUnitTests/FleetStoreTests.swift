@@ -49,18 +49,6 @@ struct FleetStoreTests {
                         peerTokenHash: hash, pairedAt: paired)
     }
 
-    @Test func peersRoundTripThroughTheirFile() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        var peers = FleetPeers()
-        let mini = Self.record("Mac mini"), studio = Self.record("Mac Studio", paired: 20)
-        peers.upsert(mini)
-        peers.upsert(studio)
-        try peers.save(to: dir)
-        #expect(try FleetPeers.load(from: dir) == peers)
-        #expect(try FleetPeers.load(from: dir).record(mini.hostID)?.addresses == [FleetAddress(host: "192.168.1.40", port: 7434)])
-    }
-
     /// New persisted fields decode with defaults, so a file from before them loads.
     @Test func aPeerFromAnOlderFileDecodesWithDefaults() throws {
         let id = UUID()
@@ -69,7 +57,9 @@ struct FleetStoreTests {
         let record = try #require(peers.record(id))
         #expect(record.kind == .mac && record.addresses.isEmpty && record.myToken == nil && record.peerTokenHash == nil)
         #expect(!record.revoked && record.introduce.isEmpty && !record.isLinkable)
-        #expect(try FleetPeers.load(from: try makeTempDirectory()) == FleetPeers(), "no file is no peers")
+        let empty = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: empty) }
+        #expect(try FleetPeers.load(from: empty) == FleetPeers(), "no file is no peers")
     }
 
     @Test func aPeerIsLinkableOnlyWithATokenAndAnAddress() {

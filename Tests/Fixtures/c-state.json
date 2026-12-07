@@ -682,6 +682,7 @@
               "paused": false,
               "pausedByPerson": false,
               "referencedTasks": [],
+              "reminders": [],
               "retiredWakeups": [],
               "revision": 1,
               "settings": {
@@ -752,6 +753,7 @@
               "paused": false,
               "pausedByPerson": false,
               "referencedTasks": [],
+              "reminders": [],
               "retiredWakeups": [],
               "revision": 2,
               "settings": {
@@ -1422,6 +1424,7 @@
                   "workerAgentID": "00000000-0000-4000-8000-000000000001"
                 }
               ],
+              "reminders": [],
               "retiredWakeups": [
                 "00000000-0000-4000-8000-000000000069"
               ],
@@ -1937,6 +1940,7 @@
                   "workerAgentID": "00000000-0000-4000-8000-000000000001"
                 }
               ],
+              "reminders": [],
               "retiredWakeups": [
                 "00000000-0000-4000-8000-000000000069"
               ],

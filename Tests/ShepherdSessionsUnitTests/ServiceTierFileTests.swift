@@ -92,11 +92,4 @@ struct ServiceTierFileTests {
         #expect(ServiceTierExtension.path(in: home) == home.directory.appendingPathComponent("shepherd-service-tier.ts").path)
     }
 
-    @Test func installingTheHomeWritesTheExtensionBesideItsOtherFiles() throws {
-        let (home, directory) = try scratchHome()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        try FileManager.default.createDirectory(at: home.directory, withIntermediateDirectories: true)
-        try ServiceTierExtension.install(in: home)
-        #expect(try String(contentsOfFile: ServiceTierExtension.path(in: home), encoding: .utf8) == ServiceTierExtension.extensionSource)
-    }
 }

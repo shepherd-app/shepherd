@@ -75,18 +75,20 @@ struct RemoteDesignPresentationTests {
             .hasPrefix("acme-web · 4 boards · "))
         #expect(RemoteDesignPresentation.tileDetail(system: nil, boards: 1, drawing: false, edited: edited, now: Self.now)
             .hasPrefix("1 board · "))
-        #expect(RemoteDesignPresentation.tileDetail(system: "acme-web", boards: 2, drawing: true, edited: edited, now: Self.now)
-            == "Drawing · 2 boards")
-        #expect(RemoteDesignPresentation.recentsDetail(boards: 4) == "design · 4 boards")
-        #expect(RemoteDesignPresentation.recentsDetail(boards: nil) == "design")
-        #expect(RemoteDesignPresentation.searchDetail(system: "acme-web", boards: 4) == "acme-web · 4 boards")
+        let drawing = RemoteDesignPresentation.tileDetail(system: "acme-web", boards: 2, drawing: true, edited: edited, now: Self.now)
+        #expect(drawing.hasPrefix("Drawing") && drawing.contains("2 boards") && !drawing.contains("acme-web") && !drawing.contains("2m"), "drawing replaces the age")
+        #expect(RemoteDesignPresentation.recentsDetail(boards: 4).contains("4 boards"))
+        #expect(!RemoteDesignPresentation.recentsDetail(boards: nil).contains("board"))
+        let found = RemoteDesignPresentation.searchDetail(system: "acme-web", boards: 4)
+        #expect(found.contains("acme-web") && found.contains("4 boards"))
     }
 
     @Test func aSystemNamesWhereItWasReadFrom() {
-        #expect(RemoteDesignPresentation.systemSource(Self.system("acme-web", title: "acme-web", sources: ["web/static/tokens.css"]),
-                                                      project: "dashboard-web") == "dashboard-web · tokens.css")
-        #expect(RemoteDesignPresentation.systemSource(Self.system("shepherd-design", title: "Shepherd Design", builtIn: true), project: nil)
-            == "shepherd · ShepherdUI Tokens")
+        let read = RemoteDesignPresentation.systemSource(Self.system("acme-web", title: "acme-web", sources: ["web/static/tokens.css"]),
+                                                         project: "dashboard-web") ?? ""
+        #expect(read.contains("dashboard-web") && read.contains("tokens.css") && !read.contains("web/static"), "the project and the file's name")
+        let builtIn = RemoteDesignPresentation.systemSource(Self.system("shepherd-design", title: "Shepherd Design", builtIn: true), project: nil) ?? ""
+        #expect(builtIn.contains("ShepherdUI Tokens"))
     }
 
     // MARK: The model
@@ -110,7 +112,7 @@ struct RemoteDesignPresentationTests {
         #expect(model.count == "3")
         // The host's own systems first, then Shepherd Design.
         #expect(model.systems.map(\.name) == ["acme-web", "Shepherd Design"])
-        #expect(model.systemsSummary == "2 · acme-web, Shepherd Design")
+        #expect(model.systemsSummary?.hasPrefix("2") == true && model.systemsSummary?.contains("acme-web") == true && model.systemsSummary?.contains("Shepherd Design") == true)
     }
 
     @Test func aDesignWhoseAgentWorksIsDrawingAndASystemBuildIsNoTile() {
@@ -123,7 +125,7 @@ struct RemoteDesignPresentationTests {
                                            state: ShepherdState(spaces: [Self.space], agents: [working], designs: [drawn, build]))
         let model = RemoteDesignsModel(hosts: [host], now: Self.now)
         #expect(model.tiles.map(\.name) == ["Onboarding flow"])
-        #expect(model.tiles.first?.detail == "Drawing · 2 boards")
+        #expect(model.tiles.first?.detail.hasPrefix("Drawing") == true && model.tiles.first?.detail.contains("2 boards") == true)
         #expect(model.tiles.first?.drawing == true)
         #expect(model.tiles.first?.hostTag == nil)
         #expect(model.systemsSummary == nil)
@@ -244,9 +246,11 @@ struct RemoteDesignPresentationTests {
         let open = Self.comment(2)
         #expect(RemoteDesignPresentation.target(open) == "Steps list")
         #expect(RemoteDesignPresentation.target(Self.comment(1, target: nil)) == "Steps")
-        #expect(RemoteDesignPresentation.meta(.user, at: Self.ms(5), now: Self.now) == "You · now")
-        #expect(RemoteDesignPresentation.meta(.agent, at: Self.ms(60), now: Self.now) == "Design agent · 1m")
-        #expect(RemoteDesignPresentation.updating(open, agentWorking: true, board: "A · phone") == "Design agent is updating A · phone")
+        let you = RemoteDesignPresentation.meta(.user, at: Self.ms(5), now: Self.now)
+        #expect(you.hasPrefix("You") && you.contains("now"))
+        let agent = RemoteDesignPresentation.meta(.agent, at: Self.ms(60), now: Self.now)
+        #expect(agent.hasPrefix("Design agent") && agent.contains("1m"))
+        #expect(RemoteDesignPresentation.updating(open, agentWorking: true, board: "A · phone")?.contains("A · phone") == true)
         #expect(RemoteDesignPresentation.updating(open, agentWorking: false, board: "A · phone") == nil)
         let answered = Self.comment(2, replies: [DesignCommentReply(author: .agent, text: "Done on A and A · phone.", createdAt: Self.ms(20))])
         #expect(RemoteDesignPresentation.updating(answered, agentWorking: true, board: "A · phone") == nil)

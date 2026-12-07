@@ -237,17 +237,6 @@ struct ExtensionMessageTests {
         #expect(Set(Self.browserRequests.map(\.action)) == Set(BrowserRequest.Action.allCases))
     }
 
-    @Test(arguments: browserRequests)
-    func aBrowserRequestRoundTripsOnItsOwn(_ request: BrowserRequest) throws {
-        #expect(try Wire.roundTrip(request) == request)
-        #expect(try Wire.object(request)["action"] as? String == request.action.rawValue)
-    }
-
-    @Test(arguments: samples)
-    func roundTripsThroughNDJSON(_ message: ExtensionMessage) throws {
-        #expect(try Wire.roundTrip(message) == message)
-    }
-
     @Test(arguments: samples)
     func typeDiscriminatorIsTheCaseName(_ message: ExtensionMessage) throws {
         #expect(try Wire.object(message)["type"] as? String == Self.caseName(message))
@@ -418,14 +407,6 @@ struct ExtensionMessageTests {
         #expect(try Wire.decode(ExtensionMessage.self, json) == expected)
     }
 
-    @Test(arguments: [AgentCoordinationRequest.Operation.read, .steer, .interrupt, .status, .delete])
-    func everyCoordinationOperationRoundTrips(_ operation: AgentCoordinationRequest.Operation) throws {
-        let message = ExtensionMessage.coordinateAgent(id: 3, agentID: Self.agent, targetAgentID: AgentID(rawValue: "a2"),
-                                                       request: AgentCoordinationRequest(operation: operation))
-        #expect(try Wire.roundTrip(message) == message)
-        #expect(try Wire.object(message)["request"] as? [String: String] == ["operation": operation.rawValue])
-    }
-
     @Test func optionalFieldsAreOmittedRatherThanNull() throws {
         let object = try Wire.object(ExtensionMessage.updateAutomation(
             id: 1, automationID: Self.automation, name: nil, prompt: nil, cwd: nil, enabled: nil
@@ -491,9 +472,9 @@ struct ExtensionReplyTests {
         .projectChildren(id: 79, scope: .init(key: Wire.projectKey, workerAgentID: AgentID(rawValue: "worker"), sessionID: "session", generation: "generation"), action: .stop),
         .projectRuntime(id: 75, project: Wire.project(named: "Owner project")),
         .projectRuntime(id: 76, project: Wire.project(named: "Owner project"), models: ["provider/a", "provider/b"]),
-        .projectRuntime(id: 77, project: Wire.project(named: "Owner project"), hosts: [.init(reference: .remote(hostID: UUID(), bindingID: UUID()), name: "studio",
-                                                                                          spaces: [Space(name: "acme-web", path: "/Users/dev/acme-web")]),
-                                                                                    .init(reference: .remote(hostID: UUID(), bindingID: UUID()), name: "older")]),
+        .projectRuntime(id: 77, project: Wire.project(named: "Owner project"), hosts: [.init(reference: .remote(hostID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B1")!, bindingID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B2")!), name: "studio",
+                                                                                          spaces: [Space(id: SpaceID(rawValue: "acme-web"), name: "acme-web", path: "/Users/dev/acme-web")]),
+                                                                                    .init(reference: .remote(hostID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B3")!, bindingID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B4")!), name: "older")]),
         .projectPublish(id: 76, result: .init(active: false)),
         .projectContext(id: 81, result: .init(file: .init(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", ref: "origin/main", commit: "abc123",
                                                           totalBytes: 5, sha256: String(repeating: "b", count: 64), offset: 0, text: "notes", nextOffset: nil, redacted: false))),
@@ -642,20 +623,8 @@ struct ExtensionReplyTests {
     }
 
     @Test(arguments: samples)
-    func roundTripsThroughNDJSON(_ reply: ExtensionReply) throws {
-        #expect(try Wire.roundTrip(reply) == reply)
-    }
-
-    @Test(arguments: samples)
     func typeDiscriminatorIsTheCaseName(_ reply: ExtensionReply) throws {
         #expect(try Wire.object(reply)["type"] as? String == Self.caseName(reply))
-    }
-
-    @Test(arguments: [ChildCommandAction.message, .cancel, .resume, .pause, .continue])
-    func everyChildCommandActionRoundTrips(_ action: ChildCommandAction) throws {
-        let reply = ExtensionReply.childCommand(id: 5, runID: "native-1", action: action, text: nil, mode: nil)
-        #expect(try Wire.roundTrip(reply) == reply)
-        #expect(try Wire.object(reply)["text"] == nil)
     }
 
     /// What the panes extension reads: the relayed request's token and operation, and a

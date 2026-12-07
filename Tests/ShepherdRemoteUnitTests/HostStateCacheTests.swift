@@ -2,13 +2,20 @@ import Foundation
 import Testing
 import ShepherdCore
 @testable import ShepherdRemote
+import ShepherdTestKit
 
 /// The last state of each Mac, kept so a launch draws its threads before the Mac answers (`HostStateCache`).
 @Suite("Host state cache")
-struct HostStateCacheTests {
-    private func folder() -> URL {
-        FileManager.default.temporaryDirectory.appending(path: "hsc-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-    }
+final class HostStateCacheTests {
+    /// Each test gets its own scratch root, removed when the test ends. The cache folder inside it is
+    /// not created, as a first launch has none.
+    private let root: URL
+
+    init() throws { root = try makeScratchDirectory("hsc") }
+
+    deinit { try? FileManager.default.removeItem(at: root) }
+
+    private func folder() -> URL { root.appending(path: "cache", directoryHint: .isDirectory) }
 
     private func state(_ names: String...) -> ShepherdState {
         let space = Space(name: "acme-web", path: "/Users/dev/acme-web")

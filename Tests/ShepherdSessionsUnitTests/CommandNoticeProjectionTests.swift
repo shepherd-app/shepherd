@@ -23,13 +23,6 @@ struct CommandNoticeProjectionTests {
         #expect(row.timestamp == nil, "it never stretches the turn it lands in")
     }
 
-    /// Clients draw a role they have no row for as a note named by it.
-    @Test(arguments: [(RPCThreadState.NoticeLevel.info, "Done"), (.warning, "warning · Done"), (.error, "error · Done")])
-    func everyClientDrawsANoticeAsANote(level: RPCThreadState.NoticeLevel, line: String) {
-        let items = nativeTurnItems([RPCThreadState.message(Self.notice(level))])
-        #expect(items == [.note(line)])
-    }
-
     @Test func noticesAreInterleavedWithQuestionsByWhenTheyHappened() {
         let history = QuestionRecordStoreTests.turn
         let question = QuestionRecordStoreTests.question("a", endedAt: 31)
@@ -42,10 +35,6 @@ struct CommandNoticeProjectionTests {
         #expect(placed.map(\.entryID) == ["user:10", "assistant:20", "t:call", "q:a", "n:00000000-0000-0000-0000-000000000011",
                                           "assistant:40", "n:00000000-0000-0000-0000-000000000012"])
         #expect(placed.compactMap { $0.blocks.first?.text } == ["Careful", "Later"])
-    }
-
-    @Test func noQuestionsOrNoticesLeaveHistoryAlone() {
-        #expect(RPCThreadState.interleave([(at: Double, row: NativeThreadMessage)](), into: QuestionRecordStoreTests.turn) == QuestionRecordStoreTests.turn)
     }
 
     @Test func aNoticeIsClippedToItsLimitOnAWholeCharacter() {

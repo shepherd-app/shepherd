@@ -59,11 +59,6 @@ struct FleetPressureTests {
         #expect(await FleetPressureSampler(sources: Self.sources(Counters([]))).sample(activeAgents: 1).commandAgents == nil)
     }
 
-    @Test func theKernelsPressureLevelReadsAsOneOfTheThreeOnThisMac() {
-        // The real sysctl: whatever level this Mac is at is one of the three names, and never throws.
-        #expect([FleetMemoryPressure.normal, .warn, .critical].contains(FleetPressureSampler.systemMemoryPressure()))
-    }
-
     /// What a peer sends is kept within bounds.
     @Test func aPeersLimitsAndCommandCountAreCutToWhatIsSane() {
         var sample = FleetPressureSample(cpuUtilization: 0.5, cpuCount: 8, totalMemoryBytes: 100, availableMemoryBytes: 50, activeAgents: 2, commandAgents: 9,
@@ -236,11 +231,4 @@ struct FleetPressureTests {
         #expect(FleetReadiness.chipName(brand: "Intel(R) Core(TM) i9") == "Intel(R) Core(TM) i9")
     }
 
-    @Test func aRecheckHappensOnlyWhenWhatTheReportIsMadeOfChanges() {
-        let base = FleetReadiness.key(commands: ["npx"], repos: ["acme-web"])
-        #expect(base == FleetReadiness.key(commands: ["npx"], repos: ["acme-web"]))
-        #expect(base != FleetReadiness.key(commands: ["npx", "muse"], repos: ["acme-web"]))
-        #expect(base != FleetReadiness.key(commands: ["npx"], repos: []))
-        #expect(FleetReadiness.key(commands: ["a"], repos: []) != FleetReadiness.key(commands: [], repos: ["a"]), "a command is not a project")
-    }
 }

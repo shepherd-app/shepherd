@@ -13,6 +13,10 @@ struct WireCodecTests {
                 "extension-request": lines(ExtensionMessageTests.samples, in: "ExtensionMessage"),
                 "extension-reply": lines(ExtensionReplyTests.samples, in: "ExtensionMessage"),
             ]
+            if ValidationGolden.regenerating {
+                try ValidationGolden.regenerate("c-wire.json", from: #filePath, key: "codec", value: actual)
+                return
+            }
             guard let expected = golden["codec"] as? [String: [String: [String]]] else {
                 throw ValidationGolden.Difference(expected: "c-wire.codec", actual: "Missing or invalid codec golden")
             }

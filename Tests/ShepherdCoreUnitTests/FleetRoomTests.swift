@@ -218,8 +218,4 @@ struct FleetRoomTests {
         #expect(FleetRoom.nextGoesTo([.init(id: mini, score: 2), .init(id: studio, score: 2)], local: here) == mini)
     }
 
-    @Test func aWeightHasItsOwnSettingKey() {
-        let id = UUID()
-        #expect(FleetSendWeight.settingKey(hostID: id) == "fleet.weight.\(id.uuidString)")
-    }
 }

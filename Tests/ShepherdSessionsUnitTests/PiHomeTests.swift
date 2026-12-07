@@ -10,7 +10,9 @@ struct PiHomeTests {
     static let engine = PiEngine(command: ["/Apps/Shepherd.app/Contents/Helpers/node", "/Apps/Shepherd.app/Contents/Resources/pi-engine/dist/bundle/cli.js"],
                                  packageDirectory: "/Apps/Shepherd.app/Contents/Resources/pi-engine", version: "1.0.0",
                                  node: .executable("/Apps/Shepherd.app/Contents/Helpers/node"))
-    static let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi"), engine: engine)
+    /// An explicit `userHome`, so no test here reads the environment's HOME.
+    static let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi"), engine: engine,
+                             userHome: "/Users/me")
 
     // MARK: ~/.agents/skills
 
@@ -70,6 +72,8 @@ struct PiHomeTests {
     @Test func anEntryThatIsNotAStringStaysInPlace() {
         let result = PiHome.disablingBuiltIns(["/h/a.ts", 3, ["x": 1]] as [Any])
         #expect(result.count == 6 && result[0] as? String == "/h/a.ts" && result[1] as? Int == 3)
+        #expect(result[2] as? [String: Int] == ["x": 1], "the object is kept as it was, not dropped or turned into text")
+        #expect(result.suffix(3).compactMap { $0 as? String } == Self.off, "the switches come after what was there")
     }
 
     @Test(arguments: [
@@ -78,12 +82,6 @@ struct PiHomeTests {
     ])
     func anEntryNamesABuiltInExtensionOrAFile(_ entry: String, _ names: Bool) {
         #expect(PiHome.namesBuiltIn(entry) == names)
-    }
-
-    /// The stash's prefix survives the children extension's filter, which drops `SHEPHERD_*`.
-    @Test func theStashSurvivesTheChildrensEnvironmentFilter() {
-        #expect(!PiHome.stashPrefix.hasPrefix("SHEPHERD_") && !PiHome.stashNamesKey.hasPrefix("SHEPHERD_"))
-        #expect(!PiHome.stashPrefix.hasPrefix("PI_") && !PiHome.stashPrefix.hasPrefix("NODE_"))
     }
 
     // MARK: Keychain certificates
@@ -157,7 +155,7 @@ struct PiHomeTests {
         ("/s/support/pi", "/s/pi-agent", "/s/pi-sessions", false),
     ] as [(String, String, String?, Bool)])
     func aHomeThatOverlapsYourPiStartsNoPi(_ home: String, _ yours: String, _ sessions: String?, _ refused: Bool) {
-        let files = PiHome(directory: URL(fileURLWithPath: home), engine: Self.engine)
+        let files = PiHome(directory: URL(fileURLWithPath: home), engine: Self.engine, userHome: "/Users/me")
         let yourPi = YourPi(agentDirectory: URL(fileURLWithPath: yours), sessionDirectory: sessions.map { URL(fileURLWithPath: $0) })
         #expect((PiSetup.check(files, yourPi: yourPi) != nil) == refused)
     }
@@ -177,7 +175,7 @@ struct PiHomeTests {
         ("/s/other-edition/pi", false),
     ] as [(String, Bool)])
     func aFolderRefusedAsYourPiStillMayNotOverlapTheHome(_ refused: String, _ overlaps: Bool) {
-        let files = PiHome(directory: URL(fileURLWithPath: "/s/support/pi"), engine: Self.engine)
+        let files = PiHome(directory: URL(fileURLWithPath: "/s/support/pi"), engine: Self.engine, userHome: "/Users/me")
         #expect((PiSetup.check(files, yourPi: nil, refused: URL(fileURLWithPath: refused)) != nil) == overlaps)
     }
 

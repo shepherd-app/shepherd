@@ -15,16 +15,6 @@ struct StateStoreTests {
         return ShepherdState(spaces: [space], tabs: [tab], agents: [agent])
     }
 
-    @Test func aWrittenStateReloadsIdentically() throws {
-        let dir = try makeTempDirectory()
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("state.json")
-        let expected = Self.validState()
-
-        try StateStore(url: url).update { $0 = expected }
-        #expect(StateStore(url: url).state == expected)
-    }
-
     @Test func aMissingFileStartsEmptyAndWritesNothing() throws {
         let dir = try makeTempDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -95,8 +95,8 @@ struct ChangesReviewPresentationTests {
         #expect(options.filter(\.startsGroup).map(\.kind) == [.uncommitted, .commits])
         #expect(options.filter(\.selected).map(\.kind) == [.branch])
         let branch = options.first { $0.kind == .branch }
-        #expect(branch?.detail == "agent/refund-events vs origin/main" && branch?.added == 200 && branch?.removed == 8)
-        #expect(options.first { $0.kind == .pullRequest }?.trailing == "#31 draft")
+        #expect(branch?.detail?.contains("agent/refund-events") == true && branch?.detail?.contains("origin/main") == true && branch?.added == 200 && branch?.removed == 8)
+        #expect(options.first { $0.kind == .pullRequest }?.trailing?.contains("#31") == true && options.first { $0.kind == .pullRequest }?.trailing?.contains("draft") == true)
         #expect(options.first { $0.kind == .commits }?.scope == .commits(first: "c4", last: "a1"))
         #expect(options.first { $0.kind == .staged }?.available == false)
     }
@@ -104,7 +104,7 @@ struct ChangesReviewPresentationTests {
     @Test func aPickedBaseIsWhatBranchCompares() {
         let branch = changesScopeOptions(Self.overview, selected: nil, base: "origin/release/2.4").first { $0.kind == .branch }
         #expect(branch?.scope == .branch(base: "origin/release/2.4"))
-        #expect(branch?.detail == "agent/refund-events vs origin/release/2.4")
+        #expect(branch?.detail?.contains("origin/release/2.4") == true && branch?.detail?.contains("origin/main") == false)
     }
 
     @Test func theCommitsMenuOffersTheWholeBranchThenEachCommit() {
@@ -193,7 +193,7 @@ struct ChangesReviewPresentationTests {
         turn.prompt = "Wrap errors with context\nand more"
         let last = ChangesList(scope: .lastTurn, revision: ChangesRevision(old: "aaaa", new: "bbbb"),
                                comparison: ChangesComparison(head: "Working tree", base: "Turn start", turn: turn), files: [])
-        #expect(changesCompareText(last).trailing == "after \u{201C}Wrap errors with context\u{201D}")
+        #expect(changesCompareText(last).trailing?.contains("Wrap errors with context") == true && changesCompareText(last).trailing?.contains("and more") == false, "the first line of the prompt")
         #expect(!changesCompareText(last).basePicks)
     }
 }

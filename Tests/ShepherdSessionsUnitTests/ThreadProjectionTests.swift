@@ -757,7 +757,7 @@ struct ThreadProjectionTests {
     func aDialogTimesOutAfterAnyTimeoutAnExtensionGives(_ timeout: Double?, _ delay: DispatchTimeInterval?) {
         #expect(RPCThreadState.dialogTimeout(timeout) == delay)
         let now = DispatchTime.now()
-        if let delay { #expect(now + delay >= now) }
+        if let delay { #expect(now + delay >= now, "a timeout of any size is a deadline now or ahead, never one that wrapped (a sub-millisecond timeout is zero)") }
     }
 
     // MARK: - Widgets

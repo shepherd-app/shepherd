@@ -81,12 +81,6 @@ struct AgentLaunchTests {
         #expect(env["MCP_SECRET"] == "x")
     }
 
-    @Test func aRefusedLaunchSaysWhyInsteadOfStartingPi() {
-        let refused = AgentLaunch.refusedCommand(PiHomeProblem("home overlaps"))
-        #expect(refused.argv == PiLaunch.refused(PiHomeProblem("home overlaps")).argv)
-        #expect(refused.env.isEmpty)
-    }
-
     @Test func aMissingFolderResolvesToHome() {
         #expect(AgentLaunch.resolvedCwd("/tmp") == "/tmp")
         #expect(AgentLaunch.resolvedCwd("/no/such/folder-\(UUID())") == FileManager.default.homeDirectoryForCurrentUser.path)

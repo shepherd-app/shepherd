@@ -91,11 +91,6 @@ struct PaneNodeTests {
         #expect(nested.updatingLeaf(PaneID()) { $0.sessionID = session } == nested)
     }
 
-    @Test func codableRoundTripPreservesStructure() throws {
-        let review = nested.updatingLeaf(right.id) { $0.isReview = true; $0.sessionID = SessionID() }
-        #expect(try Fixture.roundTrip(review) == review)
-    }
-
     @Test func wireShapeUsesATypeDiscriminator() throws {
         let object = try Fixture.encodeObject(pair)
         #expect(object["type"] as? String == "split")

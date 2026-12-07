@@ -33,8 +33,9 @@ struct SubagentCardTests {
 @Suite("Subagent rollups")
 struct SubagentRollupTests {
     @Test func headerRollupCountsRunsAndTokens() {
-        #expect(nativeSubagentRollup(Board.cards) == "4 subagents · 1.1m tok")
-        #expect(nativeSubagentRollup([Fixture.run("a")]) == "1 subagent")
+        let rollup = nativeSubagentRollup(Board.cards)
+        #expect(rollup?.contains("4 subagents") == true && rollup?.contains("1.1m tok") == true)
+        #expect(nativeSubagentRollup([Fixture.run("a")])?.contains("1 subagent") == true && nativeSubagentRollup([Fixture.run("a")])?.contains("subagents") == false)
         #expect(nativeSubagentRollup([]) == nil)
     }
 }

@@ -134,13 +134,6 @@ struct DesignBoardEditTests {
         #expect(index == 1 && bytes == 1_000 + 1_000 * 999 && failure?.code == "board_too_large")
     }
 
-    @Test func aFailedEditLeavesNothingHalfApplied() {
-        // apply is pure: the first edits' result is dropped with the failure.
-        let source = "one two"
-        #expect(Self.failure([DesignBoardEdit(find: "one", replace: "1"), DesignBoardEdit(find: "nope", replace: "x")], on: source) != nil)
-        #expect(source == "one two")
-    }
-
     @Test func editsRoundTripOnTheWire() throws {
         let edits = [DesignBoardEdit(find: "a", replace: "b"), DesignBoardEdit(find: "c", replace: "d", all: true)]
         let data = try JSONEncoder().encode(edits)

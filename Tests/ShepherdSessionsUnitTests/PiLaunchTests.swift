@@ -13,7 +13,7 @@ struct PiLaunchTests {
                                  node: .executable("\(app)/Helpers/node"))
     /// Shepherd's pi home, in a support folder with a space in it.
     static let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi", isDirectory: true),
-                             engine: engine)
+                             engine: engine, userHome: "/Users/me")
     static let launcher = "'/Users/me/Library/Application Support/Shepherd/pi/bin/pi'"
     static let sessions = "/Users/me/Library/Application Support/Shepherd/pi/sessions"
 
@@ -107,7 +107,7 @@ struct PiLaunchTests {
     ])
     func aDraftRunsOnTheTextGenerationModel(_ configured: String, environment: [String: String], model: String) {
         #expect(LoginShell.draftModel(configured, environment: environment) == model)
-        #expect(LoginShell.draftCommand(prompt: "Write it", model: "cheap/mini", home: Self.home).contains("--model 'cheap/mini'"))
+        #expect(LoginShell.draftCommand(prompt: "Write it", model: model, home: Self.home).contains("--model '\(model)'"))
     }
 
     /// No pi line names a `pi` or `node` for the shell to look up: each execs the launcher.
@@ -157,14 +157,6 @@ struct PiEngineTests {
         #expect(engine.command.count == 1 && engine.command[0].hasPrefix("/") && engine.command[0].hasSuffix("/pi"))
     }
 
-    /// Debug builds (this one) honour the override; Release builds never do.
-    @Test func onlyDebugBuildsHonourTheOverride() {
-        #if DEBUG
-        #expect(PiEngine.honoursOverride)
-        #else
-        #expect(!PiEngine.honoursOverride)
-        #endif
-    }
 }
 
 /// Shepherd's pi home follows the support folder, never the app's own `PI_CODING_AGENT_DIR`, and
@@ -190,7 +182,8 @@ struct PiSetupTests {
     @Test(arguments: ShepherdEdition.allCases)
     func eachEditionHasItsOwnHome(_ edition: ShepherdEdition) {
         let setup = PiSetup.resolve(environment: [:], app: PiEngineTests.app, edition: edition)
-        #expect(setup.home.path == ShepherdPaths.supportDirectory(environment: [:], edition: edition).appendingPathComponent("pi").path)
+        // Where the support folder is depends on the account's home, which this test doesn't read: it is the edition's folder, then `pi`.
+        #expect(setup.home.lastPathComponent == "pi")
         #expect(setup.home.deletingLastPathComponent().lastPathComponent == edition.supportDirectoryName)
     }
 

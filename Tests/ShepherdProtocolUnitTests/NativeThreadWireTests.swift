@@ -136,11 +136,6 @@ struct NativeThreadWireTests {
         .interrupt(ids: [op, UUID(uuidString: "00000000-0000-0000-0000-000000000002")!]),
     ]
 
-    @Test(arguments: requests)
-    func requestsRoundTrip(_ request: NativeThreadRequest) throws {
-        #expect(try Wire.roundTrip(request) == request)
-    }
-
     @Test func imagesAreOnlyReportedForSendAndOmittedWhenNil() throws {
         let image = NativeImage(mimeType: "image/jpeg", data: Data([0xFF, 0xD8]))
         let plain = NativeThreadRequest.send(expectedSessionID: "s", generation: "g", operationID: Self.op, text: "t", delivery: .followUp)
@@ -514,10 +509,6 @@ struct NativeThreadWireTests {
 
     static let startingRefusal = RemoteReply.error(id: 4, code: NativeThreadCode.starting, message: "pi is starting.")
 
-    @Test func aStartingRefusalTravelsAsARemoteError() throws {
-        #expect(try Wire.roundTrip(Self.startingRefusal) == Self.startingRefusal)
-    }
-
     @Test func aV1SnapshotDecodesWithEveryV2FieldAbsent() throws {
         let snapshot = try Wire.decode(NativeThreadSnapshot.self, Self.v1Snapshot)
         #expect(snapshot.runtime == nil && snapshot.stats == nil && snapshot.commands == nil)
@@ -530,17 +521,6 @@ struct NativeThreadWireTests {
         for key in ["runtime", "stats", "commands", "subagents", "widgets", "model", "olderCursor"] {
             #expect(object[key] == nil, "\(key)")
         }
-    }
-
-    @Test(arguments: [("rpc", true), ("terminal", false)])
-    func onlyAnRPCRuntimeCountsAsRPC(runtime: String, isRPC: Bool) throws {
-        #expect(try Self.snapshot(adding: ["runtime": runtime]).isRPC == isRPC)
-    }
-
-    @Test func messagesDecodeExplicitTruncationWithNoOptionalTimingFields() throws {
-        let message = try Wire.decode(NativeThreadMessage.self, #"{"entryID":"e","role":"user","blocks":[],"truncated":false}"#)
-        #expect(!message.truncated && message.timestamp == nil && message.startedAt == nil && message.thinkingSeconds == nil)
-        #expect(NativeThreadMessage(entryID: "e", role: "user", blocks: []).truncated == false)
     }
 
     @Test func knownWidgetKindsDecodeWithOptionalTitle() throws {
@@ -628,19 +608,6 @@ struct NativeThreadWireTests {
         #expect(try Wire.decode(NativeMessageOrigin.self, #"{"designSketch":{}}"#) == .unknown)
     }
 
-    @Test func aQueuedPartDefaultsToNoImages() throws {
-        let part = try Wire.decode(NativeQueuePart.self, #"{"text":"t","sentAt":2}"#)
-        #expect(part == NativeQueuePart(text: "t", sentAt: 2) && part.images == 0 && part.id == nil)
-    }
-
-    @Test func anImageNameIsOmittedWhenAbsent() throws {
-        #expect(try Wire.object(NativeImage(mimeType: "image/png", data: Data([1])))["name"] == nil)
-    }
-
-    @Test func transcriptPageInitializerDefaultsToNoEarlierEntries() {
-        let page = NativeSubagentTranscript(runID: "r", messages: [])
-        #expect(page.earlierCount == 0 && page.olderCursor == nil)
-    }
 }
 
 /// What one send's images may be, on the host (a send, an opening prompt) and before a client

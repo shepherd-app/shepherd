@@ -65,6 +65,7 @@ struct DevServerDiscoveryTests {
     /// lockfile names, or the repository's.
     @Test func aRepositoryOffersItsOwnScriptsThenItsApps() throws {
         let root = try makeScratchDirectory("browser-repo")
+        defer { try? FileManager.default.removeItem(at: root) }
         try Self.manifest(["dev": "turbo dev"], name: "mono").write(to: root.appendingPathComponent("package.json"))
         try Data().write(to: root.appendingPathComponent("yarn.lock"))
         let web = root.appendingPathComponent("apps/web", isDirectory: true)

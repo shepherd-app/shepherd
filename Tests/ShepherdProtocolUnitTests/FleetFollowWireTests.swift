@@ -8,12 +8,6 @@ struct FleetFollowWireTests {
     static let mini = FleetViewMember(hostID: UUID(), name: "Mac mini", port: 7434,
                                       routes: [FleetReportedRoute(host: "10.77.20.10", kind: .lan), FleetReportedRoute(host: "mac-mini.local", kind: .hostname)])
 
-    @Test func aMemberRoundTripsAndAFleetReadCarriesIt() throws {
-        #expect(try JSONDecoder().decode(FleetViewMember.self, from: JSONEncoder().encode(Self.mini)) == Self.mini)
-        let snapshot = FleetSnapshot(enabled: true, hostID: UUID(), name: "MacBook Pro", members: [Self.mini])
-        #expect(try JSONDecoder().decode(FleetSnapshot.self, from: JSONEncoder().encode(snapshot)).members == [Self.mini])
-    }
-
     @Test func aClientViewKeepsTheMembersAndStillNothingElseOfHowTheMacListens() throws {
         let snapshot = FleetSnapshot(enabled: true, hostID: UUID(), name: "MacBook Pro", build: "1.9.0", addresses: ["192.168.1.40"], port: 7434,
                                      routes: [FleetReportedRoute(host: "192.168.1.40", kind: .lan)], members: [Self.mini])

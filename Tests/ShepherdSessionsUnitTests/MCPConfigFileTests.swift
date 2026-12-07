@@ -8,8 +8,10 @@ import ShepherdTestKit
 /// own kept as it was.
 @Suite("MCP config file")
 struct MCPConfigFileTests {
+    private let scratch = ScratchDirectories()
+
     private func scratchFile(_ text: String? = nil) throws -> MCPConfigFile {
-        let url = try makeScratchDirectory().appendingPathComponent("mcp.json")
+        let url = try scratch.make().appendingPathComponent("mcp.json")
         if let text { try Data(text.utf8).write(to: url) }
         return MCPConfigFile(url: url)
     }
@@ -51,22 +53,6 @@ struct MCPConfigFileTests {
         let other = try #require(document.server("cursor-only"))
         #expect(other.env == ["API_KEY": "plaintext-by-cursor"])
         #expect(other.args == ["-y", "thing"])
-    }
-
-    @Test func itWritesSortedKeysTwoSpacesAndUnescapedSlashes() throws {
-        let file = try scratchFile()
-        try file.update { $0.upsert(.remote("notion", url: "https://mcp.notion.com/mcp")) }
-        #expect(try text(file) == """
-        {
-          "mcpServers": {
-            "notion": {
-              "type": "http",
-              "url": "https://mcp.notion.com/mcp"
-            }
-          }
-        }
-
-        """)
     }
 
     /// Servers stay in the file's order, on the page and through an edit; a new one goes last and

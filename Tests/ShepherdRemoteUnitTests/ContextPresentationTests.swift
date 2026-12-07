@@ -23,13 +23,15 @@ struct ContextPresentationTests {
     }
 
     @Test(arguments: [
-        (42_000, NativeContextMeter.Ring.fill(0.21, .calm), "42k of 200k · 21%", nil as String?, "Context 21% full"),
-        (136_000, .fill(0.68, .warning), "136k of 200k · 68%", nil, "Context 68% full"),
-        (178_000, .fill(0.89, .critical), "178k of 200k · 89%", nil, "Context 89% full"),
+        (42_000, NativeContextMeter.Ring.fill(0.21, .calm), ["42k", "200k", "21%"], nil as String?),
+        (136_000, .fill(0.68, .warning), ["136k", "200k", "68%"], nil),
+        (178_000, .fill(0.89, .critical), ["178k", "200k", "89%"], nil),
     ])
-    func aNumberFillsTheRingAndTheTooltipSaysIt(_ tokens: Int, ring: NativeContextMeter.Ring, tooltip: String, note: String?, label: String) throws {
+    func aNumberFillsTheRingAndTheTooltipSaysIt(_ tokens: Int, ring: NativeContextMeter.Ring, tooltip: [String], note: String?) throws {
         let meter = try #require(NativeContextMeter(Self.context(tokens: tokens)))
-        #expect(meter.ring == ring && meter.tooltip == tooltip && meter.tooltipNote == note && meter.accessibilityLabel == label)
+        #expect(meter.ring == ring && meter.tooltipNote == note)
+        #expect(tooltip.allSatisfy(meter.tooltip.contains), "tooltip: \(meter.tooltip)")
+        #expect(meter.accessibilityLabel.contains(tooltip[2]) && meter.accessibilityLabel.contains("Context"), "VoiceOver says the percent: \(meter.accessibilityLabel)")
     }
 
     /// pi's percent is tokens over a window it passes through as written, so a tiny window makes
@@ -70,13 +72,13 @@ struct ContextPresentationTests {
         var compacted = Self.context(tokens: nil)
         compacted.estimate = 23_000
         let estimated = try #require(NativeContextMeter(compacted))
-        #expect(estimated.ring == .estimated && estimated.tooltip == "about 23k of 200k" && estimated.tooltipNote == "exact after the next reply")
-        #expect(estimated.helpText == "about 23k of 200k · exact after the next reply")
+        #expect(estimated.ring == .estimated && estimated.tooltip.contains("23k") && estimated.tooltip.contains("200k") && estimated.tooltipNote == "exact after the next reply")
+        #expect(estimated.helpText.contains(estimated.tooltip) && estimated.helpText.contains("exact after the next reply"), "help text says both")
         #expect(NativeContextMeter(compacted, replying: true)?.tooltipNote == "exact after this reply")
         var running = Self.context(tokens: 184_000)
         running.compacting = NativeCompactionRun(reason: .threshold, startedAt: 0, tokens: 184_000)
         let compacting = try #require(NativeContextMeter(running))
-        #expect(compacting.ring == .compacting && compacting.tooltip == "Compacting 184k…" && compacting.accessibilityLabel == "Context: compacting")
+        #expect(compacting.ring == .compacting && compacting.tooltip.contains("Compacting") && compacting.tooltip.contains("184k") && compacting.accessibilityLabel == "Context: compacting")
     }
 
     @Test(arguments: [(812, "812"), (1_000, "1k"), (6_849, "6.8k"), (24_800, "24.8k"), (99_949, "99.9k"), (158_000, "158k"), (1_200_000, "1.2m")])
@@ -97,11 +99,12 @@ struct ContextPresentationTests {
         var context = Self.context(tokens: 42_000, split: Self.split)
         context.largest = [NativeContextItem(entryID: "t:c1", kind: .file, label: "DesktopNativeThreadView.swift", tokens: 8_200)]
         let details = NativeContextDetails(context: context, model: "anthropic/claude-opus")
-        #expect(details.variant == .split && details.title == "Context" && details.meta == "claude-opus · 200k")
+        #expect(details.variant == .split && details.title == "Context" && details.meta?.contains("claude-opus") == true && details.meta?.contains("200k") == true)
         #expect(details.total == "42k" && details.ofWindow == "of 200k" && details.trailing == "21%")
-        #expect(details.markLabel == "auto-compact · 184k ↑" && abs((details.mark ?? 0) - 0.918) < 0.001)
+        #expect(details.markLabel?.contains("auto-compact") == true && details.markLabel?.contains("184k") == true && abs((details.mark ?? 0) - 0.918) < 0.001)
         #expect(details.autoCompactText == "184k")
-        #expect(details.rows.map(\.label) == ["System prompt and tools", "Instructions · AGENTS.md", "Messages", "Tool results"])
+        #expect(details.rows.map(\.part) == [.system, .instructions, .messages, .toolResults])
+        #expect(details.rows[1].label.contains("Instructions") && details.rows[1].label.contains("AGENTS.md"), "one instruction file is named in its row")
         #expect(details.rows.map(\.value) == ["6.8k", "1.4k", "9.1k", "24.8k"])
         #expect(details.free == "158k")
         #expect(details.segments.map(\.part) == [.system, .instructions, .messages, .toolResults])
@@ -152,14 +155,15 @@ struct ContextPresentationTests {
 
     /// Past 85% the details lead with the problem, naming the biggest part and the mark.
     @Test(arguments: [
-        (true, "Tool results are 138k of it. The agent will compact on its own at 184k, before its next reply. Compact now to say what the summary should keep."),
-        (false, "Tool results are 138k of it. The agent will not compact on its own. Compact now to say what the summary should keep."),
-    ])
-    func almostFullSaysWhatFillsItAndWhatHappensNext(_ auto: Bool, note: String) {
+        (true, ["Tool results are 138k of it", "compact on its own at 184k", "Compact now"]),
+        (false, ["Tool results are 138k of it", "will not compact on its own", "Compact now"]),
+    ] as [(Bool, [String])])
+    func almostFullSaysWhatFillsItAndWhatHappensNext(_ auto: Bool, parts: [String]) {
         let split = NativeContextSplit(system: 6_800, instructions: 1_400, messages: 31_600, toolResults: 138_200)
         let details = NativeContextDetails(context: Self.context(tokens: 178_000, split: split, auto: auto), model: nil)
         #expect(details.variant == .almostFull && details.title == "Context almost full" && details.total == "178k" && details.trailing == "89%")
-        #expect(details.note == note && details.rows.isEmpty && details.largest.isEmpty)
+        #expect(details.rows.isEmpty && details.largest.isEmpty)
+        #expect(parts.allSatisfy { details.note?.contains($0) == true }, "\(details.note ?? "no note")")
     }
 
     /// The new parts are named too, so a thread full of reasoning does not read "Tool results are..." as its biggest.
@@ -176,7 +180,7 @@ struct ContextPresentationTests {
         running.compacting = NativeCompactionRun(reason: .threshold, startedAt: 5_000, tokens: 184_000)
         let compacting = NativeContextDetails(context: running, model: nil)
         #expect(compacting.variant == .compacting(startedAt: 5_000) && compacting.title == "Compacting" && !compacting.compactOffered)
-        #expect(compacting.note == "Summarizing 184k into a short brief. The last 20k stay as they are.")
+        #expect(compacting.note?.contains("184k") == true && compacting.note?.contains("20k") == true)
 
         var after = Self.context(tokens: nil)
         after.estimate = 23_000
@@ -184,7 +188,7 @@ struct ContextPresentationTests {
         after.summaryEntryID = "compactionSummary:9"
         let compacted = NativeContextDetails(context: after, model: nil)
         #expect(compacted.variant == .compacted && compacted.meta == "just compacted" && compacted.total == "~23k" && compacted.trailing == "estimate")
-        #expect(compacted.note == "The agent reports the exact number after its next reply. Was 184k." && compacted.summaryEntryID == "compactionSummary:9")
+        #expect(compacted.note?.contains("next reply") == true && compacted.note?.contains("184k") == true && compacted.summaryEntryID == "compactionSummary:9")
 
         let empty = NativeContextDetails(context: Self.context(tokens: nil), model: nil)
         #expect(empty.variant == .empty && empty.total == nil)

@@ -81,6 +81,7 @@ private final class FakeDesignHost: RemoteDesignTransport, @unchecked Sendable {
 struct RemoteDesignCacheTests {
     @Test @MainActor func forgettingAHostPurgesFilesAssetsPartialsAndRejectsLateDownloads() async throws {
         let directory = try makeScratchDirectory("design-forget")
+        defer { try? FileManager.default.removeItem(at: directory) }
         let cache = RemoteDesignCache(directory: directory)
         let gone = RemoteDesignCache.Key(host: UUID(), design: DesignID(rawValue: "gone"))
         let kept = RemoteDesignCache.Key(host: UUID(), design: DesignID(rawValue: "kept"))
@@ -220,6 +221,7 @@ struct RemoteDesignCacheTests {
 
     @Test func aCacheOnDiskReadsBackWhatMemoryGaveUp() throws {
         let directory = try makeScratchDirectory("dcache")
+        defer { try? FileManager.default.removeItem(at: directory) }
         let cache = RemoteDesignCache(directory: directory, memoryBudget: 1_500)
         let first = RemoteDesignCache.Key(host: Self.host, design: DesignID(rawValue: "a"))
         let second = RemoteDesignCache.Key(host: Self.host, design: DesignID(rawValue: "b"))

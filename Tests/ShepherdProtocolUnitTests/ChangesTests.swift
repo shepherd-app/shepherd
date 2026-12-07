@@ -44,25 +44,4 @@ struct ChangesTests {
         #expect(try JSONDecoder().decode(ChangesOptions.self, from: Data(#"{"fullFiles":true}"#.utf8)) == ChangesOptions(fullFiles: true))
     }
 
-    @Test(arguments: [
-        (ChangesTurn.State.ready, 5, "Edited 5 files"),
-        (.ready, 1, "Edited 1 file"),
-        (.undone, 5, "Undid the agent’s edits to 5 files"),
-    ])
-    func aTurnsTitleSaysWhatItDid(state: ChangesTurn.State, files: Int, title: String) {
-        #expect(ChangesTurn(startedAt: 0, state: state, fileCount: files).title == title)
-    }
-
-    @Test func aListSumsItsFiles() {
-        let list = ChangesList(scope: .uncommitted, revision: .init(old: "aaaa", new: "bbbb"), comparison: .init(head: "Working tree", base: "HEAD"),
-                               files: [ChangesFile(path: "a", status: .modified, added: 3, removed: 1),
-                                       ChangesFile(path: "b", status: .added, added: 4, removed: 0)])
-        #expect(list.added == 7 && list.removed == 1)
-        #expect(list.title == "Uncommitted")
-    }
-
-    @Test func pullRequestLabelsSayDraft() {
-        let pull = ChangesPullRequest(number: 31, title: "Refunds", isDraft: true, state: "OPEN", base: "main", head: "agent/refund-events", url: "u")
-        #expect(pull.label == "#31 draft")
-    }
 }

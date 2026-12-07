@@ -6,19 +6,32 @@ import Testing
 /// against an explicit environment.
 @Suite("pi agent directory")
 struct PiConfigTests {
-    private static let home = FileManager.default.homeDirectoryForCurrentUser.path
+    /// The fallback is injected, so no case here depends on the account's home folder.
+    private static let fallback = URL(fileURLWithPath: "/scratch/home/.pi/agent", isDirectory: true)
 
     @Test(arguments: [
-        (nil, "\(home)/.pi/agent"),
-        ("", "\(home)/.pi/agent"),
-        ("  ", "\(home)/.pi/agent"),
+        (nil, "/scratch/home/.pi/agent"),
+        ("", "/scratch/home/.pi/agent"),
+        ("  ", "/scratch/home/.pi/agent"),
         ("/tmp/pi-agent/../pi-agent2", "/tmp/pi-agent2"),
-        ("~/elsewhere", "\(home)/elsewhere"),
     ] as [(String?, String)])
     func theAgentDirectoryFollowsPisOverride(_ override: String?, expected: String) {
         let env = override.map { [PiConfig.agentDirectoryEnvKey: $0] } ?? [:]
-        #expect(PiConfig.agentDirectory(environment: env).path == expected)
-        #expect(PiConfig.sessionsDirectory(environment: env).path == expected + "/sessions")
+        #expect(PiConfig.agentDirectory(environment: env, otherwise: Self.fallback).path == expected)
+    }
+
+    @Test func sessionsLiveInsideTheDirectoryTheOverrideNames() {
+        let env = [PiConfig.agentDirectoryEnvKey: "/tmp/pi-agent/../pi-agent2"]
+        #expect(PiConfig.sessionsDirectory(environment: env).path == "/tmp/pi-agent2/sessions")
+    }
+
+    /// These two need the real home: pi's default is `~/.pi/agent`, and `~` is expanded by the system. Both are path
+    /// arithmetic on the account's home folder; nothing is read or written there.
+    @Test func withNoOverrideTheAgentDirectoryIsDotPiAgentInTheHomeAndATildeExpandsToIt() {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        #expect(PiConfig.agentDirectory(environment: [:]).path == "\(home)/.pi/agent")
+        #expect(PiConfig.sessionsDirectory(environment: [:]).path == "\(home)/.pi/agent/sessions")
+        #expect(PiConfig.agentDirectory(environment: [PiConfig.agentDirectoryEnvKey: "~/elsewhere"]).path == "\(home)/elsewhere")
     }
 
     /// The model a new session starts with when none is passed: pi's default provider and model,

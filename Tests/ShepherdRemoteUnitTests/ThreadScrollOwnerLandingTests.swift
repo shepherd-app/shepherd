@@ -1,10 +1,10 @@
 import Testing
 import ShepherdRemote
 
-/// Round 3's four findings, each as the sequence the review gave. Written against the public surface the owner had before round 4,
-/// so each one fails on the round 3 head.
-@Suite("Thread scroll owner: round 3 findings")
-struct ThreadScrollOwnerRound4Tests {
+/// When the owner lands a thread on its tail, each case as the sequence of readings and intents that went wrong: a Jump to Latest is
+/// delivered once, a pending one reveals nothing, growth under the reader's hand is landed on the first idle turn, and a jump ends.
+@Suite("Thread scroll owner: tail landings")
+struct ThreadScrollOwnerLandingTests {
     typealias Owner = ThreadScrollOwner
     typealias Anchor = ThreadScrollOwner.Anchor
     typealias Fixture = ThreadScrollOwnerTests
