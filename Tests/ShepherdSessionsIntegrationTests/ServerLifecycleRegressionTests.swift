@@ -33,6 +33,51 @@ struct ServerLifecycleRegressionTests {
         #expect(try after.readReply() == .ok(id: 1), "the next run neither says it drains nor holds the park")
     }
 
+    /// f27b4e148: where each delivered message came from is written off the server queue, and stopping the server did not
+    /// wait for it, so a relaunch soon after could read the session's origins before the last write landed. The store's
+    /// queue is held so the write is still pending as the server stops; it is let go only once stop waits on the store.
+    @Test func anOriginWrittenJustBeforeStopIsOnDiskWhenStopReturns() async throws {
+        let h = try ScratchServer.fresh()
+        defer { try? FileManager.default.removeItem(at: h.dir) }
+        let store = h.server.originStore
+        let gate = DispatchSemaphore(value: 0)
+        store.io.async { gate.wait() }
+        store.beforeFlush = { gate.signal() }
+        store.update(sessionID: "acme-session", change: .origin(id: "u1", edit: { $0.steered = true }), generation: 0) { _ in }
+
+        h.stop(keepFiles: true)
+        // What a relaunch reads, from disk, before anything else lets the held write go.
+        let relaunched = ThreadOriginStore(directory: store.directory).load(sessionID: "acme-session")
+        gate.signal()
+        #expect(relaunched.map(\.id) == ["u1"] && relaunched.first?.record.steered == true,
+                "the origin written before stop is there for the next run")
+    }
+
+    /// d2359ed3f: the quit path waited on each child with a blocking `waitpid`, so a child no signal moves (a kill that fails
+    /// with EPERM, uninterruptible sleep) froze the app on quit. The child here is real; the server's signals to it are
+    /// dropped, so it outlives SIGKILL, and stopping the server must still return, leaving the child to the OS.
+    @Test func quitDoesNotWaitForAChildThatOutlivesSIGKILL() async throws {
+        let h = try ScratchServer.fresh()
+        let child = Locked<pid_t>(0)
+        h.server.dropsSignal = { pid, _ in
+            child.withValue { $0 = pid }
+            return true
+        }
+        _ = try await h.server.createSession(params: CreateSessionParams(cwd: h.dir.path, command: ["/bin/sleep", "600"], runtime: .rpc))
+        let stopped = Locked(false)
+        Thread.detachNewThread {
+            h.stop()
+            stopped.withValue { $0 = true }
+        }
+        // Kill it ourselves at the end, which also frees a stop stuck waiting on it.
+        defer {
+            let pid = child.current
+            if pid > 0, kill(pid, SIGKILL) == 0 { _ = waitpid(pid, nil, 0) }
+        }
+        try await eventually("stop to return with the child still running") { stopped.current }
+        #expect(child.current > 0 && kill(child.current, 0) == 0, "the child was signalled, ignored it, and is still alive")
+    }
+
     /// 6496847a4: deleting an agent kept its Changes turn records and capture queue in memory until the next launch.
     @Test func aDeletedAgentsTurnRecordsAndCaptureQueueAreForgotten() async throws {
         let t = try await ChangesTurnTests.agentTurn()
