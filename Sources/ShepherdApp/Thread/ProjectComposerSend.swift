@@ -97,6 +97,11 @@ struct ProjectUserOrigins: Equatable {
         !runtime.isEmpty && turn.messages.allSatisfy { $0.operationID.map(runtime.contains) == true }
     }
 
+    /// A row the coordinator's conversation never draws: a turn of wake-ups only, or a reply it ended with no reply.
+    func drops(_ row: NativeThreadRow) -> Bool {
+        !runtime.isEmpty && (row.isUser ? hides(row.turn) : ProjectWakeups.isSilent(row.turn))
+    }
+
     /// The turn in order, one segment per run of one origin; wake-ups drop out.
     func segments(_ turn: NativeTurn) -> [Segment] {
         guard !isEmpty else { return [.person(turn)] }

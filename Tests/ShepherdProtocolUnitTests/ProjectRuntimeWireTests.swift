@@ -51,6 +51,7 @@ struct ProjectRuntimeWireTests {
                       .proposeSpace(operationID: operation, path: "/scratch/source", spaceID: nil, originTaskID: task),
                       .decideSpace(proposalID: operation, expectedProposalRevision: 1, accept: true),
                       .remember(operationID: operation, text: "Fact", taskID: task),
+                      .noReply(reason: "Retry started; nothing new for the person"),
                       .message(operationID: operation, text: "hello"),
                       .message(operationID: operation, text: "", images: [.init(mimeType: "image/png", data: Data([1, 2, 3]))]),
                       .assign(operationID: operation, spaceID: space, title: "Task", prompt: "Assigned"),

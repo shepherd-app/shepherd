@@ -659,10 +659,12 @@ struct ThreadTranscript: View {
     }
 
     /// A coordinator's rows without the owner's wake-ups: a user turn of only those is dropped, and one that also holds the person's
-    /// words keeps just theirs (`ProjectWakeups`). Every other transcript is unchanged.
+    /// words keeps just theirs (`ProjectWakeups`), and a reply it ended with `project_no_reply` is dropped. Every other transcript is
+    /// unchanged.
     private func visibleRows(_ rows: [NativeThreadRow]) -> [NativeThreadRow] {
         guard !projectWakeups.isEmpty else { return rows }
         return rows.compactMap { row in
+            if ProjectWakeups.isSilent(row.turn) { return nil }
             guard row.isUser, row.turn.messages.contains(where: { ProjectWakeups.contains($0, operations: projectWakeups) }) else { return row }
             let kept = row.turn.messages.filter { !ProjectWakeups.contains($0, operations: projectWakeups) }
             guard !kept.isEmpty else { return nil }

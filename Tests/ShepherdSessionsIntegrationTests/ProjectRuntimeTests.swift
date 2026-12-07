@@ -547,6 +547,44 @@ struct ProjectRuntimeTests {
         #expect(try await again.host.server.enqueue { again.host.server.projectRestartWakes.isEmpty })
     }
 
+    /// `project_no_reply` ends only a turn a worker event woke: refused while the coordinator answers the person's message, and on an
+    /// event's turn recorded on that event, which its durable history entry keeps.
+    @Test func noReplyIsRefusedOnThePersonsTurnAndRecordedOnAWorkerEventsTurn() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let folder = rig.host.dir.appendingPathComponent("logical-projects/\(project.id.rawValue)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["events": [[["wait": "never", "timeout": 60]]]])
+            .write(to: folder.appendingPathComponent("project-script.json"))
+        let noReply = { (reason: String) in
+            try await rig.host.server.projectTool(agentID: try #require(rig.host.server.state.projects.first?.coordinatorAgentID),
+                                                  projectID: project.id, expectedRevision: 0, request: .noReply(reason: reason))
+        }
+
+        let person = UUID()
+        _ = try #require(try await rig.perform(project.id, .message(operationID: person, text: "slow")).coordinatorAgentID)
+        try await eventually("the coordinator answers the person") {
+            rig.host.server.state.projects.first?.messages.first { $0.id == person }?.phase == .delivered
+        }
+        do { _ = try await noReply("Nothing to say"); Issue.record("A turn answering the person must reply") }
+        catch let error as LogicalProjectsError { #expect(error.code == "no_reply_refused") }
+        #expect(rig.host.server.state.projects.first?.messages.first { $0.id == person }?.noReply == nil)
+        for pause in [1, 2] { FileManager.default.createFile(atPath: folder.appendingPathComponent("continue-\(pause)").path, contents: nil) }
+
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Quick", prompt: "hello"))
+        try await eventually("the coordinator reviews the worker event") {
+            rig.host.server.state.projects.first?.messages.contains { $0.source?.kind == .settled && $0.coordinatorTurnOpen == true } == true
+        }
+        let event = try #require(rig.host.server.state.projects.first?.messages.first { $0.source?.kind == .settled })
+        _ = try await noReply("Settled as expected; nothing new for the person")
+        #expect(rig.host.server.state.projects.first?.messages.first { $0.id == event.id }?.noReply == "Settled as expected; nothing new for the person")
+        let task = try #require(event.source?.taskID)
+        try await eventually("the event's history entry keeps the reason") {
+            let page = try await rig.host.server.projectRuntime(project.id, expectedRevision: 0, request: .history(taskID: task)).historyPage ?? []
+            return page.contains { $0.messageID == event.id && $0.noReply == "Settled as expected; nothing new for the person" }
+        }
+    }
+
     @Test func followupsReuseTheWorkerAndQuestionsCanBeAnsweredOnlyOnceAcrossViews() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)

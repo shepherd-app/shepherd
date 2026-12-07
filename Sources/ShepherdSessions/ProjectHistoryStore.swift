@@ -206,6 +206,7 @@ final class ProjectHistoryStore {
                 let fits = includeBodies && bodyBytes + count <= 256 * 1024
                 if fits { bodyBytes += count }
                 var entry = ProjectHistoryEntry(sequence: sqlite3_column_int64(stmt, 0), messageID: message.id, source: message.source, phase: message.phase, humanSubmitted: message.humanSubmitted, message: fits ? message : nil)
+                entry.noReply = message.noReply
                 if includeBodies && !fits { entry.bodyOmittedReason = "Receipt body exceeds the history page budget. Use exact result paging for final assistant content; this index is not inspected content." }
                 result.append(entry)
             }

@@ -152,6 +152,9 @@ public struct ProjectMessage: Codable, Hashable, Sendable, Identifiable {
     /// A worker event whose coordinator turn has started and not yet settled. A restart that finds it still open puts the event
     /// back in the queue (`SessionServer` startup), so the coordinator's review the restart cut off happens again. nil: none open.
     public var coordinatorTurnOpen: Bool?
+    /// The coordinator's internal reason for ending this worker event's turn with no reply (`project_no_reply`). The conversation
+    /// draws no reply for that turn; this record and the native transcript keep it inspectable. nil: it replied as usual.
+    public var noReply: String?
     public var answerReceipts: [ProjectChatAnswerReceipt]?
     public var nativeDeliveryID: UUID?
     /// Private owner input blobs, not artifacts or model-tool context. Bytes never enter state.json.

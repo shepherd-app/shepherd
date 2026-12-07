@@ -55,6 +55,8 @@ public struct ProjectHistoryEntry: Codable, Hashable, Sendable {
     public var humanSubmitted: Bool?
     public var message: ProjectMessage?
     public var bodyOmittedReason: String?
+    /// The event's turn ended with no reply (`ProjectMessage.noReply`), shown in the index even when bodies are omitted.
+    public var noReply: String?
     public init(sequence: Int64, messageID: UUID, source: ProjectEventSource?, phase: ProjectMessage.Phase, humanSubmitted: Bool?, message: ProjectMessage? = nil) {
         self.sequence = sequence; self.messageID = messageID; self.source = source; self.phase = phase; self.humanSubmitted = humanSubmitted; self.message = message
     }
