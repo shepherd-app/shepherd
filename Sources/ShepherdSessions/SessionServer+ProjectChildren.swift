@@ -93,7 +93,15 @@ extension SessionServer {
         guard projectChildDraining.insert(scope).inserted else { return false }
         commandProjectChildren(scope, action: .drain) { [weak thread] error in
             self.projectChildDraining.remove(scope)
-            guard error == nil, let thread, self.rpcThread(forAgent: scope.workerAgentID) === thread else { return }
+            guard let thread, self.rpcThread(forAgent: scope.workerAgentID) === thread else { return }
+            guard error == nil else {
+                // Its helpers are still working: ask again while this activation still waits on them, so one that ends later
+                // (done, cancelled from its row, or failed by its stall watchdog) settles the task even if nothing wakes the worker.
+                if error == Self.projectChildAckTimedOut, !thread.piBusy, self.currentProjectChildScope[scope.workerAgentID] == scope {
+                    _ = self.projectChildrenSettled(scope, thread: thread)
+                }
+                return
+            }
             self.projectChildDrained.insert(scope)
             guard !thread.piBusy, self.currentProjectChildScope[scope.workerAgentID] == scope else { return }
             self.projectWorkerSettled(agentID: scope.workerAgentID)

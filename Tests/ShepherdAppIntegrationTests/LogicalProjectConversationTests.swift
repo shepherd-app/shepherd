@@ -135,6 +135,11 @@ struct LogicalProjectConversationTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func aWorkersHelpersShowInItsThreadAndARowOpensTheRunInTheWorkersOwnThread() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.workerHelpers() } }
+        expectScenarioCompleted(result)
+    }
+
     @Test func aRunningWorkersEmptyComposerIsTheBoardsStopAndPressingItAbortsOnlyThatWorker() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) { await completingScenario { try await Self.workerStop() } }
         expectScenarioCompleted(result)
@@ -1683,6 +1688,39 @@ private static func chipsAndLinks() async throws {
         }
         #expect(!window.controls().contains { $0.label == "Stop" }, "Send replaces Stop; never both")
         #expect(r.app.server.state.projects.first?.paused == false, "nothing paused the Project")
+    }
+
+    /// A worker's helpers are drawn in its thread in the Project pane as in any thread: the tray's row, with its state. The pane's
+    /// thread has no inspector, so a row opens the run in the worker's own thread's inspector.
+    private static func workerHelpers() async throws {
+        let r = try await rig()
+        defer { r.app.stop() }
+        try JSONSerialization.data(withJSONObject: ["prompts": ["Review the diff": [["wait": "hold-workers", "timeout": 120]]], "socket": r.app.scratch.socketPath])
+            .write(to: URL(fileURLWithPath: r.space.path).appendingPathComponent("project-script.json"))
+        let assigned = try await r.app.coordinator.perform(projectID: r.project.id, expectedRevision: r.project.revision,
+            request: .assign(operationID: UUID(), spaceID: r.space.id, title: "Review", prompt: "Review the diff"))
+        let task = try #require(assigned.tasks.first)
+        try await eventuallyOnMain("the worker is running on the owner") { r.app.server.state.projects.first?.tasks.first?.phase == .running }
+        r.vm.openLogicalProject(r.ref)
+        r.vm.logicalProjectPaneTask = task.id
+        let window = OffscreenWindow(size: CGSize(width: 1600, height: 900), dark: true, RootView(vm: r.vm))
+        defer { window.close() }
+        let store = r.vm.projectWorkerStore(.local, task.workerAgentID)
+        Task { await store.run(request: r.vm.projectWorkerRequest(r.ref, task: task.id)) }
+        try await eventuallyOnMain("the worker's turn is running") { window.layout(); return store.running }
+        let publisher = try ExtensionClient(path: r.app.scratch.socketPath)
+        defer { publisher.closeConnection() }
+        try publisher.send(.setAgentChildren(agentID: task.workerAgentID, children: [
+            ChildRun(runID: "reviewer-1", label: "reviewer: review the diff", state: "running", startedAt: Date().timeIntervalSince1970 * 1000,
+                     role: "reviewer", name: "bcheck-facts")]))
+        let row = { window.controls().first { $0.label?.hasPrefix("bcheck-facts") == true } }
+        try await eventuallyOnMain("the helper's row is in the worker's thread") { row() != nil }
+        #expect(row()?.label?.contains("Running") == true, "the row says the run is working: \(String(describing: row()?.label))")
+        #expect(try #require(row()).node.press())
+        try await eventuallyOnMain("the run opens in the worker's own thread") {
+            r.vm.selectedAgentID == task.workerAgentID && r.vm.subagentInspector.runByAgent[task.workerAgentID] == "reviewer-1"
+        }
+        FileManager.default.createFile(atPath: URL(fileURLWithPath: r.space.path).appendingPathComponent("hold-workers").path, contents: nil)
     }
 
     /// The worker's empty composer while its turn runs is the board's red Stop; pressing it aborts that worker's own turn only.

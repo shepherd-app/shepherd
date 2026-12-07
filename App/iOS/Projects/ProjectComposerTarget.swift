@@ -16,6 +16,9 @@ struct ProjectComposerTarget {
     var failure: String?
     /// The conversation's own send and model; nil for a worker thread, which sends, queues and sets its model as any thread does.
     var conversation: Conversation?
+    /// A worker thread's own thread on the owner, where its helpers' rows open (as the Mac opens them in that thread's
+    /// inspector); nil for the conversation, and for a worker the owner placed on another Mac (no route from here).
+    var helpersThread: AgentRef? = nil
 
     struct Conversation {
         /// The words (skill chips spelled `/skill:name`) and the images on the card, through the Project runtime, which queues,
@@ -36,8 +39,11 @@ extension MobileProjects {
     func composer(_ ref: LogicalProjectRef, task: ProjectTaskID? = nil) -> ProjectComposerTarget {
         let thread = thread(ref, task: task)
         let failure = model.failure?.message
-        guard task == nil else {
-            return ProjectComposerTarget(thread: thread, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure)
+        if let task {
+            let worker = model.project(ref)?.tasks.first { $0.id == task && $0.destination == .local }
+            let helpers: AgentRef? = if case .host(let owner) = ref.home, let worker { AgentRef(host: owner, agent: worker.workerAgentID) } else { nil }
+            return ProjectComposerTarget(thread: thread, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure,
+                                         helpersThread: helpers)
         }
         let project = model.project(ref)
         let archived = project?.archived == true

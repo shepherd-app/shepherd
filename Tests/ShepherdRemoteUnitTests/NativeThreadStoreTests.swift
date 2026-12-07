@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import Testing
+import ShepherdCore
 import ShepherdProtocol
 @testable import ShepherdRemote
 
@@ -1395,6 +1396,27 @@ struct NativeThreadStoreTests {
         await store.answer(dialogID: "ok", sessionID: "s", generation: "g", answer: .confirm(value: true))
         guard case .answer(_, _, _, let dialog, let answer)? = host.actions.first else { Issue.record("expected an answer"); return }
         #expect(dialog == "ok" && answer == .confirm(value: true))
+    }
+
+    /// A Project worker's thread, as its owner serves it to the Mac's pane and the phone (the same store): a helper its assignment
+    /// started is a tray row like any thread's, live while it works, and one its stall watchdog ended says why.
+    @Test func aProjectWorkersHelperIsATrayRowThatSaysItWorksAndWhyItFailed() async {
+        var assignment = F.user("$b-mode review the diff", id: "u1")
+        assignment.timestamp = 100
+        assignment.operationID = UUID()
+        let scope = ProjectChildScope(key: .init(ownerID: UUID(), projectID: ProjectID(rawValue: "p"), operationID: assignment.operationID!),
+                                      workerAgentID: AgentID(rawValue: "worker"), sessionID: "s", generation: "g", epoch: 0)
+        var helper = F.run("reviewer", startedAt: 110, toolCallID: "spawn")
+        helper.projectScope = scope
+        let tool = F.tool("shepherd_child_start", id: "tool", callID: "spawn")
+        let (store, host, task) = await started(F.snapshot(running: true, messages: [assignment, tool], subagents: [helper]))
+        defer { task.cancel() }
+        #expect(store.tray?.rows.map(\.runID) == ["reviewer"] && store.tray?.rows.first?.phase == .running && store.tray?.allDone == false)
+        helper.state = "failed"; helper.endedAt = 700
+        helper.exitReason = "exit 143 · No response from the model in 10 minutes, so Shepherd stopped waiting. Start it again to retry."
+        host.snapshot = F.snapshot(revision: 2, running: false, messages: [assignment, tool], subagents: [helper])
+        await store.refresh()
+        #expect(store.tray?.rows.first?.line == .failed("No response from the model in 10 minutes, so Shepherd stopped waiting. Start it again to retry."))
     }
 
     @Test func aFinishedTrayDismissesOnlyAfterAnAcceptedSendAndStaysOutOfLaterHistoryPages() async {

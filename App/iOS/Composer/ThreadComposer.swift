@@ -125,7 +125,7 @@ struct ThreadComposer: View {
                                                size: goalSize, framed: false)
                             }
                             if store.hasTray {
-                                SubagentTraySection(ref: ref, store: store, state: state, size: wide ? .pad : .phone, enabled: live)
+                                SubagentTraySection(ref: project?.helpersThread ?? ref, store: store, state: state, size: wide ? .pad : .phone, enabled: live)
                                     .overlay(alignment: .top) {
                                         if store.hasGoal { SHHairline(color: Color.sh.lineStrong) }
                                     }

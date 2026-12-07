@@ -154,7 +154,8 @@ struct ProjectTaskLifecycleTests {
     }
 
     /// A skill the coordinator names ("$b-mode") reaches the worker's pi as written, on the assignment and its follow-up;
-    /// the worker's status extension loads it there (Tests/Extensions/multiple-skills.test.mjs).
+    /// the worker's status extension loads it there (Tests/Extensions/multiple-skills.test.mjs). Its input handler rewrites
+    /// the message pi keeps (the stub does too), and the task still settles: the host binds the rewritten message to its send.
     @Test func aSkillReferenceReachesTheWorkerAsWritten() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
@@ -162,6 +163,10 @@ struct ProjectTaskLifecycleTests {
         try await eventually("assignment settled") { rig.host.server.state.projects[0].tasks.first?.phase == .settled }
         let task = try #require(rig.host.server.state.projects[0].tasks.first)
         let worker = try #require(rig.agents.current[task.workerAgentID])
+        let consumed = try await worker.snapshot("rewritten message bound to the assignment") { !$0.running && !$0.messages.isEmpty }
+        let user = try #require(consumed.messages.last { $0.role == "user" })
+        #expect(user.blocks.map(\.text) == ["/skill:b-mode fix the login bug"])
+        #expect(user.operationID == task.operationID)
         _ = try await rig.perform(project.id, .followUp(taskID: task.id, operationID: UUID(), text: "$b-mode now add the test"))
         try await eventually("follow-up sent") { worker.stdin("prompt").count == 2 }
         #expect(worker.stdin("prompt").map { $0["message"] as? String } == ["$b-mode fix the login bug", "$b-mode now add the test"])
