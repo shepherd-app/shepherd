@@ -250,7 +250,7 @@ enum ProjectHeldMessages {
         return messages.compactMap { message in
             let ahead = behind
             if message.phase == .queued || message.phase == .delivering { behind = true }
-            guard message.source == nil else { return nil }
+            guard !message.isWakeup else { return nil }
             if consumed.contains(message.id) || message.nativeDeliveryID.map(consumed.contains) == true { return nil }
             let note: String
             var waiting = false

@@ -1003,6 +1003,8 @@ public final class SessionServer: @unchecked Sendable {
     var projectRunStarts: [ProjectID: Date] = [:]
     /// Running Projects whose local worker turn the last restart cut off; `wakeProjectsInterruptedByRestart` wakes them once.
     var projectRestartWakes: Set<ProjectID> = []
+    /// The one deadline armed for the earliest due Project reminder (`armProjectReminders`); the reminders themselves are saved.
+    var projectReminderAlarm: (dueAt: Double, id: UUID)?
     public var onProjectExecutionLaunch: (@Sendable (ProjectExecutionAssignment, @escaping @Sendable (Result<AgentID, Error>) -> Void) -> Void)?
     var executionPending: Set<ProjectExecutionKey> = []
     var executionWorkers: Set<AgentID> = []
@@ -2673,7 +2675,7 @@ public final class SessionServer: @unchecked Sendable {
                             // unsettled) goes back in the queue under a fresh native delivery, so the coordinator reviews it once more.
                             // The cut-off delivery stays hidden from the conversation; an event already acted on is spent without a
                             // turn when it comes up (`projectEventIsSpent`). A person's message is never resent.
-                            guard let source = message.source, message.phase == .delivering || message.phase == .unknown
+                            guard message.isWakeup, message.phase == .delivering || message.phase == .unknown
                                     || message.phase == .delivered && message.coordinatorTurnOpen == true else {
                                 if message.phase == .delivering { state.projects[i].messages[m].phase = .unknown }
                                 continue
@@ -2684,6 +2686,11 @@ public final class SessionServer: @unchecked Sendable {
                             state.projects[i].messages[m].coordinatorTurnOpen = nil
                             state.projects[i].messages[m].failureDetail = nil
                             requeued = true
+                            // A reminder whose delivery the restart cut off wakes the coordinator once more, like an event.
+                            guard let source = message.source else {
+                                if !state.projects[i].paused, !Self.projectEventIsSpent(message, in: state.projects[i]) { restartWakes.insert(state.projects[i].id) }
+                                continue
+                            }
                             guard !Self.projectEventIsSpent(message, in: state.projects[i]),
                                   let t = state.projects[i].tasks.firstIndex(where: { $0.id == source.taskID }) else { continue }
                             if counted.insert(source.taskID).inserted {
@@ -2813,7 +2820,7 @@ public final class SessionServer: @unchecked Sendable {
         executionUnconfirmedStops.removeAll()
         executionConsumed.removeAll()
         projectPlacementReads.removeAll(); projectPlacementAgain.removeAll()
-        projectRunStarts.removeAll(); projectRestartWakes.removeAll()
+        projectRunStarts.removeAll(); projectRestartWakes.removeAll(); projectReminderAlarm = nil
         // A drain for an update belongs to the run that began it; the host that starts next is not draining.
         drainingForUpdate = false
         projectPumps.removeAll(); projectPumpAgain.removeAll(); projectPersistenceFailed.removeAll()
@@ -8013,6 +8020,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         projectReadAuthority = projectReadAuthority.filter { key, _ in state.projects.contains { $0.id == key } }
         pruneProjectChildScopes()
+        armProjectReminders()
         if state.agents.count < before.agents.count {
             let live = Set(state.agents.map(\.id))
             peerDeliveries = peerDeliveries.filter { live.contains($0.value.agentID) }

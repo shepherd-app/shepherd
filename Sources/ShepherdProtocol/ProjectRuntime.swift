@@ -32,7 +32,7 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     public var operationID: UUID? {
         switch self {
         case .message(let id, _, _), .assign(let id, _, _, _, _, _, _, _), .followUp(_, let id, _, _, _, _), .remember(let id, _, _), .proposeSpace(let id, _, _, _),
-             .recordOutcome(let id, _, _, _, _): id
+             .recordOutcome(let id, _, _, _, _), .setReminder(let id, _, _, _, _): id
         case .resolve(_, let id): id
         default: nil
         }
@@ -64,6 +64,11 @@ public enum ProjectRuntimeRequest: Codable, Hashable, Sendable {
     case resolve(taskID: ProjectTaskID, operationID: UUID? = nil)
     /// Append one review/delivery fact about the exact settled or resolved activation `taskOperationID`. Never changes the phase.
     case recordOutcome(operationID: UUID, taskID: ProjectTaskID, taskOperationID: UUID, kind: ProjectTaskOutcome.Kind, evidence: String? = nil)
+    /// The coordinator wakes itself once, `delaySeconds` from now or at `dueAt` (ms since 1970), about one task or (nil) the
+    /// Project. Exactly one of the two times.
+    case setReminder(operationID: UUID, taskID: ProjectTaskID? = nil, delaySeconds: Double? = nil, dueAt: Double? = nil, note: String)
+    /// Removes a pending reminder; one already fired or dropped changes nothing.
+    case cancelReminder(reminderID: UUID)
     /// Legacy wire compatibility only. New requests refuse with task_resolved; use assign for new work.
     case reopen(taskID: ProjectTaskID)
     case pause
