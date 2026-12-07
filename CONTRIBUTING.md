@@ -37,7 +37,7 @@ for shared changes or a wider regression, not by default.
 | --- | --- | --- |
 | Unit | `scripts/check.py <TestTarget> '<affected unit suite>'` | Pure logic: no processes, sockets, windows, git, or sleeps. |
 | Integration | `scripts/check.py <TestTarget> '<affected integration suite>'` | A real `SessionServer` (`ScratchServer`), stub pi, scratch git repos and off-screen windows. Wait with `eventually(...)`, never fixed sleeps. |
-| Previews | `SHEPHERD_PREVIEW_DIR=/tmp/previews scripts/check.py ShepherdPreviewTests '<affected preview>'` | Render affected surfaces and states in light and dark, then inspect the PNGs. Skipped without the variable. |
+| Previews | `SHEPHERD_PREVIEW_DIR=/tmp/previews scripts/check.py ShepherdPreviewTests '<affected preview>'` | Render affected surfaces and states in light and dark, then inspect the PNGs. Skipped without the variable. A suite's render-only surfaces are one `everySurfaceRenders` test: set `SHEPHERD_PREVIEW_ONLY=<surface name>` to render just one. |
 | Extensions | `PI_PACKAGE_DIR=/path/to/pinned/pi/package node --test 'Tests/Extensions/<affected>.test.mjs'` | Bundled extensions against a local fake provider. |
 | Release/docs rules | `python3 -m unittest discover -s Tests/Release -p '<affected test file>'` | Packaging, CI and docs guards; `test_agent_docs.py` covers instruction sizes and doc links. |
 

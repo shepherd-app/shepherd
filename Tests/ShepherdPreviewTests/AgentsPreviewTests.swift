@@ -113,7 +113,7 @@ struct AgentsPreviewTests {
         }
     }
 
-    @Test func subagentTray() async throws {
+    func subagentTray() async throws {
         let live = Self.live, done = Self.done, eight = Self.eight
         let rows = SubagentPresentation.tray(live).rows
         let states = [(rows[0], "running · hover", true, false), (rows[1], "asked the parent", false, false), (rows[0], "selected (inspector open)", false, true),
@@ -182,7 +182,7 @@ struct AgentsPreviewTests {
         }
     }
 
-    @Test func taskNamedSubagentTray() async throws {
+    func taskNamedSubagentTray() async throws {
         let runs = [
             ChildRun(runID: "mac", label: "worker: Fix the Mac composer", state: "running", role: "worker",
                      lastActivity: ChildActivity(kind: ChildActivity.runningKind, tool: "edit", preview: "Composer.swift", at: Self.nowMs)),
@@ -215,20 +215,20 @@ struct AgentsPreviewTests {
 
     /// Subagents: the turn spawned three, the tray shows them above the composer (the worker's
     /// row selected, as the inspector would show it), and the thread keeps its Started line.
-    @Test func threadSubagentsLive() async throws {
+    func threadSubagentsLive() async throws {
         try await renderThread("thread-subagents-live", ThreadFixture(Threads.subagents(Array(Threads.liveRuns.prefix(3)), running: true)),
                                size: CGSize(width: 800, height: 900), inspected: "native-worker")
     }
 
     /// SubagentsDone: all done; the tray stays until the next message, and the thread records
     /// where they started and where they finished.
-    @Test func threadSubagentsDone() async throws {
+    func threadSubagentsDone() async throws {
         try await renderThread("thread-subagents-done", ThreadFixture(Threads.subagents(Threads.doneRuns, running: false)),
                                size: CGSize(width: 800, height: 900), inspected: "native-tests")
     }
 
     /// SubagentsQueue: subagents, then Up next, in one card; the second message hovered.
-    @Test func threadSubagentsQueue() async throws {
+    func threadSubagentsQueue() async throws {
         let fixture = QueueThreadFixture(Threads.subagents(Array(Threads.liveRuns.prefix(3)), running: true),
                                          queue: QueueFixture.messages(["Then open a draft PR with the before and after screenshots.",
                                                                        "Keep the old token names as deprecated aliases."]),
@@ -243,7 +243,7 @@ struct AgentsPreviewTests {
         }
     }
 
-    @Test func threadSubagentInspector() async throws {
+    func threadSubagentInspector() async throws {
         let fixture = ThreadFixture(Threads.subagents(Array(Threads.liveRuns.prefix(3)), running: true))
         fixture.transcripts["native-worker"] = Threads.workerTranscript
         defer { fixture.store.stop() }
@@ -257,7 +257,7 @@ struct AgentsPreviewTests {
     /// A run that asked its parent: its question under "Asked the parent" where a finished run shows its result,
     /// Stop without Pause, and its Steer field called Reply (decided by the user, 2026-10-01). Nothing on it
     /// answers the question for the parent. Light and dark, and at the largest Text size.
-    @Test func threadSubagentInspectorAsked() async throws {
+    func threadSubagentInspectorAsked() async throws {
         let fixture = ThreadFixture(Threads.subagents(Array(Threads.liveRuns.prefix(3)), running: true))
         fixture.transcripts["native-reviewer"] = Threads.workerTranscript
         defer { fixture.store.stop() }
@@ -273,7 +273,7 @@ struct AgentsPreviewTests {
     /// tray's rows hovered, from the store's tray and `SubagentTrayRow` (its Steer is Reply on the run that asked, with
     /// a long question truncating beside it), and the touch screens' Steer field from `nativeRunSteerWords`. The hover
     /// buttons are icons, so the tooltip and VoiceOver words are in `SubagentReplyTests`; the field is the visible change.
-    @Test func subagentReply() async throws {
+    func subagentReply() async throws {
         let live = Array(Threads.liveRuns.prefix(2))
         var long = live[1]
         long.runID = "native-long"
@@ -326,7 +326,7 @@ struct AgentsPreviewTests {
         return runs
     }
 
-    @Test func threadSubagentInspectorFinished() async throws {
+    func threadSubagentInspectorFinished() async throws {
         let fixture = ThreadFixture(Threads.subagents(Self.doneRuns, running: false))
         fixture.transcripts["native-tests"] = Threads.testsTranscript
         defer { fixture.store.stop() }

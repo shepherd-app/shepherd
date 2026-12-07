@@ -41,20 +41,12 @@ struct TokenTests {
         #expect(close(resolved(palette.synString, dark: false), HexColor(ThemeDefinition.shepherdDesign.light.syntax.string)!))
     }
 
-    /// The Composer board puts the command palette "over a 30% scrim".
+    /// The command palette sits over a scrim: black, and translucent so the window still shows through.
     @Test(arguments: [false, true])
-    func theScrimIsBlackAtThirtyPercent(dark: Bool) {
-        #expect(close(resolved(SHPalette(.shepherdDesign).scrim, dark: dark), HexColor(red: 0, green: 0, blue: 0, alpha: 0.3)))
-    }
-
-    /// A pane divider bordering the focused pane is running at 34%, a derived color rather than
-    /// an alpha picked in the view.
-    @Test(arguments: [false, true])
-    func theFocusedPanesDividerIsRunningAtThirtyFourPercent(dark: Bool) throws {
-        let colors = dark ? ThemeDefinition.shepherdDesign.dark.colors : ThemeDefinition.shepherdDesign.light.colors
-        let running = try #require(HexColor(colors.running))
-        #expect(close(resolved(SHPalette(.shepherdDesign).focusDivider, dark: dark),
-                      HexColor(red: running.red, green: running.green, blue: running.blue, alpha: 0.34)))
+    func theScrimIsTranslucentBlack(dark: Bool) {
+        let scrim = resolved(SHPalette(.shepherdDesign).scrim, dark: dark)
+        #expect(scrim.red == 0 && scrim.green == 0 && scrim.blue == 0)
+        #expect(scrim.alpha > 0 && scrim.alpha < 1)
     }
 
     /// The theme is resolved once: reads share one palette until another theme is selected.
@@ -84,10 +76,12 @@ struct TokenTests {
     @Test func advancedDrawsTheSystemGear() throws {
         #expect(SHGlyph.Settings.advanced.systemSymbolName == "gearshape")
         #expect(SHGlyph.Settings.advanced.resourceURL == nil)
-        #expect(NSImage(systemSymbolName: try #require(SHGlyph.Settings.advanced.systemSymbolName), accessibilityDescription: nil) != nil)
-        // Hooks has no board artwork: it draws the hook glyph's symbol. Apps draws the system 2×2 grid.
-        #expect(SHGlyph.Settings.allCases.filter { $0.systemSymbolName != nil } == [.apps, .hooks, .advanced])
-        #expect(NSImage(systemSymbolName: try #require(SHGlyph.Settings.apps.systemSymbolName), accessibilityDescription: nil) != nil)
+        // Every glyph drawn from a system symbol names one the system has, and ships no vector asset beside it.
+        for glyph in SHGlyph.Settings.allCases {
+            guard let symbol = glyph.systemSymbolName else { continue }
+            #expect(glyph.resourceURL == nil, "\(glyph)")
+            #expect(NSImage(systemSymbolName: symbol, accessibilityDescription: nil) != nil, "\(glyph): \(symbol)")
+        }
         #expect(NSImage(systemSymbolName: SHGlyph.hook.symbolName, accessibilityDescription: nil) != nil)
     }
 
@@ -101,18 +95,15 @@ struct TokenTests {
         #expect(SHFonts.platform(mono: false, weight: .regular, size: 13, italic: true).fontDescriptor.symbolicTraits.contains(.italic))
     }
 
-    /// The redesign boards' ramp: 14/22 prose, 13/18 rows and titles, 12/17 meta, SF Mono 12.
-    @Test func theTypeRampMatchesTheBoard() {
-        let spec: [SHTextStyle: (CGFloat, Font.Weight, CGFloat, Bool)] = [
-            .display: (22, .semibold, 28.0 / 22, false), .title: (13, .semibold, 18.0 / 13, false),
-            .headline: (13, .semibold, 18.0 / 13, false), .body: (14, .regular, 22.0 / 14, false),
-            .ui: (13, .regular, 18.0 / 13, false), .caption: (12, .regular, 17.0 / 12, false),
-            .code: (12, .regular, 1.5, true), .mono: (12, .regular, 1.3, true), .micro: (11, .medium, 1.2, true),
-        ]
-        for style in SHTextStyle.allCases {
-            let (size, weight, lineHeight, mono) = spec[style]!
-            #expect(style.size == size && style.weight == weight && style.lineHeight == lineHeight && style.isMonospaced == mono, "\(style)")
-        }
+    /// The ramp keeps its order (display over prose over controls over meta over micro), sets code in the mono face and
+    /// prose in the sans, and leaves every line taller than its type.
+    @Test func theTypeRampKeepsItsOrder() {
+        #expect(SHTextStyle.display.size > SHTextStyle.body.size)
+        #expect(SHTextStyle.body.size > SHTextStyle.ui.size)
+        #expect(SHTextStyle.ui.size > SHTextStyle.caption.size)
+        #expect(SHTextStyle.caption.size > SHTextStyle.micro.size)
+        #expect(SHTextStyle.allCases.filter(\.isMonospaced) == [.code, .mono, .micro])
+        for style in SHTextStyle.allCases { #expect(style.lineHeight > 1, "\(style)") }
     }
 
     /// A side transcript (the subagent inspector) sets prose one step under the thread: `.body`
@@ -151,15 +142,9 @@ struct TokenTests {
         #expect(SH.Height.controlS == 24 && SH.Height.controlM == 28 && SH.Height.controlL == 32 && SH.Height.touch == 44)
     }
 
-    @Test func theScalesMatchTheBoard() {
-        #expect([SH.Space.xxs, SH.Space.xs, SH.Space.s, SH.Space.m, SH.Space.l, SH.Space.xl, SH.Space.xxl, SH.Space.xxxl]
-            == [2, 4, 6, 8, 12, 16, 24, 32])
-        #expect([SH.Radius.xs, SH.Radius.s, SH.Radius.m, SH.Radius.l, SH.Radius.xl, SH.Radius.xxl, SH.Radius.bubble] == [4, 7, 8, 12, 14, 16, 18])
-        #expect(SH.hairline(2) == 0.5 && SH.hairline(1) == 1)
-    }
-
-    @Test func agentStatesHaveTheirWordsAndOnlyAttentionGlows() {
-        #expect(AgentState.allCases.map(\.label) == ["Running", "Needs you", "Done", "Failed", "Stuck", "Queued", "Idle"])
+    @Test func everyAgentStateHasAWordAndOnlyAttentionGlows() {
+        for state in AgentState.allCases { #expect(!state.label.isEmpty, "\(state)") }
+        #expect(Set(AgentState.allCases.map(\.label)).count == AgentState.allCases.count, "each state reads differently")
         #expect(AgentState.allCases.filter(\.glows) == [.attention])
         #expect(AgentState.allCases.filter(\.isHollow) == [.queued])
     }

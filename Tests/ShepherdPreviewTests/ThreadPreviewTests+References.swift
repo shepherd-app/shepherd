@@ -281,13 +281,13 @@ extension ThreadPreviewTests {
     }
 
     /// RefPasted: a pasted reference became a chip above the words in the composer.
-    @Test func referencePasted() async throws {
+    func referencePasted() async throws {
         try await renderReferences("thread-reference-pasted", Self.referenceSnapshot(sent: false), chips: Self.referenceChips(),
                                    draft: "Build this in the checkout page. Keep our existing table", attached: [Self.attachedReference])
     }
 
     /// RefAtDesigns: "@" opens the picker on this Mac's designs, with their pictures.
-    @Test func referenceAtDesigns() async throws {
+    func referenceAtDesigns() async throws {
         try await renderReferences("thread-reference-at-designs", Self.referenceSnapshot(sent: false), chips: Self.referenceChips(),
                                    draft: "Match the funnel in @", ready: { true })
     }
@@ -308,26 +308,26 @@ extension ThreadPreviewTests {
                                     boards: [design.id: entries.boards], elements: entries.elements)
     }
 
-    @Test func referenceAtPages() async throws {
+    func referenceAtPages() async throws {
         let catalog = try Self.pageMentionCatalog()
         let chips = Self.referenceChips(catalog: catalog)
         try await renderReferences("thread-reference-at-pages", Self.referenceSnapshot(sent: false), chips: chips,
                                    draft: "Build the checkout from @Checkout funnel dashboard › ", matrix: true)
     }
 
-    @Test func referenceAtPageSearch() async throws {
+    func referenceAtPageSearch() async throws {
         let chips = Self.referenceChips(catalog: try Self.pageMentionCatalog())
         try await renderReferences("thread-reference-at-page-search", Self.referenceSnapshot(sent: false), chips: chips,
                                    draft: "Build the checkout from @checkout flow", matrix: true)
     }
 
-    @Test func referenceAtPageLongName() async throws {
+    func referenceAtPageLongName() async throws {
         let chips = Self.referenceChips(catalog: try Self.pageMentionCatalog(longName: true))
         try await renderReferences("thread-reference-at-page-long-name", Self.referenceSnapshot(sent: false), chips: chips,
                                    draft: "Build the checkout from @Checkout funnel dashboard › ", matrix: true)
     }
 
-    @Test func referenceWithPageAndBoardAttached() async throws {
+    func referenceWithPageAndBoardAttached() async throws {
         let catalog = try Self.pageMentionCatalog()
         let page = try #require(catalog.pages[Self.referenceDesign]?.first)
         let board = try #require(catalog.boards[Self.referenceDesign]?.first)
@@ -340,27 +340,27 @@ extension ThreadPreviewTests {
     }
 
     /// RefAtElements: inside a board, "Whole board" then its elements, the breadcrumb over them.
-    @Test func referenceAtElements() async throws {
+    func referenceAtElements() async throws {
         try await renderReferences("thread-reference-at-elements", Self.referenceSnapshot(sent: false), chips: Self.referenceChips(),
                                    draft: "Match the funnel in @Checkout funnel dashboard › A · Funnel first › ")
     }
 
     /// RefAtSearch: "@funnel" matches designs, boards and elements, each with its path.
-    @Test func referenceAtSearch() async throws {
+    func referenceAtSearch() async throws {
         try await renderReferences("thread-reference-at-search", Self.referenceSnapshot(sent: false), chips: Self.referenceChips(),
                                    draft: "Match the funnel in @funnel")
     }
 
     /// The designs are still being read: "@" opens the picker at once with its one quiet line, and
     /// nothing to choose. (No board draws it)
-    @Test func referenceAtLoading() async throws {
+    func referenceAtLoading() async throws {
         let chips = Self.referenceChipsReading(timeout: .seconds(60))
         try await renderReferences("thread-reference-at-loading", Self.referenceSnapshot(sent: false), chips: chips,
                                    draft: "Match the funnel in @", matrix: true, ready: { chips.catalogStage == .loading })
     }
 
     /// The read took too long: "Couldn't load designs." with Retry, as the composer's own picker draws it.
-    @Test func referenceAtFailed() async throws {
+    func referenceAtFailed() async throws {
         let chips = Self.referenceChipsReading()
         try await renderReferences("thread-reference-at-failed", Self.referenceSnapshot(sent: false), chips: chips,
                                    draft: "Match the funnel in @", matrix: true, ready: {
@@ -369,14 +369,14 @@ extension ThreadPreviewTests {
     }
 
     /// The read found no designs: "No designs yet.", said only after it did.
-    @Test func referenceAtNoDesigns() async throws {
+    func referenceAtNoDesigns() async throws {
         let chips = Self.referenceChipsReading(DesignMentionCatalog(), delay: .zero)
         try await renderReferences("thread-reference-at-none", Self.referenceSnapshot(sent: false), chips: chips,
                                    draft: "Match the funnel in @", matrix: true, ready: { chips.catalogStage == .rows })
     }
 
     /// A word typed while loading, then a catalog that has no design by that name: "Nothing matches".
-    @Test func referenceAtNothingMatches() async throws {
+    func referenceAtNothingMatches() async throws {
         let chips = Self.referenceChipsReading(Self.mentionCatalog, delay: .zero)
         try await renderReferences("thread-reference-at-nothing", Self.referenceSnapshot(sent: false), chips: chips,
                                    draft: "Match the funnel in @pricng", matrix: true, ready: { chips.catalogStage == .rows })
@@ -384,19 +384,19 @@ extension ThreadPreviewTests {
 
     /// RefSentThread: the message carries the chip; the agent looks at it (one quiet line) and
     /// goes on reading.
-    @Test func referenceSentThread() async throws {
+    func referenceSentThread() async throws {
         try await renderReferences("thread-reference-sent", Self.referenceSnapshot(sent: true, read: true, running: true),
                                    chips: Self.referenceChips())
     }
 
     /// RefChipHover: the chip's bigger preview with Open in design.
-    @Test func referenceChipHover() async throws {
+    func referenceChipHover() async throws {
         try await renderReferences("thread-reference-chip-hover", Self.referenceSnapshot(sent: true), chips: Self.referenceChips(), open: true)
     }
 
     /// RefChipHover with the chip at the thread's top: no room above it, so the preview opens
     /// under it.
-    @Test func referenceChipHoverAtTheTop() async throws {
+    func referenceChipHoverAtTheTop() async throws {
         var snapshot = Self.referenceSnapshot(sent: true)
         snapshot.messages = snapshot.messages.filter { $0.entryID == "u2" }
         try await renderReferences("thread-reference-chip-hover-top", snapshot, chips: Self.referenceChips(), open: true)
@@ -404,14 +404,14 @@ extension ThreadPreviewTests {
 
     /// RefChipUpdated: the design moved on; the chip is amber and its preview lists what changed,
     /// with Send v26.
-    @Test func referenceChipUpdated() async throws {
+    func referenceChipUpdated() async throws {
         let changes = ["padding 24 → 20", "bar color --accent → --slate", "+ counts under each bar"]
         try await renderReferences("thread-reference-chip-updated", Self.referenceSnapshot(sent: true, read: true, brief: true),
                                    chips: Self.referenceChips(freshness: .updatedSince(latest: 26, changes: changes)), open: true)
     }
 
     /// RefAgentRead: the "Looked at…" line open, with the picture, page, styles and tokens it got.
-    @Test func referenceAgentRead() async throws {
+    func referenceAgentRead() async throws {
         try await renderReferences("thread-reference-agent-read", Self.referenceSnapshot(sent: true, read: true),
                                    chips: Self.referenceChips(), expanded: true)
     }

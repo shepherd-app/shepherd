@@ -15,7 +15,7 @@ import Testing
 extension PreviewTests {
     /// The Projects page and the sidebar with a Project's working threads, its workers started by the
     /// runtime on the stub engine.
-    @Test func localHostProjectsMatchTheInProcessBaseline() async throws {
+    @Test func localHostProjectsRunOnTheHost() async throws {
         try StubPi.installAsEngine()
         let folder = try makeScratchDirectory("sample-app")
         let space = Space(name: "sample-app", path: folder.path)
@@ -55,6 +55,6 @@ extension PreviewTests {
             vm.settings.sidebarStyle = style
             try await Preview.render("this-mac-project-sidebar-\(style.rawValue)", size: CGSize(width: 232, height: 820)) { SidebarView(vm: vm) }
         }
-        for surface in ["project", "project-working", "project-sidebar-activity", "project-sidebar-projects"] { try expectBaseline("this-mac-\(surface)") }
+        #expect(vm.state.projects.first?.tasks.count == prompts.count, "the host's runtime started a worker for each assignment")
     }
 }

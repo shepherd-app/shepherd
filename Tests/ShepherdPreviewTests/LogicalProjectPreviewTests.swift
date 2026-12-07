@@ -86,7 +86,7 @@ struct LogicalProjectPreviewTests {
         return (world, ref)
     }
 
-    @Test func taskSummaryCollapsedAndExpanded() async throws {
+    func taskSummaryCollapsedAndExpanded() async throws {
         let (world, ref) = try await running([("Reading list research", "tools:0 finish"),
                                              ("Library API implementation", "slow"),
                                              ("Reading widget decision", "ask")])
@@ -177,7 +177,7 @@ struct LogicalProjectPreviewTests {
     }
 
     /// Five tasks past the four-row cap, at text scale 1.3: the list stays bounded and the rest scroll.
-    @Test func taskSummaryCapsFiveTasks() async throws {
+    func taskSummaryCapsFiveTasks() async throws {
         let (world, projects) = try await world(projects: [("Sample App", "")])
         defer { world.stop() }
         var project = projects[0]
@@ -195,7 +195,7 @@ struct LogicalProjectPreviewTests {
         }
     }
 
-    @Test func startedWithThreeWorkingThreads() async throws {
+    func startedWithThreeWorkingThreads() async throws {
         let (world, _) = try await running([("Reading list research", "slow"), ("Library API draft", "slow"), ("Reading widget mockup", "slow")])
         defer { world.stop() }
         let vm = world.vm
@@ -207,7 +207,7 @@ struct LogicalProjectPreviewTests {
 
     /// A worker that really asks (the stub engine's own select dialog, with a Recommended first option), one that settled,
     /// and one still working: the Question board. Its words are the stub's, never the board's.
-    @Test func questionWithOneWaitingOneSettledOneWorking() async throws {
+    func questionWithOneWaitingOneSettledOneWorking() async throws {
         let (world, ref) = try await running([("Reading list research", "slow"), ("Library API draft", "ask-choice"), ("Reading widget mockup", "slow")])
         defer { world.stop() }
         let vm = world.vm
@@ -240,7 +240,7 @@ struct LogicalProjectPreviewTests {
     /// `.settled`, not `.waiting` (ProjectLead-PausedV2 draws a paused Project that still has a question: not reachable
     /// from this data, reported to the runtime owner). This renders what the runtime really does: no banner or Resume (the next
     /// message restarts it), and the settled rows.
-    @Test func pausedAsTheRuntimeActuallyLeavesIt() async throws {
+    func pausedAsTheRuntimeActuallyLeavesIt() async throws {
         let (world, ref) = try await running([("Reading list research", "slow"), ("Library API draft", "ask-choice")], paused: true)
         defer { world.stop() }
         let vm = world.vm
@@ -297,7 +297,7 @@ struct LogicalProjectPreviewTests {
         .frame(width: 1600, height: 900)
     }
 
-    @Test func fullWindowStartedAndEmptyAndSettings() async throws {
+    func fullWindowStartedAndEmptyAndSettings() async throws {
         let (world, ref) = try await running([("Reading list research", "slow"), ("Library API draft", "slow"), ("Reading widget mockup", "slow")])
         defer { world.stop() }
         let vm = world.vm
@@ -328,7 +328,7 @@ struct LogicalProjectPreviewTests {
 
     /// The Threads pane after a drag at its divider: the board's 480 box, a wide 760 pane, and a 1100 window where the pane gives
     /// way so the conversation keeps 400 (the shared side-pane bounds). Real tasks from the stub engine.
-    @Test func threadsPaneAtDefaultWideAndNarrowWidths() async throws {
+    func threadsPaneAtDefaultWideAndNarrowWidths() async throws {
         let (world, _) = try await running([("Reading list research", "slow"), ("Library API draft", "slow")])
         defer { world.stop() }
         let vm = world.vm
@@ -348,7 +348,7 @@ struct LogicalProjectPreviewTests {
 
     /// The Usage tab: what the owner reads from the threads' own session files (the coordinator's, two tasks', and a helper's
     /// under its task), largest first. The spend is written as pi writes it; the stub engine records none.
-    @Test func usagePaneFromTheThreadsSessionFiles() async throws {
+    func usagePaneFromTheThreadsSessionFiles() async throws {
         let (world, ref) = try await running([("Reading list research", "hello"), ("Library API draft", "hello")])
         defer { world.stop() }
         let vm = world.vm
@@ -416,7 +416,7 @@ struct LogicalProjectPreviewTests {
 
     /// Activity: Designs / Needs you / Working / Done / Projects / Recents. Needs-you, working, done and
     /// recents rows are real agents in a real workspace; the Projects rows are real projects.
-    @Test func activitySidebarListsProjectsBetweenDoneAndRecents() async throws {
+    func activitySidebarListsProjectsBetweenDoneAndRecents() async throws {
         let (world, _) = try await world()
         defer { world.stop() }
         let vm = world.vm
@@ -437,7 +437,7 @@ struct LogicalProjectPreviewTests {
     }
 
     /// The folder-organized mode: Projects above the Spaces, no `+` on Spaces.
-    @Test func spacesSidebarPutsProjectsAboveSpaces() async throws {
+    func spacesSidebarPutsProjectsAboveSpaces() async throws {
         let (world, projects) = try await world()
         defer { world.stop() }
         let vm = world.vm
@@ -449,7 +449,7 @@ struct LogicalProjectPreviewTests {
         }
     }
 
-    @Test func sidebarWithNoProjectsStillOffersNewProject() async throws {
+    func sidebarWithNoProjectsStillOffersNewProject() async throws {
         let (world, _) = try await world(projects: [])
         defer { world.stop() }
         let vm = world.vm
@@ -529,7 +529,7 @@ struct LogicalProjectPreviewTests {
         }
     }
 
-    @Test func settingsWithNothingInThem() async throws {
+    func settingsWithNothingInThem() async throws {
         let (world, projects) = try await world(spaces: 0, projects: [("Latency budget", "")], link: false)
         defer { world.stop() }
         let vm = world.vm
@@ -541,7 +541,7 @@ struct LogicalProjectPreviewTests {
         }
     }
 
-    @Test func deleteConfirmationSaysTheFilesStay() async throws {
+    func deleteConfirmationSaysTheFilesStay() async throws {
         let (world, projects) = try await world()
         defer { world.stop() }
         let vm = world.vm
@@ -556,7 +556,7 @@ extension LogicalProjectPreviewTests {
     /// ThreadView and Composer with the Project's composer wiring. Its model settings are open with the Project's own model and reasoning
     /// level and the levels the catalog lists for that model, and it draws no branch or worktree chip. An ordinary thread's composer with
     /// its git chip renders beside it for comparison. (The page's own wiring and the owner's save are `LogicalProjectConversationTests`'.)
-    @Test func projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff() async throws {
+    func projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff() async throws {
         let send = ProjectComposerSend(placeholder: "Paused. Your message waits until you resume\u{2026}", send: { _, _ in false },
                                        model: ProjectConversationModel(current: "openai/gpt-5", thinking: "xhigh", choose: { _, _ in false },
                                                                        chooseThinking: { _ in false }))

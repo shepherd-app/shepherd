@@ -15,7 +15,7 @@ import Testing
 ///
 ///     SHEPHERD_PREVIEW_DIR=/tmp/previews swift test --filter ThreadPreviewTests
 extension ThreadPreviewTests {
-    @Test func steerChoices() async throws {
+    func steerChoices() async throws {
         // Return queued them: numbered in the order they go.
         let queued = QueueStackFixture(["Also cover partial refunds in the tests.", "Then open a draft PR."])
         // The pointer on a queued row: its Steer now, Edit and Delete.

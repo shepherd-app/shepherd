@@ -83,7 +83,7 @@ struct GlancePreviewTests {
             .background(Color.sh.bgBase)
     }
 
-    @Test func watch() async throws {
+    func watch() async throws {
         try await Preview.render("glance-watch", size: CGSize(width: 1200, height: 260)) {
             page {
                 HStack(alignment: .top, spacing: SH.Space.xxl) {
@@ -95,7 +95,7 @@ struct GlancePreviewTests {
         }
     }
 
-    @Test func follow() async throws {
+    func follow() async throws {
         let cases: [(SHGlance.Item, Bool)] = [(Self.restyle, false), (Self.deploy, false), (Self.restyleDone, false),
                                               (Self.refundFailed, false), (Self.restyle, true)]
         try await Preview.render("glance-follow", size: CGSize(width: 1980, height: 260)) {
@@ -111,7 +111,7 @@ struct GlancePreviewTests {
     }
 
     /// The island is black in both appearances: compact, minimal, and expanded.
-    @Test func island() async throws {
+    func island() async throws {
         let black = Color.black
         func pill<V: View>(@ViewBuilder _ content: () -> V) -> some View {
             content().padding(.horizontal, SH.Space.l).frame(width: 250, height: 37).background(black, in: Capsule())
@@ -155,7 +155,7 @@ struct GlancePreviewTests {
         }
     }
 
-    @Test func homeWidgets() async throws {
+    func homeWidgets() async throws {
         try await Preview.render("glance-home", size: CGSize(width: 1180, height: 820)) {
             page {
                 VStack(alignment: .leading, spacing: SH.Space.xl) {
@@ -185,7 +185,7 @@ struct GlancePreviewTests {
         }
     }
 
-    @Test func iPadExtraLarge() async throws {
+    func iPadExtraLarge() async throws {
         try await Preview.render("glance-ipad", size: CGSize(width: 780, height: 400)) {
             page {
                 widget(715, 330) { SHGlanceColumns(Self.fleet, stale: false, now: Self.now) }

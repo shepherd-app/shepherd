@@ -59,7 +59,7 @@ struct SidePanePreviewTests {
     }
 
     /// GXSidePane: Changes, with Pull request, Files and Subagents beside it.
-    @Test func gxSidePane() async throws {
+    func gxSidePane() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         let session = ChangesBoard.session(comment: false)
@@ -75,7 +75,7 @@ struct SidePanePreviewTests {
     }
 
     /// Every tab the app has, restyled the same way: Browser and Design join the four of the board.
-    @Test func gxSidePaneTabs() async throws {
+    func gxSidePaneTabs() async throws {
         try await Preview.render("gx-side-pane-tabs", size: CGSize(width: AppLayout.paneDefaultWidth, height: 200)) {
             VStack(spacing: 0) {
                 tabs(.changes, browser: true)
@@ -91,7 +91,7 @@ struct SidePanePreviewTests {
 
     /// GXSubagents in the whole window: the real shell (sidebar, toolbar, workspace) with a thread whose store a fixture feeds, a tray row clicked
     /// (`toggleSubagentInspector`, which the row calls), and the inspector a card under the toolbar beside the thread.
-    @Test func gxSubagentInspectorInTheWindow() async throws {
+    func gxSubagentInspectorInTheWindow() async throws {
         _ = try await renderInspectorWindow("gx-subagent-inspector-window", width: 1440)
     }
 

@@ -208,7 +208,7 @@ struct ThreadImagesPreviewTests {
 
     /// A message the user queued with two pictures, as the thread draws it once the queue delivered it and pi has not saved the pictures yet:
     /// "From the queue", then each picture down a column above its bubble (the host only counts them; this client names them from what it sent).
-    @Test func queuedMessageWithPictures() async throws {
+    func queuedMessageWithPictures() async throws {
         let images = NativeThreadImages()
         let refs = [Self.held(images, 0, size: CGSize(width: 117, height: 253), tint: .systemBlue),
                     Self.held(images, 1, size: CGSize(width: 240, height: 150), tint: .systemGray)]
@@ -225,7 +225,7 @@ struct ThreadImagesPreviewTests {
 
     /// A long live turn with a picture after each click: thinking, words, each call with its own pictures under it, more thinking, and the call
     /// still running last, in the order the session ran them.
-    @Test func interleavedTurnWithPictures() async throws {
+    func interleavedTurnWithPictures() async throws {
         var snapshot = Threads.empty
         snapshot.running = true
         snapshot.supportedActions += ["sendImages", "images"]
@@ -329,26 +329,26 @@ struct ThreadImagesPreviewTests {
         #expect(row.blocks.compactMap(\.image).count == count, "the thread named the images it was seeded with")
     }
 
-    @Test func viewerOverTheThreadFirst() async throws { try await viewerOverThread("thread-images-open-first", open: 0) }
+    func viewerOverTheThreadFirst() async throws { try await viewerOverThread("thread-images-open-first", open: 0) }
 
     /// A tall picture in a small window, so the picture, its arrows and the pill all have to fit.
-    @Test func viewerOverTheThreadInASmallWindow() async throws {
+    func viewerOverTheThreadInASmallWindow() async throws {
         try await viewerOverThread("thread-images-open-small", open: 0, size: CGSize(width: 1000, height: 680))
     }
-    @Test func viewerOverTheThreadSecond() async throws { try await viewerOverThread("thread-images-open-second", open: 1) }
-    @Test func viewerOverTheThreadOneImage() async throws { try await viewerOverThread("thread-images-open-single", open: 0, images: 1) }
+    func viewerOverTheThreadSecond() async throws { try await viewerOverThread("thread-images-open-second", open: 1) }
+    func viewerOverTheThreadOneImage() async throws { try await viewerOverThread("thread-images-open-single", open: 0, images: 1) }
 
     /// A wide landscape window (2000 × 844), and a narrow one (760 × 700) whose sidebar is hidden, in light and dark and at 1.3.
-    @Test func viewerInAWideAndANarrowWindow() async throws {
+    func viewerInAWideAndANarrowWindow() async throws {
         try await viewerOverThread("thread-images-open-wide", open: 0, size: CGSize(width: 2000, height: 844))
         try await viewerOverThread("thread-images-open-narrow", open: 0, size: CGSize(width: 760, height: 700))
     }
 
     struct HostDown: Error {}
-    @Test func viewerOverTheThreadWhileLoading() async throws {
+    func viewerOverTheThreadWhileLoading() async throws {
         try await viewerOverThread("thread-images-open-loading", open: 0) { _ in try await Task.sleep(for: .seconds(120)); return .failure(code: "x", message: "") }
     }
-    @Test func viewerOverTheThreadWhenItCouldNotLoad() async throws {
+    func viewerOverTheThreadWhenItCouldNotLoad() async throws {
         try await viewerOverThread("thread-images-open-failed", open: 0) { _ in throw HostDown() }
     }
 }

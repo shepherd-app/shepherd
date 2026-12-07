@@ -49,10 +49,10 @@ struct ThreadControlsPreviewTests {
         }
     }
 
-    @Test func idleWithNothingTyped() async throws { try await thread("controls-idle", running: false, draft: "") }
-    @Test func workingWithNothingTyped() async throws { try await thread("controls-working-empty", running: true, draft: "") }
-    @Test func workingWithWords() async throws { try await thread("controls-working-typed", running: true, draft: "Also check the migration.") }
-    @Test func workingWithALongDraft() async throws {
+    func idleWithNothingTyped() async throws { try await thread("controls-idle", running: false, draft: "") }
+    func workingWithNothingTyped() async throws { try await thread("controls-working-empty", running: true, draft: "") }
+    func workingWithWords() async throws { try await thread("controls-working-typed", running: true, draft: "Also check the migration.") }
+    func workingWithALongDraft() async throws {
         try await thread("controls-working-long", running: true,
                          draft: Array(repeating: "Also run the whole suite twice and compare the timings between both runs.", count: 6).joined(separator: " "))
     }

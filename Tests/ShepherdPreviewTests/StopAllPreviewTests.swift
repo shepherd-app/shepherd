@@ -21,7 +21,7 @@ struct StopAllPreviewTests {
         return names.enumerated().map { .init(host: host, agent: .init(rawValue: "agent-\($0.offset)"), name: $0.element) }
     }
 
-    @Test func theConfirmNamesTheCountAndTheFirstFewThreads() async throws {
+    func theConfirmNamesTheCountAndTheFirstFewThreads() async throws {
         let targets = Self.targets
         try await Preview.renderMatrix("stop-all-confirm", size: Self.size) {
             StopWorkingDialog(targets: targets, stop: {}, cancel: {}).shPopover().frame(width: Self.size.width, height: Self.size.height)
@@ -29,7 +29,7 @@ struct StopAllPreviewTests {
         }
     }
 
-    @Test func theResultSaysWhatStoppedAndWhatFailedAndWhy() async throws {
+    func theResultSaysWhatStoppedAndWhatFailedAndWhy() async throws {
         let outcome = StopAllWorking.Outcome(stopped: 5, alreadyStopped: 1, failures: [
             .init(name: "Restyle the settings page", message: "The session changed. Refresh the thread and try again.")])
         try await Preview.renderMatrix("stop-all-result", size: Self.size) {

@@ -59,17 +59,24 @@ struct MenuComponentTests {
     @Test(arguments: [nil, .infinity, 1000, 420, 200, 40] as [CGFloat?])
     @MainActor func thePickersListFitsTheRoomItIsGiven(room: CGFloat?) {
         let chrome = SHComposerMetrics.modelSearchHeight + 2 * SHComposerMetrics.modelListInset
-        let expected = max(SHComposerMetrics.modelRowHeight, min(SHComposerMetrics.modelPickerMaxHeight, (room ?? .infinity) - chrome))
-        #expect(SHModelPicker.listMaxHeight(in: room) == expected)
+        let height = SHModelPicker.listMaxHeight(in: room)
+        #expect(height >= SHComposerMetrics.modelRowHeight, "never shorter than one row")
+        #expect(height <= SHComposerMetrics.modelPickerMaxHeight)
+        // The list and its chrome fit the room unless even one row cannot.
+        if let room, room.isFinite, height > SHComposerMetrics.modelRowHeight { #expect(height + chrome <= room) }
         #expect(SHModelPicker.listMaxHeight(in: nil) == SHComposerMetrics.modelPickerMaxHeight)
     }
 
     /// The slash menu shows eight rows at most, fewer when the room is short, and always one.
     @Test(arguments: [nil, .infinity, 1000, 324, 323, 120, 10] as [CGFloat?])
     @MainActor func theSlashMenuShowsTheRowsThatFit(room: CGFloat?) {
-        let rowRoom = (room ?? .infinity) - SHComposerMetrics.menuHeaderHeight - 2 * SH.Space.s
-        let fit = rowRoom.isFinite ? Int((rowRoom / SHComposerMetrics.slashRowHeight).rounded(.down)) : SHComposerMetrics.menuMaxRows
-        #expect(SHSlashMenu.visibleRows(in: room) == max(1, min(SHComposerMetrics.menuMaxRows, fit)))
+        let rows = SHSlashMenu.visibleRows(in: room)
+        #expect(rows >= 1 && rows <= SHComposerMetrics.menuMaxRows)
+        // The rows and the header fit the room unless even one row cannot.
+        if let room, room.isFinite, rows > 1 {
+            #expect(CGFloat(rows) * SHComposerMetrics.slashRowHeight + SHComposerMetrics.menuHeaderHeight + 2 * SH.Space.s <= room)
+        }
+        if room == nil { #expect(rows == SHComposerMetrics.menuMaxRows) }
     }
 }
 

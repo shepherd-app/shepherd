@@ -32,7 +32,7 @@ struct GXBoardPreviewTests {
     }
 
     /// GXThread: the thread with its branch card docked at the right of the transcript.
-    @Test func thread() async throws {
+    func thread() async throws {
         let fixture = ThreadFixture(ActivityThreads.idle)
         defer { fixture.store.stop() }
         let (store, card) = Self.branchStore()
@@ -85,7 +85,7 @@ struct GXBoardPreviewTests {
     }
 
     /// GXSidePane: Changes, the branch card at its top, the thread beside it with no card of its own.
-    @Test func sidePane() async throws {
+    func sidePane() async throws {
         let fixture = ThreadFixture(ActivityThreads.idle)
         defer { fixture.store.stop() }
         let session = Self.sidePaneSession()
@@ -125,7 +125,7 @@ struct GXBoardPreviewTests {
     }
 
     /// Fleet before any Mac has reported (not even this one): the same invitation, never an empty list.
-    @Test func fleetWithNoMac() async throws {
+    func fleetWithNoMac() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         try await workspace.seed(ShepherdState())
@@ -137,7 +137,7 @@ struct GXBoardPreviewTests {
     }
 
     /// Designs with no designs (NavDesigns, SystemBuiltIn): the built-in Shepherd UI system is still there.
-    @Test func designsWithNone() async throws {
+    func designsWithNone() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.settings.designToolEnabled = true
@@ -174,7 +174,7 @@ struct GXBoardPreviewTests {
     }
 
     /// GXNew: the page with the project, This Mac, the Continue and Start a design suggestions.
-    @Test func newThread() async throws {
+    func newThread() async throws {
         let workspace = try await boardWorkspace()
         defer { workspace.stop() }
         workspace.settings.designToolEnabled = true
@@ -183,7 +183,7 @@ struct GXBoardPreviewTests {
     }
 
     /// GXPalette: the palette as it opens, over the window.
-    @Test func palette() async throws {
+    func palette() async throws {
         let workspace = try await boardWorkspace()
         defer { workspace.stop() }
         workspace.vm.selectAgent(workspace.vm.state.agents[0].id)

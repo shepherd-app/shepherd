@@ -31,7 +31,7 @@ struct ThreadPreviewTests {
     }
 
     /// Empty, idle and long store-driven threads in both appearances and supported text scales.
-    @Test func threadHistoryLayoutMatrix() async throws {
+    func threadHistoryLayoutMatrix() async throws {
         for (name, snapshot) in [("empty", Threads.empty), ("idle", ActivityThreads.idle),
                                  ("long", ActivityThreads.long)] {
             let fixture = ThreadFixture(snapshot)
@@ -54,13 +54,13 @@ struct ThreadPreviewTests {
 
     /// Main board, finished: its work folded under "Worked for" above the reply, and the changes card, at rest (the
     /// footer and the prompt's time wait for the pointer; WorkedFor boards).
-    @Test func threadActivityIdle() async throws {
+    func threadActivityIdle() async throws {
         try await render("thread-activity-idle", ActivityThreads.idle)
     }
 
     /// The Main board's thread with the pointer resting on the reply: its footer shows (copy,
     /// retry, and its time alone, as "Worked for" says how long), while the prompt above keeps its time hidden.
-    @Test func threadTurnHovered() async throws {
+    func threadTurnHovered() async throws {
         let fixture = ThreadFixture(ActivityThreads.idle)
         defer { fixture.store.stop() }
         let store = fixture.store
@@ -75,7 +75,7 @@ struct ThreadPreviewTests {
 
     /// A thread scrolled up from its tail: the reply runs under the fade the composer lays on
     /// the thread, and "Jump to latest" sits over that fade, above the card, drawn crisply.
-    @Test func threadJumpPill() async throws {
+    func threadJumpPill() async throws {
         let fixture = ThreadFixture(ActivityThreads.idle)
         defer { fixture.store.stop() }
         let store = fixture.store
@@ -90,14 +90,14 @@ struct ThreadPreviewTests {
 
     /// A long stretch of work (asking, exploring, editing, commands that failed along the way), finished: it folds under
     /// "Worked for" above the reply (WorkedFor boards; `threadWorkedFor` draws a fold opened).
-    @Test func threadActivityLong() async throws {
+    func threadActivityLong() async throws {
         try await render("thread-activity-long", ActivityThreads.long)
     }
 
     /// Running board, LiveText's "A tool is running": a finished commit line, then the live
     /// push, its verb and command shimmering beside its clock, with its last output lines.
     /// Nothing under it.
-    @Test func threadActivityRunning() async throws {
+    func threadActivityRunning() async throws {
         try await render("thread-activity-running", ActivityThreads.running(.call))
     }
 
@@ -105,30 +105,30 @@ struct ThreadPreviewTests {
     /// whose arguments are still streaming (the thread that used to end in a static paragraph).
     /// The reply's words above are finished, and the call's line is the live one, "Writing" and
     /// the file it has named shimmering beside its clock, with no output yet.
-    @Test func threadActivityWriting() async throws {
+    func threadActivityWriting() async throws {
         try await render("thread-activity-writing", ActivityThreads.running(.writing))
     }
 
     /// The same moment before the model has said which file: the verb alone, shimmering.
-    @Test func threadActivityWritingBare() async throws {
+    func threadActivityWritingBare() async throws {
         try await render("thread-activity-writing-bare", ActivityThreads.running(.writingBare))
     }
 
     /// The model thinking at the tail: "Thinking…" shimmering, the thread's one live line, with
     /// no chevron.
-    @Test func threadActivityThinking() async throws {
+    func threadActivityThinking() async throws {
         try await render("thread-activity-thinking", ActivityThreads.running(.thinking))
     }
 
     /// LiveText's "Between tools": the commit finished and nothing streams yet, so the turn ends
     /// in "Thinking…".
-    @Test func threadActivityBetweenTools() async throws {
+    func threadActivityBetweenTools() async throws {
         try await render("thread-activity-between-tools", ActivityThreads.running(.between))
     }
 
     /// Thinking the model kept back: a plain "Thought for 10s" line with no chevron, above the
     /// disclosure of thinking it shared.
-    @Test func threadThinkingUnshared() async throws {
+    func threadThinkingUnshared() async throws {
         try await render("thread-thinking-unshared", ActivityThreads.unsharedThinking, size: CGSize(width: 1180, height: 640))
     }
 
@@ -137,7 +137,7 @@ struct ThreadPreviewTests {
     /// endings were; a folded summary with a list, code and a link; then rows with nothing to
     /// open (live "Thinking…", a thought the model kept back) beside a collapsed one: no
     /// chevron on those, and every label where a chevron's row puts it.
-    @Test func threadThinkingMarkdown() async throws {
+    func threadThinkingMarkdown() async throws {
         func thought(_ id: String, _ text: String, seconds: Double?) -> NativeThreadMessage {
             NativeThreadMessage(entryID: id, role: "assistant", blocks: [NativeThreadBlock(kind: .thinking, text: text)],
                                 thinkingSeconds: seconds)
@@ -185,7 +185,7 @@ struct ThreadPreviewTests {
 
     /// A new agent from its first frame, while its pi boots: the framed empty state and a complete
     /// composer, with nothing said about pi yet (a normal start is over before it would be).
-    @Test func threadStartingQuiet() async throws {
+    func threadStartingQuiet() async throws {
         let fixture = ThreadFixture(Threads.empty)
         fixture.starting = true
         defer { fixture.store.stop() }
@@ -199,7 +199,7 @@ struct ThreadPreviewTests {
 
     /// A new agent created with a prompt, while its pi boots: the prompt shows at once as the
     /// pending row the host's first snapshot will carry, not the empty state.
-    @Test func threadStartingWithItsPrompt() async throws {
+    func threadStartingWithItsPrompt() async throws {
         let fixture = ThreadFixture(Threads.empty)
         fixture.starting = true
         defer { fixture.store.stop() }
@@ -215,7 +215,7 @@ struct ThreadPreviewTests {
 
     /// The same agent once its pi has kept it waiting past the delay: "Starting…" beside Send,
     /// no banner, and Send offered for a typed draft.
-    @Test func threadStarting() async throws {
+    func threadStarting() async throws {
         let fixture = ThreadFixture(Threads.empty)
         fixture.starting = true
         defer { fixture.store.stop() }
@@ -228,7 +228,7 @@ struct ThreadPreviewTests {
         }
     }
 
-    @Test func threadStartupQuestion() async throws {
+    func threadStartupQuestion() async throws {
         let dir = try makeScratchDirectory("startup-question-preview")
         let queue = DispatchQueue(label: "preview.startup-question")
         let session = try RPCSession(params: CreateSessionParams(cwd: dir.path, command: StubPi.command,
@@ -267,7 +267,7 @@ struct ThreadPreviewTests {
     }
 
     /// The real readiness deadline, with a live gated pi and the opening message still visible.
-    @Test func threadStartupTimeout() async throws {
+    func threadStartupTimeout() async throws {
         let dir = try makeScratchDirectory("startup-preview")
         let queue = DispatchQueue(label: "preview.startup")
         let session = try RPCSession(params: CreateSessionParams(cwd: dir.path, command: StubPi.command,
@@ -304,7 +304,7 @@ struct ThreadPreviewTests {
     }
 
     /// A message sent while pi boots waits for it behind the composer's spinner.
-    @Test func threadStartingSend() async throws {
+    func threadStartingSend() async throws {
         let fixture = ThreadFixture(Threads.empty)
         fixture.starting = true
         defer { fixture.store.stop() }
@@ -329,7 +329,7 @@ struct ThreadPreviewTests {
 
     /// A relaunched agent's thread read from pi's session file while its pi boots: the history
     /// as pi will show it, and "Starting…" beside Send once pi keeps it waiting.
-    @Test func threadRestoring() async throws {
+    func threadRestoring() async throws {
         let fixture = ThreadFixture(ActivityThreads.idle)
         fixture.starting = true
         defer { fixture.store.stop() }
@@ -347,7 +347,7 @@ struct ThreadPreviewTests {
 
     /// A thread kept from before (a host that relaunched) while its pi starts again: the
     /// transcript stays, and the composer says pi is starting.
-    @Test func threadStartingAgain() async throws {
+    func threadStartingAgain() async throws {
         let fixture = ThreadFixture(Threads.idle)
         defer { fixture.store.stop() }
         let store = fixture.store
@@ -375,7 +375,7 @@ struct ThreadPreviewTests {
     /// A relaunched agent whose pi can't reach a model (AgentNotSignedIn): its history from disk
     /// stays, the composer is as it was, and the thread ends in the Not signed in card, with Sign
     /// in to Anthropic and Use another model (Thread › Not signed in).
-    @Test func threadNotSignedIn() async throws {
+    func threadNotSignedIn() async throws {
         let fixture = ThreadFixture(Self.cannotStart(NativeStartProblem(kind: .notSignedIn, exitCode: 1, lines: [
             "No API key found for anthropic.",
             "Use /login to log into a provider via OAuth or API key. See:",
@@ -397,7 +397,7 @@ struct ThreadPreviewTests {
 
     /// A restored agent the first launch's copy holds (PiImportProgress): its history from disk,
     /// and Waiting to continue at the end.
-    @Test func threadWaitingForYourPi() async throws {
+    func threadWaitingForYourPi() async throws {
         let fixture = ThreadFixture(ActivityThreads.idle)
         defer { fixture.store.stop() }
         let restored = Calendar.current.date(bySettingHour: 9, minute: 41, second: 0, of: Date())!
@@ -407,7 +407,7 @@ struct ThreadPreviewTests {
     }
 
     /// A new agent whose extension failed to load: the empty state and its opening prompt stay.
-    @Test func threadCannotStartExtension() async throws {
+    func threadCannotStartExtension() async throws {
         let fixture = ThreadFixture(Self.cannotStart(NativeStartProblem(kind: .extensionFailed, exitCode: 1, lines: [
             "Error: Failed to load extension \"/Users/me/.pi/agent/extensions/linear.ts\": SyntaxError: Unexpected token '}'",
             "Hint: Start without extensions using \"pi -ne\".",
@@ -423,7 +423,7 @@ struct ThreadPreviewTests {
     }
 
     /// pi didn't find the conversation it was resuming: Start new conversation beside Retry.
-    @Test func threadCannotStartResumedAsNew() async throws {
+    func threadCannotStartResumedAsNew() async throws {
         let fixture = ThreadFixture(Self.cannotStart(NativeStartProblem(kind: .resumedAsNew, lines: [
             "Warning: No project session found with id '0b6f6c2e-6a41-4f7e-9d0c-2f8e8f1d6c11'; creating a new session with that id.",
         ])))
@@ -439,7 +439,7 @@ struct ThreadPreviewTests {
     }
 
     /// A remote viewer's banner: no actions, and it says to retry on the host.
-    @Test func threadCannotStartRemote() async throws {
+    func threadCannotStartRemote() async throws {
         let fixture = ThreadFixture(Self.cannotStart(NativeStartProblem(kind: .exited, exitCode: 1, lines: [
             "TypeError: Cannot read properties of undefined (reading 'provider')",
         ])))
@@ -455,7 +455,7 @@ struct ThreadPreviewTests {
     /// pi ran out of memory after it served (node's FATAL ERROR, signal 6): the thread keeps its
     /// history, says the agent stopped unexpectedly with pi's last words, and offers Retry. The
     /// draft nobody sent is still in the composer.
-    @Test func threadStoppedUnexpectedly() async throws {
+    func threadStoppedUnexpectedly() async throws {
         let fixture = ThreadFixture(Self.cannotStart(Self.outOfMemory))
         defer { fixture.store.stop() }
         var fromDisk = ActivityThreads.idle
@@ -472,7 +472,7 @@ struct ThreadPreviewTests {
     }
 
     /// A remote viewer's banner for the same stop: no actions, and it says to retry on the host.
-    @Test func threadStoppedUnexpectedlyRemote() async throws {
+    func threadStoppedUnexpectedlyRemote() async throws {
         let fixture = ThreadFixture(Self.cannotStart(Self.outOfMemory))
         defer { fixture.store.stop() }
         var fromDisk = ActivityThreads.idle
@@ -490,7 +490,7 @@ struct ThreadPreviewTests {
 
     /// pi was killed from outside mid-turn: the last live snapshot (a push still running, a reply
     /// half written) stays under the banner, and nothing on screen reads as still working.
-    @Test func threadStoppedMidTurn() async throws {
+    func threadStoppedMidTurn() async throws {
         var live = ActivityThreads.running(.call)
         live.provisional.append(ActivityThreads.assistant("provisional:assistant:9", "Pushed. Now checking that CI picks up the", at: ActivityThreads.now - 1_000,
                                                           status: "streaming"))
@@ -515,34 +515,34 @@ struct ThreadPreviewTests {
     ])
 
     /// Failed test runs stay red; a turn that failed as a whole ends in SHTurnError with Retry.
-    @Test func threadActivityFailed() async throws {
+    func threadActivityFailed() async throws {
         try await render("thread-activity-failed", ActivityThreads.failed)
     }
 
     /// pi's MCP in a thread: the search that loads deferred tools ("Searched tools" · what was
     /// searched), a server's tools ("Called search_issues" · "github · label:bug", merging when a
     /// tool repeats), and a tool pi never loaded staying red with its reason.
-    @Test func threadActivityMCP() async throws {
+    func threadActivityMCP() async throws {
         try await render("thread-activity-mcp", ActivityThreads.mcp)
     }
 
     /// Shepherd's deferred tools in a thread (Settings ▸ Agents ▸ Defer rarely used tools): the quiet search that loads the
     /// browser's family ("Searched tools" · what was searched · "13 loaded", the count the answer's first line gives), then
     /// the page opened and read, which draw as the Browser's own lines.
-    @Test func threadActivityDeferredTools() async throws {
+    func threadActivityDeferredTools() async throws {
         try await render("thread-activity-deferred", ActivityThreads.deferred)
     }
 
     /// A design agent's thread: reading the system, "Drew 4 boards · 3 directions + phone" (the
     /// nib), "Checked against acme-web · 0 off-system values" (the shield), then a revision that
     /// reads "Updated A and A · phone" under the edit glyph.
-    @Test func threadActivityDesign() async throws {
+    func threadActivityDesign() async throws {
         try await render("thread-activity-design", ActivityThreads.design, size: CGSize(width: 1180, height: 760))
     }
 
     /// ThreadError: OpenAI refused the key twice. The earlier error folds to a line; the last is
     /// the card, with Retry, Copy and Details.
-    @Test func threadError() async throws {
+    func threadError() async throws {
         let fixture = ThreadFixture(ActivityThreads.providerError)
         defer { fixture.store.stop() }
         fixture.store.hostName = "build-01"
@@ -553,7 +553,7 @@ struct ThreadPreviewTests {
     }
 
     /// ThreadErrorDetails: the same error with Details open, the facts beside the raw body.
-    @Test func threadErrorDetails() async throws {
+    func threadErrorDetails() async throws {
         let fixture = ThreadFixture(ActivityThreads.providerError)
         defer { fixture.store.stop() }
         fixture.store.hostName = "build-01"
@@ -566,7 +566,7 @@ struct ThreadPreviewTests {
 
     /// TurnErrors › While it retries: the live turn ends in the retry line, and nothing else
     /// moves.
-    @Test func threadErrorRetrying() async throws {
+    func threadErrorRetrying() async throws {
         var snapshot = ActivityThreads.providerError
         snapshot.messages.removeLast(2)
         snapshot.messages.append(ActivityThreads.failure("r1", #"529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#,
@@ -603,7 +603,7 @@ struct ThreadPreviewTests {
     }
 
     /// The limit switched accounts: the thread says so, and the turn goes on on the new one.
-    @Test func threadAccountSwitched() async throws {
+    func threadAccountSwitched() async throws {
         var snapshot = ActivityThreads.providerError
         snapshot.messages.removeLast()
         snapshot.running = true
@@ -637,7 +637,7 @@ struct ThreadPreviewTests {
 
     /// Retry is on the latest turn only: the latest failed turn's card offers it, and an earlier
     /// turn that failed another way shows its card without it.
-    @Test func threadRetryLatestFailed() async throws {
+    func threadRetryLatestFailed() async throws {
         let fixture = ThreadFixture(ActivityThreads.failedTwoWays)
         defer { fixture.store.stop() }
         fixture.store.hostName = "build-01"
@@ -649,7 +649,7 @@ struct ThreadPreviewTests {
 
     /// Every reply hovered, so each footer shows: only the latest turn's has Retry ("Retry this
     /// turn"); the older turn's has Copy alone.
-    @Test func threadRetryOlderTurn() async throws {
+    func threadRetryOlderTurn() async throws {
         let fixture = ThreadFixture(ActivityThreads.twoTurns)
         defer { fixture.store.stop() }
         let store = fixture.store
@@ -663,7 +663,7 @@ struct ThreadPreviewTests {
 
     /// The Turn errors board: the card, with Details open, folded, and every kind of provider
     /// error, then the retry line.
-    @Test func turnErrors() async throws {
+    func turnErrors() async throws {
         let size = CGSize(width: 900, height: 1900)
         let at = ActivityThreads.now
         func card(_ text: String, provider: String = "openai", attempts: Int = 1, span: Double = 0) -> SHTurnError.Content {
@@ -701,7 +701,7 @@ struct ThreadPreviewTests {
 
     /// A turn the user stopped mid-command: the call reads "stopped" in its usual colors, and the
     /// turn ends in a quiet "Stopped" note, not an error with Retry.
-    @Test func threadActivityStopped() async throws {
+    func threadActivityStopped() async throws {
         try await render("thread-activity-stopped", ActivityThreads.stopped, size: CGSize(width: 1180, height: 600))
     }
 
@@ -721,12 +721,12 @@ struct ThreadPreviewTests {
 
     /// ActivityHeadlines › B: one line per phase of work with a headline over it, the prose that ends them, and the described command
     /// that is running now; thinking folds into the lines instead of standing between them.
-    @Test func threadActivityHeadlines() async throws {
+    func threadActivityHeadlines() async throws {
         try await render("thread-activity-headlines", ActivityThreads.headlines, size: CGSize(width: 1180, height: 900))
     }
 
     /// The same turn's lines in a column: each phase collapsed, and the one that ran twice opened to its thoughts and calls.
-    @Test func activityHeadlinesLines() async throws {
+    func activityHeadlinesLines() async throws {
         let turn = nativeTurnPresentation(Array(ActivityThreads.headlineMessages.dropFirst()), live: false)
         let size = CGSize(width: 900, height: 760)
         try await Preview.render("activity-headlines", size: size) {
@@ -756,7 +756,7 @@ struct ThreadPreviewTests {
 
     /// Edit phases on a phone-width column: a headline that fills the line drops its lines changed (and meta) instead of
     /// drawing them over its words; a shorter one keeps both.
-    @Test func activityHeadlinesNarrow() async throws {
+    func activityHeadlinesNarrow() async throws {
         let size = CGSize(width: 380, height: 260)
         try await Preview.render("activity-headlines-narrow", size: size) {
             VStack(alignment: .leading, spacing: AppLayout.activitySpacing) {
@@ -780,7 +780,7 @@ struct ThreadPreviewTests {
 
     /// The "Activity line states" board (ToolRows): done lines (the edit expanded into its
     /// calls), a failed line, and a live one; one quiet line per burst, nothing folding them.
-    @Test func activityLineStates() async throws {
+    func activityLineStates() async throws {
         let turn = nativeTurnPresentation(ActivityThreads.stateMessages, live: false)
         let bursts = turn.items.flatMap { item -> [NativeActivityBurst] in
             if case .activity(_, let bursts) = item { return bursts }
@@ -809,7 +809,7 @@ struct ThreadPreviewTests {
 
     /// The SHThread board's parts: bubbles (hovered, showing its time, and steered), attachment
     /// chips, thinking open and live, the changes card, a hovered turn's footer and a turn error.
-    @Test func threadParts() async throws {
+    func threadParts() async throws {
         let changes = SHChangesCard(title: "Edited 4 files", added: 149, removed: 63, files: [
             SHChangedFile(path: "Sources/ShepherdApp/DesktopNativeThreadView.swift", directory: "Sources/ShepherdApp/", name: "DesktopNativeThreadView.swift", status: .modified, added: 58, removed: 41),
             SHChangedFile(path: "Sources/ShepherdApp/ToolRow.swift", directory: "Sources/ShepherdApp/", name: "ToolRow.swift", status: .modified, added: 12, removed: 4),
@@ -847,7 +847,7 @@ struct ThreadPreviewTests {
     /// The question dock (QuestionAsk, QuestionPick, QuestionStates) as the composer hosts it,
     /// from each asker's presentation: pi's select asking, picked (no note: pi's select takes
     /// none), one of two waiting with a timeout, and hidden to its line.
-    @Test func questionStates() async throws {
+    func questionStates() async throws {
         let select = NativeThreadDialog(id: "handle", kind: .select, title: "How should I handle Orbit’s uncommitted edits?", options: [
             "Compare, keep what’s unique, then go through GitHub (Recommended)\nDiff the 11 files against current master. Anything not merged yet goes on a new branch and PR. Nothing on Orbit is overwritten.",
             "Leave Orbit alone and deploy from a clean checkout\nOrbit keeps its edits as they are. The deploy runs from a fresh clone of master beside it.",
@@ -896,7 +896,7 @@ struct ThreadPreviewTests {
 
     /// GXQuestion and GXQuestionAsk: the card at the thread column's width (718pt, 59pt in), the first option picked and Answer ready, then
     /// nothing picked and Answer quiet.
-    @Test func questionBoardCards() async throws {
+    func questionBoardCards() async throws {
         let select = NativeThreadDialog(id: "handle", kind: .input, title: "How should I handle Horizon’s uncommitted edits?", options: [
             "Compare, keep what’s unique, then go through GitHub (Recommended)\nDiff the 11 files against current master. Anything not merged yet goes on a new branch and PR. Nothing on Horizon is overwritten.",
             "Leave Horizon alone and deploy from a clean checkout\nHorizon keeps its edits as they are. The deploy runs from a fresh clone of master beside it.",
@@ -916,7 +916,7 @@ struct ThreadPreviewTests {
     /// QuestionStates › Kinds of question from pi: a confirm (a yes or a no, with its message), a
     /// short select side by side, an input and an editor (open questions), and a question that
     /// cannot be answered here.
-    @Test func questionKinds() async throws {
+    func questionKinds() async throws {
         let size = CGSize(width: 1400, height: 900)
         try await Preview.render("question-kinds", size: size) {
             HStack(alignment: .top, spacing: 32) {
@@ -954,7 +954,7 @@ struct ThreadPreviewTests {
     }
 
     /// SHComposer board: idle, focused with text, running, with an attachment; and its menus.
-    @Test func composerStates() async throws {
+    func composerStates() async throws {
         func controls(stop: Bool = false, enabled: Bool = false) -> some View {
             Group {
                 Button {} label: { Image(systemName: "paperclip") }.buttonStyle(.shIcon(size: SHComposerMetrics.chipHeight))

@@ -13,7 +13,7 @@ import Testing
 /// the thread. A capture can't draw a web view, so the page itself renders blank: these check
 /// the chrome around it.
 ///
-///     SHEPHERD_PREVIEW_DIR=/tmp/previews swift test --filter PreviewTests/browser
+///     SHEPHERD_PREVIEW_DIR=/tmp/previews SHEPHERD_PREVIEW_ONLY=browser scripts/check.py ShepherdPreviewTests PreviewTests
 extension PreviewTests {
     private static let paneSize = CGSize(width: AppLayout.paneDefaultWidth, height: 760)
 
@@ -37,7 +37,7 @@ extension PreviewTests {
 
     /// Nothing open (PaneStates › BrowserPane · nothing open): the dev servers the repository
     /// offers, and Open a URL with its keycaps.
-    @Test func browserEmpty() async throws {
+    func browserEmpty() async throws {
         let workspace = try PreviewWorkspace()
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         let root = URL(fileURLWithPath: "/repo")
@@ -68,7 +68,7 @@ extension PreviewTests {
 
     /// A remote thread's Nothing open (PaneStates › BrowserPane · nothing open): the host chip names
     /// the host, and Start says "Start on build-01".
-    @Test func browserRemoteEmpty() async throws {
+    func browserRemoteEmpty() async throws {
         let workspace = try PreviewWorkspace()
         let session = try remoteBrowser()
         session.devServers = [
@@ -82,7 +82,7 @@ extension PreviewTests {
     /// A remote thread's page open (PaneStates › BrowserPane): `localhost:5173/checkout` with the
     /// host chip "build-01" and its console, as the board draws it (the page is a web view a capture
     /// can't draw, so it renders blank).
-    @Test func browserRemotePage() async throws {
+    func browserRemotePage() async throws {
         let workspace = try PreviewWorkspace()
         let session = try remoteBrowser()
         session.load(try #require(URL(string: "http://localhost:5173/checkout")))
@@ -111,7 +111,7 @@ extension PreviewTests {
 
     /// A remote thread's page waiting for the dev server Start ran, and one whose port is in use on
     /// this Mac, with the reason floating under the toolbar.
-    @Test func browserRemoteWaitingAndRefused() async throws {
+    func browserRemoteWaitingAndRefused() async throws {
         let workspace = try PreviewWorkspace()
         let waiting = try remoteBrowser()
         waiting.devServers = []
@@ -132,7 +132,7 @@ extension PreviewTests {
 
     /// The agent on the host driving a remote thread's page: the same ring, pointer and card with Take over over the viewer's own page,
     /// with the host's name in the address field. The page is a web view a capture can't draw.
-    @Test func browserRemoteAgentIsUsingIt() async throws {
+    func browserRemoteAgentIsUsingIt() async throws {
         let workspace = try PreviewWorkspace()
         let session = try remoteBrowser()
         session.load(try #require(URL(string: "http://localhost:5173/checkout")))
@@ -153,7 +153,7 @@ extension PreviewTests {
     }
 
     /// Another Mac claimed the agent's browser after this one: the notice under the toolbar says so.
-    @Test func browserRemoteSuperseded() async throws {
+    func browserRemoteSuperseded() async throws {
         let workspace = try PreviewWorkspace()
         let session = try remoteBrowser()
         session.devServers = []
@@ -165,7 +165,7 @@ extension PreviewTests {
 
     /// A page open at iPhone 16's width in its frame, an element picked (the outline and tag
     /// are the page's; the popover is Shepherd's), and the console with a warning and an error.
-    @Test func browserPage() async throws {
+    func browserPage() async throws {
         let workspace = try PreviewWorkspace()
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         session.load(try #require(URL(string: "about:blank#checkout")))
@@ -196,7 +196,7 @@ extension PreviewTests {
 
     /// The viewport menu open over a page at Laptop's width, shrunk to fit the pane, in the dark
     /// appearance; the console hidden.
-    @Test func browserViewportMenu() async throws {
+    func browserViewportMenu() async throws {
         let workspace = try PreviewWorkspace()
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         session.load(try #require(URL(string: "about:blank#cart")))
@@ -212,7 +212,7 @@ extension PreviewTests {
     /// The agent using the page (PaneStates › BrowserPane · the agent is using it): the 2pt ring
     /// inset the page, the pointer where the last click landed, and the card under the toolbar
     /// with Take over. The page is a web view a capture can't draw, so it renders blank.
-    @Test func browserAgentIsUsingIt() async throws {
+    func browserAgentIsUsingIt() async throws {
         let workspace = try PreviewWorkspace()
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         session.load(try #require(URL(string: "about:blank#checkout")))
@@ -236,7 +236,7 @@ extension PreviewTests {
 
     /// The same at a phone's width in its frame, where the pointer follows the page's zoom, and a
     /// long note truncating in the card.
-    @Test func browserAgentIsUsingItAtAPhonesWidth() async throws {
+    func browserAgentIsUsingItAtAPhonesWidth() async throws {
         let workspace = try PreviewWorkspace()
         let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
         session.load(try #require(URL(string: "about:blank#cart")))
@@ -261,7 +261,7 @@ extension PreviewTests {
     /// Picked elements: no board draws one as a chip on a sent bubble (the user's decision,
     /// 2026-09-29), so a sent message's element goes with it unseen and only its words show; one
     /// still waits in the queue as a chip, and one sits in the composer beside a draft.
-    @Test func browserElementChips() async throws {
+    func browserElementChips() async throws {
         var snapshot = QueueThreads.running
         snapshot.supportedActions.append("browserElements")
         snapshot.messages.append(NativeThreadMessage(entryID: "user:elements", role: "user",

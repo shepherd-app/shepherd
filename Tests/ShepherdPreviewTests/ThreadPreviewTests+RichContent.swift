@@ -25,18 +25,18 @@ extension ThreadPreviewTests {
 
     /// The reported reply: its table draws as a table at the prose width, the long column
     /// wrapping, code spans as the thread styles them.
-    @Test func threadRichTable() async throws {
+    func threadRichTable() async throws {
         try await renderThread("thread-rich-table", Self.reply(MarkdownFixtures.toolsReply), size: CGSize(width: 1180, height: 820))
     }
 
     /// The same reply in a thread narrower than the prose measure: columns shrink and wrap.
-    @Test func threadRichTableNarrow() async throws {
+    func threadRichTableNarrow() async throws {
         try await renderThread("thread-rich-table-narrow", Self.reply(MarkdownFixtures.toolsReply), size: CGSize(width: 460, height: 1100))
     }
 
     /// Task list, three-level nested list, strikethrough and an autolink, a local image drawn
     /// as a thumbnail and a remote one as a chip, a collapsed disclosure, and footnotes.
-    @Test func threadRichStructure() async throws {
+    func threadRichStructure() async throws {
         let folder = try makeScratchDirectory("rich")
         let image = folder.appendingPathComponent("thread-table.png")
         try Self.writeScreenshot(to: image)
@@ -80,13 +80,13 @@ extension ThreadPreviewTests {
 
     /// A table wider than the thread scrolls inside its card; a keycap; mermaid and math fences
     /// drawn as labelled source.
-    @Test func threadRichWide() async throws {
+    func threadRichWide() async throws {
         try await renderThread("thread-rich-wide", Self.reply(MarkdownFixtures.wideReply), size: CGSize(width: 1180, height: 820))
     }
 
     /// Every part on its own, at the prose measure: the table's header and hairlines, alignment,
     /// the open disclosure, footnotes, the image chip, and the fences' headers.
-    @Test func proseRichParts() async throws {
+    func proseRichParts() async throws {
         let text = """
         | Left | Center | Right |
         |:--|:-:|--:|

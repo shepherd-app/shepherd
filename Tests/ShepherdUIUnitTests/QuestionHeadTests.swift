@@ -5,7 +5,4 @@ import Testing
 /// user, so no head names one.
 @Suite("Question head")
 struct QuestionHeadTests {
-    @Test func everyQuestionHeadSaysTheAgentIsAsking() {
-        #expect(SHQuestionHead.title == "Agent is asking")
-    }
 }

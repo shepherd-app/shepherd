@@ -83,26 +83,26 @@ struct FleetPairAnywherePreviewTests {
 
     // MARK: Add a Mac (the board's `way`: none, link, ssh)
 
-    @Test func addAMacWithNothingFoundNearbyOffersTheOtherWays() async throws {
+    func addAMacWithNothingFoundNearbyOffersTheOtherWays() async throws {
         try await Preview.renderMatrix("fleet-pair-ways-none", size: CGSize(width: 640, height: 900)) {
             Self.sheet(Self.macBook())
         }
     }
 
-    @Test func addAMacWithALinkOpened() async throws {
+    func addAMacWithALinkOpened() async throws {
         try await Preview.renderMatrix("fleet-pair-ways-link", size: CGSize(width: 640, height: 900)) {
             Self.sheet(Self.openedLink().model, code: Self.openedLink().code)
         }
     }
 
-    @Test func addAMacFoundOverSSHAwaitingItsCode() async throws {
+    func addAMacFoundOverSSHAwaitingItsCode() async throws {
         let state = await Self.found()
         try await Preview.renderMatrix("fleet-pair-ways-ssh", size: CGSize(width: 640, height: 900)) {
             Self.sheet(Self.sshModel(state), code: "482")
         }
     }
 
-    @Test func addAMacWhenSSHFailsAndWhenALinkCannotBeUsed() async throws {
+    func addAMacWhenSSHFailsAndWhenALinkCannotBeUsed() async throws {
         try await Preview.render("fleet-pair-ways-failed", size: CGSize(width: 640, height: 900)) {
             Self.sheet(Self.failedModel())
         }
@@ -110,13 +110,13 @@ struct FleetPairAnywherePreviewTests {
 
     // MARK: Join a fleet
 
-    @Test func joinAFleetOffersALinkAndTheRoutes() async throws {
+    func joinAFleetOffersALinkAndTheRoutes() async throws {
         try await Preview.renderMatrix("fleet-join-link", size: CGSize(width: 640, height: 640)) {
             FleetJoinView(model: Self.mini()) {}.padding(SH.Space.xxl).frame(width: 640, height: 640).background(Color.sh.scrim)
         }
     }
 
-    @Test func addADeviceOffersALinkToo() async throws {
+    func addADeviceOffersALinkToo() async throws {
         try await Preview.render("fleet-add-device-link", size: CGSize(width: 640, height: 820)) {
             FleetDeviceSheet(model: Self.miniAddingADevice()) {}.padding(SH.Space.xxl).frame(width: 640, height: 820).background(Color.sh.scrim)
         }

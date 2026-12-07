@@ -30,7 +30,7 @@ struct NewThreadBoardPreviewTests {
         return (vm, payments)
     }
 
-    @Test func anotherProjectPickedWithItsPlaceMenu() async throws {
+    func anotherProjectPickedWithItsPlaceMenu() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let (vm, _) = try await Self.page(workspace)
@@ -39,7 +39,7 @@ struct NewThreadBoardPreviewTests {
         }
     }
 
-    @Test func aNewWorktreeFromABase() async throws {
+    func aNewWorktreeFromABase() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let (vm, payments) = try await Self.page(workspace)

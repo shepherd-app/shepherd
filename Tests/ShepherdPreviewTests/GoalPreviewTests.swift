@@ -84,7 +84,7 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test func theObjectiveOnlyEditorShowsUnchangedAndChangedSaveStates() async throws {
+    func theObjectiveOnlyEditorShowsUnchangedAndChangedSaveStates() async throws {
         let goal = try Self.runtime().editorGoal
         try await Preview.renderMatrix("goal-edit", size: CGSize(width: 720, height: 440)) {
             VStack(alignment: .leading, spacing: SH.Space.l) {
@@ -184,7 +184,7 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test func sidebarGoalsKeepTheirNormalAccessories() async throws {
+    func sidebarGoalsKeepTheirNormalAccessories() async throws {
         let goals = try Self.runtime().goals
         try await Preview.render("goal-sidebar", size: CGSize(width: 320, height: 240)) {
             VStack(spacing: 0) {
@@ -216,7 +216,7 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test func aConversationWithoutAGoalShowsNoGoalChrome() async throws {
+    func aConversationWithoutAGoalShowsNoGoalChrome() async throws {
         var snapshot = Threads.question
         snapshot.goal = nil
         snapshot.dialogs = []
@@ -231,7 +231,7 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test func theGoalStaysVisibleWhileAQuestionReplacesTheComposer() async throws {
+    func theGoalStaysVisibleWhileAQuestionReplacesTheComposer() async throws {
         var snapshot = Threads.question
         snapshot.goal = try #require(Self.runtime().goals.first { $0.state == .needsYou })
         snapshot.supportedActions.append("goal")
@@ -275,7 +275,7 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test func aGoalSharesTheComposerDockWithSubagentsAndQueuedMessages() async throws {
+    func aGoalSharesTheComposerDockWithSubagentsAndQueuedMessages() async throws {
         var snapshot = Threads.subagents(Threads.liveRuns, running: true)
         snapshot.goal = try #require(Self.runtime().goals.first { $0.state == .working })
         snapshot.supportedActions.append("goal")

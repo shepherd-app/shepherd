@@ -38,7 +38,7 @@ struct SettingsBoardPreviewTests {
     }
 
     /// Spaces (SettingsSpaces): the list, and one space open (SettingsSpace).
-    @Test func spaces() async throws {
+    func spaces() async throws {
         let world = try await ProjectsPreviewWorld()
         defer { world.stop() }
         world.vm.settingsSection = .projects
@@ -46,7 +46,7 @@ struct SettingsBoardPreviewTests {
         try await Preview.render("board-spaces", size: size) { SettingsView(vm: world.vm) }
     }
 
-    @Test func spaceOpen() async throws {
+    func spaceOpen() async throws {
         let world = try await ProjectsPreviewWorld(detail: true)
         defer { world.stop() }
         world.vm.settingsSection = .projects
@@ -90,7 +90,7 @@ struct SettingsBoardPreviewTests {
     }
 
     /// Instructions ▸ AGENTS.md with an unsaved edit (SettingsInstructionsEdit).
-    @Test func instructionsEdit() async throws {
+    func instructionsEdit() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let text = """
@@ -129,7 +129,7 @@ struct SettingsBoardPreviewTests {
     }
 
     /// Tools ▸ linear open (SettingsToolsServer), at its board's 680pt window.
-    @Test func toolsServer() async throws {
+    func toolsServer() async throws {
         let store = try await MCPPreviewFixtures.boardStore()
         let workspace = try PreviewWorkspace(mcp: store)
         defer { workspace.stop() }

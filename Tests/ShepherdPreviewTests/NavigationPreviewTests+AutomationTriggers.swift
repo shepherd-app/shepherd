@@ -131,7 +131,7 @@ extension PreviewTests {
     }
 
     /// Edit pr-loop: the GitHub trigger, who can trigger (widened to contributors, with its warning), and limits.
-    @Test func automationEditorGitHub() async throws {
+    func automationEditorGitHub() async throws {
         let fixture = try await triggerWorkspace()
         defer { fixture.workspace.stop() }
         let vm = fixture.workspace.vm

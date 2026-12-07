@@ -19,7 +19,7 @@ struct SettingsSheetBoardPreviewTests {
         sheet.frame(width: width, height: height, alignment: .top).background(Color.sh.bgWindow)
     }
 
-    @Test func fleetAddMac() async throws {
+    func fleetAddMac() async throws {
         let found = [FoundMac(id: "mini", name: "mini", version: "0.236.4", idHash: nil, address: "mini.local · 192.168.1.24", port: 7434),
                      FoundMac(id: "studio", name: "studio", version: "0.236.2", idHash: nil, address: "studio.local · 192.168.1.31", port: 7434)]
         let model = FleetPairAnywherePreviewTests.macBook(browse: found)
@@ -29,7 +29,7 @@ struct SettingsSheetBoardPreviewTests {
         }
     }
 
-    @Test func fleetAddMacOverSSH() async throws {
+    func fleetAddMacOverSSH() async throws {
         let state = await FleetPairAnywherePreviewTests.found(typed: "bailey@studio.tail0c2e.ts.net")
         let model = FleetPairAnywherePreviewTests.sshModel(state)
         model.sshTarget = "bailey@studio.tail0c2e.ts.net"
@@ -40,7 +40,7 @@ struct SettingsSheetBoardPreviewTests {
         }
     }
 
-    @Test func fleetAddDevice() async throws {
+    func fleetAddDevice() async throws {
         let model = FleetPairAnywherePreviewTests.miniAddingADevice()
         model.deviceCode = .init(code: "482913", expiresAt: Date().addingTimeInterval(4 * 60 + 12))
         let width = AppLayout.fleetJoinWidth
@@ -49,7 +49,7 @@ struct SettingsSheetBoardPreviewTests {
         }
     }
 
-    @Test func fleetDeviceAdded() async throws {
+    func fleetDeviceAdded() async throws {
         let model = FleetPairAnywherePreviewTests.miniAddingADevice()
         model.deviceCodeEnd = .added("Bailey’s iPhone")
         let width = AppLayout.fleetJoinWidth
@@ -59,7 +59,7 @@ struct SettingsSheetBoardPreviewTests {
     }
 
     /// Settings ▸ Fleet in the board's state (SettingsFleet): three Macs, two devices, a synced line.
-    @Test func fleetPage() async throws {
+    func fleetPage() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -86,7 +86,7 @@ struct SettingsSheetBoardPreviewTests {
     }
 
     /// Ignored files · Per space… (SettingsFleetIgnored).
-    @Test func fleetIgnored() async throws {
+    func fleetIgnored() async throws {
         let space = FleetExcludeSpace(id: SpaceID(), name: "payments-api",
                                       excludes: FleetSnapshotExcludes(excluded: ["packages/web/dist", "coverage"], included: [".build"]))
         let width = AppLayout.fleetExcludesWidth

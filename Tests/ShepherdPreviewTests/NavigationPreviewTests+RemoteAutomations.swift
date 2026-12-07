@@ -98,7 +98,7 @@ extension PreviewTests {
 
     /// A host's threads in Recents beside This Mac's, each wearing the host's name, its
     /// automation runs with their bolt.
-    @Test func sidebarRemoteThreads() async throws {
+    func sidebarRemoteThreads() async throws {
         let workspace = try PreviewWorkspace()
         let host = try await AutomationHostFixture()
         defer { workspace.stop(); host.server.stop() }
@@ -131,7 +131,7 @@ extension PreviewTests {
 
     /// A remote agent's pane while its host is away: "orbit reconnecting", when it was last
     /// seen, and Retry now (SHStatus › A host reconnecting).
-    @Test func remoteAgentHostReconnecting() async throws {
+    func remoteAgentHostReconnecting() async throws {
         let seen = Date().addingTimeInterval(-3 * 3_600 - 60)
         try await Preview.render("remote-host-reconnecting", size: CGSize(width: 900, height: 140)) {
             HostAwayBanner(name: "orbit", lastSeen: seen) {}
@@ -141,7 +141,7 @@ extension PreviewTests {
     }
 
     /// The same pane when the host is the app's own background service, gone past its grace.
-    @Test func thisMacHostNotAnswering() async throws {
+    func thisMacHostNotAnswering() async throws {
         let seen = Date().addingTimeInterval(-12)
         try await Preview.render("this-mac-host-not-answering", size: CGSize(width: 900, height: 140)) {
             HostAwayBanner(name: "This Mac", lastSeen: seen, thisMac: true) {}

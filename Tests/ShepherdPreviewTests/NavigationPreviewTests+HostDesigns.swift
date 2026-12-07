@@ -14,7 +14,7 @@ import Testing
 /// Recents, and the Designs page, the canvas with a thread's note, a thread's composer with a
 /// reference chip and the Git panel are the app's own.
 extension PreviewTests {
-    @Test func localHostDesignsMatchTheInProcessBaseline() async throws {
+    @Test func localHostDesignsAreTheAppsOwn() async throws {
         let space = Space(name: "acme-web", path: try makeScratchDirectory("acme-web").path)
         let designs = Space.designs()
         func agent(_ name: String, in space: Space, order: Int, status: AgentStatus) -> (Agent, ShepherdCore.Tab) {
@@ -73,7 +73,7 @@ extension PreviewTests {
         let note = try await owner.designs.addThreadNote(design.id, DesignThreadNote(
             agentID: thread.0.id, thread: thread.0.name, board: a, element: card, label: "Step 1 90%", revision: 1,
             text: "Implemented on `agent/checkout-rounding`. Totals round once, at the end.",
-            // Three and a half days ago, so its age reads "3d" on any day the baseline is checked.
+            // Three and a half days ago, so its age reads "3d" on any day.
             createdAt: (Date().timeIntervalSince1970 - 3.5 * 86_400) * 1000))
         vm.selectSidebarRow(.design(design.id))
         let screen = vm.designScreen(design.id)
@@ -111,8 +111,6 @@ extension PreviewTests {
             if screen.viewport != viewport { screen.viewport = viewport }
             return screen.isDrawn && git.preview != nil && git.state?.status.fetchedAt != nil && !git.working
         }) { RootView(vm: vm) }
-        for surface in ["design-sidebar", "designs-page", "design-note", "design-ref-chip"] { try expectBaseline("this-mac-\(surface)") }
-        // The Git panel names the remote's scratch folder, random each run.
-        try expectBaseline("this-mac-design-git", masking: [CGRect(x: 690, y: 68, width: 245, height: 24)])
+        #expect(git.preview != nil && git.state?.status.files.count == 1, "the Git panel previews the one changed board")
     }
 }

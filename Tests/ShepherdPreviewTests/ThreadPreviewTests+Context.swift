@@ -32,7 +32,7 @@ extension ThreadPreviewTests {
 
     /// ContextDetails: the Main thread with the ring's details open above it (the split, the
     /// three largest items, the footnote, Compact now…).
-    @Test func contextDetails() async throws {
+    func contextDetails() async throws {
         let fixture = ThreadFixture(Self.withContext(ActivityThreads.idle, Self.context(tokens: 42_000)))
         defer { fixture.store.stop() }
         try await Preview.render("thread-context-details", size: CGSize(width: 1180, height: 900),
@@ -96,7 +96,7 @@ extension ThreadPreviewTests {
     }
 
     /// ContextFull: past 85% the details lead with the problem and a field for what to keep.
-    @Test func contextAlmostFull() async throws {
+    func contextAlmostFull() async throws {
         let split = NativeContextSplit(system: 6_800, instructions: 1_400, messages: 31_600, toolResults: 138_200, instructionFiles: ["AGENTS.md"])
         let fixture = ThreadFixture(Self.withContext(ActivityThreads.idle, Self.context(tokens: 178_000, split: split)))
         defer { fixture.store.stop() }
@@ -108,7 +108,7 @@ extension ThreadPreviewTests {
 
     /// ContextCompacted: an automatic compaction where it happened, what the agent kept opened
     /// in place, the reply going on below it, and the ring dashed until the agent's next reply.
-    @Test func contextCompacted() async throws {
+    func contextCompacted() async throws {
         let t = ActivityThreads.now - 60_000
         var messages = ActivityThreads.idleMessages
         messages.append(ActivityThreads.user("u2", "Looks good. Commit it and push the branch.", at: t))
@@ -154,7 +154,7 @@ extension ThreadPreviewTests {
 
     /// ContextIdeas › The ring and Click for details: every ring state in its button, and the
     /// details' other variants (simple, compacting, just compacted, nothing yet).
-    @Test func contextComponents() async throws {
+    func contextComponents() async throws {
         let rings: [(String, SHContextRingState)] = [
             ("empty", .empty), ("21%", .fill(0.21, .calm)), ("68%", .fill(0.68, .warning)), ("89%", .fill(0.89, .critical)),
             ("compacting", .compacting), ("after compaction", .estimated),
@@ -200,7 +200,7 @@ extension ThreadPreviewTests {
     /// iPad and iPhone: a tap on the ring opens the details as a sheet, as wide as the sheet, with
     /// touch-sized rows and buttons ("tap to find in thread"); and the compaction lines at a
     /// phone's width, where the rules go and Show summary moves under the words.
-    @Test func contextTouch() async throws {
+    func contextTouch() async throws {
         func part(_ label: String, _ tokens: Int) -> NativeContextPart { NativeContextPart(label: label, tokens: tokens) }
         let parts = NativeContextSplit(
             system: 6_800, instructions: 3_000, messages: 9_100, toolResults: 24_800, instructionFiles: ["AGENTS.md"], toolCalls: 3_100,
@@ -239,7 +239,7 @@ extension ThreadPreviewTests {
     }
 
     /// ContextIdeas › In the thread: every compaction line, and what the agent kept.
-    @Test func compactionLines() async throws {
+    func compactionLines() async throws {
         let rows = [
             NativeCompaction(phase: .running, reason: .threshold, tokensBefore: 184_000),
             NativeCompaction(phase: .done, reason: .threshold, tokensBefore: 184_000, tokensAfter: 23_000, summary: "## Goal\nx"),
