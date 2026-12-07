@@ -307,6 +307,46 @@ struct ProjectCoordinationTests {
         #expect(await host.server.listSessions().isEmpty)
     }
 
+    /// "Any connected host": the coordinator's read lists each Mac the owner's app reaches, by the exact reference placement admits,
+    /// and an assignment to one of its Spaces is admitted and placed on that host. Under "this Mac only" neither happens.
+    @Test func anyConnectedHostIsListedForTheCoordinatorAndPlacesWorkThere() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let server = rig.host.server
+        let project = try await rig.create()
+        let coordinator = try #require(try await rig.perform(project.id, .message(operationID: UUID(), text: "hello")).coordinatorAgentID)
+        try await eventually("coordinator installed") { rig.agents.current[coordinator] != nil }
+        let studio = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
+        let remoteSpace = Space(name: "acme-web", path: "/Users/dev/acme-web", repoKey: "github.com/acme/web")
+        let placed = Locked<[ProjectHostReference]>([])
+        server.onProjectDefaultModel = { "provider/model" }
+        server.onProjectPlacement = { host, request, done in
+            if case .execute = request { placed.withValue { $0.append(host) } }
+            done(.failure(WireError("No executor in this test")))
+        }
+        // What this Mac's app reports it reaches (`projectExecutors`).
+        try await server.enqueue { server.applyProjectExecutors(.hosts([.init(reference: studio, name: "studio", spaces: [remoteSpace])])) }
+        let client = try ExtensionClient(path: rig.host.socketPath)
+        func listed(_ id: Int) throws -> [ProjectHostOption] {
+            try client.send(.projectRuntime(id: id, agentID: coordinator, projectID: project.id, expectedRevision: 0, request: .read))
+            guard case .projectRuntime(id, _, _, _, let hosts) = try client.readReply() else { throw WireError("Project read missing") }
+            return hosts
+        }
+        let assign = ProjectRuntimeRequest.assign(operationID: UUID(), spaceID: remoteSpace.id, title: "Remote", prompt: "work", host: studio)
+
+        #expect(try listed(91).isEmpty, "this Mac only lists no other host")
+        await #expect(throws: LogicalProjectsError.self) {
+            try await server.projectTool(agentID: coordinator, projectID: project.id, expectedRevision: 0, request: assign)
+        }
+        #expect(server.state.projects.first?.linkedSpaces.contains { $0.destination == studio } == false, "a refused assignment links nothing")
+
+        _ = try await server.updateRuntimeProject(project.id) { $0.settings.hostPolicy = .anyConnected }
+        #expect(try listed(92) == [.init(reference: studio, name: "studio", spaces: [remoteSpace])])
+        let assigned = try await server.projectTool(agentID: coordinator, projectID: project.id, expectedRevision: 0, request: assign)
+        #expect(assigned.tasks.contains { $0.destination == studio && $0.spaceID == remoteSpace.id })
+        #expect(assigned.linkedSpaces.contains { $0.destination == studio && $0.spaceID == remoteSpace.id && $0.provenance == .project })
+        try await eventually("placed on the exact host") { placed.current == [studio] }
+    }
+
     @Test func coordinatorDiscoversAndLinksSpacesWithoutApprovalOrQueuedMessages() async throws {
         let rig = try Rig(); defer { rig.stop() }
         let project = try await rig.create()
@@ -319,7 +359,7 @@ struct ProjectCoordinationTests {
         try await rig.host.server.addSpace(existing)
         let client = try ExtensionClient(path: rig.host.socketPath)
         try client.send(.projectRuntime(id: 90, agentID: coordinator, projectID: project.id, expectedRevision: 0, request: .read))
-        guard case .projectRuntime(90, _, let spaces, _) = try client.readReply() else { throw WireError("Space listing missing") }
+        guard case .projectRuntime(90, _, let spaces, _, _) = try client.readReply() else { throw WireError("Space listing missing") }
         #expect(spaces.contains { $0.id == existing.id })
         #expect(!spaces.contains { $0.hidden })
         let before = try #require(rig.host.server.state.projects.first)

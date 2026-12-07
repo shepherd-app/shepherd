@@ -6196,7 +6196,11 @@ public final class SessionServer: @unchecked Sendable {
                         let spaces = self.store.state.spaces.filter { space in !space.hidden && (discovery || project.linkedSpaces.contains { $0.spaceID == space.id && $0.destination == .local }) }
                         // Only the coordinator chooses a task's model, so only its replies carry the owner's model list.
                         let models = project.coordinatorAgentID == agentID ? self.modelListing().models : []
-                        self.reply(.projectRuntime(id: id, project: project, spaces: spaces, models: models), to: client, revocation: { [weak self] in
+                        // The other Macs it may place work on, as the owner's app reaches them now: their exact references and Spaces
+                        // are what assign admits, so the coordinator copies them and never infers a host or maps a path.
+                        let hosts = discovery ? self.appExecutors.filter { $0.reference != .local
+                            && (project.settings.hostPolicy == .anyConnected || project.settings.allowedHosts.contains($0.reference)) } : []
+                        self.reply(.projectRuntime(id: id, project: project, spaces: spaces, models: models, hosts: hosts), to: client, revocation: { [weak self] in
                                 guard let self else { return .error(id: id, code: "project_forbidden", message: "Project owner is unavailable.") }
                                 do { _ = try self.validateProjectToolResponse(project, request: request, grant: responseGrant); return nil }
                                 catch { return .error(id: id, code: (error as? LogicalProjectsError)?.code ?? "project_failed", message: String(describing: error)) }
@@ -7564,7 +7568,7 @@ public final class SessionServer: @unchecked Sendable {
     private func replyID(_ message: ExtensionReply) -> Int {
         switch message {
         case .parentInput, .drainingForUpdate, .stopManagedBash: return 0
-        case .projectPublish(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
+        case .projectPublish(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
              .error(let id, _, _),
              .panes(let id, _),
              .paneOpened(let id, _),

@@ -109,7 +109,7 @@ struct ProjectTaskLifecycleTests {
         #expect(replay.operationReceipt?.operationID == follow.operationID)
         _ = try await remote.projectRuntime(.action(projectID: project.id, expectedRevision: 1, request: follow))
         try extensionClient.send(.projectRuntime(id: 72, agentID: coordinator, projectID: project.id, expectedRevision: 1, request: follow))
-        guard case .projectRuntime(72, let toolReplay, _, _) = try extensionClient.readReply() else { throw WireError("Expected accepted tool operation replay") }
+        guard case .projectRuntime(72, let toolReplay, _, _, _) = try extensionClient.readReply() else { throw WireError("Expected accepted tool operation replay") }
         #expect(toolReplay.operationReceipt?.operationID == follow.operationID)
         let routed = try await server.projectRuntime(project.id, expectedRevision: before.revision, request: .worker(taskID: original.id))
         #expect(routed.tasks.first?.phase == .resolved && routed.tasks.first?.workerSessionID == original.workerSessionID)
