@@ -27,13 +27,17 @@ public enum NativeRowHeight {
     static let rowBase = 36
 
     public static func row(_ row: NativeThreadRow) -> Int {
-        rowBase + (row.presentation.map(presentation) ?? userWords(row.turn))
+        rowBase + (row.presentation.map { presentation($0, live: row.live) } ?? userWords(row.turn))
     }
 
     static func row(presentation height: Int) -> Int { rowBase + height }
 
-    public static func presentation(_ presentation: NativeTurnPresentation) -> Int {
-        presentation.items.reduce(0) { $0 + item($1) }
+    /// A finished turn draws its work folded (`NativeTurnPresentation.workFold`): the "Worked for" line stands for what it hides.
+    public static func presentation(_ presentation: NativeTurnPresentation, live: Bool) -> Int {
+        let fold = presentation.workFold(live: live)
+        return presentation.items.reduce(fold == nil ? 0 : line) { sum, next in
+            fold?.hidden.contains(next.id) == true ? sum : sum + item(next)
+        }
     }
 
     static func item(_ item: NativeTurnPresentation.Item) -> Int {

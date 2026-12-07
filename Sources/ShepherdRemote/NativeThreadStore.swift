@@ -1020,7 +1020,7 @@ public final class NativeThreadStore {
                 for key in (proseKeysByTurn[turn.id] ?? []).subtracting(used) { invalidateParse(key) }
                 proseKeysByTurn[turn.id] = used
                 presentationCost = NativeMountedCost.presentation(presentation)
-                presentationHeight = NativeRowHeight.presentation(presentation)
+                presentationHeight = NativeRowHeight.presentation(presentation, live: isLive)
                 rowCostComputations += 1
                 presentationCache[turn.id] = (key, presentation, presentationCost, presentationHeight)
             }

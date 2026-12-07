@@ -119,6 +119,8 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     let thread: AgentRef
     let presentation: NativeTurnPresentation
     let live: Bool
+    /// The turn's row: whose "Worked for" fold the reader opened (`ComposerPresentation.openWork`).
+    var turnID = ""
     /// How many subagents the turn started (the footer's "3 subagents").
     var subagents = 0
     /// Timestamp (ms) of the user message that opened this turn: the footer's time and duration.
@@ -139,7 +141,7 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     private var expansion: ComposerPresentation { navigator.composerPresentation.state(for: thread) }
 
     static func == (lhs: AgentTurnView, rhs: AgentTurnView) -> Bool {
-        lhs.thread == rhs.thread && lhs.presentation == rhs.presentation && lhs.live == rhs.live
+        lhs.thread == rhs.thread && lhs.presentation == rhs.presentation && lhs.live == rhs.live && lhs.turnID == rhs.turnID
             && lhs.subagents == rhs.subagents && lhs.startedAt == rhs.startedAt && lhs.thinking == rhs.thinking
             && lhs.wait == rhs.wait && lhs.changes == rhs.changes && lhs.changesBusy == rhs.changesBusy && lhs.proposals == rhs.proposals
             && (lhs.actions.undo == nil) == (rhs.actions.undo == nil)
@@ -150,9 +152,18 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     }
 
     var body: some View {
+        let fold = presentation.workFold(live: live)
+        let open = expansion.openWork.contains(turnID)
         VStack(alignment: .leading, spacing: MobileLayout.turnItemSpacing) {
+            if fold != nil {
+                SHWorkedFor(nativeWorkedForText(startedAt: startedAt, endedAt: presentation.endedAt),
+                            spokenTitle: nativeWorkedForSpokenText(startedAt: startedAt, endedAt: presentation.endedAt),
+                            isExpanded: Binding(get: { open }, set: { _ in
+                                if expansion.openWork.remove(turnID) == nil { expansion.openWork.insert(turnID) }
+                            }))
+            }
             ForEach(presentation.items) { item in
-                itemView(item)
+                if open || fold?.hidden.contains(item.id) != true { itemView(item) }
             }
             if proposals != nil, !live { proposalsView() }
             if thinking { LiveWaitLine(wait: wait) }
@@ -245,11 +256,13 @@ struct AgentTurnView<Proposals: View>: View, Equatable {
     }
 
     /// Copy and Retry, then "2:44 PM · 3m 12s · 6 tool calls", and "3 subagents" as a link.
+    /// A folded turn's footer is its time alone: "Worked for" already says how long, and its line opens to the calls.
     private var footer: some View {
         let runs = subagents
-        let meta = [nativeTurnTimeText(startedAt: startedAt, endedAt: presentation.endedAt),
-                    presentation.toolCalls > 0 ? nativeCount(presentation.toolCalls, "tool call") : nil]
-            .compactMap { $0 }.joined(separator: " · ")
+        let meta = presentation.workFold(live: live) != nil ? startedAt.map { nativeClockText($0) } ?? ""
+            : [nativeTurnTimeText(startedAt: startedAt, endedAt: presentation.endedAt),
+               presentation.toolCalls > 0 ? nativeCount(presentation.toolCalls, "tool call") : nil]
+                .compactMap { $0 }.joined(separator: " · ")
         return SHTurnFooter(
             meta: meta,
             link: runs == 0 || actions.subagents == nil ? nil : nativeCount(runs, "subagent"),

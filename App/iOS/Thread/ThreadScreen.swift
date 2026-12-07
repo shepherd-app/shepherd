@@ -684,7 +684,7 @@ struct ThreadTranscript: View {
         } else if let presentation = row.presentation {
             // The card stands in for its call only where a canvas can apply it (iPadDesign).
             let proposals = designChat && markupCanvas != nil ? row.markupProposals : nil
-            AgentTurnView(thread: ref, presentation: presentation, live: row.live,
+            AgentTurnView(thread: ref, presentation: presentation, live: row.live, turnID: row.id,
                           subagents: store.placements[row.id]?.all.count ?? 0,
                           startedAt: row.startedAt, thinking: thinking, wait: thinking ? store.liveWait : NativeLiveWait(),
                           changes: row.changes,

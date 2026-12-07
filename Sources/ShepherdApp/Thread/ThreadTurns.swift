@@ -283,6 +283,8 @@ struct AgentTurn: View, Equatable {
     /// The dispatches this thread sent, drawn where their `fleet_dispatch` calls are (FleetDispatch).
     @Environment(\.fleetThread) private var fleet
     @State private var openThinking: Set<String> = []
+    /// The reader opened the turn's "Worked for" fold. Never saved: a finished turn starts folded.
+    @State private var workOpen = false
     @State private var shown = TurnShown()
     @State private var hover: MessageHover
 
@@ -291,7 +293,7 @@ struct AgentTurn: View, Equatable {
          subagentActions: SubagentActions? = nil, startedAt: Double? = nil, retry: (() -> Void)? = nil, review: ((String) -> Void)? = nil,
          recordedTurn: ChangesTurn? = nil, turnActions: TurnChangesActions? = nil,
          thinking: Bool = false, wait: NativeLiveWait = NativeLiveWait(), arriving: Bool = false, settled: Bool = true, footer: Bool = true,
-         cards: [ProjectActionResolver.Card?] = [], hover: MessageHover? = nil, openThinking: Set<String> = []) {
+         cards: [ProjectActionResolver.Card?] = [], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false) {
         self.presentation = presentation
         self.live = live
         self.subagents = subagents
@@ -309,6 +311,7 @@ struct AgentTurn: View, Equatable {
         self.cards = cards
         _hover = State(initialValue: hover ?? MessageHover())
         _openThinking = State(initialValue: openThinking)
+        _workOpen = State(initialValue: workOpen)
     }
 
     /// A transcript with no store behind it (the subagent inspector): the presentation is
@@ -336,20 +339,32 @@ struct AgentTurn: View, Equatable {
         let entering = (shown.appeared || arriving) && settled
         // Found once per render, not once per activity item (a walk of every call).
         let planCallID = planCallID
+        let fold = workFold
         VStack(alignment: .leading, spacing: projectCards != nil || workerStyle != nil ? SHLeadMetrics.turnGap : AppLayout.turnItemSpacing) {
+            if fold != nil {
+                SHWorkedFor(nativeWorkedForText(startedAt: startedAt, endedAt: presentation.endedAt),
+                            spokenTitle: nativeWorkedForSpokenText(startedAt: startedAt, endedAt: presentation.endedAt),
+                            isExpanded: $workOpen)
+            }
             ForEach(presentation.items) { item in
                 // Activity lines make their own entrances as they stream in. Live thinking
                 // carries on the thread's live line, so it never enters.
+                let folded = !workOpen && fold?.hidden.contains(item.id) == true
                 switch item {
                 case .activity(_, let bursts):
-                    let lines = ActivityLinesView(bursts: bursts, review: review, entering: entering, cards: projectCards, planCallID: planCallID)
-                    if !lines.drawsNothing { lines.equatable() }
+                    if !folded {
+                        let lines = ActivityLinesView(bursts: bursts, review: review, entering: entering, cards: projectCards, planCallID: planCallID)
+                        if !lines.drawsNothing { lines.equatable() }
+                    }
                     if let fleet {
-                        // The cards of the dispatches the burst's `fleet_dispatch` calls made.
+                        // The cards of the dispatches the burst's `fleet_dispatch` calls made: work sent to another Mac stays in
+                        // sight under a closed fold, as the subagent record does.
                         ForEach(bursts.flatMap(\.calls).filter { $0.name == "fleet_dispatch" }.compactMap { fleet.card(forToolCall: $0.toolCallID) }) { card in
                             FleetDispatchCardView(card: card, actions: fleet.actions, compactRows: true).equatable()
                         }
                     }
+                case _ where folded:
+                    EmptyView()
                 case .thinking(_, _, _, _, true, _):
                     itemView(item, planCallID: planCallID)
                 default:
@@ -373,6 +388,13 @@ struct AgentTurn: View, Equatable {
         .messageHover(hover)
         .accessibilityElement(children: .contain)
         .onAppear { shown.appeared = true }
+    }
+
+    /// The finished turn's work as it folds under "Worked for" (WorkedFor boards). A Project's threads and an answer inside a
+    /// design comment's card draw their own boards, which show every step.
+    private var workFold: NativeWorkFold? {
+        guard footer, projectCards == nil, workerStyle == nil else { return nil }
+        return presentation.workFold(live: live)
     }
 
     /// "Waiting for response" and its clock, or in a Project thread its typed status line (ProjectRunStatus).
@@ -475,10 +497,12 @@ struct AgentTurn: View, Equatable {
 
     /// Copy and retry, then "2:44 PM · 3m 12s · 23 tool calls" and "3 subagents" as a link to
     /// the first run.
+    /// A folded turn's footer is its time alone: "Worked for" already says how long, and its line opens to the calls.
     private var turnFooter: some View {
-        let meta = [nativeTurnTimeText(startedAt: startedAt, endedAt: presentation.endedAt),
-                    presentation.toolCalls > 0 ? nativeCount(presentation.toolCalls, "tool call") : nil]
-            .compactMap { $0 }.joined(separator: " · ")
+        let meta = workFold != nil ? startedAt.map { nativeClockText($0) } ?? ""
+            : [nativeTurnTimeText(startedAt: startedAt, endedAt: presentation.endedAt),
+               presentation.toolCalls > 0 ? nativeCount(presentation.toolCalls, "tool call") : nil]
+                .compactMap { $0 }.joined(separator: " · ")
         return TurnFooter(
             hover: hover,
             meta: meta,
