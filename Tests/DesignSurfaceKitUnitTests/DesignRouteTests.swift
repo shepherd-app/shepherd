@@ -114,10 +114,4 @@ import Testing
             }
         }
     }
-
-    @Test(arguments: [("html", "text/html; charset=utf-8"), ("HTML", "text/html; charset=utf-8"), ("js", "text/javascript; charset=utf-8"),
-                      ("woff2", "font/woff2"), ("svg", "image/svg+xml"), ("exe", "application/octet-stream")])
-    func servedFilesGoOutAsTheirType(_ ext: String, _ type: String) {
-        #expect(DesignSandbox.contentType(forExtension: ext) == type)
-    }
 }

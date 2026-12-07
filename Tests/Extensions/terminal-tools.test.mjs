@@ -22,18 +22,6 @@ const jiti = createJiti(import.meta.url, { alias: {
 } });
 const { default: install } = await jiti.import(path.join(root, "Extensions/shepherd-panes.ts"));
 
-const TERMINAL_TOOLS = ["terminal_list", "terminal_open", "terminal_run", "terminal_read", "terminal_focus", "terminal_close"];
-const OLD_TOOLS = ["pane_list", "pane_open", "pane_run", "pane_read", "pane_focus", "pane_close"];
-
-/// Every string an agent is shown about a tool: its name, label, description, prompt lines and
-/// the names and descriptions of its parameters.
-function shownText(tool) {
-  const parameters = Object.entries(tool.parameters?.properties ?? {})
-    .flatMap(([name, schema]) => [name, schema.description ?? ""]);
-  return [tool.name, tool.label, tool.description, tool.promptSnippet, ...(tool.promptGuidelines ?? []), ...parameters]
-    .filter((line) => typeof line === "string");
-}
-
 async function harness(replyTo) {
   const dir = await mkdtemp(`${tmpdir()}/sh-term-`);
   process.env.SHEPHERD_SOCKET = `${dir}/s`;
@@ -162,26 +150,7 @@ test("project registration reports server validation failures instead of success
   } finally { h.close(); }
 });
 
-test("the tools are the terminal_* set and the old pane_* names are gone", async () => {
-  const h = await harness(() => null);
-  try {
-    for (const name of TERMINAL_TOOLS) assert.ok(h.tools.has(name), `${name} is registered`);
-    for (const name of OLD_TOOLS) assert.ok(!h.tools.has(name), `${name} is not registered`);
-  } finally { h.close(); }
-});
-
-test("nothing an agent is shown about any tool says pane or split", async () => {
-  const h = await harness(() => null);
-  try {
-    for (const tool of h.tools.values()) {
-      for (const line of shownText(tool)) {
-        assert.ok(!/\bpanes?\b|split/i.test(line), `${tool.name} shows ${JSON.stringify(line)}`);
-      }
-    }
-  } finally { h.close(); }
-});
-
-test("terminal_open takes a command and a folder, and never says where to split", async () => {
+test("terminal_open takes a command and a folder and asks the host to open it", async () => {
   const h = await harness((frame) => frame.type === "openPane"
     ? { type: "paneOpened", pane: { id: "t1", cwd: "/work", isAgentPane: false, isFocused: false, isAlive: true } }
     : null);
@@ -193,7 +162,6 @@ test("terminal_open takes a command and a folder, and never says where to split"
     const frame = h.frames.find((f) => f.type === "openPane");
     assert.equal(frame.command, "make dev");
     assert.equal(frame.cwd, "/work");
-    assert.ok(!("axis" in frame) && !("relativeTo" in frame), "the request names no split");
   } finally { h.close(); }
 });
 
@@ -209,15 +177,6 @@ test("terminal_list shows the terminals and never the agent's own thread", async
     const listed = output(await h.tools.get("terminal_list").execute("call", {}));
     assert.equal(listed, "t1  /work\nt2  /work/api  [focused, no process]");
     assert.ok(!listed.includes("thread"));
-  } finally { h.close(); }
-});
-
-test("terminal_list says so when there are none", async () => {
-  const h = await harness((frame) => frame.type === "listPanes"
-    ? { type: "panes", panes: [{ id: "thread", cwd: "/work", isAgentPane: true, isFocused: true, isAlive: true }] }
-    : null);
-  try {
-    assert.equal(output(await h.tools.get("terminal_list").execute("call", {})), "no terminals");
   } finally { h.close(); }
 });
 

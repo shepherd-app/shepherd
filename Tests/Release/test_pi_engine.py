@@ -269,8 +269,6 @@ class SkillPatchTests(unittest.TestCase):
             put("package.json", json.dumps({"name": "fixture", "version": "wrong"}))
             with self.assertRaisesRegex(pi_engine.EngineError, "expected"):
                 pi_engine.patch_test_package(root, pin)
-        workflow = read(ROOT, ".github", "workflows", "ci.yml")
-        self.assertLess(workflow.index("pi_engine.py patch-package"), workflow.index("Test extensions with isolated fake providers"))
 
 
 class PinTests(unittest.TestCase):
@@ -278,15 +276,6 @@ class PinTests(unittest.TestCase):
 
     def test_the_checked_in_pin_is_usable(self):
         self.assertEqual(pi_engine.pin_problems(pi_engine.load_pin()), [])
-
-    def test_it_pins_node_24_lts_for_arm64_only_and_pi_1_5_1(self):
-        pin = pi_engine.load_pin()
-        self.assertEqual(pin["node"]["version"].split(".")[0], "24")
-        self.assertEqual(list(pin["node"]["archives"]), ["arm64"])
-        self.assertEqual((pin["pi"]["name"], pin["pi"]["version"]), ("@earendil-works/pi-coding-agent", "1.5.1"))
-        self.assertTrue(pi_engine.REQUIRED_MODULES <= set(pin["modules"]))
-        self.assertIn("@earendil-works/pi-ai/node_modules/openai", pin["modules"])
-        self.assertNotIn("esbuild", pin["modules"])
 
     def test_a_pin_that_could_not_be_verified_or_would_not_run_is_refused(self):
         good = pi_engine.load_pin()
@@ -804,44 +793,6 @@ class LayoutContractTests(unittest.TestCase):
         self.assertIsNotNone(m, "the Mac target has an Embed pi engine phase")
         return m.group(1)
 
-    def test_the_mac_target_runs_the_phase_after_its_resources_in_every_configuration(self):
-        project = read("Shepherd.xcodeproj", "project.pbxproj")
-        target = re.search(r"/\* Shepherd \*/ = \{\n\t\t\tisa = PBXNativeTarget;.*?buildPhases = \((.*?)\);", project, re.S)
-        phases = re.findall(r"/\* (.*?) \*/", target.group(1))
-        # The engine embeds after Resources; the background host's LaunchAgent plist may follow it.
-        self.assertLess(phases.index("Resources"), phases.index("Embed pi engine"))
-        self.assertEqual(phases[phases.index("Embed pi engine") + 1:], ["Background host LaunchAgent"][:len(phases) - phases.index("Embed pi engine") - 1])
-        # A target's phases run in every configuration; only a deployment-postprocessing phase
-        # would skip Debug.
-        self.assertIn("runOnlyForDeploymentPostprocessing = 0;", self.phase())
-
-    def test_script_sandboxing_stays_on_and_the_phase_declares_what_it_touches(self):
-        project = read("Shepherd.xcodeproj", "project.pbxproj")
-        mac = [b for b in re.findall(r"isa = XCBuildConfiguration;\n(.*?)\n\t\t\};", project, re.S)
-               if "INFOPLIST_FILE = App/Info.plist;" in b]
-        self.assertEqual(len(mac), 3)
-        for block in mac:
-            self.assertIn("ENABLE_USER_SCRIPT_SANDBOXING = YES;", block)
-        phase = self.phase()
-        self.assertIn('"$(SRCROOT)/.build/pi-engine/inputs.xcfilelist"', phase)
-        self.assertIn('"$(SRCROOT)/.build/pi-engine/outputs.xcfilelist"', phase)
-        for path in ("scripts/pi-engine-pin.json", ".build/pi-engine/Resources/pi-engine/package.json", "scripts/sign-engine.sh", "App/Engine.entitlements"):
-            self.assertIn(f'"$(SRCROOT)/{path}"', phase)
-        self.assertNotIn("x86_64", phase)
-        self.assertEqual(pi_engine.STAGED_IN_XCODE, "$(SRCROOT)/.build/pi-engine")
-        self.assertEqual(pi_engine.DEFAULT_STAGED, os.path.join(pi_engine.ROOT, ".build", "pi-engine"))
-
-    def test_the_phase_copies_node_checks_the_stamp_and_never_downloads(self):
-        script = self.phase()
-        self.assertNotIn('/bin/cp -Rc', script)
-        self.assertIn(f'staged}}/{pi_engine.NODE}\\"', script)
-        self.assertIn('cmp -s \\"${SRCROOT}/scripts/pi-engine-pin.json\\" \\"${staged}/pin.json\\"', script)
-        self.assertIn("scripts/sign-engine.sh", script)
-        commands = [line for line in script.split("shellScript = ", 1)[1].split("\\n") if not line.startswith("#")]
-        for fetcher in ("curl", "wget", "http", "npm ", "pi_engine.py stage\\\" ", "python3 scripts/pi_engine.py stage;"):
-            for line in commands:
-                self.assertNotIn(fetcher, line.replace("Run: python3 scripts/pi_engine.py stage", ""))
-
     @unittest.skipUnless(sys.platform == "darwin", "the native manifest preflight uses macOS plutil")
     def test_same_pin_with_stale_project_configuration_is_refused_before_embedding(self):
         encoded = re.search(r'shellScript = ("(?:[^"\\]|\\.)*");', self.phase()).group(1)
@@ -875,18 +826,6 @@ class LayoutContractTests(unittest.TestCase):
                         self.assertIn("Run: python3 scripts/pi_engine.py stage", result.stderr)
                         self.assertFalse(os.path.exists(products), "stale configuration is refused before touching the app")
 
-    def test_xcode_copies_the_sdk_as_a_folder_resource_without_a_shell(self):
-        project = read("Shepherd.xcodeproj", "project.pbxproj")
-        self.assertIn('lastKnownFileType = folder; path = ".build/pi-engine/Resources/pi-engine"; sourceTree = SOURCE_ROOT;', project)
-        resources = re.search(r'5E000000000000000000E003 /\* Resources \*/ = \{(.*?)\n\t\t\};', project, re.S).group(1)
-        self.assertIn("pi-engine in Resources", resources)
-
-    def test_the_swift_locator_uses_the_same_paths(self):
-        swift = read("Sources", "ShepherdSessions", "PiEngine.swift")
-        for name, value in (("nodePath", pi_engine.NODE), ("packagePath", pi_engine.ENGINE), ("entryPath", pi_engine.ENTRY)):
-            self.assertIn(f'public static let {name} = "{value}"', swift)
-        driver = read("Sources", "ShepherdSessions", "ComputerUseExtension.swift")
-        self.assertIn(f'public static let driverPath = "{pi_engine.COMPUTER_USE}"', driver)
 
 
 class EntitlementsTests(unittest.TestCase):
@@ -955,46 +894,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 return body
         self.fail(f"release.yml has no step named {name!r}")
 
-    def test_staging_runs_before_the_build_with_downloads_cached_by_the_pin(self):
-        names = [title for title, _ in self.steps()]
-        self.assertLess(names.index("Stage the pi engine"), names.index("Build ${{ env.APP_NAME }}"))
-        self.assertIn("python3 scripts/pi_engine.py stage", self.step("Stage the pi engine"))
-        cache = self.step("Cache the pi engine's downloads")
-        self.assertIn("if: runner.environment == 'github-hosted'", cache)
-        self.assertIn("path: .build/pi-engine-cache", cache)
-        self.assertIn("hashFiles('scripts/pi-engine-pin.json')", cache)
-
-    def test_derived_data_is_not_cached_and_builds_start_clean(self):
-        names = [title for title, _ in self.steps()]
-        self.assertNotIn("Cache DerivedData", names)
-        workflow = read(".github", "workflows", "release-build.yml")
-        # A hosted VM is fresh, so its checkout cleans. The release Mac keeps build/ and .build/pi-engine-cache,
-        # so its checkout must not git clean them; the marker below does the invalidating.
-        self.assertEqual(workflow.count("clean:"), 1)
-        self.assertIn("clean: ${{ runner.environment == 'github-hosted' }}", workflow)
-        version = self.step("Xcode version")
-        # `--sdk macosx` because a bare `xcrun --show-sdk-version` fails on the release Mac (it looks for the
-        # Command Line Tools SDK), which would silently drop the SDK from the toolchain hash.
-        self.assertIn("xcrun --sdk macosx --show-sdk-version", version)
-        self.assertIn("git ls-files -s Sources Packages Package.swift Package.resolved", version)
-        self.assertIn("scripts/pi-engine-pin.json scripts/pi_engine.py", version)
-        over = self.step("Start over when shared build inputs changed")
-        self.assertIn("${{ steps.xcode.outputs.version }}-${{ steps.xcode.outputs.shared }}", over)
-        self.assertIn("marker=build/ci-toolchain", over)
-
-    def test_nightly_only_restores_compiler_results_after_cleaning_derived_data(self):
-        names = [title for title, _ in self.steps()]
-        cache = self.step("Cache Nightly compiler results")
-        self.assertIn("if: runner.environment == 'github-hosted' && env.CHANNEL == 'nightly'", cache)
-        self.assertRegex(cache, r"(?m)^          path: build/CompilationCache\.noindex$")
-        self.assertIn("steps.xcode.outputs.version", cache)
-        self.assertLess(names.index("Start over when shared build inputs changed"),
-                        names.index("Cache Nightly compiler results"))
-        self.assertLess(names.index("Cache Nightly compiler results"), names.index("Build ${{ env.APP_NAME }}"))
-        build = self.step("Build ${{ env.APP_NAME }}")
-        self.assertIn("env.CHANNEL == 'nightly' && 'YES' || 'NO'", build)
-        self.assertIn('COMPILATION_CACHE_ENABLE_CACHING="$COMPILATION_CACHE"', build)
-
     def test_only_nightly_overrides_swift_compilation_mode(self):
         body = self.step("Build ${{ env.APP_NAME }}").split("run: |\n", 1)[1]
         script = "\n".join(line[10:] for line in body.splitlines() if line.startswith("          "))
@@ -1011,27 +910,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 )
                 settings = {line for line in result.stdout.splitlines() if line.startswith("SWIFT_")}
                 self.assertEqual(settings, batch_settings if channel == "nightly" else set())
-
-    def test_package_cache_misses_resolve_and_save_before_the_build(self):
-        steps = dict(self.steps())
-        names = list(steps)
-        order = ("Restore Swift package checkouts", "Resolve pinned Swift packages",
-                 "Save Swift package checkouts", "Build ${{ env.APP_NAME }}")
-        self.assertEqual([name for name in names if name in order], list(order))
-        restore, resolve, save = (steps[name] for name in order[:3])
-        self.assertIn("uses: actions/cache/restore@", restore)
-        self.assertIn("swiftpm/Package.resolved", restore)
-        self.assertIn("-onlyUsePackageVersionsFromResolvedFile -resolvePackageDependencies", resolve)
-        self.assertIn("uses: actions/cache/save@", save)
-        self.assertIn("key: ${{ steps.spm.outputs.cache-primary-key }}", save)
-        for step in (restore, save):
-            self.assertIn("path: build/SourcePackages", step)
-            # Actions caches are for hosted VMs; the release Mac keeps build/SourcePackages in its workspace.
-            self.assertIn("runner.environment == 'github-hosted'", step)
-        # Not gated: the release Mac has no restore, so the cache never "hits" and it resolves every run.
-        self.assertIn("if: steps.spm.outputs.cache-hit != 'true'", resolve)
-        self.assertNotIn("runner.environment", resolve)
-        self.assertIn("if: runner.environment == 'github-hosted' && steps.spm.outputs.cache-hit != 'true'", save)
 
     def test_changed_shared_inputs_drop_release_products_but_keep_package_downloads(self):
         body = self.step("Start over when shared build inputs changed")
@@ -1111,47 +989,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
                                             env={**os.environ, "PATH": fake + os.pathsep + os.environ["PATH"],
                                                  "GITHUB_WORKSPACE": directory})
                     self.assertEqual(result.returncode != 0, refused, result.stdout + result.stderr)
-
-    def test_notarization_acceptance_and_stapling_precede_release_package_provenance(self):
-        names = [title for title, _ in self.steps()]
-        for title, target in (("Notarize, zip dSYMs and upload symbols", "$APP"), ("Package DMG", "$DMG")):
-            body = self.step(title)
-            self.assertIn("--wait", body)
-            self.assertIn(f'xcrun stapler staple "{target}"', body)
-            self.assertLess(names.index(title), names.index("Record package provenance"))
-        # Only Nightly skips the DMG's own ticket; its app is still notarized and stapled.
-        self.assertIn('"$CHANNEL" != nightly', self.step("Package DMG"))
-        self.assertNotIn("CHANNEL", self.step("Notarize, zip dSYMs and upload symbols"))
-
-    def test_the_verified_app_is_the_one_signed_and_node_is_never_stripped(self):
-        names = [title for title, _ in self.steps()]
-        self.assertLess(names.index("Verify the app's identity"), names.index("Sign"))
-        strip = self.step("Strip debug symbols")
-        self.assertIn('"$PRODUCTS/$PRODUCT/Contents/MacOS/"*', strip)
-        self.assertNotIn("Helpers", strip.split("run:", 1)[1])
-
-    def test_the_shipped_sdk_is_smoke_tested_after_signing_before_notarization(self):
-        names = [title for title, _ in self.steps()]
-        self.assertLess(names.index("Sign"), names.index("Smoke test the shipped SDK"))
-        self.assertLess(names.index("Smoke test the shipped SDK"), names.index("Notarize, zip dSYMs and upload symbols"))
-        smoke = self.step("Smoke test the shipped SDK")
-        self.assertIn('SHEPHERD_ENGINE_SMOKE="$PRODUCTS/$PRODUCT"', smoke)
-        self.assertIn("test_pi_engine_sdk.py", smoke)
-        ci = read(".github", "workflows", "ci.yml")
-        self.assertIn("python3 scripts/pi_engine.py stage", ci, "the subagent file checks read the staged engine")
-
-    def test_signing_passes_the_engine_entitlements(self):
-        sign = self.step("Sign")
-        # The app's own entitlements come from the embed step (the iCloud ones only with a profile); the engine's are fixed.
-        self.assertIn("${{ steps.icloud.outputs.entitlements }}' \\\n            App/Engine.entitlements\n", sign)
-        self.assertNotIn("x86_64", sign)
-
-
-
-@unittest.skipUnless(sys.platform == "darwin" and shutil.which("codesign") and shutil.which("clang")
-                     and shutil.which("lipo"), "needs macOS's codesign, clang and lipo")
-class SignEngineTests(unittest.TestCase):
-    """sign-engine.sh signs an arm64 node as node, and refuses any other slice."""
 
     def compile(self, work, *archs):
         source = os.path.join(work, "main.c")

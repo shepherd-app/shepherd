@@ -1,6 +1,7 @@
-"""Structure rules for .github/workflows/ci.yml and the swift-build action.
+"""The behaviour of the shell inside .github/workflows/ci.yml and the swift-build action.
 
-The workflow is read as text (the repository's tests are stdlib only). Run:
+The workflow is read as text (the repository's tests are stdlib only) and its scripts run against
+stand-in tools. What it names and in what order is not tested; what the scripts do is. Run:
 python3 -m unittest discover -s Tests/Release -v
 """
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
@@ -61,90 +62,238 @@ JOBS = jobs(WORKFLOW)
 
 
 class WorkflowShapeTests(unittest.TestCase):
-    def test_pull_request_ci_targets_only_master(self):
-        trigger = re.search(r"(?ms)^  pull_request:\n(.*?)(?=^  [a-z_]+:)", WORKFLOW)
-        self.assertIsNotNone(trigger)
-        self.assertRegex(trigger.group(1), r"(?m)^    branches: \[master\]$")
-
     def test_no_path_filter_can_stop_ci_from_reporting(self):
         # A workflow filtered out by paths never reports `CI`, so a pull request would wait for it for ever.
         self.assertNotRegex(WORKFLOW, r"(?m)^\s+paths(-ignore)?:")
 
     def test_ci_is_the_one_gate_and_it_waits_for_every_job_that_can_fail_a_run(self):
         gate = JOBS["ci"]
-        self.assertIn("'UI diagnostics' || 'CI'", gate)
-        self.assertEqual(sorted(needs(gate)), ["extensions", "plan", "release-rules", "tests"])
+        self.assertEqual(sorted(needs(gate)), ["extensions", "extensions-canary", "extensions-pi", "plan", "release-rules", "tests"])
         self.assertIn("!cancelled()", gate)
 
     def test_the_gate_passes_for_success_and_skipped_and_fails_for_anything_else(self):
         script = run_script(JOBS["ci"])
-        for results, required, swift, passes in (("success success success success", "true", "success", True),
-                                                ("success success success skipped", "false", "skipped", True),
-                                                ("success success success skipped", "true", "skipped", False),
-                                                ("success failure success success", "true", "success", False),
-                                                ("success success success cancelled", "true", "cancelled", False),
-                                                ("failure skipped skipped skipped", "", "skipped", False)):
+        for results, required, swift, passes in (("success success success success success success", "true", "success", True),
+                                                ("success success success skipped skipped skipped", "false", "skipped", True),
+                                                ("success success success skipped skipped skipped", "true", "skipped", False),
+                                                ("success failure success success success success", "true", "success", False),
+                                                ("success success success success skipped cancelled", "true", "cancelled", False),
+                                                ("failure skipped skipped skipped skipped skipped", "", "skipped", False)):
             done = subprocess.run(["bash", "-c", script], env={"RESULTS": results, "PATH": os.environ["PATH"],
                                                               "SWIFT_REQUIRED": required, "SWIFT_RESULT": swift},
                                   capture_output=True, text=True, timeout=10)
             self.assertEqual(done.returncode == 0, passes, results)
 
-    def test_no_job_may_write_issues_or_contents(self):
-        self.assertNotIn("issues: write", WORKFLOW)
+    def test_no_job_but_the_flaky_report_may_write_and_none_may_write_contents(self):
         self.assertNotIn("contents: write", WORKFLOW)
-
-    def test_the_swift_job_runs_only_when_the_plan_says_the_change_can_affect_swift(self):
-        tests = JOBS["tests"]
-        self.assertIn("needs.plan.outputs.swift == 'true'", tests)
-        self.assertIn("python3 scripts/ci_plan.py changed.txt", JOBS["plan"])
-        self.assertIn("swift: ${{ steps.plan.outputs.swift }}", JOBS["plan"])
-
-    def test_checkout_does_not_retain_git_credentials(self):
-        checkout = JOBS["tests"].split("uses: actions/checkout@v4", 1)[1].split("- uses:", 1)[0]
-        self.assertNotIn("clean:", checkout)
-        self.assertIn("persist-credentials: false", checkout)
+        self.assertNotIn("issues: write", "".join(job for name, job in JOBS.items() if name != "flaky-report"))
+        self.assertNotIn("issues: write", WORKFLOW.split("\njobs:\n", 1)[0])
 
     def test_every_script_the_workflow_runs_exists(self):
         for script in set(re.findall(r"scripts/(\w+\.py)", WORKFLOW)):
             self.assertTrue(os.path.exists(os.path.join(ROOT, "scripts", script)), script)
 
-class SwiftBuildActionTests(unittest.TestCase):
-    def test_content_hashing_is_required_and_part_of_the_build_marker(self):
-        step = ACTION.split("- name: Swift version and flags", 1)[1].split("- name:", 1)[0]
-        script = run_script(step)
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            bin_dir = root / "bin"
-            bin_dir.mkdir()
-            for name, code in {
-                "swiftc": '#!/bin/sh\nprintf "%s\\n" "$SUPPORTED_FLAG"\n',
-                "swift": '#!/bin/sh\necho "Swift 6.3 fixture"\n',
-                "xcrun": '#!/bin/sh\necho "SDK 26 fixture"\n',
-                "xcodebuild": '#!/bin/sh\necho "Xcode 26 fixture"\n',
-            }.items():
-                program = bin_dir / name
-                program.write_text(code)
-                program.chmod(0o755)
-            env = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
-                   "RUNNER_TEMP": str(root), "GITHUB_ENV": str(root / "env"),
-                   "GITHUB_OUTPUT": str(root / "output")}
-            def run(code, flag):
-                (root / "env").write_text("")
-                (root / "output").write_text("")
-                result = subprocess.run(["bash", "-eu", "-o", "pipefail", "-c", code],
-                                        env={**env, "SUPPORTED_FLAG": flag}, capture_output=True, text=True)
-                return result, (root / "env").read_text(), (root / "output").read_text()
-            result, flags, marker = run(script, "-enable-incremental-file-hashing")
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("-Xswiftc -enable-incremental-file-hashing", flags)
-            changed, _, changed_marker = run(script.replace("--disable-index-store", "--different-fixture-flag"),
-                                             "-enable-incremental-file-hashing")
-            self.assertEqual(changed.returncode, 0, changed.stderr)
-            self.assertNotEqual(marker, changed_marker, "compiler options must invalidate cached products")
-            unsupported, flags, marker = run(script, "-unrelated-flag")
-            self.assertNotEqual(unsupported.returncode, 0)
-            self.assertEqual((flags, marker), ("", ""))
+    def test_the_plan_step_picks_the_tier_from_the_event_and_the_branch_it_targets(self):
+        script = run_script(JOBS["plan"])
+        tiers = re.search(r"TIER: \$\{\{ (.*) \}\}", JOBS["plan"]).group(1)
+        for event, base, labels, tier in (("pull_request", "nightly", [], "fast"),
+                                          ("pull_request", "nightly", ["full-ci"], "full"),
+                                          ("pull_request", "master", [], "full"),
+                                          ("push", "", [], "full"), ("schedule", "", [], "full")):
+            expression = (tiers.replace("github.event_name", repr(event))
+                          .replace("github.event.pull_request.base.ref", repr(base))
+                          .replace("contains(github.event.pull_request.labels.*.name, 'full-ci')", repr("full-ci" in labels)))
+            actual = eval(expression.replace("&&", " and ").replace("||", " or ").replace("!", " not "), {"__builtins__": {}})
+            self.assertEqual(actual, tier, (event, base, labels))
+        fixture = 'python3() { command "$PYTHON" "$PLANNER" "${@:2}"; }\ngit() { printf "Sources/ShepherdCore/Models.swift\\n"; }\n'
+        for event, tier, canary, lanes in (("pull_request", "fast", "", ["selected"]),
+                                           ("pull_request", "full", "", list(ci_plan.FULL_LANES)),
+                                           ("workflow_dispatch", "full", "true", list(ci_plan.FULL_LANES))):
+            with self.subTest(event=event, tier=tier), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=directory,
+                                        env={**os.environ, "EVENT": event, "DIAGNOSTICS": "none", "CANARY": canary, "TIER": tier,
+                                             "GITHUB_OUTPUT": str(output), "PYTHON": sys.executable,
+                                             "PLANNER": str(Path(ROOT) / "scripts/ci_plan.py")},
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual((fields["tier"], json.loads(fields["lanes"])), (tier, lanes))
+                self.assertEqual(fields["canary"], "true" if canary else "false")
+                self.assertEqual(bool(json.loads(fields["filters"])), tier == "fast")
 
+    def test_manual_diagnostics_are_fixed_validated_filters_and_never_named_ci(self):
+        self.assertIn("github.event_name == 'workflow_dispatch' && github.event.inputs.diagnostics == 'ui'", JOBS["ci"])
+        name = re.search(r"name: \$\{\{(.*?)\}\}", JOBS["ci"]).group(1)
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            for diagnostic in ("none", "ui"):
+                expression = name.replace("github.event_name", repr(event)).replace("github.event.inputs.diagnostics", repr(diagnostic))
+                actual = eval(expression.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
+                self.assertEqual(actual, "UI diagnostics" if event == "workflow_dispatch" and diagnostic == "ui" else "CI")
+        script = run_script(JOBS["plan"])
+        fixture = 'python3() { command "$PYTHON" "$PLANNER" "${@:2}"; }\ngit() { printf "Package.swift\\n"; }\n'
+        for event, diagnostic, expected in (("workflow_dispatch", "ui", ci_plan.UI_DIAGNOSTICS),
+                                            ("workflow_dispatch", "none", []), ("pull_request", "ui", [])):
+            with self.subTest(event=event, diagnostic=diagnostic), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=directory,
+                                        env={**os.environ, "EVENT": event, "DIAGNOSTICS": diagnostic, "CANARY": "", "TIER": "full",
+                                             "GITHUB_OUTPUT": str(output), "PYTHON": sys.executable,
+                                             "PLANNER": str(Path(ROOT) / "scripts/ci_plan.py")},
+                                        capture_output=True, text=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+                self.assertEqual(json.loads(fields["filters"]), expected)
+                self.assertEqual(json.loads(fields["lanes"]), ["selected"] if expected else list(ci_plan.FULL_LANES))
+
+
+class SwiftRunTests(unittest.TestCase):
+    """The step that runs a lane's Swift tests, against a stand-in `swift`: what its exit status says, what it
+    retries, and what it reports as flaky."""
+
+    SCRIPT = run_script(JOBS["tests"].split("- name: Run tests", 1)[1])
+    # `swift list` names one test; any other call is a run. A run writes the xunit file it was asked for:
+    # the first run (no `retry` marker yet) fails the tests named in FIRST_FAILS, a second one those in RETRY_FAILS.
+    FIXTURE = r'''swift() {
+      if [ "$2" = list ]; then printf 'Module.Suite/a()\nModule.Suite/b()\n'; return 0; fi
+      while [ $# -gt 0 ]; do case "$1" in --xunit-output) xunit="$2";; --filter) filter="$2";; esac; shift; done
+      echo "native run: $filter"
+      if [ ! -e "$RUNNER_TEMP/ran-once" ]; then failing="$FIRST_FAILS"; touch "$RUNNER_TEMP/ran-once"; else failing="$RETRY_FAILS"; fi
+      if [ -n "$failing" ]; then
+        printf '<testsuites><testsuite><testcase classname="Module.Suite" name="%s"><failure message="x"/></testcase></testsuite></testsuites>' "$failing" > "${xunit%.xml}-swift-testing.xml"
+        return "$STATUS"
+      fi
+      printf '<testsuites><testsuite><testcase classname="Module.Suite" name="a()"/></testsuite></testsuites>' > "${xunit%.xml}-swift-testing.xml"
+      return 0
+    }
+    '''
+
+    def run_step(self, **env):
+        with tempfile.TemporaryDirectory() as directory:
+            base = {**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]',
+                    "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "", "RETRY_FAILS": ""}
+            result = subprocess.run(["bash", "-e", "-c", self.FIXTURE + self.SCRIPT], cwd=ROOT, env={**base, **env},
+                                    capture_output=True, text=True, timeout=20)
+            files = {path.name: path.read_text() for path in Path(directory).rglob("*") if path.is_file()}
+            return result, files
+
+    def test_a_clean_run_passes_and_keeps_the_inventory_and_log(self):
+        result, files = self.run_step()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Native test IDs listed (before filtering): 2", result.stdout)
+        self.assertEqual(files["swift-selected-tests.txt"], "Module.Suite/a()\nModule.Suite/b()\n")
+        self.assertEqual(files["swift-test.log"].count("native run"), 1)
+
+    def test_a_failure_that_passes_on_its_own_retry_passes_the_run_and_is_reported_flaky(self):
+        result, files = self.run_step(FIRST_FAILS="a()")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Retrying the failed tests", result.stdout)
+        self.assertIn("FLAKY (passed on retry): `Module.Suite/a()`", result.stdout)
+        self.assertIn("Module.Suite/a()", files["flaky-selected.json"])
+        # The retry runs only the failed test.
+        self.assertIn(r"native run: ^(?:Module\.Suite/a\(\))$", files["swift-test-retry.log"])
+
+    def test_a_failure_that_fails_again_fails_the_run(self):
+        result, _ = self.run_step(FIRST_FAILS="a()", RETRY_FAILS="a()")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAILED (again on retry)", result.stdout)
+
+    def test_a_run_that_left_no_record_of_what_failed_keeps_its_own_exit_status(self):
+        # A crash writes no results: there is nothing to retry, and the status is the process's.
+        for status in (1, 23, 134):
+            with self.subTest(status=status):
+                fixture = self.FIXTURE.replace('if [ -n "$failing" ]; then', 'return "$STATUS"; if [ -n "$failing" ]; then')
+                with tempfile.TemporaryDirectory() as directory:
+                    result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
+                                            env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "",
+                                                 "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected",
+                                                 "STATUS": str(status), "FIRST_FAILS": "", "RETRY_FAILS": ""},
+                                        capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    self.assertFalse((Path(directory) / "swift-test-retry.log").exists())
+
+    def test_a_flake_the_lanes_record_already_holds_fails_the_run_and_only_a_scheduled_run_adds_to_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            history = Path(directory) / "flaky-history"
+            history.mkdir()
+            (history / "selected.json").write_text(json.dumps({"runs": [["Module.Suite/a()"]]}))
+            env = {**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]',
+                   "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "a()", "RETRY_FAILS": ""}
+            result = subprocess.run(["bash", "-e", "-c", self.FIXTURE + self.SCRIPT], cwd=ROOT, env=env,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertEqual(json.loads((history / "selected.json").read_text()), {"runs": [["Module.Suite/a()"]]})
+
+    def test_the_runner_exit_status_not_printed_fixtures_decides_test_success(self):
+        self.assertIn("swift test --no-parallel", self.SCRIPT)
+        self.assertIn('2>&1 | tee "$RUNNER_TEMP/swift-test.log"', self.SCRIPT)
+        self.assertIn("set -o pipefail", self.SCRIPT)
+        fixture = '''swift() {
+          if [ "$2" = list ]; then printf 'Module.Suite/a()\\n'; return 0; fi
+          echo "Test run with 5 tests failed after 1 second with 1 issue."
+          echo "fixture stderr" >&2
+          return "$STATUS"
+        }\n'''
+        for status in (0, 1, 23, 134):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
+                                        env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "STATUS": str(status),
+                                             "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected"},
+                                        capture_output=True, text=True, timeout=20)
+                self.assertEqual(result.returncode, status, result.stderr)
+                self.assertIn("Test run with 5 tests failed", result.stdout)
+                self.assertIn("fixture stderr", result.stdout)
+                self.assertIn(r"(?:^Module\.)", result.stdout)
+                self.assertEqual((Path(directory) / "swift-test.log").read_text(),
+                                 "Test run with 5 tests failed after 1 second with 1 issue.\nfixture stderr\n")
+
+    def test_a_filter_that_matches_no_native_test_stops_before_any_test_runs(self):
+        result, files = self.run_step(SWIFT_FILTERS='["missing"]')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no native tests matched", result.stderr)
+        self.assertNotIn("swift-test.log", files)
+
+    def test_full_lanes_record_complete_unique_coverage(self):
+        expected = {
+            "thread": ["ShepherdAppIntegrationTests.ThreadTailFlowTests/run()"],
+            "features": ["ShepherdAppIntegrationTests.ComposerMenuTests/run()"],
+            "app": ["ShepherdAppIntegrationTests.ThreadCompletionReproductionTests/run()"],
+            "other": ["NewTarget.Suite/run()", "ShepherdSessionsIntegrationTests.RPCSessionTests/run()"],
+        }
+        ids = [name for names in expected.values() for name in names]
+        fixture = '''swift() {
+          if [ "$2" = list ]; then printf '%s\\n' "$TEST_IDS"; return 0; fi
+          printf '%s\\n' "$@" > "$RUNNER_TEMP/args"
+          echo 'native lane run'
+        }
+        '''
+        for lane, selected in expected.items():
+            for filters in ([], [r"^(?!NewTarget\.)"]):
+                matches = [name for name in selected if not filters or re.search(filters[0], name)]
+                with self.subTest(lane=lane, filters=filters), tempfile.TemporaryDirectory() as directory:
+                    result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
+                                            env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "",
+                                                 "TEST_IDS": "\n".join(ids), "SWIFT_FILTERS": json.dumps(filters), "SWIFT_LANE": lane},
+                                            capture_output=True, text=True, timeout=20)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    root = Path(directory)
+                    self.assertEqual((root / "swift-selected-tests.txt").read_text().splitlines(), matches)
+                    args = (root / "args").read_text().splitlines()
+                    pattern = args[args.index("--filter") + 1]
+                    self.assertEqual([name for name in ids if re.search(pattern, name)], matches)
+
+    def test_a_failed_log_writer_cannot_turn_a_successful_native_run_green(self):
+        fixture = 'swift() { echo "Module.Suite/a()"; }; tee() { command tee "$@"; return 7; };\n'
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
+                                    env={**os.environ, "RUNNER_TEMP": directory,
+                                         "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected"},
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertEqual((Path(directory) / "swift-test.log").read_text(), "Module.Suite/a()\n")
+
+
+class SwiftBuildActionTests(unittest.TestCase):
     def test_hosted_git_metadata_guard_blocks_credentials_without_disclosing_them(self):
         step = ACTION.split("- name: Guard hosted cache Git metadata", 1)[1].split("- name:", 1)[0]
         self.assertNotIn("if:", step)
@@ -241,283 +390,6 @@ class SwiftBuildActionTests(unittest.TestCase):
                                     capture_output=True, text=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn(secret, result.stdout + result.stderr)
-
-    def test_clean_or_changed_toolchains_drop_products_but_keep_downloads(self):
-        step = ACTION.split("- name: Start over when the toolchain changed", 1)[1].split("- name: Build", 1)[0]
-        script = run_script(step)
-        for previous, clean, survives in (("current", "false", True), ("old", "false", False),
-                                         ("current", "true", False), (None, "false", False)):
-            with self.subTest(previous=previous, clean=clean), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory)
-                build = root / ".build"
-                for name in ("checkouts", "repositories", "artifacts", "pi-engine-cache", "arm64-apple-macosx"):
-                    (build / name).mkdir(parents=True)
-                    (build / name / "fixture").write_text("keep or rebuild")
-                (build / "workspace-state.json").write_text("resolved")
-                if previous:
-                    (build / "ci-toolchain").write_text(previous + "\n")
-                result = subprocess.run(["bash", "-e", "-c", script], cwd=root,
-                                        env={**os.environ, "VERSION": "current", "CLEAN": clean},
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((build / "arm64-apple-macosx").exists(), survives)
-                for name in ("checkouts", "repositories", "artifacts", "pi-engine-cache", "workspace-state.json"):
-                    self.assertTrue((build / name).exists(), name)
-                self.assertEqual((build / "ci-toolchain").read_text(), "current\n")
-
-class PlanTests(unittest.TestCase):
-    def test_docs_templates_and_the_files_other_jobs_cover_run_no_swift(self):
-        self.assertFalse(ci_plan.affects_swift([
-            "docs/testing.md", "README.md", "AGENTS.md", ".github/pull_request_template.md",
-            ".github/workflows/release.yml", ".github/CODEOWNERS",
-            "Tests/Extensions/foo.test.mjs", "Tests/Release/test_release.py", "scripts/release.py",
-            "App/iOS/App.swift", "App/Info.plist"]))
-        self.assertFalse(ci_plan.affects_swift([]))
-        # An extension ships in the Swift resource bundle, so its unit check runs (with the node tests).
-        filters = ci_plan.filters_for(["Extensions/shepherd-panes.ts"])
-        self.assertTrue(filters and all("UnitTests" in f or "Startup" in f or "Identity" in f or "NativeThread" in f for f in filters), filters)
-
-    def test_anything_swift_reads_runs_the_swift_job(self):
-        for path in ("Sources/ShepherdApp/Thread.swift", "Tests/ShepherdAppUnitTests/X.swift", "Package.swift",
-                     "Package.resolved", ".github/workflows/ci.yml", ".github/actions/swift-build/action.yml",
-                     "scripts/pi-engine-pin.json", "scripts/pi_engine.py", "scripts/ci_plan.py",
-                     "Tests/Extensions/native-thread-wire.json", "Vendor/x"):
-            with self.subTest(path=path):
-                self.assertTrue(ci_plan.affects_swift(["docs/x.md", path]))
-        self.assertFalse(ci_plan.affects_swift(["Shepherd.xcodeproj/project.pbxproj", "scripts/upload-sentry-symbols.py"]))
-
-    def test_shared_contracts_and_ci_changes_run_all_tests(self):
-        for path in ("Sources/ShepherdCore/Agent.swift", "Sources/ShepherdProtocol/Remote.swift",
-                     "Tests/ShepherdTestSupport/X.swift", "Package.swift", "Package.resolved",
-                     ".github/workflows/ci.yml", ".github/actions/swift-build/action.yml",
-                     "scripts/ci_plan.py", "unknown/path"):
-            with self.subTest(path=path):
-                self.assertEqual(ci_plan.filters_for([path]), [])
-        self.assertEqual(ci_plan.filters_for(["Sources/ShepherdApp/Browser.swift"], full=True), [])
-
-    def test_a_source_no_area_claims_runs_its_module_and_the_modules_built_on_it(self):
-        cases = (("Sources/ShepherdApp/AgentLayoutDeck.swift", (ci_plan.APP, ci_plan.PREVIEW), (ci_plan.SES,)),
-                 ("Packages/ShepherdUI/Sources/ShepherdUI/Tokens.swift", (ci_plan.APP, ci_plan.PREVIEW), (ci_plan.SES,)),
-                 ("Sources/ShepherdSessions/SessionServer.swift", (ci_plan.APP, ci_plan.SES, ci_plan.PREVIEW), ()),
-                 ("Sources/ShepherdRemote/Thread.swift", (ci_plan.APP, ci_plan.SES, ci_plan.PREVIEW), ()))
-        for path, expected, absent in cases:
-            with self.subTest(path=path):
-                filters = ci_plan.filters_for([path])
-                self.assertTrue(filters, "a module path stays selective")
-                for pattern in expected:
-                    self.assertIn(ci_plan.FAST_ONLY + pattern, filters)
-                for pattern in absent:
-                    self.assertNotIn(ci_plan.FAST_ONLY + pattern, filters)
-
-    def test_a_selected_run_never_includes_the_deep_suites(self):
-        ids = ["ShepherdAppIntegrationTests.ThreadCompletionMatrixTests/a()",
-               "ShepherdAppIntegrationTests.ThreadTailFlowTests/b()",
-               "ShepherdAppIntegrationTests.DesignPerformanceTests/c()",
-               "ShepherdAppIntegrationTests.ThreadTailGuardTests/d()",
-               "ShepherdAppIntegrationTests.ThreadScrollingTests/e()",
-               "ShepherdAppUnitTests.X/f()",
-               "ShepherdPreviewTests.ThreadPreviewTests/g()"] + [f"{name}/h()" for name in ci_plan.SMOKE]
-        filters = ci_plan.filters_for(["Sources/ShepherdApp/Thread/ThreadView.swift"])
-        pattern = ci_plan.validated_filter(ids, filters)
-        self.assertEqual([i for i in ids[:7] if re.search(pattern, i)], ids[3:7])
-        # The full lanes and the manual diagnostics still cover them.
-        covered = {i for lane in ci_plan.FULL_LANES for i in ids if re.search(ci_plan.FULL_LANES[lane], i)}
-        self.assertEqual(covered, set(ids))
-        diagnostics = "|".join(f"(?:{f})" for f in ci_plan.UI_DIAGNOSTICS)
-        self.assertTrue(re.search(diagnostics, ids[0]))
-
-    def test_feature_runs_keep_units_and_cheap_startup_and_identity_checks(self):
-        filters = ci_plan.filters_for(["Sources/ShepherdApp/BrowserHost.swift"])
-        for test_id in ("ShepherdCoreUnitTests.AgentTests/model()", "ShepherdUIUnitTests.TokensTests/fonts()",
-                        "ShepherdSessionsIntegrationTests.StartupTests/staleStatusesResetToIdle()",
-                        "ShepherdSessionsIntegrationTests.ExtensionIdentityTests/aConnectionSpeaksOnlyForItsAgent()",
-                        "ShepherdSessionsIntegrationTests.ThreadStartupTests/aPiThatHasNotAnsweredYetIsStartingUntilItServes()"):
-            self.assertTrue(any(re.search(pattern, test_id) for pattern in filters), test_id)
-        for test_id in ("ShepherdAppIntegrationTests.ThreadCompletionMatrixTests/run()",
-                        "DesignSurfaceKitIntegrationTests.DesignBoardViewTests/run()",
-                        "ShepherdAppIntegrationTests.SidebarListTests/run()"):
-            self.assertFalse(any(re.search(pattern, test_id) for pattern in filters), test_id)
-
-    def test_mixed_features_union_filters_and_include_hidden_layout_regressions(self):
-        filters = ci_plan.filters_for(["Sources/ShepherdApp/Thread/ThreadView.swift", "Sources/ShepherdApp/DesignTools.swift"])
-        for test_id in ("ShepherdAppIntegrationTests.ThreadScrollingTests/reachingTheTopLoadsOnePageWithoutMovingOrRetrying(fails:)",
-                        "ShepherdAppIntegrationTests.IdleCostTests/hiddenLayoutsDrawNoClockFrames()",
-                        "ShepherdAppIntegrationTests.ThreadTailGuardTests/a()"):
-            self.assertTrue(any(re.search(pattern, test_id) for pattern in filters), test_id)
-        self.assertEqual(ci_plan.filters_for(["Sources/ShepherdApp/Browser.swift", "unmapped"]), [])
-
-    def test_module_test_helpers_stay_broad(self):
-        self.assertIn(ci_plan.APP, ci_plan.filters_for([
-            "Tests/ShepherdAppIntegrationTests/Support/ComposerThread.swift"]))
-
-    def test_every_selected_pattern_must_match_native_test_ids(self):
-        ids = ["Module.Suite/a()", "Other.OtherSuite/b()"]
-        self.assertEqual(ci_plan.validated_filter(ids, [r"^Module\.", r"^Other\."]), r"(?:^Module\.)|(?:^Other\.)")
-        self.assertEqual(ci_plan.validated_filter(ids, [r"^Module\."]), r"(?:^Module\.)")
-        for patterns in ([], ["never_matches"], ["^Module", "renamed_suite"], ["("]):
-            with self.subTest(patterns=patterns), self.assertRaises((ValueError, re.error)):
-                ci_plan.validated_filter(ids, patterns)
-
-    def test_the_workflow_plan_emits_skip_fast_or_full_without_evaluating_paths(self):
-        script = run_script(JOBS["plan"])
-        fixture = '''git() { printf '%s\\n' "$CHANGED"; }
-        python3() { command "$PYTHON" "$PLANNER" "${@:2}"; }
-        '''
-        cases = (("docs/testing.md", "false", "false", False),
-                 ("Sources/ShepherdApp/Browser.swift", "false", "true", True),
-                 ("Sources/ShepherdApp/Browser.swift", "true", "true", False),
-                 (".github/workflows/ci.yml", "false", "true", False))
-        for changed, full, swift, selected in cases:
-            with self.subTest(changed=changed, full=full), tempfile.TemporaryDirectory() as directory:
-                output = Path(directory) / "output"
-                result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=directory,
-                                        env={**os.environ, "EVENT": "pull_request", "FULL": full,
-                                             "CHANGED": changed, "DIAGNOSTICS": "none", "GITHUB_OUTPUT": str(output), "PYTHON": sys.executable,
-                                             "PLANNER": str(Path(ROOT) / "scripts/ci_plan.py")},
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                self.assertEqual(fields["swift"], swift)
-                self.assertEqual(bool(json.loads(fields["filters"])), selected)
-                lanes = json.loads(fields["lanes"])
-                self.assertEqual(lanes, ["selected"] if swift == "false" or selected else list(ci_plan.FULL_LANES))
-                self.assertLessEqual(len(lanes), 4)
-
-    def test_manual_diagnostics_are_fixed_validated_filters_and_never_named_ci(self):
-        self.assertIn("options: [none, ui]", WORKFLOW)
-        self.assertIn("github.event_name == 'workflow_dispatch' && github.event.inputs.diagnostics == 'ui'", JOBS["ci"])
-        self.assertIn("'UI diagnostics' || 'CI'", JOBS["ci"])
-        self.assertNotIn("'UI diagnostics' || 'CI'", JOBS["tests"])
-        name = re.search(r"name: \$\{\{(.*?)\}\}", JOBS["ci"]).group(1)
-        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-            for diagnostic in ("none", "ui"):
-                expression = name.replace("github.event_name", repr(event)).replace("github.event.inputs.diagnostics", repr(diagnostic))
-                actual = eval(expression.replace("&&", " and ").replace("||", " or "), {"__builtins__": {}})
-                self.assertEqual(actual, "UI diagnostics" if event == "workflow_dispatch" and diagnostic == "ui" else "CI")
-        suites = ("ComposerMenuTests", "ThreadCodeBlockTests", "PaneControlTests", "ThreadScrollingTests",
-                  "IdleCostTests", "ThreadCompletionMatrixTests", "ThreadCompletionReproductionTests",
-                  "RemoteBrowserDriveTests", "ThreadJumpPressTests", "ThreadTailGuardTests",
-                  "ThreadTailFlowTests", "ThreadSendScrollTests", "ThreadBlankScreenTests", "DesignPerformanceTests")
-        ids = [f"ShepherdAppIntegrationTests.{name}/case()" for name in suites]
-        pattern = ci_plan.validated_filter(ids, ci_plan.UI_DIAGNOSTICS)
-        self.assertEqual(len(ci_plan.UI_DIAGNOSTICS), len(suites))
-        self.assertTrue(all(re.search(pattern, test_id) for test_id in ids))
-        self.assertIsNone(re.search(pattern, "ShepherdAppIntegrationTests.UnrelatedTests/case()"))
-        script = run_script(JOBS["plan"])
-        fixture = 'python3() { command "$PYTHON" "$PLANNER" "${@:2}"; }\n'
-        for event, diagnostic, expected in (("workflow_dispatch", "ui", ci_plan.UI_DIAGNOSTICS),
-                                            ("workflow_dispatch", "none", []), ("pull_request", "ui", [])):
-            with self.subTest(event=event, diagnostic=diagnostic), tempfile.TemporaryDirectory() as directory:
-                output = Path(directory) / "output"
-                git = 'git() { printf "Package.swift\\n"; }\n'
-                result = subprocess.run(["bash", "-e", "-c", fixture + git + script], cwd=directory,
-                                        env={**os.environ, "EVENT": event, "DIAGNOSTICS": diagnostic, "FULL": "true",
-                                             "GITHUB_OUTPUT": str(output), "PYTHON": sys.executable,
-                                             "PLANNER": str(Path(ROOT) / "scripts/ci_plan.py")},
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
-                self.assertEqual(fields["swift"], "true")
-                self.assertEqual(json.loads(fields["filters"]), expected)
-                self.assertEqual(json.loads(fields["lanes"]), ["selected"] if expected else list(ci_plan.FULL_LANES))
-
-    def test_filtered_workflow_uses_native_ids_and_keeps_process_errors(self):
-        script = run_script(JOBS["tests"].split("- name: Run tests", 1)[1])
-        fixture = '''swift() {
-          if [ "$2" = list ]; then printf 'Module.Suite/a()\\n'; return 0; fi
-          case "$*" in *--filter*) ;; *) return 42;; esac
-          echo 'native filtered run'; return "$STATUS"
-        }
-        '''
-        for status in (0, 1, 134):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
-                result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=ROOT,
-                                        env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "",
-                                             "STATUS": str(status), "SWIFT_FILTERS": '["^Module\\\\."]',
-                                             "SWIFT_LANE": "selected", "VALIDATE": "--validate"},
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, status, result.stderr)
-                self.assertIn("native filtered run", result.stdout)
-                self.assertEqual((Path(directory) / "swift-test.log").read_text(), "native filtered run\n")
-                self.assertEqual((Path(directory) / "swift-selected-tests.txt").read_text(), "Module.Suite/a()\n")
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=ROOT,
-                                    env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "",
-                                         "STATUS": "0", "SWIFT_FILTERS": '["missing"]', "SWIFT_LANE": "selected", "VALIDATE": "--validate"},
-                                    capture_output=True, text=True, timeout=5)
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("no native tests matched", result.stderr)
-            self.assertFalse((Path(directory) / "swift-test.log").exists())
-
-    def test_full_workflow_lanes_record_complete_unique_coverage_and_preserve_native_failures(self):
-        script = run_script(JOBS["tests"].split("- name: Run tests", 1)[1])
-        expected = {
-            "thread": ["ShepherdAppIntegrationTests.ThreadTailFlowTests/run()"],
-            "features": ["ShepherdAppIntegrationTests.ComposerMenuTests/run()"],
-            "app": ["ShepherdAppIntegrationTests.ThreadCompletionReproductionTests/run()"],
-            "other": ["NewTarget.Suite/run()", "ShepherdSessionsIntegrationTests.RPCSessionTests/run()"],
-        }
-        ids = [name for names in expected.values() for name in names]
-        fixture = '''swift() {
-          if [ "$2" = list ]; then printf '%s\\n' "$TEST_IDS"; return 0; fi
-          printf '%s\\n' "$@" > "$RUNNER_TEMP/args"
-          echo 'native lane run'; return "$STATUS"
-        }
-        '''
-        for lane, selected in expected.items():
-            for status, filters in ((status, filters) for status in (0, 1, 23, 134)
-                                    for filters in ([], [r"^(?!NewTarget\.)"])):
-                matches = [name for name in selected if not filters or re.search(filters[0], name)]
-                with self.subTest(lane=lane, status=status, filters=filters), tempfile.TemporaryDirectory() as directory:
-                    result = subprocess.run(["bash", "-eu", "-c", fixture + script], cwd=ROOT,
-                                            env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "",
-                                                 "TEST_IDS": "\n".join(ids), "SWIFT_FILTERS": json.dumps(filters),
-                                                 "SWIFT_LANE": lane, "STATUS": str(status)},
-                                            capture_output=True, text=True, timeout=5)
-                    self.assertEqual(result.returncode, status, result.stderr)
-                    root = Path(directory)
-                    self.assertEqual((root / "swift-selected-tests.txt").read_text().splitlines(), matches)
-                    args = (root / "args").read_text().splitlines()
-                    pattern = args[args.index("--filter") + 1]
-                    self.assertEqual([name for name in ids if re.search(pattern, name)], matches)
-                    self.assertEqual((root / "swift-test.log").read_text(), "native lane run\n")
-
-    def test_the_runner_exit_status_not_printed_fixtures_decides_test_success(self):
-        script = run_script(JOBS["tests"].split("- name: Run tests", 1)[1])
-        self.assertIn("swift test --no-parallel", script)
-        self.assertIn('2>&1 | tee "$RUNNER_TEMP/swift-test.log"', script)
-        self.assertIn("set -o pipefail", script)
-        fixture = '''swift() {
-          if [ "$2" = list ]; then printf 'Module.Suite/a()\\n'; return 0; fi
-          echo "Test run with 5 tests failed after 1 second with 1 issue."
-          echo "fixture stderr" >&2
-          return "$STATUS"
-        }\n'''
-        for status in (0, 1, 23, 134):
-            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
-                result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=ROOT,
-                                        env={**os.environ, "RUNNER_TEMP": directory,
-                                             "SWIFTPM_FLAGS": "", "STATUS": str(status),
-                                             "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected", "VALIDATE": "--validate"},
-                                        capture_output=True, text=True, timeout=5)
-                self.assertEqual(result.returncode, status, result.stderr)
-                self.assertIn("Test run with 5 tests failed", result.stdout)
-                self.assertIn("fixture stderr", result.stdout)
-                self.assertIn("Native test IDs listed (before filtering): 1", result.stdout)
-                self.assertIn(r"(?:^Module\.)", result.stdout)
-                self.assertEqual((Path(directory) / "swift-test.log").read_text(),
-                                 "Test run with 5 tests failed after 1 second with 1 issue.\nfixture stderr\n")
-
-    def test_a_failed_log_writer_cannot_turn_a_successful_native_run_green(self):
-        script = run_script(JOBS["tests"].split("- name: Run tests", 1)[1])
-        fixture = 'swift() { echo "Module.Suite/a()"; }; tee() { command tee "$@"; return 7; };\n'
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(["bash", "-e", "-c", fixture + script], cwd=ROOT,
-                                    env={**os.environ, "RUNNER_TEMP": directory,
-                                         "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected", "VALIDATE": "--validate"},
-                                    capture_output=True, text=True, timeout=5)
-            self.assertEqual(result.returncode, 7, result.stderr)
-            self.assertEqual((Path(directory) / "swift-test.log").read_text(), "Module.Suite/a()\n")
 
 
 if __name__ == "__main__":
