@@ -15,6 +15,7 @@ extension SessionServer {
         queue.async {
             guard self.projectsEnabled != enabled else { return }
             self.projectsEnabled = enabled
+            self.armProjectReminders()
             guard !enabled else { return } // Opting in never resumes saved work.
             self.projectsGeneration &+= 1
             self.projectChildClosed.formUnion(self.currentProjectChildScope.values)
@@ -133,10 +134,11 @@ extension SessionServer {
         if case .recordOutcome(let op, let task, _, _, _) = request, current.tasks.contains(where: { $0.id == task && $0.outcomes?.contains { $0.id == op } == true }) { return current }
         if case .remember(let op, _, _) = request, current.memoryOperations.contains(op) || current.memory.contains(where: { $0.id.rawValue == op.uuidString.lowercased() }) { return current }
         if case .decideSpace(let proposal, _, _) = request, current.spaceProposals.contains(where: { $0.id == proposal && $0.phase != .pending }) { return current }
+        if case .setReminder(let op, _, _, _, _) = request, current.reminders.contains(where: { $0.id == op }) { return current }
         // A new thread, a remembered fact or a Space request only adds a record under its own operation identity, so it needs no
         // whole-Project revision: the coordinator's parallel calls in one turn all land instead of all but one going stale.
         let additive: Bool
-        switch request { case .assign, .remember, .proposeSpace, .recordOutcome, .noReply: additive = true; default: additive = false }
+        switch request { case .assign, .remember, .proposeSpace, .recordOutcome, .noReply, .setReminder, .cancelReminder: additive = true; default: additive = false }
         let fence: UInt64? = additive ? nil : expectedRevision
         guard additive || current.revision == expectedRevision else { throw LogicalProjectsError("stale_project", "Refresh the Project before trying again.") }
         if case .conversation = request {
@@ -278,6 +280,7 @@ extension SessionServer {
                 }
                 guard p.tasks[i].phase == .settled else { throw LogicalProjectsError("conflict", "Only an actually settled turn can be resolved.") }
                 p.tasks[i].phase = .resolved; p.tasks[i].revision += 1
+                p.reminders.removeAll { $0.taskID == task } // Nothing left to follow up on.
             case .reopen(let task):
                 guard let item = p.tasks.first(where: { $0.id == task }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
                 guard item.phase == .resolved else { throw LogicalProjectsError("conflict", "Task is not resolved.") }
@@ -337,6 +340,26 @@ extension SessionServer {
                 p.tasks[i].outcomes = (task.outcomes ?? []) + [.init(id: op, operationID: activation, kind: kind, evidence: evidence,
                                                                     recordedBy: coordinator, recordedAt: Date().timeIntervalSince1970 * 1000)]
                 p.tasks[i].revision += 1
+            case .setReminder(let op, let taskID, let delay, let at, let note):
+                let now = Date().timeIntervalSince1970 * 1000
+                guard (delay == nil) != (at == nil), let due = delay.map({ now + $0 * 1000 }) ?? at, due.isFinite,
+                      due >= now + (ProjectReminder.minimumDelay - 1) * 1000, due <= now + ProjectReminder.maximumDelay * 1000 else {
+                    throw LogicalProjectsError("invalid_reminder", "Give inMinutes or at (not both), 1 minute to 7 days from now.")
+                }
+                if let taskID {
+                    guard let task = p.tasks.first(where: { $0.id == taskID }) else { throw LogicalProjectsError("no_such_task", "Task no longer exists.") }
+                    guard task.phase != .resolved else { throw LogicalProjectsError("task_resolved", "A resolved task has nothing to follow up on.") }
+                }
+                guard p.reminders.count < ProjectReminder.maximumCount else {
+                    throw LogicalProjectsError("reminder_limit", "\(ProjectReminder.maximumCount) reminders are pending. Cancel one first.")
+                }
+                let text = NativeRedaction.projectData(note.trimmingCharacters(in: .whitespacesAndNewlines))
+                guard !text.isEmpty, text.count <= ProjectReminder.maximumNoteLength else {
+                    throw LogicalProjectsError("invalid_reminder", "A reminder needs a note of 1...\(ProjectReminder.maximumNoteLength) characters.")
+                }
+                p.reminders.append(.init(id: op, taskID: taskID, note: text, dueAt: due))
+            case .cancelReminder(let id):
+                p.reminders.removeAll { $0.id == id }
             case .pause:
                 p.paused = true; p.interruptPending = true
                 if byPerson { p.pausedByPerson = true }
@@ -442,7 +465,7 @@ extension SessionServer {
             }
             guard coordinator, !p.paused, self.projectRunStarts[projectID] != nil else { throw LogicalProjectsError("project_scope", "Only this Project's active coordinator may dispatch work.") }
             switch request {
-            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome, .noReply: break
+            case .assign, .followUp, .proposeSpace, .remember, .answer, .recordOutcome, .noReply, .setReminder, .cancelReminder: break
             case .resolve(_, let operation):
                 guard operation != nil else { throw LogicalProjectsError("invalid_project", "A model mutation needs an operation identity.") }
             default: throw LogicalProjectsError("project_scope", "This action requires a human Project control.")
@@ -755,6 +778,7 @@ extension SessionServer {
                 self.projectRunStarts[id] = Date()
                 self.pumpProject(id)
             }
+            self.armProjectReminders()
         }
     }
 
@@ -1214,6 +1238,8 @@ extension SessionServer {
     /// question) the worker is no longer waiting or the person's answer is already held. The coordinator reads current task state
     /// with its tools whenever it acts, so it loses nothing. A person's message is never spent.
     static func projectEventIsSpent(_ message: ProjectMessage, in p: Project, resultsRead: Set<UUID> = []) -> Bool {
+        // A task's reminder is spent once the task is resolved (or retired, which only a resolved one is).
+        if let reminder = message.reminder { return reminder.taskID.map { id in p.tasks.first { $0.id == id }.map { $0.phase == .resolved } ?? true } ?? false }
         guard let source = message.source, let task = p.tasks.first(where: { $0.id == source.taskID }) else { return false }
         if task.phase == .resolved || task.operationID != source.operationID { return true }
         if source.kind == .question { return task.phase != .waiting || task.pendingAnswer != nil }

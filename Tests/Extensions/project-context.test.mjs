@@ -123,7 +123,7 @@ test('real extension tools use correlated owner requests and refresh memory each
     install({ on: (name, hook) => hooks.set(name, hook), registerTool: tool => tools.set(tool.name, tool), setActiveTools: value => { active = value; } });
     hooks.get('session_start')();
     assert.deepEqual(new Set(active), new Set(tools.keys()));
-    assert.equal(tools.size, 18);
+    assert.equal(tools.size, 20);
     assert.equal((await hooks.get('tool_call')({ toolName: 'project_plan' })).block, true);
     assert.equal((await hooks.get('tool_call')({ toolName: 'agent_spawn' })).block, true);
     for (const toolName of ['shepherd_child_start', 'shepherd_child_resume', 'shepherd_child_message', 'shepherd_workflow', 'subagent', 'codemode']) {
@@ -222,6 +222,17 @@ test('real extension tools use correlated owner requests and refresh memory each
     const paged = await tools.get('project_outcomes').execute('outcomes-call', { taskID: 'server-task', operationID: 'exact-op', beforeSequence: 50 });
     assert.deepEqual(calls.at(-1).request, { outcomes: { taskID: 'server-task', operationID: 'exact-op', beforeSequence: 50 } });
     assert.deepEqual(JSON.parse(paged.content[0].text).outcomes, project.outcomePage);
+    // A reminder's time reaches the owner as a delay or an exact epoch-ms time, and the owner's pending list comes back.
+    await tools.get('project_set_reminder').execute('reminder-call', { taskID: 'server-task', inMinutes: 20, note: 'Check the build' });
+    const reminderCall = calls.at(-1).request.setReminder;
+    assert.deepEqual(reminderCall, { operationID: reminderCall.operationID, taskID: 'server-task', delaySeconds: 1200, note: 'Check the build' });
+    await tools.get('project_set_reminder').execute('reminder-at', { at: '2030-01-02T03:04:05Z', note: 'Ask again' });
+    assert.equal(calls.at(-1).request.setReminder.dueAt, Date.parse('2030-01-02T03:04:05Z'));
+    project.reminders = [{ id: 'r1', note: 'Ask again', dueAt: 1 }];
+    const cancelled = await tools.get('project_cancel_reminder').execute('cancel-call', { reminderID: 'r1' });
+    assert.deepEqual(calls.at(-1).request, { cancelReminder: { reminderID: 'r1' } });
+    assert.deepEqual(JSON.parse(cancelled.content[0].text).reminders, project.reminders);
+    assert.ok(prompt.includes('set project_set_reminder so something wakes you'));
     assert.equal(JSON.parse(paged.content[0].text).historyNext, 41);
     delete project.outcomePage; delete project.historyNext;
     const answerParams = { expectedRevision: 8, taskID: 'typed-task', questionEventID: 'native-event', humanReplyID: 'human-message', answer: { select: { value: 'Staging' } } };

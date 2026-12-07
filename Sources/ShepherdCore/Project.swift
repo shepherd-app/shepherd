@@ -117,6 +117,8 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     public var spaceProposals: [ProjectSpaceProposal] = []
     /// Receipts survive Forget so retrying an old tool call cannot resurrect forgotten memory.
     public var memoryOperations: [UUID] = []
+    /// The coordinator's pending reminders; one leaves this list when it fires, is cancelled, or its task is resolved.
+    public var reminders: [ProjectReminder] = []
     /// Native operations of retired worker-event wake-ups (`retireFinishedMessages`), so the conversation still hides them.
     public var retiredWakeups: [UUID] = []
     /// Owner-internal native captures, consumed by the durable history writer before publication. Never decoded from wire/state.
@@ -154,7 +156,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, attachments
+        case id, ownerID, name, goal, coordinatorAgentID, revision, paused, pausedByPerson, archivedMark = "archived", settings, memory, linkedSpaces, tasks, messages, interruptPending, spaceProposals, memoryOperations, reminders, artifacts, retiredWakeups, archivedResolvedTaskCount, referencedTasks, historyPending, commandReceipt, operationReceipt, resultPage, historyPage, historyNext, outcomePage, attachments
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -176,6 +178,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         interruptPending = try c.decodeIfPresent(Bool.self, forKey: .interruptPending) ?? false
         spaceProposals = try c.decodeIfPresent([ProjectSpaceProposal].self, forKey: .spaceProposals) ?? []
         memoryOperations = try c.decodeIfPresent([UUID].self, forKey: .memoryOperations) ?? []
+        reminders = try c.decodeIfPresent([ProjectReminder].self, forKey: .reminders) ?? []
         retiredWakeups = try c.decodeIfPresent([UUID].self, forKey: .retiredWakeups) ?? []
         referencedTasks = try c.decodeIfPresent([ProjectTaskProvenance].self, forKey: .referencedTasks) ?? []
         archivedResolvedTaskCount = try c.decodeIfPresent(Int.self, forKey: .archivedResolvedTaskCount)
@@ -251,7 +254,7 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
                   !(message.answerReceipts ?? []).contains(where: { [.queued, .delivering, .unknown].contains($0.nativeAnswer.phase) }),
                   !(message.source.map { $0.kind == .question && waiting.contains($0.operationID) } ?? false) else { return false }
             excess -= 1
-            if message.source != nil { retiredWakeups += [message.id] + [message.nativeDeliveryID].compactMap { $0 } }
+            if message.isWakeup { retiredWakeups += [message.id] + [message.nativeDeliveryID].compactMap { $0 } }
             return true
         }
         // ponytail: this display-only suppression cache covers 128 IDs; durable history, not this list, owns replay proof.
@@ -391,6 +394,9 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
         }
         try require(retiredWakeups.count <= 128, "Too many retired wake-up receipts.")
         try require(memoryOperations.count <= 128 && Set(memoryOperations).count == memoryOperations.count, "Invalid or excessive memory receipts.")
+        try require(reminders.count <= ProjectReminder.maximumCount && Set(reminders.map(\.id)).count == reminders.count
+            && reminders.allSatisfy { $0.dueAt.isFinite && $0.dueAt >= 0 && !$0.note.isEmpty && $0.note.count <= ProjectReminder.maximumNoteLength
+                && ($0.taskID.map { Self.validID($0.rawValue) } ?? true) }, "Invalid or excessive reminders.")
         try require(memory.count <= Self.maximumMemoryCount, "Project exceeds 64 memory entries.")
         try require(Set(memory.map(\.id)).count == memory.count, "Duplicate memory ID.")
         for entry in memory {
