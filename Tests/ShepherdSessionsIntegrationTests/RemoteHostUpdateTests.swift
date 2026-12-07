@@ -41,9 +41,10 @@ struct RemoteHostUpdateTests {
         let host = try RemoteHost()
         defer { host.stop() }
         host.server.onRemoteHostUpdate = { _, _, _ in }
+        host.server.hostUpdateReplyBound = 0.5
         let raw = try await host.raw()
         try raw.send(.hostUpdate(id: 42, request: .check))
-        guard case .error(42, "timeout", _) = try await raw.next(timeout: .seconds(15)) else {
+        guard case .error(42, "timeout", _) = try await raw.next(timeout: .seconds(10)) else {
             Issue.record("Expected bounded correlated timeout")
             return
         }

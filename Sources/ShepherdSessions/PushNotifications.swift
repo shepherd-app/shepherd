@@ -69,6 +69,8 @@ final class PushNotifications: @unchecked Sendable {
     /// ponytail: remembered until the host restarts, so a relay upgrade is picked up on the next launch.
     private(set) var relay = Relay.detail
     var transport: Transport
+    /// How long a delivery may hang before its request is cancelled (tests shorten it).
+    var deliveryBound: TimeInterval = 10
     /// The thread you are watching on this Mac (`SessionServer.setFocusedThread`); it sends no pushes.
     var focused: AgentID?
     /// Whether the person muted this thread's pushes (`Agent.pushMuted`); set by the server.
@@ -431,7 +433,7 @@ final class PushNotifications: @unchecked Sendable {
             }
         }
         deliveries[id] = Delivery(registrationID: registration.id, cancel: cancel)
-        queue.asyncAfter(deadline: .now() + .seconds(10)) { [weak self] in
+        queue.asyncAfter(deadline: .now() + deliveryBound) { [weak self] in
             self?.deliveries.removeValue(forKey: id)?.cancel()
         }
     }

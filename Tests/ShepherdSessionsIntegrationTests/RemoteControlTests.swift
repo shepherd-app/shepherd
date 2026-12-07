@@ -171,8 +171,9 @@ struct RemoteControlTests {
             }
             return try FileManager.default.contentsOfDirectory(atPath: path)
         }
-        // Exercise the production five-second deadline, without a wall-clock performance assertion.
-        #expect(SessionServer.directoryReadTimeout == 5 && SessionServer.directoryReadLimit == 2)
+        // A shortened deadline, so no wall-clock performance assertion and no five-second wait.
+        r.server.directoryReadBound = 1
+        #expect(SessionServer.directoryReadLimit == 2)
         defer { release.signal(); release.signal(); signal.finish() }
         let client = try await r.raw()
         try client.send(.listDir(id: 10, path: folder.path))

@@ -112,6 +112,8 @@ public final class SessionServer: @unchecked Sendable {
     private var activeDirectoryReads = 0
     static let directoryReadLimit = 2
     static let directoryReadTimeout: TimeInterval = 5
+    /// What a remote directory read waits before it answers `timeout` (tests shorten it).
+    var directoryReadBound = SessionServer.directoryReadTimeout
     var enumerateRemoteDirectory: @Sendable (String) throws -> [String] = {
         try FileManager.default.contentsOfDirectory(atPath: $0)
     }
@@ -534,6 +536,8 @@ public final class SessionServer: @unchecked Sendable {
     var isWaitingForIdleInstall: Bool { idleInstall != nil }
     /// How often the host looks at its threads while an install waits for them, and the longest it waits.
     var idleInstallInterval: TimeInterval = 2
+    /// How long the host waits for the updater to answer before it replies with nothing (tests shorten it).
+    var hostUpdateReplyBound = RemoteHostUpdateRequest.hostReplyDeadline
     static let idleInstallLimit: TimeInterval = 12 * 3600
 
     /// Serves `request` through the updater (`onRemoteHostUpdate`) for `requester`: a client of this host, a Mac that called over its link
@@ -588,7 +592,7 @@ public final class SessionServer: @unchecked Sendable {
                 reply(status)
             }
         }
-        queue.asyncAfter(deadline: .now() + RemoteHostUpdateRequest.hostReplyDeadline) { finish(nil) }
+        queue.asyncAfter(deadline: .now() + hostUpdateReplyBound) { finish(nil) }
         let toUpdater = forwarded
         hopToMain { [weak self] in
             guard let self else { return }
@@ -1210,6 +1214,8 @@ public final class SessionServer: @unchecked Sendable {
     var projectChildDrainBound: TimeInterval = 615
     /// How long a Project helper Stop waits for the children extension's answer (tests shorten it).
     var projectChildStopBound: TimeInterval = 15
+    /// How long a live agent-to-agent request waits for its target before it fails `timeout` (tests shorten it).
+    var agentRequestBound: TimeInterval = 5
     static let projectChildAckTimedOut = "Project helper acknowledgement timed out; outcome is unknown."
     /// Agents whose account switched while their turn ran (`continueAfterAccountSwitch`).
     var continueOnSwitchedAccount: Set<AgentID> = []
@@ -4712,7 +4718,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         activeDirectoryReads += 1
         let token = UUID()
-        let timeout = Self.directoryReadTimeout
+        let timeout = directoryReadBound
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         let enumerate = enumerateRemoteDirectory
         let task = Task.detached(executorPreference: BlockingTaskExecutor.shared, priority: .userInitiated) { [weak self] in
@@ -7025,7 +7031,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         agentRequests[token] = PendingAgentRequest(caller: client, target: request.operation == .delete ? nil : target,
                                                   targetAgentID: targetAgentID, id: id, timer: timer)
-        queue.asyncAfter(deadline: .now() + (request.operation == .delete ? 120 : 5), execute: timer)
+        queue.asyncAfter(deadline: .now() + (request.operation == .delete ? 120 : agentRequestBound), execute: timer)
         if request.operation == .delete {
             guard let handler = onAgentPeerRequest else {
                 finishAgentRequest(token, result: .init(text: "agent deletion unavailable", code: "unsupported"))
