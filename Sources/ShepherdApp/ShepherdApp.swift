@@ -473,7 +473,7 @@ public enum ShepherdHost {
         }
 
         var automations: @MainActor (SessionServer) -> AutomationHosting {
-            { [settings, mcp, notifications] server in
+            { [settings, mcp, mcpStore, notifications] server in
                 var hosting = server.headlessAutomationHosting(launch: { settings.agentLaunch }, mcp: mcp, defaults: {
                     AutomationHosting.Defaults(model: settings.defaultModel(piHome: server.pi.home), thinking: settings.defaultThinking,
                                                serviceTier: settings.defaultServiceTier,
@@ -482,6 +482,8 @@ public enum ShepherdHost {
                                                loopsEnabled: settings.loopsEnabled)
                 })
                 hosting.notify = { notifications.post(AgentBanners.automation(title: $0, body: $1)) }
+                // A Goal loop's MCP metric and sources: the servers' Keychain values, while MCP is on.
+                hosting.mcpEnvironment = { settings.piMCPExtension ? mcpStore.launchEnvironment() : nil }
                 return hosting
             }
         }

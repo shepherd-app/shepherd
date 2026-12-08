@@ -54,6 +54,13 @@ struct LoopModelTests {
                  placement: .auto),
         LoopSpec(goal: "Fewer bugs", metric: LoopMetricSpec(source: .githubCount(query: "is:issue label:bug"), better: .lower, target: 10)),
         LoopSpec(goal: "Conversion up", metric: LoopMetricSpec(source: .agent(description: "Checkout conversion"), better: .higher, target: 3.5)),
+        LoopSpec(goal: "Bugs reported in chat get a fix",
+                 metric: LoopMetricSpec(source: .mcp(LoopMCPCall(server: "tracker", tool: "count_issues", arguments: #"{"state":"open"}"#), path: "total"), target: 10),
+                 signals: [.github(.all), .mcp(LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages", arguments: #"{"since":"{{since}}"}"#),
+                                                             items: "messages", id: "ts", intervalSeconds: 120))],
+                 mcpServers: ["team-chat", "tracker"], onSignal: true,
+                 stepModels: LoopStepModels(suggest: LoopStepModel(model: "anthropic/claude-haiku-4-5", thinking: .low), build: LoopStepModel(thinking: .high)),
+                 writes: LoopWritePolicy(steps: [.build], tools: ["team-chat/post_reply"])),
     ])
     func aLoopSpecRoundTrips(_ spec: LoopSpec) throws {
         #expect(try JSONDecoder().decode(LoopSpec.self, from: JSONEncoder().encode(spec)) == spec)
@@ -83,6 +90,23 @@ struct LoopModelTests {
         """#.utf8))
         #expect(newer.pick == .ask && newer.explore == .top && newer.afterDone == .stop && newer.placement == .thisMac)
         #expect(newer.signals == [.command("ls")] && newer.doneCheck == .agent)
+    }
+
+    /// A loop without the MCP-era fields writes none of them (`thisBuildWritesTheGoalLoopWorkspace` holds the bytes);
+    /// a damaged MCP piece drops alone, as any piece a newer build wrote does.
+    @Test func mcpFieldsAreWrittenOnlyWhenSetAndADamagedOneDropsAlone() throws {
+        let plain = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(LoopSpec(goal: "g"))) as? [String: Any])
+        #expect(plain["onSignal"] == nil && plain["stepModels"] == nil && plain["writes"] == nil)
+        let damaged = try JSONDecoder().decode(LoopSpec.self, from: Data(#"""
+        {"goal":"g","onSignal":true,"signals":[{"type":"mcp","mcp":{"items":"x"}},{"type":"command","command":"ls"}],
+         "writes":{"steps":["build","teleport"]},"stepModels":{"suggest":{"model":"m","thinking":"galaxy"}}}
+        """#.utf8))
+        #expect(damaged.signals == [.command("ls")] && damaged.onSignal)
+        #expect(damaged.writes == LoopWritePolicy(steps: [.build], tools: []), "an unknown step is dropped")
+        #expect(damaged.stepModels.suggest == LoopStepModel(model: "m"), "an unknown thinking level reads as the loop's")
+        // An older reader's metric decoder throws on a source it doesn't know: the metric drops, the loop stays.
+        let unknownMetric = try JSONDecoder().decode(LoopSpec.self, from: Data(#"{"goal":"g","metric":{"source":{"type":"telepathy"},"target":1}}"#.utf8))
+        #expect(unknownMetric.metric == nil && unknownMetric.goal == "g")
     }
 
     @Test func anUnreadableLoopSectionLeavesARunLoopNotAFailedWorkspace() throws {

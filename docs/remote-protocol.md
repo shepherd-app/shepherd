@@ -284,7 +284,8 @@
     Goal loop's `cycles`, `cycle`, `journal`, `readings`, `readNow`, `digest`, `addNote`,
     `pinEntry`, `deleteEntry` and `addSignal`, and the cycle controls `pick`, `explore`, `dismiss`,
     `retryStep` and `stopCycle`, each control fenced by the cycle's `revision` (`stale_revision`,
-    `not_picking`). A client sends none of them to a host without it. `automationsChanged` may
+    `not_picking`), and a Goal loop's `status` carries its MCP sources' `sources` (last poll, next
+    poll, ids seen, failures in a row, the last problem). A client sends none of them to a host without it. `automationsChanged` may
     name the automation and cycle that changed, and `automationNotify` a `kind` (pick, goal met or
     slipped, PR opened, guardrail, digest; one a client doesn't know reads as none)
   - `forge` (`issuesAndPRs.v1`, `RemoteForgeRequest`, answered `forgeResult` or an error whose

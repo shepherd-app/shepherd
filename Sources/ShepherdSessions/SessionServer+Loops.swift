@@ -9,6 +9,19 @@ struct LoopRuntime {
     var cycleEvents: [UUID: [AutomationEvent]] = [:]
     /// Build threads that settled with no pull request seen yet, and when.
     var buildSettled: [AgentID: Double] = [:]
+    /// Steps recorded but not started while their loop had its threads-at-once running, oldest first.
+    var waitingSteps: [WaitingStep] = []
+
+    struct WaitingStep: Equatable {
+        var automationID: AutomationID
+        var cycleID: UUID
+        var step: LoopStep
+        var suggestionID: String?
+        var agentID: AgentID
+        var events: [AutomationEvent]
+        /// It found no room once, so its time budget restarts when it starts.
+        var waited = false
+    }
 }
 
 /// Goal loops' cycles (`LoopCycles`) driven on the server: a cycle starts from a trigger or Run now,
@@ -32,7 +45,8 @@ extension SessionServer {
         }
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let trigger: String? = if events.isEmpty { "Run now" }
-            else if events.allSatisfy({ $0.kind == nil }) { "Scheduled run" }
+            // A schedule's tick, not every event without a GitHub kind: a slip, a signal and new MCP items have none either.
+            else if events.allSatisfy({ $0.id.hasPrefix("schedule:") }) { "Scheduled run" }
             else { AutomationRunText.summary(events) }
         try await enqueue { try self.beginCycle(automation.id, trigger: trigger, events: events) }
         hosting.triggersChanged()
@@ -91,6 +105,8 @@ extension SessionServer {
             }
         }
         perform(effects, automation: automation, cycle: next)
+        // A step that ended (a report, a failure, Stop) makes room for one waiting.
+        if loopRuntime.waitingSteps.contains(where: { $0.automationID == automationID }) { startWaitingSteps(automationID, now: now) }
         return next
     }
 
@@ -125,10 +141,55 @@ extension SessionServer {
                     continue
                 }
                 let events = step == .suggest ? loopRuntime.cycleEvents.removeValue(forKey: cycle.id) ?? [] : []
-                let cycleID = cycle.id
-                Task { @MainActor [weak self] in
-                    await self?.launchLoopStep(id, cycleID: cycleID, step: step, suggestionID: suggestionID, agentID: agentID, events: events)
-                }
+                // Recorded now, started when the loop has room: its threads at once is the loop's own limit.
+                loopRuntime.waitingSteps.append(LoopRuntime.WaitingStep(automationID: id, cycleID: cycle.id, step: step,
+                                                                        suggestionID: suggestionID, agentID: agentID, events: events))
+                startWaitingSteps(id)
+            }
+        }
+    }
+
+    /// Server queue: starts the loop's waiting steps, oldest first, while fewer of its step threads
+    /// than its threads at once (`AutomationLimits.maxConcurrent`, 0 for no limit) are live. A step
+    /// waiting here counts as running in its cycle; one whose cycle moved on is dropped.
+    func startWaitingSteps(_ id: AutomationID, now: Date = Date()) {
+        guard loopRuntime.waitingSteps.contains(where: { $0.automationID == id }) else { return }
+        guard let automation = store.state.automations.first(where: { $0.id == id }), automation.loop != nil,
+              let cycles = try? loopStore.cycles(id) else {
+            loopRuntime.waitingSteps.removeAll { $0.automationID == id }
+            return
+        }
+        let waiting = Set(loopRuntime.waitingSteps.map(\.agentID))
+        func live(_ agent: AgentID) -> Bool {
+            cycles.contains { cycle in cycle.steps.contains { $0.agentID == agent && ($0.state == .running || $0.state == .needsYou) } }
+        }
+        var running = cycles.flatMap(\.steps).filter { step in
+            guard let agent = step.agentID, step.state == .running || step.state == .needsYou else { return false }
+            return !waiting.contains(agent)
+        }.count
+        let cap = automation.limits.maxConcurrent
+        var kept: [LoopRuntime.WaitingStep] = [], starting: [LoopRuntime.WaitingStep] = []
+        for next in loopRuntime.waitingSteps {
+            guard next.automationID == id else { kept.append(next); continue }
+            // Stopped, failed or interrupted while it waited: nothing to start.
+            guard live(next.agentID) else { continue }
+            guard cap == 0 || running < cap else {
+                var next = next
+                next.waited = true
+                kept.append(next)
+                continue
+            }
+            running += 1
+            starting.append(next)
+        }
+        // Out of the queue before anything below can come back here.
+        loopRuntime.waitingSteps = kept
+        for next in starting {
+            // Its time budget runs from now, not from when it began to wait.
+            if next.waited { _ = try? applyLoopEvent(id, cycleID: next.cycleID, .launched(next.agentID), now: now) }
+            Task { @MainActor [weak self] in
+                await self?.launchLoopStep(id, cycleID: next.cycleID, step: next.step, suggestionID: next.suggestionID,
+                                           agentID: next.agentID, events: next.events)
             }
         }
     }
@@ -169,10 +230,12 @@ extension SessionServer {
             if step == .build, await enqueueValue({ self.goalsServed }) { prompt = NativeGoalAction.set(text: prompt).command }
             let origin = AutomationOrigin(automationID: automationID, trigger: "\(LoopPrompt.label(step)) · Cycle \(input.cycle.number)",
                                           loopStep: LoopStepRef(cycleID: cycleID, step: step, suggestionID: suggestionID))
+            // A step's own model and thinking (a cheap triage model, say) over the loop's.
+            let stepModel = spec.stepModels[step]
             _ = try await startLoopThread(automation, prompt: prompt,
                                           name: LoopPrompt.title(automation, step: step, cycle: input.cycle.number),
                                           branch: LoopPrompt.branch(automation, step: step, cycle: input.cycle.number),
-                                          origin: origin, reservedID: agentID)
+                                          origin: origin, reservedID: agentID, model: stepModel?.model, thinking: stepModel?.thinking)
         } catch {
             let reason = "its thread didn't start (\(error))"
             await enqueueValue { _ = try? self.applyLoopEvent(automationID, cycleID: cycleID, .stepFailed(agentID, reason: reason)) }
@@ -184,20 +247,22 @@ extension SessionServer {
     @MainActor
     @discardableResult
     func startLoopThread(_ automation: Automation, prompt: String, name: String?, branch: String,
-                         origin: AutomationOrigin, reservedID: AgentID? = nil) async throws -> AgentID {
+                         origin: AutomationOrigin, reservedID: AgentID? = nil,
+                         model stepModel: String? = nil, thinking stepThinking: ThinkingLevel? = nil) async throws -> AgentID {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
         let cwd = (automation.cwd as NSString).expandingTildeInPath
         guard Self.folderExists(cwd) else { throw AgentStartFailure(message: "\(automation.cwd) is not a directory") }
         let spaceID = try await triggeredRunSpace(cwd)
         let defaults = hosting.defaults()
         var model = defaults.model
-        if let pinned = automation.model {
-            // A pinned model that went away falls back to the default rather than failing.
+        let pins = [stepModel, automation.model].compactMap { $0 }
+        if !pins.isEmpty {
+            // A pinned model that went away falls back (a step's to the loop's, the loop's to the default) rather than failing.
             let known = await Task.detached { [self] in modelListing().models }.value
-            if known.isEmpty || known.contains(pinned) { model = pinned }
+            model = pins.first { known.isEmpty || known.contains($0) } ?? model
         }
         var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: model,
-                                    thinking: automation.thinking ?? defaults.thinking, initialPrompt: prompt, isAutomation: true)
+                                    thinking: stepThinking ?? automation.thinking ?? defaults.thinking, initialPrompt: prompt, isAutomation: true)
         config.serviceTier = automation.serviceTier
         config.initialName = name
         config.reservedAgentID = reservedID
@@ -262,6 +327,8 @@ extension SessionServer {
             loopRuntime.buildSettled[id] = nil
             _ = try? applyLoopEvent(origin.automationID, cycleID: ref.cycleID, .gone(id))
         }
+        // A step that ended makes room for one waiting.
+        for id in Set(loopRuntime.waitingSteps.map(\.automationID)) { startWaitingSteps(id) }
     }
 
     /// Server queue: the clock's pass over open cycles: what live steps spent, step time budgets,
@@ -285,6 +352,7 @@ extension SessionServer {
                 _ = try? applyLoopEvent(automation.id, cycleID: cycle.id, .tick, now: now)
             }
         }
+        for id in Set(loopRuntime.waitingSteps.map(\.automationID)) { startWaitingSteps(id, now: now) }
     }
 
     /// Starts the loop clock once; it stops with the server.
@@ -384,15 +452,28 @@ extension SessionServer {
             case .loopRead(_, _, let automationID):
                 return answer(try loopContext(automationID))
             case .loopSignal(_, _, let automationID, let name, let text):
-                guard !automationThread else { throw LoopCycles.Refusal("loop_scope", "An automation's thread can't signal loops.") }
-                guard store.state.automations.contains(where: { $0.id == automationID && $0.loop != nil }) else {
+                // A Run loop's thread (a watcher that saw something) may wake a goal loop; a goal loop's own steps may not.
+                guard !automationThread || runLoopThread(sender) else {
+                    throw LoopCycles.Refusal("loop_scope", "A goal loop's step thread can't signal loops.")
+                }
+                guard let automation = store.state.automations.first(where: { $0.id == automationID && $0.loop != nil }),
+                      let spec = automation.loop else {
                     throw LoopCycles.Refusal("not_a_loop", "Only a goal loop has an inbox.")
                 }
                 guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LoopCycles.Refusal("invalid_signal", "A signal needs some text.") }
                 do { try loopStore.addSignal(automationID, name: name ?? "signal", text: text) } catch {
                     throw LoopCycles.Refusal("failed", "\(error)")
                 }
-                return answer("Saved the signal; the loop's next Suggest reads it.")
+                guard spec.onSignal else { return answer("Saved the signal; the loop's next Suggest reads it.") }
+                // The signal trigger: a cycle starts when the loop's limits allow; until then the signal waits in the inbox.
+                let triggers = automationTriggers
+                let title = "Signal: \((name ?? text).split(whereSeparator: \.isNewline).first.map { String($0.prefix(80)) } ?? "signal")"
+                return answerOffQueue(id: id, client: client) { _ in
+                    let queued = (try? await triggers.signal(automation, title: title)) ?? false
+                    if queued { Task { await triggers.tick() } }
+                    return .loopResult(id: id, text: queued ? "Saved the signal; it starts the loop's next cycle when its limits allow."
+                        : "Saved the signal; the loop is off or paused, so its next Suggest reads it.")
+                }
             case .createLoop(_, _, let name, let prompt, let cwd, let enabled, let settings):
                 guard !automationThread else { throw LoopCycles.Refusal("loop_scope", "An automation's thread can't create loops.") }
                 let name = name.trimmingCharacters(in: .whitespacesAndNewlines), prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -468,6 +549,13 @@ extension SessionServer {
         } catch {
             fail(error.code, error.message)
         }
+    }
+
+    /// A Run loop's thread: one a run started, or a watcher's, never a goal loop's step.
+    private func runLoopThread(_ agent: Agent?) -> Bool {
+        guard let agent, agent.automationOrigin?.loopStep == nil else { return false }
+        let owner = agent.automationOrigin?.automationID ?? store.state.automations.first { $0.agentID == agent.id }?.id
+        return store.state.automations.first { $0.id == owner }.map { $0.loop == nil } ?? false
     }
 
     private var notAStep: LoopCycles.Refusal { LoopCycles.Refusal("not_a_step", "Only a loop's step thread can report to its cycle.") }

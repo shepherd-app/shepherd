@@ -34,6 +34,10 @@ struct AutomationTriggersTests {
         var loopNotes: [String] = []
         var cycles: [LoopCycle] = []
         var digests: [LoopDigest] = []
+        // MCP sources and metrics: what each tool answers next, the calls made, and the inbox.
+        var mcp: [String: Result<Data, LoopMCP.Failure>] = [:]
+        var mcpCalls: [LoopMCP.Request] = []
+        var inbox: [(name: String, text: String)] = []
 
         func with<T>(_ body: (World) throws -> T) rethrows -> T { try lock.withLock { try body(self) } }
         func advance(_ seconds: TimeInterval) { with { $0.now = $0.now.addingTimeInterval(seconds) } }
@@ -54,6 +58,13 @@ struct AutomationTriggersTests {
             let next = world.with { w in
                 w.metricReads += 1
                 return w.metric
+            }
+            return try next.get()
+        }
+        source.callMCP = { request, _ throws(LoopMCP.Failure) in
+            let next = world.with { w in
+                w.mcpCalls.append(request)
+                return w.mcp[request.tool] ?? .failure(LoopMCP.Failure("no such tool"))
             }
             return try next.get()
         }
@@ -80,14 +91,16 @@ struct AutomationTriggersTests {
             holdReason: { _ in world.with { $0.hold } })
         host.loopReading = { _, reading in world.with { $0.heard.append(reading) } }
         await engine.install(host)
-        await engine.installLoops(AutomationTriggers.LoopHost(
+        var loops = AutomationTriggers.LoopHost(
             record: { _, reading, entries in world.with { $0.readings.append(reading); $0.journal += entries } },
             cycles: { _ in world.with { $0.cycles } },
             history: { _, since in
                 world.with { w in LoopHistory(journal: w.journal.filter { $0.at >= since }, readings: w.readings.filter { $0.at >= since }, cycles: w.cycles) }
             },
             saveDigest: { digest in world.with { $0.digests.append(digest) } },
-            notify: { _, title, _, kind in world.with { $0.loopNotes.append("\(kind.rawValue): \(title)") } }))
+            notify: { _, title, _, kind in world.with { $0.loopNotes.append("\(kind.rawValue): \(title)") } })
+        loops.signal = { _, name, text in world.with { $0.inbox.append((name, text)) } }
+        await engine.installLoops(loops)
         return engine
     }
 

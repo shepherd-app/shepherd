@@ -215,6 +215,7 @@ public enum LoopWords {
         case .ci(let workflow, let measure, let runs): "\(workflow) \(measure == .passRate ? "pass rate" : "median duration") over \(runs) runs"
         case .githubCount(let query): query
         case .agent(let description): description
+        case .mcp(let call, _): "\(call.server) \(call.tool)"
         }
     }
 
@@ -415,7 +416,11 @@ public enum LoopJournalFilter: String, CaseIterable, Hashable, Sendable {
 public struct LoopSpecForm: Equatable, Sendable {
     public enum Kind: String, CaseIterable, Hashable, Sendable { case run, goal }
     public enum MetricKind: String, CaseIterable, Hashable, Sendable {
-        case none, command, ci, githubCount, agent
+        /// `mcp` reads a tool on one of the loop's MCP servers; the editor shows one but doesn't offer it yet.
+        case none, command, ci, githubCount, agent, mcp
+
+        /// The kinds the editor offers.
+        public static let allCases: [MetricKind] = [.none, .command, .ci, .githubCount, .agent]
 
         public var title: String {
             switch self {
@@ -424,6 +429,7 @@ public struct LoopSpecForm: Equatable, Sendable {
             case .ci: "CI"
             case .githubCount: "GitHub count"
             case .agent: "Agent"
+            case .mcp: "MCP tool"
             }
         }
     }
@@ -462,8 +468,14 @@ public struct LoopSpecForm: Equatable, Sendable {
     public var explore: LoopExplore = .top
     public var budget: LoopBudget = .default
     public var placement: LoopPlacement = .thisMac
-    /// What the saved spec held that this form doesn't edit (step notes).
+    /// Starts a cycle when a signal or new MCP items arrive (`LoopSpec.onSignal`).
+    public var onSignal = false
+    /// What the saved spec held that this form doesn't edit (step notes, an MCP metric's call, step
+    /// models, the write policy), kept as they were.
     var notes = LoopStepNotes()
+    var mcpMetric: LoopMetricSpec.Source?
+    var stepModels = LoopStepModels()
+    var writes = LoopWritePolicy()
 
     /// The intervals the editor offers.
     public static let intervals = [300, 900, 1800, 3600, 6 * 3600, 86_400]
@@ -480,6 +492,7 @@ public struct LoopSpecForm: Equatable, Sendable {
             case .ci(let workflow, let measure, let runs): (metricKind, metricText, ciMeasure, ciRuns) = (.ci, workflow, measure, runs)
             case .githubCount(let query): (metricKind, metricText) = (.githubCount, query)
             case .agent(let description): (metricKind, metricText) = (.agent, description)
+            case .mcp(let call, let path): (metricKind, metricText, mcpMetric) = (.mcp, "\(call.server) \(call.tool)" + (path.map { " · \($0)" } ?? ""), metric.source)
             }
             better = metric.better
             target = LoopWords.number(metric.target)
@@ -502,6 +515,9 @@ public struct LoopSpecForm: Equatable, Sendable {
         budget = spec.budget
         placement = spec.placement
         notes = spec.steps
+        onSignal = spec.onSignal
+        stepModels = spec.stepModels
+        writes = spec.writes
     }
 
     /// A built-in's definition, for the person to review.
@@ -538,6 +554,9 @@ public struct LoopSpecForm: Equatable, Sendable {
             case .ci: source = .ci(workflow: text, measure: ciMeasure, runs: ciRuns)
             case .githubCount: source = .githubCount(query: text)
             case .agent: source = .agent(description: text)
+            case .mcp:
+                guard let mcpMetric else { throw LoopFormError("Name the MCP tool the metric reads.") }
+                source = mcpMetric
             }
             let typed = target.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
             guard let value = Double(typed), value.isFinite else { throw LoopFormError("The target must be a number in \(unit.isEmpty ? "the metric's unit" : unit).") }
@@ -557,7 +576,8 @@ public struct LoopSpecForm: Equatable, Sendable {
         }
         let spec = LoopSpec(goal: goal.trimmingCharacters(in: .whitespacesAndNewlines), metric: metric, signals: signals, steps: notes,
                             doneCheck: doneCheck, afterDone: afterDone, pick: pick, explore: explore, budget: budget,
-                            placement: placement, mcpServers: mcpServers, onSlip: metric != nil && onSlip, continues: continues)
+                            placement: placement, mcpServers: mcpServers, onSlip: metric != nil && onSlip, continues: continues,
+                            onSignal: onSignal, stepModels: stepModels, writes: writes)
         if let problem = spec.validationError { throw LoopFormError(problem) }
         return spec
     }
@@ -585,6 +605,7 @@ public struct LoopSpecForm: Equatable, Sendable {
                 let what = kinds.count == 4 ? "activity" : kinds.joined(separator: ", ")
                 return "GitHub \(what.isEmpty ? "nothing" : what)" + (github.filter.map { " matching \($0)" } ?? "")
             case .command(let command): return "Command: \(command)"
+            case .mcp(let source): return "MCP: \(source.call.server) \(source.call.tool)"
             case .unknown: return "Unknown"
             }
         } + mcpServers.map { "MCP: \($0)" }

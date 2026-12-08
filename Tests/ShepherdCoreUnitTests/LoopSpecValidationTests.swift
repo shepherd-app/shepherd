@@ -44,7 +44,7 @@ struct LoopSpecValidationTests {
     @Test func theAutomationAroundALoopIsCheckedToo() {
         var automation = Automation(name: "n", prompt: "p", cwd: "/r")
         automation.loop = LoopSpec(goal: "g")
-        #expect(automation.loopValidationError == "A goal loop needs at least one trigger: a schedule, GitHub events or the metric.")
+        #expect(automation.loopValidationError == "A goal loop needs at least one trigger: a schedule, GitHub events, the metric or its signals.")
         automation.trigger = .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"))
         #expect(automation.loopValidationError == nil)
         automation.destination = .thread(AgentID())
@@ -55,6 +55,42 @@ struct LoopSpecValidationTests {
         var metricOnly = Automation(name: "n", prompt: "p", cwd: "/r")
         metricOnly.loop = LoopSpec(goal: "g", metric: Self.metric)
         #expect(metricOnly.loopValidationError == nil, "the metric trigger is a trigger")
+        var signalOnly = Automation(name: "n", prompt: "p", cwd: "/r")
+        signalOnly.loop = LoopSpec(goal: "g", onSignal: true)
+        #expect(signalOnly.loopValidationError == nil, "the signal trigger is a trigger")
+    }
+
+    // MARK: MCP
+
+    static let chat = LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages", arguments: #"{"since":"{{since}}","oldest":{{sinceUnix}}}"#),
+                                    items: "messages", id: "ts")
+    static let count = LoopMetricSpec(source: .mcp(LoopMCPCall(server: "tracker", tool: "count_issues", arguments: #"{"state":"open"}"#), path: "total"),
+                                      unit: "issues", target: 10)
+
+    @Test func anMCPMetricAndSourceOnTheLoopsOwnServersAreAccepted() {
+        let spec = LoopSpec(goal: "Bugs get fixed", metric: Self.count, signals: [.mcp(Self.chat)], mcpServers: ["team_chat", "tracker"],
+                            onSignal: true, stepModels: LoopStepModels(suggest: LoopStepModel(model: "anthropic/claude-haiku-4-5", thinking: .low)),
+                            writes: LoopWritePolicy(steps: [.build, .reflect], tools: ["team-chat/post_*"]))
+        #expect(spec.validationError == nil, "pi treats - and _ in a server's name alike")
+    }
+
+    @Test(arguments: [
+        (LoopSpec(goal: "g", metric: count, mcpServers: ["chat"]), "Add tracker to the loop's MCP servers to read it."),
+        (LoopSpec(goal: "g", signals: [.mcp(chat)]), "Add team-chat to the loop's MCP servers to read it."),
+        (LoopSpec(goal: "g", signals: [.mcp(LoopMCPSource(call: LoopMCPCall(server: "chat", tool: "search", arguments: "[1]")))], mcpServers: ["chat"]),
+         "The search arguments must be a JSON object."),
+        (LoopSpec(goal: "g", signals: [.mcp(LoopMCPSource(call: LoopMCPCall(server: "chat", tool: " ")))], mcpServers: ["chat"]),
+         "Name the chat tool to call."),
+        (LoopSpec(goal: "g", signals: [.mcp(LoopMCPSource(call: LoopMCPCall(server: "chat", tool: "search"), intervalSeconds: 30))], mcpServers: ["chat"]),
+         "Poll chat at most once a minute."),
+        (LoopSpec(goal: "g", signals: [.mcp(LoopMCPSource(call: LoopMCPCall(server: "chat", tool: "search"), id: ""))], mcpServers: ["chat"]),
+         "Name the field that identifies each search item."),
+        (LoopSpec(goal: "g", writes: LoopWritePolicy(tools: ["post_reply"])), "Name each write tool as server/tool (\"chat/post_reply\", \"tracker/update_*\")."),
+        (LoopSpec(goal: "g", writes: LoopWritePolicy(steps: [.pick])), "Writes run in Suggest, Solutions, Build or Reflect."),
+        (LoopSpec(goal: "g", stepModels: LoopStepModels(build: LoopStepModel(model: " "))), "Pick a model for each step that overrides the loop's."),
+    ])
+    func anMCPPieceTheHostCantRunIsRefused(_ spec: LoopSpec, _ message: String) {
+        #expect(spec.validationError == message)
     }
 
     /// Settings carry a loop like any other field: nil keeps the saved one, and a definition the

@@ -42,6 +42,9 @@ public struct AutomationHosting {
     /// Trigger status or runs changed.
     public var triggersChanged: @MainActor () -> Void = {}
     public var notify: @MainActor (_ title: String, _ body: String) -> Void = { _, _ in }
+    /// The MCP servers' Keychain values a Goal loop's MCP calls need, as an agent's pi gets them;
+    /// nil while Settings ▸ Pi ▸ MCP servers is off (the host then calls none).
+    public var mcpEnvironment: @MainActor () -> [String: String]? = { [:] }
 
     public init(defaults: @escaping @MainActor () -> Defaults,
                 startAgent: @escaping @MainActor (NewAgentConfig) async throws -> AgentID,

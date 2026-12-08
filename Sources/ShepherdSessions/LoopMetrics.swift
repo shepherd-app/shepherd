@@ -152,6 +152,9 @@ public enum LoopMetrics {
             return value
         case .agent:
             throw Failure("A step thread reads this metric; the host doesn't.")
+        case .mcp:
+            // The trigger clock reads it through the loop's MCP server (`AutomationTriggers.readMCP`).
+            throw Failure("An MCP metric is read through its server, not a command.")
         }
     }
 
