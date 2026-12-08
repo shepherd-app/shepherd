@@ -54,6 +54,8 @@ public enum SHGlyph: CaseIterable, Sendable {
     case loops
     /// Sync: re-sync a design or design system from its source, and a sign-in shared with your terminal pi. The same circling arrows as `loops`.
     case resync
+    /// A loop's journal (LoopPhone's ••• menu, Journal): the outline book, the same as `skill`.
+    case journal
 
     /// The SF Symbol that draws it, fill variant included.
     public var symbolName: String {
@@ -70,7 +72,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         case .pin: "pin"
         case .responseTiming: "stopwatch"
         case .hook: "point.topright.arrow.triangle.backward.to.point.bottomleft.scurvepath"
-        case .skill: "book"
+        case .skill, .journal: "book"
         case .mute: "bell.slash"
         case .nextThread: "arrow.down.circle"
         case .reviewQueue: "list.bullet.rectangle"
