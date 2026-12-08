@@ -651,6 +651,8 @@ final class BrowserSession {
             clearPick()
         case .userInput:
             if agentOverlay != nil { takeOver() }
+        case .credentialRequest:
+            events.credentialRequested = true
         }
     }
 
@@ -919,6 +921,9 @@ final class BrowserSession {
         }
     }
 
+    /// The web view's width in points: what a snapshot of the whole viewport covers.
+    var viewportWidth: CGFloat { webView?.bounds.width ?? paneSize.width }
+
     /// The visible viewport (or `rect` of it, in points) as an image, or nil when it can't be taken.
     func snapshotImage(rect: CGRect?) async -> CGImage? {
         guard let webView else { return nil }
@@ -940,6 +945,8 @@ final class BrowserSession {
         self.delegate = delegate
         let content = configuration.userContentController
         content.addUserScript(WKUserScript(source: BrowserScripts.pageShim, injectionTime: .atDocumentStart, forMainFrameOnly: true,
+                                           in: .page))
+        content.addUserScript(WKUserScript(source: BrowserScripts.credentialWatch, injectionTime: .atDocumentStart, forMainFrameOnly: true,
                                            in: .page))
         content.addUserScript(WKUserScript(source: BrowserScripts.agent, injectionTime: .atDocumentStart, forMainFrameOnly: true,
                                            in: Self.world))

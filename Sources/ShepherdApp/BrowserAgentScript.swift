@@ -181,12 +181,8 @@ extension BrowserScripts {
       // ---- read ---------------------------------------------------------------------------
       // A field whose value is a secret is never read back: passwords, card numbers, one-time
       // codes, and anything the page masks itself.
-      const secret = (el) => {
-        if (inputType(el) === 'password') return true;
-        const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
-        if (/(^|\s)(cc-|one-time-code|current-password|new-password)/.test(auto)) return true;
-        try { return /disc|circle|square/.test(styleOf(el).webkitTextSecurity || ''); } catch (e) { return false; }
-      };
+      \#(BrowserScripts.secretField)
+      const secret = isSecretField;
       const state = (el, role) => {
         const flags = [];
         const tag = el.localName;
@@ -656,6 +652,30 @@ extension BrowserScripts {
         if (!isVisible(t.el)) return { error: 'hidden', message: describe(t.el) + ' (' + ref + ') is not visible.' };
         return { ok: true, rect: topRect(t.el), target: targetOf(t.el), viewport: { width: window.innerWidth, height: window.innerHeight } };
       };
+      // Every secret field in the page, its open shadow roots and its same-origin frames: how many
+      // hold a value (eval is refused while one does) and where the visible ones are (a screenshot
+      // paints over them). Another origin's frame is out of this script's reach.
+      const secrets = () => {
+        const fields = [];
+        const visit = (root, depth) => {
+          if (!root || depth > 8) return;
+          for (const el of root.querySelectorAll('*')) {
+            if (isSecretField(el)) fields.push(el);
+            if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
+            if (el.localName === 'iframe' || el.localName === 'frame') {
+              let inner = null;
+              try { inner = el.contentDocument; } catch (e) {}
+              visit(inner, depth + 1);
+            }
+          }
+        };
+        visit(document, 0);
+        return {
+          filled: fields.filter((el) => el.value).length,
+          rects: fields.filter(isVisible).map(topRect),
+          viewport: { width: window.innerWidth, height: window.innerHeight },
+        };
+      };
       const info = () => ({
         title: document.title, url: location.href, ready: document.readyState,
         width: window.innerWidth, height: window.innerHeight, y: Math.round(window.scrollY),
@@ -663,8 +683,30 @@ extension BrowserScripts {
       });
 
       Object.defineProperty(window, '__shepherdAgent', { value: Object.freeze({
-        read, peek, click, type, pressKey, scroll, check, rectOf, info,
+        read, peek, click, type, pressKey, scroll, check, rectOf, info, secrets,
       }) });
+    })();
+    """#
+
+    /// In the page's world, at document start, main frame: a passkey or security-key request that
+    /// asks the person now (not passkey AutoFill's quiet wait) is told to the app, so the agent's
+    /// next result says only the user can finish it. A page can forge this, which only adds that line.
+    static let credentialWatch = #"""
+    (() => {
+      const credentials = navigator.credentials;
+      const handler = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.shepherdConsole;
+      if (!credentials || !handler || window.__shepherdCredentialWatch) return;
+      Object.defineProperty(window, '__shepherdCredentialWatch', { value: true });
+      for (const name of ['create', 'get']) {
+        const original = credentials[name];
+        if (typeof original !== 'function') continue;
+        credentials[name] = function (options) {
+          try {
+            if (options && options.publicKey && options.mediation !== 'conditional') handler.postMessage({ kind: 'credential' });
+          } catch (e) {}
+          return original.apply(this, arguments);
+        };
+      }
     })();
     """#
 

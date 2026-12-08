@@ -386,7 +386,12 @@ compatibility bug.
 
 **Browser**
 - `browser_read` never returns a secret field's value (password, `cc-*`, `one-time-code`,
-  `current-password`, `new-password`, `-webkit-text-security`): it shows `value=[hidden]`.
+  `current-password`, `new-password`, `-webkit-text-security`): it shows `value=[hidden]`. The same
+  test (`BrowserScripts.secretField`) keeps them out of everything else an agent gets: `browser_eval`
+  is refused (`secret_field`) while one holds a value, a screenshot paints over them, and a picked
+  element's markup says `value="[hidden]"`.
+- A passkey or security-key request is the user's alone: the agent's next result says so
+  (`BrowserReport.credentialHandOff`); nothing answers it for them.
 - A page navigates its own main frame only to `http`, `https`, `about` or `blob`; any other scheme
   it starts (`file:`, `javascript:`, `data:`), history steps included, is cancelled.
 
