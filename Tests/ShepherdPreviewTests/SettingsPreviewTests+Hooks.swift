@@ -12,7 +12,7 @@ import Testing
 /// Settings › Hooks (HooksSettings, HooksSources, HooksEdit boards) in light and dark,
 /// from hooks files in a scratch home read through the real catalog.
 extension SettingsPreviewTests {
-    @Test func settingsHooks() async throws {
+    func settingsHooks() async throws {
         let hooks = try HookFixture()
         defer { hooks.remove() }
         let workspace = try PreviewWorkspace(hooks: hooks.model)
@@ -32,7 +32,7 @@ extension SettingsPreviewTests {
         try await Preview.render("settings-hooks-sources-reader-off", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) { SettingsView(vm: workspace.vm) }
     }
 
-    @Test func settingsHooksEmpty() async throws {
+    func settingsHooksEmpty() async throws {
         let hooks = try HookFixture(empty: true)
         defer { hooks.remove() }
         let workspace = try PreviewWorkspace(hooks: hooks.model)

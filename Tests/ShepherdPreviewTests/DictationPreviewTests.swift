@@ -51,20 +51,26 @@ struct DictationPreviewTests {
         }
     }
 
-    @Test func idle() async throws {
+    func idle() async throws {
         try await composer("idle", draft: "", live: nil)
     }
 
-    @Test func listening() async throws {
+    func listening() async throws {
         let draft = Self.heard + " " + Self.settling
         let settling = NSRange(location: (Self.heard as NSString).length + 1, length: (Self.settling as NSString).length)
-        let levels = (0..<DictationMeter.bars).map { Float(0.25 + 0.75 * abs(sin(Double($0) * 1.3)) * (0.6 + 0.4 * abs(cos(Double($0) * 0.4)))) }
+        // Typed in steps: as one expression it is past a hosted CI runner's type-checking time.
+        let levels = (0..<DictationMeter.bars).map { bar -> Float in
+            let x = Double(bar)
+            let swell: Double = 0.6 + 0.4 * abs(cos(x * 0.4))
+            let wave: Double = abs(sin(x * 1.3)) * swell
+            return Float(0.25 + 0.75 * wave)
+        }
         let live = DictationLive(start: .hold, startedAt: Date().addingTimeInterval(-7.4), meter: DictationMeter(levels: levels),
                                  display: DictationDisplay(settling: settling, caret: (draft as NSString).length))
         try await composer("listening", draft: draft, live: live)
     }
 
-    @Test func inserted() async throws {
+    func inserted() async throws {
         try await composer("inserted", draft: Self.heard + " so we can find it in Sentry.", live: nil)
     }
 
@@ -90,15 +96,15 @@ struct DictationPreviewTests {
         }
     }
 
-    @Test func settingsReady() async throws {
+    func settingsReady() async throws {
         try await settings("ready", .installed(bytes: ParakeetModel.downloadBytes))
     }
 
-    @Test func settingsNeeded() async throws {
+    func settingsNeeded() async throws {
         try await settings("needed", .notDownloaded)
     }
 
-    @Test func settingsDownloading() async throws {
+    func settingsDownloading() async throws {
         try await settings("downloading", .downloading(done: 240_000_000, total: ParakeetModel.downloadBytes, secondsLeft: 70))
     }
 }

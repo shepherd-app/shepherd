@@ -17,7 +17,7 @@ struct ProjectHistoryReviewTests {
         let dir = try directory(); defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("state.json"), store = StateStore(url: url)
         var first: ProjectTask?
-        for i in 0..<160 {
+        for i in 0..<40 {
             try store.update { state in
                 if state.projects.isEmpty { state.projects = [Project(name: "Provenance")] }
                 var task = ProjectTask(operationID: UUID(), workerAgentID: AgentID(), spaceID: SpaceID(), title: "Task \(i)", prompt: "task \(i)")
@@ -73,7 +73,7 @@ struct ProjectHistoryReviewTests {
         var project = Project(name: "Operation proof"); project.tasks = [task]
         project.artifacts = [.init(id: UUID(), key: .init(ownerID: project.ownerID, projectID: project.id, operationID: task.operationID), taskID: task.id, workerAgentID: task.workerAgentID, sessionID: "s", generation: "g", artifactName: "artifact.txt", size: 1, sha256: String(repeating: "a", count: 64), sourceIdentity: String(repeating: "b", count: 64))]
         try store.update { $0.projects = [project] }
-        for _ in 0..<70 {
+        for _ in 0..<10 {
             try store.update { state in
                 let old = state.projects[0].tasks[0].operationID
                 state.projects[0].tasks[0].previousOperations = (state.projects[0].tasks[0].previousOperations ?? []) + [old]
@@ -252,7 +252,8 @@ struct ProjectHistoryReviewTests {
         let p = try await rig.create(), spaceID = try #require(rig.host.server.state.spaces.first?.id)
         _ = try await rig.perform(p.id, .message(operationID: UUID(), text: "coordinator"))
         var operation = UUID(), taskID = ProjectTaskID(), worker = AgentID(), oldScope: ProjectChildScope?
-        for i in 0..<70 {
+        // Past the retained-message bound (32), so tombstones must retire.
+        for i in 0..<40 {
             let assigned = try await rig.perform(p.id, i == 0 ? .assign(operationID: operation, spaceID: spaceID, title: "Repeated scope", prompt: "tools:0") : .followUp(taskID: taskID, operationID: operation, text: "tools:0"))
             taskID = try #require(assigned.tasks.first?.id)
             worker = try #require(assigned.tasks.first?.workerAgentID)

@@ -638,6 +638,7 @@ struct ProjectChildrenTests {
         try await eventually("managed worker") { rig.agents.current.values.first?.stdin("prompt").count == 1 }
         let pi = try #require(rig.agents.current.values.first)
         let (controller, scope) = try await authorize(pi, on: rig.host)
+        try await rig.host.server.enqueue { rig.host.server.projectChildStopBound = 1.5 }
         _ = try await rig.perform(project.id, .pause)
         guard case .projectChildren(_, scope, .stop, _) = try controller.readReply() else { throw WireError("Missing scoped Stop") }
         if manualTakeover {
@@ -645,8 +646,8 @@ struct ProjectChildrenTests {
             pi.finishTool(1)
             try await eventually("manual message supersedes managed turn") { rig.host.server.state.projects.first?.tasks.first?.phase == .unknown }
         }
-        // Exercise the production acknowledgement timeout, not a fabricated successful reply.
-        try await eventually("unacknowledged helper Stop times out", timeout: .seconds(25)) {
+        // The acknowledgement timeout runs for real, shortened; no successful reply is fabricated.
+        try await eventually("unacknowledged helper Stop times out") {
             try await rig.host.server.enqueue { !rig.host.server.projectInterrupts.contains(pi.agent.id) }
         }
         if manualTakeover {

@@ -1,5 +1,5 @@
 {
-  "about": "Every tool Shepherd registers, where, and the verdict (docs/context-budget.md). keep: sent in every request of the context; defer: registered `deferred` (SHEPHERD_DEFER_TOOLS=1, which the app sets while Settings > Agents > Context > Defer rarely used tools is on), so pi sends none of it until the model loads it with tool_search; drop: not registered there at all, with why. Tests/Extensions/context-budget.test.mjs launches each context on a real pi and fails when a tool it registers has no row, a kept tool is not sent, a deferred one is sent or not registered, or a dropped one is back. The groups are what the Context card's system-prompt breakdown calls them (ContextToolGroups).",
+  "about": "Every tool Shepherd registers, where, and the verdict (docs/context-budget.md). keep: sent in every request of the context; defer: registered `deferred` (SHEPHERD_DEFER_TOOLS=1, which the app sets while Settings > Agents > Context > Defer rarely used tools is on), so pi sends none of it until the model loads it with tool_search; drop: not registered there at all, with why. The groups are what the Context card's system-prompt breakdown calls them (ContextToolGroups).",
   "contexts": [
     "thread",
     "automation",

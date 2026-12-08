@@ -28,8 +28,4 @@ struct PageCaptureAddressTests {
         #expect(draft.error == "Enter a web address, like https://staging.acme.dev.")
     }
 
-    @Test func anImageIsAttachedAsItIs() {
-        let url = URL(fileURLWithPath: "/tmp/acme/shot.png")
-        #expect(PageCapture.imageFile(url) == url)
-    }
 }

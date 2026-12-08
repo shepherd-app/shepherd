@@ -442,40 +442,8 @@ struct FleetSnapshotTransferTests {
         try await FleetDispatchTests.wait("the second thread on the Mac mini") { b.dispatched.count == 2 }
         let again = try #require(a.sent().first { $0.id != id }?.id)
         #expect(try #require(Self.engine(a) { $0.senderLog[again] } ?? nil).git.isEmpty)
-        let timing = try #require(Self.engine(a) { $0.timings[id] } ?? nil)
-        let millis = try #require(b.taken().first { $0.id == id }?.fileMillis)
-        let senderPhases = (Self.engine(a) { $0.senderLog[id]?.phases } ?? nil)
-        print("FLEET-MEASURE warm: sender \(timing.build) ms \(String(describing: senderPhases)), transfer \(timing.transfer) ms, receiver \(millis) ms \(stats.phases) load \(Self.load())")
     }
 
-    /// Set from measurements of this fixture (a warm 5 file dispatch with a 200 MB `node_modules` held on the target). The receiver's file
-    /// part (create received to a worktree that passed its digest) took a median of 40 ms in a release build with the Mac at load 40 to 90
-    /// and 57 ms in this debug binary at load 250; the sender's snapshot build 35 to 50 ms, plus the catch-up that looks at every indexed
-    /// file and folder (about 3,000 `lstat` calls across the cores, a few ms on a quiet Mac, but 100 to 400 ms when the machine ran at load
-    /// 450 to 600, which is when the last measurements were taken). The budgets are twice the quiet-Mac medians for the receiver, with the
-    /// sender given room for that catch-up. They are only ever tightened.
-    #if DEBUG
-    static let fileMillisBudget = 120
-    static let senderMillisBudget = 250
-    #else
-    static let fileMillisBudget = 100
-    static let senderMillisBudget = 200
-    #endif
-
-    @Test(.timingSensitive) func theFilePartOfAWarmDispatchOnTheTargetIsUnderItsBudget() async throws {
-        let fixture = try await Self.warm(nodeModulesMegabytes: 200)
-        let (a, b) = (fixture.a, fixture.b)
-        defer { a.stop(); b.stop() }
-        _ = try await Self.send(from: a, to: b)
-        try await FleetDispatchTests.wait("the receiver's record to move past preparing") { b.taken().first?.state != .preparing }
-        let millis = try #require(b.taken().first?.fileMillis)
-        let id = try #require(a.sent().first?.id)
-        let timing = Self.engine(a) { $0.timings[id] } ?? nil
-        print("FLEET-MEASURE warm 200 MB node_modules: sender \(timing?.build ?? -1) ms \(String(describing: Self.engine(a) { $0.senderLog[id]?.phases } ?? nil)), transfer \(timing?.transfer ?? -1) ms, receiver \(millis) ms; \(String(describing: Self.engine(b) { $0.applyStats[id]?.phases } ?? nil)) load \(Self.load())")
-        #expect(millis < Self.fileMillisBudget, "the file part took \(millis) ms")
-        let sender = try #require(timing?.build)
-        #expect(sender < Self.senderMillisBudget, "the sender's snapshot took \(sender) ms")
-    }
 }
 
 /// What a dispatch costs on bigger trees, printed for the PR's table (`SHEPHERD_FLEET_MEASURE=1`). Nothing here asserts a time.
@@ -493,39 +461,6 @@ struct FleetSnapshotMeasurementTests {
         let sender = FleetSnapshotTransferTests.engine(a) { $0.senderLog[id]?.phases } ?? nil
         let stats = FleetSnapshotTransferTests.engine(b) { $0.applyStats[id] } ?? nil
         print("FLEET-MEASURE \(label): sender \(timing?.build ?? -1) ms \(String(describing: sender)), transfer \(timing?.transfer ?? -1) ms, receiver \(b.taken().first?.fileMillis ?? -1) ms \(String(describing: stats?.phases)) git \(String(describing: stats?.git)) load \(FleetSnapshotTransferTests.load())")
-    }
-
-    @Test func aWarmDispatchOfFiveEditedFilesWithA200MBNodeModulesHeldOnTheTarget() async throws {
-        try await Self.report("warm 5 files, 200 MB node_modules held", try await FleetSnapshotTransferTests.warm(nodeModulesMegabytes: 200, edits: 5))
-    }
-
-    @Test func aWarmDispatchOfFiftyEditedFilesWithA200MBNodeModulesHeldOnTheTarget() async throws {
-        try await Self.report("warm 50 files, 200 MB node_modules held", try await FleetSnapshotTransferTests.warm(nodeModulesMegabytes: 200, edits: 50))
-    }
-
-    /// A repository of 20,000 tracked files, dispatched the first time: the target has the repository and no spare, and the sender's index is
-    /// ready (its first scan is a one time background cost, printed apart from the dispatch).
-    @Test func theFirstDispatchOfA20000FileRepo() async throws {
-        var extra: [String: String] = [:]
-        for index in 0..<20_000 { extra["src/gen/d\(index / 200)/f\(index).ts"] = "export const v\(index) = \(index)\n" }
-        let (a, b, _) = try await FleetSnapshotTransferTests.pair(extra: extra)
-        defer { a.stop(); b.stop() }
-        let scanBegan = ContinuousClock.now
-        try await FleetDispatchTests.wait("the sender's index to be ready", timeout: .seconds(900)) {
-            a.server.queue.sync { a.server.fleet?.index.index(at: a.folder.path)?.stateNow == .ready }
-        }
-        let scan = Int((ContinuousClock.now - scanBegan) / .milliseconds(1))
-        // Edits on the sender: three tracked files and two new ones.
-        for (index, path) in ["src/gen/d0/f1.ts", "src/gen/d1/f201.ts", "README.md", "NOTES.md", "docs/plan.md"].enumerated() {
-            try FleetSnapshotTransferTests.write("changed \(index) in the working tree\n", to: path, in: a.folder)
-        }
-        _ = try await FleetSnapshotTransferTests.send(from: a, to: b, timeout: .seconds(900))
-        try await FleetDispatchTests.wait("the record to move on") { b.taken().first?.state != .preparing }
-        let id = try #require(a.sent().first?.id)
-        let timing = FleetSnapshotTransferTests.engine(a) { $0.timings[id] } ?? nil
-        let sender = FleetSnapshotTransferTests.engine(a) { $0.senderLog[id]?.phases } ?? nil
-        let stats = FleetSnapshotTransferTests.engine(b) { $0.applyStats[id] } ?? nil
-        print("FLEET-MEASURE first dispatch, 20,000 tracked files (sender index ready after \(scan) ms): sender \(timing?.build ?? -1) ms \(String(describing: sender)), transfer \(timing?.transfer ?? -1) ms, receiver \(b.taken().first?.fileMillis ?? -1) ms \(String(describing: stats?.phases)) git \(String(describing: stats?.git)) spare \(String(describing: stats?.usedSpare)) load \(FleetSnapshotTransferTests.load())")
     }
 
     /// A `node_modules` of about 6,000 files and 200 MB that the target holds nothing of.

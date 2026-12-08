@@ -46,7 +46,7 @@ TOTAL_FLOOR = 150
 # A pi that is not the one the ceilings came from has its own sections move; they get this much room.
 PI_MOVES_PERCENT = 25
 
-# Rows the check does not guard: the repository's own AGENTS.md has its own size cap (Tests/Release/test_agent_docs.py).
+# Rows the check does not guard: the repository's own AGENTS.md is not measured.
 UNGUARDED = {"ctx.project_agents"}
 
 PRESENTED = [

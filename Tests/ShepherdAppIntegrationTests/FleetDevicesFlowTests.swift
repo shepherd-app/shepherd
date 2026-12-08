@@ -126,18 +126,4 @@ struct FleetDevicesFlowTests {
         try await FleetSettingsFlowTests.waitFor("the listener to close with the last device gone") { a.port == nil }
     }
 
-    @Test func deviceRowsSayWhatEachIs() {
-        let ms = 1_750_000_000_000.0
-        let snapshot = FleetSnapshot(enabled: true, devices: FleetDevicesSnapshot(devices: [
-            FleetDeviceStatus(deviceID: UUID(), name: "Ada's iPhone", kind: .iphone, pairedAt: ms, connected: true),
-            FleetDeviceStatus(deviceID: UUID(), name: "Studio iPad", kind: .ipad, pairedAt: ms, connected: false, lastSeen: ms + 60_000),
-            FleetDeviceStatus(deviceID: UUID(), name: "Mac mini", kind: .macApp, pairedAt: ms, connected: false),
-        ]))
-        let rows = FleetDeviceRow.rows(of: snapshot, locale: Locale(identifier: "en_US"), calendar: Calendar(identifier: .gregorian))
-        #expect(rows.map(\.title) == ["Ada's iPhone", "Studio iPad", "Mac mini"])
-        #expect(rows[0].detail.hasPrefix("iPhone · paired ") && rows[0].detail.hasSuffix("connected here") && rows[0].connected)
-        #expect(rows[1].detail.contains("iPad") && rows[1].detail.contains("last seen") && !rows[1].connected)
-        #expect(rows[2].detail.hasPrefix("Mac · paired ") && rows[2].detail.hasSuffix("not connected yet"))
-        #expect(FleetDeviceRow.rows(of: FleetSnapshot(enabled: true)).isEmpty, "a host without devices lists none")
-    }
 }

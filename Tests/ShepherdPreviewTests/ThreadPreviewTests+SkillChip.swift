@@ -10,7 +10,7 @@ extension ThreadPreviewTests {
     /// A skill picked from the $ menu is an inline chip in the Mac composer's own field, where
     /// the "$de" was typed: at the start, mid-sentence, with a long name, and with the $ menu open
     /// over a draft that already holds one, and a second skill picked into a draft that holds one. Each draft is what `ComposerSkillToken` leaves.
-    @Test func composerSkillChip() async throws {
+    func composerSkillChip() async throws {
         let commands = [
             NativeCommand(name: "review", description: "Open the review pane on working-tree changes"),
             NativeCommand(name: "skill:debug", description: "Find the root cause of a bug before changing code", source: "skill"),
@@ -60,7 +60,7 @@ extension ThreadPreviewTests {
 
     /// An idle composer is as tall as its draft's lines, to its eight: one line, three, eight, thirty (eight, scrolling),
     /// and three with a skill chip. Only a field being edited measures from its words; these go through the cell.
-    @Test func composerDraftHeights() async throws {
+    func composerDraftHeights() async throws {
         func lines(_ count: Int) -> String { (1...count).map { "Line \($0) of the draft" }.joined(separator: "\n") }
         let drafts = [
             lines(1), lines(3), lines(8), lines(30),

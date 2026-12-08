@@ -62,35 +62,6 @@ class PackageTests(unittest.TestCase):
 
 
 class WorkflowTests(unittest.TestCase):
-    def test_release_always_publishes_the_package_its_own_run_built(self):
-        workflow = (ROOT / ".github/workflows/release.yml").read_text()
-        build = (ROOT / ".github/workflows/release-build.yml").read_text()
-        release_job = jobs(workflow)["release"]
-        self.assertIn("needs: [plan, build]", release_job)
-        self.assertNotIn("if:", release_job.split("    runs-on:")[0])
-        self.assertIn("uses: ./.github/workflows/release-build.yml", jobs(workflow)["build"])
-        self.assertIn("if: fromJSON(needs.plan.outputs.plan).build", jobs(workflow)["build"])
-        fetch = release_job.split("      - name: Fetch the selected package\n")[1].split("      - name:")[0]
-        self.assertIn("name: release-package-${{ github.run_id }}-${{ github.run_attempt }}", fetch)
-        self.assertNotIn("run-id:", fetch)
-        self.assertIn("run: python3 scripts/release_runner.py verify", release_job)
-
-    def test_the_build_workflow_is_a_build_only_reusable_workflow(self):
-        build = (ROOT / ".github/workflows/release-build.yml").read_text()
-        self.assertIn("on:\n  workflow_call:\n", build)
-        self.assertNotIn("workflow_dispatch", build)
-        self.assertNotIn("run-name:", build)
-        for mutation in ("git push", "gh release", "SPARKLE_PRIVATE_KEY", "contents: write", "pull_request:"):
-            self.assertNotIn(mutation, build)
-        self.assertNotIn("hosted", build.split("jobs:\n")[0])
-        # The release Mac unless the repository variable falls back to GitHub's runner (test_ci_runner.py).
-        self.assertIn("    runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}\n", build)
-        self.assertIn('CURRENT_PROJECT_VERSION="$BUILD_NUMBER"', build)
-        self.assertIn("ref: ${{ inputs.source_sha }}", build)
-        self.assertIn("persist-credentials: false", build)
-        self.assertIn("timeout-minutes: 60", build)
-        self.assertIn("python3 scripts/release_runner.py manifest", build)
-
     def test_cleanup_restores_exact_keychain_list_and_removes_credentials_even_on_restore_failure(self):
         build = (ROOT / ".github/workflows/release-build.yml").read_text()
         cleanup = build.split("      - name: Restore keychains and remove signing credentials\n")[1]

@@ -31,7 +31,7 @@ extension ThreadPreviewTests {
         }
     }
 
-    @Test func threadHookRows() async throws {
+    func threadHookRows() async throws {
         let hooks = try HookFixture()
         defer { hooks.remove() }
         let file = hooks.payments + "/.shepherd/hooks.json"
@@ -40,7 +40,7 @@ extension ThreadPreviewTests {
                               size: CGSize(width: 1000, height: 1500)) { model.indicator(forCwd: hooks.payments) != nil }
     }
 
-    @Test func threadHookRunning() async throws {
+    func threadHookRunning() async throws {
         let hooks = try HookFixture()
         defer { hooks.remove() }
         let model = hooks.model
@@ -49,14 +49,14 @@ extension ThreadPreviewTests {
         }
     }
 
-    @Test func threadHookProposal() async throws {
+    func threadHookProposal() async throws {
         let hooks = try HookFixture()
         defer { hooks.remove() }
         let snapshot = HookThreads.propose(space: hooks.payments + "/.shepherd/hooks.json", mac: hooks.home + "/.shepherd/hooks.json")
         try await renderHooks("thread-hook-proposal", snapshot, hooks: hooks, cwd: hooks.payments, size: CGSize(width: 1000, height: 820))
     }
 
-    @Test func threadHookAsk() async throws {
+    func threadHookAsk() async throws {
         let hooks = try HookFixture()
         defer { hooks.remove() }
         try await renderHooks("thread-hook-ask", HookThreads.ask(file: hooks.home + "/.shepherd/hooks.json"), hooks: hooks, cwd: hooks.payments,
@@ -64,7 +64,7 @@ extension ThreadPreviewTests {
     }
 
     /// No hooks configured: no glyph. Hooks that run: the glyph.
-    @Test func threadHookComposerGlyph() async throws {
+    func threadHookComposerGlyph() async throws {
         let none = try HookFixture(empty: true)
         defer { none.remove() }
         let quiet = HookThreads.snapshot([HookThreads.user("u1", "Add a monthly CSV export."), HookThreads.say("a1", "Done.")])

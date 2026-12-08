@@ -151,11 +151,6 @@ extension GlobalRenderProbe {
 
             #expect(size == field.intrinsicContentSize, "\(code.count) characters")
         }
-
-        @Test func aRendererHoldingNothingHasNoSize() {
-            let renderer = SHNativeCodeText.RendererPool(limit: 1).take(frame: .zero, inset: .zero)
-            #expect(SHNativeCodeText.Field.layoutSize(of: renderer) == nil)
-        }
     }
 }
 

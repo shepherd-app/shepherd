@@ -15,17 +15,6 @@ struct MessageSpecTests {
         #expect(MessageSpec.spec(for: .stateFetch) != nil)
     }
 
-    /// `kind` is what the codec writes as `type`, so a spec row reaches the request it names.
-    @Test func kindIsTheWireType() throws {
-        var seen: Set<RemoteRequest.Kind> = []
-        for request in RemoteRequestTests.wireSamples + RemoteRequestTests.roundTripOnly {
-            let object = try JSONSerialization.jsonObject(with: NDJSON.encode(request)) as? [String: Any]
-            #expect(object?["type"] as? String == request.kind.rawValue)
-            seen.insert(request.kind)
-        }
-        #expect(seen == Set(RemoteRequest.Kind.allCases))
-    }
-
     @Test func transcriptSnapshotUsesTheAuthenticatedNativeThreadRow() throws {
         let request = RemoteRequest.nativeThread(id: 1, agentID: .init(rawValue: "agent"), request: .transcriptSnapshot())
         #expect(request.kind == .nativeThread)

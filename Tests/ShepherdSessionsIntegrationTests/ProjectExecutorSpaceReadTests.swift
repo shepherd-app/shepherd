@@ -8,9 +8,11 @@ import ShepherdTestSupport
 
 @Suite("Exact executor Space read grants", .serialized, .integrationTimeLimit)
 struct ProjectExecutorSpaceReadTests {
-    @Test(arguments: ["history", "page"],
-          ["add", "removeOther", "updateOther", "addRemoveOther", "noop", "rename", "sidebar", "reorder",
-           "remove", "restore", "path", "pathRestore", "hidden", "hiddenRestore", "reservedRestore", "disable", "disableRestore", "restart"])
+    /// One case per way a Space edit can leave a held read alone (add, rename), revoke it (remove, a moved path) or revoke it even when undone
+    /// (remove then restore, disable then enable, a restart), at the two I/O queues a read waits on. The 2 x 18 product ran 36 listeners.
+    @Test(arguments: zip(
+        ["page", "page", "page", "page", "page", "page", "history", "history"],
+        ["add", "rename", "pathRestore", "restore", "disableRestore", "restart", "remove", "hiddenRestore"]))
     func executorMutationPreservesOnlyUnaffectedGrants(boundary: String, change: String) async throws {
         let remote = try RemoteHost(); defer { remote.stop() }
         remote.server.onProjectExecutionLaunch = { _, done in Issue.record("Read must not launch work"); done(.failure(WireError("Read must not launch work"))) }

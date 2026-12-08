@@ -243,7 +243,7 @@ extension PreviewTests {
     }
 
     /// New loop's Start from chips keep each name whole and flow onto the next line in a narrow sheet.
-    @Test func loopEditorNew() async throws {
+    func loopEditorNew() async throws {
         let fixture = try await loopFixture()
         defer { fixture.workspace.stop() }
         let vm = fixture.workspace.vm
@@ -259,7 +259,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func loopCycle() async throws {
+    func loopCycle() async throws {
         let fixture = try await loopFixture()
         defer { fixture.workspace.stop() }
         let model = try loopPage(fixture)
@@ -268,7 +268,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func loopJournal() async throws {
+    func loopJournal() async throws {
         let fixture = try await loopFixture()
         defer { fixture.workspace.stop() }
         let model = try loopPage(fixture)
@@ -289,7 +289,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func loopEditor() async throws {
+    func loopEditor() async throws {
         let fixture = try await loopFixture()
         defer { fixture.workspace.stop() }
         let vm = fixture.workspace.vm

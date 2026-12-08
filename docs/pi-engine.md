@@ -148,7 +148,7 @@ The patch also adds image references to RPC history (`history-images.js`). `get_
 `images: "refs"` replaces each saved image's base64 with its SHA-256, byte count and header pixel size,
 and `get_image {sha256}` answers one image's `{ mimeType, data }` from the saved branch. Without the
 flag `get_messages` is unchanged. A long design session's renders had made its history one record
-over the host's 256 MiB limit, so the agent never became ready. `history-images.test.mjs` covers
+over the host's 256 MiB limit, so the agent never became ready. `history-images.pi.test.mjs` covers
 png, gif, jpeg and webp headers, a mislabelled image and an unknown hash.
 
 `get_messages` with `maxBytes` answers the history in pages (`historyPage` in the same file): the messages of the
@@ -164,7 +164,7 @@ provider that holds a stalled response open with keep-alives (Anthropic's `ping`
 stayed working for hours. The wrapper counts pi's own stream events, and after `retry.provider.timeoutMs` (by default
 `httpIdleTimeoutMs`) without one it aborts the request and ends it with a "timed out" error, which pi's automatic retry
 and the thread's failed-turn state already handle. `disabled` turns it off; Stop still ends as aborted.
-`stream-idle.test.mjs` covers both entrypoints, API key and subscription streams.
+`stream-idle.pi.test.mjs` covers both entrypoints, API key and subscription streams.
 
 The patch supplies `refresh_skills`, native file observation and the `skills_changed` /
 `skills_watch_error` RPC events, covering prompt templates as well as skills. The host coalesces dirty state and refreshes immediately at an
@@ -226,7 +226,7 @@ Configuration values beginning with `!` never execute a command. MCP env, header
 client secrets and model credentials must use literal values or environment-variable references;
 Shepherd's own MCP translation also supports Keychain references. Explicit MCP stdio commands
 remain available. `config-command-values.test.mjs` verifies the pinned resolver patch against
-both upstream and staged Pi; `mcp-parent.test.mjs` checks real bundled MCP startup rejects
+both upstream and staged Pi; `mcp-parent.pi.test.mjs` checks real bundled MCP startup rejects
 command values in global, project and inherited config.
 
 `EngineSmokeTests` runs trust, busy preflight, Stop and prompt/history/extension-preservation
@@ -296,7 +296,7 @@ The home's `settings.json` still carries `-builtin:mcp`, `-builtin:codemode` and
 anything that starts pi without saying otherwise loads none of them: the model catalog, drafts, native
 children (`--no-extensions`) and a `pi` an agent types. **An agent's launch switches MCP on** with `-e
 builtin:mcp -e builtin:tool-search`, which pi lets win over the home's switch (checked:
-`Tests/Extensions/pi-mcp.test.mjs`, and through the real launcher in `EngineSmokeTests`), while Settings ▸
+`Tests/Extensions/pi-mcp.pi.test.mjs`, and through the real launcher in `EngineSmokeTests`), while Settings ▸
 Tools ▸ Built in ▸ MCP servers is on. Shepherd's derived `mcp.json` always names an exposure, and writes
 a server on Search as `codemode`: scripts call its tools without loading them. Where codemode is off (a space can
 turn it off), `shepherd-status.ts` turns `tool_search` on and says so in a rule line, and pi's search loads `codemode`
@@ -326,7 +326,7 @@ sign-ins. A space's `.shepherd/mcp.json` and `.pi/mcp.json` are read too. `llama
 fourth built-in, is a provider pi has always shipped and stays; `/llama` still does nothing over RPC and
 the thread's command menu leaves it out. `PiConfig.installedExtensions` (Settings ▸ Tools on the phone, a host's
 `hostSettings`) and the first copy from "your pi" ignore the `builtin:` entries.
-`Tests/Extensions/builtin-extensions.test.mjs` pins pi's side of the home's switch, so a pi that renames
+`Tests/Extensions/builtin-extensions.canary.test.mjs` pins pi's side of the home's switch, so a pi that renames
 it or loads the built-ins anyway fails before a release, and
 `EngineSmokeTests.piRunsTheDerivedMCPFileOnlyWhenAnAgentsLaunchSwitchesItOn` runs the whole thing against
 the shipped engine through Shepherd's launcher.

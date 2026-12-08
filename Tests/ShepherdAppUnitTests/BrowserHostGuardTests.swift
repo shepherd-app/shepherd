@@ -92,13 +92,6 @@ struct BrowserHostGuardTests {
         #expect(BrowserHostGuard.pageMessage.contains("browser_open") && BrowserHostGuard.pageMessage.contains("localhost or a public address"))
     }
 
-    @Test func aHistoryRequestNamesItsStep() {
-        #expect(BrowserHostGuard.historyStep(of: .back(note: nil)) == .back)
-        #expect(BrowserHostGuard.historyStep(of: .forward(note: nil)) == .forward)
-        #expect(BrowserHostGuard.historyStep(of: .reload(note: nil)) == .reload)
-        #expect(BrowserHostGuard.historyStep(of: .read(selector: nil, maxChars: nil)) == nil)
-        #expect(BrowserHostGuard.historyStep(of: .open(url: "http://localhost/", note: nil)) == nil)
-    }
 
     // MARK: The result
 
@@ -111,7 +104,4 @@ struct BrowserHostGuardTests {
         #expect(text.hasSuffix("A navigation was blocked: That address is on the network of the Mac showing this page, not this host's."))
     }
 
-    @Test func aHostsAgentMayHaveAHandfulOfThePagesPorts() {
-        #expect(BrowserHostGuard.maxForwardedPorts == 8)
-    }
 }

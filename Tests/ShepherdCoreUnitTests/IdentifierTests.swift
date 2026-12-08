@@ -17,13 +17,4 @@ struct IdentifierTests {
         #expect(try Fixture.decode(SpaceID.self, #""space-1""#) == id)
     }
 
-    @Test func descriptionIsTheRawValue() {
-        #expect(PaneID(rawValue: "p-9").description == "p-9")
-        #expect("\(TabID(rawValue: "t-1"))" == "t-1")
-    }
-
-    @Test func idsWithTheSameRawValueAreEqualAndHashTogether() {
-        let set: Set<AgentID> = [AgentID(rawValue: "x"), AgentID(rawValue: "x"), AgentID(rawValue: "y")]
-        #expect(set.count == 2)
-    }
 }

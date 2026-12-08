@@ -16,7 +16,7 @@ import Testing
 /// loopback, so each tile is the loopback color: the other tile colors are in `browser-tabs-board-*`
 /// (plain values, `SHBrowserTabsBoard`).
 ///
-///     SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews swift test --filter PreviewTests/browserTabs
+///     SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews SHEPHERD_PREVIEW_ONLY=browserTabs scripts/check.py ShepherdPreviewTests PreviewTests
 extension PreviewTests {
     private static let tabsPaneSize = CGSize(width: AppLayout.paneDefaultWidth, height: 700)
 

@@ -30,7 +30,7 @@ struct SkillsBrowsePreviewTests {
 
     /// Browse skills.sh with the first result's name taken by a Local skill: its row and its
     /// detail say so, and neither offers Install.
-    @Test func nameTaken() async throws {
+    func nameTaken() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let name = "wizard-of-multi-step-onboarding-flows"
@@ -50,7 +50,7 @@ struct SkillsBrowsePreviewTests {
     }
 
     /// Browse skills.sh with the directory out of reach (SettingsSkillsBrowseOffline).
-    @Test func offline() async throws {
+    func offline() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let config = URLSessionConfiguration.ephemeral

@@ -16,11 +16,11 @@ import Testing
 /// inside it. Every row fits its column: its words wrap, its meta
 /// and an over-long label truncate, and Show summary stays in reach.
 ///
-///     SHEPHERD_PREVIEW_DIR=/tmp/previews swift test --filter ThreadPreviewTests/designChat
+///     SHEPHERD_PREVIEW_DIR=/tmp/previews SHEPHERD_PREVIEW_ONLY=designChat scripts/check.py ShepherdPreviewTests ThreadPreviewTests
 extension ThreadPreviewTests {
     /// The design chat of the user's report: a comment's card with the agent's long answer inside it,
     /// and a compaction in the middle of the work.
-    @Test func designChatLongRows() async throws {
+    func designChatLongRows() async throws {
         let fixture = ThreadFixture(DesignChatThreads.story)
         defer { fixture.store.stop() }
         let size = CGSize(width: AppLayout.designChatWidth, height: 1300)

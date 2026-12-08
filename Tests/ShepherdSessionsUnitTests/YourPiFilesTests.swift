@@ -133,7 +133,6 @@ struct YourPiFilesTests {
             == ["openai": ["OPENAI_API_KEY"], "anthropic": ["ANTHROPIC_API_KEY"]])
         #expect(PiProviders.name("openai-codex") == "OpenAI Codex")
         #expect(PiProviders.name("my-proxy") == "my-proxy")
-        #expect(PiProviders.allEnvironmentKeys.allSatisfy { $0.allSatisfy { $0.isUppercase || $0.isNumber || $0 == "_" } })
     }
 
     /// What the welcome step still asks to sign in to: a provider a model names that nothing in

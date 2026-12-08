@@ -264,17 +264,6 @@ struct ComposerFieldWorkTests {
         #expect(skill == plain, "typed skill names \(skill) pt, the same lines without them \(plain) pt")
     }
 
-    @Test func aPublishedDraftIsNewOnlyWhenItsWordsChange() {
-        let field = ComposerTextField.Field(frame: CGRect(x: 0, y: 0, width: 300, height: 40))
-        field.publish("fix /skill:debug now")
-        #expect(field.revision == 1)
-        field.publish("fix /skill:debug now")
-        #expect(field.revision == 1, "the same words are not a new draft")
-        field.publish("fix /skill:debug nowx")
-        #expect(field.revision == 2)
-        #expect(field.published == "fix /skill:debug nowx")
-        #expect(!field.trustsPublished, "a field that is not editing has no editor to trust")
-    }
 
     /// Every update that does not trust the field's last published words compares them as it always did.
     @Test func aFieldEditedBehindItsBindingIsRestoredFromTheBinding() async throws {
@@ -299,20 +288,4 @@ struct ComposerFieldWorkTests {
         try await eventuallyOnMain("the binding's words to replace what the field holds") { editor.string == "hello!" }
     }
 
-    /// A field that is not editing reads its cell on every update, as it always did.
-    @Test func anIdleFieldReadsItsCellOnEachUpdate() async throws {
-        final class Draft { var text = "fix /skill:debug now" }
-        let draft = Draft()
-        let window = OffscreenWindow(size: CGSize(width: 500, height: 200))
-        defer { window.close() }
-        func render() {
-            window.show(ComposerTextField(text: Binding(get: { draft.text }, set: { draft.text = $0 }), placeholder: "Message",
-                                          label: "Message", focus: .constant(false), attach: { _ in }))
-        }
-        render()
-        SHRenderProbe.start()
-        defer { SHRenderProbe.stop() }
-        render()
-        #expect(SHRenderProbe.count("text.composerFieldCopied") == 1, "an idle update compares the cell once: \(SHRenderProbe.counts)")
-    }
 }

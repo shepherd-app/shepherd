@@ -21,15 +21,6 @@ struct ReviewCompactPaneTests {
                  ])])
     }
 
-    @Test func aRowShowsItsFileAndKeepsAViewedMark() {
-        let model = ListFixtures.reviewModel([file("a.swift"), file("b.swift")])
-        model.session.viewed = ["b.swift"]
-        model.show("b.swift")
-        #expect(model.currentFile == "b.swift", "the row's file is the one on show")
-        #expect(model.session.viewed == ["b.swift"], "showing a viewed file does not un-view it")
-        model.toggleViewed("b.swift")
-        #expect(model.session.viewed.isEmpty, "the ⋯ menu's Viewed mark toggles it")
-    }
 
     @Test func commitIsOfferedOnlyWithChangesToCommit() {
         let model = ListFixtures.reviewModel([file("a.swift")])

@@ -91,12 +91,12 @@ extension ThreadPreviewTests {
 
     /// The coordinator's replies at a wide window: a task started and named is its chip alone; three named together (and one gone)
     /// keep only the card of the one that waits on you; two started without being named are their cards.
-    @Test func projectTaskReferences() async throws {
+    func projectTaskReferences() async throws {
         try await renderProjectTasks("project-task-references", size: CGSize(width: 1180, height: 900))
     }
 
     /// The same at a narrow window, where chips wrap with the sentence.
-    @Test func projectTaskReferencesNarrow() async throws {
+    func projectTaskReferencesNarrow() async throws {
         try await renderProjectTasks("project-task-references-narrow", size: CGSize(width: 620, height: 1080))
     }
 }

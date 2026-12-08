@@ -44,7 +44,7 @@ extension ThreadPreviewTests {
         return value
     }
 
-    @Test func refusedAndLabelledSubagentStarts() async throws {
+    func refusedAndLabelledSubagentStarts() async throws {
         let fixture = ThreadFixture(Self.startedThread)
         defer { fixture.store.stop() }
         try await Preview.renderMatrix("thread-subagent-start", size: CGSize(width: 1180, height: 760), ready: {

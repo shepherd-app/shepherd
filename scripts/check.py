@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
 """Build one Swift test target and run it without taking over the Mac.
 
-    scripts/check.py <TestTarget> [filter] [--build-only] [--verbose] [-- <testing-helper args>]
+    scripts/check.py <TestTarget> [filter] [--build-only] [--verbose] [--larger-text] [-- <testing-helper args>]
+    scripts/check.py --tier fast|slow [--build-only] [--verbose] [--larger-text]
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
 dependencies. Builds from every worktree take one lock, so a second agent waits instead of
 competing for cores and memory. A whole integration or preview suite (no filter) takes a second
-lock while it runs, so helpers working in parallel run those one at a time.
+lock while it runs, so helpers working in parallel run those one at a time. Before an integration or preview
+target runs, the pinned pi engine is staged (`scripts/pi_engine.py stage`) if it is missing or stale, as CI does.
 Output keeps errors, failing tests and the summary.
+
+The tiers are CI's (docs/testing.md#ci). `fast` is every `*UnitTests` target; `slow` is every
+`*IntegrationTests` and `*PreviewTests` target. `--tier` runs a tier's targets one after another and exits
+non-zero if any failed; it takes no filter. The Python tests (`Tests/Release`), the Node tests
+(`scripts/node_tests.py`) and the iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) are the rest of the fast tier.
+
+Previews (with `SHEPHERD_PREVIEW_DIR` set) render light and dark at text scale 1. `--larger-text` adds the
+larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only in the daily run.
 """
 
 import argparse
@@ -25,6 +35,7 @@ BUILD = ROOT / ".build"
 LOCK = Path(f"/tmp/shepherd-swift-build-{os.getuid()}.lock")
 SUITE_LOCK = Path(f"/tmp/shepherd-swift-suite-{os.getuid()}.lock")
 HEAVY = re.compile(r"(Integration|Preview)Tests$")
+TARGET = re.compile(r"(Unit|Integration|Preview)Tests$")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 # Swift Testing starts each event with an SF Symbol (Private Use plane); arguments can span lines.
 EVENT_START = re.compile("^[\U000F0000-\U0010FFFF]|^\\d{4}-\\d\\d-\\d\\dT")  # or an app log line
@@ -79,25 +90,60 @@ def run(target, test_filter, extra, verbose):
     return process.wait()
 
 
+def tier_targets(tier):
+    """The test targets of a CI tier: every unit target is fast, every integration or preview target slow."""
+    names = sorted(path.name for path in (ROOT / "Tests").iterdir() if path.is_dir() and TARGET.search(path.name))
+    return [name for name in names if bool(HEAVY.search(name)) == (tier == "slow")]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("target", help="a test target, e.g. ShepherdCoreUnitTests")
+    parser.add_argument("target", nargs="?", help="a test target, e.g. ShepherdCoreUnitTests")
+    parser.add_argument("--tier", choices=("fast", "slow"), help="run every target of a CI tier, one after another")
     parser.add_argument("filter", nargs="?", help="Swift Testing filter, e.g. PaneNodeTests")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--verbose", action="store_true", help="print every build and test line")
+    parser.add_argument("--larger-text", action="store_true", help="previews also render at text scale 1.3")
     args, extra = parser.parse_known_args()
+    if args.larger_text:
+        os.environ["SHEPHERD_PREVIEW_LARGER_TEXT"] = "1"
     extra = [arg for arg in extra if arg != "--"]
+    if args.tier:
+        if args.target or args.filter or extra:
+            parser.error("--tier runs whole targets: give it no target, filter or helper arguments")
+        statuses = []
+        for target in tier_targets(args.tier):
+            print(f"== {target}", flush=True)
+            statuses.append(check(target, None, [], args.build_only, args.verbose))
+        return 1 if any(statuses) else 0
+    if not args.target:
+        parser.error("give a test target, or --tier fast|slow")
+    return check(args.target, args.filter, extra, args.build_only, args.verbose)
 
+
+def stage_engine():
+    """Integration and preview tests launch the staged pi engine or check profiles with it, so CI stages it
+    before every Swift lane. Do the same here when it is missing or was staged from another pin."""
+    staged, pin = BUILD / "pi-engine" / "pin.json", ROOT / "scripts" / "pi-engine-pin.json"
+    if staged.exists() and staged.read_bytes() == pin.read_bytes():
+        return 0
+    print("Staging the pinned pi engine: python3 scripts/pi_engine.py stage", flush=True)
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "pi_engine.py"), "stage"], cwd=ROOT).returncode
+
+
+def check(target, test_filter, extra, build_only, verbose):
     with LOCK.open("w") as lock:
         wait(lock, "build")
-        status = build(args.target, args.verbose)
-    if status or args.build_only:
+        status = build(target, verbose)
+    if status or build_only:
         return status
-    if HEAVY.search(args.target) and args.filter in (None, "", ".*"):
+    if HEAVY.search(target) and (status := stage_engine()):
+        return status
+    if HEAVY.search(target) and test_filter in (None, "", ".*"):
         with SUITE_LOCK.open("w") as lock:
             wait(lock, "full integration or preview suite")
-            return run(args.target, args.filter, extra, args.verbose)
-    return run(args.target, args.filter, extra, args.verbose)
+            return run(target, test_filter, extra, verbose)
+    return run(target, test_filter, extra, verbose)
 
 
 def wait(lock, what):

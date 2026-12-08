@@ -298,7 +298,13 @@ final class ThreadOriginStore: @unchecked Sendable {
     }
 
     /// Waits for every write queued so far: the server stopping, so a relaunch reads them, and tests.
-    func flush() { io.sync {} }
+    func flush() {
+        beforeFlush?()
+        io.sync {}
+    }
+
+    /// Tests only: runs as `flush` starts to wait, so a test holding `io` can let it go then.
+    var beforeFlush: (() -> Void)?
 
     private func refresh(_ url: URL, force: Bool = false) -> Cached {
         var current = cache[url] ?? Cached()

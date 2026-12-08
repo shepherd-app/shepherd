@@ -112,6 +112,8 @@ public final class SessionServer: @unchecked Sendable {
     private var activeDirectoryReads = 0
     static let directoryReadLimit = 2
     static let directoryReadTimeout: TimeInterval = 5
+    /// What a remote directory read waits before it answers `timeout` (tests shorten it).
+    var directoryReadBound = SessionServer.directoryReadTimeout
     var enumerateRemoteDirectory: @Sendable (String) throws -> [String] = {
         try FileManager.default.contentsOfDirectory(atPath: $0)
     }
@@ -534,6 +536,8 @@ public final class SessionServer: @unchecked Sendable {
     var isWaitingForIdleInstall: Bool { idleInstall != nil }
     /// How often the host looks at its threads while an install waits for them, and the longest it waits.
     var idleInstallInterval: TimeInterval = 2
+    /// How long the host waits for the updater to answer before it replies with nothing (tests shorten it).
+    var hostUpdateReplyBound = RemoteHostUpdateRequest.hostReplyDeadline
     static let idleInstallLimit: TimeInterval = 12 * 3600
 
     /// Serves `request` through the updater (`onRemoteHostUpdate`) for `requester`: a client of this host, a Mac that called over its link
@@ -588,7 +592,7 @@ public final class SessionServer: @unchecked Sendable {
                 reply(status)
             }
         }
-        queue.asyncAfter(deadline: .now() + RemoteHostUpdateRequest.hostReplyDeadline) { finish(nil) }
+        queue.asyncAfter(deadline: .now() + hostUpdateReplyBound) { finish(nil) }
         let toUpdater = forwarded
         hopToMain { [weak self] in
             guard let self else { return }
@@ -1035,8 +1039,8 @@ public final class SessionServer: @unchecked Sendable {
     private let refreshesModelCatalog: Bool
     /// Which pi this server's agents run, and its home (`PiSetup`).
     public let pi: PiSetup
-    /// Where each delivered message came from, per pi session (support directory).
-    private let originStore: ThreadOriginStore
+    /// Where each delivered message came from, per pi session (support directory). Internal for tests.
+    let originStore: ThreadOriginStore
     private let agentRecovery: AgentRecoveryStore
     /// How each automation's runs went (support directory), for remote clients.
     let runLog: AutomationRunLog
@@ -1218,6 +1222,10 @@ public final class SessionServer: @unchecked Sendable {
     /// How long a Project helper drain waits for the children extension's answer before asking again (tests shorten it).
     /// Past a helper's own stall bound (`CHILD_STALL_MS`, shepherd-children.ts), so a stuck helper ends inside one wait.
     var projectChildDrainBound: TimeInterval = 615
+    /// How long a Project helper Stop waits for the children extension's answer (tests shorten it).
+    var projectChildStopBound: TimeInterval = 15
+    /// How long a live agent-to-agent request waits for its target before it fails `timeout` (tests shorten it).
+    var agentRequestBound: TimeInterval = 5
     static let projectChildAckTimedOut = "Project helper acknowledgement timed out; outcome is unknown."
     /// Agents whose account switched while their turn ran (`continueAfterAccountSwitch`).
     var continueOnSwitchedAccount: Set<AgentID> = []
@@ -1333,6 +1341,8 @@ public final class SessionServer: @unchecked Sendable {
     /// Tests only: handed to every RPC session this server creates afterwards, to run on the
     /// decode queue before each record it decodes off the server queue.
     var beforeOffQueueDecode: (() -> Void)?
+    /// Tests only: handed to every RPC session this server creates afterwards (`RPCSession.dropsSignal`).
+    var dropsSignal: ((pid_t, Int32) -> Bool)?
     /// Tests only: what this host tells a remote client it can do, to stand in for an older host.
     /// Set before a client connects.
     var advertisedCapabilities = RemoteProtocol.capabilities
@@ -3340,7 +3350,7 @@ public final class SessionServer: @unchecked Sendable {
         let id = nextChildCommandID
         childCommandPending[id] = (client, finish)
         reply(.projectChildren(id: id, scope: scope, action: action, sweepChildren: sweepChildren), to: client)
-        queue.asyncAfter(deadline: .now() + (action == .stop ? 15 : projectChildDrainBound)) { [weak self] in
+        queue.asyncAfter(deadline: .now() + (action == .stop ? projectChildStopBound : projectChildDrainBound)) { [weak self] in
             self?.childCommandPending.removeValue(forKey: id)?.completion(Self.projectChildAckTimedOut)
         }
     }
@@ -4739,7 +4749,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         activeDirectoryReads += 1
         let token = UUID()
-        let timeout = Self.directoryReadTimeout
+        let timeout = directoryReadBound
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
         let enumerate = enumerateRemoteDirectory
         let task = Task.detached(executorPreference: BlockingTaskExecutor.shared, priority: .userInitiated) { [weak self] in
@@ -7191,7 +7201,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         agentRequests[token] = PendingAgentRequest(caller: client, target: request.operation == .delete ? nil : target,
                                                   targetAgentID: targetAgentID, id: id, timer: timer)
-        queue.asyncAfter(deadline: .now() + (request.operation == .delete ? 120 : 5), execute: timer)
+        queue.asyncAfter(deadline: .now() + (request.operation == .delete ? 120 : agentRequestBound), execute: timer)
         if request.operation == .delete {
             guard let handler = onAgentPeerRequest else {
                 finishAgentRequest(token, result: .init(text: "agent deletion unavailable", code: "unsupported"))
@@ -10742,6 +10752,7 @@ public final class SessionServer: @unchecked Sendable {
             }
             let sid = session.id
             session.beforeOffQueueDecode = beforeOffQueueDecode
+            session.dropsSignal = dropsSignal
             let thread = RPCThreadState(session: session, queue: sessionQueue, originStore: originStore)
             thread.projectInputMark = inputMark
             thread.stallBound = threadStallBound

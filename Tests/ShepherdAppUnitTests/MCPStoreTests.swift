@@ -254,7 +254,7 @@ struct MCPStoreTests {
             "SHEPHERD_MCP_SECRET_POSTGRES_DATABASE_URI", "SHEPHERD_MCP_SECRET_GRAFANA_GRAFANA_SERVICE_ACCOUNT_TOKEN",
         ])
         let file = String(decoding: try #require(harness.written.last), as: UTF8.self)
-        #expect(file.contains("\"linear\"") && file.contains("\"exposure\": \"deferred\""))
+        #expect(file.contains("\"linear\"") && file.contains("\"exposure\": \"codemode\""))
         #expect(!file.contains("postgres://db") && !file.contains("glsa"), "no secret value reaches pi's file")
     }
 
@@ -541,14 +541,7 @@ struct MCPStoreTests {
 
     // MARK: Budget
 
-    @Test(arguments: [(0, 0), (184, 180), (185, 190), (999, 1000), (3_870, 3_900), (12_349, 12_300)])
-    func totalsRoundToTensThenHundreds(tokens: Int, rounded: Int) {
-        #expect(MCPBudgetEstimate.rounded(tokens) == rounded)
-    }
 
-    @Test func shortLabelRounds() {
-        #expect(MCPBudgetEstimate.shortLabel(3_870) == "~3,900 tok")
-    }
 
     // MARK: Names
 

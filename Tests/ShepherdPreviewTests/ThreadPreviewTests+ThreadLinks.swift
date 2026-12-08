@@ -89,27 +89,27 @@ extension ThreadPreviewTests {
     }
 
     /// ThreadLinkA · none: the reply's chips, the mini's with its tag; a link to a thread that went is plain words.
-    @Test func threadLinkChips() async throws {
+    func threadLinkChips() async throws {
         try await renderLinks("thread-link-chips")
     }
 
     /// ThreadLinkA · peek, from what the host keeps of a working thread: no progress line, so no box.
-    @Test func threadLinkPeek() async throws {
+    func threadLinkPeek() async throws {
         try await renderLinks("thread-link-peek", peek: Self.pgThread)
     }
 
     /// The peek of a thread that asks you: its question is the box's line.
-    @Test func threadLinkPeekAsking() async throws {
+    func threadLinkPeekAsking() async throws {
         try await renderLinks("thread-link-peek-asking", peek: Self.retentionThread)
     }
 
     /// ThreadLinkA · mention: "#post" lists the threads it matches, the first selected.
-    @Test func threadLinkMention() async throws {
+    func threadLinkMention() async throws {
         try await renderLinks("thread-link-mention", draft: "Before you touch the orders tables, check #post")
     }
 
     /// The message the @ picker wrote, sent: its thread links are chips (the gone one its words), the rest as typed, `**` included.
-    @Test func threadLinkBubble() async throws {
+    func threadLinkBubble() async throws {
         let pg = SHThreadLinks.markdown(title: "Migrate orders to Postgres 17", id: Self.pgThread)
         let ask = "Before you touch the orders tables, check what \(pg) is doing, and whether "
             + "[Fix flaky payment test](shepherd-thread://\(Self.flakyThread)) on the mini still needs them. I **don't** want two "
@@ -118,7 +118,7 @@ extension ThreadPreviewTests {
     }
 
     /// The bubble's chip, its peek open.
-    @Test func threadLinkBubblePeek() async throws {
+    func threadLinkBubblePeek() async throws {
         let ask = "Check what \(SHThreadLinks.markdown(title: "Migrate orders to Postgres 17", id: Self.pgThread)) is doing first."
         try await renderLinks("thread-link-bubble-peek", snapshot: Self.linkSnapshot(ask: ask, reply: false), peek: Self.pgThread)
     }

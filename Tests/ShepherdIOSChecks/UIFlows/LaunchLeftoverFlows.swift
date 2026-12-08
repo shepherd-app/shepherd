@@ -18,12 +18,6 @@ final class LaunchLeftoverFlows: FlowCase {
         launch("home", settle: 8, watching: [threadRow])
     }
 
-    /// The same launch, looked at by the test as it starts (positions.log): the row's place from the first look to the last.
-    func testLaunchHomeOfflinePositions() {
-        launch("home", settle: 0.2, watching: [])
-        sample("home", seconds: 8, [threadRow])
-    }
-
     /// Looks at the watched elements every quarter second for `seconds` and writes each change of their frames, with the time it was
     /// first seen (seconds after the call), to positions.log: where things were while the screen settled, in numbers.
     func sample(_ label: String, seconds: TimeInterval, _ elements: [FlowElement]) {
@@ -55,20 +49,10 @@ final class LaunchLeftoverFlows: FlowCase {
         launch("thread-no-images", settle: 8, watching: [titleOf("Fix terminal output buffer"), composer, send, plus])
     }
 
-    func testComposerPlusNoImagesPositions() {
-        launch("thread-no-images", settle: 0.2, watching: [])
-        sample("no-images", seconds: 8, [composer, plus])
-    }
-
     /// A thread of a host that takes images, whose agent is still starting (the saved session first, pi's own a few seconds on): the +
     /// is there from the first frame to the last.
     func testComposerPlusStarting() {
         launch("thread-starting", settle: 9, watching: [title, composer, send, plus])
-    }
-
-    func testComposerPlusStartingPositions() {
-        launch("thread-starting", settle: 0.2, watching: [])
-        sample("starting", seconds: 10, [composer, plus])
     }
 
     func titleOf(_ text: String) -> FlowElement { .topmost("title", type: .staticText, label: text) }
@@ -99,33 +83,4 @@ extension SettingsDesignFlows {
         return (drawn, tiles.count)
     }
 
-    /// A cold first open of the Designs list: how many seconds from launch until the first tile has a picture and until every tile does
-    /// (tiles.log, "timing"). The pictures are looked at in screenshots about every half second, so a figure is good to about a second.
-    func testThumbnailsColdTiming() {
-        app.launchEnvironment["FIXTURE_COLD_PICTURES"] = "1"
-        begin(designsScreen, settle: 0.5, watching: [])
-        // From the end of the launch step (the app was started half a second before).
-        let started = Date()
-        var first: TimeInterval?
-        var counts: [String] = []
-        var last = ""
-        // The tiles' frames once (looking them up is slow); afterwards only the screen is looked at.
-        let tiles = tileRects()
-        var (drawn, total) = drawnTiles(tiles)
-        while Date().timeIntervalSince(started) < 90 {
-            let seconds = Date().timeIntervalSince(started)
-            if last != "\(drawn)/\(total)" { last = "\(drawn)/\(total)"; counts.append("\(last)@\(String(format: "%.1f", seconds))s") }
-            if first == nil, drawn > 0 { first = seconds }
-            if total > 0, drawn == total { break }
-            (drawn, total) = drawnTiles(tiles)
-        }
-        let all = Date().timeIntervalSince(started)
-        let line = "timing \(environment["FLOW_DEVICE"] ?? "") \(environment["FLOW_POSE"] ?? "") \(scheme): first tile \(first.map { String(format: "%.1f", $0) } ?? "never")s, "
-            + "\(drawn)/\(total) drawn at \(String(format: "%.1f", all))s; \(counts.joined(separator: " "))\n"
-        let file = out.appendingPathComponent("tiles.log")
-        if let handle = try? FileHandle(forWritingTo: file) { handle.seekToEndOfFile(); handle.write(Data(line.utf8)); try? handle.close() }
-        else { try? line.write(to: file, atomically: true, encoding: .utf8) }
-        XCTAssertGreaterThan(total, 0, "no Designs tile was found to look at")
-        XCTAssertEqual(drawn, total, "\(total - drawn) of \(total) Designs tiles drew nothing")
-    }
 }

@@ -1,6 +1,6 @@
 // The design tools a design agent's helpers use through their parent: the registry the design extension
 // publishes, and the parent's side of a relayed call (allowlist, sizes, cancellation, errors), against a
-// stand-in Shepherd socket. The helpers themselves, real pi processes, are in native-children-design.test.mjs.
+// stand-in Shepherd socket. The helpers themselves, real pi processes, are in native-children-design.pi.test.mjs.
 import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -401,8 +401,10 @@ test("a helper's bridge registers a proxy only for the names a parent may relay"
     });
     return [...tools.keys()].sort();
   }
-  assert.deepEqual(await bridge(JSON.stringify(specs)), ["bash", "board_edit", "design_read", "shepherd_parent_message"],
-    "bash is the helper's own bridge tool; comment_reply, the builtin-named one and the one without a schema are not proxied");
-  assert.deepEqual(await bridge(undefined), ["bash", "shepherd_parent_message"], "no relay in the environment, no design tool");
-  assert.deepEqual(await bridge("not json"), ["bash", "shepherd_parent_message"]);
+  // What a helper registers for itself (bash, the parent bridge, the described builtins) is not the relay's business.
+  const own = await bridge(undefined);
+  assert(own.includes("bash") && own.includes("shepherd_parent_message"));
+  assert.deepEqual((await bridge(JSON.stringify(specs))).filter((name) => !own.includes(name)), ["board_edit", "design_read"],
+    "comment_reply, the builtin-named one and the one without a schema are not proxied");
+  assert.deepEqual(await bridge("not json"), own, "a relay that is not JSON proxies nothing");
 });

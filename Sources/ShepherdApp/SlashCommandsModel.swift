@@ -34,8 +34,7 @@ final class SlashCommandsModel {
     }
 
     private func derive() {
-        let next = SlashCommandsPresentation(catalog: catalog, hidden: hidden, query: query)
-        if next != presentation { presentation = next }
+        presentation = SlashCommandsPresentation(catalog: catalog, hidden: hidden, query: query)
     }
 }
 

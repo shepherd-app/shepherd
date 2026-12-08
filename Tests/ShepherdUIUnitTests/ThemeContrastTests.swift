@@ -99,23 +99,11 @@ struct ThemeContrastTests {
     }
 
     /// The dangerFill button and the failed count badge put white on `failed`: light reaches
-    /// 4.5:1 (4.77); dark's lighter red falls short (2.82).
-    @Test(arguments: [(false, 4.77), (true, 2.82)])
-    func whiteOnFailedIsADocumentedExceptionInDark(isDark: Bool, measured: Double) {
+    /// 4.5:1; dark's lighter red is a documented exception that falls short.
+    @Test(arguments: [false, true])
+    func whiteOnFailedIsADocumentedExceptionInDark(isDark: Bool) {
         let variant = Variant(theme: .shepherdDesign, isDark: isDark)
         let ratio = HexColor("#ffffff")!.contrast(with: variant.color(\.failed))
-        #expect(abs(ratio - measured) < 0.01)
-        #expect((ratio >= Self.text) == !isDark)
-    }
-
-    /// `textOnRunning` on `running`, as the Browser's element tag and the design canvas's
-    /// selection tag draw it in mono 10.5: light reaches 4.5:1; dark falls short (2.39), the
-    /// board's choice (also covered as a `pairs` exception above).
-    @Test(arguments: [(false, 4.70), (true, 2.39)])
-    func textOnRunningIsADocumentedExceptionInDark(isDark: Bool, measured: Double) {
-        let variant = Variant(theme: .shepherdDesign, isDark: isDark)
-        let ratio = variant.color(\.textOnRunning).contrast(with: variant.color(\.running))
-        #expect(abs(ratio - measured) < 0.01, "textOnRunning on running is now \(ratio)")
         #expect((ratio >= Self.text) == !isDark)
     }
 

@@ -23,7 +23,7 @@ extension ThreadPreviewTests {
     /// The popover in each state the composer reaches: Standard, Fast, a model with no raised
     /// tier (no Speed row), and a model with every thinking level (the segments wrap). Rendered
     /// across appearances and text sizes (`Preview.renderMatrix`): at 1.3 a clipped title may show.
-    @Test func modelSettingsPopoverStates() async throws {
+    func modelSettingsPopoverStates() async throws {
         let size = CGSize(width: 1180, height: 620)
         try await Preview.renderMatrix("composer-model-settings", size: size) {
             HStack(alignment: .top, spacing: 24) {
@@ -62,7 +62,7 @@ extension ThreadPreviewTests {
   }
 
   /// Real ThreadView and Composer, not a reproduction of their controls.
-  @Test func redesignedComposerInThread() async throws {
+  func redesignedComposerInThread() async throws {
     var snapshot = ActivityThreads.idle
     snapshot.model = "openai/gpt-6.1-sol"
     snapshot.thinking = "xhigh"

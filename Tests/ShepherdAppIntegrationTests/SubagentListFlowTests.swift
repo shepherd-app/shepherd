@@ -68,11 +68,13 @@ struct SubagentListFlowTests {
         try await eventuallyOnMain("the list to draw its rows") { window.controls().contains { $0.label?.contains("tests") == true } }
         #expect(vm.subagentInspector.run(for: owner) == nil)
 
-        // Open the running worker. The thread's own tray draws a row for it too, so the list's is the one in the pane:
-        // 603pt wide (the pane less the redesign's page padding) and as tall as the redesign's 50pt.
+        // Open the running worker. The thread's own tray draws a row for it too, but only the pane's list also has the finished run:
+        // the list's worker row is the one lined up with it.
         func listRows() -> [Control] {
-            window.controls().filter { $0.label?.contains("Opens the run") != true && abs($0.frame.height - 50) < 1.5
-                && abs($0.frame.width - 603) < 1.5 && $0.label?.contains("worker") == true }
+            let controls = window.controls()
+            guard let finished = controls.first(where: { $0.label?.contains("Added 6 tests") == true }) else { return [] }
+            return controls.filter { $0.label?.contains("worker") == true && $0.label?.contains("Opens the run") != true
+                && $0.frame.minX == finished.frame.minX && $0.frame.width == finished.frame.width }
         }
         let rows = listRows()
         #expect(rows.count == 1, "one list row for the worker: \(window.controls())")

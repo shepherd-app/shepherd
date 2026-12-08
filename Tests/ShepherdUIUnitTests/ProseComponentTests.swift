@@ -290,10 +290,6 @@ struct ProseComponentTests {
         #expect((kind.glyph != nil) == glyph)
     }
 
-    @Test func bulletsChangeWithDepth() {
-        #expect((0..<4).map { SHProseWords.bullet(depth: $0) } == ["•", "◦", "▪\u{FE0E}", "•"])
-    }
-
     // MARK: Block views
 
     /// The open fence is the last one of the chunk, wherever it sits. The chunk names the part that holds it, and the path

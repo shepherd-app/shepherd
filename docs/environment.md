@@ -105,6 +105,7 @@
   sets it; under `SHEPHERD_PI_ENGINE` without it there is no "your pi" at all.
 - **`SHEPHERD_PREVIEW_DIR`**, **`SHEPHERD_LIVE_MODEL`**, and **`SHEPHERD_PERF_REPORT`** switch on
   the preview renders, the live-model run, and the long-list timing report (see Testing).
+  **`SHEPHERD_PREVIEW_ONLY`** (comma-separated words) limits a suite's `everySurfaceRenders` to the surfaces whose name has one.
   **`SHEPHERD_ENGINE_SMOKE`** names a built app (or `.build/pi-engine`) for the engine smoke.
   **`SHEPHERD_BENCHMARK`** switches on the benchmarks that print timings: `ComposerMenuBenchmarkTests`
   (the composer's menus over a full model catalog), `DataPathBenchmarks` (the server's data path),
@@ -126,7 +127,7 @@
   `design-canvas/<board>.png` there, to compare by eye against the canvas's own thumbnails.
   `DesignStyleEditTests` reads it too, to splice every element of every board of that canvas
   (the folder, or its `project/`).
-- **`SHEPHERD_TIMING_TESTS=1`** runs the timing-sensitive tests even where `CI=true` skips them
+- **`SHEPHERD_TIMING_TESTS=0`** skips the timing-sensitive tests, which run everywhere else, CI included
   (see Testing).
 - **`PI_CODING_AGENT_DIR`** is pi's own: it moves pi's config and sessions away from
   `~/.pi/agent`. Shepherd never takes its own home from it (a Shepherd started from an agent's

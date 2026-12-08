@@ -1528,11 +1528,6 @@ struct RemoteReplyTests {
             == AutomationRun(id: S.op, startedAt: 5, result: .stopped))
     }
 
-    @Test(arguments: AutomationRunResult.allCases)
-    func everyRunResultRoundTrips(_ result: AutomationRunResult) throws {
-        #expect(try Wire.roundTrip([result]) == [result])
-    }
-
     @Test(arguments: [
         (AutomationRun(startedAt: 10, settledAt: 53, endedAt: 100, result: .finished), 43.0 as Double?),
         (AutomationRun(startedAt: 10, endedAt: 25, result: .stopped), 15),

@@ -6,8 +6,7 @@ public enum ChildrenExtension {
     private static let entry = "shepherd-children.ts"
     private static let helpers = [
         "shepherd-lines.mjs", "shepherd-children-config.ts", "shepherd-workflow.ts",
-        "shepherd-children-ui.ts", "shepherd-cli.ts", "shepherd-cli-client.mjs",
-        "shepherd-bash.mjs", "shepherd-inspect.mjs",
+        "shepherd-cli.ts", "shepherd-cli-client.mjs", "shepherd-bash.mjs",
     ]
 
     public static func installedPath() throws -> String {
@@ -28,6 +27,5 @@ public enum ChildrenExtension {
     public static var extensionSource: String { EmbeddedExtensions.source(entry) }
     public static var configSource: String { EmbeddedExtensions.source("shepherd-children-config.ts") }
     public static var workflowSource: String { EmbeddedExtensions.source("shepherd-workflow.ts") }
-    public static var uiSource: String { EmbeddedExtensions.source("shepherd-children-ui.ts") }
 
 }

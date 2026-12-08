@@ -97,6 +97,9 @@ final class RPCSession: @unchecked Sendable {
 
     /// Tests only: runs on the decode queue before each off-queue decode.
     var beforeOffQueueDecode: (() -> Void)?
+    /// Tests only: a signal for which this returns true is not sent, standing in for a child no signal moves (a kill that fails
+    /// with EPERM, a process in uninterruptible sleep). Takes the child's pid and the signal.
+    var dropsSignal: ((pid_t, Int32) -> Bool)?
     var beforeInputPreparation: (() -> Void)?
     var afterInputPreparation: (() -> Void)?
     private struct Preparation {
@@ -496,7 +499,7 @@ final class RPCSession: @unchecked Sendable {
     /// Deliver a signal to the child's process group (it leads its own, via
     /// POSIX_SPAWN_SETPGROUP). Must run under the session's queue hierarchy.
     func signalProcessGroup(_ sig: Int32) {
-        guard childPID > 0 else { return }
+        guard childPID > 0, dropsSignal?(childPID, sig) != true else { return }
         if sig == SIGTERM || sig == SIGHUP || sig == SIGKILL {
             ownedProcesses.signalDescendants(sig)
         }

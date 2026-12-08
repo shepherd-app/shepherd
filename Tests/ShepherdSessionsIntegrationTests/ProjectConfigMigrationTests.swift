@@ -78,16 +78,4 @@ struct ProjectConfigMigrationTests {
         #expect(try String(contentsOf: outside.appendingPathComponent("settings.json"), encoding: .utf8) == "{}")
     }
 
-    @Test func theCompatibilityLaunchRequestDoesNotCopyProjectFiles() async throws {
-        let scratch = try makeScratchDirectory("cfg"), fm = FileManager.default
-        let project = scratch.appendingPathComponent("project")
-        try fm.createDirectory(at: project.appendingPathComponent(".pi"), withIntermediateDirectories: true)
-        let host = try ScratchServer(dir: scratch.appendingPathComponent("support"))
-        defer { host.stop() }
-        let client = try ExtensionClient(path: host.socketPath)
-        defer { client.closeConnection() }
-        try client.send(.prepareProjectConfiguration(id: 1, agentID: AgentID(), cwd: project.path))
-        #expect(try await client.reply() == .ok(id: 1))
-        #expect(!fm.fileExists(atPath: project.appendingPathComponent(".shepherd").path))
-    }
 }

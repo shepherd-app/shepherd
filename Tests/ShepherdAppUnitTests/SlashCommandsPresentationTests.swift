@@ -49,21 +49,4 @@ struct SlashCommandsPresentationTests {
         #expect(page.total == 5, "the summary counts every command, not the ones the search leaves")
         #expect(page.shown == names.count)
     }
-
-    @Test func noCommandsYetSaysSo() {
-        let page = SlashCommandsPresentation(catalog: [], hidden: [], query: "")
-        #expect(page.groups.isEmpty && page.summary == "No commands yet")
-    }
-
-    @MainActor
-    @Test func theModelDerivesOnceAndOnlyWritesWhatChanged() {
-        let model = SlashCommandsModel(catalog: Self.catalog)
-        #expect(model.presentation.total == 5)
-        model.setHidden(["fix-tests"])
-        #expect(model.presentation.hidden == 1)
-        model.query = "tests"
-        #expect(model.presentation.shown == 1)
-        model.catalog = Self.catalog + [NativeCommand(name: "more-tests", description: nil, source: "prompt")]
-        #expect(model.presentation.shown == 2, "a new command lists as soon as the server says so")
-    }
 }

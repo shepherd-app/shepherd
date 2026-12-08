@@ -77,14 +77,6 @@ struct FleetPageModelTests {
         #expect(AppSettings(store: defaults).fleetWeight(of: Self.mini) == .prefer, "it is kept")
     }
 
-    @Test func aHostSettingChangeFromAClientSetsTheWeightLikeTheMacsOwnPage() {
-        let defaults = ScratchDefaults()
-        let settings = AppSettings(store: defaults)
-        HostSettingsMapping.apply(.fleetWeight(hostID: Self.mini, weight: .lessOften), to: settings)
-        #expect(settings.fleetWeight(of: Self.mini) == .lessOften)
-        let shown = HostSettingsMapping.settings(from: settings, shepherdVersion: nil, piVersion: nil)
-        #expect(shown.fleetWeights == settings.fleetWeights)
-    }
 
     @Test func resettingSettingsForgetsTheWeights() {
         let defaults = ScratchDefaults()

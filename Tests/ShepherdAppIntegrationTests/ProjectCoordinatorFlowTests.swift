@@ -124,7 +124,7 @@ struct ProjectCoordinatorFlowTests {
                 && app.server.state.projects.first?.messages.last?.phase == .delivered
         }
         // A skill picked in the Project's composer goes as the thread's composer sends it, `/skill:name` first, and reaches the
-        // coordinator's pi as typed (pi expands it: Tests/Extensions/project-coordinator-skills.test.mjs).
+        // coordinator's pi as typed (pi expands it: Tests/Extensions/project-coordinator-skills.pi.test.mjs).
         let latest = try #require(app.server.state.projects.first)
         _ = try await app.coordinator.sendProjectMessage(projectID: id, expectedRevision: latest.revision, operationID: UUID(),
                                                          text: ComposerSkillToken.message("the desk /skill:tidy"))

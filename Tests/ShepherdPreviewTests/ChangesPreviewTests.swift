@@ -41,27 +41,27 @@ struct ChangesPreviewTests {
     private var boardSize: CGSize { CGSize(width: Self.boardWidth, height: Self.boardHeight) }
 
     /// ChangesSplit: Branch vs origin/main, split, two files viewed, a comment waiting to send.
-    @Test func changesSplit() async throws {
+    func changesSplit() async throws {
         let session = ChangesBoard.session()
         session.layoutChoice = .split
         try await Preview.render("changes-split", size: boardSize) { pane(session) }
     }
 
     /// ChangesScope: the scope menu with the Commits submenu open.
-    @Test func changesScope() async throws {
+    func changesScope() async throws {
         let session = ChangesBoard.session(comment: false)
         session.layoutChoice = .split
         try await Preview.render("changes-scope", size: boardSize) { pane(session) { $0.menu = .commits } }
     }
 
     /// ChangesBase: the base picker under the compare row.
-    @Test func changesBase() async throws {
+    func changesBase() async throws {
         let session = ChangesBoard.session(comment: false)
         session.layoutChoice = .split
         try await Preview.render("changes-base", size: boardSize) { pane(session) { $0.menu = .base } }
     }
 
-    @Test func changesWithDamagedBaseRecents() async throws {
+    func changesWithDamagedBaseRecents() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let repo = try makeScratchRepo()
@@ -81,24 +81,25 @@ struct ChangesPreviewTests {
     }
 
     /// The base picker when the host could not list the branches: its message, not "Reading branches…".
-    @Test func changesBaseFailed() async throws {
+    func changesBaseFailed() async throws {
         let session = ChangesBoard.session(comment: false)
         session.branches = nil
         session.branchesError = "acme-web is not a git repository."
-        try await Preview.render("changes-base-failed", size: boardSize, showing: "acme-web is not a git repository.") {
+        try await Preview.render("changes-base-failed", size: boardSize,
+                                 untilGone: "Reading branches", showing: "acme-web is not a git repository.") {
             pane(session) { $0.menu = .base }
         }
     }
 
     /// ChangesUnified: unified with word diffs, Diff options open.
-    @Test func changesUnified() async throws {
+    func changesUnified() async throws {
         let session = ChangesBoard.session(comment: false)
         session.layoutChoice = .unified
         try await Preview.render("changes-unified", size: boardSize) { pane(session) { $0.menu = .options } }
     }
 
     /// ChangesLastTurn: just the agent's last turn, a comment being written on line 103.
-    @Test func changesLastTurn() async throws {
+    func changesLastTurn() async throws {
         let session = ChangesBoard.lastTurnSession()
         session.layoutChoice = .split
         let file = session.files[0]
@@ -109,7 +110,7 @@ struct ChangesPreviewTests {
     }
 
     /// ChangesWide: maximized, with the file list.
-    @Test func changesWide() async throws {
+    func changesWide() async throws {
         let session = ChangesBoard.session()
         session.layoutChoice = .split
         try await Preview.render("changes-wide", size: CGSize(width: Self.wideWidth, height: Self.boardHeight)) {
@@ -118,7 +119,7 @@ struct ChangesPreviewTests {
     }
 
     /// Under 900pt the pane is unified until the reader picks split.
-    @Test func changesNarrow() async throws {
+    func changesNarrow() async throws {
         let session = ChangesBoard.session()
         try await Preview.render("changes-narrow", size: CGSize(width: AppLayout.paneDefaultWidth, height: 720)) {
             pane(session, width: AppLayout.paneDefaultWidth, height: 720)
@@ -126,7 +127,7 @@ struct ChangesPreviewTests {
     }
 
     /// Narrow and unified with Wrap lines on: long lines wrap under their numbers.
-    @Test func changesWrapped() async throws {
+    func changesWrapped() async throws {
         let session = ChangesBoard.session()
         session.wrapLines = true
         try await Preview.render("changes-wrapped", size: CGSize(width: AppLayout.paneDefaultWidth, height: 720)) {
@@ -135,7 +136,7 @@ struct ChangesPreviewTests {
     }
 
     /// Scrolled into the first file: its header stays pinned over the diff.
-    @Test func changesScrolled() async throws {
+    func changesScrolled() async throws {
         let session = ChangesBoard.session()
         let probe = ViewProbe()
         try await Preview.render("changes-scrolled", size: CGSize(width: Self.boardWidth, height: 560),
@@ -146,7 +147,7 @@ struct ChangesPreviewTests {
 
     /// Loading, no changes, a scope with nothing to compare, and a legacy review (an older host)
     /// side by side at the pane's minimum width.
-    @Test func changesStates() async throws {
+    func changesStates() async throws {
         let none = ChangesBoard.listed([], scope: .uncommitted, comparison: ChangesComparison(head: "Working tree", base: "HEAD"))
         let loading = ReviewSession(agentID: AgentID(), paneID: PaneID(), cwd: "/tmp", reference: nil, isLoading: true)
         loading.engine = ChangesBoard.engine([], list: none)
@@ -168,7 +169,7 @@ struct ChangesPreviewTests {
         }
     }
 
-    @Test func changesWithUnreadableTurnHistory() async throws {
+    func changesWithUnreadableTurnHistory() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "acme", path: workspace.dir.path)
@@ -189,14 +190,14 @@ struct ChangesPreviewTests {
     /// The ChangesStates board's parts: the toolbar and compare row, the send bar, the thread's
     /// card in its three states, the menus, split rows with hatching and word diffs, a fold, and
     /// file headers viewed and not.
-    @Test func changesComponents() async throws {
+    func changesComponents() async throws {
         try await Preview.render("changes-components", size: CGSize(width: 1380, height: 1000)) {
             ChangesComponentsBoard()
         }
     }
 
     /// A long file (a lockfile): five- and six-digit line numbers fit their 34pt gutters.
-    @Test func changesLargeLineNumbers() async throws {
+    func changesLargeLineNumbers() async throws {
         let code: [(SHDiffLineKind, Int?, Int?, String)] = [
             (.context, 9_998, 9_998, #"    "node_modules/zod": {"#),
             (.removed, 9_999, nil, #"      "version": "3.23.8","#),

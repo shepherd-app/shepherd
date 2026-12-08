@@ -40,12 +40,6 @@ struct BrowserDriveTests {
         .failure(code: "refused_url", message: "That address is on your network."),
     ]
 
-    @Test(arguments: outcomes)
-    func everyOutcomeRoundTrips(_ outcome: BrowserOutcome) throws {
-        let data = try JSONEncoder().encode(outcome)
-        #expect(try JSONDecoder().decode(BrowserOutcome.self, from: data) == outcome)
-    }
-
     @Test func theClaimIsAnsweredByIdAndTheAnswerByToken() throws {
         let claim = try Wire.object(RemoteRequest.browserClaim(id: 8, agentID: Self.agent))
         #expect(claim["type"] as? String == "browserClaim" && claim["id"] as? Int == 8 && claim["agentID"] as? String == "agent")

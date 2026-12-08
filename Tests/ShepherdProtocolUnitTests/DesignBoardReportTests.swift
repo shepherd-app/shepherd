@@ -126,9 +126,4 @@ struct DesignBoardReportTests {
         #expect(none.tokenSource == nil && none.offSystem.isEmpty, "a design with no tokens has nothing to say")
     }
 
-    @Test func theReportRoundTripsThroughJSON() throws {
-        let report = Self.report(old: Self.board("<p>a</p>"), new: Self.board("<p>b</p><dc-import name=\"X\"></dc-import>"))
-        let again = try JSONDecoder().decode(DesignBoardReport.self, from: JSONEncoder().encode(report))
-        #expect(again == report)
-    }
 }

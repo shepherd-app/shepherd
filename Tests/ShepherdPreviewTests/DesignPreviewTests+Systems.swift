@@ -168,7 +168,7 @@ extension DesignPreviewTests {
     }
 
     /// Every section of acme-web at once, its six specimens drawn by the board renderer.
-    @Test func designSystemSections() async throws {
+    func designSystemSections() async throws {
         let (workspace, _, _) = try await systemWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -360,7 +360,7 @@ extension DesignPreviewTests {
 
     /// NavDesigns' systems: acme-web with its swatches and source, Shepherd Design, and "Build one
     /// from a repo".
-    @Test func designsPageSystems() async throws {
+    func designsPageSystems() async throws {
         let (workspace, _, _) = try await systemWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm

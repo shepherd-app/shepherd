@@ -10,8 +10,10 @@ import Testing
 struct PiCompactionThresholdTests {
     static let engine = PiHomeTests.engine
 
+    private let scratch = ScratchDirectories()
+
     private func scratchHome() throws -> PiHome {
-        PiHome(directory: try makeScratchDirectory(), engine: Self.engine)
+        PiHome(directory: try scratch.make(), engine: Self.engine, userHome: "/Users/me")
     }
 
     private func settings(_ home: PiHome) throws -> [String: Any] {
@@ -37,10 +39,6 @@ struct PiCompactionThresholdTests {
 
     @Test func piDefaultCompactsWhereTheDefaultReserveSays() {
         #expect(PiCompactionThreshold.compactsAt(window: 272_000, percent: nil) == 255_616)
-    }
-
-    @Test func theChoicesAreTheSharesSettingsOffers() {
-        #expect(PiCompactionThreshold.choices == [60, 70, 80, 90])
     }
 
     /// Each model of the catalog gets its own reserve, what pi reads for the Context card's mark too.

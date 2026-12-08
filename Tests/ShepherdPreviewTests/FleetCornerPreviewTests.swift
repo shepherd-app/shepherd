@@ -91,7 +91,7 @@ struct FleetCornerPreviewTests {
     }
 
     /// Both sidebar styles carry the same corner: the Spaces tree over the same Macs.
-    @Test func theCornerInSpacesStyle() async throws {
+    func theCornerInSpacesStyle() async throws {
         for (name, snapshot, minimized) in [("fleet-corner-spaces", Self.threeMacs, false), ("fleet-corner-spaces-many-min", Self.twelveMacs, true)] {
             let (workspace, vm) = try await sidebar(snapshot, minimized: minimized, style: .projects)
             defer { workspace.stop() }
@@ -120,7 +120,7 @@ struct FleetCornerPreviewTests {
 
     /// UpdateFooterStates: with an update waiting, `SHUpdateButton` stands where the gear was, in the full and minimized
     /// corner and in the plain footer Fleet off draws.
-    @Test func theUpdateButtonTakesTheGearsPlace() async throws {
+    func theUpdateButtonTakesTheGearsPlace() async throws {
         let corner = try #require(FleetCorner.make(P.page(Self.threeMacs)))
         try await Preview.renderMatrix("sidebar-footer-update", size: CGSize(width: Self.size.width, height: 260)) {
             VStack(spacing: 0) {

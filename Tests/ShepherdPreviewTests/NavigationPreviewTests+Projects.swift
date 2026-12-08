@@ -85,7 +85,7 @@ extension PreviewTests {
 
     /// A connected host's threads: in their project with the host as a tag, an unreachable host's
     /// dimmed.
-    @Test func sidebarProjectsWithHosts() async throws {
+    func sidebarProjectsWithHosts() async throws {
         let workspace = try await projectsWorkspace()
         let host = try await AutomationHostFixture()
         defer { workspace.stop(); host.server.stop() }
@@ -103,7 +103,7 @@ extension PreviewTests {
     /// The Tree rows board: a project open (its threads' dots under its folder), the collapsed
     /// roll-ups, hover with + and ···, a drag's line with the dragged project dimmed, and a host
     /// section that can't be reached.
-    @Test func sidebarProjectRows() async throws {
+    func sidebarProjectRows() async throws {
         let started = Date().addingTimeInterval(-31)
         try await Preview.render("sidebar-project-rows", size: CGSize(width: 3 * (AppLayout.sidebarDefaultWidth + 24) + 24, height: 260)) {
             HStack(alignment: .top, spacing: 24) {

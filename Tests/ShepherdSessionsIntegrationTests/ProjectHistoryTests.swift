@@ -48,10 +48,12 @@ struct ProjectHistoryTests {
     }
     static func full(_ text: String) -> ProjectVisibleResult { .init(text: text, complete: true, stopReason: "stop") }
 
-    @Test func hundredsOfMixedMessagesSurviveReloadWithoutHotGrowthOrOldEventReplay() throws {
+    @Test func manyMixedMessagesSurviveReloadWithoutHotGrowthOrOldEventReplay() throws {
         let files = try Files(Self.project())
         let first = Self.source(files.project)
-        for index in 0..<240 {
+        // Well past the 32 retained messages and the 3 tasks' follow-ups; 240 added only time.
+        let total = 100
+        for index in 0..<total {
             try files.update { p in
                 for i in p.messages.indices { p.messages[i].phase = .delivered }
                 if index.isMultiple(of: 2) {
@@ -70,10 +72,10 @@ struct ProjectHistoryTests {
             #expect(files.project.messages.count <= 35)
             #expect(try JSONEncoder().encode(files.store.state).count < 60_000)
             #expect(files.project.tasks.allSatisfy { ($0.previousOperations?.count ?? 0) <= 1 })
-            if index.isMultiple(of: 40) { files.reload() }
+            if index.isMultiple(of: 30) { files.reload() }
         }
         try files.update(); files.reload()
-        #expect(try files.history().count == 240)
+        #expect(try files.history().count == total)
         let original = try #require(try files.history().first { $0.source == first })
         let selected = try ProjectHistoryStore(beside: files.url).result(files.project, task: first.taskID, operation: first.operationID, offset: 0, hash: nil)
         #expect(selected.availability == .complete && String(decoding: selected.data, as: UTF8.self) == "complete final 0")
@@ -81,7 +83,7 @@ struct ProjectHistoryTests {
         #expect(!files.project.messages.contains { $0.source == first })
         try files.update { p in SessionServer.appendProjectEvent(&p, source: first, data: "delayed duplicate", result: Self.full("must not replace the result")) }
         try files.update(); files.reload()
-        #expect(try files.history().count == 240)
+        #expect(try files.history().count == total)
         #expect(!files.project.messages.contains { $0.source == first }, "Archived duplicates cannot wake the coordinator again.")
         let replay = try ProjectHistoryStore(beside: files.url).result(files.project, task: first.taskID, operation: first.operationID, offset: 0, hash: nil)
         #expect(replay.data == selected.data && replay.sha256 == selected.sha256 && replay.identity == selected.identity)
@@ -145,7 +147,7 @@ struct ProjectHistoryTests {
     @Test func resolvedTasksArchiveWithoutALifetimeQuota() throws {
         let files = try Files(Self.project())
         var first: ProjectTask?
-        for index in 0..<180 {
+        for index in 0..<50 {
             var completed = ProjectTask(operationID: UUID(), spaceID: SpaceID(), title: "closed \(index)", prompt: "native work")
             completed.phase = .resolved
             if first == nil { first = completed }
@@ -165,7 +167,7 @@ struct ProjectHistoryTests {
         #expect(try history.taskByID(files.project, id: archived.id)?.operationID == archived.operationID)
     }
 
-    @Test func executorLedgerArchivesPast128WhileUnknownOutcomesRemainLive() throws {
+    @Test func executorLedgerArchivesOldReceiptsWhileUnknownOutcomesRemainLive() throws {
         let files = try Files(Self.project()), first = UUID()
         let owner = files.project.ownerID, projectID = files.project.id
         let uncertainKey = ProjectExecutionKey(ownerID: owner, projectID: projectID, operationID: UUID())
@@ -173,7 +175,8 @@ struct ProjectHistoryTests {
         let uncertain = ProjectExecutionReceipt(key: uncertainKey, assignment: uncertainAssignment, phase: .unknown)
         try files.store.update { $0.projectExecutions.append(uncertain) }
         var sample: ProjectExecutionReceipt?
-        for index in 0..<180 {
+        // The hot ledger holds 16; 50 receipts archive three times that.
+        for index in 0..<50 {
             let key = ProjectExecutionKey(ownerID: owner, projectID: projectID, operationID: index == 0 ? first : UUID())
             let assignment = ProjectExecutionAssignment(key: key, taskID: ProjectTaskID(), reservedWorkerID: AgentID(), executorSpaceID: SpaceID(), title: "Settled \(index)", prompt: "fixture native work")
             var receipt = ProjectExecutionReceipt(key: key, assignment: assignment, phase: .settled)

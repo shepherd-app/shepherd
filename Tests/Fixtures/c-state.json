@@ -670,6 +670,7 @@
           "projects": [
             {
               "artifacts": [],
+              "decisions": [],
               "goal": "Review the sample.",
               "id": "00000000-0000-4000-8000-000000000032",
               "interruptPending": false,
@@ -682,6 +683,7 @@
               "paused": false,
               "pausedByPerson": false,
               "referencedTasks": [],
+              "reminders": [],
               "retiredWakeups": [],
               "revision": 1,
               "settings": {
@@ -739,6 +741,7 @@
             {
               "archivedResolvedTaskCount": 0,
               "artifacts": [],
+              "decisions": [],
               "goal": "Review the sample.",
               "historyPending": false,
               "id": "00000000-0000-4000-8000-000000000032",
@@ -752,6 +755,7 @@
               "paused": false,
               "pausedByPerson": false,
               "referencedTasks": [],
+              "reminders": [],
               "retiredWakeups": [],
               "revision": 2,
               "settings": {
@@ -1372,6 +1376,7 @@
                 "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
               },
               "coordinatorAgentID": "00000000-0000-4000-8000-000000000044",
+              "decisions": [],
               "goal": "Review the sample.",
               "historyPending": false,
               "id": "00000000-0000-4000-8000-000000000032",
@@ -1422,6 +1427,7 @@
                   "workerAgentID": "00000000-0000-4000-8000-000000000001"
                 }
               ],
+              "reminders": [],
               "retiredWakeups": [
                 "00000000-0000-4000-8000-000000000069"
               ],
@@ -1887,6 +1893,7 @@
                 "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
               },
               "coordinatorAgentID": "00000000-0000-4000-8000-000000000044",
+              "decisions": [],
               "goal": "Review the sample.",
               "historyPending": false,
               "id": "00000000-0000-4000-8000-000000000032",
@@ -1937,6 +1944,7 @@
                   "workerAgentID": "00000000-0000-4000-8000-000000000001"
                 }
               ],
+              "reminders": [],
               "retiredWakeups": [
                 "00000000-0000-4000-8000-000000000069"
               ],

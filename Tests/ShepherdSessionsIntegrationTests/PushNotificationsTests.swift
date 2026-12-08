@@ -572,6 +572,7 @@ struct PushNotificationsTests {
         let requests = Locked<[URLRequest]>([])
         let cancelled = Locked(0)
         try queue.sync {
+            pushes.deliveryBound = 0.3
             pushes.transport = { request, _ in
                 requests.withValue { $0.append(request) }
                 return { cancelled.withValue { $0 += 1 } }
@@ -597,7 +598,7 @@ struct PushNotificationsTests {
             #expect(Set(body.keys) == ["eventID", "agentID", "kind", "group", "level", "relevance"])
             #expect(body["kind"] as? String == "needsAnswer")
         }
-        try await eventually("hung transports cancelled at the ten second bound", timeout: .seconds(12)) { cancelled.current == 16 }
+        try await eventually("hung transports cancelled at the delivery bound", timeout: .seconds(5)) { cancelled.current == 16 }
         #expect(requests.current.count == 16, "no retries")
     }
 

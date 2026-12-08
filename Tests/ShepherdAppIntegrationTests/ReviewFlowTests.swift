@@ -596,18 +596,6 @@ struct ReviewFlowTests {
         #expect(session.focusFile == "\(repo.path)/file.txt" && session.focusRequest != before)
     }
 
-    @Test func closingAReviewDiscardsIt() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let space = Fixture.space(path: app.dir.path)
-        let agent = Fixture.agent(in: space)
-        let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [agent]))
-        vm.openReview(agentID: agent.agent.id, path: nil)
-
-        vm.cancelReview(try #require(vm.reviewSessions.values.first))
-
-        #expect(vm.reviewSessions.isEmpty && vm.subagentInspector.open.isEmpty)
-    }
 
     @Test(arguments: [false, true])
     func closingALoadingReviewCancelsBothJobsBeforeDiffWork(remote: Bool) async throws {

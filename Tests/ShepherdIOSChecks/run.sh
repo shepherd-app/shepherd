@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=${1:-all}
-case "$mode" in all|--sidebar-only) ;; *) echo "Unknown check selection: $mode" >&2; exit 2 ;; esac
+case "$mode" in all|--fast|--sidebar-only) ;; *) echo "Unknown check selection: $mode" >&2; exit 2 ;; esac
 build=$(mktemp -d /tmp/shepherd-ios-check.XXXXXX)
 if [ -n "${GITHUB_ENV:-}" ]; then printf 'MOBILE_CLIENT_CHECK_BUILD=%s\n' "$build" >> "$GITHUB_ENV"; fi
 # Retain compiler outputs on failure; CI collects this owned root with the failing log.
@@ -45,10 +45,13 @@ DYLD_LIBRARY_PATH="$build" "$build/sidebar-check"
 echo 'SIDEBAR CHECK COMPLETE'
 if [ "$mode" = --sidebar-only ]; then exit 0; fi
 
+# --fast is every deterministic check CI runs on each pull request. The pairing handshake stays out of it.
+if [ "$mode" = all ]; then
 xcrun swiftc "${flags[@]}" -lShepherdCore -lShepherdProtocol -lShepherdRemote -parse-as-library \
     App/iOS/Hosts/MobileHosts.swift App/FilesShared/HostTokens.swift App/iOS/Hosts/MobilePairing.swift \
     Tests/ShepherdIOSChecks/FakeFleetMacs.swift Tests/ShepherdIOSChecks/FleetDevicePairingCheck.swift -o "$build/fleet-device-check"
 DYLD_LIBRARY_PATH="$build" "$build/fleet-device-check"
+fi
 
 xcrun swiftc "${flags[@]}" -lShepherdCore -lShepherdProtocol -lShepherdRemote -parse-as-library \
     App/iOS/Hosts/MobileHosts.swift App/FilesShared/HostTokens.swift App/iOS/Hosts/MobilePairing.swift \

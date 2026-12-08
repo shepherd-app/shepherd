@@ -89,7 +89,7 @@ struct HostDrainTests {
 
     /// An update doesn't wait for a working agent to finish: once the host drains, its status connection hears so, a park at a
     /// boundary its recovery resumes is held (never answered) and counts as quiet, so the drained host exits; Stop's idle
-    /// report takes the park back. The pi that holds is the status extension's to stop (update-park.test.mjs).
+    /// report takes the park back. The pi that holds is the status extension's to stop (update-park.pi.test.mjs).
     @Test func aDrainingHostParksAWorkingAgentAndExitsWithIt() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }

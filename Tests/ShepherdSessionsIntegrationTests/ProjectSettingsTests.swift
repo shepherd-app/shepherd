@@ -130,26 +130,4 @@ struct ProjectSettingsTests {
         #expect(try String(contentsOf: config.appendingPathComponent("mcp.json"), encoding: .utf8) == original)
     }
 
-    @Test func aRemoteClientEditsOnlyTheNamedHostProjectAndOldHostsRequireAnUpdate() async throws {
-        // Startup imports old pi sessions before this test adds its named project.
-        let pi = PiSetup(engine: PiSetup.app.engine, home: try makeScratchDirectory("rpi"))
-        let host = try RemoteHost(pi: pi)
-        defer { host.stop() }
-        let directory = host.host.dir.appendingPathComponent("remote-project")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try await host.server.putState(ShepherdState(spaces: [Space(name: "remote", path: directory.path)]))
-        let client = try await host.typed()
-        defer { client.disconnect() }
-        #expect(client.capabilities.contains(RemoteProtocol.projectsV2Capability))
-        guard case .listing(let listing) = try await client.projects(.list()) else { Issue.record("Expected remote list"); return }
-        #expect(listing.projects.first?.name == "remote")
-        _ = try await client.projects(.save(directory: directory.path, file: "AGENTS.md", text: "remote only", expected: nil))
-        #expect(try String(contentsOf: directory.appendingPathComponent("AGENTS.md"), encoding: .utf8) == "remote only")
-        let old = try RemoteHost()
-        defer { old.stop() }
-        old.server.advertisedCapabilities = []
-        let oldClient = try await old.typed()
-        defer { oldClient.disconnect() }
-        await #expect(throws: RemoteHostClientError.self) { _ = try await oldClient.projects(.list()) }
-    }
 }

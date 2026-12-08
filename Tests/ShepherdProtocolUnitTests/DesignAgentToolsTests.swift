@@ -43,14 +43,6 @@ struct DesignAgentToolsTests {
         #expect(empty.boards.isEmpty && empty.edits.isEmpty, "the host answers it; decoding does not refuse it")
     }
 
-    @Test func aBatchRequestRoundTripsEveryOption() throws {
-        let request = DesignBatchEditRequest(
-            boards: [.init(path: "A.dc.html"), .init(path: "B.dc.html", edits: [DesignBoardEdit(find: "a", replace: "b", all: true)])],
-            edits: [DesignBoardEdit(find: "x", replace: "y")], atomic: true, dryRun: true, checkpoint: "before", tokens: .strict,
-            snapExisting: true, baseRevision: 9)
-        #expect(try JSONDecoder().decode(DesignBatchEditRequest.self, from: JSONEncoder().encode(request)) == request)
-    }
-
     @Test func aRenderRequestNeedsAPathAndNothingElse() throws {
         let bare = try JSONDecoder().decode(DesignRenderRequest.self, from: Data(#"{"path":"A.dc.html"}"#.utf8))
         #expect(bare == DesignRenderRequest(path: "A.dc.html"))

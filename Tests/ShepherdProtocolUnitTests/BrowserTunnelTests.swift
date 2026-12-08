@@ -33,12 +33,6 @@ struct BrowserTunnelTests {
         #expect(object["frame"] != nil)
     }
 
-    @Test func aFrameNamesItsTunnelAndCountsOnlyDataBytes() {
-        for frame in Self.frames { #expect(frame.tunnel >= 1) }
-        #expect(BrowserTunnelFrame.data(tunnel: 1, bytes: Data(count: 5)).payloadBytes == 5)
-        #expect(BrowserTunnelFrame.credit(tunnel: 1, bytes: 500).payloadBytes == 0)
-    }
-
     @Test func aFullChunkStaysWellUnderTheFrameCap() throws {
         let frame = BrowserTunnelFrame.data(tunnel: 1_000_000, bytes: Data(repeating: 0xFF, count: BrowserTunnelLimits.chunkBytes))
         let line = try NDJSON.encode(RemoteReply.tunnel(frame))

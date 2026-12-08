@@ -274,4 +274,4 @@ Order reasoning: S1 and S2 first because they are small and unblock proof. S3 is
 - Matrix: built from code reading by me and three read-only scouts (Mac inventory, iOS inventory, protocol). I re-checked every cell I use for a gap. One scout claim was wrong and is corrected: `addSpace` does have an iOS caller (`NewThreadModel.swift:456`).
 - Not run: any app, any simulator render, any Swift build or test. Duo idiom reporting (`GoalNotifications.swift:20`) and the built `UIApplicationSupportsMultipleScenes` are unmeasured.
 
-When all slices ship or are deferred, delete this file and its allowlist entry in `Tests/Release/test_agent_docs.py` in the same PR.
+When all slices ship or are deferred, delete this file in the same PR.

@@ -157,7 +157,7 @@ above) and neither has a switch yet.
   default) a repo's file can start any command as you, so turn it on only for repos you trust.
   Shepherd still keeps the app's values from it: its servers start with every Keychain value
   blanked, and its `env`, `headers` and `command` cannot refer to a `SHEPHERD_*` variable
-  (`Tests/Extensions/mcp-project.test.mjs`).
+  (`Tests/Extensions/mcp-project.pi.test.mjs`).
 
 ### Everything else Shepherd writes
 

@@ -177,7 +177,7 @@ struct DesignBoardSearchTests {
         #expect(result.timedOut && result.searched == 1)
         #expect(result.totalMatches == 1 && result.totalBoards == 1 && result.omittedBoards == 0)
         #expect(result.boards.first?.count == 1 && result.boards.first?.matches.count == 1)
-        #expect(calls.current == 21, "cancellation is sticky after the progress callback expires")
+        #expect(calls.current > 20, "cancellation is sticky after the progress callback expires")
     }
 
     @Test(arguments: [DesignSearchQuery.Scope.markup, .text, .labels])

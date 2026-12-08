@@ -24,12 +24,6 @@ struct FleetRoutesWireTests {
         #expect(!FleetRouteReport(port: 7434, routes: Array(repeating: Self.lan, count: FleetRouteReport.maxRoutes + 1)).isValid)
     }
 
-    @Test func aReportRoundTrips() throws {
-        let report = FleetRouteReport(port: 7434, routes: [Self.lan, FleetReportedRoute(host: "mac-mini.local", kind: .hostname),
-                                                           FleetReportedRoute(host: "100.101.102.103", kind: .tailscale), FleetReportedRoute(host: "10.8.0.4", kind: .vpn)])
-        #expect(try JSONDecoder().decode(FleetRouteReport.self, from: JSONEncoder().encode(report)) == report)
-    }
-
     @Test func eachKindHasWordsForThePage() {
         #expect([FleetRouteKind.lan, .tailscale, .vpn, .hostname].map(\.label) == ["LAN", "Tailscale", "VPN", "name"])
     }

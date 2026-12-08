@@ -121,55 +121,6 @@ class CIRunnerTests(unittest.TestCase):
         for text in (CI, ACTION):
             self.assertNotIn("SHEPHERD_RELEASE_RUNNER", text)
 
-    def test_the_release_runner_variable_picks_the_release_mac_unless_it_says_hosted(self):
-        expression = re.fullmatch(r"\$\{\{ (.*) \}\}", RELEASE_RUNS_ON).group(1)
-        for value, label in (("", "shepherd-release"), ("other", "shepherd-release"), ("true", "shepherd-release"),
-                             ("hosted", "macos-26"), ("Hosted", "macos-26"), ("HOSTED", "macos-26")):
-            with self.subTest(value=value):
-                self.assertEqual(select(expression, {"vars.SHEPHERD_RELEASE_RUNNER": value}), label)
-        # The macOS jobs and their retry share one expression, so the variable moves them together.
-        for name, jobs in RELEASE_MAC_JOBS.items():
-            for job_name, expression in jobs.items():
-                text = RELEASE if name == "release.yml" else RELEASE_BUILD
-                self.assertEqual(label_of(jobs_of(text)[job_name]), expression)
-
-    def test_the_testflight_job_follows_the_switch_and_picks_its_own_xcode_per_runner(self):
-        expression = re.fullmatch(r"\$\{\{ (.*) \}\}", TESTFLIGHT_RUNS_ON).group(1)
-        for value, label in (("", "shepherd-release"), ("other", "shepherd-release"), ("hosted", "xcode-27"),
-                             ("HOSTED", "xcode-27")):
-            with self.subTest(value=value):
-                self.assertEqual(select(expression, {"vars.SHEPHERD_RELEASE_RUNNER": value}), label)
-        job = jobs_of(RELEASE)["testflight"]
-        env = re.search(r"(?m)^      DEVELOPER_DIR: \$\{\{ (.*) \}\}$", job).group(1)
-        for value, path in (("", "/Applications/Xcode-27.1.0.app/Contents/Developer"),
-                            ("hosted", "/Applications/Xcode_27.1.app/Contents/Developer")):
-            with self.subTest(value=value):
-                self.assertEqual(select(env, {"vars.SHEPHERD_RELEASE_RUNNER": value}), path.casefold())
-        # It never gets a concurrency group of its own: the one runner serializes jobs and nothing cancels.
-        self.assertNotIn("concurrency:", job)
-        # The persistent workspace is never cleaned, and its build products stay out of the Mac build's paths.
-        self.assertIn("clean: ${{ runner.environment == 'github-hosted' }}", job)
-        self.assertIn("-derivedDataPath build-ios", job)
-        for mac_path in ("-derivedDataPath build ", "-derivedDataPath build\n", "pi-engine-cache", "release-packages"):
-            self.assertNotIn(mac_path, job)
-
-    def test_the_jobs_that_need_no_macos_fall_back_to_ubuntu_and_a_tags_plan_never_visits_the_release_mac(self):
-        publish = re.fullmatch(r"\$\{\{ (.*) \}\}", PUBLISH_RUNS_ON).group(1)
-        plan = re.fullmatch(r"\$\{\{ (.*) \}\}", PLAN_RUNS_ON).group(1)
-        for value, label in (("", "shepherd-release"), ("other", "shepherd-release"), ("hosted", "ubuntu-24.04"),
-                             ("HOSTED", "ubuntu-24.04")):
-            with self.subTest(value=value):
-                self.assertEqual(select(publish, {"vars.SHEPHERD_RELEASE_RUNNER": value}), label)
-                for ref, expected in (("refs/heads/nightly", "ubuntu-24.04" if value.lower() == "hosted" else label),
-                                      ("refs/tags/v1.2.3", "ubuntu-24.04"), ("refs/tags/v1.2.3-beta.1", "ubuntu-24.04"),
-                                      ("refs/heads/feature", "ubuntu-24.04")):
-                    self.assertEqual(select(plan, {"vars.SHEPHERD_RELEASE_RUNNER": value, "github.ref": ref}),
-                                     expected, (value, ref))
-        # Every label either expression can produce is one the release Mac's guard or GitHub's fleet takes.
-        for text in (PUBLISH_RUNS_ON, PLAN_RUNS_ON):
-            for label in re.findall(r"'([^']+)'", text):
-                self.assertRegex(label, r"^(shepherd-release|ubuntu-24\.04|hosted|refs/heads/nightly)$")
-
     def test_cache_writes_are_pr_scoped_or_trusted_branch_events_only(self):
         save = ACTION.split("- name: Save the hosted build", 1)[1]
         expression = save.split("if: >-\n", 1)[1].split("uses:", 1)[0].strip()

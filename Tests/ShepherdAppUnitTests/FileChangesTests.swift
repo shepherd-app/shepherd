@@ -46,15 +46,20 @@ struct FileChangesTests {
 
     /// Every realized tree row asks for its letter, and every body pass of the Files tab for the open file's added lines:
     /// a thread with thousands of changed files still draws the tree in the time it took without them.
+    /// Asserted as scaling, not a wall-clock budget: the same 500 rows against ten times the changed files must not
+    /// cost several times more (a scan of the files per row would cost ten times).
     @Test(.timingSensitive) func lookingUpLettersForAThousandRowsCostsLittle() {
-        var files: [String: DiffFile] = [:]
-        for index in 0..<5_000 { files["src/module\(index / 50)/file\(index).swift"] = Self.file("src/module\(index / 50)/file\(index).swift") }
-        let changes = FileChanges(files: files, isLastTurn: false)
-        let rows = (0..<1_000).map { "/work/app/src/module\($0 / 50)/file\($0).swift" }
-        let time = (0..<5).map { _ in
-            ContinuousClock().measure { for row in rows { _ = changes.letter(at: row, root: "/work/app") } }
-        }.min() ?? .zero
-        #expect(rows.allSatisfy { changes.letter(at: $0, root: "/work/app") == .modified })
-        #expect(time < .milliseconds(10), "1,000 rows took \(time) against 5,000 changed files")
+        func best(files count: Int) -> Duration {
+            var files: [String: DiffFile] = [:]
+            for index in 0..<count { files["src/module\(index / 50)/file\(index).swift"] = Self.file("src/module\(index / 50)/file\(index).swift") }
+            let changes = FileChanges(files: files, isLastTurn: false)
+            let rows = (0..<500).map { "/work/app/src/module\($0 / 50)/file\($0).swift" }
+            #expect(rows.allSatisfy { changes.letter(at: $0, root: "/work/app") == .modified })
+            return (0..<7).map { _ in
+                ContinuousClock().measure { for row in rows { _ = changes.letter(at: row, root: "/work/app") } }
+            }.min() ?? .zero
+        }
+        let few = best(files: 500), many = best(files: 5_000)
+        #expect(many < few * 4 + .microseconds(500), "500 rows took \(many) against 5,000 changed files, \(few) against 500")
     }
 }

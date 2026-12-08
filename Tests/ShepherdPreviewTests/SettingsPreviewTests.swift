@@ -37,7 +37,7 @@ struct SettingsPreviewTests {
 
     /// Tools ▸ Extensions and Sign-in once pi has loaded the extensions: what each adds, how far it
     /// works in Shepherd, and the provider row naming the extension it came from.
-    @Test func extensionSupportAndProviderSources() async throws {
+    func extensionSupportAndProviderSources() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let auth = workspace.vm.piAuth
@@ -61,7 +61,7 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func damagedPiImportHistory() async throws {
+    func damagedPiImportHistory() async throws {
         let dir = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let home = PiHome(directory: dir, engine: .missing(app: dir))
@@ -90,7 +90,7 @@ struct SettingsPreviewTests {
     }
 
     /// Subscription rows with usage: under, near and at the limit.
-    @Test func signInUsage() async throws {
+    func signInUsage() async throws {
         let now = Date()
         let anthropic = PiSignInWords.usage([PiUsageWindow(name: "5-hour", usedPercent: 23, resetsAt: now.addingTimeInterval(3600)),
                                              PiUsageWindow(name: "Week", usedPercent: 84, resetsAt: now.addingTimeInterval(4 * 86400))], now: now)
@@ -109,7 +109,7 @@ struct SettingsPreviewTests {
     }
 
     /// Runtime-discovered provider rows and questions, from the real bridge against the fixture SDK.
-    @Test func providerSignIn() async throws {
+    func providerSignIn() async throws {
         let workspace = try PreviewWorkspace(yourPi: YourPiSurvey())
         defer { workspace.stop() }
         let pi = workspace.server.pi
@@ -162,7 +162,7 @@ struct SettingsPreviewTests {
     }
 
     /// Extensions with the Design tool on, without the removed peer-permission row.
-    @Test func settingsExtensionsWithoutAgentPermissions() async throws {
+    func settingsExtensionsWithoutAgentPermissions() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.settings.designToolEnabled = true
@@ -174,7 +174,7 @@ struct SettingsPreviewTests {
 
     /// Appearance with the sidebar organized by project (SettingsAppearanceProjects): the
     /// Projects card chosen, and Group by host and Keep idle threads under it.
-    @Test func settingsAppearanceProjects() async throws {
+    func settingsAppearanceProjects() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.settingsSection = .appearance
@@ -206,7 +206,7 @@ struct SettingsPreviewTests {
     /// Skills with two sourced skills waiting on an update (their rows' Update, their source's
     /// Update all), two used only through /skill (one off), and the page's rail: installed from a
     /// scratch repository on this Mac, no network.
-    @Test func settingsSkillsInstalled() async throws {
+    func settingsSkillsInstalled() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let repo = try makeScratchRepo(files: [
@@ -245,7 +245,7 @@ struct SettingsPreviewTests {
 
     /// An open skill row (SkillsStates, Detail): how the agent uses it and its version, with no per host
     /// section, and the files with Open SKILL.md, Show folder and Remove.
-    @Test func settingsSkillDetail() async throws {
+    func settingsSkillDetail() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let repo = try makeScratchRepo(files: [
@@ -301,7 +301,7 @@ struct SettingsPreviewTests {
     /// Skills beside the ones pi loads from elsewhere, read-only: pi's own folder and settings
     /// (one shadowing an installed skill), then pi packages (one a same-named installed skill
     /// shadows). pi's answer is a fixture, never this machine's pi.
-    @Test func settingsSkillsFromPi() async throws {
+    func settingsSkillsFromPi() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let repo = try makeScratchRepo(files: [
@@ -345,7 +345,7 @@ struct SettingsPreviewTests {
 
     /// MCP servers as SettingsMCP draws it: the seven board servers in every row state, linear's
     /// detail open in place, and the rail's budget, options and host.
-    @Test func settingsMCPServers() async throws {
+    func settingsMCPServers() async throws {
         let store = try await MCPPreviewFixtures.boardStore()
         let workspace = try PreviewWorkspace(mcp: store)
         defer { workspace.stop() }
@@ -359,7 +359,7 @@ struct SettingsPreviewTests {
 
     /// The edges of the same page: a server set to Direct with chosen tools open in place, one pi
     /// can't run, a long name and a long error, and one switched off.
-    @Test func settingsMCPServersEdges() async throws {
+    func settingsMCPServersEdges() async throws {
         let store = try await MCPPreviewFixtures.edgeStore()
         let workspace = try PreviewWorkspace(mcp: store)
         defer { workspace.stop() }
@@ -449,14 +449,14 @@ struct SettingsPreviewTests {
     }
 
     /// Choose which tools…: a server's listed tools, all of them ticked.
-    @Test func mcpChooseTools() async throws {
+    func mcpChooseTools() async throws {
         let store = try await MCPPreviewFixtures.boardStore()
         try await Preview.renderMatrix("mcp-choose-tools", size: CGSize(width: AppLayout.mcpToolsSheetWidth, height: 520)) {
             MCPChooseToolsSheet(store: store, name: "postgres") {}
         }
     }
 
-    @Test func skillsDirectoryFailure() async throws {
+    func skillsDirectoryFailure() async throws {
         try await Preview.render("skills-directory-failure", size: CGSize(width: 560, height: 400)) {
             SkillsDirectoryProblem(failure: .unavailable("Shepherd's skills directory answered 503."))
                 .background(Color.sh.bgWindow)
@@ -478,7 +478,7 @@ struct SettingsPreviewTests {
 
     /// Instructions with both files saved and an unsaved edit: the changed line tinted, "● edited"
     /// in the header, Save lit.
-    @Test func settingsInstructionsEdited() async throws {
+    func settingsInstructionsEdited() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         try workspace.server.instructions.save(.agents, content: Self.instructionsSample)
@@ -515,7 +515,7 @@ struct SettingsPreviewTests {
 
     /// Instructions right after the first launch: Shepherd's files are empty and the AGENTS.md
     /// that came over from your pi is named, with Use it here.
-    @Test func settingsInstructionsImported() async throws {
+    func settingsInstructionsImported() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let home = workspace.server.pi.home
@@ -571,7 +571,7 @@ struct SettingsPreviewTests {
 
     /// Experiments with Suggested instructions on: three lines waiting (a thread's, an
     /// automation's for APPEND_SYSTEM.md, and one being edited first) and one already added.
-    @Test func settingsExperimentsWithSuggestions() async throws {
+    func settingsExperimentsWithSuggestions() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let store = workspace.server.suggestions
@@ -625,7 +625,7 @@ struct SettingsPreviewTests {
 
     /// Settings ▸ Advanced ▸ Updates as each app shows it. Sparkle only runs in a bundled app,
     /// so the Advanced page above renders without this group.
-    @Test func updateChannelRows() async throws {
+    func updateChannelRows() async throws {
         let size = CGSize(width: 1440, height: 300)
         try await Preview.render("settings-update-channel", size: size) {
             VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
@@ -644,7 +644,7 @@ struct SettingsPreviewTests {
 
     // MARK: Creation sheets
 
-    @Test func newWorktreeSheet() async throws {
+    func newWorktreeSheet() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let repo = try makeScratchRepo()
@@ -659,7 +659,7 @@ struct SettingsPreviewTests {
 
     /// The remote sheet's Delete over a checkout with unreconciled work, with "Don't ask again".
     /// Staged: no host is asked.
-    @Test func remoteDeleteWorktreeSheet() async throws {
+    func remoteDeleteWorktreeSheet() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.remoteHosts.addHost(name: "orbit", host: "127.0.0.1", port: 1, token: "x")
@@ -672,7 +672,7 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func directoryPicker() async throws {
+    func directoryPicker() async throws {
         let root = try makeScratchDirectory("picker")
         defer { try? FileManager.default.removeItem(at: root) }
         for name in ["Shepherd", "billing-service", "dotfiles", ".config", "notes"] {
@@ -687,7 +687,7 @@ struct SettingsPreviewTests {
 
     /// A host's first listing still on its way: placeholder rows pulse where the folders will be
     /// (SHStatus's loading placeholder).
-    @Test func directoryPickerLoading() async throws {
+    func directoryPickerLoading() async throws {
         try await Preview.render("sheet-directory-picker-loading", size: CGSize(width: AppLayout.directoryPickerWidth, height: 480)) {
             RemoteDirectoryPicker(hostName: "orbit", startPath: "", list: { _ in
                 // A listing that never arrives while the render looks.
@@ -698,7 +698,7 @@ struct SettingsPreviewTests {
     }
 
     /// A remote worktree deletion whose host is gone: the sheet explains instead of acting.
-    @Test func remoteWorktreeSheetWithoutHost() async throws {
+    func remoteWorktreeSheetWithoutHost() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let target = RemoteAgentRef(hostID: UUID(), agentID: AgentID())
@@ -708,7 +708,7 @@ struct SettingsPreviewTests {
     }
 
     /// Settings ▸ Pi for a new user: no pi of theirs, nothing in the environment, not signed in.
-    @Test func settingsPiWithNoPiOfYours() async throws {
+    func settingsPiWithNoPiOfYours() async throws {
         let workspace = try PreviewWorkspace(yourPi: PreviewYourPi.none)
         defer { workspace.stop() }
         workspace.vm.settingsSection = .models
@@ -719,7 +719,7 @@ struct SettingsPreviewTests {
 
     /// Settings ▸ Pi ▸ Models (SettingsPiModels): before a refresh, during one, and after it worked
     /// or couldn't reach pi.dev.
-    @Test func settingsPiModelsRow() async throws {
+    func settingsPiModelsRow() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let catalog = workspace.vm.pi.catalog
@@ -742,7 +742,7 @@ struct SettingsPreviewTests {
 
     /// The first launch's sheet, each way it ends (PiImportProgress, PiImportDone, PiImportMissing,
     /// PiImportNew, PiImportFailed).
-    @Test func importSheet() async throws {
+    func importSheet() async throws {
         let cases: [(String, PiImportSheetState, CGFloat)] = [
             ("sheet-pi-import-progress", PreviewYourPi.importProgress, 520),
             ("sheet-pi-import-done", PreviewYourPi.importDone, 380),
@@ -760,7 +760,7 @@ struct SettingsPreviewTests {
 
     /// Settings ▸ Pi ▸ Sign-in as SettingsPiSignIn draws it: OpenAI Codex expired, a sign-in under
     /// way for Kimi, keys copied, by variable and by command, and two custom providers.
-    @Test func settingsPiSignIn() async throws {
+    func settingsPiSignIn() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.piAuth.noteTurnError("OAuth refresh failed for openai-codex: invalid_grant")
@@ -804,7 +804,7 @@ struct SettingsPreviewTests {
         try JSONSerialization.data(withJSONObject: file)
             .write(to: auth.pi.files.directory.appendingPathComponent(PiAccounts.fileName))
         await auth.refreshAccounts()
-        #expect(auth.accounts.count == 3)
+        #expect(Set(auth.accounts.keys) == ["anthropic", "openai-codex", "kimi-coding"], "each provider the file names has its accounts")
         #expect(auth.accounts["anthropic"]?.accounts.first?.usage.count == 3)
         // The fixture's readings stand in for the read: the page shows what each account saved.
         workspace.vm.settingsSection = .models
@@ -836,7 +836,7 @@ struct SettingsPreviewTests {
 
     /// The sign-in sheet in each of its flows and states (SignInBrowser, SignInDevice, SignInPaste,
     /// SignInKey, SignInPortBusy, and PiAuthStates' done and failed).
-    @Test func signInSheet() async throws {
+    func signInSheet() async throws {
         let url = URL(string: "https://claude.ai/oauth/authorize?code=true")!
         let expires = Calendar.current.date(bySettingHour: 10, minute: 2, second: 0, of: Date())
         let cases: [(String, PiSignInSession, CGFloat)] = [
@@ -868,13 +868,13 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func renameDialog() async throws {
+    func renameDialog() async throws {
         try await Preview.render("sheet-rename", size: CGSize(width: AppLayout.renameSheetWidth, height: 180)) {
             RenameDialog(title: "Rename agent", name: "Fix the login redirect", onRename: { _ in }, onCancel: {})
         }
     }
 
-    @Test func renameSpaceDialog() async throws {
+    func renameSpaceDialog() async throws {
         try await Preview.render("sheet-rename-space", size: CGSize(width: AppLayout.renameSheetWidth, height: 210)) {
             RenameDialog(title: "Rename space", caption: "Display name only. The folder name and location stay unchanged.",
                          name: "Shepherd", onRename: { _ in }, onCancel: {})
@@ -883,7 +883,7 @@ struct SettingsPreviewTests {
 
     /// Delete Worktree Agent over a worktree with uncommitted work: the warning arrives from
     /// git off the main thread.
-    @Test func deleteWorktreeAgentDialog() async throws {
+    func deleteWorktreeAgentDialog() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let repo = try makeScratchRepo()
@@ -902,7 +902,7 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func deleteAgentDialog() async throws {
+    func deleteAgentDialog() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "Shepherd", path: workspace.dir.path)
@@ -914,7 +914,7 @@ struct SettingsPreviewTests {
     }
 
     /// A host's agent: the dialog names the host.
-    @Test func deleteRemoteAgentDialog() async throws {
+    func deleteRemoteAgentDialog() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "acme-web", path: workspace.dir.path)
@@ -924,7 +924,7 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func removeSpaceDialog() async throws {
+    func removeSpaceDialog() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let space = Space(name: "billing-service", path: workspace.dir.path)
@@ -935,14 +935,14 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func stopAllDialog() async throws {
+    func stopAllDialog() async throws {
         try await Preview.render("sheet-stop-all", size: CGSize(width: SHDialogMetrics.width, height: 250)) {
             StopAllDialog(runningSubagents: 3, stopAgent: {}, stopAll: {}, cancel: {})
         }
     }
 
     /// Quit while agents work: five named (one waiting on an answer), the rest counted.
-    @Test func quitDialog() async throws {
+    func quitDialog() async throws {
         let space = Space(name: "shepherd", path: "/tmp/shepherd")
         let names = ["Fix the login redirect", "Shepherd Design tokens", "Review the sidebar", "Flaky integration tests",
                      "Release notes", "Remote listener", "Docs pass"]
@@ -959,21 +959,21 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func revertFileDialog() async throws {
+    func revertFileDialog() async throws {
         try await Preview.render("sheet-revert-file", size: CGSize(width: SHDialogMetrics.width, height: 270)) {
             RevertFileDialog(path: "Sources/ShepherdApp/SidebarView.swift", repository: "~/Developer/Shepherd", isNew: false,
                              revert: {}, cancel: {})
         }
     }
 
-    @Test func actionErrorDialog() async throws {
+    func actionErrorDialog() async throws {
         try await Preview.render("sheet-action-error", size: CGSize(width: SHDialogMetrics.width, height: 200)) {
             ActionErrorDialog(error: ActionError(title: "Couldn’t rename", message: "orbit rejected the rename: agent_busy — the agent is mid-turn. Try again once it settles.")) {}
         }
     }
 
     /// Settings ▸ Advanced with confirmations turned off by "Don't ask again", worktree's included.
-    @Test func settingsAdvancedSkippedConfirmations() async throws {
+    func settingsAdvancedSkippedConfirmations() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.settings.skip(.removeSpace, with: "Remove space")
@@ -986,7 +986,7 @@ struct SettingsPreviewTests {
     }
 
     /// Settings ▸ Advanced ▸ Editor with apps picked for two file types from Open in (OpenInD2): the By file type row and Reset.
-    @Test func settingsAdvancedEditorsByType() async throws {
+    func settingsAdvancedEditorsByType() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.settings.editorsByType = [".md": "com.apple.TextEdit", ".tsx": "com.apple.dt.Xcode"]
@@ -997,7 +997,7 @@ struct SettingsPreviewTests {
     }
 
     /// Settings ▸ Advanced when the background service is off in Login Items: the one line (C11).
-    @Test func settingsAdvancedBackgroundServiceOff() async throws {
+    func settingsAdvancedBackgroundServiceOff() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.backgroundServiceStatus = .requiresApproval
@@ -1007,7 +1007,7 @@ struct SettingsPreviewTests {
         }
     }
 
-    @Test func resetSettingsDialog() async throws {
+    func resetSettingsDialog() async throws {
         try await Preview.render("sheet-reset-settings", size: CGSize(width: SHDialogMetrics.width, height: 180)) {
             ResetSettingsDialog(reset: {}, cancel: {})
         }
@@ -1034,7 +1034,7 @@ extension SettingsPreviewTests {
     }
 
     /// Experiments' waiting list drill-in.
-    @Test func settingsExperimentsWaiting() async throws {
+    func settingsExperimentsWaiting() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.settingsSection = .experiments

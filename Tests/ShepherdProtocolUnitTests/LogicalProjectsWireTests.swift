@@ -79,8 +79,4 @@ struct LogicalProjectsWireTests {
         #expect(entry.taskID == nil)
     }
 
-    @Test(arguments: S.wireReplies)
-    func everyReplyRoundTrips(_ reply: RemoteReply) throws {
-        #expect(try Wire.roundTrip(reply) == reply)
-    }
 }

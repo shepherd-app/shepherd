@@ -193,7 +193,7 @@ struct CapturePreviewTests {
         }
     }
 
-    @Test func finishing() async throws {
+    func finishing() async throws {
         let size = CGSize(width: 360, height: 110)
         try await Preview.renderMatrix("capture-finishing", size: size) {
             Self.backdrop(size) { CaptureFinishingNote() }
@@ -221,7 +221,7 @@ struct CapturePreviewTests {
     }
 
     /// On a short screen the frames and note scroll; the buttons stay in view.
-    @Test func reviewOnAShortScreen() async throws {
+    func reviewOnAShortScreen() async throws {
         let model = try await Self.review()
         let size = CGSize(width: 640, height: 560)
         try await Preview.renderMatrix("capture-review-short-screen", size: size) {
@@ -230,7 +230,7 @@ struct CapturePreviewTests {
     }
 
     /// The capture waiting in the composer (CaptureDraft): one chip above the note.
-    @Test func draftChip() async throws {
+    func draftChip() async throws {
         let draft = CaptureDraft(try await Self.result())
         let size = CGSize(width: 760, height: 150)
         try await Preview.renderMatrix("capture-draft-chip", size: size) {
@@ -247,7 +247,7 @@ struct CapturePreviewTests {
         }
     }
 
-    @Test func destination() async throws {
+    func destination() async throws {
         let model = try await Self.review()
         let size = CGSize(width: 560, height: 420)
         try await Preview.renderMatrix("capture-destination", size: size) {
@@ -258,7 +258,7 @@ struct CapturePreviewTests {
         }
     }
 
-    @Test func settings() async throws {
+    func settings() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         workspace.vm.settings.screenCaptureEnabled = true

@@ -37,20 +37,6 @@ struct ShepherdDesignSystemTests {
         #expect(byName["--bg-base"] != nil && byName["--text-on-lantern"] != nil && byName["--syn-keyword"] != nil)
     }
 
-    @Test func theRampAndScalesAreShepherdsOwn() {
-        let tokens = ShepherdDesignSystem.tokens()
-        #expect(tokens.type.map(\.name) == SHTextStyle.allCases.map { "\($0)" })
-        for style in SHTextStyle.allCases {
-            let token = tokens.type.first { $0.name == "\(style)" }
-            #expect(token?.size == Double(style.size) && token?.lineHeight == Double(style.lineHeight))
-            #expect(token?.family == (style.isMonospaced ? SHFonts.monoFamily : SHFonts.sansFamily))
-        }
-        #expect(tokens.type.first { $0.name == "display" }?.weight == 600 && tokens.type.first { $0.name == "body" }?.weight == 400)
-        #expect(tokens.spacing.map(\.px) == [SH.Space.xxs, SH.Space.xs, SH.Space.s, SH.Space.m, SH.Space.l, SH.Space.xl,
-                                             SH.Space.xxl, SH.Space.xxxl].map(Double.init))
-        #expect(tokens.radii.map(\.px) == [SH.Radius.xs, SH.Radius.s, SH.Radius.m, SH.Radius.l].map(Double.init))
-        #expect(tokens.fonts.map(\.family) == [SHFonts.sansFamily, SHFonts.monoFamily])
-    }
 
     @Test func theBuiltInIsASoundSystemADesignCanInstall() throws {
         let builtIn = ShepherdDesignSystem.builtIn()

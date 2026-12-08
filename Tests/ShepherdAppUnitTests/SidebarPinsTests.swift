@@ -100,9 +100,6 @@ struct SidebarPinsTests {
         #expect(SidebarPins(defaults: defaults).threads == [remote("r"), b, a])
     }
 
-    @Test func nothingStoredMeansNothingPinned() {
-        #expect(SidebarPins(defaults: ScratchDefaults()).isEmpty)
-    }
 
     /// A key another version wrote, or a hand edit broke, is dropped rather than refusing the rest.
     @Test func storedKeysNothingReadsAreDropped() {
@@ -111,9 +108,6 @@ struct SidebarPinsTests {
         #expect(SidebarPins(defaults: defaults).threads == [a, b])
     }
 
-    @Test func thePinsKeyIsBesideTheSidebarsOtherChoices() {
-        #expect(SidebarPins.defaultsKey == "shepherd.sidebar.pinned")
-    }
 
     // MARK: Pruning
 

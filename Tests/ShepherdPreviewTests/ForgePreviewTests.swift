@@ -75,7 +75,7 @@ extension PreviewTests {
         await vm.forgeStore.open(ref)
     }
 
-    @Test func forgePullRequest() async throws {
+    func forgePullRequest() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -85,7 +85,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgePullRequestTeam() async throws {
+    func forgePullRequestTeam() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -97,14 +97,14 @@ extension PreviewTests {
     }
 
     /// A pull request's unsent line comments: Comment on GitHub beside Send to agent.
-    @Test func forgeLineCommentBar() async throws {
+    func forgeLineCommentBar() async throws {
         try await Preview.render("forge-line-comment-bar", size: CGSize(width: 900, height: 48)) {
             SHReviewSendBar(count: "2 comments", detail: "on outbox.go, not posted or sent yet", onDiscard: {}, onSend: {}, onPost: {})
         }
     }
 
     /// Everything, filtered to one author and a label: the chips and a browse's rows.
-    @Test func forgeFiltered() async throws {
+    func forgeFiltered() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -116,7 +116,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgePullRequestMergeMenu() async throws {
+    func forgePullRequestMergeMenu() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -127,7 +127,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgePullRequestChanges() async throws {
+    func forgePullRequestChanges() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -138,7 +138,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgePullRequestChecks() async throws {
+    func forgePullRequestChecks() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -171,7 +171,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgeLoading() async throws {
+    func forgeLoading() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -186,7 +186,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgeEmpty() async throws {
+    func forgeEmpty() async throws {
         let runner = Self.forgeRunner { line, output in line.hasPrefix("gh pr list") ? "[]"
             : line.hasPrefix("gh api graphql") && line.contains("is:pr") ? #"{"data":{"search":{"nodes":[]}}}"# : output }
         let workspace = try await forgeWorkspace(runner)
@@ -201,7 +201,7 @@ extension PreviewTests {
 
     /// GitHub gave up on Authored by me's search (HTTP 502, twice): it says so in its place, the
     /// other sections read.
-    @Test func forgeSectionFailed() async throws {
+    func forgeSectionFailed() async throws {
         let workspace = try await forgeWorkspace { command in
             command.arguments.starts(with: ["gh", "pr", "list"]) && command.arguments.contains("--author=@me")
                 ? ForgeOutput(errors: "gh: HTTP 502", status: 1) : await PreviewTests.forgeRunner()(command)
@@ -235,7 +235,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgeNarrowSidebarHidden() async throws {
+    func forgeNarrowSidebarHidden() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -246,7 +246,7 @@ extension PreviewTests {
         }
     }
 
-    @Test func forgeNarrowIssue() async throws {
+    func forgeNarrowIssue() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -257,7 +257,7 @@ extension PreviewTests {
     }
 
     /// No gh on the host: the page says so and how to fix it.
-    @Test func forgeGhMissing() async throws {
+    func forgeGhMissing() async throws {
         let workspace = try await forgeWorkspace { command in
             command.arguments.first == "gh" ? ForgeOutput(errors: "gh: command not found", status: 127)
                 : await PreviewTests.forgeRunner()(command)
@@ -284,7 +284,7 @@ extension PreviewTests {
     }
 
     /// The main sidebar with Issues & PRs' row and a pinned pull request (PRSidebarPinned).
-    @Test func forgeSidebarPinned() async throws {
+    func forgeSidebarPinned() async throws {
         let workspace = try await forgeWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm

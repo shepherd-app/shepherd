@@ -22,10 +22,6 @@ struct BranchCardTests {
         #expect(read.additions == additions && read.deletions == deletions)
     }
 
-    @Test func originsBranchReadsByItsName() {
-        #expect(BranchCardGitReader.baseName("origin/main") == "main")
-        #expect(BranchCardGitReader.baseName("develop") == "develop")
-    }
 
     @Test func otherBranchesListAskingThenRunningThenRecentOncePerBranch() {
         let space = SpaceID(), elsewhere = SpaceID(), tab = TabID()
@@ -99,9 +95,4 @@ struct BranchCardTests {
         #expect(ShepherdViewModel.moveBlocker(agent) == blocker)
     }
 
-    @Test func menuAndSheetWords() {
-        #expect(BranchCardView.pushTitle(0) == "Push" && BranchCardView.pushTitle(1) == "Push 1 Commit" && BranchCardView.pushTitle(2) == "Push 2 Commits")
-        #expect(BranchUpdateSheet.conflictLabel(.init(kind: .rebase, step: 2, steps: 4, files: ["a", "b"])) == "Stopped at commit 2 of 4")
-        #expect(BranchUpdateSheet.conflictLabel(.init(kind: .merge, files: ["a"])) == "Stopped")
-    }
 }

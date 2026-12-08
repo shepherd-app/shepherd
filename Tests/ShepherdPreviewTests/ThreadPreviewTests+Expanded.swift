@@ -9,7 +9,7 @@ import Testing
 /// GXExpanded: a turn with its thinking and its work opened, and the changes card after Undo, drawn from the real producers
 /// (`nativeTurnPresentation` over pi's messages, the thread's own rows).
 extension ThreadPreviewTests {
-    @Test func threadExpanded() async throws {
+    func threadExpanded() async throws {
         let t = ActivityThreads.now - 140_000
         let messages = [
             ActivityThreads.user("u1", "Remove the visible speaker labels, and make tool rows show something useful, like a command or a path, instead of just “complete”.", at: t),

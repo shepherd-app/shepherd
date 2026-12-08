@@ -4,14 +4,8 @@ import Testing
 
 @Suite("Browser tabs components")
 struct BrowserTabsComponentTests {
-    @Test func theBoardsMeasures() {
-        #if os(macOS)
-        // GXPaneBrowserTabs: a 28pt tab in the 38pt strip.
-        #expect(SHBrowserTabsMetrics.stripHeight == 38 && SHBrowserTabsMetrics.tabHeight == 28)
-        #else
-        #expect(SHBrowserTabsMetrics.stripHeight == 38 && SHBrowserTabsMetrics.tabHeight == 26)
-        #endif
-        #expect(SHBrowserTabsMetrics.menuWidth == 260 && SHBrowserTabsMetrics.favicon == 12 && SHBrowserTabsMetrics.unseenDot == 6)
+    /// The two relations among the measures: the agent's bar is as tall as the console's, and a tab's close button stays hittable.
+    @Test func theTabStripKeepsItsRelations() {
         #expect(SHBrowserTabsMetrics.agentBarHeight == SHBrowserMetrics.consoleBarHeight, "the agent's bar is as tall as the console's")
         #expect(SHBrowserTabsMetrics.closeWidth >= 24, "a close button meets the desktop hit area")
     }

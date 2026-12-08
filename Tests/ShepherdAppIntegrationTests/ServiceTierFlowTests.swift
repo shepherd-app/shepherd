@@ -9,7 +9,7 @@ import Testing
 
 /// The Speed control through the real view model, server and launch path (the stub pi stands in
 /// for the engine, launched the way the app launches pi; the real extension runs in
-/// `ServiceTierEngineTests` and `Tests/Extensions/service-tier.test.mjs`): a new thread takes
+/// `ServiceTierEngineTests` and `Tests/Extensions/service-tier.pi.test.mjs`): a new thread takes
 /// Settings' speed, its pi is told where its tier file is, the thread offers Speed on an OpenAI
 /// model, and ⌘K's Toggle fast mode flips it on the host.
 @Suite("Service tier in the app", .serialized, .mainActorExclusive)

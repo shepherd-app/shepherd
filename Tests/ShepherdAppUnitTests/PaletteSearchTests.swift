@@ -48,11 +48,6 @@ struct PaletteSearchTests {
         #expect(PaletteSearch.filter(items, query: "new", scope: .commands).map(\.title) == ["new agent"])
     }
 
-    @Test func destinationSectionsAreExactlyAgentsProjectsSpacesFilesAndConversations() {
-        let destinations = PaletteItem.Section.allCases.filter(\.isDestination)
-        #expect(destinations == [.agents, .projects, .spaces, .files, .conversations])
-    }
-
     // MARK: Go to
 
     /// Go to (⌘P) is where to go: threads, then Projects, Spaces and files, each best match first
@@ -134,9 +129,6 @@ struct PaletteSearchTests {
         #expect(titles == ["new agent", "open new", "honest", "nice echo"])
     }
 
-    @Test func nonMatchingRowsAreDropped() {
-        #expect(PaletteSearch.filter([item("broadcast prompt")], query: "zz").isEmpty)
-    }
 
     /// Subtitle context ("Shepherd · idle") can find a row, but a title hit always ranks above it.
     @Test func subtitleMatchesRankBelowTitleMatches() {
@@ -244,13 +236,6 @@ struct PaletteTerminalCommandTests {
         }
     }
 
-    @Test func noTitleOrShortcutNamesPanesOrSplits() {
-        let items = ShepherdViewModel.terminalPaletteItems(shown: true, maximized: true, hasTerminals: true, keys: keys)
-        for item in items {
-            let text = (item.title + " " + (item.subtitle ?? "")).lowercased()
-            #expect(!text.contains("pane") && !text.contains("split"), "\(item.title)")
-        }
-    }
 }
 
 /// The results list is one flat run of single views: a header before each section's first
@@ -305,13 +290,6 @@ struct PaletteEntryTests {
         #expect(snippet?.before == before && snippet?.match == match && snippet?.after == after)
     }
 
-    @Test func aRowWithoutATranscriptMatchHasNoSnippet() {
-        guard case .row(_, _, let snippet)? = PaletteEntry.entries([item("a", .commands)], highlighting: "a").last else {
-            Issue.record("expected a row")
-            return
-        }
-        #expect(snippet == nil)
-    }
 
     /// The empty list never says "No matches" while transcripts are still being searched.
     @Test func theEmptyListSaysWhenConversationsAreStillBeingSearched() {

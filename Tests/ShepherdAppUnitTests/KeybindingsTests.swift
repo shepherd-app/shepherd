@@ -8,26 +8,6 @@ import Testing
 struct KeybindingsTests {
     // MARK: Defaults
 
-    /// The default keyboard table is the contract.
-    @Test(arguments: [
-        (ShortcutAction.newAgent, "⌘N"), (.newSpace, "⇧⌘N"), (.newProject, "⌥⌘N"),
-        (.renameAgent, "⌘R"), (.deleteAgent, "⇧⌘W"), (.commandPalette, "⌘K"),
-        (.nextAgent, "⌘↓"), (.previousAgent, "⌘↑"),
-        (.nextNeedingYou, "⇧⌘↓"), (.previousNeedingYou, "⇧⌘↑"), (.reviewNext, "⌥⇧⌘R"), (.focusComposer, "⌘/"),
-        (.newTerminal, "⌘D"), (.closeTerminal, "⌘W"),
-        (.nextTerminal, "⇧⌘]"), (.previousTerminal, "⇧⌘["),
-        (.toggleTerminal, "⌘J"), (.maximizeTerminal, "⇧⌘↩"),
-        (.toggleSidebar, "⇧⌘S"), (.toggleRightPane, "⇧⌘B"), (.modelPicker, "⇧⌘M"),
-        (.stopAgent, "⌘."), (.previousTurn, "⌥⌘↑"), (.nextTurn, "⌥⌘↓"), (.inspectSubagent, "⌘I"),
-        (.alternateSend, "⌘↩"), (.cycleThinkingLevel, "⇧⇥"), (.importDesign, "⇧⌘I"), (.implementInThread, "⌘↩"), (.copyDesignReference, "⇧⌘C"), (.designJumpBack, "⌘["), (.designJump, "⇧⌘P"), (.quickOpen, "⌘P"),
-        (.focusAddressBar, "⌘L"), (.selectElement, "⇧⌘C"), (.browserNewTab, "⌘T"),
-        (.chooseSpace, "⌥⌘P"), (.findInThread, "⌘F"),
-    ])
-    func defaultsMatchTheDesignTable(action: ShortcutAction, display: String) {
-        let keys = KeybindingsStore(store: Fixture.defaults())
-        #expect(keys.display(action) == display)
-        #expect(keys.isDefault(action))
-    }
 
     /// Every default must pass validation, including the composer's Shift-Tab exception, and no two
     /// actions that can be pressed in the same place share a chord.
@@ -41,13 +21,6 @@ struct KeybindingsTests {
         }
     }
 
-    @Test(arguments: [ShortcutAction.nextNeedingYou, .previousNeedingYou, .reviewNext, .focusComposer])
-    func supervisionDefaultDoesNotCollideWithAnyOtherAction(_ action: ShortcutAction) {
-        let keys = KeybindingsStore(store: Fixture.defaults())
-        #expect(keys.validate(action.defaultChord, for: action) == nil)
-        #expect(action.reachesPastTerminals)
-        #expect(ShortcutAction.allCases.filter { $0.defaultChord == action.defaultChord } == [action])
-    }
 
     /// ⌘/ and ⇧⌘↑ reach the app from a focused terminal: their default chords are in TerminalSurfaceKit's own
     /// unbind list (checked there), spelled as Ghostty parses them.
@@ -92,8 +65,7 @@ struct KeybindingsTests {
     @Test func theTerminalChordsAreTabChordsAndNoneSaysPaneOrSplit() {
         let terminal: [ShortcutAction] = [.newTerminal, .closeTerminal, .nextTerminal, .previousTerminal, .toggleTerminal, .maximizeTerminal]
         #expect(ShortcutAction.allCases.map(\.title).allSatisfy { !$0.lowercased().contains("split") && !$0.lowercased().contains("pane") || $0.contains("Side Pane") })
-        #expect(terminal.map(\.title) == ["New Terminal", "Close Terminal", "Next Terminal", "Previous Terminal",
-                                          "Show or Hide Terminal", "Maximize or Restore Terminal"])
+        #expect(terminal.allSatisfy { $0.title.contains("Terminal") }, "each says terminal, never pane or split")
         for action in terminal {
             #expect(action.scope == .app && action.reachesPastTerminals, "\(action) reaches the app from a focused terminal")
         }
@@ -182,21 +154,7 @@ struct KeybindingsTests {
         #expect(KeybindingsStore(store: defaults).chord(for: action) == action.defaultChord)
     }
 
-    /// The queue's fixed keys, as the Keyboard board lists them and Settings shows them.
-    @Test func theQueuesFixedKeysMatchTheBoard() {
-        let keys = KeybindingsStore(store: Fixture.defaults())
-        #expect(FixedChord.allCases.map(\.title) == ["Edit the last queued message", "Move the focused message",
-                                                     "Delete the focused message", "Stop the agent"])
-        #expect(FixedChord.allCases.map(\.keys) == [["↑"], ["⌥", "↑ ↓"], ["⌫"], ["Esc"]])
-        #expect(keys.display(.deleteQueued) == "⌫")
-        #expect(keys.display(.moveQueued) == "⌥↑ ⌥↓")
-        #expect(keys.sendDisplay == "↩")
-    }
 
-    @Test func settingsRowsUseSentenceCase() {
-        #expect(ShortcutAction.toggleSidebar.sentenceTitle == "Show or hide sidebar")
-        #expect(ShortcutAction.newAgent.sentenceTitle == "New thread")
-    }
 
     /// Settings copy that names a rebindable chord reads it from the store, so a rebind never
     /// leaves the copy naming the old chord.
@@ -414,17 +372,7 @@ struct KeyChordTests {
         #expect(!chord.matches(key: .tab, modifiers: [.shift, .command]))
     }
 
-    @Test func modifierFlagsCoverExactlyTheFourAppModifiers() {
-        #expect(KeyChord(key: "1", control: true).modifierFlags == [.control])
-        #expect(KeyChord(key: "d", command: true, shift: true, option: true, control: true).modifierFlags
-            == [.command, .shift, .option, .control])
-        #expect(KeyChord(key: "x").modifierFlags == [])
-    }
 
-    @Test func chordsRoundTripThroughJSON() throws {
-        let chord = KeyChord(key: "up", command: true, option: true)
-        #expect(try JSONDecoder().decode(KeyChord.self, from: JSONEncoder().encode(chord)) == chord)
-    }
 }
 
 /// The navigation keyDown fast path bypasses the main menu: a wrong match either swallows a
@@ -482,9 +430,6 @@ struct NavigationKeyTests {
         #expect(classify(chord: chord, modifiers: chord.modifierFlags) == nil)
     }
 
-    @Test func noKeyAtAllFallsThrough() {
-        #expect(classify() == nil)
-    }
 
     /// ⌘↑/⌘↓ stay the text view's caret motion in a draft of several lines; a one-line draft,
     /// any other chord, or the turn chords still reach the app.

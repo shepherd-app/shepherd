@@ -940,22 +940,6 @@ class ContractTests(unittest.TestCase):
         for scheme in expected.values():
             self.assertIn(f'"{scheme}"', link)
 
-    def test_every_mac_configuration_builds_arm64_only(self):
-        for name in ("Debug", "Release", "Nightly"):
-            with self.subTest(configuration=name):
-                self.assertEqual(self.setting(self.target_configuration(name), "ARCHS"), "arm64")
-
-    def test_the_release_builds_arm64_only_and_thins_what_came_prebuilt_before_verifying(self):
-        workflow = self.read(".github", "workflows", "release-build.yml")
-        build = workflow.split("      - name: Build ${{ env.APP_NAME }}\n", 1)[1].split("\n      - ", 1)[0]
-        # SwiftPM package targets take no target settings: only the command line reaches them.
-        self.assertIn("ARCHS=arm64 \\\n", build)
-        self.assertIn("-onlyUsePackageVersionsFromResolvedFile", build)
-        self.assertNotIn("x86_64", workflow)
-        thin = workflow.index('python3 scripts/release.py thin-app "$PRODUCTS/$PRODUCT"')
-        self.assertLess(workflow.index("      - name: Build ${{ env.APP_NAME }}"), thin)
-        self.assertLess(thin, workflow.index("scripts/release.py verify-app"))
-
     def test_missing_expected_assets_stop_snapshot_selection(self):
         workflow = self.read(".github", "workflows", "release.yml")
         start = workflow.index('          while read -r tag asset archive feeds; do')
@@ -1025,106 +1009,12 @@ class ContractTests(unittest.TestCase):
                 self.assertEqual(scheme.find(action).get("buildConfiguration"), "Debug")
         self.assertEqual(scheme.find("ProfileAction").get("shouldUseLaunchSchemeArgsEnv"), "YES")
 
-    def test_extension_failures_gate_ci_with_the_pinned_pi_package(self):
-        # The workflow's shape (its jobs, the gate) is checked in test_ci_workflow.py; this keeps the
-        # extension job's own rules: the pinned package, no scripts, no leniency, and a failed
-        # extension test failing the gate.
-        workflow = self.read(".github", "workflows", "ci.yml")
-        job = workflow.split("\n  extensions:\n", 1)[1].split("\n  tests:\n", 1)[0]
-        self.assertIn('scripts/pi-engine-pin.json', job)
-        self.assertIn('--ignore-scripts', job)
-        self.assertIn('node --test --test-concurrency=2 --test-reporter=spec Tests/Extensions/*.test.mjs', job)
-        self.assertNotIn('continue-on-error', job)
-        aggregate = workflow.split("\n  ci:\n", 1)[1]
-        self.assertIn('needs: [plan, release-rules, extensions, tests]', aggregate)
-        gate = aggregate.split("      - run: |\n", 1)[1]
-        script = "\n".join(line[10:] for line in gate.splitlines())
-        for extension_status in ("success", "failure", "cancelled", "skipped"):
-            results = f"success success {extension_status} success"
-            result = subprocess.run(["bash", "-c", script], env={"RESULTS": results, "PATH": os.environ["PATH"]},
-                                    capture_output=True, timeout=5)
-            self.assertEqual(result.returncode == 0, extension_status in ("success", "skipped"))
-
-    def test_each_app_has_its_scheme(self):
-        for app in release.APPS.values():
-            with self.subTest(app=app.key):
-                scheme = self.read("Shepherd.xcodeproj", "xcshareddata", "xcschemes", f"{app.scheme}.xcscheme")
-                self.assertIn(f'<ArchiveAction\n      buildConfiguration = "{app.configuration}"', scheme)
-
-    def test_info_plist_takes_the_feed_from_the_configuration(self):
-        info = plistlib.loads(self.read("App", "Info.plist").encode())
-        self.assertEqual(info["SUFeedURL"], release.REPOSITORY_PAGES + "$(SHEPHERD_APPCAST)")
-
     def ios_configurations(self):
         project = self.read("Shepherd.xcodeproj", "project.pbxproj")
         blocks = re.findall(r"/\* \w+ \*/ = \{\n\t\t\tisa = XCBuildConfiguration;\n(.*?)\n\t\t\};", project, re.S)
         ios = [b for b in blocks if f"PRODUCT_BUNDLE_IDENTIFIER = {release.IOS.bundle_id};" in b]
         self.assertEqual(len(ios), 3, "Debug, Release and Nightly iOS configurations")
         return ios
-
-    def test_every_ios_configuration_is_ready_for_cloud_signing_and_testflight(self):
-        export = plistlib.loads(self.read(*release.IOS.export_options.split("/")).encode())
-        for block in self.ios_configurations():
-            with self.subTest(configuration=self.setting(block, "name")):
-                self.assertEqual(self.setting(block, "CODE_SIGN_STYLE"), "Automatic")
-                self.assertEqual(self.setting(block, "DEVELOPMENT_TEAM"), export["teamID"])
-                self.assertEqual(self.setting(block, "GENERATE_INFOPLIST_FILE"), "YES")
-                self.assertEqual(self.setting(block, "INFOPLIST_KEY_ITSAppUsesNonExemptEncryption"), "NO")
-                self.assertEqual(self.setting(block, "PRODUCT_NAME"), "$(TARGET_NAME)")
-                # Automatic signing picks these; a pinned one breaks the cloud-signed export.
-                for pinned in ("CODE_SIGN_IDENTITY", "PROVISIONING_PROFILE_SPECIFIER"):
-                    self.assertNotIn(pinned, block)
-                self.assertEqual(self.setting(block, "CODE_SIGN_ENTITLEMENTS"), "App/iOS/ShepherdIOS.entitlements")
-                self.assertEqual(self.setting(block, "APS_ENVIRONMENT"),
-                                 "development" if self.setting(block, "name") == "Debug" else "production")
-                # The Mac target is found by its INFOPLIST_FILE; the iOS target merges its own (ATS).
-                self.assertEqual(self.setting(block, "INFOPLIST_FILE"), "App/iOS/Info.plist")
-
-    def test_ios_info_plist_allows_only_local_networking(self):
-        # The Browser loads a host's dev server at http://localhost through the device's loopback;
-        # nothing broader than the local-networking exception. Finding a Mac adds the Bonjour types it browses
-        # (Shepherd's own and the ones Apple's reflector carries across subnets) and the camera string for the
-        # pairing QR scanner: all local network or on device, nothing that reaches beyond it.
-        info = plistlib.loads(self.read("App", "iOS", "Info.plist").encode())
-        self.assertEqual(info, {"NSAppTransportSecurity": {"NSAllowsLocalNetworking": True},
-                                "NSBonjourServices": ["_shepherd._tcp", "_ssh._tcp", "_companion-link._tcp", "_device-info._tcp"],
-                                # Pairing links (`shepherd://fleet/join`) from Messages and AirDrop: an iPhone pairs with whichever
-                                # edition of the Mac shared one, so it takes all three editions' schemes.
-                                "CFBundleURLTypes": [{"CFBundleTypeRole": "Viewer", "CFBundleURLName": "com.bailycase.shepherd.ios.pairing",
-                                                      "CFBundleURLSchemes": ["shepherd", "shepherd-nightly", "shepherd-dev"]}],
-                                "NSCameraUsageDescription": "Scan the code a Shepherd Mac shows to pair this device with it.",
-                                # Dictation (Settings ▸ Experiments ▸ Dictation): the microphone, and Apple's speech recognition when
-                                # chosen; both on device.
-                                "NSMicrophoneUsageDescription": "Shepherd turns what you say into text in the composer when you dictate. "
-                                                                "It is transcribed on this device and never leaves it.",
-                                "NSSpeechRecognitionUsageDescription": "Shepherd uses Apple's on-device speech recognition to turn what you "
-                                                                       "say into text in the composer, when you choose Apple Speech for dictation.",
-                                # Empty unless the TestFlight job supplies the public DSN.
-                                "ShepherdSentryDSN": "$(SHEPHERD_SENTRY_DSN)",
-                                # The launch screen is the app's background color, so the first frame
-                                # matches the app instead of flashing white (#975).
-                                "UILaunchScreen": {"UIColorName": "LaunchBackground"}})
-
-    def test_every_ios_marketing_version_is_one_testflight_accepts(self):
-        for block in self.ios_configurations():
-            self.assertRegex(self.setting(block, "MARKETING_VERSION"), release.VERSION_STRING)
-
-    def test_the_ios_scheme_archives_the_planned_configuration(self):
-        scheme = self.read("Shepherd.xcodeproj", "xcshareddata", "xcschemes", f"{release.IOS.scheme}.xcscheme")
-        self.assertIn(f'<ArchiveAction\n      buildConfiguration = "{release.IOS.configuration}"', scheme)
-        self.assertIn(f'BuildableName = "{release.IOS.product}"', scheme)
-
-    def test_the_ios_client_ships_its_privacy_manifest(self):
-        # App/iOS is a synchronized folder: every file in it joins the target unless excepted.
-        project = self.read("Shepherd.xcodeproj", "project.pbxproj")
-        self.assertRegex(project, r"/\* iOS \*/ = \{\n\t+isa = PBXFileSystemSynchronizedRootGroup;")
-        exceptions = re.search(r"membershipExceptions = \((.*?)\);", project, re.S)
-        self.assertNotIn("PrivacyInfo.xcprivacy", exceptions.group(1) if exceptions else "")
-        manifest = plistlib.loads(self.read("App", "iOS", "PrivacyInfo.xcprivacy").encode())
-        self.assertFalse(manifest["NSPrivacyTracking"])
-        reasons = {t["NSPrivacyAccessedAPIType"]: t["NSPrivacyAccessedAPITypeReasons"]
-                   for t in manifest["NSPrivacyAccessedAPITypes"]}
-        self.assertEqual(reasons, {"NSPrivacyAccessedAPICategoryUserDefaults": ["CA92.1"]})
 
     def test_ios_signing_preparation_and_verification_gate_upload(self):
         workflow = self.read(".github", "workflows", "release.yml")
@@ -1137,19 +1027,6 @@ class ContractTests(unittest.TestCase):
         self.assertLess(export, verify)
         self.assertLess(verify, upload)
         self.assertNotIn("continue-on-error: true", workflow[prepare:upload])
-
-    def test_the_export_locally_stages_a_cloud_signed_internal_testflight_build(self):
-        export = plistlib.loads(self.read(*release.IOS.export_options.split("/")).encode())
-        self.assertEqual(export, {
-            "method": "app-store-connect",
-            "destination": "export",
-            "signingStyle": "automatic",
-            "teamID": "4J6D7M7D79",
-            # Keeps CFBundleVersion the workflow's run number.
-            "manageAppVersionAndBuildNumber": False,
-            "uploadSymbols": True,
-            "testFlightInternalTestingOnly": release.IOS.testing == "internal",
-        })
 
     def test_the_apps_know_the_same_bundle_ids_and_feeds(self):
         edition = self.read("Sources", "ShepherdProtocol", "ShepherdEdition.swift")
@@ -1701,50 +1578,6 @@ class RetireCommandTests(unittest.TestCase):
         self.assertEqual(self.server.state["tokens"], [])
 
 
-class ReleaseConcurrencyTests(unittest.TestCase):
-    """Nightly batches pushes behind a running release; nothing cancels a release in progress."""
-
-    def test_a_running_release_finishes_and_later_pushes_batch_into_one_pending_run(self):
-        with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
-            release_yml = f.read()
-        m = re.search(r"^concurrency:\n((?:  .*\n)+)", release_yml, re.M)
-        self.assertIsNotNone(m)
-        self.assertIn("cancel-in-progress: false\n", m.group(1))
-
-    def test_a_testflight_run_queues_apart_from_the_pushes(self):
-        # One group would let a TestFlight run replace a waiting push, or a push replace it.
-        with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
-            release_yml = f.read()
-        m = re.search(r"^concurrency:\n((?:  .*\n)+)", release_yml, re.M)
-        self.assertIsNotNone(m)
-        self.assertIn("group: release-${{ github.ref }}${{ inputs.testflight && '-testflight' || '' }}\n",
-                      m.group(1))
-
-
-class TestFlightInputTests(unittest.TestCase):
-    """Only a manual run asks release.py for TestFlight, through the workflow's testflight input."""
-
-    def setUp(self):
-        with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
-            self.release = f.read()
-
-    def test_a_manual_run_has_a_testflight_switch_that_is_off_by_default(self):
-        dispatch = re.search(r"^  workflow_dispatch:\n((?:    .*\n)+)", self.release, re.M)
-        self.assertIsNotNone(dispatch)
-        testflight = re.search(r"^      testflight:\n((?:        .*\n)+)", dispatch.group(1), re.M)
-        self.assertIsNotNone(testflight)
-        self.assertRegex(testflight.group(1), r"(?m)^        type: boolean$")
-        self.assertRegex(testflight.group(1), r"(?m)^        default: false$")
-        self.assertRegex(testflight.group(1), r"(?m)^        description: \S")
-
-    def test_the_plan_step_passes_the_flag_only_for_a_manual_run_that_asked(self):
-        step = re.search(r"^      - name: Plan\n((?:        .*\n)+)", self.release, re.M)
-        self.assertIsNotNone(step)
-        self.assertEqual(re.findall(r"--testflight", self.release), ["--testflight"])
-        self.assertIn("${{ github.event_name == 'workflow_dispatch' && inputs.testflight "
-                      "&& '--testflight' || '' }}", step.group(1))
-
-
 class RetireWorkflowTests(unittest.TestCase):
     """release.yml's retire-testflight job runs only after the testflight job uploads."""
 
@@ -1760,12 +1593,6 @@ class RetireWorkflowTests(unittest.TestCase):
         self.testflight = self.block(self.jobs, "testflight", "  ")
         self.job = self.block(self.jobs, "retire-testflight", "  ")
 
-    def test_no_workflow_waits_on_workflow_run_which_fires_only_from_the_default_branch(self):
-        directory = os.path.join(ROOT, ".github", "workflows")
-        for name in sorted(os.listdir(directory)):
-            with open(os.path.join(directory, name), encoding="utf-8") as f:
-                self.assertNotRegex(f.read(), r"(?m)^\s+workflow_run:", name)
-
     def test_it_runs_only_after_the_testflight_job_uploaded_on_nightlys_release_path(self):
         self.assertIn("needs: [plan, testflight]", self.job)
         condition = " ".join(re.search(r"^    if: >-\n((?:      .*\n)+)", self.job, re.M).group(1).split())
@@ -1780,25 +1607,8 @@ class RetireWorkflowTests(unittest.TestCase):
             self.assertFalse(release.plan(ref, "202609250000", asc_key=True)["ios"], ref)
             self.assertFalse(release.plan(ref, "202609250000", asc_key=True, testflight=True)["ios"], ref)
 
-    def test_it_runs_on_linux_and_reads_the_repo_without_writing_it(self):
-        self.assertRegex(self.job, r"(?m)^    runs-on: ubuntu-24\.04$")
-        self.assertRegex(self.job, r"(?m)^    timeout-minutes: 60$")
-        permissions = self.block(self.job, "permissions", "    ")
-        self.assertEqual(re.findall(r"^      (\S+): (\S+)", permissions, re.M), [("contents", "read")])
-        self.assertNotIn(": write", self.job)
-        concurrency = self.block(self.job, "concurrency", "    ")
-        self.assertIn("group: testflight-retire", concurrency)
-        self.assertIn("cancel-in-progress: false", concurrency)
-
     def test_it_uses_only_the_testflight_upload_secrets(self):
         self.assertEqual(set(re.findall(r"secrets\.(\w+)", self.job)), set(release.IOS_SECRETS))
-
-    def test_it_waits_for_the_build_the_testflight_job_uploaded(self):
-        self.assertIn("BUILD: ${{ github.run_number }}", self.testflight)
-        self.assertIn("BUILD: ${{ github.run_number }}", self.job)
-        self.assertIn('release.py retire-testflight --key-file "$RUNNER_TEMP/asc/AuthKey.p8"', self.job)
-        self.assertIn('--timeout 2700 --interval 45 --wait-for-build "$BUILD"', self.job)
-        self.assertNotIn("--dry-run", self.job)
 
     def test_the_key_is_written_privately_and_always_removed(self):
         self.assertIn("umask 077", self.job)

@@ -250,12 +250,6 @@ struct NativeThreadStoresHistoryTests {
         #expect(releases(entries.map { Mounted(key: $0.key, cost: $0.cost, pinned: $0.pinned, releasable: false) }, budget: 0) == [], "nothing at all to give")
     }
 
-    @Test func theDefaultMountedBudgetIsAGigabyteOnEightAndTwoFromSixteen() {
-        let gigabyte: UInt64 = 1 << 30
-        #expect(NativeThreadStores<String>.defaultMountedBudget(physicalMemory: 8 * gigabyte) == Int(gigabyte))
-        #expect(NativeThreadStores<String>.defaultMountedBudget(physicalMemory: 16 * gigabyte) == 2 * Int(gigabyte))
-        #expect(NativeThreadStores<String>.defaultMountedBudget(physicalMemory: 128 * gigabyte) == 2 * Int(gigabyte))
-    }
 
     @Test func aPassReleasesOneThreadDownToItsLastScreenAndKeepsItsHistory() {
         let pauses = Pauses()

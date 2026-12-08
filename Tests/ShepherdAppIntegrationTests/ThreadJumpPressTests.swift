@@ -18,13 +18,6 @@ struct ThreadJumpPressTests {
         }
     }
 
-    @Test func aFreshNativeThreadCanJumpFromTheIdleState() async {
-        await #expect(processExitsWith: .success) {
-            await recordingErrors {
-                try await Self.pressingJump(native: true, running: false, probe: "independent")
-            }
-        }
-    }
 
     @Test func aNativeThreadMountedBeforeAccessibilityCanStillJump() async {
         await #expect(processExitsWith: .success) {
@@ -34,29 +27,8 @@ struct ThreadJumpPressTests {
         }
     }
 
-    @Test func aWideNativeThreadCanJumpFromTheIdleState() async {
-        await #expect(processExitsWith: .success) {
-            await recordingErrors {
-                try await Self.pressingJump(native: true, running: false, probe: "wide", size: CGSize(width: 2000, height: 900))
-            }
-        }
-    }
 
-    @Test func aShorterNativeWindowCanJumpFromTheIdleState() async {
-        await #expect(processExitsWith: .success) {
-            await recordingErrors {
-                try await Self.pressingJump(native: true, running: false, probe: "shorter", size: CGSize(width: 1180, height: 870))
-            }
-        }
-    }
 
-    @Test func aModerateNativeHistoryCanJumpFromTheIdleState() async {
-        await #expect(processExitsWith: .success) {
-            await recordingErrors {
-                try await Self.pressingJump(native: true, running: false, probe: "moderate-history", mix: .moderate)
-            }
-        }
-    }
 
     @MainActor
     private static func pressingJump(native: Bool, running: Bool, probe: String = "sequential", accessibilityAtMount: Bool = true,

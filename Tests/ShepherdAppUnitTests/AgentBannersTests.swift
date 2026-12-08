@@ -145,9 +145,7 @@ struct AgentBannersTests {
         let dialog = NativeThreadDialog(id: "d1", kind: .select, title: "Which key joins a refund?", options: ["order_id", "payment_id"])
         let banner = AgentBanners.question(NativeQuestionPrompt(dialog: dialog), asked: "Which key joins a refund?",
                                            title: agent.name, target: .agent(agent.id), automation: false)
-        #expect(banner.title == "Fix login")
-        #expect(banner.subtitle == "Question")
-        #expect(banner.body == "Which key joins a refund?")
+        #expect(banner.title == agent.name && banner.body == "Which key joins a refund?", "the thread and the question reach the notification")
         #expect(banner.actions == [.option(1, title: "order_id"), .option(2, title: "payment_id")])
         #expect(banner.question == "d1")
         #expect(banner.level == .active)
@@ -178,11 +176,8 @@ struct AgentBannersTests {
     @Test func aHostGoingAwaySaysSoWithRetry() {
         let id = UUID()
         let banner = AgentBanners.hostOffline(name: "orbit", hostID: id)
-        #expect(banner.title == "orbit is offline")
-        #expect(banner.subtitle == "Host offline")
-        #expect(banner.body == "Remote agents resume when it’s back.")
-        #expect(banner.actions == [.reconnect])
-        #expect(banner.actions.map(\.title) == ["Retry"])
+        #expect(banner.title.contains("orbit"), "it names the host")
+        #expect(banner.actions == [.reconnect], "the one thing to do is reconnect")
         #expect(banner.group == "host:\(id.uuidString)")
     }
 

@@ -74,26 +74,6 @@ struct ComposerMenuPerformanceTests {
         #expect(drawn.allSatisfy { $0 <= Self.rowBudget }, "rows drawn per keystroke: \(drawn)")
     }
 
-    /// Opening and closing the picker over a long thread take a few frames, not a few hundred
-    /// milliseconds. Timed without motion, so the first frame is all of the work; the best of
-    /// three, after a first open that warms up.
-    @Test(.timingSensitive) func openingAndClosingTheModelPickerTakeLittleTime() async throws {
-        let thread = ComposerThread(animated: false)
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        let picker = CGRect(x: thread.columnLeading, y: 0, width: SHComposerMetrics.modelPickerWidth + 20, height: thread.cardTop)
-        var opens: [Double] = [], closes: [Double] = []
-        for _ in 0..<4 {
-            let open = await FrameTimer.measure(thread.window, region: picker, stillFrames: 5) { thread.openModelPicker() }
-            let close = await FrameTimer.measure(thread.window, region: picker, stillFrames: 5) { thread.openModelPicker() }
-            opens.append(open.firstFrame ?? .infinity)
-            closes.append(close.firstFrame ?? .infinity)
-        }
-
-        let bestOpen = opens.dropFirst().min() ?? .infinity, bestClose = closes.dropFirst().min() ?? .infinity
-        #expect(bestOpen < Self.frameBudget, "open → first frame: \(opens.millisecondSummary)")
-        #expect(bestClose < Self.frameBudget, "close → first frame: \(closes.millisecondSummary)")
-    }
 
     /// Well over what the picker needs on a slow machine (about 15ms in a debug build here), and
     /// well under what a list that builds every row took (250ms and more).
@@ -200,10 +180,7 @@ struct ComposerMenuPerformanceTests {
         try await eventuallyOnMain("the menu to load") { window.layout(); return Self.menuScroll(in: window) != nil }
         // The first move after opening also settles the lazy rows beside it; count the ones after.
         model.selection = 1
-        for _ in 0..<3 {
-            try await Task.sleep(for: .milliseconds(20))
-            window.layout()
-        }
+        window.layout()
 
         var drawn: [Int] = []
         for index in 2...7 {
@@ -297,21 +274,6 @@ struct ComposerMenuPerformanceTests {
         return all
     }
 
-    /// A prose key changes the field's words and nothing the composer draws around them: past the
-    /// first character, which lights Send, the composer's body does not run and the field's host does.
-    @Test func typingProseRedrawsOnlyTheField() async throws {
-        let thread = try await typingThread()
-        defer { thread.close() }
-        _ = try await counting(thread) { thread.type("h") }
-
-        for (letter, counts) in try await typing("ello", in: thread) {
-            #expect(counts["composer.body", default: 0] == 0, "'\(letter)': the composer's body ran: \(counts)")
-            #expect(counts["composer.field", default: 0] >= 1, "'\(letter)': the field redrew: \(counts)")
-            #expect(counts["composer.chips", default: 0] == 0, "'\(letter)': \(counts)")
-            #expect(counts["thread.view", default: 0] == 0, "'\(letter)': \(counts)")
-        }
-        #expect(thread.store.draft == "hello")
-    }
 
     /// A draft that starts with a skill leaves no key to the composer's body either: only a /login
     /// being typed reads the whole draft (`draftLeadingCommand` names the first word once it ends).

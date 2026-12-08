@@ -100,13 +100,6 @@ final class NavigationFlows: FlowCase {
         return (1...4).map { order[(start + $0) % 3] }
     }
 
-    /// Writes the accessibility trees of the thread and of Home, for finding labels (`-f NavigationFlows/Dump`).
-    func testDump() throws {
-        launch("thread", settle: 4)
-        try? app.debugDescription.write(to: out.appendingPathComponent("tree-thread.txt"), atomically: true, encoding: .utf8)
-        launch("home", settle: 4, watching: [])
-        try? app.debugDescription.write(to: out.appendingPathComponent("tree-home.txt"), atomically: true, encoding: .utf8)
-    }
 
     // MARK: Sidebar
 

@@ -48,10 +48,4 @@ struct ProjectHostChoicesTests {
         #expect(choices.choices.map(\.title) == ["This Mac only", "Any connected host"])
     }
 
-    @Test func aDraftAssignsToTheOwnerUnlessAHostIsChosen() {
-        var draft = AssignProjectTaskDraft()
-        #expect(draft.host == nil, "the owner itself is the default, with nothing to choose")
-        draft.host = build.reference
-        #expect(draft.host == build.reference)
-    }
 }

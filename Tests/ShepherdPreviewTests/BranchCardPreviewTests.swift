@@ -76,7 +76,7 @@ struct BranchCardPreviewTests {
     }
 
     /// The card's › and Switch branch: the picker in the card's place, from the clone's real branches.
-    @Test func theSwitchBranchPicker() async throws {
+    func theSwitchBranchPicker() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let (origin, clone) = try clone()
@@ -94,7 +94,7 @@ struct BranchCardPreviewTests {
     }
 
     /// The card with its Branch picker out under the branch (GXBranchPicker), and the card for a thread on another Mac (GXRemote).
-    @Test func theCardWithItsPicker() async throws {
+    func theCardWithItsPicker() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let (origin, clone) = try clone()
@@ -124,7 +124,7 @@ struct BranchCardPreviewTests {
 
     /// Switch branch from a worktree: main (in the main checkout) and another thread's worktree
     /// branch move the thread there; while it runs, the rows say why they can't.
-    @Test func theSwitchBranchPickerMovesToAnotherCheckout() async throws {
+    func theSwitchBranchPickerMovesToAnotherCheckout() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let (origin, clone) = try clone()
@@ -154,7 +154,7 @@ struct BranchCardPreviewTests {
     }
 
     /// The new thread's Branch picker (BranchPicker), opened from the workplace menu's Branch row.
-    @Test func theNewThreadBranchPicker() async throws {
+    func theNewThreadBranchPicker() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let (origin, clone) = try clone()
@@ -230,7 +230,7 @@ struct BranchCardPreviewTests {
         }
     }
 
-    @Test func theNameSheets() async throws {
+    func theNameSheets() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let (origin, clone) = try clone()

@@ -111,7 +111,7 @@ struct PiSignInProtocolTests {
 
     @Test func theBridgeRunsOnTheEnginesNodeInTheHomeWithThePinsAfterTheLoginShell() {
         let home = PiHome(directory: URL(fileURLWithPath: "/Users/me/Library/Application Support/Shepherd/pi", isDirectory: true),
-                          engine: PiLaunchTests.engine)
+                          engine: PiLaunchTests.engine, userHome: "/Users/me")
         let line = PiLaunch.signInBridge(node: .executable("/A/Helpers/node"), script: "/S/shepherd-sign-in.mjs",
                                          sdk: "/A/pi-engine/dist/bundle/index.js", home: home)
         #expect(line.argv.prefix(3) == ["/bin/zsh", "-l", "-c"])

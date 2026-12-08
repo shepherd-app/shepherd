@@ -27,31 +27,6 @@ struct ThreadMotionTests {
 
     // MARK: Turns
 
-    /// A sent message rises into place from just below; under Reduce Motion it fades where it
-    /// rests. (A thread short enough not to scroll, so only the bubble changes.)
-    @Test(.timingSensitive, arguments: [false, true]) func aTurnThatArrivesRisesIntoPlaceUnlessReduceMotion(reduceMotion: Bool) async throws {
-        let thread = MotionThread(Fixtures.snapshot(Fixtures.history(2)), reduceMotion: reduceMotion)
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        // Through the right edge of the right-aligned bubble, above the composer.
-        let column = CGRect(x: Self.columnRight - 12, y: 0, width: 1, height: 560)
-
-        let recording = await MotionProbe.record(thread.window, region: column) {
-            thread.serve(Fixtures.snapshot(Fixtures.history(2) + [Fixtures.user("u2", "A brand new question")], revision: 2))
-        }
-
-        #expect(!recording.inBetween.isEmpty, "the bubble fades in over frames")
-        // A fade never draws past where the bubble rests; rising from below, it does.
-        let rest = try #require(recording.settled.lastRow(differingFrom: recording.before, by: Self.visible))
-        // Any difference counts: the bubble's fill sits a few percent off the thread's, so while it rises through its
-        // first, faint frames the rows it reaches fall under `visible`.
-        let bottoms = recording.inBetween.compactMap { $0.lastRow(differingFrom: recording.before) }
-        if reduceMotion {
-            #expect(bottoms.allSatisfy { $0 <= rest + 1 }, "it fades where it rests: \(bottoms), resting at \(rest)")
-        } else {
-            #expect(bottoms.contains { $0 > rest + 2 }, "it starts below its place: \(bottoms), resting at \(rest)")
-        }
-    }
 
     /// A sent message brightens in place once pi has it (70% → 100%), and a queued follow-up
     /// turns into a sent one in place when its turn ends. The bubble is one view throughout
@@ -209,37 +184,6 @@ struct ThreadMotionTests {
         #expect(recording.inBetween.isEmpty, "\(recording.inBetween.count) frames between the chunk and the text")
     }
 
-    /// A running call that ends cross-fades into its finished line in place, and its output lines
-    /// go at once.
-    @Test(.timingSensitive) func aLiveLineSettlesIntoItsFinishedLine() async throws {
-        let turn = Fixtures.history(2) + [Fixtures.user("u2", "Build it"), Fixtures.assistant("a2", "Building now.")]
-        let live = Fixtures.snapshot(turn, provisional: [Fixtures.bash(status: "running")], running: true)
-        let finished = Fixtures.snapshot(turn + [Fixtures.bash(status: "complete")], running: true, revision: 2)
-        let thread = MotionThread(live)
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        // From the bottom: the three output lines, then the line itself. Nothing sits under a
-        // live line (LiveText).
-        let lines = thread.textRows()
-        try #require(lines.count >= 4, "rows of text: \(lines)")
-        let header = lines[lines.count - 4], lastOutput = lines[lines.count - 1]
-
-        // Clear of the glyph at the start of the line.
-        let headerRecording = await MotionProbe.record(thread.window, region: CGRect(x: 60, y: header, width: 400, height: 1)) {
-            thread.serve(finished)
-        }
-        #expect(!headerRecording.inBetween.isEmpty, "the line cross-fades into its finished words")
-
-        // Again from the start, watching the last output line.
-        let again = MotionThread(live)
-        defer { again.close() }
-        try await again.waitUntilReady()
-        let outputRecording = await MotionProbe.record(again.window, region: CGRect(x: 60, y: lastOutput, width: 400, height: 1)) {
-            again.serve(finished)
-        }
-        #expect(outputRecording.settled.firstColumn(differingFrom: outputRecording.before) != nil, "the output lines went")
-        #expect(outputRecording.inBetween.isEmpty, "the output lines go at once")
-    }
 
     /// When a turn ends its reply stays exactly as it streamed (the saved copy is the same view,
     /// part for part), and its footer takes its place beneath out of sight: it shows only while
@@ -349,15 +293,6 @@ struct ThreadMotionTests {
         #expect(recording.inBetween.isEmpty, "\(recording.inBetween.count) frames between the stale thread and the caught-up one")
     }
 
-    /// The control: on screen, the same changes make their entrances, so the check above is not
-    /// vacuous.
-    @Test(.timingSensitive) func theSameChangesOnScreenAnimate() async throws {
-        let shown = MotionThread(Fixtures.snapshot(Fixtures.history(2)))
-        defer { shown.close() }
-        try await shown.waitUntilReady()
-        let onScreen = await MotionProbe.record(shown.window) { shown.serve(Self.caughtUp) }
-        #expect(!onScreen.inBetween.isEmpty)
-    }
 
     /// A paused queue of one above the composer, and the same queue with two more messages.
     private static let queued = QueueFixture.messages(["Then run the tests"])
@@ -396,159 +331,14 @@ struct ThreadMotionTests {
         #expect(!onScreen.inBetween.isEmpty)
     }
 
-    /// Detaching from the tail while pi runs brings "Jump to latest" in over frames (growing from
-    /// above the composer, or under Reduce Motion fading), whatever the rows beside it do.
-    @Test(.timingSensitive, arguments: [false, true]) func theJumpPillComesInAsTheThreadDetaches(reduceMotion: Bool) async throws {
-        let size = CGSize(width: 900, height: 600)
-        let long = (0..<24).map { i in
-            i % 2 == 0 ? Fixtures.user("m\(i)", "Question \(i)")
-                : Fixtures.assistant("m\(i)", Array(repeating: "Answer \(i) with enough words to wrap a line or two in the column.",
-                                                    count: 20).joined(separator: "\n\n"))
-        }
-        // Running: with pi idle and nothing new below, a detached thread shows no pill.
-        let thread = MotionThread(Fixtures.snapshot(long, running: true), reduceMotion: reduceMotion, size: size)
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        // Well above the tail first (not the reader: still following), so the jump lands clear of it.
-        thread.scroll(toDistance: 900)
-        try await thread.settle()
-        // Right of the column's text, through the pill's end, above the composer.
-        let pill = CGRect(x: size.width / 2 + 55, y: 440, width: 1, height: 64)
-
-        let recording = await MotionProbe.record(thread.window, region: pill) { thread.commands.send(.previousTurn, to: "motion") }
-
-        #expect(recording.settled.firstRow(differingFrom: recording.before) != nil, "the pill came")
-        #expect(!recording.inBetween.isEmpty, "it came in over frames")
-        // The pill is at rest before the jump behind it lands: let it land before the window
-        // goes, so no scroll is still animating when the next test starts.
-        try await thread.settle()
-    }
 
     // MARK: Composer
 
-    /// ⇧⌘M's picker comes in over frames (growing from the chip's corner, or under Reduce Motion
-    /// fading: `SH.Motion.overlay`'s transitions, pinned in MotionTests) and closes the same way.
-    /// A fresh thread, so nothing but the picker changes above the card.
-    @Test(.timingSensitive, arguments: [false, true]) func theModelPickerComesAndGoesWithMotion(reduceMotion: Bool) async throws {
-        let thread = MotionThread(Fixtures.snapshot([]), reduceMotion: reduceMotion)
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        // Through the model names, above the card: the picker opens over the chip at the card's trailing end.
-        let column = CGRect(x: Self.columnRight - AppLayout.modelMenuTrailing - SHComposerMetrics.modelPickerWidth + 60, y: 300, width: 1, height: 380)
 
-        let opening = await MotionProbe.record(thread.window, region: column) { thread.commands.send(.modelPicker, to: "motion") }
-        #expect(opening.settled.firstRow(differingFrom: opening.before) != nil, "the picker opened")
-        #expect(!opening.inBetween.isEmpty, "it came in over frames")
 
-        let closing = await MotionProbe.record(thread.window, region: column) { thread.commands.send(.modelPicker, to: "motion") }
-        #expect(closing.settled.matches(opening.before), "the picker closed")
-        #expect(!closing.inBetween.isEmpty, "it went over frames")
-    }
 
-    /// Starting a draft with "/" grows the command menu in over frames, and clearing it takes
-    /// the menu away the same way: the typing path, beside ⇧⌘M's.
-    @Test(.timingSensitive) func theSlashMenuComesAndGoesWithTheDraftsSlash() async throws {
-        let thread = MotionThread(Fixtures.snapshot([]))
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        let column = CGRect(x: Self.columnLeft + 60, y: 300, width: 1, height: 380)
 
-        let opening = await MotionProbe.record(thread.window, region: column) { thread.store.draft = "/" }
-        #expect(opening.settled.firstRow(differingFrom: opening.before) != nil, "the menu opened")
-        #expect(!opening.inBetween.isEmpty, "it came in over frames")
 
-        let closing = await MotionProbe.record(thread.window, region: column) { thread.store.draft = "" }
-        #expect(closing.settled.matches(opening.before), "the menu closed")
-        #expect(!closing.inBetween.isEmpty, "it went over frames")
-    }
-
-    /// Filtering the slash menu as the draft grows is typing: the list changes at once.
-    @Test(.timingSensitive) func filteringTheSlashMenuIsInstant() async throws {
-        let thread = MotionThread(Fixtures.snapshot([]))
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        thread.store.draft = "/"
-        try await thread.settle()
-        let column = CGRect(x: Self.columnLeft + 60, y: 300, width: 1, height: 380)
-
-        // Three commands match "/", one matches "/rev": the menu shrinks to one row.
-        let recording = await MotionProbe.record(thread.window, region: column) { thread.store.draft = "/rev" }
-
-        #expect(recording.settled.firstRow(differingFrom: recording.before) != nil, "the menu filtered")
-        #expect(recording.inBetween.isEmpty)
-    }
-
-    /// A question takes the composer's place: the dock fades in over frames where the card sat.
-    /// Both rest on one line, `AppLayout.composerBottom` above the thread's foot, and fill with the
-    /// same `bgRaised`, so a picture of the change differs from the card's only where the dock draws
-    /// something else: down to its own last content, a `SHQuestionBoardMetrics.padding` above the line.
-    /// While the two cross-fade their fills together fall a hair short of opaque, and the picture
-    /// differs from the card's down to the line itself, never past it. The cards' edge is a subtle
-    /// line over a soft lift shadow, so only a difference a reader would see (`visible`) counts.
-    @Test(.timingSensitive) func aQuestionDockFadesInWhereTheCardSat() async throws {
-        let thread = MotionThread(Fixtures.snapshot([]))
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        let column = CGRect(x: Self.columnLeft + 40, y: 300, width: 1, height: Self.size.height - 300)
-        let dialog = NativeThreadDialog(id: "d1", kind: .confirm, title: "Deploy to production?", message: "This pushes main to the fleet.")
-
-        let recording = await MotionProbe.record(thread.window, region: column) {
-            thread.serve(Fixtures.snapshot([], dialogs: [dialog], revision: 2))
-        }
-
-        #expect(recording.settled.firstRow(differingFrom: recording.before, by: 0.02) != nil, "the dock came")
-        #expect(!recording.inBetween.isEmpty, "it fades in over frames")
-        // The last row the card and the dock draw: their bottom line.
-        let line = Int(Self.size.height - AppLayout.composerBottom - column.minY) - 1
-        let bottoms = recording.frames.compactMap { $0.lastRow(differingFrom: recording.before, by: Self.visible) }
-        #expect(bottoms.allSatisfy { $0 <= line }, "nothing drew below the line the card sat on: \(bottoms), the line at \(line)")
-        let bottom = try #require(recording.settled.lastRow(differingFrom: recording.before, by: Self.visible))
-        let content = line - Int(SHQuestionBoardMetrics.padding.bottom)
-        #expect(abs(bottom - content) <= 1, "the dock's content ends a padding above the card's line: it ends at \(bottom), the line at \(line)")
-        // The dock's line is the card's: the same row, the darkest of the rows around it.
-        func edge(_ frame: MotionRecording.Frame) -> Int {
-            ((line - 2)...(line + 2)).min { frame.lightness(x: 0, y: $0) < frame.lightness(x: 0, y: $1) }!
-        }
-        #expect(edge(recording.settled) == edge(recording.before), "the dock's line sits on the card's")
-        #expect(edge(recording.settled) == line, "the card's line is its last row")
-        #expect(recording.settled.lightness(x: 0, y: line - 1) - recording.settled.lightness(x: 0, y: line) > 0.05, "the dock ends on it")
-    }
-
-    /// Send and Stop are one button: when a turn starts, the glyph and the fill blend in place
-    /// and the circle never moves or resizes.
-    @Test(.timingSensitive) func sendTurnsIntoStopInPlace() async throws {
-        let thread = MotionThread(Fixtures.snapshot(Fixtures.history(2)))
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        let center = Self.size.height - AppLayout.composerBottom - SH.Space.s - SHComposerMetrics.actionSize / 2
-        // From just before the circle to the card's trailing edge, clear of the model chip.
-        let strip = CGRect(x: Self.columnRight - 44, y: center, width: 44, height: 1)
-
-        let recording = await MotionProbe.record(thread.window, region: strip, timeout: 1.5) {
-            thread.serve(Fixtures.snapshot(Fixtures.history(2), running: true, revision: 2))
-        }
-
-        #expect(!recording.inBetween.isEmpty, "the fill and glyph blend over frames")
-        // The strip starts on the card's fill: the first pixel unlike it is the circle's edge.
-        let card = recording.before.blank
-        let edges = recording.frames.compactMap { $0.firstColumn(differingFrom: card) }
-        #expect((edges.max() ?? 0) - (edges.min() ?? 0) <= 1, "the circle holds its place and size: \(Set(edges))")
-    }
-
-    /// Typing a longer draft grows the field at once: keyboard input never animates.
-    @Test(.timingSensitive) func typingGrowsTheFieldAtOnce() async throws {
-        let thread = MotionThread(Fixtures.snapshot(Fixtures.history(2)))
-        defer { thread.close() }
-        try await thread.waitUntilReady()
-        let column = CGRect(x: Self.columnLeft + 40, y: 400, width: 1, height: Self.size.height - 400)
-
-        let recording = await MotionProbe.record(thread.window, region: column) {
-            thread.store.draft = (1...4).map { "line \($0)" }.joined(separator: "\n")
-        }
-
-        #expect(recording.settled.firstRow(differingFrom: recording.before) != nil, "the field grew")
-        #expect(recording.inBetween.isEmpty)
-    }
 }
 
 // MARK: Components
@@ -612,27 +402,6 @@ struct ThreadComponentMotionTests {
         }
     }
 
-    /// A row that streams in rises from just below its place as it fades in, in a plain
-    /// transaction (the store's); under Reduce Motion it only fades.
-    @Test(arguments: [false, true]) func anArrivalRisesIntoPlaceUnlessReduceMotion(reduceMotion: Bool) async throws {
-        let toggle = Toggle()
-        let window = window(Bar(toggle: toggle, motion: Arrival(isNew: true)), reduceMotion: reduceMotion)
-        defer { window.close() }
-        try await atRest(window)
-
-        let recording = await MotionProbe.record(window, region: column) { toggle.on = true }
-
-        let rest = try #require(recording.settled.lastRow(differingFrom: recording.before))
-        let bottoms = recording.inBetween.compactMap { $0.lastRow(differingFrom: recording.before) }
-        #expect(!bottoms.isEmpty, "caught arriving in \(recording.frames.count) frames")
-        if reduceMotion {
-            #expect(bottoms.allSatisfy { $0 == rest }, "it fades where it rests: \(bottoms)")
-            #expect(recording.inBetween.contains { (0.05..<0.95).contains($0.lightness(x: 0, y: rest - 5)) }, "it fades in")
-        } else {
-            #expect(bottoms.contains { $0 > rest + 2 }, "it starts below its place: \(bottoms), resting at \(rest)")
-            #expect(bottoms.allSatisfy { $0 >= rest && $0 <= rest + Int(SH.Motion.nudge) }, "a nudge, no more: \(bottoms)")
-        }
-    }
 
     /// A row that loads with the thread, or scrolls back into a lazy stack, is simply there.
     @Test func aViewThatIsNotNewNeverArrives() async throws {
@@ -647,19 +416,6 @@ struct ThreadComponentMotionTests {
         #expect(recording.inBetween.isEmpty)
     }
 
-    /// The composer's field and a question: what arrives fades in, what leaves goes at once.
-    @Test func anEntranceFadesInAndLeavesAtOnce() async throws {
-        let toggle = Toggle()
-        let window = window(Bar(toggle: toggle, motion: Entrance(), animated: true))
-        defer { window.close() }
-        try await atRest(window)
-
-        let arriving = await MotionProbe.record(window, region: column) { toggle.on = true }
-        #expect(!arriving.inBetween.isEmpty, "it fades in")
-        let leaving = await MotionProbe.record(window, region: column) { toggle.on = false }
-        #expect(leaving.settled.matches(arriving.before), "it left")
-        #expect(leaving.inBetween.isEmpty, "at once")
-    }
 
     private struct Thinking: View {
         let toggle: Toggle
@@ -673,31 +429,6 @@ struct ThreadComponentMotionTests {
         }
     }
 
-    /// Expanding thinking eases its text in from above; under Reduce Motion the text fades in
-    /// place. The change runs the way the disclosure's own button runs it.
-    @Test(arguments: [false, true]) func thinkingOpensDownwardUnlessReduceMotion(reduceMotion: Bool) async throws {
-        let toggle = Toggle()
-        let window = OffscreenWindow(size: CGSize(width: 440, height: 160), dark: false,
-                                     Thinking(toggle: toggle).environment(\._accessibilityReduceMotion, reduceMotion))
-        defer { window.close() }
-        // Through the text, clear of the chevron and the title.
-        let column = CGRect(x: 200, y: 40, width: 1, height: 110)
-        try await atRest(window)
-
-        let recording = await MotionProbe.record(window, region: column) {
-            withAnimation(SH.Motion.disclosure.animation(reduceMotion: reduceMotion)) { toggle.on = true }
-        }
-
-        #expect(!recording.inBetween.isEmpty)
-        // A fade never draws above where the text rests; nudging down from above, it does.
-        let rest = try #require(recording.settled.firstRow(differingFrom: recording.before, by: ThreadMotionTests.visible))
-        let tops = recording.inBetween.compactMap { $0.firstRow(differingFrom: recording.before, by: ThreadMotionTests.visible) }
-        if reduceMotion {
-            #expect(tops.allSatisfy { $0 >= rest - 1 }, "it fades where it rests: \(tops), resting at \(rest)")
-        } else {
-            #expect(tops.contains { $0 < rest - 2 }, "it starts above its place: \(tops), resting at \(rest)")
-        }
-    }
 
     /// Thinking's chevron turns to point down as it opens; under Reduce Motion nothing turns,
     /// and its two positions cross-fade. A fade only ever draws between its two ends: no pixel

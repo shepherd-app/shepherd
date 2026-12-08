@@ -3,15 +3,22 @@
 > Read when you write or change a test, pick a test tier, or touch CI.
 
 Swift Testing only (`import Testing`, `@Suite`, `@Test`, `#expect`, `#require`), never XCTest.
-Tests come in tiers. Use `--filter` to select the affected suite or test, or a target for broader coverage.
+Tests come in three CI tiers (see [CI](#ci)) and, within Swift, in kinds. Use `--filter` to select the
+affected suite or test, or a target for broader coverage.
 
-| Tier | Targets | What belongs there |
+| Tier | What runs | Where |
+| --- | --- | --- |
+| **fast** | Every `*UnitTests` target, `Tests/Release` (Python), the Node tests that do not launch pi (`Tests/Extensions/*.test.mjs`), the deterministic iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) | every pull request, into `nightly` or `master`; minutes |
+| **slow** | The integration targets and previews, the Node tests that launch a real pi (`*.pi.test.mjs`), the context-budget report | pull requests into `master`, pushes to `master`, the daily run, a `full-ci` label |
+| **pin canary** | pi's own upstream behaviour at the pinned version (`*.canary.test.mjs`) | only when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or by manual dispatch |
+
+| Kind | Targets | What belongs there |
 | --- | --- | --- |
 | Unit | `*UnitTests` | Pure logic: models, parsers, projections, presentation, keybindings. No `Process`, sockets, `SessionServer.start()`, `NSWindow`, git, timers, `Task.sleep` or polling. Well under 50 ms each. |
 | Integration | `ShepherdSessionsIntegrationTests`, `ShepherdAppIntegrationTests`, `DesignSurfaceKitIntegrationTests` | A real `SessionServer`, the stub pi, git, off-screen windows, web views. |
-| Previews | `ShepherdPreviewTests` | Off-screen renders of every surface, light and dark, as PNGs. Skipped unless `SHEPHERD_PREVIEW_DIR` is set. |
-| Extensions | `Tests/Extensions/*.test.mjs` | The bundled pi extensions against the staged engine and a local fake provider (`PI_PACKAGE_DIR`). |
-| Release | `Tests/Release` (Python `unittest`) | `scripts/release.py`, `pi_engine.py`, `ci_plan.py`, packaging checks and the docs guards. |
+| Previews | `ShepherdPreviewTests` | Off-screen renders of every surface, light and dark, as PNGs. Skipped unless `SHEPHERD_PREVIEW_DIR` is set. The larger-text pass (text scale 1.3) renders only with `SHEPHERD_PREVIEW_LARGER_TEXT=1` (`check.py --larger-text`, and CI's daily run). |
+| Extensions | `Tests/Extensions/*.test.mjs` | The bundled pi extensions. The tier is in the file name: `*.test.mjs` is fast (loads the extensions in the test's own process against stand-ins, needs the pi package in `PI_PACKAGE_DIR`), `*.pi.test.mjs` is slow (launches a real pi, or the real engine, against a fake provider), `*.canary.test.mjs` is the pin canary. |
+| Release | `Tests/Release` (Python `unittest`) | `scripts/release.py`, `pi_engine.py`, `ci_plan.py`, `ci_flaky.py`, packaging checks and the doc-link guard. |
 
 Reuse coverage that protects the affected behavior. Add or extend tests for new behavior or
 an unprotected regression; behavior-preserving refactors need no new tests just because code moved.
@@ -36,13 +43,16 @@ not a checklist; replace the suite, test or file with the one relevant to the ch
 
 ```bash
 scripts/check.py ShepherdCoreUnitTests PaneNodeTests
-SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTests ThreadPreviewTests/threadActivityIdle
-python3 scripts/pi_engine.py stage   # once; re-run after the pin changes
+scripts/check.py --tier fast        # every *UnitTests target; --tier slow for the integration targets and previews
+SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews SHEPHERD_PREVIEW_ONLY=threadActivityIdle scripts/check.py ShepherdPreviewTests ThreadPreviewTests
+SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTests LogicalProjectPreviewTests --larger-text   # also text scale 1.3
+python3 scripts/pi_engine.py stage   # for Node; check.py stages it itself before an integration or preview target
+PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" NODE="$PWD/.build/pi-engine/Helpers/node" python3 scripts/node_tests.py fast   # or pi, canary, all
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" .build/pi-engine/Helpers/node --test Tests/Extensions/instructions.test.mjs
-python3 -m unittest discover -s Tests/Release -p 'test_agent_docs.py'
+python3 -m unittest discover -s Tests/Release -p 'test_doc_links.py'
 ```
 
-Use the staged Node locally: older Node versions may lack the TypeScript transform mode some extension tests need. Use `Tests/Extensions/*.test.mjs` for the whole suite.
+Use the staged Node locally: older Node versions may lack the TypeScript transform mode some extension tests need. `scripts/node_tests.py <fast|pi|canary|all>` runs a tier of `Tests/Extensions`.
 
 `scripts/check.py <TestTarget> [filter]` builds only that test target (its folder under `Tests/`)
 and its dependencies, then runs it with the filter. `swift test --filter` builds every test target
@@ -56,6 +66,11 @@ Docs-only changes need the applicable docs guards, not Swift builds or tests.
 
 The five rebuild checks each run one filtered suite and save evidence under `.build/validation/`. Each exits
 non-zero on failure. `c-launch` is an optional diagnostic, not a required gate.
+
+To re-baseline `c-wire` (codec section) or `c-state` after a deliberate change, run
+`scripts/regenerate_golden.py c-wire` or `scripts/regenerate_golden.py c-state`. It runs the golden's
+unit test with `SHEPHERD_REGENERATE_GOLDEN=1`, which writes the fixture instead of comparing. Review the
+fixture diff: every changed row must come from a commit you can name.
 
 | Case | What it holds |
 | --- | --- |
@@ -82,8 +97,8 @@ check that both the workspace and child isolation root are gone after each early
 An unfiltered `swift test -j 4` now finishes in about an hour. It currently reports roughly 900 to
 1,000 failures; most of those tests pass when run alone. For PR work, use filtered runs and the
 applicable `scripts/validate.py --case` gates. Expand to a whole tier (`--filter UnitTests` or
-`--filter IntegrationTests`) when needed. The [CI planner](#ci) selects broader coverage for PRs into `master`.
-`CI=true swift test` still skips timing-sensitive tests, and opt-in suites such as previews stay gated.
+`--filter IntegrationTests`) when needed. The [CI planner](#ci) picks the tier.
+Opt-in suites such as previews stay gated.
 
 ## Simulator renders
 
@@ -136,10 +151,13 @@ Integration and preview targets use `Tests/ShepherdTestSupport`, which re-export
 
 Previews: each domain has a suite in `Tests/ShepherdPreviewTests` (`ThreadPreviewTests`,
 `NavigationPreviewTests`, `AgentsPreviewTests`, `ReviewPreviewTests`, `SettingsPreviewTests`,
-`DesignPreviewTests`, `PreviewTests` for the rest). `Preview.render` draws light and dark;
-`Preview.renderMatrix` adds text scale 1.3. `PreviewWorkspace` serves its workspace as a host and
-draws the view model as its client; the `this-mac-*` renders (`LocalHostRuntimePreviewTests`) compare
-against the PNGs in `Tests/ShepherdPreviewTests/Baselines`. Drive a preview from the real producer (a store, an
+`DesignPreviewTests`, `PreviewTests` for the rest). A suite's render-only surfaces are one parameterized
+`everySurfaceRenders` test; `SHEPHERD_PREVIEW_ONLY=<words>` renders only the surfaces whose test name has one of
+them. `Preview.render` draws light and dark;
+`Preview.renderMatrix` adds text scale 1.3 in the larger-text pass only (`Preview.largerText`; loop over
+`Preview.textScales` when a test sets the scale itself). `PreviewWorkspace` serves its workspace as a host and
+draws the view model as its client; the `localHost*` previews assert what the host holds (threads, notices,
+Projects) is what the app shows. Drive a preview from the real producer (a store, an
 extension's output, a formatter), not strings copied from a design.
 
 ## Rules
@@ -169,9 +187,10 @@ a `.timeLimit` beside it: that clock also runs while the test waits for the main
 `.serialized` orders tests within a suite and isolates nothing; every suite of a target shares
 one process.
 
-**Timing-sensitive tests** (`.timingSensitive`: motion frame sampling, wall-clock budgets) are
-skipped when `CI=true` unless `SHEPHERD_TIMING_TESTS=1`. Never mark a test timing-sensitive to
-hide a short wait; give it a condition to wait on.
+**Timing-sensitive tests** (`.timingSensitive`: motion frame sampling, wall-clock budgets) run
+everywhere, CI included; `SHEPHERD_TIMING_TESTS=0` turns them off on a machine too slow for them. CI
+retries a failed test once by itself and reports a pass on the retry as FLAKY (see [CI](#ci)). Never
+mark a test timing-sensitive to hide a short wait; give it a condition to wait on.
 
 **Opt-in runs.** `SHEPHERD_LIVE_MODEL` runs the use-case suite against a real model.
 `SHEPHERD_ENGINE_SMOKE` runs `EngineSmokeTests` and `EngineThreadTests` against the shipped engine
@@ -210,29 +229,42 @@ early with status 0 also passes. `ModelSettingsPopoverTests` is the worked examp
 
 ## CI
 
-PR CI runs only for pull requests targeting `master`, not `nightly`. Pushes to `master`,
-the daily schedule and manual dispatch keep their existing triggers. GitHub schedules only the default
-branch's workflow, so the daily run tests `nightly`, the default branch; `master` stays the release branch. CI and Release run on
-GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's Swift lanes, on Xcode 27.2),
-with a fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
+Pull requests into `nightly` and `master`, pushes to `master`, the daily schedule and manual dispatch
+run CI. GitHub schedules only the default branch's workflow, so the daily run tests `nightly`, the default
+branch; `master` stays the release branch. CI and Release run on GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's
+Swift lanes, on Xcode 27.2), with a
+fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
 on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unless the repository variable
 `SHEPHERD_RELEASE_RUNNER` is `hosted`; CI never uses it, and `Tests/Release/test_ci_runner.py` enforces that
 (see [releases](releases.md)).
 
-The `other` lane also runs `Tests/ShepherdIOSChecks/run.sh --sidebar-only`: readiness, host-client and
-sidebar loopback checks, with exact completion sentinels. This is not the full iOS checker or rendered UI
-validation. Failed compiler outputs and the client-check log are retained in its CI artifact.
+`scripts/ci_plan.py` picks the tier from the event and the changed paths:
 
-`scripts/ci_plan.py` picks what runs from the changed paths: docs, templates and the Xcode
-project run no Swift; a pull request runs the unit suites, the startup and identity smoke tests
-and the integration suites of the areas its paths touch, and a path no area claims runs its
-module's suites. Broad app, sessions and remote selections use four filtered lanes, not one serial
-runner. Remote-client unit tests remain in every Swift run. Shared contracts (`ShepherdCore`, `ShepherdProtocol`, the test
-support, `Package.swift`, the engine pin, the script itself), `master`, the daily run and a
-`full-ci` label run everything across four lanes, each on its own hosted macOS runner. The pixel-scanning suites in
-`ci_plan.DEEP` (the completion matrix and reproduction, tail flow, send scrolling, blank screen,
-design performance) normally run only there and on the manual UI diagnostics dispatch. A changed
-test file still runs its own tests, including slow diagnostics. `nightly` ships without rerunning tests. Failed Swift runs keep the log and the
+- **fast** for a pull request into `nightly`: one hosted macOS lane runs the unit targets and the
+  deterministic iOS checks (`run.sh --fast`: every check but the pairing handshake, against loopback
+  hosts; not rendered UI), and Ubuntu runs the Python tests and the fast Node tests. A change that no Swift build
+  reads (docs, templates, the Xcode project) runs no Swift.
+- **full** for everything else, and for a `nightly` pull request labelled `full-ci`: the fast tier plus every
+  Swift integration suite and preview on four hosted lanes, each on its own macOS runner, and the Node tests that
+  launch a real pi. The pixel-scanning suites in `ci_plan.DEEP` run here, and alone on the manual UI
+  diagnostics dispatch. Previews render light and dark at text scale 1.
+- **daily** for the scheduled run: the full tier, with the previews' larger-text pass (text scale 1.3) as well.
+- **pin canary** when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or when a manual
+  dispatch asks for it: the `*.canary.test.mjs` files against the pinned pi.
+
+The context-budget check (`scripts/context_budget.py --check`) runs in the slow Node job as a step that
+reports and never fails the run.
+
+**Flaky tests.** A failed Swift test is retried once by itself (`scripts/ci_flaky.py`, reading
+`swift test --xunit-output`). One that fails again is a failure. One that passes is listed as `FLAKY (passed on
+retry)` in the job summary and in a `flaky-<lane>` artifact. A test that flaked in this run and in an earlier
+run of the same lane (two of the last five) fails the run; the scheduled run and `master` pushes keep that
+record in the Actions cache. The daily run posts the list of flaky tests to the open "Flaky tests in the daily
+run" issue. Fix a flaky test or delete it; do not tolerate it. A run that crashes leaves no record of what
+failed, so it is not retried.
+
+The `other` lane and the fast tier also run `Tests/ShepherdIOSChecks/run.sh --fast`, with exact completion
+sentinels. Failed compiler outputs and the client-check log are retained in the CI artifact; failed Swift runs keep the log and the
 completion captures as a seven-day artifact.
 
 Builds restore timestamps only for tracked files whose bytes match the cached input

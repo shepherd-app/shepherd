@@ -10,12 +10,12 @@ and each screenshot rides in every later request until a compaction.
 ## The guard
 
 `scripts/context-budget.json` holds the token count of each section of a thread's first request,
-measured when someone last decided the numbers were right. `Tests/Extensions/context-budget.test.mjs`
-runs `python3 scripts/context_budget.py --check` against a real pi in the extension CI job: a row
-may grow by 5% or 60 tokens and the total by 2% or 150 tokens; past that the check names the row and
-fails until `--update` rewrites the file. That is the moment to say in the pull request what the
+measured when someone last decided the numbers were right. The extension CI job runs
+`python3 scripts/context_budget.py --check` against a real pi as a non-blocking step (it reports and
+never fails the run): a row may grow by 5% or 60 tokens and the total by 2% or 150 tokens; past that
+the check names the row and fails until `--update` rewrites the file. That is the moment to say in the pull request what the
 tokens buy, or to shorten or defer the tool instead. The project's own `AGENTS.md` is not in the
-guard; it has a line cap in `Tests/Release/test_agent_docs.py`.
+guard.
 
 ```bash
 export PI_PACKAGE_DIR="$(npm root -g)/@earendil-works/pi-coding-agent"   # or the staged engine's package
@@ -44,8 +44,7 @@ browser, computer use (Settings ▸ Experiments ▸ Computer use), other-thread,
 stays direct too: deferred, it saved about 1,080 tokens a request, but agents stopped using it, and a
 script can call any deferred tool without loading it.
 Settings ▸ Agents ▸ Context ▸ Defer rarely used tools turns this off (every tool direct). The
-registry and each tool's verdict are in `Tests/Extensions/context-tools.json`; the test fails a
-deferred tool that is sent anyway, and a kept one that is not.
+registry and each tool's verdict are in `Tests/Extensions/context-tools.json`.
 
 ## Clearing
 

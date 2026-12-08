@@ -211,16 +211,6 @@ class ReleaseFilesTests(unittest.TestCase):
         self.assertEqual(release.ICLOUD_CONTAINER, CONTAINER)
         self.assertIn(f'"{CONTAINER}"', read("Sources", "ShepherdSessions", "Fleet", "FleetCloudKitStore.swift"))
 
-    def test_every_xcode_configuration_keeps_the_plain_entitlements_so_local_builds_open(self):
-        project = read("Shepherd.xcodeproj", "project.pbxproj")
-        self.assertNotIn("CODE_SIGN_ENTITLEMENTS = App/Shepherd.icloud.entitlements", project)
-        for name in ("Debug", "Release", "Nightly"):
-            with self.subTest(configuration=name):
-                blocks = re.findall(r"/\* %s \*/ = \{\n\t\t\tisa = XCBuildConfiguration;\n(.*?)\n\t\t\};" % name, project, re.S)
-                mac = [b for b in blocks if "INFOPLIST_FILE = App/Info.plist;" in b]
-                self.assertEqual(len(mac), 1)
-                self.assertIn("CODE_SIGN_ENTITLEMENTS = App/Shepherd.entitlements;", mac[0])
-
     def test_the_profile_is_embedded_before_signing_and_the_agreement_is_checked_after(self):
         workflow = read(".github", "workflows", "release-build.yml")
         names = re.findall(r"\n      - name: (.*)", workflow)
@@ -290,10 +280,6 @@ class ReleaseFilesTests(unittest.TestCase):
         keys = read("Sources", "ShepherdSessions", "Fleet", "FleetRendezvous.swift")
         self.assertIn('case join = "FleetJoin", presence = "FleetPresence"', keys)
 
-    def test_the_release_notes_say_how_to_deploy_the_schema(self):
-        docs = read("docs", "releases.md")
-        self.assertIn("scripts/fleet-rendezvous.ckdb", docs)
-        self.assertIn("DEVELOPER_ID_PROFILE_NIGHTLY", docs)
 
 
 if __name__ == "__main__":

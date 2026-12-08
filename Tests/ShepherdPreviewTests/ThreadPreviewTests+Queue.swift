@@ -14,7 +14,7 @@ import Testing
 extension ThreadPreviewTests {
     /// QueueStack: three messages wait above the composer while the tests run, the second
     /// hovered (grip, Steer now, Edit, Delete), and a draft leaves Send as the one action.
-    @Test func queueStack() async throws {
+    func queueStack() async throws {
         let fixture = QueueThreadFixture(QueueThreads.running, queue: QueueFixture.messages(QueueThreads.queued),
                                          draft: "Keep the PR title under 60 characters")
         defer { fixture.store.stop() }
@@ -29,7 +29,7 @@ extension ThreadPreviewTests {
 
     /// QueueSteer: a message steered in lands after the tool call pi was running, with its
     /// outline; the next one is steering (Back to the queue) above two queued; Stop, no draft.
-    @Test func queueSteer() async throws {
+    func queueSteer() async throws {
         let fixture = QueueThreadFixture(QueueThreads.steered, queue: QueueFixture.messages(
             ["Don’t touch the migrations in this PR.", "Also cover partial refunds in the tests.", "Then open a draft PR."], steering: 1))
         defer { fixture.store.stop() }
@@ -43,7 +43,7 @@ extension ThreadPreviewTests {
     /// QueueEdit: the first message open in the editor, the third deleted with Undo, and the Send
     /// menu open on a draft (opened as a right-click on Send opens it), beside the card as the
     /// board draws it: the thread is wide enough for it there.
-    @Test func queueEdit() async throws {
+    func queueEdit() async throws {
         let fixture = QueueThreadFixture(QueueThreads.running, queue: QueueFixture.messages(QueueThreads.queued),
                                          draft: "Open it as a draft once tests pass")
         defer { fixture.store.stop() }
@@ -73,7 +73,7 @@ extension ThreadPreviewTests {
     /// QueueStates: every state of a row and the stack (queued, hovered, steering, editing,
     /// deleted, with attachments, reordering, long, collapsed, focused), the Send menu, and the
     /// thread's "From the queue" and "Steered".
-    @Test func queueStates() async throws {
+    func queueStates() async throws {
         let queued = QueueStackFixture(["Also cover partial refunds in the tests."])
         let hovered = QueueStackFixture(["Use table-driven tests, like ledger_test.go."])
         let steering = QueueStackFixture(["Don’t touch the migrations in this PR."], steering: 1)
@@ -125,7 +125,7 @@ extension ThreadPreviewTests {
     /// Steer now button that is there without the pointer, and its Edit and Delete still come in on hover beside
     /// it; the other rows keep their hover icons, and an idle queue is as it was. Drawn from the real stack
     /// (`QueueRowView` over a host's queue), then the touch rows with the button the iPhone and iPad give the same row.
-    @Test func queueSteerAtRest() async throws {
+    func queueSteerAtRest() async throws {
         let long = "Also cover partial refunds, refunds of a refund, and the settled-then-reversed case in the ledger tests, and then update the consumer."
         let rest = QueueStackFixture(QueueThreads.queued)
         let hovered = QueueStackFixture(QueueThreads.queued)
@@ -181,7 +181,7 @@ extension ThreadPreviewTests {
 
     /// In the thread: messages the queue delivered as one turn under "From the queue · 2", each
     /// with the time it was sent (shown here as on hover), and a message steered in mid-turn.
-    @Test func threadQueue() async throws {
+    func threadQueue() async throws {
         let fixture = QueueThreadFixture(QueueThreads.delivered)
         defer { fixture.store.stop() }
         let store = fixture.store

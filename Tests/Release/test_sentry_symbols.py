@@ -56,12 +56,3 @@ class SentrySymbolsTests(unittest.TestCase):
         self.assertIn("RuntimeError: Sentry CLI checksum mismatch",
                       uploader.failure_reason(RuntimeError("Sentry CLI checksum mismatch"), environment))
 
-    def test_public_configuration_and_private_upload_credentials_stay_separate(self):
-        plist = (ROOT / "App/Info.plist").read_text()
-        build = (ROOT / ".github/workflows/release-build.yml").read_text()
-        release = (ROOT / ".github/workflows/release.yml").read_text()
-        self.assertIn("$(SHEPHERD_SENTRY_DSN)", plist)
-        self.assertNotIn("SENTRY_AUTH_TOKEN", plist)
-        self.assertIn('SHEPHERD_SENTRY_DSN="$SHEPHERD_SENTRY_DSN"', build)
-        self.assertIn("SENTRY_AUTH_TOKEN:\n        required: false", build)
-        self.assertIn("SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}", release)

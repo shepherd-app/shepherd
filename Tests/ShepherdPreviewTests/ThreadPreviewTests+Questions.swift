@@ -15,7 +15,7 @@ extension ThreadPreviewTests {
     /// QuestionAnswered: where pi asked, the thread keeps "Agent asked:" and the question, then
     /// the answer as the user's bubble; pi's turn carries on under it. At rest the answer's time
     /// waits for the pointer, as every bubble's does.
-    @Test func threadQuestionAnswered() async throws {
+    func threadQuestionAnswered() async throws {
         let fixture = ThreadFixture(QuestionThreads.answered)
         defer { fixture.store.stop() }
         try await Preview.render("thread-question-answered", size: CGSize(width: 1180, height: 900), ready: {
@@ -26,7 +26,7 @@ extension ThreadPreviewTests {
     }
 
     /// The same turn with the pointer over it: "2:51 PM · answered" under the answer.
-    @Test func threadQuestionAnsweredHovered() async throws {
+    func threadQuestionAnsweredHovered() async throws {
         let fixture = ThreadFixture(QuestionThreads.answered)
         defer { fixture.store.stop() }
         let store = fixture.store
@@ -40,7 +40,7 @@ extension ThreadPreviewTests {
 
     /// The record's states: an option chosen, Yes, a typed answer, and a question nobody
     /// answered (dismissed, or its timeout passed), which keeps its line alone.
-    @Test func questionRecordStates() async throws {
+    func questionRecordStates() async throws {
         let size = CGSize(width: 760, height: 520)
         try await Preview.render("question-record-states", size: size) {
             VStack(alignment: .leading, spacing: 28) {

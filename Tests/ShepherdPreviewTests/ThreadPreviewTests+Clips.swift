@@ -106,7 +106,7 @@ extension ThreadPreviewTests {
         try await renderClips(wide ? "thread-clips-all" : "thread-clips-all-narrow", snapshot, lines: lines, size: wide ? Self.clipWide : Self.clipNarrow)
     }
 
-    @Test func anOlderHostsFlagAloneSaysOnlyThatSomethingIsClipped() async throws {
+    func anOlderHostsFlagAloneSaysOnlyThatSomethingIsClipped() async throws {
         var snapshot = Self.shortThread()
         snapshot.clipped = true
         try await renderClips("thread-clips-older-host", snapshot, lines: [NativeClipNotice.unknown])

@@ -202,7 +202,7 @@ struct ProjectsPreviewTests {
         }
     }
 
-    @Test func piConfigurationAliases() async throws { try await codemode(state: "pi") }
+    func piConfigurationAliases() async throws { try await codemode(state: "pi") }
 
     @Test(arguments: ["narrow", "long"])
     func detailEdges(state: String) async throws {

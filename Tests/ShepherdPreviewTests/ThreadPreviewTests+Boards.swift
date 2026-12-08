@@ -102,7 +102,7 @@ extension ThreadPreviewTests {
     }
 
     /// ThreadBoardShown: the board the agent looked at, shown in the thread.
-    @Test func threadBoardShown() async throws {
+    func threadBoardShown() async throws {
         try await renderBoard("thread-board-shown", Self.boardSnapshot(
             asked: "What did we decide the funnel should look like? I don’t want to open the design.",
             said: "This is the board from Checkout redesign. Three counts across the top, then the steps as bars, widest at Cart. The comment pinned on the bars asks for the drop-off percent next to each count.",
@@ -112,7 +112,7 @@ extension ThreadPreviewTests {
 
     /// ThreadBoardEdited: the agent changed a board in the design with board_edit; the card shows
     /// the board as written, at the revision the edit made.
-    @Test func threadBoardEdited() async throws {
+    func threadBoardEdited() async throws {
         var snapshot = Self.boardSnapshot(
             asked: "Add the drop-off percent next to each count.",
             said: "Done. Each count now has its drop-off percent beside it.",
@@ -142,7 +142,7 @@ extension ThreadPreviewTests {
 
     /// ThreadBoardEditedOpen: a click on the card opens the board full size over the thread, in the
     /// image viewer (ThreadImageOpen): the picture on the scrim, with Copy and close in its pill.
-    @Test func threadBoardEditedOpen() async throws {
+    func threadBoardEditedOpen() async throws {
         let chips = Self.boardChips(freshness: .current)
         let fixture = ThreadFixture(Self.boardSnapshot(
             asked: "Add the drop-off percent next to each count.",
@@ -163,7 +163,7 @@ extension ThreadPreviewTests {
     }
 
     /// ThreadBoardStale: the design moved on; the card keeps revision 13 and offers the board as it is now.
-    @Test func threadBoardStale() async throws {
+    func threadBoardStale() async throws {
         try await renderBoard("thread-board-stale", Self.boardSnapshot(
             asked: "What did we decide the funnel should look like?",
             said: "This is the board from Checkout redesign.",
@@ -172,7 +172,7 @@ extension ThreadPreviewTests {
     }
 
     /// ThreadBoardPane: the card's board open beside the thread, in the side pane's Design tab.
-    @Test func threadBoardPane() async throws {
+    func threadBoardPane() async throws {
         let chips = Self.boardChips(freshness: .current)
         let board = try #require(chips.boards[Self.boardCopy])
         let fixture = ThreadFixture(Self.boardSnapshot(
@@ -271,7 +271,7 @@ extension ThreadPreviewTests {
     }
 
     /// ThreadBoardDraft: a board the agent drew, with Draft, Discard and Add to design.
-    @Test func threadBoardDraft() async throws {
+    func threadBoardDraft() async throws {
         let fixture = ThreadFixture(Self.drawnSnapshot(
             asked: "Can you sketch the phone version of the payment step? Keep it in this thread for now.",
             said: "I drew the phone step as a draft. It uses the design’s tokens and the same button as A · Funnel first. It isn’t on the canvas until you add it."))
@@ -285,7 +285,7 @@ extension ThreadPreviewTests {
     }
 
     /// ThreadBoardChange: a change the agent made to a board, with Discard and Apply to design.
-    @Test func threadBoardChange() async throws {
+    func threadBoardChange() async throws {
         let fixture = ThreadFixture(Self.drawnSnapshot(
             asked: "Make the pay button a fixed width instead of full width.",
             said: "Done. The button is a fixed 160 wide now and centered. Apply it to put this version on the canvas."))
@@ -299,7 +299,7 @@ extension ThreadPreviewTests {
     }
 
     /// A change to a board open beside the thread, with Discard and Apply under it.
-    @Test func threadBoardChangePane() async throws {
+    func threadBoardChangePane() async throws {
         let chips = Self.drawnChips(.change)
         let board = try #require(chips.boards[Self.draftCopy])
         let fixture = ThreadFixture(Self.drawnSnapshot(

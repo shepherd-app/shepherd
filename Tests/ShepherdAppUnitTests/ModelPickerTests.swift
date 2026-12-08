@@ -123,11 +123,6 @@ struct ModelPickerTests {
         #expect(catalog.model("a/two")?.thinking == "No thinking")
     }
 
-    @Test func theCatalogKnowsWhichModelsTakeAThinkingLevel() {
-        #expect(Self.catalog.model("anthropic/claude-opus-4-5")?.reasoning == true)
-        #expect(Self.catalog.model("anthropic/claude-haiku-4-5")?.reasoning == false)
-        #expect(Self.catalog.model("unknown/model") == nil)
-    }
 
     @MainActor @Test func aPickerOpenedBeforeTheCatalogShowsRecentWhileItLoads() {
         let state = ModelPickerState(catalog: nil, recent: ["openai/gpt-5"], current: nil)

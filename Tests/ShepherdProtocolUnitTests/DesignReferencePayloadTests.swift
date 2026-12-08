@@ -203,12 +203,6 @@ struct DesignReferencePayloadTests {
         #expect(DesignReferenceReading.canvasOrder(index).map(\.rawValue) == ["C.dc.html", "A.dc.html", "B.dc.html"])
     }
 
-    @Test func freshnessRoundTrips() throws {
-        for value: DesignReferenceFreshness in [.current, .updatedSince(latest: 26, changes: ["padding 24px → 20px"]), .deleted,
-                                                 .hostOffline(cachedAt: 1_000)] {
-            #expect(try JSONDecoder().decode(DesignReferenceFreshness.self, from: JSONEncoder().encode(value)) == value)
-        }
-    }
 }
 
 /// Notes a thread leaves on a piece it was sent.

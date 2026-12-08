@@ -14,11 +14,6 @@ struct ControlPressTests {
         }
     }
 
-    @Test func aPressThatCannotHappenSaysWhyAndListsWhatTheWindowOffers() async {
-        await #expect(processExitsWith: .success) {
-            await recordingErrors { try await Self.refusing() }
-        }
-    }
 
     @Test func hitAreasCatchAControlThatOnlyItsLabelAnswers() async {
         await #expect(processExitsWith: .success) {

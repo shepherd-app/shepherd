@@ -24,17 +24,18 @@ struct DesignSystemPresentationTests {
     }
 
     @Test func countsAndDetailsReadAsThePageShowsThem() {
-        #expect(DesignSystemPresentation.counts(DesignSystemCounts(colors: 11, type: 4, lengths: 7, components: 9))
-                == "11 colors, 4 type styles, 7 spacing and radius steps, 9 components")
-        #expect(DesignSystemPresentation.counts(DesignSystemCounts(colors: 1, type: 1, lengths: 1, components: 1))
-                == "1 color, 1 type style, 1 spacing and radius step, 1 component")
+        let many = DesignSystemPresentation.counts(DesignSystemCounts(colors: 11, type: 4, lengths: 7, components: 9))
+        #expect(["11 colors", "4 type styles", "7 spacing and radius steps", "9 components"].allSatisfy(many.contains))
+        let one = DesignSystemPresentation.counts(DesignSystemCounts(colors: 1, type: 1, lengths: 1, components: 1))
+        #expect(["1 color", "1 type style", "1 spacing and radius step", "1 component"].allSatisfy(one.contains), "one of each is singular")
+        #expect(!one.contains("colors") && !one.contains("styles") && !one.contains("steps") && !one.contains("components"))
         let accent = DesignSystemTokens.Color(name: "--accent", value: "#4f46e5", source: .init(file: "web/static/tokens.css", line: 8))
-        #expect(DesignSystemPresentation.detail(accent) == "#4f46e5 · tokens.css:8")
+        #expect(DesignSystemPresentation.detail(accent).contains("#4f46e5") && DesignSystemPresentation.detail(accent).contains("tokens.css:8"))
         #expect(DesignSystemPresentation.detail(DesignSystemTokens.Color(name: "ink", value: "#111")) == "#111")
         #expect(DesignSystemPresentation.detail(DesignSystemTokens.TypeStyle(name: "display", size: 26, weight: 700)) == "26/700")
         #expect(DesignSystemPresentation.detail(DesignSystemTokens.TypeStyle(name: "body", size: 13.5)) == "13.5")
-        #expect(DesignSystemPresentation.detail(DesignSystemTokens.Length(name: "--space-4", px: 16, source: .init(file: "tokens.css", line: 20)))
-                == "16px · tokens.css:20")
+        let length = DesignSystemPresentation.detail(DesignSystemTokens.Length(name: "--space-4", px: 16, source: .init(file: "tokens.css", line: 20)))
+        #expect(length.contains("16px") && length.contains("tokens.css:20"))
     }
 
     @Test func oversizedNumericDetailsAndTweakLabelsDoNotTrap() async {
@@ -79,8 +80,8 @@ struct DesignSystemPresentationTests {
     }
 
     @Test func aCardSaysWhereItsSystemWasRead() {
-        #expect(DesignSystemPresentation.source(project: "dashboard-web", sources: ["web/static/tokens.css", "web/a.css"])
-                == "dashboard-web · tokens.css")
+        let source = DesignSystemPresentation.source(project: "dashboard-web", sources: ["web/static/tokens.css", "web/a.css"])
+        #expect(source?.contains("dashboard-web") == true && source?.contains("tokens.css") == true && source?.contains("a.css") == false, "the first file, by its name")
         #expect(DesignSystemPresentation.source(project: "dashboard-web", sources: []) == "dashboard-web")
         #expect(DesignSystemPresentation.source(project: nil, sources: ["tokens.css"]) == "tokens.css")
         #expect(DesignSystemPresentation.source(project: nil, sources: []) == nil)

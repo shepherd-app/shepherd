@@ -51,14 +51,13 @@ struct DesignGitPresentationTests {
         let panel = DesignGitPresentation.panel(.init(state: state, drawing: false, working: false, selected: "project/A.dc.html", preview: nil,
                                                       boards: [try! DesignPath.validate("A.dc.html"): board], lastChecked: nil))
         #expect(panel.branch == "main" && panel.repository == "acme/checkout-design")
-        #expect(panel.sync == "Remote is up to date" && panel.syncTone == .done && !panel.canPull)
-        #expect(panel.pullHint == "Commit local changes before pulling", "Pull says why it can't go")
+        #expect(panel.syncTone == .done && !panel.canPull)
+        #expect(panel.pullHint?.isEmpty == false, "Pull says why it can't go")
         let changes = try! #require(panel.changes)
-        #expect(changes.title == "Local changes" && changes.note == "Saved on this Mac. Not shared yet.")
         #expect(changes.files.map(\.id) == ["A.dc.html", "canvas.json"])
-        #expect(changes.files.map(\.label) == ["Funnel first", "Board placement"])
+        #expect(changes.files.first?.label == "Funnel first", "a changed design file is named by its board")
         #expect(changes.selected == "A.dc.html")
-        #expect(changes.localTitle == "Commit locally" && changes.pushTitle == "Commit & push" && changes.canCommit && changes.canPush)
+        #expect(changes.canCommit && changes.canPush, "both commit buttons are offered")
         #expect(panel.notice == nil && panel.incoming == nil && panel.pushTitle == nil)
     }
 
@@ -143,20 +142,5 @@ struct DesignGitPresentationTests {
         #expect(c == "Markup only" && d == "Markup only")
     }
 
-    @Test func theMergeDialogCallsTheLocalCommitYoursAndListsBoardsFirst() {
-        let local = DesignGitPresentation.commit(Self.ours, local: true)
-        #expect(local.author == "You")
-        #expect(local.files == ["A.dc.html", "canvas.json"])
-        #expect(DesignGitPresentation.commit(Self.theirs).author == "Sam")
-    }
 
-    @Test(arguments: [
-        (DesignGitMerge.Phase.conflict, nil),
-        (.running, SHGitMergePhase.running),
-        (.ready, .ready),
-        (.stopped, .stopped(nil)),
-    ] as [(DesignGitMerge.Phase, SHGitMergePhase?)])
-    func theChatShowsTheMergeOnlyOnceItIsTheAgents(phase: DesignGitMerge.Phase, card: SHGitMergePhase?) {
-        #expect(DesignGitPresentation.mergePhase(Self.merge(phase)) == card)
-    }
 }

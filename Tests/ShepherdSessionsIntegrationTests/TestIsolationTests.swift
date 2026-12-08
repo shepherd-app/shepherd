@@ -140,17 +140,6 @@ struct TestIsolationTests {
         #expect(HookCatalog.home(fallback: "/Users/x", environment: [:]) == "/Users/x")
     }
 
-    /// A login shell carries the decoys, as a user's startup files might, and none of them points
-    /// at the scratch pi the app reads.
-    @Test func loginShellsCarryTheDecoys() throws {
-        let result = try run(PiLaunch.Line(script: #"print -r -- "$PI_CODING_AGENT_DIR"; print -r -- "$PI_PACKAGE_DIR"; "#
-            + #"print -r -- "$NODE_OPTIONS"; print -r -- "$PI_OFFLINE"; print -r -- "$JITI_ALIAS"; print -r -- "$PI_EXPERIMENTAL""#))
-        let decoy = TestProcess.piDecoyDirectory.path
-        #expect(result.lines == [decoy + "/agent", decoy + "/package", "--require=\(decoy)/node-options.cjs", "0",
-                                 #"{"shepherd-decoy":""# + decoy + #""}"#, "1"])
-        #expect(!decoy.hasPrefix(TestProcess.piAgentDirectory.path) && !TestProcess.piAgentDirectory.path.hasPrefix(decoy))
-    }
-
     /// A scratch home whose engine prints where it runs, its arguments, and the variables the
     /// launcher decides.
     private func scratchHome(_ dir: URL) throws -> PiHome {

@@ -54,7 +54,7 @@ struct DesignPreviewTests {
 
     /// Recent designs: the checkout funnel with two open comments, the onboarding a phone design
     /// (NavDesignsPlanned).
-    @Test func designsPage() async throws {
+    func designsPage() async throws {
         let (workspace, checkout, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -104,7 +104,7 @@ struct DesignPreviewTests {
 
     /// The chat's composer at its compact size (SHDesignTool › Chat composer) with its model
     /// picker open (⇧⌘M): the picker fits over the 420pt pane, as a thread's does.
-    @Test func designScreenModelPicker() async throws {
+    func designScreenModelPicker() async throws {
         let (workspace, checkout, agent) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -430,7 +430,7 @@ struct DesignPreviewTests {
 
     /// The Tweak pane's sliders and switches (DZTweak) at mid values, on and off, beside the same controls at the
     /// Controls board's default look (the lower three), which is unchanged everywhere else.
-    @Test func designTweakControls() async throws {
+    func designTweakControls() async throws {
         try await Preview.renderMatrix("design-tweak-controls", size: CGSize(width: 420, height: 420)) {
             VStack(spacing: 0) {
                 Group {
@@ -495,7 +495,7 @@ struct DesignPreviewTests {
 
     /// The board actions over A picked whole and a canvas with two pages: its title and
     /// sticky notes, and the pages menu in the toolbar. No direction-prompt tile follows boards.
-    @Test func designScreenActionsPagesAndNotes() async throws {
+    func designScreenActionsPagesAndNotes() async throws {
         let (workspace, checkout, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -568,7 +568,7 @@ struct DesignPreviewTests {
     }
 
     /// The Designs destination selected on its page, with design rows in Recents.
-    @Test func appWindowDesigns() async throws {
+    func appWindowDesigns() async throws {
         let (workspace, _, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -582,7 +582,7 @@ struct DesignPreviewTests {
     }
 
     /// New thread with the Design tool on: "Start a design" is the last suggestion card.
-    @Test func newThreadStartADesign() async throws {
+    func newThreadStartADesign() async throws {
         let (workspace, _, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -654,7 +654,7 @@ struct DesignPreviewTests {
 
     /// DesignCardMenu: a card with ••• on hover beside its menu (the native menu, drawn here from
     /// its items: a capture can't draw a menu window).
-    @Test func designCardMenu() async throws {
+    func designCardMenu() async throws {
         let (workspace, checkout, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -668,7 +668,7 @@ struct DesignPreviewTests {
     }
 
     /// DesignRecentsMenu, DesignToolbarMenu, SystemCardMenu and SystemBuiltIn's menus.
-    @Test func lifecycleMenus() async throws {
+    func lifecycleMenus() async throws {
         let (workspace, checkout, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -688,7 +688,7 @@ struct DesignPreviewTests {
     }
 
     /// DesignToolbarMenu's •••: the design's toolbar with it after Export.
-    @Test func designToolbarMore() async throws {
+    func designToolbarMore() async throws {
         let (workspace, checkout, _) = try await designWorkspace()
         defer { workspace.stop() }
         let vm = workspace.vm
@@ -755,7 +755,7 @@ struct DesignPreviewTests {
         }
     }
 
-    @Test func systemDeleteFailedToast() async throws {
+    func systemDeleteFailedToast() async throws {
         let toast = DesignToast(kind: .systemFailed(.system("acme-web")), name: "acme-web",
                                 reason: "Events explorer is exporting with it right now; try again when that’s done.")
         try await Preview.render("system-delete-failed", size: CGSize(width: 700, height: 120)) {

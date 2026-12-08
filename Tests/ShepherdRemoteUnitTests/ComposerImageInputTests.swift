@@ -3,6 +3,7 @@ import UniformTypeIdentifiers
 import Testing
 import ShepherdProtocol
 @testable import ShepherdRemote
+import ShepherdTestKit
 
 /// Paste, drop and the Files picker: images are taken, everything else is refused with a message.
 @Suite("Composer image input")
@@ -76,8 +77,7 @@ struct ComposerImageInputTests {
 
     /// A drop can offer only the file's URL; the file's own type decides.
     @Test func aFileOfferedOnlyByURLIsTypedByTheFile() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("composer-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let directory = try makeScratchDirectory("composer")
         defer { try? FileManager.default.removeItem(at: directory) }
         let photo = directory.appendingPathComponent("IMG_0001.JPG")
         let report = directory.appendingPathComponent("Q3 report.pdf")

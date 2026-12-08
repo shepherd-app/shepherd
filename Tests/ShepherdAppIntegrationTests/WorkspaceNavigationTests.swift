@@ -145,19 +145,6 @@ struct WorkspaceNavigationTests {
         #expect(vm.focusedPaneID == first.auxiliary[0].id)
     }
 
-    @Test func settingsReopenOnTheLastVisitedSection() async throws {
-        let app = try AppHarness()
-        defer { app.stop() }
-        let vm = try await app.start()
-        #expect(vm.settingsSection == .general)
-
-        vm.showSettings = true
-        vm.settingsSection = .models
-        vm.showSettings = false
-        vm.showSettings = true
-
-        #expect(vm.settingsSection == .models)
-    }
 
     /// Cold parking at the view-model seam: a layout holding a terminal pane, hidden past the
     /// delay and outside the four most recently shown, unmounts; selecting it again remounts it

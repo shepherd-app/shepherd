@@ -37,9 +37,9 @@ for shared changes or a wider regression, not by default.
 | --- | --- | --- |
 | Unit | `scripts/check.py <TestTarget> '<affected unit suite>'` | Pure logic: no processes, sockets, windows, git, or sleeps. |
 | Integration | `scripts/check.py <TestTarget> '<affected integration suite>'` | A real `SessionServer` (`ScratchServer`), stub pi, scratch git repos and off-screen windows. Wait with `eventually(...)`, never fixed sleeps. |
-| Previews | `SHEPHERD_PREVIEW_DIR=/tmp/previews scripts/check.py ShepherdPreviewTests '<affected preview>'` | Render affected surfaces and states in light and dark, then inspect the PNGs. Skipped without the variable. |
+| Previews | `SHEPHERD_PREVIEW_DIR=/tmp/previews scripts/check.py ShepherdPreviewTests '<affected preview>'` | Render affected surfaces and states in light and dark, then inspect the PNGs. Skipped without the variable. A suite's render-only surfaces are one `everySurfaceRenders` test: set `SHEPHERD_PREVIEW_ONLY=<surface name>` to render just one. |
 | Extensions | `PI_PACKAGE_DIR=/path/to/pinned/pi/package node --test 'Tests/Extensions/<affected>.test.mjs'` | Bundled extensions against a local fake provider. |
-| Release/docs rules | `python3 -m unittest discover -s Tests/Release -p '<affected test file>'` | Packaging, CI and docs guards; `test_agent_docs.py` covers instruction sizes and doc links. |
+| Release/docs rules | `python3 -m unittest discover -s Tests/Release -p '<affected test file>'` | Packaging, CI and docs guards; `test_doc_links.py` checks that doc links resolve. |
 
 Replace placeholders with the affected suites or files. Full runs (`swift test`, previews enabled
 separately) are for shared changes or broader investigations. See [testing](docs/testing.md#local-validation)
@@ -95,7 +95,7 @@ Fill in the [pull request template](.github/pull_request_template.md). It asks f
 - for a feature that acts on its own, its bounds, where its data goes, what a restart and Stop do
   to it, and the decisions you made unasked ([docs/rules.md](docs/rules.md))
 
-[PR CI](docs/testing.md#ci) targets `master`, not `nightly`. Record local checks before merging to Nightly. Docs alone run no Swift. A push to `nightly` builds and ships without rerunning tests.
+[PR CI](docs/testing.md#ci) runs its fast tier for a pull request into `nightly` and everything for `master`. Record local checks for the integration suites before merging to Nightly. Docs alone run no Swift. A push to `nightly` builds and ships without rerunning tests.
 Investigate failures, including flaky tests; do not weaken assertions to get a green run.
 
 Don't claim checks passed unless you ran them and saw the result.

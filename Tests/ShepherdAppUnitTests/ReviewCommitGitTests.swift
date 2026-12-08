@@ -68,9 +68,6 @@ struct ReviewCommitGitTests {
         #expect(checkout.pushRemote == expected)
     }
 
-    @Test func outputWithoutARootIsNotACheckout() {
-        #expect(ReviewCommitGit.parseCheckout("branch=main\n") == nil)
-    }
 
     @Test(arguments: [
         ("App/iOS/FleetView.swift", true), ("a b/c'd.swift", true), ("/etc/passwd", false),

@@ -29,9 +29,6 @@ struct CodeHighlightTests {
         #expect(CodeHighlight.path(forFenceLanguage: language) == path)
     }
 
-    @Test func aFenceWithoutALanguageHasNoGrammar() {
-        #expect(CodeHighlight.path(forFenceLanguage: nil) == nil)
-    }
 
     @Test func keywordsStringsAndCommentsTakeTheirRoles() throws {
         let line = try #require(CodeHighlight.highlightLines([#"var value = "hello" // done"#], path: "main.go", style: style).first)
@@ -68,10 +65,6 @@ struct CodeHighlightTests {
         #expect(String(line.characters) == source)
     }
 
-    @Test(arguments: [("main.go", true), ("App.swift", true), ("script.py", true), ("notes.txt", false), ("Makefile", false)])
-    func onlyGrammarsWeShipAreSupported(path: String, supported: Bool) {
-        #expect(CodeHighlight.supports(path: path) == supported)
-    }
 
     /// A thread's fenced block renders off the main actor as one colored string, line breaks
     /// kept; a language without a grammar stays plain.

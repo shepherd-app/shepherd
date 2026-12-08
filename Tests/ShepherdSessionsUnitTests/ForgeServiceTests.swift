@@ -432,7 +432,9 @@ struct ForgeServiceTests {
     }
 
     @Test func anOlderPinsFileStillLoads() throws {
-        let url = try makeScratchDirectory("forge").appendingPathComponent("forge-pins.json")
+        let directory = try makeScratchDirectory("forge")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("forge-pins.json")
         try Data(#"{"pins":[{"ref":{"kind":"issue","repo":"acme/payments","number":3}}]}"#.utf8).write(to: url)
         let pins = try ForgeService(pinsURL: url, runner: { _ in ForgeOutput(status: 127) }).loadPins()
         #expect(pins.map(\.title) == [""] && pins.map(\.ref.number) == [3])

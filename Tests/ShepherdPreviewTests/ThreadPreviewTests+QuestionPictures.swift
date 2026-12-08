@@ -12,9 +12,9 @@ import Testing
 /// AskPics and AskPicsCloser on the Mac, light and dark: a question whose options carry pictures, as the host
 /// publishes it (`NativeThreadDialog.pictures`), drawn by the dock from its real presentation.
 ///
-///     SHEPHERD_PREVIEW_DIR=/tmp/previews scripts/check.py ShepherdPreviewTests 'ThreadPreviewTests/questionPictures'
+///     SHEPHERD_PREVIEW_DIR=/tmp/previews SHEPHERD_PREVIEW_ONLY=questionPictures scripts/check.py ShepherdPreviewTests ThreadPreviewTests
 extension ThreadPreviewTests {
-    @Test func questionPicturesPicking() async throws {
+    func questionPicturesPicking() async throws {
         let (prompt, pictures) = QuestionPictureFixtures.prompt()
         try await Preview.render("question-pictures", size: CGSize(width: 1184, height: 420)) {
             // As it opens: the recommended option picked.
@@ -28,7 +28,7 @@ extension ThreadPreviewTests {
     }
 
     /// One option closer: tabs, Open whole board and Back, the large picture, its description.
-    @Test func questionPicturesCloser() async throws {
+    func questionPicturesCloser() async throws {
         let (prompt, pictures) = QuestionPictureFixtures.prompt()
         try await Preview.render("question-pictures-closer", size: CGSize(width: 1184, height: 720)) {
             QuestionDock(prompt: prompt, enabled: true, hidden: false, focused: false, picks: NativeQuestionPicks(picked: 2), looking: 2,
@@ -43,7 +43,7 @@ extension ThreadPreviewTests {
     }
 
     /// A picture taller than the closer's box is fitted in it (narrower, no bands); the cards still fill theirs.
-    @Test func questionPicturesCloserTall() async throws {
+    func questionPicturesCloserTall() async throws {
         let (prompt, pictures) = QuestionPictureFixtures.prompt(size: CGSize(width: 300, height: 480))
         try await Preview.render("question-pictures-closer-tall", size: CGSize(width: 1184, height: 720)) {
             QuestionDock(prompt: prompt, enabled: true, hidden: false, focused: false, picks: NativeQuestionPicks(picked: 1), looking: 1,
@@ -57,7 +57,7 @@ extension ThreadPreviewTests {
 
     /// Edge states: pictures still being drawn and one that couldn't be (the recommended one picked as it opens), and five
     /// options that scroll.
-    @Test func questionPicturesStates() async throws {
+    func questionPicturesStates() async throws {
         let (drawing, drawingPictures) = QuestionPictureFixtures.prompt(drawn: [1], failed: [3])
         let (many, manyPictures) = QuestionPictureFixtures.prompt(count: 5)
         try await Preview.render("question-pictures-states", size: CGSize(width: 1184, height: 820)) {

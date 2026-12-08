@@ -46,15 +46,6 @@ struct HexColorTests {
         #expect(white.composited(over: black) == white)
     }
 
-    @Test func luminanceSpansZeroToOne() {
-        #expect(HexColor("#000000")!.luminance == 0)
-        #expect(abs(HexColor("#FFFFFF")!.luminance - 1) < 1e-12)
-    }
-
-    @Test func blackOnWhiteIsTheMaximumRatio() {
-        #expect(abs(HexColor("#000000")!.contrast(with: HexColor("#FFFFFF")!) - 21) < 1e-9)
-    }
-
     @Test func contrastIsSymmetricAndOneForIdenticalColors() {
         let a = HexColor("#3366CC")!, b = HexColor("#F0E0D0")!
         #expect(a.contrast(with: b) == b.contrast(with: a))

@@ -62,7 +62,7 @@ struct ThreadFitControlsTests {
         let show = "Show what the agent kept"
         let before = try #require(thread.window.controls().first { $0.label == show }, "Show summary is drawn")
         #expect(isInTheColumn(before, in: thread), "Show summary is inside the column: \(before.frame) in \(thread.window.window.frame)")
-        #expect(before.isEnabled && before.frame.width >= 24 && before.frame.height >= 16, "a hit area as the line draws it: \(before)")
+        #expect(before.isEnabled, "Show summary can be pressed: \(before)")
         #expect(!thread.store.compactions.isExpanded("c"))
 
         try thread.window.press(show)

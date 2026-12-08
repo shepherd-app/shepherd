@@ -21,7 +21,7 @@ struct FleetSnapshotPreviewTests {
     }
 
     /// The card as FleetStates draws it, and its other states: nothing to send (warm), and above the warning size.
-    @Test func sendingCard() async throws {
+    func sendingCard() async throws {
         let cards = [Self.record(), Self.record("Regenerate API client", bytes: 0, sent: 0, files: 1),
                      Self.record("Rebuild the search index", bytes: 1_400_000_000, sent: 410_000_000, files: 12, warning: true)]
             .map { FleetDispatchPresentation.card($0, among: [$0], in: FleetDispatchPreviewTests.context) }
@@ -32,7 +32,7 @@ struct FleetSnapshotPreviewTests {
     }
 
     /// The thread that sent the work, while its dispatch's snapshot is on its way: the card sits where its `fleet_dispatch` call is.
-    @Test func theParentThreadWhileTheSnapshotIsSending() async throws {
+    func theParentThreadWhileTheSnapshotIsSending() async throws {
         let id = try #require(FleetDispatchID.forToolCall(FleetDispatchPreviewTests.toolCall, agent: FleetDispatchPreviewTests.sender))
         let fixture = ThreadFixture(FleetDispatchPreviewTests.parentSnapshot(done: false))
         defer { fixture.store.stop() }
@@ -46,7 +46,7 @@ struct FleetSnapshotPreviewTests {
     }
 
     /// The Fleet page while one dispatch is sending: its card is the page's first, under the placement card.
-    @Test func theFleetPageWhileADispatchIsSending() async throws {
+    func theFleetPageWhileADispatchIsSending() async throws {
         var snapshot = FleetPagePreviewTests.snapshot
         var sending = Self.record()
         sending.reasonCodes = [FleetPlacementReason(.localIneligible, skip: "cpu"), FleetPlacementReason(.mostRoom)]
@@ -58,7 +58,7 @@ struct FleetSnapshotPreviewTests {
     }
 
     /// Settings ▸ Fleet with its Code group, and the Ignored files sheet with a space's lists.
-    @Test func settingsCode() async throws {
+    func settingsCode() async throws {
         let model = FleetPreviewTests.model(peers: FleetPreviewTests.peers)
         let spaces = [FleetExcludeSpace(id: SpaceID(rawValue: "acme-web"), name: "acme-web", excludes: FleetSnapshotExcludes(excluded: ["packages/web/dist", "secrets.local"], included: [".build"])),
                       FleetExcludeSpace(id: SpaceID(rawValue: "payments-api"), name: "payments-api", excludes: FleetSnapshotExcludes())]

@@ -1,0 +1,36 @@
+name: Pinned pi package
+description: >
+  Installs the pinned pi package with its shipping patches, for the extension tests. Exports its
+  folder as PI_PACKAGE_DIR for later steps. Needs a checkout.
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '24'
+    - name: Cache the pinned pi package
+      id: pi
+      uses: actions/cache@v4
+      with:
+        path: ${{ runner.temp }}/pi-tests
+        key: pi-tests-nested-${{ hashFiles('scripts/pi-engine-pin.json') }}
+    - name: Install the pinned modular pi package
+      if: steps.pi.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        package=$(python3 -c 'import json; p=json.load(open("scripts/pi-engine-pin.json"))["pi"]; print(p["name"]+"@"+p["version"])')
+        # Nested, as the staged engine lays pi out: the shipping patches name pi's dependencies under pi's own
+        # node_modules, which npm's default hoisting leaves empty.
+        npm install --prefix "$RUNNER_TEMP/pi-tests" --install-strategy=nested --ignore-scripts --no-audit --no-fund "$package"
+    # The fixtures run pi offline (PI_OFFLINE=1), so its grep tool can't download ripgrep and needs it on PATH,
+    # as it is on a Mac. The Ubuntu image doesn't ship it.
+    - name: Install ripgrep for pi's grep tool
+      shell: bash
+      run: command -v rg || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
+    - name: Apply and verify shipping engine patches
+      shell: bash
+      run: |
+        dir="$RUNNER_TEMP/pi-tests/node_modules/@earendil-works/pi-coding-agent"
+        python3 scripts/pi_engine.py patch-package "$dir"
+        echo "PI_PACKAGE_DIR=$dir" >> "$GITHUB_ENV"

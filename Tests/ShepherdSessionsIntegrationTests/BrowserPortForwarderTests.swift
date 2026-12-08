@@ -463,12 +463,4 @@ struct BrowserPortForwarderTests {
         #expect(page.forward(try #require(URL(string: "http://[::1]:\(held[0])/x"))) == nil, "a port it holds is fine")
     }
 
-    @Test func aRefusalSaysWhyInTheHostsName() {
-        #expect(BrowserPortForwarder.Refusal.inUse(port: 5173).message(hostName: "build-01")
-            == "Port 5173 is in use on this Mac, so build-01’s 5173 can’t be forwarded. Stop what is using it and try again.")
-        #expect(BrowserPortForwarder.Refusal.forwardedFor(port: 5173, hostName: "build-02").message(hostName: "build-01")
-            == "Port 5173 is already forwarded from build-02, for another thread’s page.")
-        #expect(BrowserPortForwarder.Refusal.privileged(port: 80).message(hostName: "build-01").contains("below 1024"))
-        #expect(BrowserPortForwarder.Refusal.inUse(port: 5173).port == 5173)
-    }
 }

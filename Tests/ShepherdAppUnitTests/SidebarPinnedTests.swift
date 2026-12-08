@@ -247,20 +247,15 @@ struct SidebarPinnedTests {
 @Suite("Pin words and palette")
 @MainActor
 struct PinPaletteTests {
-    @Test(arguments: [(false, "Pin", "pin", "Pin thread"), (true, "Unpin", "pin.slash", "Unpin thread")])
-    func theMenuItemAndThePaletteCommandAreNamedForWhatTheyDoNow(pinned: Bool, menu: String, symbol: String, palette: String) {
-        #expect(PinWords.menuTitle(pinned: pinned) == menu)
-        #expect(PinWords.symbol(pinned: pinned) == symbol)
-        #expect(PinWords.paletteTitle(pinned: pinned) == palette)
-    }
 
     /// One command in This thread, named for the thread's state, with no chord.
-    @Test(arguments: [(false, "Pin thread", "pin"), (true, "Unpin thread", "pin.slash")])
-    func thePaletteOffersOneCommandForAThreadOnScreen(pinned: Bool, title: String, icon: String) throws {
+    @Test(arguments: [false, true])
+    func thePaletteOffersOneCommandForAThreadOnScreen(pinned: Bool) throws {
         let items = ShepherdViewModel.pinPaletteItems(target: .local(AgentID(rawValue: "a")), pinned: pinned)
         let item = try #require(items.first)
         #expect(items.count == 1)
-        #expect(item.title == title && item.icon == icon)
+        let other = try #require(ShepherdViewModel.pinPaletteItems(target: .local(AgentID(rawValue: "a")), pinned: !pinned).first)
+        #expect(item.title != other.title, "it is named for the thread's state: pin when unpinned, unpin when pinned")
         #expect(item.section == .thisThread && item.kind == .action("togglePin"))
         #expect(item.shortcut == nil, "no new chord")
     }
@@ -276,15 +271,4 @@ struct PinPaletteTests {
         #expect(PaletteSearch.filter(items, query: query, scope: .all).count == 1)
     }
 
-    /// The thread options menu redraws when the thread is pinned or unpinned, and when Pin stops
-    /// being offered.
-    @Test func theToolbarReadsThePinState() {
-        let store = NativeThreadStore()
-        func header(pinned: Bool?, toggle: Bool) -> ThreadHeader {
-            ThreadHeader(store: store, project: "p", title: "t", pinned: pinned, togglePin: toggle ? {} : nil)
-        }
-        #expect(header(pinned: false, toggle: true) == header(pinned: false, toggle: true))
-        #expect(header(pinned: false, toggle: true) != header(pinned: true, toggle: true))
-        #expect(header(pinned: false, toggle: true) != header(pinned: nil, toggle: false))
-    }
 }

@@ -47,15 +47,6 @@ enum ProjectsSamples {
 
 @Suite("Project settings protocol")
 struct ProjectsProtocolTests {
-    @Test(arguments: ProjectsSamples.wireRequests)
-    func eachRequestRoundTrips(_ request: RemoteRequest) throws {
-        #expect(try Wire.roundTrip(request) == request)
-    }
-
-    @Test(arguments: ProjectsSamples.wireReplies)
-    func eachResultRoundTrips(_ reply: RemoteReply) throws {
-        #expect(try Wire.roundTrip(reply) == reply)
-    }
 
     /// An older host's context has no inheritance fields, and a list without one of its keys turns nothing off.
     @Test func inheritanceFieldsDecodeEmptyFromOlderPeers() throws {

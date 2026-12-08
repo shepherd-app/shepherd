@@ -158,6 +158,50 @@
     {
       "fields": {
         "followed": "yes",
+        "hostProcess.afterNotice": "day",
+        "hostProcess.before": "week",
+        "stored": "\"day\"",
+        "storedKeysChanged": "shepherd.capture.keepVideo",
+        "write": "day"
+      },
+      "step": "direct.shepherd.capture.keepVideo"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "fr-FR",
+        "hostProcess.before": "nil",
+        "stored": "\"fr-FR\"",
+        "storedKeysChanged": "shepherd.capture.language",
+        "write": "fr-FR"
+      },
+      "step": "direct.shepherd.capture.language"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "acme-microphone",
+        "hostProcess.before": "nil",
+        "stored": "\"acme-microphone\"",
+        "storedKeysChanged": "shepherd.capture.microphone",
+        "write": "acme-microphone"
+      },
+      "step": "direct.shepherd.capture.microphone"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "lastSent",
+        "hostProcess.before": "current",
+        "stored": "\"lastSent\"",
+        "storedKeysChanged": "shepherd.capture.sendTo",
+        "write": "lastSent"
+      },
+      "step": "direct.shepherd.capture.sendTo"
+    },
+    {
+      "fields": {
+        "followed": "yes",
         "hostProcess.afterNotice": "{\"removeSpace\":\"remove\"}",
         "hostProcess.before": "{}",
         "stored": "{\"removeSpace\":\"remove\"}",
@@ -235,6 +279,17 @@
         "write": "true"
       },
       "step": "direct.shepherd.experiments.projects"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "true",
+        "hostProcess.before": "false",
+        "stored": "true",
+        "storedKeysChanged": "shepherd.experiments.screenCapture",
+        "write": "true"
+      },
+      "step": "direct.shepherd.experiments.screenCapture"
     },
     {
       "fields": {
@@ -627,7 +682,7 @@
       "fields": {
         "followed": "yes",
         "hostProcess.afterNotice": "Menlo",
-        "hostProcess.before": "sentinel-53",
+        "hostProcess.before": "sentinel-58",
         "stored": "\"Menlo\"",
         "storedKeysChanged": "shepherd.terminal.fontFamily",
         "write": "Menlo"
@@ -1650,6 +1705,14 @@
     {
       "fields": {
         "accepted": "yes",
+        "unit": "setting:host.designToolEnabled",
+        "value": "true"
+      },
+      "step": "sync.host.designToolEnabled"
+    },
+    {
+      "fields": {
+        "accepted": "yes",
         "reply.settings.fleetWeights": "{\"fleet.weight.00000000-0000-4000-8000-0000000000A1\":\"prefer\",\"fleet.weight.00000000-0000-4000-8000-0000000000B2\":\"lessOften\"}",
         "stored.shepherd.fleet.weights": "{\"fleet.weight.00000000-0000-4000-8000-0000000000A1\":\"prefer\",\"fleet.weight.00000000-0000-4000-8000-0000000000B2\":\"lessOften\"}",
         "unit": "setting:fleet.weight.00000000-0000-4000-8000-0000000000B2",
@@ -1718,6 +1781,10 @@
         "shepherd.agent.threadsStartThreads": "{\"a\":\"followed\",\"aHostReplyFields\":[\"threadsStartThreads\"],\"b\":[\"threadsStartThreads\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"threadsStartThreads\"]}",
         "shepherd.agent.trimToolOutput": "{\"a\":\"followed\",\"aHostReplyFields\":[\"bundledExtensions[context].on\"],\"b\":[\"bundledExtension.context\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"bundledExtensions[context].on\"]}",
         "shepherd.agent.visionModel": "{\"a\":\"followed\",\"aHostReplyFields\":[\"visionModel\"],\"b\":[\"visionModel\"],\"c\":[\"host.visionModel\"],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"visionModel\"]}",
+        "shepherd.capture.keepVideo": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
+        "shepherd.capture.language": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
+        "shepherd.capture.microphone": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
+        "shepherd.capture.sendTo": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.confirmations.skipped": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.designs.implementOpensThread": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.diagnostics.enabled": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
@@ -1725,6 +1792,7 @@
         "shepherd.experiments.designTool": "{\"a\":\"followed\",\"aHostReplyFields\":[\"designToolEnabled\"],\"b\":[\"designToolEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"designToolEnabled\"]}",
         "shepherd.experiments.goals": "{\"a\":\"followed\",\"aHostReplyFields\":[\"goalsEnabled\"],\"b\":[\"goalsEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"goalsEnabled\"]}",
         "shepherd.experiments.projects": "{\"a\":\"followed\",\"aHostReplyFields\":[\"projectsEnabled\"],\"b\":[\"projectsEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"projectsEnabled\"]}",
+        "shepherd.experiments.screenCapture": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.files.editor": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.files.editorsByType": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.files.markdownPreview": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",

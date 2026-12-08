@@ -62,13 +62,6 @@ struct QuitConfirmationTests {
         #expect(QuitPolicy.isPowerOff(quitReason: nil, senderBundleID: sender, workspacePoweringOff: announced) == poweringOff)
     }
 
-    @Test func oneWorkingAgentIsNamedInTheSingular() throws {
-        let prompt = try #require(QuitPrompt(agents: Self.agents([.idle, .working])))
-        #expect(prompt.title == "Quit and stop the working agent?")
-        #expect(prompt.subtitle == "1 agent is still working. Its conversation stays on disk and reopens on next launch.")
-        #expect(prompt.rows.map(\.name) == ["agent 2"])
-        #expect(prompt.more == nil)
-    }
 
     /// Five agents are listed; the rest are counted. An agent waiting on an answer reads as the
     /// sidebar reads it.

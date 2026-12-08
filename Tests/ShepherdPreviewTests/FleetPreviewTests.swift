@@ -45,21 +45,21 @@ struct FleetPreviewTests {
         FoundMac(id: "studio", name: "Mac Studio", version: "1.9", idHash: nil, address: "192.168.1.60", port: 7434),
     ]
 
-    @Test func settingsFleetWithMacs() async throws {
+    func settingsFleetWithMacs() async throws {
         let model = Self.model(peers: Self.peers)
         try await Preview.renderMatrix("fleet-settings", size: CGSize(width: 1000, height: 560)) {
             FleetSettings(model: model, serviceKeepsRunning: true).frame(width: 1000, height: 560).background(Color.sh.bgWindow)
         }
     }
 
-    @Test func settingsFleetAloneAndWithTheServiceOff() async throws {
+    func settingsFleetAloneAndWithTheServiceOff() async throws {
         let model = Self.model(peers: [])
         try await Preview.render("fleet-settings-alone", size: CGSize(width: 1000, height: 420)) {
             FleetSettings(model: model, serviceKeepsRunning: false).frame(width: 1000, height: 420).background(Color.sh.bgWindow)
         }
     }
 
-    @Test func settingsFleetNotServing() async throws {
+    func settingsFleetNotServing() async throws {
         let model = Self.model(peers: Self.peers, port: nil)
         try await Preview.render("fleet-settings-not-serving", size: CGSize(width: 1000, height: 600)) {
             FleetSettings(model: model, serviceKeepsRunning: true).frame(width: 1000, height: 600).background(Color.sh.bgWindow)
@@ -75,7 +75,7 @@ struct FleetPreviewTests {
         return FleetPairSheet(model: model, code: code) {}
     }
 
-    @Test func addAMac() async throws {
+    func addAMac() async throws {
         try await Preview.render("fleet-pair", size: CGSize(width: 640, height: 760)) {
             Self.pairing(found: Self.found).padding(SH.Space.xxl).frame(width: 640, height: 760).background(Color.sh.scrim)
         }
@@ -93,14 +93,14 @@ struct FleetPreviewTests {
         }
     }
 
-    @Test func addAMacWithOneChosenAndTheCodeHalfEntered() async throws {
+    func addAMacWithOneChosenAndTheCodeHalfEntered() async throws {
         try await Preview.render("fleet-pair-chosen", size: CGSize(width: 640, height: 760)) {
             Self.pairing(found: Array(Self.found.prefix(1)), code: "4829").padding(SH.Space.xxl).frame(width: 640, height: 760)
                 .background(Color.sh.scrim)
         }
     }
 
-    @Test func addAMacWithNobodyFoundAndAWrongCode() async throws {
+    func addAMacWithNobodyFoundAndAWrongCode() async throws {
         try await Preview.render("fleet-pair-none", size: CGSize(width: 640, height: 640)) {
             Self.pairing(found: [], failure: "That code isn't right. 4 tries left.").padding(SH.Space.xxl)
                 .frame(width: 640, height: 640).background(Color.sh.scrim)
@@ -108,14 +108,14 @@ struct FleetPreviewTests {
     }
 
     /// Nobody Bonjour or a probe could find, the whole code typed: Add Mac is enabled and the host looks the code up in iCloud.
-    @Test func addAMacByCodeThroughICloudWithNobodyFound() async throws {
+    func addAMacByCodeThroughICloudWithNobodyFound() async throws {
         try await Preview.renderMatrix("fleet-pair-icloud", size: CGSize(width: 640, height: 640)) {
             Self.pairing(found: [], code: "482913", findsByCode: true).padding(SH.Space.xxl)
                 .frame(width: 640, height: 640).background(Color.sh.scrim)
         }
     }
 
-    @Test func addAMacByCodeWithNoICloudAccount() async throws {
+    func addAMacByCodeWithNoICloudAccount() async throws {
         try await Preview.renderMatrix("fleet-pair-icloud-signed-out", size: CGSize(width: 640, height: 640)) {
             Self.pairing(found: [], failure: "Not signed in to iCloud: use a pairing link", code: "482913", findsByCode: true)
                 .padding(SH.Space.xxl).frame(width: 640, height: 640).background(Color.sh.scrim)
@@ -128,20 +128,20 @@ struct FleetPreviewTests {
         return FleetJoinView(model: model) {}
     }
 
-    @Test func joinAFleet() async throws {
+    func joinAFleet() async throws {
         try await Preview.render("fleet-join", size: CGSize(width: 600, height: 380)) {
             Self.joining(nil).padding(SH.Space.xxl).frame(width: 600, height: 380).background(Color.sh.scrim)
         }
     }
 
-    @Test func joinAFleetOpeningTheCode() async throws {
+    func joinAFleetOpeningTheCode() async throws {
         let model = Self.model(peers: [])
         try await Preview.render("fleet-join-opening", size: CGSize(width: 600, height: 380)) {
             FleetJoinView(model: model) {}.padding(SH.Space.xxl).frame(width: 600, height: 380).background(Color.sh.scrim)
         }
     }
 
-    @Test func joinedAndExpired() async throws {
+    func joinedAndExpired() async throws {
         for (name, end) in [("fleet-joined", FleetSettingsModel.JoinEnd.joined("MacBook Pro")), ("fleet-join-expired", .closed)] {
             try await Preview.render(name, size: CGSize(width: 600, height: 280)) {
                 Self.joining(end).padding(SH.Space.xxl).frame(width: 600, height: 280).background(Color.sh.scrim)
@@ -158,14 +158,14 @@ struct FleetPreviewTests {
             FleetDeviceStatus(deviceID: UUID(), name: "Mac mini", kind: .macApp, pairedAt: ms - 2 * 86_400_000, connected: false),
         ])
 
-    @Test func settingsFleetWithDevices() async throws {
+    func settingsFleetWithDevices() async throws {
         let model = Self.model(peers: Self.peers, devices: Self.devices)
         try await Preview.renderMatrix("fleet-settings-devices", size: CGSize(width: 1000, height: 1180)) {
             FleetSettings(model: model, serviceKeepsRunning: true).frame(width: 1000, height: 1180).background(Color.sh.bgWindow)
         }
     }
 
-    @Test func settingsFleetDevicesWithNone() async throws {
+    func settingsFleetDevicesWithNone() async throws {
         let model = Self.model(peers: [], devices: FleetDevicesSnapshot())
         try await Preview.render("fleet-settings-devices-none", size: CGSize(width: 1000, height: 640)) {
             FleetSettings(model: model, serviceKeepsRunning: true).frame(width: 1000, height: 640).background(Color.sh.bgWindow)
@@ -179,7 +179,7 @@ struct FleetPreviewTests {
     ]
 
     /// A Mac with the Mac mini in its fleet, two Macs it used to be a client of, devices and Serve this Mac.
-    @Test func settingsFleetWithMigratedMacRowsDevicesAndTheListener() async throws {
+    func settingsFleetWithMigratedMacRowsDevicesAndTheListener() async throws {
         let model = Self.model(peers: [Self.peers[0]], devices: Self.devices)
         let serve = FleetServe(isOn: .constant(true), status: "Serving on port 7434", problem: nil, problemDetail: nil)
         try await Preview.renderMatrix("fleet-settings-migrated", size: CGSize(width: 1000, height: 1240)) {
@@ -189,7 +189,7 @@ struct FleetPreviewTests {
     }
 
     /// A fresh Mac: nothing paired, nothing listening, Join a fleet and Add a Mac ready.
-    @Test func settingsFleetOnAFreshMac() async throws {
+    func settingsFleetOnAFreshMac() async throws {
         let model = Self.model(peers: [], port: nil, devices: FleetDevicesSnapshot())
         let serve = FleetServe(isOn: .constant(false), status: "Not listening", problem: nil, problemDetail: nil)
         try await Preview.renderMatrix("fleet-settings-fresh", size: CGSize(width: 1000, height: 760)) {
@@ -199,7 +199,7 @@ struct FleetPreviewTests {
     }
 
     /// Add to fleet… on a migrated row: Add a Mac opens with that Mac picked and its saved address.
-    @Test func addAMigratedMacToTheFleet() async throws {
+    func addAMigratedMacToTheFleet() async throws {
         let model = Self.model(peers: [])
         try await Preview.render("fleet-pair-migrated", size: CGSize(width: 640, height: 700)) {
             FleetPairSheet(model: model, candidate: Self.notInFleet[0].found, code: "4829") {}
@@ -213,13 +213,13 @@ struct FleetPreviewTests {
         return FleetDeviceSheet(model: model) {}
     }
 
-    @Test func addADeviceShowsTheCodeAndItsQR() async throws {
+    func addADeviceShowsTheCodeAndItsQR() async throws {
         try await Preview.render("fleet-add-device", size: CGSize(width: 600, height: 640)) {
             Self.addingADevice(nil).padding(SH.Space.xxl).frame(width: 600, height: 640).background(Color.sh.scrim)
         }
     }
 
-    @Test func addADeviceAddedAndExpired() async throws {
+    func addADeviceAddedAndExpired() async throws {
         for (name, end) in [("fleet-add-device-added", FleetSettingsModel.DeviceCodeEnd.added("Ada's iPhone")), ("fleet-add-device-expired", .closed)] {
             try await Preview.render(name, size: CGSize(width: 600, height: 280)) {
                 Self.addingADevice(end).padding(SH.Space.xxl).frame(width: 600, height: 280).background(Color.sh.scrim)

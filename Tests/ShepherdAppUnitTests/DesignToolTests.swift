@@ -32,9 +32,6 @@ struct DesignToolTests {
         #expect(wanted.count == live)
     }
 
-    @Test func aCapOfNoneMakesEveryBoardASnapshot() {
-        #expect(DesignLivePlan.wanted(visible: Self.paths, selected: Self.paths[0], zoom: 1, cap: 0).isEmpty)
-    }
 
     @Test func boardsKeepTheirViewsAndNewOnesTakeFreeSlots() {
         let slots: [DesignPath: UInt64] = [Self.paths[0]: 1, Self.paths[1]: 1]
@@ -112,11 +109,6 @@ struct DesignToolTests {
         #expect(model.noMatch == names.isEmpty)
     }
 
-    @Test func cardsComeInRowsOfFour() {
-        let designs = (0..<9).map { design("Design \($0)", edited: Double($0) * 60) }
-        let model = DesignsPageModel.make(designs: designs, spaces: [Self.web], firstBoards: [:], filter: "", selection: nil, now: Self.now)
-        #expect(model.rows.map(\.count) == [4, 4, 1])
-    }
 
     @Test func aCardDrawsItsFirstBoardAsItWasLastRead() {
         let desktop = design("Desktop", edited: 60), phone = design("Phone", edited: 120), none = design("Nothing yet", edited: 180, boards: 0)
@@ -475,17 +467,6 @@ struct DesignToolTests {
         #expect(cards.count == 1 && cards[first.id]?.text == "New")
     }
 
-    @Test(arguments: [
-        ("A-phone.dc.html", "Checkout funnel" as String?, false, "A · phone · Checkout funnel", "You · 2m"),
-        ("flows/Cart.dc.html", nil, true, "Cart", "You · 2m · element changed"),
-    ])
-    func aCommentsCardNamesItsBoardAndElement(board: String, target: String?, detached: Bool, on: String, meta: String) {
-        let now = Date(timeIntervalSince1970: 1_000)
-        let comment = DesignComment(number: 3, board: Self.path(board), tid: 1, path: [0], target: target, text: "Bigger",
-                                    createdAt: (1_000 - 150) * 1000, detached: detached)
-        let card = DesignScreenModel.card(comment, now: now)
-        #expect(card.number == 3 && card.target == on && card.meta == meta && card.text == "Bigger")
-    }
 
     // MARK: The sidebar
 

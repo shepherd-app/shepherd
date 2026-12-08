@@ -15,6 +15,24 @@ enum Preview {
     /// The live use case needs the user's real `pi`; the fixture previews put a stub first on
     /// PATH, so the two never run in one process.
     static let liveModel = ProcessInfo.processInfo.environment["SHEPHERD_LIVE_MODEL"]?.isEmpty == false
+    /// `SHEPHERD_PREVIEW_ONLY=a,b` limits a family's `everySurfaceRenders` to the surfaces whose name contains one of the
+    /// words, so one surface can still be rendered alone; unset, every surface renders.
+    static let only = ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_ONLY"].map {
+        $0.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces).lowercased() }.filter { !$0.isEmpty }
+    } ?? []
+
+    /// `SHEPHERD_PREVIEW_LARGER_TEXT=1` adds the larger-text pass (text scale 1.3 and up). The daily CI run sets it,
+    /// and `scripts/check.py --larger-text` does locally; every other run renders text scale 1 only, light and dark.
+    static let largerText = ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_LARGER_TEXT"] == "1"
+
+    /// The text scales of `scales` this run renders: all of them in the larger-text pass, otherwise scale 1 alone.
+    static func textScales(_ scales: [CGFloat]) -> [CGFloat] {
+        largerText ? scales : scales.filter { $0 == 1 }
+    }
+
+    static func selects(_ surface: String) -> Bool {
+        only.isEmpty || only.contains { surface.lowercased().contains($0) }
+    }
 
     /// Renders `content` in light and then dark, each in its own off-screen window (borderless,
     /// ordered to the back, never key), once `ready` holds, and writes both PNGs. `scrollers`
@@ -103,7 +121,8 @@ enum Preview {
     /// `<surface>-<light|dark>.png` as `render` does; another scale writes
     /// `<surface>-x<scale>-<light|dark>.png`. The Mac's largest Text size setting is 1.3, the scale a design review
     /// asks for (iOS Dynamic Type goes further; pass a larger scale to stress one control). The scale is put back
-    /// when the renders are done. Pass what `render` takes, with `ready` running at each scale.
+    /// when the renders are done. Pass what `render` takes, with `ready` running at each scale. Scales other than 1
+    /// render only in the larger-text pass (`largerText`).
     @MainActor
     static func renderMatrix<V: View>(
         _ surface: String,
@@ -115,7 +134,7 @@ enum Preview {
         let store = ThemeStore.shared
         let original = store.textScale
         defer { store.textScale = original }
-        for scale in scales {
+        for scale in textScales(scales) {
             store.textScale = scale
             let name = scale == 1 ? surface : "\(surface)-x\(String(format: "%g", Double(scale)))"
             try await render(name, size: size, ready: ready, content)

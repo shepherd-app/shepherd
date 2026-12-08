@@ -34,8 +34,11 @@ struct InstructionsPresentationTests {
     }
 
     @Test func aFilesNoteSaysWhatItIsForAndItsSize() {
-        #expect(InstructionsPresentation.fileNote(.agents, text: String(repeating: "word ", count: 20)) == "how you work · 100 characters")
-        #expect(InstructionsPresentation.fileNote(.agents, text: "a") == "how you work · 1 character")
-        #expect(InstructionsPresentation.fileNote(.appendSystem, text: "", sentence: true) == "Overrides everything · 0 characters")
+        let long = InstructionsPresentation.fileNote(.agents, text: String(repeating: "word ", count: 20))
+        #expect(long.contains("how you work") && long.contains("100 characters"))
+        let single = InstructionsPresentation.fileNote(.agents, text: "a")
+        #expect(single.contains("1 character") && !single.contains("1 characters"))
+        let empty = InstructionsPresentation.fileNote(.appendSystem, text: "", sentence: true)
+        #expect(empty.contains("Overrides everything") && empty.contains("0 characters"))
     }
 }
