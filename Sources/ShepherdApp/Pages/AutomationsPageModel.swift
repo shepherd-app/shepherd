@@ -39,8 +39,75 @@ struct AutomationsPageRow: Identifiable, Equatable {
     var canEdit: Bool
     /// Why Edit and Delete are off, when they are ("Host offline", a Project's automation).
     var disabledReason: String?
+    /// The Loops list's columns, while Settings ▸ Experiments ▸ Loops is on.
+    var loop: LoopListColumns?
 
     var id: AutomationKey { key }
+}
+
+/// A row's Goal, Now, Trigger and Last columns in the Loops list (LoopsList).
+struct LoopListColumns: Equatable {
+    /// A Goal loop's own; a Run loop's runs a thread per event.
+    var isGoal: Bool
+    /// "p95 under 300 ms", "One thread per event".
+    var goal: String
+    /// "412" and "ms"; nil without a metric or a reading.
+    var now: String?
+    var nowUnit: String?
+    /// "Weekdays at 09:00, or a slip", and its glyph.
+    var trigger: String
+    var triggerGlyph: String
+    /// A Goal loop's Last ("Pick waits on you, 2h"); a Run loop shows its last run instead.
+    var last: String?
+    var lastTone: LoopTone = .normal
+}
+
+/// The selected Goal loop beside the Loops list (LoopsList's card): its metric and chart, its
+/// newest cycle's steps, its last lesson, and Pick an option, Run now and Pause.
+struct LoopCardModel: Equatable {
+    struct Step: Equatable, Identifiable {
+        var title: String
+        var word: String
+        var took: String?
+        var attention: Bool
+        var later: Bool
+        var id: String { title }
+    }
+
+    var key: AutomationKey
+    var name: String
+    /// "Goal loop · cycle 7 · Auto across the Fleet".
+    var summary: String
+    var value: String?
+    var unit: String?
+    /// "target 300 · lower is better".
+    var target: String?
+    var points: [LoopChartPoint] = []
+    var targetValue: Double?
+    var marks: [LoopChartMark] = []
+    /// "Cycle 7, started 09:00 on schedule".
+    var cycleTitle: String?
+    var steps: [Step] = []
+    var lesson: String?
+    var problem: String?
+    var canPick: Bool
+    var canRun: Bool
+    /// The trigger is paused (Resume), else watching (Pause); nil where it can't be told.
+    var paused: Bool?
+    var canEdit: Bool
+}
+
+/// The digest strip at the top of the Loops list.
+struct LoopDigestModel: Equatable {
+    var subtitle: String
+    var items: [LoopDigestItem]
+}
+
+/// What the Loops list reads besides the automations: each Goal loop as its host last sent it,
+/// and This Mac's digest.
+struct LoopsPageInput: Equatable {
+    var records: [AutomationKey: LoopRecord] = [:]
+    var digest: LoopDigest?
 }
 
 /// One run in the detail's history.
@@ -136,6 +203,14 @@ struct AutomationsPageModel: Equatable {
     var hasTriggers = false
     /// Each connected host that serves triggers and has a triggered automation, with its own Pause all.
     var hostPauses: [AutomationsPageHostPause] = []
+    /// Settings ▸ Experiments ▸ Loops: the page is the Loops list, Goals over Runs.
+    var loops = false
+    var digest: LoopDigestModel?
+    /// The selected row when it is a Goal loop: its card stands in for `detail`.
+    var loopCard: LoopCardModel?
+
+    var goalRows: [AutomationsPageRow] { rows.filter { $0.loop?.isGoal == true } }
+    var runRows: [AutomationsPageRow] { rows.filter { $0.loop?.isGoal != true } }
 
     /// The header's menu title once hosts have their own Pause all: what is paused, else the action.
     var pauseMenuTitle: String {
@@ -157,7 +232,7 @@ struct AutomationsPageModel: Equatable {
     /// word the dates (tests fix them).
     static func make(hosts: [AutomationHost], runs: [AutomationKey: [AutomationRun]], selection: AutomationKey?,
                      filter: String, pending: Set<AutomationKey> = [], triggers: [AutomationKey: AutomationTriggerStatus] = [:],
-                     allPaused: Bool = false, runProblems: [AutomationKey: String] = [:], now: Date = Date(),
+                     allPaused: Bool = false, runProblems: [AutomationKey: String] = [:], loops: LoopsPageInput? = nil, now: Date = Date(),
                      timeZone: TimeZone = .current, locale: Locale = .current) -> AutomationsPageModel {
         let shared = AutomationsModel(hosts: hosts, runs: runs)
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -198,9 +273,11 @@ struct AutomationsPageModel: Equatable {
             return page
         }
         if shared.rows.isEmpty {
-            model.emptyText = "No automations yet. An automation saves a prompt that starts a thread on a host, by hand or whenever Shepherd starts."
+            model.emptyText = loops == nil
+                ? "No automations yet. An automation saves a prompt that starts a thread on a host, by hand or whenever Shepherd starts."
+                : "No loops yet. A loop starts a thread on its triggers, or works toward a goal in cycles: suggest, pick, build, reflect."
         } else if kept.isEmpty {
-            model.emptyText = "No automations match “\(query)”."
+            model.emptyText = loops == nil ? "No automations match “\(query)”." : "No loops match “\(query)”."
         }
         if let selected, var detail = shared.detail(selected, runs: runs[selected], now: now, timeZone: timeZone, locale: locale) {
             detail.runsProblem = runProblems[selected]
@@ -215,7 +292,114 @@ struct AutomationsPageModel: Equatable {
                 model.detail?.banner = AutomationsPageBanner(state: .failed, title: "Run history is damaged", message: problem, canResume: false)
             }
         }
+        if let loops {
+            model.addLoops(loops, saved: saved, triggers: triggers, now: now)
+        }
         return model
+    }
+
+    // MARK: Loops
+
+    /// The Loops list (Settings ▸ Experiments ▸ Loops): every row's Goal, Now, Trigger and Last
+    /// columns, the selected Goal loop's card, and the day's digest.
+    private mutating func addLoops(_ input: LoopsPageInput, saved: [AutomationKey: Automation],
+                                   triggers: [AutomationKey: AutomationTriggerStatus], now: Date) {
+        loops = true
+        for index in rows.indices {
+            let key = rows[index].key
+            guard let automation = saved[key] else { continue }
+            rows[index].loop = Self.loopColumns(automation, record: input.records[key], fallbackGlyph: rows[index].triggerGlyph, now: now)
+        }
+        // Goals lead, as the list draws them.
+        rows = goalRows + runRows
+        if let selected = rows.first(where: \.selected), let automation = saved[selected.key], let spec = automation.loop {
+            loopCard = Self.loopCard(selected, spec: spec, record: input.records[selected.key], status: triggers[selected.key], now: now)
+            detail = nil
+        }
+        if let digest = input.digest, !digest.items.isEmpty {
+            self.digest = LoopDigestModel(subtitle: "Digest at 09:00 · since yesterday", items: digest.items.map(Self.digestItem))
+        }
+    }
+
+    static func loopColumns(_ automation: Automation, record: LoopRecord?, fallbackGlyph: String, now: Date) -> LoopListColumns {
+        guard let spec = automation.loop else {
+            return LoopListColumns(isGoal: false, goal: "One thread per event", trigger: triggerKind(automation.trigger).0,
+                                   triggerGlyph: fallbackGlyph)
+        }
+        let latest = LoopWords.values(record?.readings ?? []).last
+        let goal = LoopWords.goalState(spec, cycles: record?.cycles ?? [], readings: record?.readings ?? [])
+        let (last, tone) = LoopWords.last(spec, cycle: record?.latest, goal: goal, now: now)
+        return LoopListColumns(isGoal: true, goal: spec.goal, now: latest.map { LoopWords.number($0.value) },
+                               nowUnit: latest == nil ? nil : spec.metric?.unit, trigger: LoopWords.trigger(automation),
+                               triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph,
+                               last: record == nil ? nil : last, lastTone: tone)
+    }
+
+    /// The chart's marks: each merged pull request where it merged (older cycles: where Reflect started).
+    static func marks(_ cycles: [LoopCycle]) -> [LoopChartMark] {
+        cycles.compactMap { cycle in
+            guard cycle.prState == .merged, let number = LoopWords.pullRequestNumber(cycle.pullRequestURL) else { return nil }
+            let at = cycle.prChangedAt ?? cycle.steps.first { $0.step == .reflect }?.startedAt ?? cycle.endedAt
+            return at.map { LoopChartMark(x: $0, label: "#\(number)") }
+        }
+    }
+
+    static func loopCard(_ row: AutomationsPageRow, spec: LoopSpec, record: LoopRecord?, status: AutomationTriggerStatus?,
+                         now: Date) -> LoopCardModel {
+        let cycle = record?.latest
+        let values = LoopWords.values(record?.readings ?? [])
+        var card = LoopCardModel(key: row.key, name: row.name, summary: LoopWords.summary(spec, cycle: cycle),
+                                 canPick: cycle?.phase == .picking && row.canEdit, canRun: row.canRun,
+                                 paused: status.map { $0.state == .paused }, canEdit: row.canEdit)
+        if let metric = spec.metric {
+            card.value = values.last.map { LoopWords.number($0.value) }
+            card.unit = metric.unit
+            card.target = LoopWords.target(metric)
+            card.targetValue = metric.target
+            card.points = values.map { LoopChartPoint(x: $0.at, y: $0.value) }
+            card.marks = marks(record?.cycles ?? [])
+        }
+        if let cycle {
+            card.cycleTitle = "Cycle \(cycle.number), " + LoopWords.started(cycle, now: now).prefix(1).lowercased()
+                + LoopWords.started(cycle, now: now).dropFirst()
+            let solved = cycle.suggestions.first { suggestion in cycle.options.contains { $0.suggestionID == suggestion.id } }
+            card.steps = LoopWords.steps(cycle, now: now).map { cell in
+                let record = cycle.steps.last { $0.step == cell.step }
+                let took = record.flatMap { record in record.endedAt.map { LoopWords.duration($0 - record.startedAt) } }
+                var word = cell.word
+                if cell.state == .done, cell.step == .suggest, !cycle.suggestions.isEmpty {
+                    word = cycle.suggestions.count == 1 ? "1 suggestion" : "\(cycle.suggestions.count) suggestions"
+                } else if cell.state == .done, cell.step == .solutions, let solved {
+                    let count = cycle.options.count { $0.suggestionID == solved.id }
+                    word = "\(count) option\(count == 1 ? "" : "s") for “\(solved.title)”"
+                }
+                return LoopCardModel.Step(title: cell.title, word: word, took: cell.state == .done ? took : nil,
+                                          attention: cell.attention, later: cell.state == .later)
+            }
+        }
+        card.lesson = record?.journal.first { $0.kind == .lesson }?.text
+            ?? record?.cycles.last { $0.reflection != nil }?.reflection?.lesson
+        card.problem = record?.problem
+        return card
+    }
+
+    /// A loop in the digest: "418 → 412 ms", and what waits ("pick waits") or how it stands.
+    static func digestItem(_ item: LoopDigest.Item) -> LoopDigestItem {
+        let unit = item.unit ?? ""
+        let line: String = switch (item.metric, item.change) {
+        case (let value?, let change?) where change != 0:
+            LoopWords.number(value - change) + " \u{2192} " + LoopWords.metric(value, unit: unit)
+        case (let value?, _): LoopWords.metric(value, unit: unit)
+        default: item.cycles == 1 ? "1 cycle" : "\(item.cycles) cycles"
+        }
+        var notes: [String] = []
+        if item.picksWaiting > 0 { notes.append("pick waits") }
+        if item.goalState == .met { notes.append("goal met") }
+        if item.goalState == .slipped { notes.append("slipped") }
+        if item.prsMerged > 0 { notes.append(item.prsMerged == 1 ? "PR merged" : "\(item.prsMerged) PRs merged") }
+        else if item.prsOpened > 0 { notes.append(item.prsOpened == 1 ? "PR opened" : "\(item.prsOpened) PRs opened") }
+        return LoopDigestItem(id: item.automationID.rawValue, name: item.name, line: line,
+                              note: notes.isEmpty ? nil : notes.joined(separator: " · "), noteAttention: item.picksWaiting > 0)
     }
 
     // MARK: Triggers

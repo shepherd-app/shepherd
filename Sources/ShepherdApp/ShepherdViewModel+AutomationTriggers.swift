@@ -2,6 +2,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdSessions
+import ShepherdSidebar
 
 /// Triggered automations: the background host's `AutomationTriggers` decides when a run starts and
 /// `SessionServer.startTriggeredRun` starts it; this is the app's view of their status and runs,
@@ -29,6 +30,7 @@ extension ShepherdViewModel {
             if allPaused != automationTriggersAllPaused { automationTriggersAllPaused = allPaused }
             await loadLocalAutomationRuns()
             await findRunPullRequests()
+            await loadLoops(host: PageHost.localID)
         }
     }
 

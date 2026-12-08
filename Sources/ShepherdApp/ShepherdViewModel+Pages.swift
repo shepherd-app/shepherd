@@ -37,7 +37,12 @@ extension ShepherdViewModel {
         AutomationsPageModel.make(hosts: automationHosts, runs: automationRunsByKey, selection: automationsPageSelection,
                                   filter: automationsPageFilter, pending: remoteAutomationsPending,
                                   triggers: automationTriggersByKey, allPaused: automationTriggersAllPaused,
-                                  runProblems: automationRunProblems, now: now)
+                                  runProblems: automationRunProblems, loops: loopsPageInput, now: now)
+    }
+
+    /// The Loops list's loops and digest while Settings ▸ Experiments ▸ Loops is on; nil keeps the Automations page.
+    var loopsPageInput: LoopsPageInput? {
+        loopsEnabled ? LoopsPageInput(records: loopRecords, digest: loopDigest) : nil
     }
 
     /// The page as its view draws it: derived again only when what it reads changed (a run's
@@ -48,11 +53,11 @@ extension ShepherdViewModel {
             hosts: automationHosts, runs: automationRunsByKey, selection: automationsPageSelection,
             filter: automationsPageFilter, pending: remoteAutomationsPending,
             triggers: automationTriggersByKey, allPaused: automationTriggersAllPaused,
-            runProblems: automationRunProblems, minute: Int(now.timeIntervalSince1970 / 60))
+            runProblems: automationRunProblems, loops: loopsPageInput, minute: Int(now.timeIntervalSince1970 / 60))
         if let cached = automationsPageCache, cached.inputs == inputs { return cached.model }
         let model = AutomationsPageModel.make(hosts: inputs.hosts, runs: inputs.runs, selection: inputs.selection,
                                               filter: inputs.filter, pending: inputs.pending, triggers: inputs.triggers,
-                                              allPaused: inputs.allPaused, runProblems: inputs.runProblems, now: now)
+                                              allPaused: inputs.allPaused, runProblems: inputs.runProblems, loops: inputs.loops, now: now)
         automationsPageCache = (inputs, model)
         return model
     }
@@ -206,6 +211,7 @@ struct AutomationsPageInputs: Equatable {
     var triggers: [AutomationKey: AutomationTriggerStatus]
     var allPaused: Bool
     var runProblems: [AutomationKey: String]
+    var loops: LoopsPageInput?
     /// The minute its relative times were worded in.
     var minute: Int
 }

@@ -7,6 +7,7 @@ import ShepherdUI
 import SwiftUI
 import Testing
 @testable import ShepherdApp
+@testable import ShepherdSessions
 @testable import ShepherdSidebar
 
 /// The Automations page's table is a long list too: it builds the
@@ -51,6 +52,40 @@ struct AutomationsPagePerformanceTests {
         defer { window.close() }
         #expect(rows["automations.row", default: 0] >= Self.rowsOnScreen - 2, "the rows on screen were built: \(rows)")
         #expect(rows["automations.row", default: 0] <= 2 * Self.rowsOnScreen, "\(rows)")
+    }
+
+    /// With Loops on, a hundred Goal loops (each with cycles read from the host) and a hundred Run loops
+    /// still build only the rows on screen.
+    @Test func withLoopsOnTwoHundredLoopsBuildOnlyTheRowsOnScreen() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let schedule = AutomationTrigger.schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=0"))
+        let automations = (0..<200).map { index in
+            Automation(name: "Loop \(index)", prompt: "work \(index)", cwd: app.dir.path, enabled: false, trigger: schedule,
+                       loop: index.isMultiple(of: 2) ? LoopSpec(goal: "Goal \(index)") : nil)
+        }
+        let vm = try await app.start(with: ShepherdState(automations: automations))
+        let now = Date().timeIntervalSince1970
+        try app.server.queue.sync {
+            for automation in automations where automation.loop != nil {
+                for number in 1...5 {
+                    try app.server.loopStore.saveCycle(automation.id, LoopCycle(number: number, startedAt: now - Double(6 - number) * 3600,
+                                                                               endedAt: now, phase: .done))
+                }
+            }
+        }
+        app.settings.loopsEnabled = true
+        await vm.loadLoops()
+        #expect(vm.loopRecords.count == 100)
+        await vm.loadAutomationPageRuns()
+        var window: OffscreenWindow!
+        let rows = ListPerf.counting {
+            window = OffscreenWindow(size: Self.size, dark: true, AutomationsDestination(vm: vm))
+            ListPerf.settle(window)
+        }
+        defer { window.close() }
+        #expect(rows["loops.row", default: 0] >= Self.rowsOnScreen / 2, "the rows on screen were built: \(rows)")
+        #expect(rows["loops.row", default: 0] <= 2 * Self.rowsOnScreen, "\(rows)")
     }
 
     /// Switching one automation redraws its row (and the detail, when it is the selected one);

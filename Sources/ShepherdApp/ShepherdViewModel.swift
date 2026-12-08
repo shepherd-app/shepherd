@@ -485,6 +485,16 @@ final class ShepherdViewModel {
     var automationsPageFilter = ""
     /// A sidebar row's Edit…: the Automations page opens its editor on this automation, then clears it.
     var automationEditRequest: AutomationKey?
+    /// Settings ▸ Experiments ▸ Loops: each Goal loop's cycles, readings and journal as its host last
+    /// sent them, by the page's key (This Mac's under `PageHost.localID`). Read while Loops is on.
+    var loopRecords: [AutomationKey: LoopRecord] = [:]
+    /// This Mac's daily digest of its loops, while Loops is on.
+    var loopDigest: LoopDigest?
+    /// The loop open on the Loops page (its Cycle, Journal and Runs); nil shows the list.
+    var loopPage: AutomationKey?
+    var loopPageTab: LoopPageTab = .cycle
+    /// The loop whose Pick sheet is open (from its card, its cycle, the sidebar's Needs you).
+    var loopPickRequest: AutomationKey?
     /// Bumped by every selection that should scroll the sidebar to the
     /// selected row. A counter, not the target value: re-selecting the same
     /// row (⌘3 twice after scrolling away) must scroll back, and a value-diff

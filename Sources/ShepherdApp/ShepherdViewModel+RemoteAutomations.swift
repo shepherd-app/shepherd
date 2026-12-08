@@ -126,6 +126,8 @@ extension ShepherdViewModel {
                     for automation in connection.state.automations where automation.isTriggered {
                         await self.loadRemoteAutomationRuns(AutomationKey(host: connection.id, automation: automation.id))
                     }
+                    // A host's Goal loops, while Loops is on: their rows' step and a waiting Pick.
+                    await self.loadLoops(host: connection.id)
                 }
                 try? await Task.sleep(for: Self.remoteTriggerBackground)
             }
