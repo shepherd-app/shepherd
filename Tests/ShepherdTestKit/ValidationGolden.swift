@@ -66,6 +66,8 @@ public final class ValidationGolden {
         let positions = rows.indices.filter { !excluding.contains(rows[$0]["step"] as? String ?? "") }
         for (offset, observed) in recorded.enumerated() {
             if offset < positions.count {
+                // The step too: a scenario that gained a row shifts every later one down a place.
+                rows[positions[offset]]["step"] = observed["step"]
                 rows[positions[offset]]["fields"] = observed["fields"]
             } else {
                 rows.append(observed)

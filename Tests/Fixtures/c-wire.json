@@ -1690,6 +1690,7 @@
             "browser.tabs.v1",
             "logicalProjects.files.v1",
             "logicalProjectAutomations.v1",
+            "logicalProjectArchive.v1",
             "logicalProjects.v1",
             "native.thread.v1",
             "native.thread.v2",
