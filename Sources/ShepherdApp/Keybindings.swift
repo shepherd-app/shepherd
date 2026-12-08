@@ -10,8 +10,11 @@ import ShepherdSpeech
 /// they are structural conventions, not preferences.
 enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     case newAgent, newSpace, renameAgent
-    case commandPalette, nextAgent, previousAgent, nextNeedingYou, reviewNext
+    case commandPalette, nextAgent, previousAgent, nextNeedingYou, previousNeedingYou, reviewNext
     case deleteAgent
+    /// View ▸ Focus Composer: the keyboard goes to the thread's composer from the sidebar, the
+    /// transcript, the side pane or a terminal.
+    case focusComposer
     /// The terminal's chords keep the names they were stored under (a saved chord survives):
     /// New Terminal was Split Vertically, Close Terminal was Close Pane, and Next and Previous
     /// Terminal were Focus Next and Previous Pane. Split Horizontally is gone with the splits.
@@ -37,8 +40,10 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// Scoped to a design's canvas while a Jump's toast shows (JumpLanded): Back to where the
     /// canvas was.
     case designJumpBack
-    /// View ▸ Jump to a Board…, over a design (JumpInContext's ⌘P); ⌘K stays the command palette.
+    /// View ▸ Jump to a Board…, over a design (⇧⌘P; ⌘P is Go to); ⌘K stays the command palette.
     case designJump
+    /// View ▸ Go to…: the command palette in its Go to scope (threads, Projects, Spaces, files).
+    case quickOpen
     /// Scoped to a thread's Browser tab while it shows (PaneStates › Keyboard): the address field
     /// (⌘L) and Select an element (⇧⌘C). The Browser and a design's canvas never share a screen,
     /// so ⇧⌘C here never meets the canvas's Copy reference. ⌘T opens a new Browser tab
@@ -71,6 +76,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .nextAgent: return "Next Agent"
         case .previousAgent: return "Previous Agent"
         case .nextNeedingYou: return "Next Needing You"
+        case .previousNeedingYou: return "Previous Needing You"
         case .reviewNext: return "Review Next"
         case .newTerminal: return "New Terminal"
         case .closeTerminal: return "Close Terminal"
@@ -94,6 +100,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .copyDesignReference: return "Copy Design Reference"
         case .designJumpBack: return "Back After a Jump"
         case .designJump: return "Jump to a Board…"
+        case .quickOpen: return "Go to…"
         case .focusAddressBar: return "Focus Address Bar"
         case .selectElement: return "Select an Element"
         case .browserNewTab: return "New Browser Tab"
@@ -102,6 +109,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .chooseSpace: return "Choose Space…"
         case .screenCapture: return "Start or Finish Screen Capture"
         case .dictate: return "Hold to Talk"
+        case .focusComposer: return "Focus Composer"
         }
     }
 
@@ -151,6 +159,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .nextAgent: return KeyChord(key: "down", command: true)
         case .previousAgent: return KeyChord(key: "up", command: true)
         case .nextNeedingYou: return KeyChord(key: "down", command: true, shift: true)
+        case .previousNeedingYou: return KeyChord(key: "up", command: true, shift: true)
         case .reviewNext: return KeyChord(key: "r", command: true, shift: true, option: true)
         case .newTerminal: return KeyChord(key: "d", command: true)
         case .closeTerminal: return KeyChord(key: "w", command: true)
@@ -179,8 +188,9 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .copyDesignReference: return KeyChord(key: "c", command: true, shift: true)
         // JumpLanded's toast: ⌘[, the system's Back.
         case .designJumpBack: return KeyChord(key: "[", command: true)
-        // JumpInContext and DZCanvas: the toolbar's field reads ⌘P.
-        case .designJump: return KeyChord(key: "p", command: true)
+        // ⌘P is Go to, as quick open is in editors, so the board jump takes ⇧⌘P; the toolbar's field reads the store.
+        case .designJump: return KeyChord(key: "p", command: true, shift: true)
+        case .quickOpen: return KeyChord(key: "p", command: true)
         // PaneStates › Keyboard: ⌘L the address bar, ⇧⌘C select an element.
         case .focusAddressBar: return KeyChord(key: "l", command: true)
         case .selectElement: return KeyChord(key: "c", command: true, shift: true)
@@ -188,11 +198,13 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .browserNewTab: return KeyChord(key: "t", command: true)
         case .saveProjectFile: return KeyChord(key: "s", command: true)
         case .quitAndStopAgents: return KeyChord(key: "q", command: true, option: true)
-        // ⇧⌘P is the system's Page Setup…, so the place menu takes ⌥⌘P.
+        // ⇧⌘P is Jump to a Board…, so the place menu takes ⌥⌘P.
         case .chooseSpace: return KeyChord(key: "p", command: true, option: true)
         // The user's choice over the boards' ⌥⇧C: both ⌘ keys together.
         case .screenCapture: return .bothCommand
         case .dictate: return KeyChord(holdKey: .rightCommand)
+        // VS Code's "focus this surface" shape; free in macOS and Ghostty.
+        case .focusComposer: return KeyChord(key: "/", command: true)
         }
     }
 }

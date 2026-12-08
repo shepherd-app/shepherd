@@ -616,8 +616,10 @@ extension TerminalConfiguration {
         "shift+cmd+d", "alt+cmd+left", "alt+cmd+right",
         // ⌘↑/↓: previous/next agent in sidebar order. ⌥⌘↑/↓: turn jumps.
         "cmd+up", "cmd+down", "alt+cmd+up", "alt+cmd+down",
-        // ⇧⌘↓ Next Needing You · ⌥⇧⌘R Review Next.
-        "shift+cmd+down", "alt+shift+cmd+r",
+        // ⇧⌘↓/↑ Next and Previous Needing You · ⌥⇧⌘R Review Next.
+        "shift+cmd+down", "shift+cmd+up", "alt+shift+cmd+r",
+        // ⌘/ Focus Composer.
+        "cmd+slash",
         // ⇧⌘S sidebar · ⇧⌘B side pane · ⇧⌘M model picker · ⌘. stop · ⌘I inspect.
         "shift+cmd+s", "shift+cmd+b", "shift+cmd+m", "cmd+period", "cmd+i",
         // ⇧⌘I Import Claude Design Project….
@@ -642,8 +644,8 @@ extension TerminalConfiguration {
         "cmd+q",
         // ⌘K command palette (ghostty binds cmd+k=clear_screen by default).
         "cmd+k",
-        // ⌘P Jump to a board, over a design.
-        "cmd+p",
+        // ⌘P Go to · ⇧⌘P Jump to a board, over a design.
+        "cmd+p", "shift+cmd+p",
         // ⌘J shows or hides the terminal panel; ⇧⌘↩ maximizes it (ghostty's toggle_split_zoom).
         "cmd+j", "shift+cmd+enter",
     ]

@@ -22,6 +22,13 @@ struct KeybindingsTests {
     }
 
 
+    /// ⌘/ and ⇧⌘↑ reach the app from a focused terminal: their default chords are in TerminalSurfaceKit's own
+    /// unbind list (checked there), spelled as Ghostty parses them.
+    @Test func theNewNavigationChordsSpellAsGhosttyUnbindsThem() {
+        #expect(ShortcutAction.focusComposer.defaultChord.ghosttyChord == "cmd+slash")
+        #expect(ShortcutAction.previousNeedingYou.defaultChord.ghosttyChord == "shift+cmd+up")
+    }
+
     /// The canvas's ⌘↩ (Implement in a thread…) and the composer's (send the other way) never
     /// meet: a design's canvas has no composer. Neither may take an app-wide chord, and neither is
     /// unbound in a terminal.
@@ -198,6 +205,19 @@ struct KeybindingsTests {
         #expect(keys.assign(custom, to: .closeTerminal) == .conflict(.renameAgent))
         // The default it vacated is free again.
         #expect(keys.assign(ShortcutAction.renameAgent.defaultChord, to: .closeTerminal) == nil)
+    }
+
+    /// ⌘P became Go to's default. A chord saved for another action before then is kept, and the
+    /// validator names Go to as the action it now meets.
+    @Test func aSavedCommandPIsKeptAndItsConflictWithGoToIsFlagged() throws {
+        let store = Fixture.defaults()
+        let commandP = KeyChord(key: "p", command: true)
+        store.set(try JSONEncoder().encode(["renameAgent": commandP]), forKey: KeybindingsStore.defaultsKey)
+        let keys = KeybindingsStore(store: store)
+        #expect(keys.chord(for: .renameAgent) == commandP)
+        #expect(keys.chord(for: .quickOpen) == commandP)
+        #expect(keys.validate(commandP, for: .renameAgent) == .conflict(.quickOpen))
+        #expect(keys.validate(commandP, for: .quickOpen) == .conflict(.renameAgent))
     }
 
     @Test func reassigningAnActionItsOwnChordIsNotAConflict() {
@@ -409,6 +429,9 @@ struct NavigationKeyTests {
         let next = ShortcutAction.nextNeedingYou.defaultChord
         #expect(ShepherdViewModel.draftTakesVerticalChord(next, draft: "first\nsecond"))
         #expect(!ShepherdViewModel.draftTakesVerticalChord(next, draft: "one line"))
+        let previous = ShortcutAction.previousNeedingYou.defaultChord
+        #expect(ShepherdViewModel.draftTakesVerticalChord(previous, draft: "first\nsecond"))
+        #expect(!ShepherdViewModel.draftTakesVerticalChord(previous, draft: "one line"))
         #expect(!ShepherdViewModel.draftTakesVerticalChord(up, draft: "one line"))
         #expect(!ShepherdViewModel.draftTakesVerticalChord(up, draft: ""))
         #expect(!ShepherdViewModel.draftTakesVerticalChord(KeyChord(key: "up", command: true, option: true), draft: "a\nb"))

@@ -274,6 +274,8 @@ public enum SearchRoute: Hashable, Codable, Sendable {
     case search(query: String)
     /// iPad: the ⌘K palette over search and actions, presented.
     case palette(query: String)
+    /// iPad: the palette in its Go to scope (⌘P): threads, Projects and the on-screen thread's files, no actions.
+    case goTo(query: String)
     case rename(AgentRef)
     /// Move to Mac: the Macs of the thread's host's fleet, and what moving costs the turn.
     case moveToMac(AgentRef)

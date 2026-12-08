@@ -24,7 +24,7 @@ struct SidebarView: View {
         let _ = SHRenderProbe.tick("shell.sidebar")
         let keys = vm.keybindings
         SHSidebar(topBar: SHSidebarTopBar(searchShortcut: keys.display(.commandPalette), hideShortcut: keys.display(.toggleSidebar),
-                                          search: { vm.showCommandPalette = true }, hide: { vm.toggleSidebar() })) {
+                                          search: { vm.toggleCommandPalette() }, hide: { vm.toggleSidebar() })) {
             // Issues & PRs lists its pull requests and issues here, in place of the destinations.
             if vm.shownDestination == .forge {
                 ForgeSidebarPanel(vm: vm)

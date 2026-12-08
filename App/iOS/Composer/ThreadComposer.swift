@@ -394,6 +394,8 @@ struct ThreadComposer: View {
         return ComposerTextView(text: $bindable.draft, placeholder: placeholder, focused: $focused, style: command ? .code : style,
                                 label: "Message to agent", pasteImages: paste, dictation: dictation, caret: dictationCaret,
                                 presses: dictates ? { key, down in MobileDictation.shared.press(key, down: down, in: composer) } : nil)
+            // ⌘/ (Focus Composer). A question in the field's place keeps the keyboard: no field, so nothing to focus.
+            .onChange(of: presentation.focusRequest) { _, _ in if detailActive { focused = true } }
     }
 
     // MARK: Dictation

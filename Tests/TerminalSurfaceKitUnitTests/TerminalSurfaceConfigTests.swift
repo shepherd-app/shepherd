@@ -51,16 +51,41 @@ struct TerminalSurfaceConfigTests {
         })
     }
 
+    /// The default shortcut table, in ghostty syntax. (ShortcutAction lives in the app,
+    /// so the table is spelled out here; a rebound chord arrives through `extraUnbinds`.)
+    private static let defaultAppChords = [
+        "cmd+n", "shift+cmd+t", "shift+cmd+n", "cmd+r", "shift+cmd+w", "cmd+k", "cmd+down", "cmd+up",
+        // ⌘P Go to and ⇧⌘P Jump to a Board….
+        "cmd+p", "shift+cmd+p",
+        "cmd+d", "cmd+w", "shift+cmd+s", "shift+cmd+b",
+        "shift+cmd+m", "cmd+period", "alt+cmd+up", "alt+cmd+down", "cmd+i", "cmd+j", "shift+cmd+enter",
+        // New Terminal (⌘D), Close Terminal (⌘W) above; Next and Previous Terminal here.
+        "shift+cmd+right_bracket", "shift+cmd+left_bracket",
+        // Next and Previous Needing You, Focus Composer.
+        "shift+cmd+down", "shift+cmd+up", "cmd+slash",
+    ]
+
+    /// Terminals are tabs only, so the split chords have no app action any more. Ghostty's own
+    /// split and goto bindings on them are silent no-ops in embedded libghostty that would swallow
+    /// the keys, so they stay unbound too.
+    private static let formerSplitChords = ["shift+cmd+d", "alt+cmd+right", "alt+cmd+left"]
+
     /// Shepherd reads only columns and rows, so a divider drag's pixel-only updates (most of them)
     /// never hop to the main queue and the server.
     @MainActor @Test func pixelOnlyResizesAreSuppressed() {
         #expect(TerminalSurfaceModel().session.suppressesPixelOnlyResizes)
     }
 
-    /// Splits are gone, but these chords were the app's for years: a focused terminal must still not take them.
+    @Test func everyDefaultAppShortcutIsUnbound() {
+        let bound = unbinds(TerminalSurfaceModel())
+        for chord in Self.defaultAppChords {
+            #expect(bound.contains(chord), "a focused terminal would swallow \(chord)")
+        }
+    }
+
     @Test func theFormerSplitChordsStayUnboundSoATerminalNeverSwallowsThem() {
         let bound = unbinds(TerminalSurfaceModel())
-        for chord in ["shift+cmd+d", "alt+cmd+right", "alt+cmd+left"] {
+        for chord in Self.formerSplitChords {
             #expect(bound.contains(chord), "a focused terminal would swallow \(chord)")
         }
     }

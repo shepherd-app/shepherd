@@ -56,6 +56,7 @@ extension PreviewTests {
         case newThreadPlaceMenuOverflow
         case commandPaletteIdle
         case commandPaletteAgents
+        case commandPaletteGoTo
         case commandPaletteTerminalCommands
         case threadToolbar
         case threadIdle
@@ -130,6 +131,7 @@ extension PreviewTests {
         case .newThreadPlaceMenuOverflow: try await newThreadPlaceMenuOverflow()
         case .commandPaletteIdle: try await commandPaletteIdle()
         case .commandPaletteAgents: try await commandPaletteAgents()
+        case .commandPaletteGoTo: try await commandPaletteGoTo()
         case .commandPaletteTerminalCommands: try await commandPaletteTerminalCommands()
         case .threadToolbar: try await threadToolbar()
         case .threadIdle: try await threadIdle()

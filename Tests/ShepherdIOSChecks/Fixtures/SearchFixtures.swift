@@ -17,6 +17,9 @@ extension FixtureCatalog {
                           presented: .search(.palette(query: "review"))),
             FixtureScreen(name: "palette-actions", hosts: SearchFixtures.hosts(), routes: [.thread(preview)],
                           presented: .search(.palette(query: ""))),
+            // ⌘P: Go to on "in", the threads and the on-screen thread's files that match, no actions.
+            FixtureScreen(name: "palette-go-to", hosts: FilesFixture.hosts(), routes: [.thread(FilesFixture.ref)],
+                          presented: .search(.goTo(query: "in"))),
             FixtureScreen(name: "rename", hosts: SearchFixtures.hosts(), routes: [.thread(preview)],
                           presented: .search(.rename(preview))),
             FixtureScreen(name: "delete", hosts: SearchFixtures.hosts(), routes: [.thread(preview)],

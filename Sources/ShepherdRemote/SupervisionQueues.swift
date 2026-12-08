@@ -36,6 +36,13 @@ public struct SupervisionQueues<ID: Hashable>: Equatable {
         return needingYou[(index + 1) % needingYou.count]
     }
 
+    /// The same walk backward: from outside the queue it starts at the newest, and it wraps.
+    public func previousNeedingYou(before current: ID?) -> ID? {
+        guard let current, let index = needingYou.firstIndex(of: current) else { return needingYou.last }
+        guard needingYou.count > 1 else { return nil }
+        return needingYou[(index - 1 + needingYou.count) % needingYou.count]
+    }
+
     /// Finishing a review may race the host updating the queue, so exclude that thread explicitly.
     public func nextReview(excluding current: ID? = nil) -> ID? {
         review.first { $0 != current }

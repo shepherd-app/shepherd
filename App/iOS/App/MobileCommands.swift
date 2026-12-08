@@ -61,6 +61,14 @@ struct MobileCommandTarget {
 
     var canWalk: Bool { available && !walkRows.isEmpty }
 
+    var canWalkNeedingYou: Bool { available && !needingYouRows.isEmpty }
+
+    /// The walk's rows that need the person (Home's needing-you queue: waiting on them, or done and unseen), in the walk's order.
+    var needingYouRows: [FleetRef] {
+        let needing = Set(HomeFeed.of(app.hosts).supervisionQueues.needingYou)
+        return walkRows.filter(needing.contains)
+    }
+
     private var walkRows: [FleetRef] {
         let hosts = app.hosts
         let model = HomeFeed.of(hosts).model
@@ -75,13 +83,24 @@ struct MobileCommandTarget {
     }
 
     func walkThreads(forward: Bool) {
-        guard available else { return }
-        let rows = walkRows
-        guard !rows.isEmpty else { return }
+        walk(walkRows, forward: forward)
+    }
+
+    func walkNeedingYou(forward: Bool) {
+        walk(needingYouRows, forward: forward)
+    }
+
+    private func walk(_ rows: [FleetRef], forward: Bool) {
+        guard available, !rows.isEmpty else { return }
         let index = navigator.selectedThread.flatMap { rows.firstIndex(of: $0.fleetRef) }
         let current = index ?? (forward ? rows.count - 1 : 0)
         let next = (current + (forward ? 1 : -1) + rows.count) % rows.count
         navigator.open(.thread(rows[next].agentRef))
+    }
+
+    func focusComposer() {
+        guard canToggleThreadPanes, let ref = visibleThread else { return }
+        navigator.composerPresentation.state(for: ref).focusComposer()
     }
 
     func toggleSidebar() {
@@ -142,6 +161,7 @@ struct MobileCommandFocus: ViewModifier {
         let canChooseModel: Bool
         let canOpenWindows: Bool
         let canWalk: Bool
+        let canWalkNeedingYou: Bool
         let canToggleSidebar: Bool
         let canToggleThreadPanes: Bool
     }
@@ -156,7 +176,7 @@ extension MobileCommandTarget {
                                                                tallWindow: navigator.padSidebarOverlays)
         return .init(canStart: canStart, canStop: stoppableThread != nil,
                      canRename: canRename, canChooseModel: canChooseModel, canOpenWindows: canOpenWindows,
-                     canWalk: canWalk, canToggleSidebar: canToggleSidebar, canToggleThreadPanes: canToggleThreadPanes)
+                     canWalk: canWalk, canWalkNeedingYou: canWalkNeedingYou, canToggleSidebar: canToggleSidebar, canToggleThreadPanes: canToggleThreadPanes)
     }
 }
 
@@ -204,6 +224,16 @@ struct MobileCommands: Commands {
                 Button("Next Thread") { target.walkThreads(forward: true) }
                     .keyboardShortcut(MobileShortcut.nextThread.shortcut)
                     .disabled(!menu.canWalk)
+                Button("Previous Needing You") { target.walkNeedingYou(forward: false) }
+                    .keyboardShortcut(MobileShortcut.previousNeedingYou.shortcut)
+                    .disabled(!menu.canWalkNeedingYou)
+                Button("Next Needing You") { target.walkNeedingYou(forward: true) }
+                    .keyboardShortcut(MobileShortcut.nextNeedingYou.shortcut)
+                    .disabled(!menu.canWalkNeedingYou)
+                Divider()
+                Button("Focus Composer") { target.focusComposer() }
+                    .keyboardShortcut(MobileShortcut.focusComposer.shortcut)
+                    .disabled(!menu.canToggleThreadPanes)
             }
             CommandGroup(replacing: .sidebar) {
                 Button("Show or Hide Sidebar") { target.toggleSidebar() }

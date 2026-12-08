@@ -31,6 +31,7 @@ struct PaletteSearchTests {
         (PaletteItem.Scope.all, [PaletteItem.Section.commands, .thisThread, .subagents]),
         (.commands, [.commands, .thisThread]),
         (.agents, [.subagents, .agents, .spaces, .conversations]),
+        (.goTo, [.agents, .projects, .spaces, .files]),
     ])
     func eachScopeListsItsSectionsWhenIdle(scope: PaletteItem.Scope, sections: [PaletteItem.Section]) {
         #expect(PaletteSearch.filter(everySection, query: "", scope: scope).map(\.section) == sections)
@@ -47,6 +48,64 @@ struct PaletteSearchTests {
         #expect(PaletteSearch.filter(items, query: "new", scope: .commands).map(\.title) == ["new agent"])
     }
 
+    // MARK: Go to
+
+    /// Go to (⌘P) is where to go: threads, then Projects, Spaces and files, each best match first
+    /// (a name before a folder that only mentions it), and never a command.
+    @Test func goToRanksThreadsProjectsAndFilesAndListsNoCommands() {
+        let items = [
+            item("Pay the invoices", .commands),
+            item("Rename", .thisThread),
+            item("router.swift", .files, subtitle: "Sources/Payments"),
+            item("OldPayments.swift", .files, subtitle: "Sources"),
+            item("PaymentsRouter.swift", .files, subtitle: "Sources"),
+            item("Payments relaunch", .projects),
+            item("fix payments webhook", .agents, subtitle: "shepherd · idle"),
+            item("payments", .spaces, subtitle: "~/Developer/payments"),
+            item("readme", .agents),
+        ]
+        #expect(PaletteSearch.filter(items, query: "pay", scope: .goTo).map(\.title) == [
+            "fix payments webhook", "Payments relaunch", "payments", "PaymentsRouter.swift", "OldPayments.swift", "router.swift",
+        ])
+    }
+
+    /// A short query can match a whole tree: Go to shows the best-ranked files up to the cap and
+    /// every thread.
+    @Test func goToCapsFileRowsButNotThreads() {
+        let files = (0..<120).map { item("note\($0).md", .files, subtitle: "docs") }
+        let threads = (0..<60).map { item("note thread \($0)", .agents) }
+        let best = item("n.md", .files)
+        for query in ["", "n"] {
+            let rows = PaletteSearch.filter(threads + files + [best], query: query, scope: .goTo)
+            #expect(rows.filter { $0.section == .files }.count == PaletteSearch.fileRowLimit)
+            #expect(rows.filter { $0.section == .agents }.count == threads.count)
+        }
+        #expect(PaletteSearch.filter(files + [best], query: "n.md", scope: .goTo).first?.title == "n.md")
+    }
+
+    /// A file row names the file, and the folder it sits in under the thread's folder.
+    @Test func fileRowsNameTheFileAndItsFolder() {
+        let root = PaletteFilesRoot(agentID: AgentID(rawValue: "a"), path: "/work/shop")
+        let rows = ShepherdViewModel.paletteFileItems(["/work/shop/Sources/Pay/Router.swift", "/work/shop/README.md"], in: root)
+        #expect(rows.map(\.title) == ["Router.swift", "README.md"])
+        #expect(rows.map(\.subtitle) == ["Sources/Pay", nil])
+        #expect(rows.map(\.section) == [.files, .files])
+        #expect(rows.first?.kind == .file(agentID: root.agentID, path: "/work/shop/Sources/Pay/Router.swift"))
+    }
+
+    /// The walk lists regular files under the folder as the Files tab spells their paths, leaves
+    /// hidden entries and `node_modules` out, and stops at its limit.
+    @Test func theFileWalkSkipsHiddenAndDependenciesAndStopsAtItsLimit() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("palette-files-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for path in ["README.md", "Sources/App/Main.swift", ".env", ".git/HEAD", "node_modules/left-pad/index.js", "Sources/.hidden"] {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("x".utf8).write(to: url)
+        }
+        #expect(Set(PaletteFiles.list(root: root.path)) == [root.path + "/README.md", root.path + "/Sources/App/Main.swift"])
+        #expect(PaletteFiles.list(root: root.path, limit: 1).count == 1)
+    }
 
     // MARK: Ranking
 

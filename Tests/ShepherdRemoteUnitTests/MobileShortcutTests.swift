@@ -29,16 +29,28 @@ struct MobileShortcutTests {
         if action == .newThread {
             // The File menu replaces the system New Window command for this one chord.
             #expect(action.shortcut == KeyboardShortcut("n"))
+        } else if action == .goTo {
+            // The app has no Print command, so ⌘P is Go to, as on the Mac.
+            #expect(action.shortcut == KeyboardShortcut("p"))
         } else {
             #expect(!reserved.contains(action.shortcut))
         }
+    }
+
+    /// ⌃⌘↑/↓ walk every thread, so the needing-you walk adds ⇧ (the Mac's ⇧⌘↑/↓ select to a field's start or end on
+    /// iPadOS); ⌘/ focuses the composer as on the Mac.
+    @Test func needingYouAndFocusComposerChords() {
+        #expect(MobileShortcut.previousNeedingYou.shortcut == KeyboardShortcut(.upArrow, modifiers: [.command, .control, .shift]))
+        #expect(MobileShortcut.nextNeedingYou.shortcut == KeyboardShortcut(.downArrow, modifiers: [.command, .control, .shift]))
+        #expect(MobileShortcut.focusComposer.shortcut == KeyboardShortcut("/"))
+        #expect(MobileShortcut.focusComposer.display == "⌘/")
     }
 
     @Test func newWindowUsesOptionCommandN() {
         #expect(MobileShortcut.newWindow.shortcut == KeyboardShortcut("n", modifiers: [.command, .option]))
     }
 
-    @Test(arguments: [(MobileShortcut.newThread, "⌘N"), (.newWindow, "⌥⌘N"), (.toggleSidebar, "⇧⌘S"), (.search, "⌘K")])
+    @Test(arguments: [(MobileShortcut.newThread, "⌘N"), (.newWindow, "⌥⌘N"), (.toggleSidebar, "⇧⌘S"), (.search, "⌘K"), (.goTo, "⌘P")])
     func chordsReadAsTheMacShowsThem(action: MobileShortcut, display: String) {
         #expect(action.display == display)
     }
