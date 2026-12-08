@@ -291,8 +291,9 @@ struct LogicalProjectControlTests {
             let control = try #require(ControlPress.controls(in: sheet).first { $0.label == name })
             #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty, "\(name) is \(control.frame.size)")
         }
-        // Boxes against the board's markup (03-ProjectNew, 560 x 640 sheet, origin at its corner): title 17, 23.5; Close 28 at 517, 19; fields 526 x 32 at
-        // y 84 and 155; help 526 wide; Add a space popup 129 x 32 at 17, 269; Cancel 62.7 and Create project 105.4 wide, 28 tall at y 597.
+        // The sheet's parts as the board (docs/design/boards/ProjectNew.png) lines them up: one column for the fields and the Add a space
+        // popup, in that order, and Close and Create project ending on its right edge. Relations, not the board's points: the sheet sizes
+        // to its content.
         let nodes = AccessibilityNode.all(under: sheet)
         let root = try #require(nodes.first { $0.role == "AXGroup" }).frame
         func box(_ matches: (AccessibilityNode) -> Bool) throws -> CGRect {
@@ -301,18 +302,18 @@ struct LogicalProjectControlTests {
             return CGRect(x: f.minX - root.minX, y: root.maxY - f.maxY, width: f.width, height: f.height)
         }
         let fieldName = try box { $0.label == "Project name" }, fieldGoal = try box { $0.label == "Goal" && $0.role == "AXTextField" }
-        #expect(fieldName.origin == CGPoint(x: 17, y: 84) && fieldName.width == 526 && fieldName.height == 32, "Name field \(fieldName)")
-        #expect(fieldGoal.origin == CGPoint(x: 17, y: 155) && fieldGoal.width == 526, "Goal field \(fieldGoal)")
-        let closeBox = try box { $0.label == "Close" }
-        #expect(closeBox.origin == CGPoint(x: 517, y: 19) && closeBox.width == 28, "Close \(closeBox)")
-        let cancelBox = try box { $0.label == "Cancel" }, createBox = try box { $0.label == "Create project" }
-        // The accessibility tree rounds a frame outward to whole points: 62.7 and 105.4 read as 63 and 106, 0.3 and 0.6 over.
-        #expect(abs(cancelBox.width - 62.7) < 0.5 && abs(createBox.width - 105.4) < 0.7 && cancelBox.minY == 597 && createBox.height == 28, "buttons \(cancelBox) \(createBox)")
-        #expect(abs(createBox.maxX - 543) < 0.2, "Create ends on the 16pt margin: \(createBox)")
-        let help = try box { ($0.value ?? "").hasPrefix("Folders threads work in") }
-        #expect(help.width == 526 || help.width > 500, "help \(help)")
         let popupBox = try box { $0.role == ControlRole.menuButton }
-        #expect(popupBox.origin == CGPoint(x: 17, y: 269) && abs(popupBox.width - 129) < 0.6 && popupBox.height == 32, "Add a space popup \(popupBox)")
+        let closeBox = try box { $0.label == "Close" }
+        let cancelBox = try box { $0.label == "Cancel" }, createBox = try box { $0.label == "Create project" }
+        #expect([fieldGoal.minX, popupBox.minX] == [fieldName.minX, fieldName.minX] && fieldGoal.width == fieldName.width,
+                "one column: name \(fieldName), goal \(fieldGoal), popup \(popupBox)")
+        #expect(fieldName.maxY <= fieldGoal.minY && fieldGoal.maxY <= popupBox.minY && popupBox.maxY <= cancelBox.minY,
+                "name, goal, Add a space, then the buttons: \(fieldName) \(fieldGoal) \(popupBox) \(cancelBox)")
+        #expect(closeBox.maxY <= fieldName.minY && closeBox.maxX == fieldName.maxX, "Close above the fields at their right edge: \(closeBox)")
+        #expect(cancelBox.minY == createBox.minY && cancelBox.maxX < createBox.minX && createBox.maxX == fieldName.maxX,
+                "Cancel then Create project, ending on the fields' right edge: \(cancelBox) \(createBox)")
+        let help = try box { ($0.value ?? "").hasPrefix("Folders threads work in") }
+        #expect(help.minX == fieldName.minX && help.width > fieldName.width / 2, "help \(help)")
         // Name is required: Create is disabled while it is blank.
         let create = try #require(ControlPress.controls(in: sheet).first { $0.label == "Create project" })
         #expect(!create.isEnabled)
