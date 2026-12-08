@@ -124,7 +124,8 @@ extension BrowserSession {
         case .ok(let body, let image):
             let seen = BrowserEvents(consoleErrors: console.errorTotal - reportedErrors, navigations: idleNavigations,
                                      dialogs: events.dialogs, downloads: events.downloads,
-                                     blocked: (blockedNavigation.map { [$0.message] } ?? []) + blockedFrames)
+                                     blocked: (blockedNavigation.map { [$0.message] } ?? []) + blockedFrames,
+                                     credentialRequested: events.credentialRequested)
             events = BrowserEvents()
             reportedErrors = console.errorTotal
             return .result(text: BrowserReport.compose(title: pageTitle, url: pageURLString, body: body, events: seen), image: image)
@@ -337,8 +338,27 @@ extension BrowserSession {
                 return scriptFailure(error, doing: "screenshot")
             }
         }
+        // Where the secret fields are, so the picture never shows what one holds (a one-time code,
+        // a card number, a password the page lets the user reveal).
+        let secretRects: [CGRect]
+        do {
+            let secrets = try await callAgent("secrets")
+            if let failure = failure(in: secrets) { return failure }
+            guard let rects = secrets["rects"] as? [Any] else {
+                return .fail(code: "script_error", message: "Could not check the page for secret fields.")
+            }
+            secretRects = rects.compactMap { Self.rect($0) }
+        } catch {
+            return scriptFailure(error, doing: "check the page for secret fields")
+        }
         await pause(100)
-        guard let image = await snapshotImage(rect: rect) else {
+        guard let captured = await snapshotImage(rect: rect) else {
+            return .fail(code: "unavailable", message: "The page could not be captured.")
+        }
+        // The snapshot covers `rect` (points; the whole viewport without one) at the image's pixel scale.
+        let origin = CGPoint(x: (rect?.minX ?? 0) / zoom, y: (rect?.minY ?? 0) / zoom)
+        let scale = Double(captured.width) / Double(rect?.width ?? viewportWidth)
+        guard let image = BrowserImageClamp.masking(captured, cssRects: secretRects, origin: origin, pixelsPerCSS: scale * zoom) else {
             return .fail(code: "unavailable", message: "The page could not be captured.")
         }
         // Resizes and JPEG passes off the main actor; CGImage is immutable.
@@ -371,6 +391,18 @@ extension BrowserSession {
     private func eval(_ expression: String) async -> BrowserStep {
         await waitUntilSettled()
         if let refusal = refusedByTakeOver() { return refusal }
+        // A script could read what the user typed or filled into a secret field: none runs while
+        // one holds a value, and none runs when the page can't say.
+        do {
+            let secrets = try await callAgent("secrets")
+            if let failure = failure(in: secrets) { return failure }
+            guard let filled = (secrets["filled"] as? NSNumber)?.intValue else {
+                return .fail(code: "script_error", message: "Could not check the page for filled passwords.")
+            }
+            if filled > 0 { return .fail(code: "secret_field", message: BrowserReport.secretFieldRefusal) }
+        } catch {
+            return scriptFailure(error, doing: "check the page for filled passwords")
+        }
         let attempts = [BrowserEval.expressionBody(expression), BrowserEval.statementsBody(expression)]
         var last: BrowserScriptFailure?
         for (index, body) in attempts.enumerated() {

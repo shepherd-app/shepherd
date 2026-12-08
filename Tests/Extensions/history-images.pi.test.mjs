@@ -54,3 +54,42 @@ test("history names saved images by hash and get_image returns their bytes", { t
     assert.equal(missing.error, "image_not_found");
   });
 });
+
+test("history comes in pages under maxBytes that join up to the whole transcript", { timeout: 60000 }, async t => {
+  await withPi(t, {}, async pi => {
+    // A long session's history (one entry's encrypted reasoning, as OpenAI's is) as several records, not one.
+    const timestamp = new Date().toISOString(), sessionPath = path.join(pi.dir, "sessions", "long.jsonl");
+    const rows = [{ type: "session", version: 3, id: "long", timestamp, cwd: pi.work }];
+    for (let i = 0; i < 12; i++) {
+      const message = i % 2 === 0
+        ? { role: "user", content: [{ type: "text", text: `question ${i}` }], timestamp: i }
+        : { role: "assistant", content: [{ type: "thinking", thinking: "", thinkingSignature: "s".repeat(40000) }, { type: "text", text: `answer ${i}` }],
+            api: "openai-responses", provider: "openai", model: "m", stopReason: "stop", timestamp: i };
+      rows.push({ type: "message", id: `e${i}`, parentId: i ? `e${i - 1}` : null, timestamp, message });
+    }
+    // An image is measured as its reference, not its bytes.
+    rows.push({ type: "message", id: "img", parentId: "e11", timestamp, message: { role: "toolResult", toolCallId: "c", toolName: "render", isError: false,
+      timestamp: 12, content: [{ type: "image", mimeType: "image/png", data: Buffer.alloc(300000).toString("base64") }] } });
+    fs.mkdirSync(path.dirname(sessionPath), { recursive: true });
+    fs.writeFileSync(sessionPath, rows.map(r => JSON.stringify(r)).join("\n") + "\n");
+    assert.equal((await pi.request({ type: "switch_session", sessionPath })).success, true);
+
+    const whole = (await pi.request({ type: "get_messages", history: true, images: "refs" })).data;
+    assert.equal(whole.next, undefined, "without maxBytes the answer is whole, as before");
+    const pages = [];
+    let after;
+    do {
+      const reply = await pi.request({ type: "get_messages", history: true, images: "refs", maxBytes: 100000, after });
+      assert.equal(reply.success, true);
+      pages.push(reply.data.messages);
+      after = reply.data.next;
+    } while (after);
+    assert.ok(pages.length >= 3, `${pages.length} pages`);
+    assert.ok(pages.every(page => page.length > 0 && JSON.stringify(page).length < 200000), `page sizes ${pages.map(p => JSON.stringify(p).length)}`);
+    assert.deepEqual(pages.flat(), whole.messages);
+
+    const gone = await pi.request({ type: "get_messages", history: true, maxBytes: 100000, after: "not-on-the-branch" });
+    assert.equal(gone.success, false);
+    assert.equal(gone.error, "history_changed");
+  });
+});

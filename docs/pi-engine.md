@@ -120,7 +120,10 @@ connect over http. `mcp-insecure-sign-in.test.mjs` covers it. pi-mcp's Streamabl
 twin) likewise never attaches a credential (a sign-in saved before that refusal, or an `auth.provider` token) to a
 non-loopback `http://` server: the connection fails with the same words plus "Change the server's address to
 https://, or sign out of it.", which Settings ▸ MCP servers shows on the row and a tool call reports.
-`mcp-insecure-credentials.test.mjs` covers it. Its hash is recorded in the engine pin.
+A credential header written into `mcp.json` (`Authorization`, `Proxy-Authorization`, `Cookie`, or any name
+containing "token", "key", "secret" or "auth", such as `X-API-Key`; environment-interpolated values too) gets the
+same refusal before any request, ending "…or remove its <name> header." Other headers still go over http.
+`mcp-insecure-credentials.test.mjs` covers both. Its hash is recorded in the engine pin.
 The same patch adds message-free checkpoint recovery to the readable SDK, RPC and bundled SDK/CLI.
 `checkpoint-recovery.js` owns validation and append-only receipts; its declaration file describes
 that SDK contract. This is a Shepherd patch, not a claim that unpatched upstream Pi exposes recovery.
@@ -147,6 +150,13 @@ and `get_image {sha256}` answers one image's `{ mimeType, data }` from the saved
 flag `get_messages` is unchanged. A long design session's renders had made its history one record
 over the host's 256 MiB limit, so the agent never became ready. `history-images.pi.test.mjs` covers
 png, gif, jpeg and webp headers, a mislabelled image and an unknown hash.
+
+`get_messages` with `maxBytes` answers the history in pages (`historyPage` in the same file): the messages of the
+branch entries after the one `after` names, up to about `maxBytes` of JSON and at least one entry, with `next` naming
+the last entry sent while more remain, or `history_changed` when `after` left the branch. The host asks for pages of
+an eighth of its record limit and joins them into one history. A 23-hour thread's history was 270 MB in one record
+(OpenAI's encrypted reasoning was half of it), so it never became ready. `history-images.test.mjs` checks pages join
+up to the whole answer.
 
 The patch also bounds a model request that goes quiet (`stream-idle.js`, wrapped around the provider stream in
 `sdk.js` for the modular runtime and its bundle twin). pi's `httpIdleTimeoutMs` (default 5 minutes) counts bytes, so a

@@ -35,6 +35,8 @@ struct RPCWireTests {
         (.abortRetry, nil, #"{"type":"abort_retry"}"#),
         (.getState, nil, #"{"type":"get_state"}"#),
         (.getMessages, nil, #"{"type":"get_messages","history":true,"images":"refs"}"#),
+        (.getMessagesPage(after: nil, maxBytes: 1024), nil, #"{"type":"get_messages","history":true,"images":"refs","maxBytes":1024}"#),
+        (.getMessagesPage(after: "e7", maxBytes: 1024), nil, #"{"type":"get_messages","history":true,"images":"refs","after":"e7","maxBytes":1024}"#),
         (.getImage(sha256: "ab12"), nil, #"{"type":"get_image","sha256":"ab12"}"#),
         (.getSessionStats, nil, #"{"type":"get_session_stats"}"#),
         (.getCommands, nil, #"{"type":"get_commands"}"#),
@@ -218,6 +220,16 @@ struct RPCWireTests {
         }
         #expect(messages.map(\.role) == ["user", "assistant"])
         #expect(response.data == nil)
+    }
+
+    /// A history page names where the next starts; the last page, and a pi that does not page, name none.
+    @Test func aHistoryPageNamesTheNextPage() throws {
+        let page = try Self.response(String(decoding: Self.historyLine(#"{"messages":[{"role":"user","content":"a"}],"next":"e7"}"#), as: UTF8.self))
+        #expect(page.nextPage == "e7" && page.messages?.count == 1)
+        let last = try Self.response(String(decoding: Self.historyLine(Self.historyRecords[0].1), as: UTF8.self))
+        #expect(last.nextPage == nil)
+        let misfit = try Self.response(String(decoding: Self.historyLine(#"{"messages":[42],"next":"e7"}"#), as: UTF8.self))
+        #expect(misfit.nextPage == "e7", "the lenient path reads it too")
     }
 
     /// Only get_messages is typed, and only when its data fits.

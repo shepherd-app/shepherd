@@ -61,4 +61,26 @@ struct SlowStartHistoryTests {
         #expect(landed.clipped == false && landed.clips == nil)
         #expect(landed.revision > unread.revision, "clients see the notice go")
     }
+
+    /// A history bigger than one record comes in pages and the thread starts. A 23-hour thread's history was one 270 MB
+    /// answer, over the 256 MiB record limit: the reader dropped it and the thread was never ready. Scaled down: 4 MiB of
+    /// history under a 1 MiB limit.
+    @Test func aHistoryOverTheRecordLimitLandsInPages() async throws {
+        let t = try ThreadEventTests.Thread(bootstrap: false, env: ["STUB_PI_HISTORY_BYTES": String(4 * 1024 * 1024), "STUB_PI_LOG": "stdin.log"])
+        defer { t.stop() }
+        t.queue.sync { t.session.recordLimit = 1024 * 1024 }
+        t.queue.async { t.state.bootstrap(timeout: 10) }
+        var landed: NativeThreadSnapshot?
+        try await eventually("the whole history to land", timeout: .seconds(20)) {
+            landed = await t.request(.snapshot()).snapshotValue
+            return landed != nil
+        }
+        let snapshot = try #require(landed)
+        #expect(snapshot.clipped == false && snapshot.clips == nil)
+        let log = try String(contentsOf: t.dir.appendingPathComponent("stdin.log"), encoding: .utf8)
+        #expect(log.components(separatedBy: "\"get_messages\"").count - 1 > 4, "the history came in several pages")
+        #expect(snapshot.messages.contains { $0.blocks.contains { $0.text == "seeded reply" } }, "the last page's reply is there")
+        let rows = await withCheckedContinuation { continuation in t.queue.async { continuation.resume(returning: t.state.history.count) } }
+        #expect(rows > 8, "every page's messages are in the history (\(rows) rows)")
+    }
 }

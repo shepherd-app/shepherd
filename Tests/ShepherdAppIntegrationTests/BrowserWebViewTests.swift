@@ -60,6 +60,27 @@ struct BrowserWebViewTests {
         try await eventuallyOnMain("the document counted") { session.console.network >= 1 }
     }
 
+    @Test func aPickedFormNeverCarriesWhatASecretFieldHolds() async throws {
+        // React mirrors a controlled field's value into its `value` attribute; so does this page.
+        let (session, window) = try await page("""
+            <html><body><form id="login" style="width: 300px; height: 120px">
+              <input aria-label="Email" value="alex@example.com">
+              <input type="password" aria-label="Password" value="hunter2-secret">
+              <input autocomplete="one-time-code" aria-label="Code" value="482913">
+            </form></body></html>
+            """)
+        defer { window.close() }
+        try await pick("#login", in: session)
+        let html = try #require(session.picked?.html)
+        #expect(html.contains("value=\"alex@example.com\""), "an ordinary field keeps its value: \(html)")
+        #expect(!html.contains("hunter2-secret") && !html.contains("482913"), "\(html)")
+        #expect(html.components(separatedBy: "value=\"[hidden]\"").count == 3, "\(html)")
+        let view = try #require(session.webView)
+        let kept = try await view.callAsyncJavaScript("return document.querySelector('[type=password]').getAttribute('value')",
+                                                      arguments: [:], in: nil, contentWorld: .page)
+        #expect(kept as? String == "hunter2-secret", "the page itself is untouched")
+    }
+
     @Test func aPickReportsItsSelectorLabelSizeAndMarkup() async throws {
         let (session, window) = try await page("""
             <html><body><main><form>

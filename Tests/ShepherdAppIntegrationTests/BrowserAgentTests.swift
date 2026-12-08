@@ -451,6 +451,109 @@ struct BrowserAgentTests {
         #expect(session.pageTitle == "applied")
     }
 
+    @Test func aScriptNeverRunsWhileASecretFieldHoldsAValue() async throws {
+        let (session, server) = try await start([
+            "/secrets": Self.pages["/secrets"]!,
+            "/shadow": """
+                <html><head><title>Shadow</title></head><body><div id="host"></div><script>
+                const root = document.getElementById('host').attachShadow({ mode: 'open' });
+                root.innerHTML = '<input autocomplete="one-time-code" aria-label="Code">';
+                root.querySelector('input').value = '482913';
+                </script></body></html>
+                """,
+            "/empty": "<html><head><title>Empty</title></head><body><input type=\"password\" aria-label=\"Password\"></body></html>",
+        ])
+        defer { server.stop(); session.close() }
+        for path in ["/secrets", "/shadow"] {
+            try await opened(session, server, path)
+            let refused = try #require(failure(await session.perform(.eval(expression: "document.title", note: nil))), "\(path)")
+            #expect(refused.code == "secret_field", "\(path): \(refused)")
+            #expect(refused.message == BrowserReport.secretFieldRefusal)
+        }
+        try await opened(session, server, "/empty")
+        #expect(try text(await session.perform(.eval(expression: "document.title", note: nil))).contains("Result: \"Empty\""),
+                "an empty password field leaves scripts on")
+    }
+
+    @Test func aScreenshotPaintsOverWhatASecretFieldShows() async throws {
+        let field = "font: bold 64px sans-serif; color: #e00000; background: #fff; border: 0; width: 360px; height: 90px"
+        let (session, server) = try await start([
+            "/code": """
+                <html><head><title>Code</title></head><body style="margin: 20px; background: #fff">
+                <p style="font: bold 64px sans-serif; color: #e00000; margin: 0 0 200px">RED</p>
+                <input autocomplete="one-time-code" aria-label="Code" value="888888" style="\(field)">
+                <input type="password" aria-label="Password" value="x" style="\(field); -webkit-text-security: none">
+                </body></html>
+                """,
+        ])
+        defer { server.stop(); session.close() }
+        try await opened(session, server, "/code")
+        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let code = try ref(in: snapshot, "\"Code\"")
+        // The whole page: the red heading shows, the red code and the revealed password do not.
+        guard case .result(_, let page?) = await session.perform(.screenshot(ref: nil)) else {
+            Issue.record("expected a screenshot")
+            return
+        }
+        let whole = try Self.decode(page)
+        let headingRows = try #require(Self.redRows(whole), "the red heading is in the picture")
+        #expect(headingRows.upperBound < whole.height * 200 / 768, "only the heading is red: rows \(headingRows) of \(whole.height)")
+        // The field alone: nothing of it but the cover.
+        guard case .result(_, let alone?) = await session.perform(.screenshot(ref: code)) else {
+            Issue.record("expected an element screenshot")
+            return
+        }
+        #expect(Self.redRows(try Self.decode(alone)) == nil)
+    }
+
+    private static func decode(_ image: BrowserImage) throws -> CGImage {
+        let data = try #require(Data(base64Encoded: image.data))
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        return try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+    }
+
+    /// The first and last rows with a strongly red pixel; nil when there is none.
+    private static func redRows(_ image: CGImage) -> ClosedRange<Int>? {
+        let width = image.width, height = image.height
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return nil }
+        var rows: [Int] = []
+        for row in 0..<height {
+            for column in 0..<width {
+                let pixel = bytes + (row * width + column) * 4
+                if pixel[0] > 180, pixel[1] < 90, pixel[2] < 90 { rows.append(row); break }
+            }
+        }
+        guard let first = rows.first, let last = rows.last else { return nil }
+        return first...last
+    }
+
+    @Test func aPasskeyRequestTellsTheAgentToHandTheStepToTheUser() async throws {
+        // Both requests are aborted before they start: no system sheet ever opens in a test.
+        let (session, server) = try await start([
+            "/signin": """
+                <html><head><title>Sign in</title></head><body>
+                <button id="passkey" onclick="navigator.credentials.get({ publicKey: { challenge: new Uint8Array(32) }, signal: AbortSignal.abort() }).catch(() => { document.title = 'asked'; })">Sign in with a passkey</button>
+                <script>
+                  // Passkey AutoFill waits quietly on most sign-in pages: that is not a request to the user.
+                  navigator.credentials.get({ mediation: 'conditional', publicKey: { challenge: new Uint8Array(32) }, signal: AbortSignal.abort() }).catch(() => {});
+                </script></body></html>
+                """,
+        ])
+        defer { server.stop(); session.close() }
+        let opened = try text(await session.perform(.open(url: server.url("/signin").absoluteString, note: nil)))
+        #expect(!opened.contains(BrowserReport.credentialHandOff), "\(opened)")
+        let snapshot = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        let button = try ref(in: snapshot, "Sign in with a passkey")
+        let clicked = try text(await session.perform(.click(ref: button, double: false, note: nil)))
+        try await eventuallyOnMain("the request") { session.pageTitle == "asked" }
+        // The click's own result says it, or the next one when the page asked a little later; once.
+        let next = try text(await session.perform(.read(selector: nil, maxChars: nil)))
+        #expect([clicked, next].filter { $0.contains(BrowserReport.credentialHandOff) }.count == 1, "\(clicked)\n\(next)")
+    }
+
     @Test func backspaceEditsAnEmailFieldThatHasNoCaret() async throws {
         let (session, server) = try await start()
         defer { server.stop(); session.close() }

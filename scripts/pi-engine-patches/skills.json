@@ -446,7 +446,7 @@
     {
       "path": "dist/modes/rpc/rpc-mode.js",
       "before": "505297dba2df1de3003c0399b3312fd581359a4e27a5e9262b274b6cb5cb4ef3",
-      "after": "386d010e2cb958d7a761c5ff5952fd9b7af0cc4d49a53d8d5f8d337ff7ebe3fe",
+      "after": "50777729df6989791936080d2439c4c95c09b4dee9d4d55117069a804a181e40",
       "edits": [
         {
           "old": "    // Handle a single command",
@@ -510,11 +510,11 @@
         },
         {
           "old": "import { watchSkillPaths } from \"../../core/shepherd-skill-watch.js\";\n",
-          "new": "import { watchSkillPaths } from \"../../core/shepherd-skill-watch.js\";\nimport { findHistoryImage, historyImageRefs } from \"../../core/shepherd-history-images.js\";\n"
+          "new": "import { watchSkillPaths } from \"../../core/shepherd-skill-watch.js\";\nimport { findHistoryImage, historyImageRefs, historyPage } from \"../../core/shepherd-history-images.js\";\nimport { sessionEntryToContextMessages } from \"../../core/session-manager.js\";\n"
         },
         {
           "old": "                return success(id, \"get_messages\", { messages: command.history === true ? session.getRecoveryTranscript() : session.messages });\n            }\n",
-          "new": "                const messages = command.history === true ? session.getRecoveryTranscript() : session.messages;\n                return success(id, \"get_messages\", { messages: command.images === \"refs\" ? historyImageRefs(messages) : messages });\n            }\n            case \"get_image\": {\n                const image = typeof command.sha256 === \"string\" ? findHistoryImage(session.getRecoveryTranscript(), command.sha256) : undefined;\n                return image ? success(id, \"get_image\", image) : error(id, \"get_image\", \"image_not_found\");\n            }\n"
+          "new": "                const prepare = messages => command.images === \"refs\" ? historyImageRefs(messages) : messages;\n                if (command.history === true && typeof command.maxBytes === \"number\") {\n                    const page = historyPage(session.sessionManager.getBranch(), sessionEntryToContextMessages,\n                        { after: command.after, maxBytes: command.maxBytes, prepare });\n                    return page ? success(id, \"get_messages\", page) : error(id, \"get_messages\", \"history_changed\");\n                }\n                return success(id, \"get_messages\", { messages: prepare(command.history === true ? session.getRecoveryTranscript() : session.messages) });\n            }\n            case \"get_image\": {\n                const image = typeof command.sha256 === \"string\" ? findHistoryImage(session.getRecoveryTranscript(), command.sha256) : undefined;\n                return image ? success(id, \"get_image\", image) : error(id, \"get_image\", \"image_not_found\");\n            }\n"
         }
       ]
     },
@@ -648,7 +648,7 @@
     {
       "path": "dist/bundle/chunks/chunk-4KSTFUIK.js",
       "before": "474ef4df04023a4b1cd177f1f7a9722a9c78929bbdd8fb98aa26d2ccc286d697",
-      "after": "bebbdb0c94bf560ba8da5af90f36eb859961b6cc544aa814c51e0281e683e2f1",
+      "after": "aff5497610b601f19a76cff24c4f0caf18aa0591d66c8fed4adacbd1a64e4807",
       "edits": [
         {
           "old": "import{execSync,spawnSync}from\"child_process\";var commandResultCache=new Map,",
@@ -676,11 +676,15 @@
         },
         {
           "old": "var StreamableHttpTransport=class extends TransportEvents{",
-          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url){let host=url.hostname;if(url.protocol===\"https:\"||host===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(host)||host===\"[::1]\"||host===\"::1\")return;throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or sign out of it.`)}var StreamableHttpTransport=class extends TransportEvents{"
+          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url,hint=\"sign out of it\"){let host=url.hostname;if(url.protocol===\"https:\"||host===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(host)||host===\"[::1]\"||host===\"::1\")return;throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or ${hint}.`)}\n// Shepherd: a credential header written into mcp.json (Authorization, Proxy-Authorization, Cookie, or any name with \"token\", \"key\", \"secret\" or \"auth\" in it, such as X-API-Key) is held to the same rule. Values are already resolved from the environment here, so the name decides.\nfunction shepherdCredentialHeader(headers){return Object.keys(headers??{}).find(name=>/^cookie$|token|key|secret|auth/i.test(name))}var StreamableHttpTransport=class extends TransportEvents{"
         },
         {
           "old": "token&&headers.set(\"Authorization\",`Bearer ${token}`),headers}",
           "new": "token&&(shepherdRefuseInsecureCredentials(this.url),headers.set(\"Authorization\",`Bearer ${token}`)),headers}"
+        },
+        {
+          "old": "buildHeaders(extra,token){let headers=new Headers(this.options.headers);",
+          "new": "buildHeaders(extra,token){let credentialHeader=shepherdCredentialHeader(this.options.headers);credentialHeader&&shepherdRefuseInsecureCredentials(this.url,`remove its ${credentialHeader} header`);let headers=new Headers(this.options.headers);"
         }
       ]
     },
@@ -715,7 +719,7 @@
     {
       "path": "dist/modes/rpc/rpc-types.d.ts",
       "before": "68b6dc2e47a3969c09c961a40d0462473407b6786f3bd02715fa035e816e2af1",
-      "after": "9d48f03c0d39f334502b1117f527e85603f24c9083fb228633310c91671c72a6",
+      "after": "e2596482465cd4bc670b9e2ad14e1998aeffd86d795fdc4948d1ba9757d56878",
       "edits": [
         {
           "old": "export type RpcCommand = {",
@@ -723,7 +727,7 @@
         },
         {
           "old": "    type: \"get_messages\";",
-          "new": "    type: \"get_messages\";\n    history?: boolean;"
+          "new": "    type: \"get_messages\";\n    history?: boolean;\n    images?: \"refs\";\n    after?: string;\n    maxBytes?: number;"
         },
         {
           "old": "    pendingMessageCount: number;",
@@ -763,7 +767,7 @@
     {
       "path": "dist/core/shepherd-history-images.js",
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "after": "8944fe5ed241613720eef0df6d65ce76a63aae99097efcaeeef8e23b184287b6",
+      "after": "ae67dec701c02a73c0cc664075d897c178c86ab0b5db13ae703c05caf2e1c157",
       "source": "history-images.js"
     },
     {
@@ -864,15 +868,19 @@
     {
       "path": "node_modules/@earendil-works/pi-mcp/dist/transports/streamable-http.js",
       "before": "496db066a46069dc133a085d3d0dadaf948d7557d82d50d115c00926ab50d0a8",
-      "after": "9485b26d491424d6f8d857f49d4076ff1d84a1d57d96228ec51814dc8ac2f3e9",
+      "after": "9ddd6b6f000bec14aeffa9466376784de62af5a79e4a67381c69226e89ba74fe",
       "edits": [
         {
           "old": "export class StreamableHttpTransport extends TransportEvents {",
-          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other\n// than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url) {\n    const host = url.hostname;\n    if (url.protocol === \"https:\" || host === \"localhost\" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(host) || host === \"[::1]\" || host === \"::1\")\n        return;\n    throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or sign out of it.`);\n}\nexport class StreamableHttpTransport extends TransportEvents {"
+          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other\n// than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url, hint = \"sign out of it\") {\n    const host = url.hostname;\n    if (url.protocol === \"https:\" || host === \"localhost\" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(host) || host === \"[::1]\" || host === \"::1\")\n        return;\n    throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or ${hint}.`);\n}\n// Shepherd: a credential header written into mcp.json (Authorization, Proxy-Authorization, Cookie, or any name with\n// \"token\", \"key\", \"secret\" or \"auth\" in it, such as X-API-Key) is held to the same rule. Values are already resolved\n// from the environment here, so the name decides.\nfunction shepherdCredentialHeader(headers) {\n    return Object.keys(headers ?? {}).find((name) => /^cookie$|token|key|secret|auth/i.test(name));\n}\nexport class StreamableHttpTransport extends TransportEvents {"
         },
         {
           "old": "        if (token)\n            headers.set(\"Authorization\", `Bearer ${token}`);",
           "new": "        if (token) {\n            shepherdRefuseInsecureCredentials(this.url);\n            headers.set(\"Authorization\", `Bearer ${token}`);\n        }"
+        },
+        {
+          "old": "        const headers = new Headers(this.options.headers);",
+          "new": "        const credentialHeader = shepherdCredentialHeader(this.options.headers);\n        if (credentialHeader)\n            shepherdRefuseInsecureCredentials(this.url, `remove its ${credentialHeader} header`);\n        const headers = new Headers(this.options.headers);"
         }
       ]
     }
