@@ -27,7 +27,6 @@ struct PhoneShell: View {
         @Bindable var navigator = navigator
         // Home's badge is the Needs you count (lantern: see `init`).
         let needsYou = SidebarThreads.of(hosts).groups(HomeFeed.of(hosts).model).needsYou.count
-        let loops = AutomationsStore.of(hosts).loopsShown
         TabView(selection: $navigator.tab) {
             Tab("Home", systemImage: "house", value: MobileNavigator.Tab.home) {
                 NavigationStack(path: $navigator.homePath) {
@@ -45,16 +44,8 @@ struct PhoneShell: View {
                     ProjectsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
-            // Settings ▸ Experiments ▸ Loops on a connected host: the tab is Loops. Two fixed tabs rather than one whose
-            // symbol follows the setting (DesignRules › symbol-rename-under-animation); both keep the same stack.
-            if loops {
-                Tab("Loops", systemImage: SHGlyph.loops.symbolName, value: MobileNavigator.Tab.automations) {
-                    automationsStack
-                }
-            } else {
-                Tab("Automations", systemImage: SHGlyph.automation.symbolName, value: MobileNavigator.Tab.automations) {
-                    automationsStack
-                }
+            Tab("Loops", systemImage: SHGlyph.loops.symbolName, value: MobileNavigator.Tab.automations) {
+                automationsStack
             }
             Tab("Settings", systemImage: "gearshape", value: MobileNavigator.Tab.settings) {
                 NavigationStack(path: $navigator.settingsPath) {

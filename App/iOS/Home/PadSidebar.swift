@@ -112,7 +112,7 @@ struct SidebarItem: View, Equatable {
         VStack(spacing: 0) {
             switch item {
             case .header(let section, let count, let collapsed):
-                SHSidebarSectionHeader(section.title(loops: AutomationsStore.of(hosts).loopsShown), count: count, isExpanded: !collapsed,
+                SHSidebarSectionHeader(section.title, count: count, isExpanded: !collapsed,
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { sidebar.toggle(section) },
                                        markAllSeen: section == .done ? { sidebar.markSeen(done) } : nil,

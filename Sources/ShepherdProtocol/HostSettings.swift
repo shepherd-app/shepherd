@@ -130,8 +130,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// Settings ▸ Experiments ▸ Computer use (`computerUseExperimentCapability`). Older hosts omit
     /// it, which reads as false.
     public var computerUseEnabled: Bool
-    /// Settings ▸ Experiments ▸ Loops (`loopsExperimentCapability`): Goal loops and the Loops
-    /// words. Older hosts omit it, which reads as false.
+    /// Legacy: Settings ▸ Experiments ▸ Loops, which is gone now that Loops are on everywhere. Kept so
+    /// a client from the experiment's releases still shows Loops; hosts send true. Older hosts omit it,
+    /// which reads as false (they serve Run loops only, as `loops.v1` says).
     public var loopsEnabled: Bool
 
     /// The fields below need `hostSettingsV2Capability`; an older host omits them and they read
@@ -432,7 +433,8 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
     case subThreadPlace(SpawnPlace)
     /// `RemoteProtocol.computerUseExperimentCapability`.
     case computerUseEnabled(Bool)
-    /// `RemoteProtocol.loopsExperimentCapability`.
+    /// Legacy: the Loops experiment's switch, from a client of its releases. Hosts no longer offer
+    /// `RemoteProtocol.loopsExperimentCapability`, and one that is sent changes nothing.
     case loopsEnabled(Bool)
     /// The cases below need `RemoteProtocol.hostSettingsV2Capability`.
     case subagentDefaults(HostSettings.SubagentDefaults)

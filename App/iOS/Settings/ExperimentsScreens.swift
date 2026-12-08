@@ -184,14 +184,6 @@ private struct HostExperiments: View {
                 ExperimentRow(title: "Computer use", isOn: settings.computerUseEnabled, label: "Computer use on \(host.name)",
                               text: "Lets an agent see and use apps on the host’s screen while you watch. Allow Accessibility and Screen Recording for Shepherd on the Mac.") { post(.computerUseEnabled($0)) }
             }
-            if host.serves(RemoteProtocol.loopsExperimentCapability) {
-                ExperimentRow(title: "Loops", isOn: settings.loopsEnabled, label: "Loops on \(host.name)",
-                              text: "Automations become Loops. A Goal loop works toward a goal in cycles: it suggests, you pick, it builds a pull request and learns from the result.") { on in
-                    post(.loopsEnabled(on))
-                    // Loops shows here at once (the tab, the list and the sidebar), before the host is read again.
-                    AutomationsStore.of(hosts).setLoopsOn(host.id, on)
-                }
-            }
         }
         SettingsFootnote("Changes apply on \(host.name) at once.")
     }

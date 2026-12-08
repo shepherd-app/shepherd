@@ -50,8 +50,8 @@ struct AutomationsPagePerformanceTests {
             ListPerf.settle(window)
         }
         defer { window.close() }
-        #expect(rows["automations.row", default: 0] >= Self.rowsOnScreen - 2, "the rows on screen were built: \(rows)")
-        #expect(rows["automations.row", default: 0] <= 2 * Self.rowsOnScreen, "\(rows)")
+        #expect(rows["loops.row", default: 0] >= Self.rowsOnScreen - 2, "the rows on screen were built: \(rows)")
+        #expect(rows["loops.row", default: 0] <= 2 * Self.rowsOnScreen, "\(rows)")
     }
 
     /// With Loops on, a hundred Goal loops (each with cycles read from the host) and a hundred Run loops
@@ -74,7 +74,6 @@ struct AutomationsPagePerformanceTests {
                 }
             }
         }
-        app.settings.loopsEnabled = true
         await vm.loadLoops()
         #expect(vm.loopRecords.count == 100)
         await vm.loadAutomationPageRuns()
@@ -104,14 +103,14 @@ struct AutomationsPagePerformanceTests {
                 ListPerf.time(window) { vm.adopt(next) }
             }
         }
-        #expect(switched["automations.row", default: 0] >= ids.count, "each switched row redrew: \(switched)")
-        #expect(switched["automations.row", default: 0] <= ids.count * 2, "\(switched)")
+        #expect(switched["loops.row", default: 0] >= ids.count, "each switched row redrew: \(switched)")
+        #expect(switched["loops.row", default: 0] <= ids.count * 2, "\(switched)")
 
         let moved = ListPerf.counting {
             for id in ids.dropFirst() {
                 ListPerf.time(window) { vm.automationsPageSelection = AutomationKey(host: PageHost.localID, automation: id) }
             }
         }
-        #expect(moved["automations.row", default: 0] <= (ids.count - 1) * 2 * 2, "\(moved)")
+        #expect(moved["loops.row", default: 0] <= (ids.count - 1) * 2 * 2, "\(moved)")
     }
 }

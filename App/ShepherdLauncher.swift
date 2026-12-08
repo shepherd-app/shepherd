@@ -16,6 +16,7 @@ struct ShepherdLauncher {
         #endif
         if CommandLine.arguments.dropFirst().contains(ShepherdHost.argument) { ShepherdHost.main() }
         if ShepherdFleetWhere.requested { ShepherdFleetWhere.main() }
+        if ShepherdLoopCommand.requested { ShepherdLoopCommand.main() }
         ShepherdMacApp.main()
     }
 }

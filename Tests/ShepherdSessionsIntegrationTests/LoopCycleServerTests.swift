@@ -16,7 +16,7 @@ struct LoopCycleServerTests {
     private func serve(_ h: ScratchServer) {
         let hosting = h.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
             AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                       worktreeFetchBeforeCreate: false, projectsEnabled: false, loopsEnabled: true)
+                                       worktreeFetchBeforeCreate: false, projectsEnabled: false)
         })
         h.server.serveAutomations(hosting)
     }
@@ -100,6 +100,41 @@ struct LoopCycleServerTests {
             Issue.record("a second report was heard"); return
         }
         #expect(again == "step_over")
+    }
+
+    /// `shepherd-cli loop` (`LoopCommand`) over the host's local socket, as the app's executable runs it: `context` prints what a
+    /// thread's `loop_read` gets, `list` what `loop_list` does, and `signal` lands in the loop's inbox, which its next Suggest reads.
+    @Test func theCLIPrintsWhatLoopReadGetsAndDropsASignal() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let (automation, _) = try await goalLoop(on: h)
+        let socket = h.dir.appendingPathComponent("h.sock").path
+        try h.server.startLocalListener(path: socket, tokenURL: h.dir.appendingPathComponent("remote-token"))
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("the Suggest thread") { step(.suggest, of: automation, on: h) != nil }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        guard case .loopResult = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "x", title: "Cache tax rates")]), on: h) else {
+            Issue.record("the report was refused"); return
+        }
+
+        let (host, disconnect) = LoopCommand.host(socket: socket)
+        defer { disconnect() }
+        let json = try await LoopCommand.run(.context(loop: "Checkout latency", json: true), host: host)
+        let printed = try JSONDecoder().decode(LoopCommand.LoopJSON.self, from: Data(json.utf8))
+        guard case .loopResult(_, let loopRead) = try await ask(.loopRead(id: 2, agentID: AgentID(rawValue: "planner"), automationID: automation.id), on: h) else {
+            Issue.record("loop_read was refused"); return
+        }
+        #expect(printed.context == loopRead)
+        #expect(printed.cycle?.phase == .solving && printed.shape == "goal" && printed.id == automation.id.rawValue)
+        guard case .loopResult(_, let loopList) = try await ask(.loopList(id: 3, agentID: AgentID(rawValue: "planner")), on: h) else {
+            Issue.record("loop_list was refused"); return
+        }
+        #expect(try await LoopCommand.run(.list(json: false), host: host) == loopList)
+
+        _ = try await LoopCommand.run(.signal(loop: automation.id.rawValue, name: "crash.log", text: "Checkout 500s since 09:12"), host: host)
+        let server = h.server
+        let inbox = await server.enqueueValue { @Sendable in server.loopStore.inbox(automation.id) }
+        #expect(inbox.count == 1 && inbox.first?.name.hasSuffix("-crash-log.txt") == true && inbox.first?.text == "Checkout 500s since 09:12")
     }
 
     /// `loop_create`, `loop_pause` and `loop_read` from a thread; a step thread can't make loops.

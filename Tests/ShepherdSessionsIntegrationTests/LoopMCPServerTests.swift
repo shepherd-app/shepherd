@@ -55,7 +55,7 @@ struct LoopMCPServerTests {
             MCPLaunch(extensions: MCPLaunch.builtIns, environment: [:])
         }, defaults: {
             AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                       worktreeFetchBeforeCreate: false, projectsEnabled: false, loopsEnabled: true)
+                                       worktreeFetchBeforeCreate: false, projectsEnabled: false)
         })
         h.server.serveAutomations(hosting)
     }

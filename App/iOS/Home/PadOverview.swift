@@ -166,7 +166,7 @@ private struct OverviewColumns: View {
                 ForEach(model.running) { row in VStack(spacing: 0) { SHHairline(); runningButton(row) } }
             }
             if !model.automationsRunning.isEmpty {
-                head(AutomationsStore.of(hosts).loopsShown ? "Loops" : "Automations", count: model.automationsRunning.count)
+                head("Loops", count: model.automationsRunning.count)
                 ForEach(model.automationsRunning) { row in
                     VStack(spacing: 0) {
                         if let run = row.run {

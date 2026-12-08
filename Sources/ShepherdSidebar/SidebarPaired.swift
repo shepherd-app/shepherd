@@ -8,8 +8,7 @@ import ShepherdRemote
 // keeps them in its own view model. The same `SidebarDerivation.lists` then groups them.
 
 public enum SidebarPaired {
-    /// A source whose threads are all on `hosts`. `loopCycles`: each Goal loop's newest cycle, read
-    /// while its host has Settings ▸ Experiments ▸ Loops on.
+    /// A source whose threads are all on `hosts`. `loopCycles`: each Goal loop's newest cycle as read.
     public static func source(hosts: [SidebarSource.Host], state: FleetSidebarState, designs: Bool = false,
                               triggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:],
                               unreadRunCounts: [AutomationKey: Int] = [:], unreadRuns: Set<AgentID> = [],

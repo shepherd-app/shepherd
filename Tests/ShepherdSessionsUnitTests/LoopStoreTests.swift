@@ -34,6 +34,29 @@ struct LoopStoreTests {
         #expect(cycles.last?.phase == .reflecting, "saving a cycle again replaces it")
     }
 
+    /// While the store's own write of `cycles.json` is on its way, a save doesn't read the file: the read raced the write (it could
+    /// find the file missing, then there, and call it damaged). The writer still checks the file before it replaces it, so damage that
+    /// appears meanwhile is caught there, reported, and never written over.
+    @Test func aSaveDoesntReadTheFileWhileItsOwnWriteIsOnItsWay() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = Self.store(dir)
+        let held = DispatchSemaphore(value: 0)
+        store.writes.async { held.wait() }
+        try store.saveCycle(Self.loop, Self.cycle(1))
+        let file = store.directory.appendingPathComponent("\(Self.loop.rawValue)/cycles.json")
+        let damaged = Data(#"{"version":1,"cycles":[{"id":"#.utf8)
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try damaged.write(to: file)
+
+        try store.saveCycle(Self.loop, Self.cycle(2))
+        #expect(try store.cycles(Self.loop).map(\.number) == [1, 2], "memory leads while the write is queued")
+        held.signal()
+        store.flush()
+        #expect(try Data(contentsOf: file) == damaged, "the writer found the damage and left the file as it is")
+        #expect(throws: LoopStore.Damaged.self) { _ = try store.cycles(Self.loop) }
+    }
+
     /// A `cycles.json` that can't be read is never written over: the loop says why, refuses
     /// every cycle change, and recovers on its own once the file reads again.
     @Test func aDamagedCyclesFileIsNeverRewrittenAndTheLoopReportsIt() throws {

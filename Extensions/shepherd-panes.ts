@@ -515,9 +515,8 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       "Shepherd automations: saved watch tasks that monitor something and notify the user. " +
       "Create, list, update, delete, start or stop an automation.",
   };
-  // Settings ▸ Experiments ▸ Loops: loop_* tools beside automation_*, which become their aliases. A loop's step thread
+  // Loops: loop_* tools beside automation_*, which are their aliases. A loop's step thread
   // (SHEPHERD_LOOP_STEP=<loop>:<cycle>:<step>) is an automation agent: it gets only its own step's tools.
-  const loopsOn = process.env.SHEPHERD_LOOPS === "1";
   const [stepLoopID, stepCycleID, loopStep] = (process.env.SHEPHERD_LOOP_STEP ?? "").split(":");
   const LOOPS = {
     name: "shepherd_loops",
@@ -526,7 +525,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       "Shepherd loops: list loops, read one's goal, current cycle and journal, drop a signal in its inbox, create, update, " +
       "delete, start, stop, pause or resume one, or pick an option for its cycle.",
   };
-  const alias = (loopTool: string) => (loopsOn ? `Alias of ${loopTool}. ` : "");
+  const alias = (loopTool: string) => `Alias of ${loopTool}. `;
   const later = (on: boolean, namespace: { name: string; description: string; instructions: string }) =>
     on ? { exposure: "deferred" as const, namespace } : {};
   const line = (on: boolean, snippet: string) => (on ? undefined : snippet);
@@ -1553,8 +1552,8 @@ export default function shepherdPanes(pi: ExtensionAPI) {
   const loopID = Type.String({ description: "Loop id from loop_list" });
   const loopText = async (payload: Record<string, unknown>) => text((await request(payload)).text ?? "");
 
-  // loop_signal: any thread with Loops on, a run loop's too (a watcher that saw something wakes a goal loop), never a step's.
-  if (loopsOn && !loopStep) pi.registerTool({
+  // loop_signal: any thread, a run loop's too (a watcher that saw something wakes a goal loop), never a step's.
+  if (!loopStep) pi.registerTool({
     name: "loop_signal", label: "Signal Loop",
     description: "Drop a signal (a bug report, a log excerpt, a note) in a goal loop's inbox; its next Suggest step reads it as data. " +
       "A loop that starts on signals starts a cycle for it.",
@@ -1566,7 +1565,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     },
   });
 
-  if (loopsOn && !isAutomationAgent) {
+  if (!isAutomationAgent) {
     pi.registerTool({
       name: "loop_list", label: "List Loops",
       description: "List the user's Shepherd loops: id, name, run or goal loop, on or off, and a goal loop's current cycle.",
@@ -1658,8 +1657,8 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     });
   }
 
-  // loop_read: any thread with Loops on, and every step thread for its own loop.
-  if ((loopsOn && !isAutomationAgent) || loopStep) pi.registerTool({
+  // loop_read: any thread, and every step thread for its own loop.
+  if (!isAutomationAgent || loopStep) pi.registerTool({
     name: "loop_read", label: "Read Loop",
     description: "Read a Shepherd loop: its goal, metric and trend, current cycle (suggestions, options, what a pick needs), open pull requests, and its journal digest.",
     promptSnippet: line(DEFER && !loopStep, "Read a Shepherd loop's goal, cycle and journal"),

@@ -5,10 +5,9 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdSidebar
 
-// Goal loops on the Mac (Settings ▸ Experiments ▸ Loops): each loop's cycles, readings and journal
-// as its host keeps them (`loops.v1`), read while Loops is on, and the controls a person has over
-// a cycle. Every control names the cycle revision it acts on; a host that moved past it refuses
-// with `stale_revision`, and the loop is read again. While Loops is off nothing here is read.
+// Goal loops on the Mac: each loop's cycles, readings and journal as its host keeps them
+// (`loops.v1`), and the controls a person has over a cycle. Every control names the cycle revision
+// it acts on; a host that moved past it refuses with `stale_revision`, and the loop is read again.
 
 /// A Goal loop as the Mac last read it from its host.
 struct LoopRecord: Equatable {
@@ -36,17 +35,14 @@ extension ShepherdViewModel {
     static let loopCycleLimit = 20
     static let loopJournalLimit = 200
 
-    /// Settings ▸ Experiments ▸ Loops.
-    var loopsEnabled: Bool { settings.loopsEnabled }
-
     /// The automation as its host saved it.
     func savedAutomation(_ key: AutomationKey) -> Automation? {
         automationHosts.first { $0.id == key.host }?.state.automations.first { $0.id == key.automation }
     }
 
-    /// A Goal loop, while Loops is on (off, it is an automation like any other).
+    /// A Goal loop.
     func isGoalLoop(_ key: AutomationKey) -> Bool {
-        loopsEnabled && savedAutomation(key)?.loop != nil
+        savedAutomation(key)?.loop != nil
     }
 
     /// Where a loop's requests go: This Mac's background host for its own, else its host while it
@@ -76,7 +72,6 @@ extension ShepherdViewModel {
 
     /// Reads every Goal loop (`host` nil) or one host's, and This Mac's digest. Gone loops drop.
     func loadLoops(host: UUID? = nil) async {
-        guard loopsEnabled else { return }
         let keys = goalLoopKeys.filter { host == nil || $0.host == host }
         for key in keys { await loadLoop(key) }
         for key in loopRecords.keys where (host == nil || key.host == host) && !keys.contains(key) { loopRecords[key] = nil }
@@ -86,7 +81,7 @@ extension ShepherdViewModel {
     /// Reads one loop's cycles, readings and journal. A host that can't answer keeps what was read
     /// before and says why.
     func loadLoop(_ key: AutomationKey) async {
-        guard loopsEnabled, loopHostKey(key) != nil else { return }
+        guard loopHostKey(key) != nil else { return }
         var record = loopRecords[key] ?? LoopRecord()
         do {
             if case .cycles(let cycles) = try await loopRequest(key, .cycles(limit: Self.loopCycleLimit)) {
@@ -118,7 +113,7 @@ extension ShepherdViewModel {
     /// Show older entries: the journal's next page, from the last entry shown (its time and id, so
     /// entries written in the same instant are never skipped).
     func loadOlderJournal(_ key: AutomationKey) async {
-        guard loopsEnabled, var record = loopRecords[key], record.journalHasMore, let last = record.journal.last else { return }
+        guard var record = loopRecords[key], record.journalHasMore, let last = record.journal.last else { return }
         do {
             guard case .journal(let page) = try await loopRequest(key, .journal(before: last.at, limit: Self.loopJournalLimit,
                                                                                 kind: nil, beforeID: last.id)) else { return }
@@ -148,7 +143,6 @@ extension ShepherdViewModel {
             refreshAutomationTriggers()
             return
         }
-        guard loopsEnabled else { return }
         Task { await loadLoop(AutomationKey(host: PageHost.localID, automation: automationID)) }
     }
 

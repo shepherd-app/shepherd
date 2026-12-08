@@ -84,6 +84,9 @@ final class LoopStore: @unchecked Sendable {
     private var digests: [LoopDigest]?
     /// Damage the queued writer found in `cycles.json` before it would have replaced it (guarded by `lock`).
     private var writerDamage: [AutomationID: AutomationFileDamage] = [:]
+    /// Writes of each loop's `cycles.json` queued and not yet done (guarded by `lock`). While one is, the file is the writer's: a
+    /// read then races its replacement (it can find the file missing, then there), and memory is ahead of it anyway.
+    private var cyclesWrites: [AutomationID: Int] = [:]
     private let lock = NSLock()
     /// After a change to a loop (and the cycle that changed, when one did), on the server queue.
     var changed: (AutomationID, UUID?) -> Void = { _, _ in }
@@ -172,7 +175,9 @@ final class LoopStore: @unchecked Sendable {
     /// recovers once it is clean. Damage the writer found is taken over first.
     private func refreshCycles(_ id: AutomationID, _ loop: inout Loop, reading: Bool = false) -> Bool {
         if let seen = lock.withLock({ writerDamage.removeValue(forKey: id) }) { loop.cyclesDamage = seen }
-        guard loop.cyclesDamage != nil || reading else { return true }
+        // A save checks the file for damage, except while this store's own write of it is on its way: the writer checks it then,
+        // before it replaces it (`writerDamage`).
+        guard loop.cyclesDamage != nil || (reading && lock.withLock({ cyclesWrites[id, default: 0] == 0 })) else { return true }
         let url = file(id, "cycles.json")
         switch PersistedFile<CyclesFile>.load(from: url) {
         case .loaded(let file):
@@ -199,7 +204,9 @@ final class LoopStore: @unchecked Sendable {
     private func writeCycles(_ id: AutomationID, _ cycles: [LoopCycle]) {
         let url = file(id, "cycles.json")
         let folder = folder(id)
+        lock.withLock { cyclesWrites[id, default: 0] += 1 }
         writes.async { [self] in
+            defer { lock.withLock { cyclesWrites[id, default: 1] -= 1; if cyclesWrites[id] == 0 { cyclesWrites[id] = nil } } }
             // The file can go bad after the change was accepted; the store learns of it instead of overwriting it.
             if case .damaged(let original, let error) = PersistedFile<CyclesFile>.load(from: url) {
                 ShepherdLog.warning("loop cycles not saved: the file is unreadable and was not rewritten")
