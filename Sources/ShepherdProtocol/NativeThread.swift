@@ -792,6 +792,9 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
     public var typedCommand: String?
     /// The sender's Fleet dispatch for this result message. Not part of pi's prompt text.
     public var fleetResultID: UUID?
+    /// User messages a Project's owner delivered to its coordinator (`NativeProjectInput`), as pi's session marks them. Absent from
+    /// older hosts and sessions, where the delivery IDs still recognize a wake-up (`ProjectWakeups`).
+    public var projectInput: NativeProjectInput?
     /// Role "custom", `shepherd.hook`: the hook row's facts (`NativeHookRecord`). The text block
     /// is its readable line, what a client without it draws. Absent from older hosts.
     public var hook: NativeHookRecord?
@@ -848,6 +851,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         case entryID, role, customType, blocks, toolName, toolCallID, argumentsText, status, isError, truncated
         case timestamp, startedAt, thinkingSeconds, origin, operationID, compaction, question, provider, model
         case designReferences, browserElements, projectAction, timing, argumentBytes, typedCommand, hook, designBoard, fleetResultID
+        case projectInput
     }
 
     public init(from decoder: Decoder) throws {
@@ -881,6 +885,7 @@ public struct NativeThreadMessage: Codable, Hashable, Sendable {
         fleetResultID = try? c.decodeIfPresent(UUID.self, forKey: .fleetResultID)
         hook = try? c.decodeIfPresent(NativeHookRecord.self, forKey: .hook)
         designBoard = try? c.decodeIfPresent(UUID.self, forKey: .designBoard)
+        projectInput = try? c.decodeIfPresent(NativeProjectInput.self, forKey: .projectInput)
     }
 }
 

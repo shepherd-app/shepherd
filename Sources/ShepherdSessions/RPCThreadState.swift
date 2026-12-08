@@ -673,6 +673,11 @@ final class RPCThreadState {
     var originOrder: [String] = []
     /// The send behind each user message this host delivered, by entry id (this run only).
     var operationsByEntry: [String: UUID] = [:]
+    /// A Project coordinator's launch: the secret its project extension takes a mark under (`SHEPHERD_PROJECT_INPUT_MARK`). nil for
+    /// every other thread, which never marks a send.
+    var projectInputMark: String?
+    /// The owner's own sends to a coordinator that wait to reach pi (`markProjectInput`), newest last.
+    var projectInputs: [(id: UUID, input: NativeProjectInput)] = []
     /// When each open dialog arrived (ms), by its id.
     var askedAt: [String: Double] = [:]
     /// The questions pi asked in this session and how they ended, oldest first (persisted with
@@ -3793,6 +3798,7 @@ final class RPCThreadState {
         var result = NativeThreadMessage(entryID: entryID, role: message.role.isEmpty ? "custom" : message.role, blocks: [], customType: message.customType)
         result.projectAction = message.projectAction
         result.designBoard = message.designBoard
+        result.projectInput = message.shepherdInput
         if message.role == "custom", message.customType == "shepherd.hook" { result.hook = NativeHookRecord(details: message.details) }
         if let toolName = message.toolName { result.toolName = clip(toolName) }
         if let toolCallID = message.toolCallId { result.toolCallID = clip(toolCallID) }

@@ -62,19 +62,32 @@ public struct SHLeadStepsCard: View {
 /// The live line a Project's thread ends in while its turn works (ProjectLead-Started "Starting threads", -ThreadRunning
 /// "Working · 52s"): a 14pt ellipsis glyph and the words in `caption` on `textTertiary`, 8pt apart. The words come from the
 /// owner's typed state (`ProjectRunStatus`), never from the text of a reply.
+///
+/// The same quiet line notes something the person did in the conversation, such as their answer on a decision card: `glyph` in
+/// place of the ellipsis, and `emphasis` (what they chose) after the words in `textSecondary` medium, up to three lines.
 public struct SHLeadStatusLine: View {
     let text: String
-    public init(_ text: String) { self.text = text }
+    let glyph: SHGlyph?
+    let emphasis: String?
+    public init(_ text: String, glyph: SHGlyph? = nil, emphasis: String? = nil) {
+        self.text = text; self.glyph = glyph; self.emphasis = emphasis
+    }
 
     public var body: some View {
         HStack(spacing: SH.Space.m) {
-            Image(systemName: "ellipsis").font(.system(size: SHLeadMetrics.footerGlyph))
+            (glyph?.image ?? Image(systemName: "ellipsis")).font(.system(size: SHLeadMetrics.footerGlyph))
                 .frame(width: SHLeadMetrics.footerGlyph, height: SHLeadMetrics.footerGlyph).accessibilityHidden(true)
-            Text(text).font(.sh(.caption))
+            if let emphasis {
+                Text("\(Text(text)) \(Text(emphasis).fontWeight(.medium).foregroundStyle(Color.sh.textSecondary))")
+                    .font(.sh(.caption)).lineLimit(3).truncationMode(.tail)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(text).font(.sh(.caption))
+            }
         }
         .foregroundStyle(Color.sh.textTertiary)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(text)
+        .accessibilityLabel(emphasis.map { text + " " + $0 } ?? text)
     }
 }

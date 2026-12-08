@@ -6,6 +6,14 @@ import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
+/// The owner's mark on a prompt it sent a coordinator (`RPCThreadState.markProjectInput`): the first line, under the launch's
+/// secret, decoded; nil for a prompt sent as it is (the person's own words).
+func projectInputMark(_ prompt: String) -> NativeProjectInput? {
+    guard prompt.hasPrefix(RPCThreadState.projectInputMarkPrefix), let line = prompt.split(separator: "\n", maxSplits: 1).first,
+          let encoded = line.split(separator: ":").last, let data = Data(base64Encoded: String(encoded)) else { return nil }
+    return try? JSONDecoder().decode(NativeProjectInput.self, from: data)
+}
+
 @Suite("Project decision cards", .integrationTimeLimit)
 struct ProjectDecisionTests {
     typealias Rig = ProjectRuntimeTests.Rig
@@ -65,9 +73,22 @@ struct ProjectDecisionTests {
         // turn runs the owner proves it the person's own reply, exactly as a worker question's chat answer is proven.
         let agent = try #require(r.agents.current[coordinator])
         try await eventually("coordinator woken by the answer") {
-            agent.stdin("prompt").contains { ($0["message"] as? String) == expected }
+            agent.stdin("prompt").contains { ($0["message"] as? String)?.hasSuffix("\n" + expected) == true }
         }
         #expect(expected.contains("Decision ID: \(decisionID.uuidString.lowercased())") && expected.contains("Chosen option: SQLite"))
+        // The text reaches pi behind one line, the owner's mark under this launch's secret, which the coordinator's project extension
+        // takes off and saves on the message (the stub pi does as it does): the coordinator reads `expected` unchanged.
+        let sent = try #require(agent.stdin("prompt").compactMap { $0["message"] as? String }.first { $0.hasSuffix("\n" + expected) })
+        let input = NativeProjectInput(kind: .decision, decisionID: decisionID, question: "Which store should the cache use?", option: "SQLite")
+        #expect(projectInputMark(sent) == input && sent.split(separator: "\n", maxSplits: 1).last.map(String.init) == expected)
+        // While its turn runs, the coordinator's transcript already names it as the card answer every client draws as a line.
+        func marked() async throws -> Bool {
+            guard case .snapshot(let snapshot) = try await r.host.server.nativeThread(agentID: coordinator, request: .snapshot()) else { return false }
+            return (snapshot.messages + snapshot.provisional).contains {
+                $0.role == "user" && $0.projectInput == input && $0.blocks.map(\.text).joined() == expected
+            }
+        }
+        try await eventually("the live transcript marks the answer") { try await marked() }
         try await eventually("answer is the current turn's human reply") {
             try await r.host.server.enqueue {
                 guard let project = r.host.server.state.projects.first else { return false }
@@ -75,6 +96,9 @@ struct ProjectDecisionTests {
             }
         }
         try Data().write(to: r.host.dir.appendingPathComponent("logical-projects/\(p.id)/answer-read"))
+        // Settled, the history read takes the mark from the message pi saved.
+        try await eventually("the turn settles") { try await r.host.server.enqueue { r.host.server.projectPromptInFlight[coordinator] == nil } }
+        try await eventually("the saved transcript marks the answer") { try await marked() }
         // A second answer to a settled decision is refused.
         await #expect(throws: LogicalProjectsError.self) { try await r.perform(p.id, .answerDecision(operationID: UUID(), decisionID: decisionID, option: "Flat files")) }
     }

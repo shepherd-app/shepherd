@@ -33,6 +33,32 @@ struct ThreadProjectionTests {
         #expect(try RPCThreadState.operationFingerprint(composed) == RPCThreadState.operationFingerprint(decomposed))
     }
 
+    /// pi's session keeps the mark the coordinator's project extension saved on an owner's input (`shepherdInput`), and the history
+    /// read names it on every such message, however many: no list of delivery IDs, and no origins record, is involved. Only a user
+    /// message's mark counts.
+    @Test func everyMarkedOwnerInputInPisHistoryKeepsItsMark() throws {
+        var messages: [RPCMessage] = []
+        for index in 0..<650 {
+            let mark = index.isMultiple(of: 2) ? #"{"kind":"event"}"# : #"{"kind":"reminder"}"#
+            messages.append(try decode(#"{"role":"user","content":"Worker event \#(index)","timestamp":\#(1_000 + index * 2),"shepherdInput":\#(mark)}"#))
+            messages.append(try decode(#"{"role":"assistant","content":[{"type":"text","text":"Read it."}],"timestamp":\#(1_001 + index * 2)}"#))
+        }
+        messages.append(try decode(#"""
+        {"role":"user","content":"Decision: Which store?\nChosen option: SQLite","timestamp":5000,
+         "shepherdInput":{"kind":"decision","decisionID":"0D3C5E8A-6F1B-4A2C-9E7D-2B4A6C8E0F13","question":"Which store?","option":"SQLite"}}
+        """#))
+        messages.append(try decode(#"{"role":"user","content":"Ship the beta","timestamp":5001}"#))
+        messages.append(try decode(#"{"role":"assistant","content":[{"type":"text","text":"x"}],"timestamp":5002,"shepherdInput":{"kind":"event"}}"#))
+        let rows = RPCThreadState.projectHistory(messages)
+        let users = rows.filter { $0.role == "user" }
+        #expect(users.count == 652)
+        #expect(users.prefix(650).allSatisfy { $0.projectInput?.isWakeup == true })
+        #expect(users[650].projectInput == NativeProjectInput(kind: .decision, decisionID: UUID(uuidString: "0D3C5E8A-6F1B-4A2C-9E7D-2B4A6C8E0F13"),
+                                                              question: "Which store?", option: "SQLite"))
+        #expect(users[651].projectInput == nil, "the person's own message")
+        #expect(rows.last?.projectInput == nil, "an assistant message is never an owner's input")
+    }
+
     // MARK: - project(entryID:message:args:)
 
     @Test func textAndThinkingBlocksBecomeRowBlocksInOrder() throws {
