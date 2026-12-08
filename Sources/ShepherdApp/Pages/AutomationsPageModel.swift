@@ -28,6 +28,8 @@ struct AutomationsPageRow: Identifiable, Equatable {
     var unread = 0
     /// How its last run went; nil while its runs have not been read.
     var lastRun: SHRunOutcome?
+    /// Its host isn't connected: Last says "Host offline", not what the host said before.
+    var offline = false
     var selected: Bool
     /// Its run works or waits on you: its menu offers Stop, else Run Now.
     var live: Bool
@@ -92,6 +94,11 @@ struct LoopCardModel: Equatable {
     var steps: [Step] = []
     var lesson: String?
     var problem: String?
+    /// Why its trigger isn't watching (paused with a reason, retrying, Pause all, damaged state), with
+    /// Resume: what the Automations detail said, which the card stands in for.
+    var banner: AutomationsPageBanner?
+    /// Events waiting for a free slot, each with Run and Dismiss.
+    var pending: [AutomationsPageEvent] = []
     var canPick: Bool
     var canRun: Bool
     /// The trigger is paused (Resume), else watching (Pause); nil where it can't be told.
@@ -261,6 +268,7 @@ struct AutomationsPageModel: Equatable {
                 host: row.hostName, lastRun: lastRun(row, runsKnown: runs[row.key] != nil), selected: row.key == selected,
                 live: row.live, run: row.run, canRun: row.abilities.run && !busy, canStop: row.abilities.stop && !busy,
                 canEdit: row.abilities.edit && !busy, disabledReason: row.abilities.edit ? (busy ? "Working…" : nil) : row.abilities.readOnlyReason)
+            page.offline = row.offline
             if let automation = saved[row.key] {
                 (page.trigger, page.triggerGlyph) = Self.triggerKind(automation.trigger)
                 // The row says only what is wrong or waiting; Next run and the day's count are in the detail.
@@ -307,11 +315,15 @@ struct AutomationsPageModel: Equatable {
             rows[index].loop = Self.loopColumns(automation, record: input.records[key], fallbackGlyph: rows[index].triggerGlyph, now: now)
             let runsOn = Self.runsOn(automation.loop?.placement, host: rows[index].host, hostNames: hostNames)
             rows[index].loop?.runsOn = runsOn
+            // A cycle read before the host went away is stale: Last says "Host offline", as the Automations table did.
+            if rows[index].offline { rows[index].loop?.last = nil }
         }
         // Goals lead, as the list draws them.
         rows = goalRows + runRows
         if let selected = rows.first(where: \.selected), let automation = saved[selected.key], let spec = automation.loop {
             loopCard = Self.loopCard(selected, spec: spec, record: input.records[selected.key], status: triggers[selected.key], now: now)
+            loopCard?.banner = detail?.banner
+            loopCard?.pending = detail?.pending ?? []
             detail = nil
         }
         if let digest = input.digest, !digest.items.isEmpty {
