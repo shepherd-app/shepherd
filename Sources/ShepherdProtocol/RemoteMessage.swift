@@ -250,6 +250,9 @@ public enum RemoteProtocol {
     /// The host keeps which threads are muted (`Agent.pushMuted`) and takes
     /// `RemoteAgentAction.mutePushes`: a muted thread sends no push to any phone.
     public static let pushMuteCapability = Capability.pushMute.rawValue
+    /// The host starts a thread's side chat (`/btw`, `RemoteAgentAction.startSideChat`): it forks the thread's conversation and runs
+    /// the read-only side chat itself, so a phone or another Mac asks for it as this Mac's own app does.
+    public static let sideChatCapability = Capability.sideChat.rawValue
     /// The host takes a send's `designContext` (what the sender's design screen showed) and hands
     /// it to pi fenced as data. An older host would drop it, so a client leaves it out there.
     public static let designContextCapability = Capability.designContext.rawValue
@@ -384,7 +387,7 @@ public enum RemoteProtocol {
     /// The host creates a new file in a thread's folder (`RemoteAgentQuery.fileCreate`) and lists each entry's
     /// modification time (`ThreadFileEntry.modified`). Served only to a client offered `filesCapability`.
     public static let filesCreateCapability = Capability.filesCreate.rawValue
-    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, loopsExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability]
+    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, loopsExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -538,6 +541,10 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
     /// conversation and worktree, and starts it there. The progress is the move's record in `fleetRead`. Refused with the reason when it
     /// can't (a Mac that is asleep or older, work the thread sent that is still running).
     case moveToMac(FleetMoveRequest)
+    /// `/btw <question>`: the host forks the thread's conversation into its side chat (`Agent.sideChatOf`), read-only, and asks it
+    /// `question`; the side chat it had goes. The thread itself is left alone. Ending one is `deleteKeepingWorktree` on the side chat
+    /// (`sideChatCapability`).
+    case startSideChat(question: String)
 
     /// The capability a host must advertise before the action is sent to it.
     public var capability: String {
@@ -552,6 +559,15 @@ public enum RemoteAgentAction: Codable, Hashable, Sendable {
         case .mutePushes: RemoteProtocol.pushMuteCapability
         case .readCheckout: RemoteProtocol.checkoutReadCapability
         case .moveToMac: RemoteProtocol.fleetMoveViewCapability
+        case .startSideChat: RemoteProtocol.sideChatCapability
+        }
+    }
+
+    /// What a client says, without sending, to a host that lacks `capability`.
+    public var updateRequired: String {
+        switch self {
+        case .startSideChat: "Update Shepherd on the Mac this thread runs on to use /btw there."
+        default: "Update Shepherd on the host to use remote agent actions."
         }
     }
 }
@@ -578,17 +594,15 @@ public struct RemoteThreadStart: Codable, Hashable, Sendable {
     public var worktreePath: String?
     /// The new worktree checks out `worktreeBranch` as it is (local, or "origin/x"), not a new branch from `worktreeBase`.
     public var worktreeBranchExists: Bool?
-    /// The thread it is a side chat of (`/btw`, `Agent.sideChatOf`); nil from older clients, and for every other thread.
-    public var sideChatOf: AgentID?
 
     public init(spaceID: SpaceID?, cwd: String? = nil, model: String? = nil, thinking: ThinkingLevel? = nil, serviceTier: ServiceTier? = nil,
                 initialPrompt: String? = nil, initialImages: [NativeImage]? = nil, name: String? = nil, piSessionID: String? = nil,
                 agentID: AgentID? = nil, worktreeBranch: String? = nil, worktreeBase: String? = nil, worktreePath: String? = nil,
-                worktreeBranchExists: Bool? = nil, sideChatOf: AgentID? = nil) {
+                worktreeBranchExists: Bool? = nil) {
         self.spaceID = spaceID; self.cwd = cwd; self.model = model; self.thinking = thinking; self.serviceTier = serviceTier
         self.initialPrompt = initialPrompt; self.initialImages = initialImages; self.name = name; self.piSessionID = piSessionID
         self.agentID = agentID; self.worktreeBranch = worktreeBranch; self.worktreeBase = worktreeBase; self.worktreePath = worktreePath
-        self.worktreeBranchExists = worktreeBranchExists; self.sideChatOf = sideChatOf
+        self.worktreeBranchExists = worktreeBranchExists
     }
 }
 

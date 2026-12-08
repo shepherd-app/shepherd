@@ -180,7 +180,8 @@ extension ShepherdViewModel {
                                      title: agent.name, subtitle: context, icon: "bubble.left"))
         }
         for connection in remoteHosts.connections where connection.phase == .connected {
-            for agent in connection.state.agents where connection.state.isOrdinaryThread(agent) {
+            // A side chat (`/btw`) is its thread's, found in that thread's side pane.
+            for agent in connection.state.agents where connection.state.isOrdinaryThread(agent) && agent.sideChatOf == nil {
                 items.append(PaletteItem(id: "remoteAgent.\(connection.id.uuidString).\(agent.id.rawValue)",
                                          kind: .remoteAgent(hostID: connection.id, agentID: agent.id), section: .agents,
                                          title: agent.name, subtitle: connection.config.name, icon: "bubble.left"))

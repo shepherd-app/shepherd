@@ -55,6 +55,10 @@ struct MobileRoot: View {
             if let arranged = navigator.sidePane.arranged, arranged != thread { navigator.sidePane.arranged = nil }
         }
         .onAppear {
+            self.navigator.closedSideChat = { [hosts = app.hosts, weak owner = self.navigator] thread in
+                guard let owner else { return }
+                SideChats.end(thread, hosts: hosts, navigator: owner)
+            }
             app.windows.register(window, navigator: navigator)
             app.pushRouter.drainPending(hosts: app.hosts, windows: app.windows)
         }

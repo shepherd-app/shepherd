@@ -62,10 +62,22 @@ struct SidePaneView: View {
                     filesContent
                         .shTransition(.content)
                 case .sideChat:
-                    if case .local(let threadID) = owner, let sideChat = vm.sideChat(of: threadID) {
-                        SideChatTab(vm: vm, threadID: threadID, sideChatID: sideChat, active: active)
+                    switch vm.sideChat(of: owner) {
+                    case .local(let sideChat)?:
+                        SideChatTab(vm: vm, owner: owner, sideChatID: sideChat, active: active)
                             .id(sideChat)
                             .shTransition(.content)
+                    case .remote(let sideChat)?:
+                        // Another Mac's thread: its side chat runs there, and reads and answers as its thread does here.
+                        VStack(spacing: 0) {
+                            SideChatHead(end: { [vm, owner] in vm.endSideChat(of: owner) })
+                            SHHairline()
+                            RemoteAgentThreadPane(vm: vm, ref: sideChat, agentName: "Side chat", isFocused: false, active: active)
+                        }
+                        .id(sideChat)
+                        .shTransition(.content)
+                    case nil:
+                        EmptyView()
                     }
                 case .design:
                     if let board = vm.paneBoard(owner) {
@@ -207,13 +219,13 @@ enum SidePaneTabs {
 /// End deletes it.
 struct SideChatTab: View {
     var vm: ShepherdViewModel
-    let threadID: AgentID
+    let owner: SidePaneOwner
     let sideChatID: AgentID
     let active: Bool
 
     var body: some View {
         VStack(spacing: 0) {
-            SideChatHead(end: { [vm, threadID] in vm.endSideChat(of: threadID) })
+            SideChatHead(end: { [vm, owner] in vm.endSideChat(of: owner) })
             SHHairline()
             AgentThreadPane(
                 store: vm.threadStores.store(for: sideChatID),

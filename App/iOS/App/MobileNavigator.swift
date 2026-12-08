@@ -108,7 +108,14 @@ final class MobileNavigator {
     init() {
         sidePane.leftChanges = { [weak self] in self?.queuedReview = nil }
         sidePane.openChanged = { [weak self] in self?.syncPadColumns() }
+        sidePane.closedSideChat = { [weak self] in
+            guard let self, let thread = selectedThread else { return }
+            closedSideChat?(thread)
+        }
     }
+
+    /// A thread's side chat was closed in this window (its sheet dismissed, the pane hidden on it): it ends (`SideChats.end`).
+    @ObservationIgnored var closedSideChat: ((AgentRef) -> Void)?
 
     /// The window's size as `PadShell` last measured it, for `padOverlays`.
     @ObservationIgnored var padWindow: CGSize = .zero
@@ -154,7 +161,12 @@ final class MobileNavigator {
     }
 
     /// A route shown modally over everything.
-    var presented: PresentedRoute?
+    var presented: PresentedRoute? {
+        didSet {
+            // A side chat's sheet that goes, however it goes, ends the side chat.
+            if case .sidePane(.sideChat(let thread))? = oldValue?.route, presented?.route != oldValue?.route { closedSideChat?(thread) }
+        }
+    }
 
     /// The thread on screen, for highlighting its row.
     var selectedThread: AgentRef? {
@@ -178,6 +190,11 @@ final class MobileNavigator {
     func open(_ route: MobileRoute) {
         if let queuedReview, route.thread != queuedReview { self.queuedReview = nil }
         MobileDiagnostics.record(.open, route: route)
+        // A side chat is a sheet over the thread where no pane sits beside it (a phone, a half-open Duo).
+        if case .sidePane(.sideChat) = route, layout == .phone || padFolded {
+            present(route)
+            return
+        }
         switch layout {
         case .phone:
             let target = Tab.landing(of: route, from: tab)

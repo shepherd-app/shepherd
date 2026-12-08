@@ -1136,9 +1136,7 @@ public final class RemoteHostClient: @unchecked Sendable {
 
     public func agentAction(agentID: AgentID, action: RemoteAgentAction) async throws {
         guard supports(.agentActions), capabilities.contains(action.capability) else {
-            throw RemoteHostClientError.rejected(
-                code: "update_required", message: "Update Shepherd on the host to use remote agent actions."
-            )
+            throw RemoteHostClientError.rejected(code: "update_required", message: action.updateRequired)
         }
         let reply = try await request { .agentAction(id: $0, agentID: agentID, action: action) }
         try expectOk(reply)

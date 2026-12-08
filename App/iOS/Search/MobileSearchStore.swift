@@ -430,7 +430,8 @@ final class MobileSearchStore {
             let spaces = Dictionary(host.state.spaces.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
             // A design's agent is no thread: its design is found under Designs.
             let state = host.threadState
-            let threads = state.agents.filter { !state.isDesignAgent($0) }
+            // Nor is a side chat (`/btw`): it is its thread's.
+            let threads = state.agents.filter { !state.isDesignAgent($0) && $0.sideChatOf == nil }
             for agent in threads {
                 inputs.targets.append(SearchTarget(host: host.id, hostName: host.name, agent: agent.id, title: agent.name,
                                                    status: agent.status, space: spaces[agent.spaceID], online: online,

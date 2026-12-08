@@ -4175,7 +4175,8 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             // An action of a capability this host does not offer (an older host would not know it).
-            if [RemoteProtocol.browserTunnelCapability, RemoteProtocol.terminalStartCapability, RemoteProtocol.checkoutReadCapability].contains(action.capability), !offeredCapabilities.contains(action.capability) {
+            if [RemoteProtocol.browserTunnelCapability, RemoteProtocol.terminalStartCapability, RemoteProtocol.checkoutReadCapability,
+                RemoteProtocol.sideChatCapability].contains(action.capability), !offeredCapabilities.contains(action.capability) {
                 send(.error(id: id, code: "unsupported", message: "This host does not take this action."), to: client)
                 return
             }
@@ -4488,7 +4489,6 @@ public final class SessionServer: @unchecked Sendable {
             request.worktreePath = thread.worktreePath
             request.worktreeBranchExists = thread.worktreeBranchExists == true
             request.standalone = thread.spaceID == nil
-            request.sideChatOf = thread.sideChatOf
             guard !request.standalone || thread.agentID != nil else {
                 send(.error(id: id, code: "invalid", message: "A standalone thread needs its id."), to: client)
                 return

@@ -80,6 +80,11 @@ enum AgentActions {
         try await perform(ref, .moveToMac(request), hosts: hosts)
     }
 
+    /// `/btw <question>`: the thread's host forks it into its side chat, read-only, and asks it `question` (`SideChats`).
+    static func startSideChat(_ ref: AgentRef, question: String, hosts: MobileHosts) async throws {
+        try await perform(ref, .startSideChat(question: question), hosts: hosts)
+    }
+
     /// Retires the agent only; a worktree checkout and its branch stay on the host.
     static func delete(_ ref: AgentRef, hosts: MobileHosts) async throws {
         try await perform(ref, .deleteKeepingWorktree, hosts: hosts)

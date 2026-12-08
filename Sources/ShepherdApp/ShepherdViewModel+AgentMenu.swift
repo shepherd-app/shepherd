@@ -3,6 +3,7 @@ import AppKit
 import Foundation
 import ShepherdCore
 import ShepherdUI
+import ShepherdRemote
 
 /// The actions on one of this Mac's threads, listed once: the Agent menu, ⌘K's "This thread"
 /// section and the sidebar row's menu all offer this list, so nothing is reachable from one
@@ -100,41 +101,59 @@ extension ShepherdViewModel {
     /// The side chat (`/btw`) a thread's side pane shows: its newest.
     func sideChat(of id: AgentID) -> AgentID? { state.agents.last { $0.sideChatOf == id }?.id }
 
-    /// `/btw <question>`: the conversation so far, copied into a new pi session as Fork Thread copies it, becomes the thread's
-    /// side chat, and `question` its first message. It runs read-only, in the thread's folder, and shows in the thread's side
-    /// pane; the side chat it replaces goes. Nothing reaches the thread itself, which goes on with any turn it runs. A failure
-    /// says why and leaves the earlier side chat as it was.
-    func startSideChat(from id: AgentID, question: String) {
-        guard let source = sessionSource(id), source.agent.sideChatOf == nil else { return }
-        let earlier = state.agents.filter { $0.sideChatOf == id }.map(\.id)
+    /// The side chat of a thread on this Mac or on another Mac, from what its host says.
+    func sideChat(of owner: SidePaneOwner) -> SidePaneOwner? {
+        switch owner {
+        case .local(let id): return sideChat(of: id).map(SidePaneOwner.local)
+        case .remote(let ref):
+            let agents = remoteHosts.allConnections.first { $0.id == ref.hostID }?.state.agents ?? []
+            return agents.last { $0.sideChatOf == ref.agentID }.map { .remote(RemoteAgentRef(hostID: ref.hostID, agentID: $0.id)) }
+        }
+    }
+
+    /// `/btw <question>`: the host the thread runs on (this Mac's, or another Mac's) copies the conversation so far into a new pi
+    /// session as Fork Thread copies it, and it becomes the thread's side chat, with `question` its first message. It runs
+    /// read-only, in the thread's folder, on that host, and shows in the thread's side pane; the side chat it replaces goes. Nothing
+    /// reaches the thread itself, which goes on with any turn it runs. A failure (an older host among them) says why and leaves the
+    /// earlier side chat as it was.
+    func startSideChat(from owner: SidePaneOwner, question: String) {
+        let ref: RemoteAgentRef?, agent: Agent?
+        switch owner {
+        case .local(let id): (ref, agent) = (localRef(id), state.agents.first { $0.id == id })
+        case .remote(let target): (ref, agent) = (target, remoteAgent(target))
+        }
+        guard agent?.sideChatOf == nil else { return }
+        let earlier = sideChat(of: owner)
         Task {
             do {
-                let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
-                // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own.
-                let forked = try await Task.detached(priority: .userInitiated) {
-                    try PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                        .map { try PiSessionFile.fork(sessionFile: $0.path, cwd: cwd, sessionsRoot: root) }
-                }.value
-                var config = NewAgentConfig(spaceID: source.agent.spaceID, workingDirectory: cwd, model: source.agent.model,
-                                            thinking: source.agent.thinkingLevel ?? settings.defaultThinking, initialPrompt: question)
-                config.initialName = "Side chat"
-                config.piSessionID = forked
-                config.sideChatOf = id
-                _ = try await startAgent(config, selectAfter: false, focusWindow: false)
-                for old in earlier { deleteAgent(old) }
-                showSidePane(.local(id), tab: .sideChat)
+                guard let ref else { throw BackgroundHostClient.HostStarting() }
+                try await remoteHosts.agentAction(ref, action: .startSideChat(question: question))
+                // The host pushes the side chat as it adds it, and answers once its pi starts: the push is usually here first.
+                for _ in 0..<100 where sideChat(of: owner) == nil || sideChat(of: owner) == earlier {
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                showSidePane(owner, tab: .sideChat)
             } catch {
                 actionError = ActionError(title: "Couldn’t start a side chat", message: ActionError.describe(error))
             }
         }
     }
 
-    /// The side chat's End: it is deleted, as Delete Agent would, without asking (its conversation was a fork).
-    func endSideChat(of id: AgentID) {
-        guard let sideChat = sideChat(of: id) else { return }
-        deleteAgent(sideChat)
-        // The pane stays open, on Changes: the tab it was on goes with the side chat.
-        if subagentInspector.tab(for: .local(id)) == .sideChat { showSidePane(.local(id), tab: .changes) }
+    /// The side chat's End, or its pane closed on it: it is deleted, as Delete Agent would, without asking (its conversation was a
+    /// fork), and nothing brings it back.
+    func endSideChat(of owner: SidePaneOwner) {
+        guard let sideChat = sideChat(of: owner) else { return }
+        switch sideChat {
+        case .local(let id): deleteAgent(id)
+        case .remote(let ref):
+            Task {
+                do { try await remoteHosts.agentAction(ref, action: .deleteKeepingWorktree) }
+                catch { fail("Couldn’t end the side chat", error) }
+            }
+        }
+        // The pane comes back on Changes, an open one at once: the tab it was on goes with the side chat.
+        guard subagentInspector.tab(for: owner) == .sideChat else { return }
+        if subagentInspector.open.contains(owner) { showSidePane(owner, tab: .changes) } else { subagentInspector.tabs[owner] = .changes }
     }
 
     /// Copy Transcript: what was said in the agent's session, the whole of it, on the pasteboard.
