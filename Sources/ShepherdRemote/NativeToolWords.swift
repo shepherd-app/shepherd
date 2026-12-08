@@ -101,6 +101,23 @@ public enum NativeToolWords {
         "automation_delete": w({ _ in "Deleting an automation" }, { _ in "Deleted an automation" }, { _ in "Couldn’t delete the automation" }, { "Deleted \($0) automations" }),
         "automation_start": w({ _ in "Starting an automation" }, { _ in "Started an automation" }, { _ in "Couldn’t start the automation" }, { "Started \($0) automations" }),
         "automation_stop": w({ _ in "Stopping an automation" }, { _ in "Stopped an automation" }, { _ in "Couldn’t stop the automation" }, { "Stopped \($0) automations" }),
+        // Loops
+        "loop_list": w({ _ in "Listing loops" }, { _ in "Listed loops" }, { _ in "Couldn’t list loops" }, times("Listed loops")),
+        "loop_read": w({ _ in "Reading a loop" }, { _ in "Read a loop" }, { _ in "Couldn’t read the loop" }, { "Read \($0) loops" }),
+        "loop_signal": w({ _ in "Signaling a loop" }, { _ in "Signaled a loop" }, { _ in "Couldn’t signal the loop" }, { "Sent \($0) signals to loops" }),
+        "loop_create": w({ _ in "Creating a loop" }, { s in "Created" + (s.map { " “\($0)”" } ?? " a loop") }, { _ in "Couldn’t create the loop" }, { "Created \($0) loops" }),
+        "loop_update": w({ _ in "Updating a loop" }, { _ in "Updated a loop" }, { _ in "Couldn’t update the loop" }, { "Updated \($0) loops" }),
+        "loop_delete": w({ _ in "Deleting a loop" }, { _ in "Deleted a loop" }, { _ in "Couldn’t delete the loop" }, { "Deleted \($0) loops" }),
+        "loop_start": w({ _ in "Starting a loop" }, { _ in "Started a loop" }, { _ in "Couldn’t start the loop" }, { "Started \($0) loops" }),
+        "loop_stop": w({ _ in "Stopping a loop" }, { _ in "Stopped a loop" }, { _ in "Couldn’t stop the loop" }, { "Stopped \($0) loops" }),
+        "loop_pause": w({ _ in "Pausing a loop" }, { _ in "Paused a loop" }, { _ in "Couldn’t pause the loop" }, { "Paused \($0) loops" }),
+        "loop_resume": w({ _ in "Resuming a loop" }, { _ in "Resumed a loop" }, { _ in "Couldn’t resume the loop" }, { "Resumed \($0) loops" }),
+        "loop_pick": w({ _ in "Picking an option" }, { _ in "Picked an option" }, { _ in "Couldn’t pick the option" }, { "Picked \($0) options" }),
+        "loop_suggest": w({ _ in "Reporting suggestions" }, { _ in "Reported suggestions" }, { _ in "Couldn’t report the suggestions" }, times("Reported suggestions")),
+        "loop_options": w({ _ in "Reporting options" }, { _ in "Reported options" }, { _ in "Couldn’t report the options" }, times("Reported options")),
+        "loop_reflect": w({ _ in "Writing the lesson" }, { _ in "Wrote the lesson" }, { _ in "Couldn’t write the lesson" }, times("Wrote the lesson")),
+        "loop_metric": w({ _ in "Reporting the metric" }, { _ in "Reported the metric" }, { _ in "Couldn’t report the metric" }, times("Reported the metric")),
+        "loop_note": w({ _ in "Noting in the journal" }, { _ in "Noted in the loop’s journal" }, { _ in "Couldn’t add the note" }, { "Added \($0) notes to the journal" }),
         "hook_propose": w({ _ in "Proposing a hook" }, { _ in "Proposed a hook" }, { _ in "Couldn’t propose the hook" }, { "Proposed \($0) hooks" }),
         "notify": w({ _ in "Notifying you" }, { s in "Notified you" + (s.map { ": “\($0)”" } ?? "") }, { _ in "Couldn’t notify you" }, { "Notified you \($0) times" }),
         "ask_user": w({ _ in "Waiting for your answer" }, { _ in "Asked you" }, { _ in "Couldn’t ask you" }, { "Asked you \($0) questions" }),
@@ -139,7 +156,7 @@ public enum NativeToolWords {
         case "agent_spawn": return string("prompt").map { String($0.prefix(60)) }
         case "agent_rename": return string("title") ?? string("name")
         case "fleet_dispatch": return string("title")
-        case "automation_create": return string("name") ?? string("title")
+        case "automation_create", "loop_create": return string("name") ?? string("title")
         case "notify": return string("title")
         case "propose_title": return string("title")
         case "markup_propose": return (args?["proposals"] as? [Any]).map { nativeCount($0.count, "comment") }

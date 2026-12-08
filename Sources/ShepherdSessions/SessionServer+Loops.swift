@@ -1,0 +1,535 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+
+/// What the cycle runtime keeps between events, in memory on the server queue.
+struct LoopRuntime {
+    /// The events that started a cycle, for its Suggest prompt (gone after a restart).
+    var cycleEvents: [UUID: [AutomationEvent]] = [:]
+    /// Build threads that settled with no pull request seen yet, and when.
+    var buildSettled: [AgentID: Double] = [:]
+}
+
+/// Goal loops' cycles (`LoopCycles`) driven on the server: a cycle starts from a trigger or Run now,
+/// each step is an ordinary thread started like a triggered run (`startLoopThread`), step threads
+/// report through their own tools, people answer Pick from any client, and pull requests and metric
+/// readings move a cycle to Reflect. Cycle state lives in `LoopStore` and changes only on the queue.
+extension SessionServer {
+    /// How long a Build thread that settled may take to show its pull request before it fails.
+    static let buildPullRequestGrace: Double = 180
+    static let loopClockInterval: Duration = .seconds(60)
+
+    // MARK: Starting a cycle
+
+    /// One cycle of a Goal loop: Suggest starts now. An event that fires while a cycle is still before
+    /// Pick waits in the loop's inbox for the next Suggest; Run now then refuses.
+    @MainActor
+    func startCycle(_ automation: Automation, events: [AutomationEvent]) async throws {
+        guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
+        guard hosting.defaults().loopsEnabled else {
+            throw AgentStartFailure(message: "Goal loops are off in Settings ▸ Experiments ▸ Loops.")
+        }
+        if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
+        let trigger: String? = if events.isEmpty { "Run now" }
+            else if events.allSatisfy({ $0.kind == nil }) { "Scheduled run" }
+            else { AutomationRunText.summary(events) }
+        try await enqueue { try self.beginCycle(automation.id, trigger: trigger, events: events) }
+        hosting.triggersChanged()
+    }
+
+    /// Server queue.
+    private func beginCycle(_ id: AutomationID, trigger: String?, events: [AutomationEvent]) throws {
+        guard let automation = store.state.automations.first(where: { $0.id == id }), automation.loop != nil else {
+            throw AgentStartFailure(message: "The loop no longer exists")
+        }
+        let cycles: [LoopCycle]
+        do { cycles = try loopStore.cycles(id) } catch { throw AgentStartFailure(message: error.description) }
+        if let open = cycles.last(where: LoopCycles.isBeforePick) {
+            guard !events.isEmpty else {
+                throw AgentStartFailure(message: "Cycle \(open.number) is still before Pick: pick, dismiss or stop it first.")
+            }
+            for event in events {
+                do { try loopStore.addSignal(id, name: event.title, text: LoopPrompt.eventSignal(event)) } catch {
+                    ShepherdLog.warning("loop event not kept for the next cycle: \(error)")
+                }
+            }
+            return
+        }
+        let (cycle, effects) = LoopCycles.start(number: (cycles.map(\.number).max() ?? 0) + 1, trigger: trigger,
+                                                now: Date().timeIntervalSince1970)
+        do { try loopStore.saveCycle(id, cycle) } catch { throw AgentStartFailure(message: error.description) }
+        loopRuntime.cycleEvents[cycle.id] = events
+        perform(effects, automation: automation, cycle: cycle)
+    }
+
+    // MARK: Events
+
+    /// Server queue: moves a cycle by `event`, saves it and runs what it asks for. `revision` fences a
+    /// person's control: a cycle that changed since they looked refuses it.
+    @discardableResult
+    func applyLoopEvent(_ automationID: AutomationID, cycleID: UUID, _ event: LoopCycles.Event, revision: UInt64? = nil,
+                        now: Date = Date()) throws(LoopCycles.Refusal) -> LoopCycle {
+        guard let automation = store.state.automations.first(where: { $0.id == automationID }), let spec = automation.loop else {
+            throw LoopCycles.Refusal("not_a_loop", "Only a goal loop has cycles.")
+        }
+        let cycles: [LoopCycle]
+        do { cycles = try loopStore.cycles(automationID) } catch {
+            throw LoopCycles.Refusal(RemoteAutomationRequest.loopDamagedCode, error.description)
+        }
+        guard let cycle = cycles.first(where: { $0.id == cycleID }) else {
+            throw LoopCycles.Refusal("no_such_cycle", "The cycle no longer exists on the host.")
+        }
+        let context = LoopCycles.Context(name: automation.name, spec: spec, now: now.timeIntervalSince1970,
+                                         openPRs: cycles.filter { $0.prState == .open }.count,
+                                         latestValue: loopStore.readings(automationID).last { $0.value != nil }?.value)
+        let (next, effects) = if let revision { try LoopCycles.control(cycle, revision: revision, event, context) }
+            else { try LoopCycles.next(cycle, event, context) }
+        if next != cycle {
+            do { try loopStore.saveCycle(automationID, next) } catch {
+                throw LoopCycles.Refusal(RemoteAutomationRequest.loopDamagedCode, error.description)
+            }
+        }
+        perform(effects, automation: automation, cycle: next)
+        return next
+    }
+
+    /// Server queue: runs a cycle's effects. A step's thread id is reserved and recorded before the
+    /// thread exists, so its first report always finds its step.
+    private func perform(_ effects: [LoopCycles.Effect], automation: Automation, cycle: LoopCycle) {
+        let id = automation.id
+        for effect in effects {
+            switch effect {
+            case .journal(let kind, let text, let detail):
+                loopStore.append(id, LoopJournalEntry(at: Date().timeIntervalSince1970, kind: kind, cycle: cycle.number,
+                                                      text: AutomationRunText.bounded(text, bytes: 4 * 1024),
+                                                      detail: detail.map { AutomationRunText.bounded($0, bytes: 1024) }))
+            case .notify(let kind, let title, let body):
+                Task { @MainActor [weak self] in self?.notifyLoop(title: title, body: body, kind: kind) }
+            case .stopThread(let agentID):
+                // Its turn stops (and a goal pauses); the thread stays to read, steer or retry.
+                guard let thread = rpcThread(forAgent: agentID), let session = thread.piSessionID else { continue }
+                let request = NativeThreadRequest.abort(expectedSessionID: session, generation: thread.generation, operationID: UUID())
+                Task { [weak self] in _ = try? await self?.nativeThread(agentID: agentID, request: request) }
+            case .pauseLoop:
+                let triggers = automationTriggers
+                Task { try? await triggers.pause(id) }
+            case .startStep(let step, let suggestionID):
+                let agentID = AgentID()
+                do {
+                    try applyLoopEvent(id, cycleID: cycle.id, .stepStarted(step, agentID: agentID, suggestionID: suggestionID))
+                } catch {
+                    ShepherdLog.warning("loop step not recorded: \(error)")
+                    continue
+                }
+                let events = step == .suggest ? loopRuntime.cycleEvents.removeValue(forKey: cycle.id) ?? [] : []
+                let cycleID = cycle.id
+                Task { @MainActor [weak self] in
+                    await self?.launchLoopStep(id, cycleID: cycleID, step: step, suggestionID: suggestionID, agentID: agentID, events: events)
+                }
+            }
+        }
+    }
+
+    /// A loop's banner, with what it is about for this Mac's app; else the host's own.
+    @MainActor
+    func notifyLoop(title: String, body: String, kind: AutomationNotifyKind) {
+        if relayAutomationNotifyToLocalApp(title: title, body: body, kind: kind) { return }
+        automationHosting?.notify(title, body)
+    }
+
+    // MARK: Step threads
+
+    /// Starts a step's thread under its reserved id; a failure fails the step.
+    @MainActor
+    private func launchLoopStep(_ automationID: AutomationID, cycleID: UUID, step: LoopStep, suggestionID: String?,
+                                agentID: AgentID, events: [AutomationEvent]) async {
+        do {
+            guard let automation = state.automations.first(where: { $0.id == automationID }), let spec = automation.loop else {
+                throw AgentStartFailure(message: "The loop no longer exists")
+            }
+            let input = try await enqueue { () throws -> LoopPrompt.Input in
+                let cycles = try self.loopStore.cycles(automationID)
+                guard let cycle = cycles.first(where: { $0.id == cycleID }) else { throw AgentStartFailure(message: "The cycle no longer exists") }
+                return LoopPrompt.Input(
+                    automation: automation, spec: spec, cycle: cycle, step: step, suggestionID: suggestionID,
+                    journal: self.loopStore.journal(automationID, limit: 200).entries.reversed(),
+                    readings: self.loopStore.readings(automationID),
+                    signals: step == .suggest ? self.loopStore.inbox(automationID) : [],
+                    events: events,
+                    openPRs: cycles.filter { $0.prState == .open }.compactMap(\.pullRequestURL),
+                    now: Date())
+            }
+            var prompt = LoopPrompt.step(input)
+            // Build works toward the done check as a pi goal, so it keeps going until goal_finish.
+            if step == .build, await enqueueValue({ self.goalsServed }) { prompt = NativeGoalAction.set(text: prompt).command }
+            let origin = AutomationOrigin(automationID: automationID, trigger: "\(LoopPrompt.label(step)) · Cycle \(input.cycle.number)",
+                                          loopStep: LoopStepRef(cycleID: cycleID, step: step, suggestionID: suggestionID))
+            _ = try await startLoopThread(automation, prompt: prompt,
+                                          name: LoopPrompt.title(automation, step: step, cycle: input.cycle.number),
+                                          branch: LoopPrompt.branch(automation, step: step, cycle: input.cycle.number),
+                                          origin: origin, reservedID: agentID)
+        } catch {
+            let reason = "its thread didn't start (\(error))"
+            await enqueueValue { _ = try? self.applyLoopEvent(automationID, cycleID: cycleID, .stepFailed(agentID, reason: reason)) }
+        }
+    }
+
+    /// A new thread for a loop: a Run loop's run, or a Goal loop's step. In the space holding the
+    /// loop's folder, on a fresh worktree (`branch`) unless the loop works in the folder, with its model pin.
+    @MainActor
+    @discardableResult
+    func startLoopThread(_ automation: Automation, prompt: String, name: String?, branch: String,
+                         origin: AutomationOrigin, reservedID: AgentID? = nil) async throws -> AgentID {
+        guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
+        let cwd = (automation.cwd as NSString).expandingTildeInPath
+        guard Self.folderExists(cwd) else { throw AgentStartFailure(message: "\(automation.cwd) is not a directory") }
+        let spaceID = try await triggeredRunSpace(cwd)
+        let defaults = hosting.defaults()
+        var model = defaults.model
+        if let pinned = automation.model {
+            // A pinned model that went away falls back to the default rather than failing.
+            let known = await Task.detached { [self] in modelListing().models }.value
+            if known.isEmpty || known.contains(pinned) { model = pinned }
+        }
+        var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: model,
+                                    thinking: automation.thinking ?? defaults.thinking, initialPrompt: prompt, isAutomation: true)
+        config.serviceTier = automation.serviceTier
+        config.initialName = name
+        config.reservedAgentID = reservedID
+        let isRepository = await Task.detached { (try? GitWorktree.primaryCheckout(at: cwd)) != nil }.value
+        if automation.workspace == .worktree, isRepository {
+            let fetchFirst = defaults.worktreeFetchBeforeCreate
+            let projectBase = state.spaces.first { $0.id == spaceID }?.worktreeBase
+            let (path, base) = try await Task.detached {
+                let resolution = GitWorktree.resolveBase(repo: cwd, mode: .fresh, fetchFirst: fetchFirst, projectBase: projectBase)
+                return (try GitWorktree.add(repo: cwd, branch: branch, from: resolution.startPoint), resolution.display)
+            }.value
+            config.workingDirectory = path
+            config.worktreeBranch = branch
+            config.worktreeBase = base
+            config.worktreePath = path
+        }
+        config.automationOrigin = origin
+        let id = try await hosting.startAgent(config)
+        hosting.triggersChanged()
+        return id
+    }
+
+    // MARK: Watching step threads
+
+    /// Server queue, beside `runLog.record` at each commit: step threads that settled, ask, work
+    /// again or went, and what they spent.
+    func observeLoops(from old: ShepherdState, to new: ShepherdState) {
+        guard new.automations.contains(where: { $0.loop != nil }) else { return }
+        func steps(_ state: ShepherdState) -> [AgentID: Agent] {
+            Dictionary(state.agents.filter { $0.automationOrigin?.loopStep != nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        let before = steps(old), after = steps(new)
+        guard !before.isEmpty || !after.isEmpty else { return }
+        for (id, agent) in after {
+            guard let origin = agent.automationOrigin, let ref = origin.loopStep,
+                  let previous = before[id], previous.status != agent.status else { continue }
+            var events: [LoopCycles.Event] = []
+            if let tokens = rpcThread(forAgent: id)?.stats?.totalTokens { events.append(.usage(id, tokens: tokens)) }
+            switch agent.status {
+            case .working:
+                loopRuntime.buildSettled[id] = nil
+                events.append(.works(id))
+            case .blocked: events.append(.asks(id))
+            case .done: events.append(.settled(id))
+            case .idle where previous.status == .working || previous.status == .blocked: events.append(.settled(id))
+            case .idle: break
+            }
+            for event in events {
+                do {
+                    let cycle = try applyLoopEvent(origin.automationID, cycleID: ref.cycleID, event)
+                    if case .settled = event, ref.step == .build, cycle.pullRequestURL == nil,
+                       cycle.steps.last(where: { $0.agentID == id }).map({ $0.state == .running || $0.state == .needsYou }) == true {
+                        loopRuntime.buildSettled[id] = Date().timeIntervalSince1970
+                    }
+                } catch {
+                    // A cycle that is gone or over has nothing to follow.
+                }
+            }
+        }
+        for (id, agent) in before where after[id] == nil {
+            guard let origin = agent.automationOrigin, let ref = origin.loopStep else { continue }
+            loopRuntime.buildSettled[id] = nil
+            _ = try? applyLoopEvent(origin.automationID, cycleID: ref.cycleID, .gone(id))
+        }
+    }
+
+    /// Server queue: the clock's pass over open cycles: what live steps spent, step time budgets,
+    /// a Build that never showed a pull request, and the wait after a merge.
+    func tickLoops(now: Date = Date()) {
+        let time = now.timeIntervalSince1970
+        for (agentID, settled) in loopRuntime.buildSettled where time - settled >= Self.buildPullRequestGrace {
+            loopRuntime.buildSettled[agentID] = nil
+            guard let ref = store.state.agents.first(where: { $0.id == agentID })?.automationOrigin,
+                  let step = ref.loopStep else { continue }
+            _ = try? applyLoopEvent(ref.automationID, cycleID: step.cycleID, .noPullRequest(agentID), now: now)
+        }
+        for automation in store.state.automations where automation.loop != nil {
+            guard let cycles = try? loopStore.cycles(automation.id) else { continue }
+            for cycle in cycles where !cycle.phase.isEnded {
+                for step in cycle.steps where step.state == .running || step.state == .needsYou {
+                    if let agentID = step.agentID, let tokens = rpcThread(forAgent: agentID)?.stats?.totalTokens {
+                        _ = try? applyLoopEvent(automation.id, cycleID: cycle.id, .usage(agentID, tokens: tokens), now: now)
+                    }
+                }
+                _ = try? applyLoopEvent(automation.id, cycleID: cycle.id, .tick, now: now)
+            }
+        }
+    }
+
+    /// Starts the loop clock once; it stops with the server.
+    @MainActor
+    func startLoopClock() {
+        guard loopClock == nil else { return }
+        loopClock = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: Self.loopClockInterval)
+                guard let self else { return }
+                await self.enqueueValue { self.tickLoops() }
+            }
+        }
+    }
+
+    /// Server queue, once the workspace is up: steps that were live when the host stopped are
+    /// interrupted (unattended work never resumes); a cycle waiting on a person keeps waiting.
+    func recoverLoopCycles() {
+        for automation in store.state.automations where automation.loop != nil {
+            guard let cycles = try? loopStore.cycles(automation.id) else { continue }
+            for cycle in cycles where cycle.steps.contains(where: { $0.state == .running || $0.state == .needsYou }) {
+                _ = try? applyLoopEvent(automation.id, cycleID: cycle.id, .restarted)
+            }
+        }
+    }
+
+    /// A Build thread's pull request as `PullRequestLinks` last saw it (main actor).
+    @MainActor
+    func loopPullRequestSeen(_ agentID: AgentID, _ link: ThreadPullRequest?) {
+        guard let link, let origin = state.agents.first(where: { $0.id == agentID })?.automationOrigin,
+              let ref = origin.loopStep, ref.step == .build else { return }
+        let state: LoopCycle.PRState = switch link.state {
+        case .open, .draft: .open
+        case .merged: .merged
+        case .closed: .closed
+        }
+        let url = "https://github.com/\(link.ref.repo)/pull/\(link.ref.number)"
+        queue.async { [self] in
+            loopRuntime.buildSettled[agentID] = nil
+            _ = try? applyLoopEvent(origin.automationID, cycleID: ref.cycleID, .pullRequest(url: url, state: state))
+        }
+    }
+
+    /// A metric reading (`AutomationTriggers.Host.loopReading`): a merged cycle waiting for one reflects.
+    func loopReading(_ automationID: AutomationID, _ reading: LoopReading) async {
+        await enqueueValue {
+            guard let cycles = try? self.loopStore.cycles(automationID) else { return }
+            for cycle in cycles where cycle.phase == .reflecting {
+                _ = try? self.applyLoopEvent(automationID, cycleID: cycle.id, .reading(reading))
+            }
+        }
+    }
+
+    // MARK: Holding triggers
+
+    /// Why a Goal loop's events must wait: the experiment is off, a cycle is still before Pick, or
+    /// today's cycles are spent. Nil for a Run loop, and when a cycle may start.
+    @MainActor
+    func loopHoldReason(_ automation: Automation) async -> String? {
+        guard let spec = automation.loop else { return nil }
+        guard automationHosting?.defaults().loopsEnabled == true else { return "Goal loops are off in Settings ▸ Experiments ▸ Loops." }
+        return await enqueueValue {
+            guard let cycles = try? self.loopStore.cycles(automation.id) else {
+                return self.loopStore.problem(automation.id) ?? "The loop's cycles can't be read."
+            }
+            if let open = cycles.last(where: LoopCycles.isBeforePick) { return "Cycle \(open.number) is still before Pick; new events wait for it." }
+            let cap = spec.budget.cyclesPerDay
+            let today = Calendar.current.startOfDay(for: Date()).timeIntervalSince1970
+            if cap > 0, cycles.filter({ $0.startedAt >= today }).count >= cap {
+                return "It ran its \(cap) cycle\(cap == 1 ? "" : "s") today; events wait until tomorrow."
+            }
+            return nil
+        }
+    }
+
+    // MARK: Cycle controls (clients and `loop_pick`)
+
+    /// Server queue: a person's control on a cycle, fenced by the revision they saw.
+    func loopControl(_ automationID: AutomationID, cycleID: UUID, revision: UInt64, _ event: LoopCycles.Event) throws(LoopCycles.Refusal) {
+        try applyLoopEvent(automationID, cycleID: cycleID, event, revision: revision)
+    }
+
+    // MARK: Agent tools
+
+    /// Server queue: a `loop_*` request from a thread, answered on `client`.
+    func serveLoopTool(_ message: ExtensionMessage, from client: ExtensionConnection) {
+        guard let id = message.replyID, let agentID = message.speaksFor else { return }
+        func fail(_ code: String, _ text: String) { reply(.error(id: id, code: code, message: text), to: client) }
+        func answer(_ text: String) { reply(.loopResult(id: id, text: text), to: client) }
+        let sender = store.state.agents.first { $0.id == agentID }
+        let step = sender?.automationOrigin?.loopStep
+        let automationThread = sender.map { Self.unattendedAgentIDs(in: store.state).contains($0.id) } ?? false
+        do throws(LoopCycles.Refusal) {
+            switch message {
+            case .loopList:
+                return answer(loopList())
+            case .loopRead(_, _, let automationID):
+                return answer(try loopContext(automationID))
+            case .loopSignal(_, _, let automationID, let name, let text):
+                guard !automationThread else { throw LoopCycles.Refusal("loop_scope", "An automation's thread can't signal loops.") }
+                guard store.state.automations.contains(where: { $0.id == automationID && $0.loop != nil }) else {
+                    throw LoopCycles.Refusal("not_a_loop", "Only a goal loop has an inbox.")
+                }
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw LoopCycles.Refusal("invalid_signal", "A signal needs some text.") }
+                do { try loopStore.addSignal(automationID, name: name ?? "signal", text: text) } catch {
+                    throw LoopCycles.Refusal("failed", "\(error)")
+                }
+                return answer("Saved the signal; the loop's next Suggest reads it.")
+            case .createLoop(_, _, let name, let prompt, let cwd, let enabled, let settings):
+                guard !automationThread else { throw LoopCycles.Refusal("loop_scope", "An automation's thread can't create loops.") }
+                let name = name.trimmingCharacters(in: .whitespacesAndNewlines), prompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty, !prompt.isEmpty, !cwd.isEmpty else { throw LoopCycles.Refusal("invalid", "name, prompt and cwd are required") }
+                var automation = Automation(name: name, prompt: prompt, cwd: cwd, enabled: enabled)
+                if let settings {
+                    do { try settings.apply(to: &automation) } catch { throw LoopCycles.Refusal("invalid_automation", error.message) }
+                }
+                let created: AutomationID = automation.id
+                let shape = automation.loop == nil ? "run" : "goal"
+                return routeLoopRequest(.create(automation: automation, start: false), requestID: id, client: client,
+                                        done: "created \(shape) loop \(created.rawValue): \(name)")
+            case .updateLoop(_, _, let automationID, let name, let prompt, let cwd, let enabled, let settings, let paused):
+                guard !automationThread else { throw LoopCycles.Refusal("loop_scope", "An automation's thread can't change loops.") }
+                if paused != nil, store.state.automations.first(where: { $0.id == automationID })?.isTriggered != true {
+                    throw LoopCycles.Refusal("invalid", "Only a loop with triggers can be paused or resumed.")
+                }
+                let triggers = automationTriggers
+                return routeLoopRequest(.update(automationID: automationID, name: name, prompt: prompt, cwd: cwd, enabled: enabled, settings: settings),
+                                        requestID: id, client: client, done: "updated loop \(automationID.rawValue)") {
+                    guard let paused else { return }
+                    if paused { try await triggers.pause(automationID) } else { try await triggers.resume(automationID) }
+                }
+            case .loopPick(_, _, let automationID, let cycleID, let revision, let optionID, let text):
+                guard !automationThread else { throw LoopCycles.Refusal("loop_scope", "An automation's thread can't pick for a loop.") }
+                try loopControl(automationID, cycleID: cycleID, revision: revision, .pick(optionID: optionID, text: text, by: .person))
+                return answer("Picked; the cycle's Build thread starts now.")
+            case .loopSuggest(_, _, let suggestions):
+                guard let origin = sender?.automationOrigin, let step else { throw notAStep }
+                let cycle = try applyLoopEvent(origin.automationID, cycleID: step.cycleID, .suggested(suggestions, by: agentID))
+                return answer(cycle.suggestions.isEmpty ? "Recorded: nothing to do this cycle. You can stop here."
+                    : "Recorded \(cycle.suggestions.count) suggestion\(cycle.suggestions.count == 1 ? "" : "s"); Solutions starts from the top one. You can stop here.")
+            case .loopOptions(_, _, let options):
+                guard let origin = sender?.automationOrigin, let step else { throw notAStep }
+                let cycle = try applyLoopEvent(origin.automationID, cycleID: step.cycleID, .solved(options, by: agentID))
+                return answer(cycle.phase == .building ? "Recorded; the loop builds the recommended option. You can stop here."
+                    : "Recorded \(options.count) options; they wait for a pick. You can stop here.")
+            case .loopReflect(_, _, let reflection):
+                guard let origin = sender?.automationOrigin, let step else { throw notAStep }
+                let cycle = try applyLoopEvent(origin.automationID, cycleID: step.cycleID, .reflected(reflection, by: agentID))
+                return answer("Recorded the lesson (\(cycle.reflection?.outcome.rawValue ?? "")); the cycle is done. You can stop here.")
+            case .loopMetric(_, _, let value):
+                guard let origin = sender?.automationOrigin, let step, step.step == .reflect else {
+                    throw LoopCycles.Refusal("not_your_step", "Only a loop's Reflect thread reports a metric.")
+                }
+                guard value.isFinite else { throw LoopCycles.Refusal("invalid_report", "The metric must be a number.") }
+                let live = (try? loopStore.cycle(origin.automationID, cycleID: step.cycleID))?.steps
+                    .last { $0.agentID == agentID }.map { $0.state == .running || $0.state == .needsYou } ?? false
+                guard live else { throw LoopCycles.Refusal("step_over", "This Reflect step is over, so nothing was recorded.") }
+                loopStore.appendReading(origin.automationID, LoopReading(at: Date().timeIntervalSince1970, value: value))
+                return answer("Recorded the reading.")
+            case .loopNote(_, _, let text):
+                guard let origin = sender?.automationOrigin, let step else { throw notAStep }
+                let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { throw LoopCycles.Refusal("invalid_note", "A note needs some text.") }
+                let number = (try? loopStore.cycle(origin.automationID, cycleID: step.cycleID))?.number
+                loopStore.append(origin.automationID, LoopJournalEntry(at: Date().timeIntervalSince1970, kind: .note, cycle: number,
+                                                                       text: AutomationRunText.bounded(text, bytes: 4 * 1024),
+                                                                       detail: "from \(LoopPrompt.label(step.step))"))
+                return answer("Added the note to the loop's journal.")
+            default:
+                return
+            }
+        } catch {
+            fail(error.code, error.message)
+        }
+    }
+
+    private var notAStep: LoopCycles.Refusal { LoopCycles.Refusal("not_a_step", "Only a loop's step thread can report to its cycle.") }
+
+    /// A `loop_create` or `loop_update` goes the way `automation_*` does (`handleAutomationRequest`),
+    /// with the tool's own answer; `then` runs after a successful change.
+    private func routeLoopRequest(_ request: AutomationRequest, requestID: Int, client: ExtensionConnection, done: String,
+                                  then: (@Sendable () async throws -> Void)? = nil) {
+        guard onAutomationRequest != nil else {
+            reply(.error(id: requestID, code: "unsupported", message: "loops unavailable"), to: client)
+            return
+        }
+        answerOffQueue(id: requestID, client: client) { server in
+            let outcome = await server.handleAutomationRequest(request)
+            guard outcome == .ok else { return outcome.withID(requestID) }
+            do { try await then?() } catch { return .error(id: requestID, code: "failed", message: "\(error)") }
+            return .loopResult(id: requestID, text: done)
+        }
+    }
+
+    // MARK: Context
+
+    /// Server queue: every loop, one line each (`loop_list`).
+    func loopList() -> String {
+        let automations = store.state.automations
+        guard !automations.isEmpty else { return "no loops" }
+        return automations.map { automation in
+            var line = "\(automation.id.rawValue)  \(automation.name)  [\(automation.isGoalLoop ? "goal" : "run")\(automation.enabled ? "" : ", off")]"
+            if let spec = automation.loop {
+                line += "  goal: \(spec.goal.prefix(120))"
+                if let cycle = (try? loopStore.cycles(automation.id))?.last {
+                    line += "  · cycle \(cycle.number) \(cycle.phase.rawValue)"
+                }
+            }
+            return line
+        }.joined(separator: "\n")
+    }
+
+    /// Server queue: what `loop_read` returns: the goal, metric and trend, the current cycle with its
+    /// suggestions and options (and what a pick needs), open pull requests, and the journal digest.
+    func loopContext(_ automationID: AutomationID) throws(LoopCycles.Refusal) -> String {
+        guard let automation = store.state.automations.first(where: { $0.id == automationID }) else {
+            throw LoopCycles.Refusal("no_such_automation", "There is no loop \(automationID.rawValue).")
+        }
+        guard let spec = automation.loop else {
+            return "\(automation.name) is a run loop: each event starts one thread with its prompt.\nPrompt:\n\(automation.prompt)"
+        }
+        let cycles: [LoopCycle]
+        do { cycles = try loopStore.cycles(automationID) } catch {
+            throw LoopCycles.Refusal(RemoteAutomationRequest.loopDamagedCode, error.description)
+        }
+        let readings = loopStore.readings(automationID)
+        var text = "\(automation.name) (\(automationID.rawValue)) · goal loop\(automation.enabled ? "" : " · off")\n"
+        if let cycle = cycles.last {
+            text += "\nCycle \(cycle.number) (id \(cycle.id.uuidString), revision \(cycle.revision)): \(cycle.phase.rawValue)"
+            if let trigger = cycle.trigger { text += ", started by \(LoopPrompt.fenceSafe(trigger))" }
+            text += "\n"
+            for step in cycle.steps {
+                text += "- \(LoopPrompt.label(step.step)): \(step.state.rawValue)\(step.failure.map { " (\($0))" } ?? "")\n"
+            }
+            for suggestion in cycle.suggestions {
+                text += "- suggestion \(suggestion.id) [\(suggestion.state.rawValue)]: \(LoopPrompt.fenceSafe(suggestion.title))\n"
+                for option in cycle.options where option.suggestionID == suggestion.id {
+                    text += "  - option \(option.id) (\(option.letter))\(option.recommended ? " recommended" : ""): \(LoopPrompt.fenceSafe(option.title))\n"
+                }
+            }
+            if cycle.phase == .picking {
+                text += "Waiting for a pick: loop_pick with cycleID \(cycle.id.uuidString), revision \(cycle.revision) and an optionID.\n"
+            }
+            if let url = cycle.pullRequestURL { text += "Pull request: \(url) (\(cycle.prState?.rawValue ?? "open"))\n" }
+        } else {
+            text += "\nNo cycles yet.\n"
+        }
+        text += "\n" + LoopPrompt.digest(spec: spec, readings: readings, journal: loopStore.journal(automationID, limit: 200).entries.reversed(),
+                                        openPRs: cycles.filter { $0.prState == .open }.compactMap(\.pullRequestURL), now: Date())
+        return text
+    }
+}

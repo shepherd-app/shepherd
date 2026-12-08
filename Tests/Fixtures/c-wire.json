@@ -113,6 +113,9 @@
       "fleetHosts": [
         "{\"hosts\":[{\"connected\":true,\"hasRepo\":true,\"isThisMac\":false,\"name\":\"Mac mini\",\"problems\":[\"muse\"],\"room\":\"most room\",\"weight\":\"Prefer\"},{\"connected\":true,\"isThisMac\":true,\"name\":\"MacBook Pro\",\"problems\":[],\"room\":\"no room\",\"weight\":\"Normal\",\"without\":[\"bearcli\"]}],\"id\":140,\"type\":\"fleetHosts\"}\n"
       ],
+      "loopResult": [
+        "{\"id\":150,\"text\":\"Recorded 1 suggestion; Solutions starts from the top one. You can stop here.\",\"type\":\"loopResult\"}\n"
+      ],
       "message": [
         "{\"id\":0,\"text\":\"[from: worker] done\",\"type\":\"message\"}\n",
         "{\"delivery\":\"report\",\"id\":0,\"text\":\"[from: worker] done\",\"type\":\"message\"}\n"
@@ -224,6 +227,9 @@
         "{\"cwd\":\"/tmp/repo\",\"deleteAfterRun\":false,\"enabled\":false,\"id\":9,\"name\":\"pr-watch\",\"prompt\":\"watch it\",\"start\":false,\"type\":\"createAutomation\"}\n",
         "{\"cwd\":\"/tmp/repo\",\"deleteAfterRun\":true,\"enabled\":true,\"id\":10,\"name\":\"one-shot\",\"prompt\":\"watch it\",\"start\":true,\"type\":\"createAutomation\"}\n",
         "{\"cwd\":\"/tmp/repo\",\"deleteAfterRun\":false,\"enabled\":true,\"id\":12,\"name\":\"loop\",\"prompt\":\"speckit it\",\"settings\":{\"destination\":{\"agentID\":\"a1\",\"type\":\"thread\"},\"limits\":{\"maxConcurrent\":1,\"maxPerDay\":3},\"trigger\":{\"rrule\":\"FREQ=DAILY;BYHOUR=9\",\"start\":5,\"type\":\"schedule\"}},\"start\":false,\"type\":\"createAutomation\"}\n"
+      ],
+      "createLoop": [
+        "{\"agentID\":\"a1\",\"cwd\":\"/tmp/repo\",\"enabled\":true,\"id\":153,\"name\":\"Checkout latency\",\"prompt\":\"Make checkout fast.\",\"settings\":{\"loop\":{\"afterDone\":\"stop\",\"budget\":{\"cyclesPerDay\":6,\"openPRs\":2,\"stepSeconds\":7200,\"tokensPerCycle\":4000000},\"continues\":false,\"doneCheck\":{\"type\":\"agent\"},\"explore\":\"top\",\"goal\":\"p95 under 300 ms\",\"mcpServers\":[\"sentry\"],\"onSlip\":false,\"pick\":\"ask\",\"placement\":{\"type\":\"thisMac\"},\"signals\":[{\"github\":{\"alerts\":true,\"ciFailures\":true,\"issues\":true,\"pullRequests\":true},\"type\":\"github\"}],\"steps\":{}},\"trigger\":{\"rrule\":\"FREQ=WEEKLY;BYDAY=MO;BYHOUR=9\",\"type\":\"schedule\"}},\"type\":\"createLoop\"}\n"
       ],
       "deleteAutomation": [
         "{\"automationID\":\"au1\",\"id\":13,\"type\":\"deleteAutomation\"}\n"
@@ -352,6 +358,33 @@
       "listPanes": [
         "{\"agentID\":\"a1\",\"id\":1,\"type\":\"listPanes\"}\n"
       ],
+      "loopList": [
+        "{\"agentID\":\"a1\",\"id\":150,\"type\":\"loopList\"}\n"
+      ],
+      "loopMetric": [
+        "{\"agentID\":\"a1\",\"id\":159,\"type\":\"loopMetric\",\"value\":0.97}\n"
+      ],
+      "loopNote": [
+        "{\"agentID\":\"a1\",\"id\":160,\"text\":\"The payment SDK is frozen until Q1.\",\"type\":\"loopNote\"}\n"
+      ],
+      "loopOptions": [
+        "{\"agentID\":\"a1\",\"id\":157,\"options\":[{\"cons\":[],\"expect\":\"\",\"id\":\"o1\",\"letter\":\"\",\"pros\":[],\"recommended\":false,\"risk\":\"\",\"scope\":\"\",\"suggestionID\":\"\",\"summary\":\"Shared\",\"title\":\"Redis cache\"},{\"cons\":[],\"expect\":\"\",\"id\":\"o2\",\"letter\":\"\",\"pros\":[],\"recommended\":true,\"risk\":\"\",\"scope\":\"\",\"suggestionID\":\"\",\"summary\":\"Per process\",\"title\":\"In-memory LRU\"}],\"type\":\"loopOptions\"}\n"
+      ],
+      "loopPick": [
+        "{\"agentID\":\"a1\",\"automationID\":\"au1\",\"cycleID\":\"00000000-0000-0000-0000-0000000000C7\",\"id\":155,\"optionID\":\"s1-b\",\"revision\":12,\"type\":\"loopPick\"}\n"
+      ],
+      "loopRead": [
+        "{\"agentID\":\"a1\",\"automationID\":\"au1\",\"id\":151,\"type\":\"loopRead\"}\n"
+      ],
+      "loopReflect": [
+        "{\"agentID\":\"a1\",\"id\":158,\"reflection\":{\"after\":288,\"before\":412,\"goalMet\":true,\"lesson\":\"DB round-trips dominate p95.\",\"outcome\":\"helped\"},\"type\":\"loopReflect\"}\n"
+      ],
+      "loopSignal": [
+        "{\"agentID\":\"a1\",\"automationID\":\"au1\",\"id\":152,\"name\":\"slack #support\",\"text\":\"Checkout 500s since 9:00\",\"type\":\"loopSignal\"}\n"
+      ],
+      "loopSuggest": [
+        "{\"agentID\":\"a1\",\"id\":156,\"suggestions\":[{\"confidence\":\"high\",\"evidence\":[\"trace 42\"],\"id\":\"s1\",\"impact\":\"p95 −80 ms\",\"state\":\"open\",\"title\":\"Cache tax rates per region\"}],\"type\":\"loopSuggest\"}\n"
+      ],
       "moveAgent": [
         "{\"agentID\":\"a1\",\"id\":118,\"spaceID\":\"s2\",\"targetAgentID\":\"a2\",\"type\":\"moveAgent\"}\n"
       ],
@@ -446,6 +479,9 @@
         "{\"automationID\":\"au1\",\"cwd\":\"/c\",\"enabled\":false,\"id\":11,\"name\":\"renamed\",\"prompt\":\"p\",\"type\":\"updateAutomation\"}\n",
         "{\"automationID\":\"au1\",\"id\":16,\"settings\":{\"authorGate\":\"anyone\",\"model\":\"\",\"thinking\":\"high\",\"workspace\":\"local\"},\"type\":\"updateAutomation\"}\n",
         "{\"automationID\":\"au1\",\"id\":17,\"settings\":{\"limits\":{\"maxConcurrent\":2,\"maxPerDay\":0}},\"type\":\"updateAutomation\"}\n"
+      ],
+      "updateLoop": [
+        "{\"agentID\":\"a1\",\"automationID\":\"au1\",\"id\":154,\"paused\":true,\"type\":\"updateLoop\"}\n"
       ]
     },
     "remote-reply": {

@@ -170,6 +170,31 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// Stop a running automation by deleting its watch agent.
     case stopAutomation(id: Int, automationID: AutomationID)
 
+    // MARK: Loops (request/reply; the `loop_*` tools)
+
+    /// Every loop, as the text `loop_list` prints. Any thread. Answered with `loopResult`.
+    case loopList(id: Int, agentID: AgentID)
+    /// A loop's goal, metric, current cycle, open pull requests and journal digest (`loop_read`). Any thread.
+    case loopRead(id: Int, agentID: AgentID, automationID: AutomationID)
+    /// Drops a signal in a loop's inbox for its next Suggest (`loop_signal`). Any thread but an automation's.
+    case loopSignal(id: Int, agentID: AgentID, automationID: AutomationID, name: String?, text: String)
+    /// Creates a loop; `settings.loop` makes it a Goal loop. Not from an automation's thread.
+    case createLoop(id: Int, agentID: AgentID, name: String, prompt: String, cwd: String, enabled: Bool, settings: AutomationSettings?)
+    /// Edits a loop (nil keeps a field); `paused` pauses or resumes its triggers. Not from an automation's thread.
+    case updateLoop(id: Int, agentID: AgentID, automationID: AutomationID, name: String?, prompt: String?, cwd: String?, enabled: Bool?,
+                    settings: AutomationSettings?, paused: Bool?)
+    /// Answers a cycle's Pick, fenced by the cycle's revision. Not from an automation's thread.
+    case loopPick(id: Int, agentID: AgentID, automationID: AutomationID, cycleID: UUID, revision: UInt64, optionID: String?, text: String?)
+    /// A step's report. The host finds the loop, cycle and step from the sender's own
+    /// `automationOrigin.loopStep`, so only that step's thread is heard.
+    case loopSuggest(id: Int, agentID: AgentID, suggestions: [LoopSuggestion])
+    case loopOptions(id: Int, agentID: AgentID, options: [LoopOption])
+    case loopReflect(id: Int, agentID: AgentID, reflection: LoopReflection)
+    /// A metric value the Reflect thread measured itself (an `agent` metric source).
+    case loopMetric(id: Int, agentID: AgentID, value: Double)
+    /// A note for the loop's journal, from one of its step threads.
+    case loopNote(id: Int, agentID: AgentID, text: String)
+
     // MARK: Designs (request/reply)
 
     /// Existing canvases available to the calling thread. Answered with `designList`.
@@ -299,6 +324,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case parentPath, create, projectID, expectedRevision, projectScopes, userTimestamp, bashScope
         case seq, mark, at, expiresAt
         case action, lines, details, appEdit
+        case suggestions, reflection, value, cycleID, revision, optionID, paused
     }
 
     private enum Kind: String, Codable {
@@ -308,6 +334,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case listPanes, openPane, closePane, focusPane, sendPaneInput, readPane, requestReview
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
         case startAutomation, stopAutomation
+        case loopList, loopRead, loopSignal, createLoop, updateLoop, loopPick, loopSuggest, loopOptions, loopReflect, loopMetric, loopNote
         case listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, peerMessageReceived, coordinateAgent, agentResponse, cancelAgentRequest
         case fleetListHosts, fleetDispatch, fleetDispatchStatus, fleetDispatchMessage, fleetDispatchCancel, fleetDispatchClose, fleetDispatchRename, fleetListDispatches
         case suggestInstruction
@@ -589,6 +616,47 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
                 id: try c.decode(Int.self, forKey: .id),
                 automationID: try c.decode(AutomationID.self, forKey: .automationID)
             )
+        case .loopList:
+            self = .loopList(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
+        case .loopRead:
+            self = .loopRead(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                             automationID: try c.decode(AutomationID.self, forKey: .automationID))
+        case .loopSignal:
+            self = .loopSignal(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                               automationID: try c.decode(AutomationID.self, forKey: .automationID),
+                               name: try c.decodeIfPresent(String.self, forKey: .name), text: try c.decode(String.self, forKey: .text))
+        case .createLoop:
+            self = .createLoop(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                               name: try c.decode(String.self, forKey: .name), prompt: try c.decode(String.self, forKey: .prompt),
+                               cwd: try c.decode(String.self, forKey: .cwd), enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true,
+                               settings: try c.decodeIfPresent(AutomationSettings.self, forKey: .settings))
+        case .updateLoop:
+            self = .updateLoop(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                               automationID: try c.decode(AutomationID.self, forKey: .automationID),
+                               name: try c.decodeIfPresent(String.self, forKey: .name), prompt: try c.decodeIfPresent(String.self, forKey: .prompt),
+                               cwd: try c.decodeIfPresent(String.self, forKey: .cwd), enabled: try c.decodeIfPresent(Bool.self, forKey: .enabled),
+                               settings: try c.decodeIfPresent(AutomationSettings.self, forKey: .settings),
+                               paused: try c.decodeIfPresent(Bool.self, forKey: .paused))
+        case .loopPick:
+            self = .loopPick(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                             automationID: try c.decode(AutomationID.self, forKey: .automationID),
+                             cycleID: try c.decode(UUID.self, forKey: .cycleID), revision: try c.decode(UInt64.self, forKey: .revision),
+                             optionID: try c.decodeIfPresent(String.self, forKey: .optionID), text: try c.decodeIfPresent(String.self, forKey: .text))
+        case .loopSuggest:
+            self = .loopSuggest(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                suggestions: try c.decode([LoopSuggestion].self, forKey: .suggestions))
+        case .loopOptions:
+            self = .loopOptions(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                options: try c.decode([LoopOption].self, forKey: .options))
+        case .loopReflect:
+            self = .loopReflect(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                reflection: try c.decode(LoopReflection.self, forKey: .reflection))
+        case .loopMetric:
+            self = .loopMetric(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                               value: try c.decode(Double.self, forKey: .value))
+        case .loopNote:
+            self = .loopNote(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                             text: try c.decode(String.self, forKey: .text))
         case .designList:
             self = .designList(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
         case .designCreate:
@@ -1047,6 +1115,76 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.stopAutomation, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(automationID, forKey: .automationID)
+        case .loopList(let id, let agentID):
+            try c.encode(Kind.loopList, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+        case .loopRead(let id, let agentID, let automationID):
+            try c.encode(Kind.loopRead, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(automationID, forKey: .automationID)
+        case .loopSignal(let id, let agentID, let automationID, let name, let text):
+            try c.encode(Kind.loopSignal, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(automationID, forKey: .automationID)
+            try c.encodeIfPresent(name, forKey: .name)
+            try c.encode(text, forKey: .text)
+        case .createLoop(let id, let agentID, let name, let prompt, let cwd, let enabled, let settings):
+            try c.encode(Kind.createLoop, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(name, forKey: .name)
+            try c.encode(prompt, forKey: .prompt)
+            try c.encode(cwd, forKey: .cwd)
+            try c.encode(enabled, forKey: .enabled)
+            try c.encodeIfPresent(settings, forKey: .settings)
+        case .updateLoop(let id, let agentID, let automationID, let name, let prompt, let cwd, let enabled, let settings, let paused):
+            try c.encode(Kind.updateLoop, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(automationID, forKey: .automationID)
+            try c.encodeIfPresent(name, forKey: .name)
+            try c.encodeIfPresent(prompt, forKey: .prompt)
+            try c.encodeIfPresent(cwd, forKey: .cwd)
+            try c.encodeIfPresent(enabled, forKey: .enabled)
+            try c.encodeIfPresent(settings, forKey: .settings)
+            try c.encodeIfPresent(paused, forKey: .paused)
+        case .loopPick(let id, let agentID, let automationID, let cycleID, let revision, let optionID, let text):
+            try c.encode(Kind.loopPick, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(automationID, forKey: .automationID)
+            try c.encode(cycleID, forKey: .cycleID)
+            try c.encode(revision, forKey: .revision)
+            try c.encodeIfPresent(optionID, forKey: .optionID)
+            try c.encodeIfPresent(text, forKey: .text)
+        case .loopSuggest(let id, let agentID, let suggestions):
+            try c.encode(Kind.loopSuggest, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(suggestions, forKey: .suggestions)
+        case .loopOptions(let id, let agentID, let options):
+            try c.encode(Kind.loopOptions, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(options, forKey: .options)
+        case .loopReflect(let id, let agentID, let reflection):
+            try c.encode(Kind.loopReflect, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(reflection, forKey: .reflection)
+        case .loopMetric(let id, let agentID, let value):
+            try c.encode(Kind.loopMetric, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(value, forKey: .value)
+        case .loopNote(let id, let agentID, let text):
+            try c.encode(Kind.loopNote, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(text, forKey: .text)
         case .designList(let id, let agentID):
             try c.encode(Kind.designList, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -1563,6 +1701,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     case reviewResult(id: Int, text: String)
     /// What an app tool did or found, as the text the tool returns.
     case appResult(id: Int, text: String)
+    /// A `loop_*` tool's answer, as the text it prints.
+    case loopResult(id: Int, text: String)
     /// Saved automations with their live run state.
     case automations(id: Int, automations: [AutomationInfo])
     /// The fleet, for agent_list / agent_spawn replies.
@@ -1655,7 +1795,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     private enum Kind: String, Codable {
         case parentInput, drainingForUpdate, stopManagedBash, childCommand, childStart, childScope, projectChildren, agentRequest, agentResult, agentRenamed
         case projectResult
-        case ok, error, panes, paneOpened, paneContent, reviewResult, appResult, automations, agents, message
+        case ok, error, panes, paneOpened, paneContent, reviewResult, appResult, loopResult, automations, agents, message
         case suggestion
         case designList, design, designBoard, designWritten, designEdited, designComments, designComment
         case designBatchEdited, designSearchResult, designCheckpoints, designRendered, designExported, designExtracted
@@ -1740,6 +1880,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             )
         case .appResult:
             self = .appResult(id: try c.decode(Int.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
+        case .loopResult:
+            self = .loopResult(id: try c.decode(Int.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
         case .automations:
             self = .automations(
                 id: try c.decode(Int.self, forKey: .id),
@@ -1956,6 +2098,10 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             try c.encode(text, forKey: .text)
         case .appResult(let id, let text):
             try c.encode(Kind.appResult, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+        case .loopResult(let id, let text):
+            try c.encode(Kind.loopResult, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(text, forKey: .text)
         case .automations(let id, let automations):

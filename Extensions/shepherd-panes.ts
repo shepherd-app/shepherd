@@ -515,6 +515,18 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       "Shepherd automations: saved watch tasks that monitor something and notify the user. " +
       "Create, list, update, delete, start or stop an automation.",
   };
+  // Settings ▸ Experiments ▸ Loops: loop_* tools beside automation_*, which become their aliases. A loop's step thread
+  // (SHEPHERD_LOOP_STEP=<loop>:<cycle>:<step>) is an automation agent: it gets only its own step's tools.
+  const loopsOn = process.env.SHEPHERD_LOOPS === "1";
+  const [stepLoopID, stepCycleID, loopStep] = (process.env.SHEPHERD_LOOP_STEP ?? "").split(":");
+  const LOOPS = {
+    name: "shepherd_loops",
+    description: "Shepherd loops: saved goals and watch tasks Shepherd runs in cycles",
+    instructions:
+      "Shepherd loops: list loops, read one's goal, current cycle and journal, drop a signal in its inbox, create, update, " +
+      "delete, start, stop, pause or resume one, or pick an option for its cycle.",
+  };
+  const alias = (loopTool: string) => (loopsOn ? `Alias of ${loopTool}. ` : "");
   const later = (on: boolean, namespace: { name: string; description: string; instructions: string }) =>
     on ? { exposure: "deferred" as const, namespace } : {};
   const line = (on: boolean, snippet: string) => (on ? undefined : snippet);
@@ -1310,7 +1322,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     name: "automation_create",
     label: "Create Automation",
     description:
-      "Create a Shepherd automation. With a trigger (schedule or github), Shepherd starts each run itself " +
+      alias("loop_create") + "Create a Shepherd automation. With a trigger (schedule or github), Shepherd starts each run itself " +
       "when the trigger fires; the prompt says only what one run does (e.g. 'run speckit on it, " +
       "implement it, open a PR'), and the GitHub event (number, title, body, link) is attached to the run as untrusted data. " +
       "Without a trigger it is a watch task run by a dedicated agent. For a watch task the prompt " +
@@ -1359,7 +1371,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     name: "automation_list",
     label: "List Automations",
     description:
-      "List the user's Shepherd automations: id, name, cwd, enabled, trigger limits, and run state " +
+      alias("loop_list") + "List the user's Shepherd automations: id, name, cwd, enabled, trigger limits, and run state " +
       "(the watch agent's status, or stopped).",
     promptSnippet: line(DEFER, "List Shepherd automations"),
     ...later(DEFER, AUTOMATIONS),
@@ -1378,7 +1390,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     name: "automation_update",
     label: "Update Automation",
     description:
-      "Update a Shepherd automation's name, prompt, cwd, enabled flag, or trigger settings. Omitted fields " +
+      alias("loop_update") + "Update a Shepherd automation's name, prompt, cwd, enabled flag, or trigger settings. Omitted fields " +
       "keep their value. A running watch keeps its old prompt until restarted. Changing a trigger only " +
       "fires on activity after the change.",
     promptSnippet: line(DEFER, "Update a Shepherd automation"),
@@ -1409,7 +1421,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     name: "automation_delete",
     label: "Delete Automation",
     description:
-      "Delete a Shepherd automation and stop its watch agent if running.",
+      alias("loop_delete") + "Delete a Shepherd automation and stop its watch agent if running.",
     promptSnippet: line(DEFER, "Delete a Shepherd automation"),
     ...later(DEFER, AUTOMATIONS),
     parameters: Type.Object({
@@ -1425,7 +1437,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     name: "automation_start",
     label: "Start Automation",
     description:
-      "Start a Shepherd automation's run. A finished run is replaced by the new one; a run still working or waiting on the user is refused.",
+      alias("loop_start") + "Start a Shepherd automation's run. A finished run is replaced by the new one; a run still working or waiting on the user is refused.",
     promptSnippet: line(DEFER, "Start a Shepherd automation"),
     ...later(DEFER, AUTOMATIONS),
     parameters: Type.Object({
@@ -1441,7 +1453,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     name: "automation_stop",
     label: "Stop Automation",
     description:
-      "Stop a running Shepherd automation's watch agent. The automation stays saved.",
+      alias("loop_stop") + "Stop a running Shepherd automation's watch agent. The automation stays saved.",
     promptSnippet: line(DEFER, "Stop a Shepherd automation"),
     ...later(DEFER, AUTOMATIONS),
     parameters: Type.Object({
@@ -1452,6 +1464,242 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       return text(`stopped automation ${params.automationID}`);
     },
   });
+
+
+  // ---- loops ----------------------------------------------------------------
+  // A Goal loop works toward a goal in cycles (Suggest, Solutions, Pick, Build, Reflect), each step its own thread; a Run loop
+  // starts one thread per event, as automations always have. Shepherd validates everything; a nil field keeps the saved value.
+  const LOOP_PARAMS = {
+    goal: Type.Optional(Type.String({ description: "Makes it a goal loop: the outcome in one or two sentences. Passing it (or any goal-loop field) replaces the loop's whole goal section; omit them all to keep it." })),
+    metric: Type.Optional(Type.Object({
+      source: Type.String({ description: "command (prints a number or {\"value\": n}), ci (a GitHub Actions workflow), githubCount (a search's count) or agent (Reflect measures it)" }),
+      command: Type.Optional(Type.String()), workflow: Type.Optional(Type.String()),
+      measure: Type.Optional(Type.String({ description: "ci: passRate (default) or medianDuration" })),
+      runs: Type.Optional(Type.Number({ description: "ci: over the last N runs (default 20)" })),
+      query: Type.Optional(Type.String({ description: "githubCount: a GitHub search, e.g. is:issue is:open label:bug" })),
+      description: Type.Optional(Type.String({ description: "agent: what to measure and how" })),
+      unit: Type.Optional(Type.String()), better: Type.Optional(Type.String({ description: "lower (default) or higher" })),
+      target: Type.Number(), intervalMinutes: Type.Optional(Type.Number({ description: "Minutes between readings, at least 5 (default 60)" })),
+    }, { description: "A goal loop's measured value" })),
+    buildWithoutAsking: Type.Optional(Type.Boolean({ description: "Build the recommended option without waiting for a pick (default false). Only when the user asked." })),
+    exploreAll: Type.Optional(Type.Boolean({ description: "Solve every suggestion, not just the top one (default false; costs more threads)" })),
+    mcpServers: Type.Optional(Type.Array(Type.String(), { description: "MCP servers its step threads may use, e.g. slack, sentry" })),
+    onSlip: Type.Optional(Type.Boolean({ description: "Start a cycle when the metric misses its target (default true with a metric)" })),
+    continues: Type.Optional(Type.Boolean({ description: "Start the next cycle when one ends, up to cyclesPerDay (default false)" })),
+    cyclesPerDay: Type.Optional(Type.Number({ description: "Cycles a day, 1-200 (default 6)" })),
+  };
+  function loopSettings(params) {
+    const settings = triggerSettings(params) ?? {};
+    const goalFields = ["goal", "metric", "buildWithoutAsking", "exploreAll", "mcpServers", "onSlip", "continues", "cyclesPerDay"];
+    if (goalFields.some((key) => params[key] !== undefined)) {
+      const loop: Record<string, unknown> = { goal: params.goal ?? "" };
+      const m = params.metric;
+      if (m) {
+        const source = m.source === "ci" ? { type: "ci", workflow: m.workflow ?? "", measure: m.measure ?? "passRate", runs: m.runs ?? 20 }
+          : m.source === "githubCount" ? { type: "githubCount", query: m.query ?? "" }
+          : m.source === "agent" ? { type: "agent", description: m.description ?? "" }
+          : { type: "command", command: m.command ?? "" };
+        loop.metric = { source, unit: m.unit ?? "", better: m.better ?? "lower", target: m.target,
+          intervalSeconds: Math.round((m.intervalMinutes ?? 60) * 60) };
+        loop.doneCheck = { type: "metric" };
+        loop.afterDone = "keepWatching";
+      }
+      if (params.buildWithoutAsking !== undefined) loop.pick = params.buildWithoutAsking ? "recommended" : "ask";
+      if (params.exploreAll !== undefined) loop.explore = params.exploreAll ? "all" : "top";
+      if (params.mcpServers) loop.mcpServers = params.mcpServers;
+      loop.onSlip = params.onSlip ?? Boolean(m);
+      if (params.continues !== undefined) loop.continues = params.continues;
+      if (params.cyclesPerDay !== undefined) loop.budget = { cyclesPerDay: params.cyclesPerDay };
+      settings.loop = loop;
+    }
+    return Object.keys(settings).length ? settings : undefined;
+  }
+  const loopID = Type.String({ description: "Loop id from loop_list" });
+  const loopText = async (payload: Record<string, unknown>) => text((await request(payload)).text ?? "");
+
+  if (loopsOn && !isAutomationAgent) {
+    pi.registerTool({
+      name: "loop_list", label: "List Loops",
+      description: "List the user's Shepherd loops: id, name, run or goal loop, on or off, and a goal loop's current cycle.",
+      promptSnippet: line(DEFER, "List Shepherd loops"),
+      ...later(DEFER, LOOPS),
+      parameters: Type.Object({}),
+      async execute() { return loopText({ type: "loopList" }); },
+    });
+    pi.registerTool({
+      name: "loop_signal", label: "Signal Loop",
+      description: "Drop a signal (a bug report, a log excerpt, a note) in a goal loop's inbox; its next Suggest step reads it as data.",
+      promptSnippet: line(DEFER, "Drop a signal in a Shepherd loop's inbox"),
+      ...later(DEFER, LOOPS),
+      parameters: Type.Object({ loopID, text: Type.String(), name: Type.Optional(Type.String({ description: "A short name for the signal" })) }),
+      async execute(_toolCallId, params) {
+        return loopText({ type: "loopSignal", automationID: params.loopID, name: params.name, text: params.text });
+      },
+    });
+    pi.registerTool({
+      name: "loop_create", label: "Create Loop",
+      description:
+        "Create a Shepherd loop. Without goal fields it is a run loop: each trigger firing starts one thread with the prompt " +
+        "(the same as automation_create with a trigger). With a goal it is a goal loop: each firing starts a cycle in which separate " +
+        "threads suggest what to do, offer options, wait for the user's pick, build a pull request (never merged by the loop) and " +
+        "reflect after it merges. The prompt is the brief every step gets. A goal loop needs a trigger (schedule, github) or a metric.",
+      promptSnippet: line(DEFER, "Create a Shepherd loop"),
+      ...later(DEFER, LOOPS),
+      parameters: Type.Object({
+        name: Type.String({ description: "Short sidebar title" }),
+        prompt: Type.String({ description: "What each run or step works from" }),
+        cwd: Type.String({ description: "Absolute folder the loop works in" }),
+        enabled: Type.Optional(Type.Boolean({ description: "Default true" })),
+        ...TRIGGER_PARAMS,
+        ...LOOP_PARAMS,
+      }),
+      async execute(_toolCallId, params) {
+        return loopText({ type: "createLoop", name: params.name, prompt: params.prompt, cwd: params.cwd,
+          enabled: params.enabled !== false, settings: loopSettings(params) });
+      },
+    });
+    pi.registerTool({
+      name: "loop_update", label: "Update Loop",
+      description: "Update a Shepherd loop's name, prompt, cwd, on/off, triggers or goal section. Omitted fields keep their value.",
+      promptSnippet: line(DEFER, "Update a Shepherd loop"),
+      ...later(DEFER, LOOPS),
+      parameters: Type.Object({
+        loopID, name: Type.Optional(Type.String()), prompt: Type.Optional(Type.String()), cwd: Type.Optional(Type.String()),
+        enabled: Type.Optional(Type.Boolean()), ...TRIGGER_PARAMS, ...LOOP_PARAMS,
+      }),
+      async execute(_toolCallId, params) {
+        return loopText({ type: "updateLoop", automationID: params.loopID, name: params.name, prompt: params.prompt, cwd: params.cwd,
+          enabled: params.enabled, settings: loopSettings(params) });
+      },
+    });
+    for (const [name, label, type, words] of [
+      ["loop_delete", "Delete Loop", "deleteAutomation", "Delete a Shepherd loop and stop its running thread."],
+      ["loop_start", "Start Loop", "startAutomation", "Run a Shepherd loop now: one run, or a new cycle of a goal loop (refused while one is still before Pick)."],
+      ["loop_stop", "Stop Loop", "stopAutomation", "Stop a Shepherd loop: a watcher's thread stops; a loop with triggers pauses them."],
+    ] as const) {
+      pi.registerTool({
+        name, label, description: words,
+        promptSnippet: line(DEFER, words.split(":")[0]),
+        ...later(DEFER, LOOPS),
+        parameters: Type.Object({ loopID }),
+        async execute(_toolCallId, params) {
+          await request({ type, automationID: params.loopID });
+          return text(`${name.slice(5)}${name.endsWith("stop") ? "ped" : name.endsWith("e") ? "d" : "ed"} loop ${params.loopID}`);
+        },
+      });
+    }
+    for (const [name, label, paused] of [["loop_pause", "Pause Loop", true], ["loop_resume", "Resume Loop", false]] as const) {
+      pi.registerTool({
+        name, label,
+        description: paused ? "Pause a loop's triggers; nothing fires until it resumes." : "Resume a paused loop's triggers; only what happens from now on fires.",
+        promptSnippet: line(DEFER, paused ? "Pause a Shepherd loop" : "Resume a Shepherd loop"),
+        ...later(DEFER, LOOPS),
+        parameters: Type.Object({ loopID }),
+        async execute(_toolCallId, params) {
+          await request({ type: "updateLoop", automationID: params.loopID, paused });
+          return text(`${paused ? "paused" : "resumed"} loop ${params.loopID}`);
+        },
+      });
+    }
+    pi.registerTool({
+      name: "loop_pick", label: "Pick for Loop",
+      description: "Answer a goal loop cycle's Pick for the user, only when they told you which: an optionID from loop_read, or their own words in text. " +
+        "Pass the cycle's id and revision from loop_read; a cycle that changed since is refused.",
+      promptSnippet: line(DEFER, "Pick an option for a Shepherd loop's cycle"),
+      ...later(DEFER, LOOPS),
+      parameters: Type.Object({
+        loopID, cycleID: Type.String(), revision: Type.Number(),
+        optionID: Type.Optional(Type.String()), text: Type.Optional(Type.String({ description: "What to build, in the user's words" })),
+      }),
+      async execute(_toolCallId, params) {
+        return loopText({ type: "loopPick", automationID: params.loopID, cycleID: params.cycleID, revision: params.revision,
+          optionID: params.optionID, text: params.text });
+      },
+    });
+  }
+
+  // loop_read: any thread with Loops on, and every step thread for its own loop.
+  if ((loopsOn && !isAutomationAgent) || loopStep) pi.registerTool({
+    name: "loop_read", label: "Read Loop",
+    description: "Read a Shepherd loop: its goal, metric and trend, current cycle (suggestions, options, what a pick needs), open pull requests, and its journal digest.",
+    promptSnippet: line(DEFER && !loopStep, "Read a Shepherd loop's goal, cycle and journal"),
+    ...later(DEFER && !loopStep, LOOPS),
+    parameters: Type.Object({ loopID: loopStep ? Type.Optional(Type.String({ description: "Default: this thread's own loop" })) : loopID }),
+    async execute(_toolCallId, params) { return loopText({ type: "loopRead", automationID: params.loopID ?? stepLoopID }); },
+  });
+
+  // A step thread's report ends its step; only the host knows which cycle, and hears only this thread.
+  if (loopStep) {
+    pi.registerTool({
+      name: "loop_note", label: "Note in Loop Journal",
+      description: "Add a short note to this loop's journal for later cycles (something worth remembering that isn't your report).",
+      promptSnippet: "Add a note to the loop's journal",
+      parameters: Type.Object({ text: Type.String() }),
+      async execute(_toolCallId, params) { return loopText({ type: "loopNote", text: params.text }); },
+    });
+  }
+  if (loopStep === "suggest") pi.registerTool({
+    name: "loop_suggest", label: "Report Suggestions",
+    description: "End the Suggest step: report 0 to 3 suggestions, the most valuable first. No suggestions means nothing is worth doing this cycle.",
+    promptSnippet: "Report this cycle's suggestions (ends the Suggest step)",
+    parameters: Type.Object({
+      suggestions: Type.Array(Type.Object({
+        title: Type.String(),
+        evidence: Type.Optional(Type.Array(Type.String(), { description: "Links or short quotes" })),
+        impact: Type.Optional(Type.String({ description: "The expected effect on the goal" })),
+        confidence: Type.Optional(Type.String({ description: "low, medium or high" })),
+      }), { maxItems: 3 }),
+    }),
+    async execute(_toolCallId, params) {
+      return loopText({ type: "loopSuggest", suggestions: params.suggestions.map((s, i) => ({ id: `s${i + 1}`, title: s.title,
+        evidence: s.evidence ?? [], impact: s.impact ?? "", confidence: s.confidence ?? "medium" })) });
+    },
+  });
+  if (loopStep === "solutions") pi.registerTool({
+    name: "loop_options", label: "Report Options",
+    description: "End the Solutions step: report 2 or 3 options for the suggestion, exactly one recommended.",
+    promptSnippet: "Report the options for the suggestion (ends the Solutions step)",
+    parameters: Type.Object({
+      options: Type.Array(Type.Object({
+        title: Type.String(), summary: Type.String(),
+        pros: Type.Optional(Type.Array(Type.String())), cons: Type.Optional(Type.Array(Type.String())),
+        scope: Type.Optional(Type.String({ description: "Files and size" })), risk: Type.Optional(Type.String()),
+        expect: Type.Optional(Type.String({ description: "What it should do to the goal or metric" })),
+        designRef: Type.Optional(Type.String({ description: "A mockup design's name, for an option that changes UI" })),
+        recommended: Type.Optional(Type.Boolean()),
+      }), { minItems: 2, maxItems: 3 }),
+    }),
+    async execute(_toolCallId, params) {
+      return loopText({ type: "loopOptions", options: params.options.map((o, i) => ({ id: `o${i + 1}`, suggestionID: "", letter: "",
+        title: o.title, summary: o.summary, pros: o.pros ?? [], cons: o.cons ?? [], scope: o.scope ?? "", risk: o.risk ?? "",
+        expect: o.expect ?? "", ...(o.designRef ? { designRef: o.designRef } : {}), recommended: o.recommended === true })) });
+    },
+  });
+  if (loopStep === "reflect") {
+    pi.registerTool({
+      name: "loop_reflect", label: "Report Reflection",
+      description: "End the Reflect step: the outcome, one paragraph the loop should remember, and whether the goal is met.",
+      promptSnippet: "Report what this cycle taught the loop (ends the Reflect step)",
+      parameters: Type.Object({
+        outcome: Type.String({ description: "helped, noChange, hurt or rejected" }),
+        lesson: Type.String({ description: "One paragraph for later cycles" }),
+        goalMet: Type.Boolean(),
+        before: Type.Optional(Type.Number({ description: "The metric before the change" })),
+        after: Type.Optional(Type.Number({ description: "The metric after it" })),
+      }),
+      async execute(_toolCallId, params) {
+        return loopText({ type: "loopReflect", reflection: { outcome: params.outcome, lesson: params.lesson, goalMet: params.goalMet,
+          ...(params.before !== undefined ? { before: params.before } : {}), ...(params.after !== undefined ? { after: params.after } : {}) } });
+      },
+    });
+    pi.registerTool({
+      name: "loop_metric", label: "Report Metric",
+      description: "Report the loop's metric as you measured it (only for a metric Shepherd can't read itself).",
+      promptSnippet: "Report the loop's metric value",
+      parameters: Type.Object({ value: Type.Number() }),
+      async execute(_toolCallId, params) { return loopText({ type: "loopMetric", value: params.value }); },
+    });
+  }
 
   pi.registerTool({
     name: "notify",

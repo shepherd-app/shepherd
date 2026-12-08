@@ -39,6 +39,7 @@ extension AppSettings {
         launch.nativeSubagents = piNativeSubagents
         launch.childEnvironment = childEnvironment
         launch.goals = goalsEnabled
+        launch.loops = loopsEnabled
         launch.textGenerationModel = textGenerationModel
         launch.visionModel = visionModel
         launch.designTool = designToolEnabled
