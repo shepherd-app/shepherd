@@ -95,6 +95,17 @@ public enum PiLaunch {
                     positional: [script, module, home.directory.path, server, String(timeout)])
     }
 
+    /// One MCP tool call for a loop (`LoopMCP`): `script` (Extensions/shepherd-loop-mcp.mjs) on the
+    /// engine's node with the launcher's pins, from a login shell so a stdio server's command finds
+    /// the person's PATH. The request goes on stdin. Nil when the engine ships no package.
+    public static func loopMCP(home: PiHome, script: String) -> Line? {
+        guard let package = home.engine.packageDirectory else { return nil }
+        return Line(script: clearedEnvironment(home: home)
+                        + home.pins.map { "export \($0.0)=\(quoted($0.1)); " }.joined()
+                        + "cd -- \(quoted(home.directory.path)) && exec \(word(home.engine.node)) \"$0\" \"$1\" \"$2\"",
+                    positional: [script, package, home.directory.path])
+    }
+
     /// Whether `cwd` is the user's home folder, which no agent's pi trusts as a project.
     public static func isHomeFolder(_ cwd: String, userHome: String) -> Bool {
         PiHome.canonical(cwd) == PiHome.canonical(userHome)

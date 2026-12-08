@@ -477,8 +477,8 @@ struct AutomationEditorSheet: View {
 
     /// What the Goal sections say is wrong, with the trigger the host also asks of a goal loop.
     private func checkLoop() {
-        loopError = loop.error ?? (form.kind == .manual && !(loop.onSlip && loop.metricKind != .none)
-            ? "A goal loop needs at least one trigger: a schedule, GitHub events or the metric." : nil)
+        loopError = loop.error ?? (form.kind == .manual && !(loop.onSlip && loop.metricKind != .none) && !loop.onSignal
+            ? "A goal loop needs at least one trigger: a schedule, GitHub events, the metric or its signals." : nil)
     }
 
     private func check(_ form: AutomationTriggerForm) {
@@ -925,7 +925,7 @@ extension AutomationEditorSheet {
         case .ci: "ci.yml"
         case .githubCount: "is:issue is:open label:bug"
         case .agent: "What Reflect should measure, and how"
-        case .none: ""
+        case .none, .mcp: ""
         }
     }
 

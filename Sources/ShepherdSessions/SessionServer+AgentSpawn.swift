@@ -173,6 +173,11 @@ extension SessionServer {
                                               .loadingParentExtensions(inheritance?.extensions ?? [])
                                           // Project MCP sign-ins belong to the space (Shepherd's pi engine patch).
                                           scoped?.environment["SHEPHERD_MCP_SPACE"] = mcpSpace
+                                          // A Goal loop's step uses only the loop's servers, and writes only where the loop allows.
+                                          if let origin = agent.automationOrigin, origin.loopStep != nil,
+                                             let spec = state.automations.first(where: { $0.id == origin.automationID })?.loop {
+                                              scoped = try scoped?.scopedToLoop(spec)
+                                          }
                                           return scoped
                                       })
         // A forked transcript resumes: pi not finding it is a start problem, never a new session.

@@ -56,6 +56,8 @@ struct ToolWordsTests {
         #expect(nativeActivityBurst([call("WebSearch", ["query": "swift testing"], status: "running")]).label == "Searching the web for “swift testing”")
         #expect(nativeActivityBurst([call("WebFetch", ["url": "https://www.example.com/docs"], output: "ok")]).label == "Read example.com")
         #expect(nativeActivityBurst([call("checkpoint_create", ["name": "before chip move"], output: "ok")]).label == "Saved checkpoint “before chip move”")
+        #expect(nativeActivityBurst([call("design_create", ["name": "Checkout funnel"], output: "ok")]).label == "Created the design “Checkout funnel”")
+        #expect(nativeActivityBurst([call("app_save", ["name": "web", "command": "pnpm dev"], output: "ok")]).label == "Saved web")
     }
 
     @Test func aComputerUseCallNamesWhatItActedOn() {

@@ -207,11 +207,14 @@ public struct AutomationTriggerStatus: Codable, Hashable, Sendable {
     public var allPaused: Bool
     /// The host's time zone identifier: schedules run in it, so a client previews in it too.
     public var timeZone: String?
+    /// A Goal loop's MCP sources, in its order: when each last polled, what it has seen, why it fails.
+    public var sources: [LoopSourceStatus]?
 
     public init(state: State, reason: String? = nil, pending: [AutomationEvent] = [], nextRunAt: Double? = nil,
                 lastCheckedAt: Double? = nil, retryAt: Double? = nil, runsToday: Int = 0, allPaused: Bool = false,
-                timeZone: String? = nil, storageDamaged: Bool? = nil) {
+                timeZone: String? = nil, storageDamaged: Bool? = nil, sources: [LoopSourceStatus]? = nil) {
         self.timeZone = timeZone
+        self.sources = sources
         self.state = state
         self.reason = reason
         self.storageDamaged = storageDamaged
@@ -223,7 +226,7 @@ public struct AutomationTriggerStatus: Codable, Hashable, Sendable {
         self.allPaused = allPaused
     }
 
-    private enum CodingKeys: String, CodingKey { case state, reason, storageDamaged, pending, nextRunAt, lastCheckedAt, retryAt, runsToday, allPaused, timeZone }
+    private enum CodingKeys: String, CodingKey { case state, reason, storageDamaged, pending, nextRunAt, lastCheckedAt, retryAt, runsToday, allPaused, timeZone, sources }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -237,6 +240,7 @@ public struct AutomationTriggerStatus: Codable, Hashable, Sendable {
         runsToday = try c.decodeIfPresent(Int.self, forKey: .runsToday) ?? 0
         allPaused = try c.decodeIfPresent(Bool.self, forKey: .allPaused) ?? false
         timeZone = try c.decodeIfPresent(String.self, forKey: .timeZone)
+        sources = try? c.decodeIfPresent([LoopSourceStatus].self, forKey: .sources)
     }
 }
 

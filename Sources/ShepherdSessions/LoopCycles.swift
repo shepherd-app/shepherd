@@ -28,6 +28,8 @@ enum LoopCycles {
     enum Event: Equatable {
         /// A step's thread is being started (its id reserved before the thread exists).
         case stepStarted(LoopStep, agentID: AgentID, suggestionID: String?)
+        /// A step that waited for room under the loop's threads at once starts its thread now.
+        case launched(AgentID)
         /// The step's thread couldn't start, or the host gave up on it.
         case stepFailed(AgentID, reason: String)
         /// `loop_suggest` from the Suggest thread.
@@ -179,6 +181,11 @@ enum LoopCycles {
             switch event {
             case .stepStarted(let step, let agent, let suggestionID):
                 cycle.steps.append(LoopStepRecord(step: step, agentID: agent, suggestionID: suggestionID, state: .running, startedAt: now))
+
+            case .launched(let agent):
+                // Its time budget counts from here.
+                guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }
+                cycle.steps[i].startedAt = now
 
             case .stepFailed(let agent, let reason):
                 guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }

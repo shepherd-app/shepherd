@@ -1472,8 +1472,11 @@ export default function shepherdPanes(pi: ExtensionAPI) {
   const LOOP_PARAMS = {
     goal: Type.Optional(Type.String({ description: "Makes it a goal loop: the outcome in one or two sentences. Passing it (or any goal-loop field) replaces the loop's whole goal section; omit them all to keep it." })),
     metric: Type.Optional(Type.Object({
-      source: Type.String({ description: "command (prints a number or {\"value\": n}), ci (a GitHub Actions workflow), githubCount (a search's count) or agent (Reflect measures it)" }),
+      source: Type.String({ description: "command (prints a number or {\"value\": n}), ci (a GitHub Actions workflow), githubCount (a search's count), mcp (a tool of one of the loop's MCP servers, called by Shepherd) or agent (Reflect measures it)" }),
       command: Type.Optional(Type.String()), workflow: Type.Optional(Type.String()),
+      server: Type.Optional(Type.String({ description: "mcp: the MCP server" })), tool: Type.Optional(Type.String({ description: "mcp: its tool" })),
+      arguments: Type.Optional(Type.Object({}, { additionalProperties: true, description: "mcp: the tool's arguments" })),
+      path: Type.Optional(Type.String({ description: "mcp: dot path to the number in its JSON result (a list there counts its items); default: the last number it answers" })),
       measure: Type.Optional(Type.String({ description: "ci: passRate (default) or medianDuration" })),
       runs: Type.Optional(Type.Number({ description: "ci: over the last N runs (default 20)" })),
       query: Type.Optional(Type.String({ description: "githubCount: a GitHub search, e.g. is:issue is:open label:bug" })),
@@ -1483,14 +1486,30 @@ export default function shepherdPanes(pi: ExtensionAPI) {
     }, { description: "A goal loop's measured value" })),
     buildWithoutAsking: Type.Optional(Type.Boolean({ description: "Build the recommended option without waiting for a pick (default false). Only when the user asked." })),
     exploreAll: Type.Optional(Type.Boolean({ description: "Solve every suggestion, not just the top one (default false; costs more threads)" })),
-    mcpServers: Type.Optional(Type.Array(Type.String(), { description: "MCP servers its step threads may use, e.g. slack, sentry" })),
+    mcpServers: Type.Optional(Type.Array(Type.String(), { description: "The MCP servers the loop reads and acts on: its step threads get only these" })),
+    sources: Type.Optional(Type.Array(Type.Object({
+      server: Type.String(), tool: Type.String({ description: "A search or list tool" }),
+      arguments: Type.Optional(Type.Object({}, { additionalProperties: true, description: "Its arguments; \"{{since}}\" (ISO 8601) and \"{{sinceUnix}}\" become the time of the previous poll" })),
+      items: Type.Optional(Type.String({ description: "Dot path to the list of items in its JSON result (default: the first list)" })),
+      id: Type.Optional(Type.String({ description: "Dot path in an item to its stable id (default id)" })),
+      intervalMinutes: Type.Optional(Type.Number({ description: "Minutes between polls, at least 1 (default 5)" })),
+    }), { description: "MCP tools Shepherd polls for new items (messages, issues): each new one lands in the loop's inbox" })),
+    onSignal: Type.Optional(Type.Boolean({ description: "Start a cycle for each signal or batch of new source items (default false: they wait for the next cycle)" })),
+    stepModels: Type.Optional(Type.Object(Object.fromEntries(["suggest", "solutions", "build", "reflect"].map((step) =>
+      [step, Type.Optional(Type.Object({ model: Type.Optional(Type.String()), thinking: Type.Optional(Type.String()) }))])),
+      { description: "A model (and thinking level) per step over the loop's own, e.g. a cheap one for suggest" })),
+    writes: Type.Optional(Type.Object({
+      steps: Type.Optional(Type.Array(Type.String(), { description: "Steps where write tools may run (default build, reflect: after Pick)" })),
+      tools: Type.Optional(Type.Array(Type.String(), { description: "Write tools as server/tool patterns, e.g. chat/post_*; default: every tool its server doesn't mark read-only" })),
+    })),
     onSlip: Type.Optional(Type.Boolean({ description: "Start a cycle when the metric misses its target (default true with a metric)" })),
     continues: Type.Optional(Type.Boolean({ description: "Start the next cycle when one ends, up to cyclesPerDay (default false)" })),
     cyclesPerDay: Type.Optional(Type.Number({ description: "Cycles a day, 1-200 (default 6)" })),
   };
   function loopSettings(params) {
     const settings = triggerSettings(params) ?? {};
-    const goalFields = ["goal", "metric", "buildWithoutAsking", "exploreAll", "mcpServers", "onSlip", "continues", "cyclesPerDay"];
+    const goalFields = ["goal", "metric", "buildWithoutAsking", "exploreAll", "mcpServers", "onSlip", "continues", "cyclesPerDay",
+      "sources", "onSignal", "stepModels", "writes"];
     if (goalFields.some((key) => params[key] !== undefined)) {
       const loop: Record<string, unknown> = { goal: params.goal ?? "" };
       const m = params.metric;
@@ -1498,6 +1517,8 @@ export default function shepherdPanes(pi: ExtensionAPI) {
         const source = m.source === "ci" ? { type: "ci", workflow: m.workflow ?? "", measure: m.measure ?? "passRate", runs: m.runs ?? 20 }
           : m.source === "githubCount" ? { type: "githubCount", query: m.query ?? "" }
           : m.source === "agent" ? { type: "agent", description: m.description ?? "" }
+          : m.source === "mcp" ? { type: "mcp", call: { server: m.server ?? "", tool: m.tool ?? "", arguments: JSON.stringify(m.arguments ?? {}) },
+            ...(m.path ? { path: m.path } : {}) }
           : { type: "command", command: m.command ?? "" };
         loop.metric = { source, unit: m.unit ?? "", better: m.better ?? "lower", target: m.target,
           intervalSeconds: Math.round((m.intervalMinutes ?? 60) * 60) };
@@ -1506,7 +1527,22 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       }
       if (params.buildWithoutAsking !== undefined) loop.pick = params.buildWithoutAsking ? "recommended" : "ask";
       if (params.exploreAll !== undefined) loop.explore = params.exploreAll ? "all" : "top";
-      if (params.mcpServers) loop.mcpServers = params.mcpServers;
+      const servers: string[] = [...(params.mcpServers ?? [])];
+      const named = (server: string) => { if (server && !servers.includes(server)) servers.push(server); };
+      if (m?.source === "mcp") named(m.server ?? "");
+      if (params.sources) {
+        // Signals are GitHub's by default; sources replace that only with GitHub named too.
+        loop.signals = [{ type: "github", github: {} }, ...params.sources.map((source) => {
+          named(source.server);
+          return { type: "mcp", mcp: { call: { server: source.server, tool: source.tool, arguments: JSON.stringify(source.arguments ?? {}) },
+            ...(source.items ? { items: source.items } : {}), id: source.id ?? "id",
+            intervalSeconds: Math.round((source.intervalMinutes ?? 5) * 60) } };
+        })];
+      }
+      if (servers.length) loop.mcpServers = servers;
+      if (params.onSignal !== undefined) loop.onSignal = params.onSignal;
+      if (params.stepModels) loop.stepModels = params.stepModels;
+      if (params.writes) loop.writes = { steps: params.writes.steps ?? ["build", "reflect"], tools: params.writes.tools ?? [] };
       loop.onSlip = params.onSlip ?? Boolean(m);
       if (params.continues !== undefined) loop.continues = params.continues;
       if (params.cyclesPerDay !== undefined) loop.budget = { cyclesPerDay: params.cyclesPerDay };
@@ -1516,6 +1552,19 @@ export default function shepherdPanes(pi: ExtensionAPI) {
   }
   const loopID = Type.String({ description: "Loop id from loop_list" });
   const loopText = async (payload: Record<string, unknown>) => text((await request(payload)).text ?? "");
+
+  // loop_signal: any thread with Loops on, a run loop's too (a watcher that saw something wakes a goal loop), never a step's.
+  if (loopsOn && !loopStep) pi.registerTool({
+    name: "loop_signal", label: "Signal Loop",
+    description: "Drop a signal (a bug report, a log excerpt, a note) in a goal loop's inbox; its next Suggest step reads it as data. " +
+      "A loop that starts on signals starts a cycle for it.",
+    promptSnippet: line(DEFER, "Drop a signal in a Shepherd loop's inbox"),
+    ...later(DEFER, LOOPS),
+    parameters: Type.Object({ loopID, text: Type.String(), name: Type.Optional(Type.String({ description: "A short name for the signal" })) }),
+    async execute(_toolCallId, params) {
+      return loopText({ type: "loopSignal", automationID: params.loopID, name: params.name, text: params.text });
+    },
+  });
 
   if (loopsOn && !isAutomationAgent) {
     pi.registerTool({
@@ -1527,22 +1576,13 @@ export default function shepherdPanes(pi: ExtensionAPI) {
       async execute() { return loopText({ type: "loopList" }); },
     });
     pi.registerTool({
-      name: "loop_signal", label: "Signal Loop",
-      description: "Drop a signal (a bug report, a log excerpt, a note) in a goal loop's inbox; its next Suggest step reads it as data.",
-      promptSnippet: line(DEFER, "Drop a signal in a Shepherd loop's inbox"),
-      ...later(DEFER, LOOPS),
-      parameters: Type.Object({ loopID, text: Type.String(), name: Type.Optional(Type.String({ description: "A short name for the signal" })) }),
-      async execute(_toolCallId, params) {
-        return loopText({ type: "loopSignal", automationID: params.loopID, name: params.name, text: params.text });
-      },
-    });
-    pi.registerTool({
       name: "loop_create", label: "Create Loop",
       description:
         "Create a Shepherd loop. Without goal fields it is a run loop: each trigger firing starts one thread with the prompt " +
         "(the same as automation_create with a trigger). With a goal it is a goal loop: each firing starts a cycle in which separate " +
         "threads suggest what to do, offer options, wait for the user's pick, build a pull request (never merged by the loop) and " +
-        "reflect after it merges. The prompt is the brief every step gets. A goal loop needs a trigger (schedule, github) or a metric.",
+        "reflect after it merges. The prompt is the brief every step gets. A goal loop needs a trigger (schedule, github), a metric or onSignal. " +
+        "It reads and acts on any service through its MCP servers (mcpServers, sources), and its steps get only those servers.",
       promptSnippet: line(DEFER, "Create a Shepherd loop"),
       ...later(DEFER, LOOPS),
       parameters: Type.Object({
