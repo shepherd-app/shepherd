@@ -1592,9 +1592,9 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
 
     /// A `designRead` without a path: the design's index, revision and board hashes.
     case design(id: Int, snapshot: DesignSnapshot)
-    /// This Mac's designs, and for an ordinary thread those the fleet's other Macs hold (`elsewhere`, read from them
-    /// as the agent asks: `fleet.designs.v1`); nil for a design's agent or a Mac with no fleet.
-    case designList(id: Int, designs: [Design], elsewhere: FleetDesignsListing?)
+    /// The designs: every Mac of a fleet holds the same (`fleet.designs.v2`). `notes` names, for an ordinary thread, a Mac whose
+    /// designs aren't here (it runs an older Shepherd); empty otherwise.
+    case designList(id: Int, designs: [Design], notes: [String] = [])
     /// A `designRead` with a path: that board's source.
     case designBoard(id: Int, board: DesignBoardSource)
     /// What a `designWriteBoard` or `designUpdateIndex` left behind.
@@ -1644,7 +1644,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case type, id, code, message, panes, pane, paneID, lines, automations, agents, text, delivery
         case runID, action, mode, scope, deadline, sweepChildren
         case outcome
-        case snapshot, board, replaced, path, designs, elsewhere
+        case snapshot, board, replaced, path, designs, notes
         case comments, comment
         case listing, system
         case proposals
@@ -1771,7 +1771,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             )
         case .designList:
             self = .designList(id: try c.decode(Int.self, forKey: .id), designs: try c.decode([Design].self, forKey: .designs),
-                               elsewhere: try c.decodeIfPresent(FleetDesignsListing.self, forKey: .elsewhere))
+                               notes: try c.decodeIfPresent([String].self, forKey: .notes) ?? [])
         case .design:
             self = .design(
                 id: try c.decode(Int.self, forKey: .id),
@@ -1989,11 +1989,11 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             try c.encode(Kind.suggestion, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(outcome, forKey: .outcome)
-        case .designList(let id, let designs, let elsewhere):
+        case .designList(let id, let designs, let notes):
             try c.encode(Kind.designList, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(designs, forKey: .designs)
-            try c.encodeIfPresent(elsewhere, forKey: .elsewhere)
+            if !notes.isEmpty { try c.encode(notes, forKey: .notes) }
         case .design(let id, let snapshot):
             try c.encode(Kind.design, forKey: .type)
             try c.encode(id, forKey: .id)

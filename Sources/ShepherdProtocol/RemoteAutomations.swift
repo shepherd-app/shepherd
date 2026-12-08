@@ -55,10 +55,14 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
     public var unread: Bool
     /// Why a `failed` run never started.
     public var failure: String?
+    /// A Goal loop's step thread: its cycle and step. Nil for a Run loop's run.
+    public var cycleID: UUID?
+    public var step: LoopStep?
 
     public init(id: UUID = UUID(), startedAt: Double, settledAt: Double? = nil, endedAt: Double? = nil,
                 result: AutomationRunResult, agentID: AgentID? = nil, trigger: String? = nil,
-                triggerURL: String? = nil, pullRequestURL: String? = nil, unread: Bool = false, failure: String? = nil) {
+                triggerURL: String? = nil, pullRequestURL: String? = nil, unread: Bool = false, failure: String? = nil,
+                cycleID: UUID? = nil, step: LoopStep? = nil) {
         self.id = id
         self.startedAt = startedAt
         self.settledAt = settledAt
@@ -70,10 +74,12 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         self.pullRequestURL = pullRequestURL
         self.unread = unread
         self.failure = failure
+        self.cycleID = cycleID
+        self.step = step
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure
+        case id, startedAt, settledAt, endedAt, result, agentID, trigger, triggerURL, pullRequestURL, unread, failure, cycleID, step
     }
 
     public init(from decoder: Decoder) throws {
@@ -90,6 +96,9 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         // Older files omit it; a present null is damage, not false.
         unread = try c.contains(.unread) ? c.decode(Bool.self, forKey: .unread) : false
         failure = try c.decodeIfPresent(String.self, forKey: .failure)
+        // Absent before Loops.
+        cycleID = try c.decodeIfPresent(UUID.self, forKey: .cycleID)
+        step = try c.decodeIfPresent(LoopStep.self, forKey: .step)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -105,6 +114,8 @@ public struct AutomationRun: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(pullRequestURL, forKey: .pullRequestURL)
         if unread { try c.encode(unread, forKey: .unread) }
         try c.encodeIfPresent(failure, forKey: .failure)
+        try c.encodeIfPresent(cycleID, forKey: .cycleID)
+        try c.encodeIfPresent(step, forKey: .step)
     }
 
     /// How long it took: to its first finished turn, else to its end; nil while it runs.
@@ -139,13 +150,25 @@ public struct RemoteAutomationDraft: Codable, Hashable, Sendable {
     /// (`RemoteProtocol.automationTriggersCapability`). Nil, and every nil field inside, keeps
     /// what the host has: an older client's edit never clears a trigger.
     public var settings: AutomationSettings?
+    /// Makes it a Goal loop or replaces its definition (`RemoteProtocol.loopsCapability`). Nil
+    /// keeps what the host has, so an older client's edit never strips a Goal loop.
+    public var loop: LoopSpec?
 
-    public init(name: String, prompt: String, cwd: String, enabled: Bool, settings: AutomationSettings? = nil) {
+    public init(name: String, prompt: String, cwd: String, enabled: Bool, settings: AutomationSettings? = nil, loop: LoopSpec? = nil) {
         self.name = name
         self.prompt = prompt
         self.cwd = cwd
         self.enabled = enabled
         self.settings = settings
+        self.loop = loop
+    }
+
+    /// The settings the host applies: `settings`, with `loop` when the draft carries one.
+    public var appliedSettings: AutomationSettings? {
+        guard let loop else { return settings }
+        var settings = settings ?? AutomationSettings()
+        settings.loop = loop
+        return settings
     }
 }
 
@@ -221,6 +244,14 @@ extension RemoteAutomationRequest {
     /// The error `.runs` answers with while the host can't read its run history file. Its message
     /// names the file and the fix; a client shows it where the runs would be.
     public static let runHistoryDamagedCode = "run_history_damaged"
+    /// Saving a loop definition while Settings ▸ Experiments ▸ Loops is off on the host.
+    public static let loopsOffCode = "loops_off"
+    /// A cycle control named a revision the cycle has moved past: read the cycle again.
+    public static let staleRevisionCode = "stale_revision"
+    /// A pick for a cycle that isn't waiting on one.
+    public static let notPickingCode = "not_picking"
+    /// The loop's files can't be read; the message names the file and the fix.
+    public static let loopDamagedCode = "loop_damaged"
 }
 
 public enum RemoteAutomationRequest: Codable, Hashable, Sendable {
@@ -255,10 +286,65 @@ public enum RemoteAutomationRequest: Codable, Hashable, Sendable {
     /// The pull request a run's thread opened, as this Mac's app read it through `gh`. Served only
     /// to a local client (the background host's own app).
     case setRunPullRequest(agentID: AgentID, url: String)
+
+    // A Goal loop's cycles, journal and readings. Sent only to a host with
+    // `RemoteProtocol.loopsCapability` (`needsLoops`). Every cycle control carries the revision
+    // it acts on and is refused `stale_revision` once the cycle has moved on.
+
+    /// Its newest cycles (at most `limit`), newest last.
+    case cycles(limit: Int)
+    /// One cycle.
+    case cycle(id: UUID)
+    /// Answer a waiting Pick with an option or your own words.
+    case pick(cycleID: UUID, revision: UInt64, optionID: String?, text: String?)
+    /// Solve another suggestion.
+    case explore(cycleID: UUID, revision: UInt64, suggestionID: String)
+    /// Set a suggestion aside, with your reason if you give one.
+    case dismiss(cycleID: UUID, revision: UInt64, suggestionID: String, reason: String?)
+    /// Start a failed or interrupted step again.
+    case retryStep(cycleID: UUID, revision: UInt64, step: LoopStep)
+    /// End the cycle, stopping its step threads.
+    case stopCycle(cycleID: UUID, revision: UInt64)
+    /// A page of its journal, newest first: entries before `before` (all when nil), of `kind` (all when nil).
+    case journal(before: Double?, limit: Int, kind: LoopJournalEntry.Kind?)
+    /// Add a note of your own to its journal.
+    case addNote(text: String)
+    /// Keep an entry in every step's digest, or stop keeping it.
+    case pinEntry(id: UUID, pinned: Bool)
+    case deleteEntry(id: UUID)
+    /// Its metric readings since `since` (all kept when nil), oldest first.
+    case readings(since: Double?)
+    /// Read the metric now.
+    case readNow
+    /// The host's digest for `day` ("2026-12-07"), the latest when nil.
+    case digest(day: String?)
+    /// Drop a signal in its inbox for the next Suggest.
+    case addSignal(name: String, text: String)
 }
 
 public enum RemoteAutomationResult: Codable, Hashable, Sendable {
     case ok
     case runs([AutomationRun])
     case status(AutomationTriggerStatus)
+    /// The cases below answer the `loops.v1` requests only.
+    case cycles([LoopCycle])
+    case cycle(LoopCycle)
+    case journal(LoopJournalPage)
+    case readings([LoopReading])
+    case digest(LoopDigest)
+}
+
+/// What an automation's banner (`RemoteReply.automationNotify`) is about, for a client that
+/// treats them differently. Nil is an ordinary automation banner. A kind a newer host sends reads
+/// as nil.
+public enum AutomationNotifyKind: String, Codable, Hashable, Sendable, CaseIterable {
+    /// A cycle's Pick waits on you.
+    case pick
+    case goalMet
+    case goalSlipped
+    case prOpened
+    /// A step failed or hit a guardrail (budget, cap, three failed readings).
+    case guardrail
+    /// The daily digest.
+    case digest
 }

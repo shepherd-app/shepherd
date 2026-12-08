@@ -460,12 +460,28 @@ public struct AutomationOrigin: Codable, Hashable, Sendable {
     /// The event's one-line summary and page, for the run's row.
     public var trigger: String?
     public var triggerURL: String?
+    /// The Goal loop step this thread works on; nil for a Run loop's run.
+    public var loopStep: LoopStepRef?
 
-    public init(automationID: AutomationID, eventID: String? = nil, trigger: String? = nil, triggerURL: String? = nil) {
+    public init(automationID: AutomationID, eventID: String? = nil, trigger: String? = nil, triggerURL: String? = nil,
+                loopStep: LoopStepRef? = nil) {
         self.automationID = automationID
         self.eventID = eventID
         self.trigger = trigger
         self.triggerURL = triggerURL
+        self.loopStep = loopStep
+    }
+
+    private enum CodingKeys: String, CodingKey { case automationID, eventID, trigger, triggerURL, loopStep }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        automationID = try c.decode(AutomationID.self, forKey: .automationID)
+        eventID = try c.decodeIfPresent(String.self, forKey: .eventID)
+        trigger = try c.decodeIfPresent(String.self, forKey: .trigger)
+        triggerURL = try c.decodeIfPresent(String.self, forKey: .triggerURL)
+        // Absent before Loops; one this build can't read leaves an ordinary run.
+        loopStep = try? c.decodeIfPresent(LoopStepRef.self, forKey: .loopStep)
     }
 }
 
@@ -482,11 +498,14 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
     public var model: String?
     public var thinking: String?
     public var serviceTier: String?
+    /// Makes the automation a Goal loop, or replaces its definition. Nil keeps what is saved (a
+    /// Goal loop stays one), so an edit from a client that predates Loops never strips it.
+    public var loop: LoopSpec?
 
     public init(trigger: AutomationTrigger? = nil, destination: AutomationDestination? = nil,
                 workspace: AutomationWorkspace? = nil, authorGate: AutomationAuthorGate? = nil,
                 limits: AutomationLimits? = nil, model: String? = nil, thinking: String? = nil,
-                serviceTier: String? = nil) {
+                serviceTier: String? = nil, loop: LoopSpec? = nil) {
         self.trigger = trigger
         self.destination = destination
         self.workspace = workspace
@@ -495,13 +514,15 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
         self.model = model
         self.thinking = thinking
         self.serviceTier = serviceTier
+        self.loop = loop
     }
 
-    /// Every setting of `automation`, pins included.
+    /// Every setting of `automation`, pins and its loop included.
     public init(of automation: Automation) {
         self.init(trigger: automation.trigger, destination: automation.destination, workspace: automation.workspace,
                   authorGate: automation.authorGate, limits: automation.limits, model: automation.model ?? "",
-                  thinking: automation.thinking?.rawValue ?? "", serviceTier: automation.serviceTier?.rawValue ?? "")
+                  thinking: automation.thinking?.rawValue ?? "", serviceTier: automation.serviceTier?.rawValue ?? "",
+                  loop: automation.loop)
     }
 
     public var isEmpty: Bool { self == AutomationSettings() }
@@ -531,7 +552,9 @@ public struct AutomationSettings: Codable, Hashable, Sendable {
                 next.serviceTier = tier
             }
         }
+        if let loop { next.loop = loop }
         if let message = next.triggerValidationError { throw AutomationSettingsError(message: message) }
+        if let message = next.loopValidationError { throw AutomationSettingsError(message: message) }
         if case .thread = next.destination, next.trigger.isManual {
             throw AutomationSettingsError(message: "Sending runs to a thread needs a schedule or GitHub trigger.")
         }

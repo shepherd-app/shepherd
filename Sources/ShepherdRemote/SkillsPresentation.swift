@@ -169,7 +169,7 @@ public enum SkillsPresentation {
     /// The Settings list's value on the iPhone and the iPad: "8 · 2 updates", "8", "None".
     public static func settingsValue(_ rows: [SkillRow]) -> String {
         guard !rows.isEmpty else { return "None" }
-        let updates = rows.filter { $0.skill.update != nil }.count
+        let updates = rows.filter(\.hasUpdate).count
         return updates == 0 ? "\(rows.count)" : "\(rows.count) · \(updates) \(updates == 1 ? "update" : "updates")"
     }
 
@@ -186,6 +186,13 @@ public enum SkillsPresentation {
     /// A result's line under its name on the phone: "anthropics/skills · 71K installs".
     public static func resultMeta(_ skill: DirectorySkill) -> String {
         "\(skill.source) · \(DirectoryPresentation.meta(skill))"
+    }
+
+    /// Why a skill on skills.sh can't be installed beside the one already using its name: "pdf from
+    /// acme/skills is installed. Remove it to install this one."
+    public static func nameTaken(_ installed: InstalledSkill) -> String {
+        let which = installed.source.map { "\(installed.name) from \($0.repo)" } ?? "Local \(installed.name)"
+        return "\(which) is installed. Remove it to install this one."
     }
 
     /// An install's headline: "Installing", "Installed", or why it failed.

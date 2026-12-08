@@ -291,4 +291,124 @@ struct RemoteAutomationTests {
         try await server.removeAutomation(automation.id)
         #expect(await server.automationRuns(automation.id).isEmpty)
     }
+
+    // MARK: - Loops
+
+    /// A Goal loop is saved only while Settings ▸ Experiments ▸ Loops is on; an edit from a client
+    /// that knows nothing of loops (no `loop`, no settings) keeps the host's definition; and the
+    /// journal and inbox requests change the loop's own files, which go when the loop does.
+    @Test func aLoopNeedsTheExperimentAndSurvivesAnOlderClientsEdit() async throws {
+        let remote = try RemoteHost()
+        defer { remote.stop() }
+        let loopsOn = Locked(false)
+        await MainActor.run {
+            let hosting = remote.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
+                AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                           worktreeFetchBeforeCreate: false, projectsEnabled: false, loopsEnabled: loopsOn.current)
+            })
+            remote.server.serveAutomations(hosting)
+        }
+        let client = try await remote.typed()
+        defer { client.disconnect() }
+        #expect(client.capabilities.isSuperset(of: [RemoteProtocol.loopsCapability, RemoteProtocol.loopsExperimentCapability]))
+        func code(_ body: () async throws -> Void) async -> String? {
+            do { try await body(); return nil } catch RemoteHostClientError.rejected(let code, _) { return code } catch { return "\(error)" }
+        }
+        let id = AutomationID()
+        let folder = remote.host.dir.path
+        let spec = LoopSpec(goal: "p95 under 300 ms", metric: LoopMetricSpec(source: .command("scripts/bench.sh"), unit: "ms", target: 300))
+        let draft = RemoteAutomationDraft(name: "Checkout latency", prompt: "Make checkout fast", cwd: folder, enabled: true, loop: spec)
+
+        #expect(await code { try await client.automation(id, request: .create(draft: draft)) } == RemoteAutomationRequest.loopsOffCode)
+        #expect(remote.server.state.automations.isEmpty, "nothing is saved with Loops off")
+
+        loopsOn.withValue { $0 = true }
+        try await client.automation(id, request: .create(draft: draft))
+        #expect(remote.server.state.automations.first?.loop == spec)
+        #expect(remote.server.state.automations.first?.agentID == nil, "saving a goal loop starts nothing")
+
+        // Off again: an older client's edit, and the editor's edit that carries the saved loop unchanged, both keep it.
+        loopsOn.withValue { $0 = false }
+        try await client.automation(id, request: .update(draft: RemoteAutomationDraft(
+            name: "Checkout p95", prompt: "Make checkout fast", cwd: folder, enabled: true)))
+        let edited = try #require(remote.server.state.automations.first)
+        #expect(edited.name == "Checkout p95" && edited.loop == spec)
+        try await client.automation(id, request: .update(draft: RemoteAutomationDraft(
+            name: "Checkout p95", prompt: "Make checkout fast", cwd: folder, enabled: true,
+            settings: AutomationSettings(limits: AutomationLimits(maxConcurrent: 1, maxPerDay: 4)))))
+        #expect(remote.server.state.automations.first?.limits.maxPerDay == 4)
+        #expect(remote.server.state.automations.first?.loop == spec, "settings without a loop keep the saved one")
+        try await client.automation(id, request: .update(draft: RemoteAutomationDraft(
+            name: "Checkout p95", prompt: "Make checkout fast", cwd: folder, enabled: false, settings: AutomationSettings(of: edited))))
+        #expect(remote.server.state.automations.first?.loop == spec && remote.server.state.automations.first?.enabled == false)
+        var changed = spec
+        changed.goal = "p95 under 250 ms"
+        #expect(await code { try await client.automation(id, request: .update(draft: RemoteAutomationDraft(
+            name: "Checkout p95", prompt: "Make checkout fast", cwd: folder, enabled: true, loop: changed))) } == RemoteAutomationRequest.loopsOffCode)
+        #expect(remote.server.state.automations.first?.loop == spec)
+
+        // Its journal and inbox.
+        try await client.automation(id, request: .addNote(text: "Don't touch the payment SDK until Q1"))
+        guard case .journal(let page) = try await client.automation(id, request: .journal(before: nil, limit: 20, kind: nil)) else {
+            Issue.record("expected a journal page"); return
+        }
+        let note = try #require(page.entries.first)
+        #expect(page.entries.count == 1 && note.kind == .note && note.text == "Don't touch the payment SDK until Q1")
+        try await client.automation(id, request: .pinEntry(id: note.id, pinned: true))
+        guard case .journal(let pinned) = try await client.automation(id, request: .journal(before: nil, limit: 20, kind: .note)) else {
+            Issue.record("expected a journal page"); return
+        }
+        #expect(pinned.entries.first?.pinned == true)
+        try await client.automation(id, request: .deleteEntry(id: note.id))
+        #expect(await code { try await client.automation(id, request: .deleteEntry(id: note.id)) } == "no_such_entry")
+        try await client.automation(id, request: .addSignal(name: "sentry", text: "TypeError at checkout.ts:41"))
+        let loopFolder = remote.server.supportDirectory.appendingPathComponent("loops/\(id.rawValue)")
+        try await eventually("the signal in the inbox") { @Sendable in
+            ((try? FileManager.default.contentsOfDirectory(atPath: loopFolder.appendingPathComponent("inbox").path)) ?? []).count == 1
+        }
+
+        // Reads, and cycle controls the host can't act on yet.
+        #expect(try await client.automation(id, request: .cycles(limit: 10)) == .cycles([]))
+        #expect(try await client.automation(id, request: .readings(since: nil)) == .readings([]))
+        guard case .digest = try await client.automation(id, request: .digest(day: "2026-12-07")) else { Issue.record("expected a digest"); return }
+        #expect(await code { try await client.automation(id, request: .pick(cycleID: UUID(), revision: 1, optionID: "o", text: nil)) } == "no_such_cycle")
+        #expect(await code { try await client.automation(id, request: .readNow) } == "unsupported")
+
+        // A Run loop keeps no journal.
+        let run = AutomationID()
+        try await client.automation(run, request: .create(draft: RemoteAutomationDraft(name: "watch CI", prompt: "Watch CI", cwd: folder, enabled: false)))
+        #expect(await code { try await client.automation(run, request: .addNote(text: "n")) } == "not_a_loop")
+
+        // Deleting the loop removes its files.
+        try await client.automation(id, request: .delete)
+        try await eventually("the loop's folder to go") { @Sendable in !FileManager.default.fileExists(atPath: loopFolder.path) }
+    }
+
+    /// A cycle control acts only on the revision it names, and Pick only on a cycle that waits for one.
+    @Test func cycleControlsAreFencedByTheCyclesRevision() async throws {
+        let remote = try RemoteHost()
+        defer { remote.stop() }
+        var loop = Automation(name: "Checkout latency", prompt: "p", cwd: remote.host.dir.path)
+        loop.loop = LoopSpec(goal: "g", metric: LoopMetricSpec(source: .command("x"), target: 1))
+        try await remote.host.seed(ShepherdState(automations: [loop]))
+        let cycle = LoopCycle(number: 3, revision: 5, startedAt: 1, phase: .building)
+        try await remote.server.enqueue { try remote.server.loopStore.saveCycle(loop.id, cycle) }
+        let raw = try await remote.raw()
+
+        try raw.send(.automation(id: 1, automationID: loop.id, request: .cycle(id: cycle.id)))
+        #expect(try await raw.next() == .automationResult(id: 1, result: .cycle(cycle)))
+        try raw.send(.automation(id: 2, automationID: loop.id, request: .pick(cycleID: cycle.id, revision: 4, optionID: "o", text: nil)))
+        guard case .error(2, RemoteAutomationRequest.staleRevisionCode, _) = try await raw.next() else { Issue.record("expected stale_revision"); return }
+        try raw.send(.automation(id: 3, automationID: loop.id, request: .pick(cycleID: cycle.id, revision: 5, optionID: "o", text: nil)))
+        guard case .error(3, RemoteAutomationRequest.notPickingCode, _) = try await raw.next() else { Issue.record("expected not_picking"); return }
+    }
+
+    /// Project loops are Run loops in v1: a Project draft that carries a loop is refused.
+    @Test func aProjectDraftWithALoopIsRefused() throws {
+        var automation = Automation(name: "n", prompt: "p", cwd: "/r", projectID: ProjectID())
+        let draft = RemoteAutomationDraft(name: "n", prompt: "p", cwd: "/r", enabled: true, loop: LoopSpec(goal: "g"))
+        let error = #expect(throws: LogicalProjectsError.self) { try SessionServer.applyDraftSettings(draft, to: &automation) }
+        #expect(error?.code == "project_scope")
+        #expect(automation.loop == nil)
+    }
 }

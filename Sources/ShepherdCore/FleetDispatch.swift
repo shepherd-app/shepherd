@@ -375,6 +375,10 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     /// The Check items the thread is there to fix (`FleetUserThread.fixes`): while it runs the Check tab shows them being fixed, and when it ends the
     /// host looks at the Mac again. Empty for any other dispatch, and from an older build.
     public var fixes: [String]
+    /// Design pieces the thread starts with (`DesignReference.string`, named as each Mac names its own designs, `local`, at no revision):
+    /// the Mac that runs it sends them with the task, from its own copy of the fleet's designs (`fleet.designs.v2`). Empty for any other
+    /// dispatch, and from an older build.
+    public var designReferences: [String]
     /// While it waits (`waitingRoom`) because the provider of its model is limiting the fleet's requests (`FleetProviderLimits`): pi's
     /// provider id. It goes by itself when the limit lifts. Nil otherwise, and from an older build (which says only that it waits).
     public var limitProvider: String?
@@ -392,7 +396,8 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
                 resultText: String? = nil, resultBranchFacts: FleetBranchFacts? = nil, snapshotBytes: UInt64? = nil, snapshotProgress: UInt64? = nil,
                 snapshotFiles: Int? = nil, sendWarning: Bool = false, fileMillis: Int? = nil, spaceID: SpaceID? = nil, origin: String? = nil,
                 clone: FleetCloneProgress? = nil, start: FleetThreadStart? = nil, move: FleetMoveInfo? = nil, fixes: [String] = [], limitProvider: String? = nil,
-                createdAt: Double, updatedAt: Double? = nil) {
+                designReferences: [String] = [], createdAt: Double, updatedAt: Double? = nil) {
+        self.designReferences = designReferences
         self.limitProvider = limitProvider
         self.fixes = fixes
         self.start = start
@@ -441,7 +446,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
         case activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
-        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth
+        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences
     }
 
     public init(from decoder: Decoder) throws {
@@ -491,6 +496,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         move = try? c.decodeIfPresent(FleetMoveInfo.self, forKey: .move)
         movedOn = try? c.decodeIfPresent(FleetMovedOn.self, forKey: .movedOn)
         fixes = try c.decodeIfPresent([String].self, forKey: .fixes) ?? []
+        designReferences = (try? c.decodeIfPresent([String].self, forKey: .designReferences)) ?? []
         limitProvider = try c.decodeIfPresent(String.self, forKey: .limitProvider)
         parentDepth = try? c.decodeIfPresent(Int.self, forKey: .parentDepth)
         createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
@@ -543,6 +549,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(move, forKey: .move)
         try c.encodeIfPresent(movedOn, forKey: .movedOn)
         if !fixes.isEmpty { try c.encode(fixes, forKey: .fixes) }
+        if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
         try c.encodeIfPresent(limitProvider, forKey: .limitProvider)
         try c.encodeIfPresent(parentDepth, forKey: .parentDepth)
         try c.encode(createdAt, forKey: .createdAt)

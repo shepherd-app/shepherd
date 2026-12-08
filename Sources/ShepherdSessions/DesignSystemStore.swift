@@ -213,6 +213,31 @@ public final class DesignSystemStore: @unchecked Sendable {
 
     // MARK: Writes (SessionServer only)
 
+    /// What another Mac of the fleet wrote to a system's files (`FleetDesignsSource`): each path inside its folder with
+    /// its content, nil to remove it. One step of the store's queue, in the order handed over; a system left with no
+    /// files goes. Never a built-in's.
+    func applyFleetFiles(_ namespace: String, _ files: [String: Data?], done: @escaping @Sendable (Error?) -> Void) {
+        queue.async {
+            do {
+                guard self.builtIns[namespace] == nil else { throw DesignSystemError.readOnly(namespace) }
+                let folder = try self.ownFolder(namespace)
+                let exists = FileManager.default.fileExists(atPath: folder.path)
+                guard exists || files.values.contains(where: { $0 != nil }) else { return done(nil) }
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                for (relative, data) in files.sorted(by: { $0.key < $1.key }) {
+                    if let data { try FleetFileTree.write(data, to: relative, under: folder) }
+                    else { try FleetFileTree.remove(relative, under: folder) }
+                }
+                if FleetFileTree.files(under: folder.path, limits: FleetFileTree.designLimits)?.isEmpty == true {
+                    try FileManager.default.removeItem(at: folder)
+                }
+                done(nil)
+            } catch {
+                done(error)
+            }
+        }
+    }
+
     /// Writes a system's tokens and files for `owner`'s agent, reading its `sources` from
     /// `sourceRoot` (the owner's project) to check they are there. A new system becomes the
     /// owner's; an existing one must be. With no owner (an ordinary thread's `system_create`), the

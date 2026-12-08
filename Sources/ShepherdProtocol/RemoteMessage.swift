@@ -313,6 +313,10 @@ public enum RemoteProtocol {
     /// carries out (`FleetSnapshot.updates`). Offered with `fleet.v1` while the host has an updater, so to members only; a Mac that doesn't
     /// list it is shown "Update Shepherd on it yourself" and is never sent the request.
     public static let fleetUpdateCapability = Capability.fleetUpdate.rawValue
+    /// The Mac holds the fleet's designs and design systems (`FleetDesignsSource`: they sync as units of `fleet.sync.v1`), takes a
+    /// thread that starts with pieces of them (`FleetDispatchCreate.designReferences`), and a send naming a design by another Mac's id
+    /// as its own. v1 (reads asked of the Mac that made a design) is gone. Listed in a link's `hello` and offered to members.
+    public static let fleetDesignsCapability = Capability.fleetDesigns.rawValue
     /// A client may ask the host to update a Mac of its fleet (`FleetAction.update`) and read the job (`FleetSnapshot.updates`). Offered to every
     /// client, devices included, while Fleet runs and the host has an updater; it gives no part in the fleet's store.
     public static let fleetUpdateViewCapability = Capability.fleetUpdateView.rawValue
@@ -352,6 +356,12 @@ public enum RemoteProtocol {
     public static let designToolExperimentCapability = Capability.designToolExperiment.rawValue
     /// Settings ▸ Experiments ▸ Computer use switched from a client (`HostSettingChange.computerUseEnabled`).
     public static let computerUseExperimentCapability = Capability.computerUseExperiment.rawValue
+    /// Loops: the host keeps Goal loops' cycles, journal and readings, serves the `loops.v1`
+    /// `RemoteAutomationRequest` cases, and takes `RemoteAutomationDraft.loop`. A client sends
+    /// those only to a host that lists it (`RemoteAutomationRequest.needsLoops`).
+    public static let loopsCapability = Capability.loops.rawValue
+    /// Settings ▸ Experiments ▸ Loops switched from a client (`HostSettingChange.loopsEnabled`).
+    public static let loopsExperimentCapability = Capability.loopsExperiment.rawValue
     /// The creation page may choose a tier before the opening prompt reaches pi.
     public static let createAgentServiceTierCapability = Capability.createAgentServiceTier.rawValue
     public static let projectExecutionCapability = Capability.projectExecution.rawValue
@@ -377,7 +387,7 @@ public enum RemoteProtocol {
     /// The host creates a new file in a thread's folder (`RemoteAgentQuery.fileCreate`) and lists each entry's
     /// modification time (`ThreadFileEntry.modified`). Served only to a client offered `filesCapability`.
     public static let filesCreateCapability = Capability.filesCreate.rawValue
-    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, designFleetReferencesCapability]
+    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, loopsExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -1088,8 +1098,6 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     case projectExecution(id: Int, request: ProjectExecutionRequest)
     /// Read or change the host's designs (`RemoteProtocol.designsCapability`).
     case design(id: Int, request: RemoteDesignRequest)
-    /// Another Mac of the fleet reads this one's designs for its agents (`RemoteProtocol.fleetDesignsCapability`, members only).
-    case fleetDesign(id: Int, request: FleetDesignRequest)
     /// One message of a Browser tunnel (`RemoteProtocol.browserTunnelCapability`). Nothing answers it
     /// by id: the host's frames come back as `RemoteReply.tunnel`.
     case tunnel(BrowserTunnelFrame)
@@ -1143,7 +1151,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case logicalProjectRuntime
         case instructions, suggestions, dictation, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects
         case hostConfig, hooks, apps
-        case design, fleetDesign
+        case design
         case tunnel
         case browserClaim, browserRelease, browserAnswer
         case designRelayAnswer, appRelayAnswer
@@ -1225,7 +1233,6 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case .hooks: .hooks
         case .apps: .apps
         case .design: .design
-        case .fleetDesign: .fleetDesign
         case .tunnel: .tunnel
         case .browserClaim: .browserClaim
         case .browserRelease: .browserRelease
@@ -1316,8 +1323,6 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             self = .appRelayAnswer(requestToken: try c.decode(Int.self, forKey: .requestToken), result: try c.decode(AppRelayResult.self, forKey: .result))
         case .design:
             self = .design(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteDesignRequest.self, forKey: .request))
-        case .fleetDesign:
-            self = .fleetDesign(id: try c.decode(Int.self, forKey: .id), request: try c.decode(FleetDesignRequest.self, forKey: .request))
         case .automation:
             self = .automation(id: try c.decode(Int.self, forKey: .id),
                                automationID: try c.decode(AutomationID.self, forKey: .automationID),
@@ -1715,10 +1720,6 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             try c.encode(Kind.design, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(request, forKey: .request)
-        case .fleetDesign(let id, let request):
-            try c.encode(Kind.fleetDesign, forKey: .type)
-            try c.encode(id, forKey: .id)
-            try c.encode(request, forKey: .request)
         case .tunnel(let frame):
             try c.encode(Kind.tunnel, forKey: .type)
             try c.encode(frame, forKey: .frame)
@@ -1967,8 +1968,6 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     case projectExecutionChanged(key: ProjectExecutionKey, revision: UInt64)
     /// A design request's answer (`RemoteRequest.design`).
     case design(id: Int, result: RemoteDesignResult)
-    /// A fleet design request's answer (`RemoteRequest.fleetDesign`).
-    case fleetDesign(id: Int, result: FleetDesignResult)
     /// Pushed to a client watching the design (`RemoteDesignRequest.watch`) after each change to
     /// it: its files' new `revision`, or its comments' (`commentsRevision`), or both. A hint to
     /// pull; it carries no files.
@@ -2034,13 +2033,15 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     /// its threads as its own, as it happens and for every waiting agent when the app connects:
     /// the thread's can't-start and sign-in cards, opened or not.
     case agentStartProblem(agentID: AgentID, problem: NativeStartProblem?)
-    /// The background host's automations changed: a run's log, or a trigger's status. Pushed only
-    /// to this Mac's app that shows its threads as its own, which reads them again. A hint; it
-    /// carries nothing.
-    case automationsChanged
+    /// The background host's automations changed: a run's log, a trigger's status, or a loop's
+    /// cycle. Pushed only to this Mac's app that shows its threads as its own, which reads them
+    /// again. A hint: it names the automation and cycle when one changed, so a client can read
+    /// just that loop; nil reads everything again.
+    case automationsChanged(automationID: AutomationID? = nil, cycleID: UUID? = nil)
     /// An automation's banner on the background host (`AutomationHosting.notify`), pushed only to
-    /// this Mac's app that shows its threads as its own, which posts it; the host doesn't.
-    case automationNotify(title: String, body: String)
+    /// this Mac's app that shows its threads as its own, which posts it; the host doesn't. `kind`
+    /// says what a loop's banner is about; nil is an ordinary automation banner.
+    case automationNotify(title: String, body: String, kind: AutomationNotifyKind? = nil)
     /// Each of the background host's threads' pull request links, and why a merged one was kept
     /// open (`PullRequestLinks`), pushed only to this Mac's app that shows its threads as its own,
     /// when they change and as it connects: the sidebar's badges.
@@ -2058,6 +2059,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case url, push
         case token, jobFile, job
         case title, body
+        case automationID, cycleID, kind
         case page, tool, problem
         case processes
         case links, notes
@@ -2075,7 +2077,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case automationResult, forgeResult
         case instructions, suggestions, dictation, hostSettings, hostInventory, hostUpdate, skills, projects, logicalProjects
         case hostConfig, hooks, apps
-        case design, fleetDesign, designChanged, designSystemsChanged, fleetViewChanged, capabilitiesChanged
+        case design, designChanged, designSystemsChanged, fleetViewChanged, capabilitiesChanged
         case tunnel
         case browserClaimed, browserDrive, logicalProjectRuntime
         case designRelay, agentNotify, appRelay, settingsChanged, toolFinished, threadNotice, agentStartProblem, automationsChanged, automationNotify, designNotesChanged, designGitChanged, designImportProgress, appsChanged
@@ -2120,18 +2122,19 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             self = .agentStartProblem(agentID: try c.decode(AgentID.self, forKey: .agentID),
                                       problem: try c.decodeIfPresent(NativeStartProblem.self, forKey: .problem))
         case .automationsChanged:
-            self = .automationsChanged
+            self = .automationsChanged(automationID: try c.decodeIfPresent(AutomationID.self, forKey: .automationID),
+                                       cycleID: try c.decodeIfPresent(UUID.self, forKey: .cycleID))
         case .appsChanged:
             self = .appsChanged(processes: try c.decode([RemoteAppProcess].self, forKey: .processes))
         case .automationNotify:
-            self = .automationNotify(title: try c.decode(String.self, forKey: .title), body: try c.decode(String.self, forKey: .body))
+            // A kind a newer host sends reads as an ordinary banner.
+            self = .automationNotify(title: try c.decode(String.self, forKey: .title), body: try c.decode(String.self, forKey: .body),
+                                     kind: (try? c.decodeIfPresent(AutomationNotifyKind.self, forKey: .kind)) ?? nil)
         case .pullRequestLinks:
             self = .pullRequestLinks(links: try c.decode([AgentID: ThreadPullRequest].self, forKey: .links),
                                      notes: try c.decode([AgentID: String].self, forKey: .notes))
         case .design:
             self = .design(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteDesignResult.self, forKey: .result))
-        case .fleetDesign:
-            self = .fleetDesign(id: try c.decode(Int.self, forKey: .id), result: try c.decode(FleetDesignResult.self, forKey: .result))
         case .designChanged:
             self = .designChanged(designID: try c.decode(DesignID.self, forKey: .designID),
                                   revision: try c.decodeIfPresent(UInt64.self, forKey: .revision),
@@ -2460,10 +2463,6 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encode(Kind.design, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(result, forKey: .result)
-        case .fleetDesign(let id, let result):
-            try c.encode(Kind.fleetDesign, forKey: .type)
-            try c.encode(id, forKey: .id)
-            try c.encode(result, forKey: .result)
         case .designChanged(let designID, let revision, let commentsRevision):
             try c.encode(Kind.designChanged, forKey: .type)
             try c.encode(designID, forKey: .designID)
@@ -2523,15 +2522,18 @@ public enum RemoteReply: Codable, Hashable, Sendable {
             try c.encode(Kind.agentStartProblem, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encodeIfPresent(problem, forKey: .problem)
-        case .automationsChanged:
+        case .automationsChanged(let automationID, let cycleID):
             try c.encode(Kind.automationsChanged, forKey: .type)
+            try c.encodeIfPresent(automationID, forKey: .automationID)
+            try c.encodeIfPresent(cycleID, forKey: .cycleID)
         case .appsChanged(let processes):
             try c.encode(Kind.appsChanged, forKey: .type)
             try c.encode(processes, forKey: .processes)
-        case .automationNotify(let title, let body):
+        case .automationNotify(let title, let body, let kind):
             try c.encode(Kind.automationNotify, forKey: .type)
             try c.encode(title, forKey: .title)
             try c.encode(body, forKey: .body)
+            try c.encodeIfPresent(kind, forKey: .kind)
         case .pullRequestLinks(let links, let notes):
             try c.encode(Kind.pullRequestLinks, forKey: .type)
             try c.encode(links, forKey: .links)

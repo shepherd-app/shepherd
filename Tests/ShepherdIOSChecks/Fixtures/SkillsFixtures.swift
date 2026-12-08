@@ -52,8 +52,9 @@ extension FixtureData {
         }
     }
 
-    /// The board's eight skills: six from repositories (two with an update waiting), two copied in
-    /// by hand and used only through /skill, one of them off.
+    /// The board's eight skills: six from repositories (three with an update waiting, two of them
+    /// from anthropics/skills, so its header offers Update all), two copied in by hand and used only
+    /// through /skill, one of them off.
     static func skills(checkedAgo: TimeInterval = 7_200) -> SkillsSnapshot {
         let anthropic = "anthropics/skills"
         return SkillsSnapshot(
@@ -91,7 +92,8 @@ extension FixtureData {
                                source: SkillSource(repo: anthropic, path: "skills/webapp-testing", commit: "3f2a91c",
                                                    committedAt: 1_788_091_200),
                                updatedAt: 1_788_091_200, files: [SkillFileEntry(name: "SKILL.md"),
-                                                                SkillFileEntry(name: "scripts", isDirectory: true, fileCount: 2)]),
+                                                                SkillFileEntry(name: "scripts", isDirectory: true, fileCount: 2)],
+                               update: SkillUpdate(commit: "8c04e1d", committedAt: 1_790_078_400, filesChanged: 1)),
             ],
             checkedAt: Date().timeIntervalSince1970 - checkedAgo,
             pi: PiSkills(agentDirectory: "~/.pi/agent", skills: [

@@ -478,7 +478,8 @@ public enum ShepherdHost {
                     AutomationHosting.Defaults(model: settings.defaultModel(piHome: server.pi.home), thinking: settings.defaultThinking,
                                                serviceTier: settings.defaultServiceTier,
                                                worktreeFetchBeforeCreate: settings.worktreeFetchBeforeCreate,
-                                               projectsEnabled: settings.projectsEnabled)
+                                               projectsEnabled: settings.projectsEnabled,
+                                               loopsEnabled: settings.loopsEnabled)
                 })
                 hosting.notify = { notifications.post(AgentBanners.automation(title: $0, body: $1)) }
                 return hosting

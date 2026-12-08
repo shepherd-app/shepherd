@@ -40,16 +40,13 @@ struct MessageSpecTests {
         for kind in [RemoteRequest.Kind.fleetIdentify, .fleetPair, .fleetPairDevice] { #expect(access(kind) == .beforeHello) }
         #expect(access(.hello) == .hello)
         #expect(access(.fleetPeerAnswer) == .fleetPeer(refusal: "Only a Mac in the fleet answers a call."))
-        // Another Mac's designs are read by a Mac of its fleet, never by a device.
-        #expect(access(.fleetDesign) == .fleetPeer(refusal: "Only a Mac in the fleet reads its designs this way."))
-        #expect(MessageSpec.spec(for: .fleetDesign)?.requires?.capability == .fleetDesigns)
         for kind in [RemoteRequest.Kind.drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .projectRequest] {
             guard case .localOnly = access(kind) else { Issue.record("\(kind) is local only"); continue }
         }
         // A paired device or this Mac's own app may change its host's spaces, a Mac in the fleet may not.
         if case .notFleetPeer = access(.spaceLifecycle) {} else { Issue.record("spaceLifecycle is for a device, never a fleet peer") }
         // Everything else is served to any authenticated connection.
-        let special: Set<RemoteRequest.Kind> = [.fleetIdentify, .fleetPair, .fleetPairDevice, .hello, .fleetPeerAnswer, .fleetDesign,
+        let special: Set<RemoteRequest.Kind> = [.fleetIdentify, .fleetPair, .fleetPairDevice, .hello, .fleetPeerAnswer,
                                                 .drain, .terminalFlow, .hostUpdateGate, .focusThread, .projectExecutors, .startThread, .spaceAction, .spaceLifecycle, .projectRequest]
         for kind in Set(RemoteRequest.Kind.allCases).subtracting(special) { #expect(access(kind) == .authenticated) }
     }

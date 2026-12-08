@@ -107,7 +107,7 @@ private struct InstalledSkills: View {
     var body: some View {
         if model.reference(in: hosts) != nil {
             let rows = model.rows(in: hosts)
-            let updates = rows.filter { $0.skill.update != nil }.count
+            let updates = model.updates(in: hosts).count
             VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
                 SettingsCaption("Installed · \(rows.count)") {
                     if updates > 0 {
@@ -123,8 +123,16 @@ private struct InstalledSkills: View {
                     let recordsUnavailable = model.recordsProblem(in: hosts) != nil
                     ForEach(model.groups(in: hosts, filter: .all)) { group in
                         if group.isTitled {
-                            SettingsCaption("\(SkillsPresentation.groupTitle(group, recordsUnavailable: recordsUnavailable)) · \(group.rows.count)")
-                                .padding(.top, SH.Space.s)
+                            SettingsCaption("\(SkillsPresentation.groupTitle(group, recordsUnavailable: recordsUnavailable)) · \(group.rows.count)") {
+                                // Update all only for a repository with several updates; one shows its own row's Update.
+                                if let repo = group.repo, group.updates.count > 1 {
+                                    Button("Update all") { Task { await model.updateAll(in: hosts, from: repo) } }
+                                        .buttonStyle(.settingsLinkCompact)
+                                        .disabled(group.updates.contains(where: \.isUpdating))
+                                        .accessibilityLabel("Update all from \(repo)")
+                                }
+                            }
+                            .padding(.top, SH.Space.s)
                         }
                         LazyVStack(spacing: 0) {
                             ForEach(Array(group.rows.enumerated()), id: \.element.id) { index, row in
@@ -132,6 +140,8 @@ private struct InstalledSkills: View {
                                     open(row.name)
                                 } toggle: { on in
                                     model.setOn(row.name, on, in: hosts)
+                                } update: {
+                                    Task { await model.update(row.name, in: hosts) }
                                 }
                                 .equatable()
                             }
@@ -171,13 +181,18 @@ private struct InstalledSkills: View {
 }
 
 /// A skill's row (MobileSkills): its name in mono over its description ("/skill only · …" for
-/// one only /skill loads), Update while a newer commit waits (Updating while it goes), and its
-/// switch. The row opens the skill; the switch turns it on or off for the fleet.
+/// one only /skill loads), an Update button while a newer commit waits (Updating while it goes),
+/// and its switch. The row opens the skill; Update installs that skill's newer commit; the switch
+/// turns it on or off for the fleet.
 private struct SkillListRow: View, Equatable {
     let row: SkillRow
     let first: Bool
     let open: () -> Void
     let toggle: (Bool) -> Void
+    let update: () -> Void
+
+    /// The row's own HStack spacing, which the buttons over it line up with.
+    private static let gap = SH.Space.m + SH.Space.xxs
 
     nonisolated static func == (a: SkillListRow, b: SkillListRow) -> Bool {
         a.row == b.row && a.first == b.first
@@ -188,7 +203,7 @@ private struct SkillListRow: View, Equatable {
         let skill = row.skill
         ZStack(alignment: .trailing) {
             Button(action: open) {
-                HStack(spacing: SH.Space.m + SH.Space.xxs) {
+                HStack(spacing: Self.gap) {
                     VStack(alignment: .leading, spacing: MobileLayout.skillLineSpacing) {
                         Text(skill.name)
                             .font(.shMono(MobileLayout.skillNameSize, .medium))
@@ -206,10 +221,9 @@ private struct SkillListRow: View, Equatable {
                             .font(.sh(.ui))
                             .foregroundStyle(sh.textSecondary)
                             .shShimmer(active: true)
-                    } else if skill.update != nil {
-                        Text("Update")
-                            .font(.sh(.ui))
-                            .foregroundStyle(sh.textPrimary)
+                    } else if row.hasUpdate {
+                        // Holds the Update button's place; the button itself sits over the row, beside the switch.
+                        updateButton.hidden().accessibilityHidden(true)
                     }
                     Color.clear
                         .frame(width: MobileLayout.skillSwitchSlot, height: 1)
@@ -223,14 +237,25 @@ private struct SkillListRow: View, Equatable {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.shRow(radius: 0))
-            .accessibilityLabel(skill.update == nil ? skill.name : "\(skill.name), update available")
+            .accessibilityLabel(row.hasUpdate ? "\(skill.name), update available" : skill.name)
             .accessibilityHint(SkillsPresentation.mobileSummary(skill))
+            if row.hasUpdate, !row.isUpdating {
+                updateButton
+                    .padding(.trailing, MobileLayout.settingsRowInset + MobileLayout.skillChevronSlot + Self.gap
+                             + MobileLayout.skillSwitchSlot + Self.gap)
+            }
             Toggle(skill.name, isOn: Binding(get: { skill.isOn }, set: toggle))
                 .toggleStyle(.settingsSwitch)
                 .labelsHidden()
                 .padding(.trailing, MobileLayout.settingsRowInset + MobileLayout.skillChevronSlot + SH.Space.l)
         }
         .overlay(alignment: .top) { if !first { SHHairline().padding(.leading, MobileLayout.settingsRowInset) } }
+    }
+
+    private var updateButton: some View {
+        Button("Update", action: update)
+            .buttonStyle(.settingsPill)
+            .accessibilityLabel("Update \(row.skill.name)")
     }
 }
 
@@ -426,6 +451,11 @@ private struct SkillResultLine: View, Equatable {
                 .lineLimit(1)
         case .update:
             SHUpdatePill()
+        case .nameTaken:
+            Text("Name taken")
+                .font(.sh(.caption))
+                .foregroundStyle(sh.textTertiary)
+                .lineLimit(1)
         }
     }
 }
@@ -539,19 +569,26 @@ struct SkillResultScreen: View {
                         .font(.sh(.ui, weight: .medium))
                         .foregroundStyle(Color.sh.done)
                     Spacer(minLength: SH.Space.m)
-                    Button("Open") { navigator.open(.settings(.skill(skill.slug))) }
+                    // The installed skill this entry is, which may be named apart from its slug.
+                    Button("Open") { navigator.open(.settings(.skill(model.row(for: skill, in: hosts)?.name ?? skill.slug))) }
                         .buttonStyle(.settingsPill)
                 }
                 .padding(.horizontal, SH.Space.xs)
             case .update:
+                let installed = model.row(for: skill, in: hosts)
                 Button {
-                    Task { await model.update(skill.slug, in: hosts) }
+                    guard let installed else { return }
+                    Task { await model.update(installed.name, in: hosts) }
                 } label: {
                     Label("Update", systemImage: "arrow.down.to.line")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.settingsPrimary)
-                .disabled(model.row(skill.slug, in: hosts)?.isUpdating == true)
+                .disabled(installed?.isUpdating != false)
+            case .nameTaken:
+                if let taken = model.row(skill.slug, in: hosts) {
+                    SettingsFootnote(SkillsPresentation.nameTaken(taken.skill))
+                }
             }
             if let install = model.installs[skill.id], install.isRunning || install.failure != nil {
                 SkillInstallLine(install: install)

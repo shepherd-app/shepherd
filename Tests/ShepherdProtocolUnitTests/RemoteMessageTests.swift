@@ -309,7 +309,27 @@ enum RemoteSamples {
         .status, .pause, .resume, .runEvent(eventID: "acme/app#1:opened"), .dismissEvent(eventID: "schedule:5"),
         .markRead(runID: op), .setAllPaused(paused: true),
         .setRunPullRequest(agentID: agent, url: "https://github.com/acme/app/pull/12"),
+        // Loops (`loops.v1`).
+        .create(draft: RemoteAutomationDraft(name: "Checkout latency", prompt: "Make checkout fast", cwd: "/r", enabled: true,
+            settings: AutomationSettings(trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0"))), loop: loop)),
+        .update(draft: RemoteAutomationDraft(name: "Checkout latency", prompt: "p", cwd: "/r", enabled: true, loop: loop)),
+        .cycles(limit: 20), .cycle(id: op),
+        .pick(cycleID: op, revision: 4, optionID: "o2", text: nil), .pick(cycleID: op, revision: 4, optionID: nil, text: "Cache per region, 5 min TTL"),
+        .explore(cycleID: op, revision: 5, suggestionID: "s2"), .dismiss(cycleID: op, revision: 5, suggestionID: "s3", reason: "Not this quarter"),
+        .dismiss(cycleID: op, revision: 5, suggestionID: "s3", reason: nil),
+        .retryStep(cycleID: op, revision: 6, step: .solutions), .stopCycle(cycleID: op, revision: 7),
+        .journal(before: 1_700_000_000, limit: 50, kind: .lesson), .journal(before: nil, limit: 50, kind: nil),
+        .addNote(text: "Don't touch the payment SDK until Q1"), .pinEntry(id: op, pinned: true), .deleteEntry(id: op),
+        .readings(since: 1_700_000_000), .readings(since: nil), .readNow, .digest(day: "2026-12-07"), .digest(day: nil),
+        .addSignal(name: "sentry-export", text: "TypeError at checkout.ts:41 (312 events)"),
     ]
+    static let loop = LoopSpec(goal: "p95 under 300 ms",
+                               metric: LoopMetricSpec(source: .command("scripts/bench-checkout.sh --p95"), unit: "ms", target: 300))
+    static let cycle = LoopCycle(id: op, number: 7, revision: 4, trigger: "Metric slipped", startedAt: 1_700_000_000, phase: .picking,
+        steps: [LoopStepRecord(step: .suggest, agentID: agent, state: .done, startedAt: 1_700_000_000, endedAt: 1_700_000_240, tokens: 81_000)],
+        suggestions: [LoopSuggestion(id: "s1", title: "Cache tax rates per region", evidence: ["https://github.com/acme/app/issues/12"],
+                                     impact: "−80 ms p95", confidence: .high, state: .solved)],
+        options: [LoopOption(id: "o2", suggestionID: "s1", letter: "B", title: "In-memory LRU, 10 min TTL", recommended: true)])
     static let runs: [AutomationRun] = [
         AutomationRun(id: op, startedAt: 1_700_000_000, settledAt: 1_700_000_043, endedAt: 1_700_000_100, result: .finished),
         AutomationRun(id: op, startedAt: 1_700_000_200, result: .needsYou, agentID: agent),
@@ -322,6 +342,16 @@ enum RemoteSamples {
         .status(AutomationTriggerStatus(state: .retrying, reason: "offline", pending: [
             AutomationEvent(id: "acme/app#1:opened", kind: .issueOpened, repo: "acme/app", number: 1, title: "T", occurredAt: 3)],
             nextRunAt: 9, lastCheckedAt: 8, retryAt: 10, runsToday: 2, allPaused: false)),
+        // Loops (`loops.v1`).
+        .runs([AutomationRun(id: op, startedAt: 1, result: .running, agentID: agent, cycleID: op, step: .solutions)]),
+        .cycles([]), .cycles([cycle]), .cycle(cycle),
+        .journal(LoopJournalPage(entries: [LoopJournalEntry(id: op, at: 1_700_000_000, kind: .lesson, cycle: 7,
+                                                            text: "DB round-trips dominate p95.", pinned: true)], hasMore: true)),
+        .journal(LoopJournalPage(entries: [], problem: "2 lines of the loop's journal couldn't be read and were skipped.")),
+        .readings([LoopReading(at: 1_700_000_000, value: 412), LoopReading(at: 1_700_003_600, failure: "timed out after 120 s")]),
+        .digest(LoopDigest(day: "2026-12-07", builtAt: 1_700_000_000, items: [
+            LoopDigest.Item(automationID: automation, name: "Checkout latency", metric: 288, change: -124, unit: "ms", cycles: 1,
+                            prsOpened: 1, prsMerged: 1, picksWaiting: 0, lessons: ["Caching per-region lookups paid off."], goalState: .met)])),
     ]
 
     static let instructionsRequests: [RemoteInstructionsRequest] = [
@@ -370,7 +400,7 @@ enum RemoteSamples {
         defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", visionModel: "google/gemini-flash", compactAtPercent: 80,
         queueDelivery: .oneAtATime, goalCrossProviderEvaluation: true, goalsEnabled: true, projectsEnabled: true,
         worktreeBase: .head, fetchBeforeCreating: false, mergePRAutomatically: true, mergeMethod: .rebase, closeOnMerge: true,
-        backgroundService: true, designToolEnabled: true, computerUseEnabled: true,
+        backgroundService: true, designToolEnabled: true, computerUseEnabled: true, loopsEnabled: true,
         subagentDefaults: HostSettings.SubagentDefaults(concurrency: 6, model: "openai/gpt-5-mini", thinking: .low, context: .fork),
         worktreeDeleteAction: .removeWorktree, skillsInSlashMenu: false, mcpProjectConfig: true,
         slashCommands: [NativeCommand(name: "review", description: "Review a diff", source: "extension")], hiddenSlashCommands: ["review"],
@@ -420,6 +450,7 @@ enum RemoteSamples {
         .bundledExtension(id: "review", on: true), .updatePiDaily(false), .updateExtensionsDaily(true),
         .designToolEnabled(true),
         .computerUseEnabled(true),
+        .loopsEnabled(true),
         .threadsStartThreads(true), .subThreadPlace(.worktree),
         .subagentDefaults(HostSettings.SubagentDefaults(concurrency: 2, model: nil, thinking: nil, context: .fresh)),
         .worktreeDeleteAction(.keepWorktree), .skillsInSlashMenu(false), .mcpProjectConfig(true), .slashCommand(name: "review", on: false),
@@ -568,7 +599,7 @@ struct RemoteRequestTests {
         switch request {
         case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
              .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
-             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design, .fleetDesign,
+             .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
              .logicalProjectRuntime, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
              .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
              .fleetPressure, .fleetReadiness, .fleetPressureNow, .fleetCheck, .fleetCheckNow, .fleetRepoManifest, .fleetSnapshotPart, .fleetBlobPush,
@@ -577,7 +608,7 @@ struct RemoteRequestTests {
             return Wire.caseName(request)
         }
     }
-    static let caseCount = 80
+    static let caseCount = 79
 
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
@@ -784,7 +815,6 @@ struct RemoteRequestTests {
         .logicalProjects(id: 31, request: .list),
         .projectExecution(id: 33, request: .execute(ProjectExecutionWireTests.assignment)),
         .design(id: 31, request: .boards(designID: RemoteDesignSamples.design, paths: nil, knownShas: [:])),
-        .fleetDesign(id: 34, request: .read(designID: RemoteDesignSamples.design, path: "A.dc.html")),
         .tunnel(.open(tunnel: 7, agentID: S.agent, port: 5173)),
         .browserClaim(id: 33, agentID: S.agent),
         .browserRelease(agentID: S.agent),
@@ -984,12 +1014,12 @@ struct RemoteReplyTests {
         switch reply {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
-             .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .fleetDesign, .designChanged, .designSystemsChanged, .fleetViewChanged,
+             .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
              .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 71
+    static let caseCount = 70
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1096,7 +1126,6 @@ struct RemoteReplyTests {
         .projectExecution(id: 33, result: .init(receipt: .init(key: ProjectExecutionWireTests.key, phase: .cancelled, admittedAt: 1_790_000_000))),
         .projectExecutionChanged(key: ProjectExecutionWireTests.key, revision: 2),
         .design(id: 32, result: .ok),
-        .fleetDesign(id: 34, result: .design(RemoteDesignSamples.snapshot)),
         .designChanged(designID: RemoteDesignSamples.design, revision: 8, commentsRevision: 2),
         .designSystemsChanged,
         .fleetViewChanged,
@@ -1130,7 +1159,7 @@ struct RemoteReplyTests {
         .threadNotice(agentID: AgentID(rawValue: "a"), message: "Switched Anthropic to work: personal hit its limit."),
         .agentStartProblem(agentID: AgentID(rawValue: "a"), problem: NativeStartProblem(kind: .notSignedIn, exitCode: 1, lines: ["No models available"])),
         .agentStartProblem(agentID: AgentID(rawValue: "a"), problem: nil),
-        .automationsChanged,
+        .automationsChanged(),
         .automationNotify(title: "Watch CI", body: "The run couldn't start: acme-web is missing."),
     ]
 
@@ -1206,9 +1235,47 @@ struct RemoteReplyTests {
             .sessionExited(sessionID: S.session, code: nil),
             .dirListing(id: 9, path: "/", parent: nil, dirs: []),
             .models(id: 11, models: [], defaultModel: nil),
+            // Loops: one loop's cycle changed, and a loop's banner.
+            .automationsChanged(automationID: S.automation, cycleID: S.op),
+            .automationNotify(title: "Checkout latency", body: "Cycle 7 is waiting for your pick.", kind: .pick),
         ]
         return samples
     }()
+
+    /// Payloads `nightly` (58df10474) sent before Loops, keys sorted: with no loop, the same values
+    /// write the same bytes, so an older peer reads exactly what it read before.
+    @Test func automationPayloadsWithoutALoopAreUnchanged() throws {
+        let sorted = JSONEncoder()
+        sorted.outputFormatting = [.sortedKeys]
+        let draft = RemoteAutomationDraft(name: "n", prompt: "p", cwd: "/r", enabled: true, settings: AutomationSettings(
+            trigger: .manual, destination: .newThread, workspace: .worktree, authorGate: .collaborators, limits: .default,
+            model: "", thinking: "", serviceTier: ""))
+        #expect(String(decoding: try sorted.encode(draft), as: UTF8.self)
+            == #"{"cwd":"\/r","enabled":true,"name":"n","prompt":"p","settings":{"authorGate":"collaborators","destination":{"type":"newThread"},"limits":{"maxConcurrent":2,"maxPerDay":20},"model":"","serviceTier":"","thinking":"","trigger":{"type":"manual"},"workspace":"worktree"}}"#)
+        let run = AutomationRun(id: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!, startedAt: 1, settledAt: 2, endedAt: 3,
+                                result: .finished, agentID: AgentID(rawValue: "ag"), trigger: "t", triggerURL: "u", pullRequestURL: "p",
+                                unread: true, failure: "f")
+        #expect(String(decoding: try sorted.encode(run), as: UTF8.self)
+            == #"{"agentID":"ag","endedAt":3,"failure":"f","id":"00000000-0000-4000-8000-000000000001","pullRequestURL":"p","result":"finished","settledAt":2,"startedAt":1,"trigger":"t","triggerURL":"u","unread":true}"#)
+        #expect(String(decoding: try NDJSON.encode(RemoteReply.automationsChanged()), as: UTF8.self) == #"{"type":"automationsChanged"}"# + "\n")
+        #expect(String(decoding: try NDJSON.encode(RemoteReply.automationNotify(title: "Watch CI", body: "b")), as: UTF8.self)
+            == #"{"body":"b","title":"Watch CI","type":"automationNotify"}"# + "\n")
+    }
+
+    /// A banner kind a newer host sends reads as an ordinary banner, not a dropped message.
+    @Test func anUnknownBannerKindReadsAsAnOrdinaryBanner() throws {
+        let line = Data(#"{"type":"automationNotify","title":"t","body":"b","kind":"weeklyReport"}"#.utf8)
+        #expect(try NDJSON.decode(RemoteReply.self, from: line) == .automationNotify(title: "t", body: "b", kind: nil))
+    }
+
+    /// An older client's edit (no `loop`) keeps the host's loop; a draft's loop rides in the settings the host applies.
+    @Test func aDraftsLoopRidesInTheSettingsTheHostApplies() {
+        let plain = RemoteAutomationDraft(name: "n", prompt: "p", cwd: "/r", enabled: true)
+        #expect(plain.appliedSettings == nil)
+        let limits = AutomationLimits(maxConcurrent: 1, maxPerDay: 3)
+        let looped = RemoteAutomationDraft(name: "n", prompt: "p", cwd: "/r", enabled: true, settings: AutomationSettings(limits: limits), loop: S.loop)
+        #expect(looped.appliedSettings == AutomationSettings(limits: limits, loop: S.loop))
+    }
 
     /// A test reply without output or cut marks decodes as empty and uncut.
     @Test func aHookTestResultWithoutOutputDecodesEmpty() throws {
@@ -1235,7 +1302,7 @@ struct RemoteReplyTests {
     @Test func hostSettingsFromAnOlderHostDecodeWithDefaults() throws {
         var object = try Wire.object(RemoteReply.hostSettings(id: 1, settings: S.hostSettings))
         var settings = try #require(object["settings"] as? [String: Any])
-        for key in ["designToolEnabled", "computerUseEnabled", "subagentDefaults", "worktreeDeleteAction",
+        for key in ["designToolEnabled", "computerUseEnabled", "loopsEnabled", "subagentDefaults", "worktreeDeleteAction",
                     "skillsInSlashMenu", "mcpProjectConfig", "slashCommands", "hiddenSlashCommands", "closeOnMerge", "backgroundService"] {
             settings[key] = nil
         }
@@ -1246,6 +1313,7 @@ struct RemoteReplyTests {
         }
         #expect(!decoded.designToolEnabled)
         #expect(!decoded.computerUseEnabled, "an older host has no Computer use")
+        #expect(!decoded.loopsEnabled, "an older host has no Loops")
         #expect(decoded.subagentDefaults == HostSettings.SubagentDefaults())
         #expect(decoded.worktreeDeleteAction == .ask && decoded.skillsInSlashMenu && !decoded.mcpProjectConfig)
         #expect(decoded.slashCommands.isEmpty && decoded.hiddenSlashCommands.isEmpty)
@@ -1593,6 +1661,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
             RemoteProtocol.computerUseExperimentCapability,
+            RemoteProtocol.loopsCapability, RemoteProtocol.loopsExperimentCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
             RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability,
@@ -1609,7 +1678,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.designsCapability, RemoteProtocol.designMarkupCapability, RemoteProtocol.designDeleteCapability,
             RemoteProtocol.designAgentCapability, RemoteProtocol.designLifecycleCapability, RemoteProtocol.designSystemsCapability,
             RemoteProtocol.designReferencesCapability, RemoteProtocol.designImportCapability, RemoteProtocol.designBoardsCapability, RemoteProtocol.designThreadNotesCapability,
-            RemoteProtocol.designGitCapability, RemoteProtocol.designFleetReferencesCapability,
+            RemoteProtocol.designGitCapability,
             // Offered only to a client that lists it in hello.
             RemoteProtocol.filesCapability, RemoteProtocol.filesWriteCapability, RemoteProtocol.filesCreateCapability,
         ]
@@ -1662,6 +1731,9 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.hostExtensionsCapability == "hostExtensions.v1")
         #expect(RemoteProtocol.designToolExperimentCapability == "experiments.designTool.v1")
         #expect(RemoteProtocol.computerUseExperimentCapability == "experiments.computerUse.v1")
+        #expect(RemoteProtocol.loopsCapability == "loops.v1")
+        #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")
+        #expect(HostSettingChange.loopsEnabled(true).capability == RemoteProtocol.loopsExperimentCapability)
         #expect(!RemoteProtocol.designCapabilities.contains(RemoteProtocol.designToolExperimentCapability))
         #expect(RemoteProtocol.filesCapability == "files.v1")
         #expect(RemoteProtocol.clientCapabilities.contains(RemoteProtocol.filesCapability))
