@@ -120,7 +120,10 @@ connect over http. `mcp-insecure-sign-in.test.mjs` covers it. pi-mcp's Streamabl
 twin) likewise never attaches a credential (a sign-in saved before that refusal, or an `auth.provider` token) to a
 non-loopback `http://` server: the connection fails with the same words plus "Change the server's address to
 https://, or sign out of it.", which Settings ▸ MCP servers shows on the row and a tool call reports.
-`mcp-insecure-credentials.test.mjs` covers it. Its hash is recorded in the engine pin.
+A credential header written into `mcp.json` (`Authorization`, `Proxy-Authorization`, `Cookie`, or any name
+containing "token", "key", "secret" or "auth", such as `X-API-Key`; environment-interpolated values too) gets the
+same refusal before any request, ending "…or remove its <name> header." Other headers still go over http.
+`mcp-insecure-credentials.test.mjs` covers both. Its hash is recorded in the engine pin.
 The same patch adds message-free checkpoint recovery to the readable SDK, RPC and bundled SDK/CLI.
 `checkpoint-recovery.js` owns validation and append-only receipts; its declaration file describes
 that SDK contract. This is a Shepherd patch, not a claim that unpatched upstream Pi exposes recovery.

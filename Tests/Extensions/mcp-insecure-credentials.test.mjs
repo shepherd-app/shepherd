@@ -1,6 +1,7 @@
 // A credential saved for an MCP server is never sent over plain http (Shepherd's engine patch to pi-mcp's
 // Streamable HTTP transport). Sign-in already refuses plain http (mcp-insecure-sign-in.test.mjs), but a token
-// saved before that, or a pi provider's token, would still go out with every request. Stand-in servers are
+// saved before that, or a pi provider's token, would still go out with every request, and so would a credential header
+// written into `mcp.json` (Authorization, an API key, a cookie). Stand-in servers are
 // answered by a fake `fetch`, so any host name works and every request is recorded. Loopback stays allowed.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/mcp-insecure-credentials.test.mjs
 import "./hermetic-env.mjs";
@@ -37,7 +38,7 @@ function serve(t) {
   const requests = [];
   globalThis.fetch = async (input, init = {}) => {
     const request = new Request(input, init);
-    requests.push({ method: request.method, url: request.url, authorization: request.headers.get("authorization") });
+    requests.push({ method: request.method, url: request.url, authorization: request.headers.get("authorization"), headers: Object.fromEntries(request.headers) });
     if (request.method !== "POST") return new Response(null, { status: request.method === "GET" ? 405 : 200 });
     const message = await request.json();
     if (message.id === undefined) return new Response(null, { status: 202 });
@@ -61,9 +62,9 @@ async function list(dir) {
 }
 
 /** Call `echo` the way a thread's tool call does. `auth` is the server's `auth` config, `providerToken` its pi login. */
-async function call(t, dir, url, { auth, providerToken } = {}) {
+async function call(t, dir, url, { auth, providerToken, headers } = {}) {
   const connection = new McpServerConnection({
-    entry: { name: "acme", config: { url, ...(auth ? { auth } : {}) } },
+    entry: { name: "acme", config: { url, ...(auth ? { auth } : {}), ...(headers ? { headers } : {}) } },
     cwd: dir, createTransport: createDefaultTransport, credentials: new McpOAuthCredentialStore(),
     providerToken, onTools: () => {},
   });
@@ -123,3 +124,47 @@ test("a plain http server without saved credentials still connects", async (t) =
   assert.deepEqual(await call(t, dir, "http://mcp.example.test/mcp"), { content: [{ type: "text", text: "echoed" }] });
   assert.ok(requests.every((request) => request.authorization === null));
 });
+
+/** The refusal for a credential header written into `mcp.json`. */
+const headerRefusal = (name) => new RegExp(`^MCP server "acme" failed to connect: mcp\\.example\\.test uses an insecure http:\\/\\/ address\\. Sign-in needs https:\\/\\/\\. Change the server's address to https:\\/\\/, or remove its ${name} header\\.$`);
+
+test("an Authorization header written into mcp.json is never sent to a plain http server", async (t) => {
+  const dir = home(t, "http://mcp.example.test/mcp");
+  const requests = serve(t);
+  await assert.rejects(call(t, dir, "http://mcp.example.test/mcp", { headers: { Authorization: "Bearer hand-written" } }), (error) => {
+    assert.match(error.message, headerRefusal("Authorization"));
+    return true;
+  });
+  assert.deepEqual(requests, []);
+});
+
+for (const name of ["X-API-Key", "Api-Key", "Proxy-Authorization", "Cookie", "x-auth-token", "X-Client-Secret"]) {
+  test(`the ${name} header, its value read from the environment, is never sent to a plain http server`, async (t) => {
+    process.env.SHEPHERD_TEST_MCP_SECRET = "from-the-environment";
+    t.after(() => { delete process.env.SHEPHERD_TEST_MCP_SECRET; });
+    const dir = home(t, "http://mcp.example.test/mcp");
+    const requests = serve(t);
+    await assert.rejects(call(t, dir, "http://mcp.example.test/mcp", { headers: { [name]: "${SHEPHERD_TEST_MCP_SECRET}" } }), (error) => {
+      assert.match(error.message, headerRefusal(name));
+      return true;
+    });
+    assert.deepEqual(requests, []);
+  });
+}
+
+test("a plain http server with an ordinary custom header still connects and gets it", async (t) => {
+  const dir = home(t, "http://mcp.example.test/mcp");
+  const requests = serve(t);
+  assert.deepEqual(await call(t, dir, "http://mcp.example.test/mcp", { headers: { "X-Request-Source": "shepherd" } }), { content: [{ type: "text", text: "echoed" }] });
+  assert.ok(requests.length > 0 && requests.every((request) => request.headers["x-request-source"] === "shepherd"), JSON.stringify(requests));
+});
+
+const credentialHeaders = { Authorization: "Bearer hand-written", "X-API-Key": "key-123" };
+for (const url of ["https://mcp.example.test/mcp", "http://localhost:8123/mcp", "http://127.8.9.10:8123/mcp", "http://[::1]:8123/mcp"]) {
+  test(`credential headers go to ${url}`, async (t) => {
+    const dir = home(t, url);
+    const requests = serve(t);
+    assert.deepEqual(await call(t, dir, url, { headers: credentialHeaders }), { content: [{ type: "text", text: "echoed" }] });
+    assert.ok(requests.length > 0 && requests.every((request) => request.authorization === "Bearer hand-written" && request.headers["x-api-key"] === "key-123"), JSON.stringify(requests));
+  });
+}
