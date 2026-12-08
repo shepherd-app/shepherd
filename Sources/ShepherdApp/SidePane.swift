@@ -1,7 +1,9 @@
 import SwiftUI
 import ShepherdUI
+import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSessions
 
 /// The side pane's tab strip over the current tab (PaneStates, Review, SubagentList, FilesTab): Changes, with
 /// its count of changed files, the branch's Pull request, a local thread's Browser, Files with the space's file browser,
@@ -59,6 +61,12 @@ struct SidePaneView: View {
                 case .files:
                     filesContent
                         .shTransition(.content)
+                case .sideChat:
+                    if case .local(let threadID) = owner, let sideChat = vm.sideChat(of: threadID) {
+                        SideChatTab(vm: vm, threadID: threadID, sideChatID: sideChat, active: active)
+                            .id(sideChat)
+                            .shTransition(.content)
+                    }
                 case .design:
                     if let board = vm.paneBoard(owner) {
                         BoardPane(board: board, open: { vm.openBoardReference(owner, board.reference) },
@@ -141,7 +149,7 @@ private struct SidePaneTabBar: View {
                                           browser: tabs.contains(.browser),
                                           subagents: SidePaneTabs.subagents(store.subagents),
                                           pullRequest: tabs.contains(.pullRequest) ? pullRequest?.selection?.number : nil,
-                                          design: tabs.contains(.design)),
+                                          design: tabs.contains(.design), sideChat: tabs.contains(.sideChat)),
                        selection: tab.rawValue,
                        select: { id in SidePaneTab(rawValue: id).map { vm.showSidePane(owner, tab: $0) } },
                        closeShortcut: vm.keybindings.display(.toggleRightPane),
@@ -178,11 +186,12 @@ enum SidePaneTabs {
     /// `subagents` is the thread's run count and status; nil while it has none (no tab).
     /// `pullRequest` is the branch's pull request's number; nil while it has none (no tab).
     static func items(news: Set<SidePaneTab>, changedFiles: Int?, browser: Bool = true,
-                      subagents: (count: Int, status: AgentState)? = nil, pullRequest: Int? = nil, design: Bool = false) -> [SHSidePaneTab] {
-        SidePaneTab.tabs(browser: browser, pullRequest: pullRequest != nil, design: design).compactMap { tab in
+                      subagents: (count: Int, status: AgentState)? = nil, pullRequest: Int? = nil, design: Bool = false,
+                      sideChat: Bool = false) -> [SHSidePaneTab] {
+        SidePaneTab.tabs(browser: browser, pullRequest: pullRequest != nil, design: design, sideChat: sideChat).compactMap { tab in
             let count: Int? = switch tab {
             case .changes: changedFiles
-            case .browser, .pullRequest, .design: nil
+            case .browser, .pullRequest, .design, .sideChat: nil
             case .files: nil
             case .subagents: subagents?.count
             }
@@ -190,6 +199,69 @@ enum SidePaneTabs {
             return SHSidePaneTab(id: tab.rawValue, title: tab.title, systemImage: tab.systemImage, count: count,
                                  badge: tab == .pullRequest ? pullRequest.map { "#\($0)" } : nil, news: news.contains(tab), status: tab == .subagents ? subagents?.status : nil, shortcut: tab.shortcutDisplay)
         }
+    }
+}
+
+/// The Side chat tab (`/btw`): a head row like Pull request's (GXPanePR `.prh`), saying the side chat is a read-only fork,
+/// with End, then the side chat's own thread and composer, as a thread draws them. Its composer keeps the conversation going;
+/// End deletes it.
+struct SideChatTab: View {
+    var vm: ShepherdViewModel
+    let threadID: AgentID
+    let sideChatID: AgentID
+    let active: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SideChatHead(end: { [vm, threadID] in vm.endSideChat(of: threadID) })
+            SHHairline()
+            AgentThreadPane(
+                store: vm.threadStores.store(for: sideChatID),
+                input: vm.threadStores.input(for: sideChatID),
+                active: active,
+                isFocused: false,
+                request: { [vm, sideChatID] in try await vm.nativeThread(sideChatID, request: $0) },
+                preview: piSessionID.map { [vm, cwd] in PiSessionFile.previewLoader(sessionID: $0, cwd: cwd ?? "", sessionsRoot: vm.pi.sessionsRoot) },
+                agentName: "Side chat",
+                workingDirectory: cwd,
+                restartPi: { [vm, sideChatID] in vm.retryAgentStart(sideChatID, newConversation: $0) })
+        }
+    }
+
+    /// Read without observing the side chat's later changes, as a mounted thread keeps its store (`WorkerThread`).
+    private var record: Agent? { vm.state.agents.first { $0.id == sideChatID } }
+    private var piSessionID: String? { record?.effectivePiSessionID }
+    private var cwd: String? {
+        guard let record, let pane = record.paneID else { return nil }
+        return vm.state.tabs.first { $0.id == record.tabID }?.layout.leaf(withID: pane)?.cwd
+    }
+}
+
+/// The Side chat tab's head: "Read-only" in Pull request's quiet pill, what it is, and End.
+struct SideChatHead: View {
+    let end: () -> Void
+
+    var body: some View {
+        HStack(spacing: SH.Space.m) {
+            Text("Read-only")
+                .font(.sh(.caption, weight: .medium))
+                .foregroundStyle(Color.sh.textPrimary)
+                .padding(.horizontal, SH.Space.m)
+                .padding(.vertical, SH.Space.xxs)
+                .background(Color.sh.bgSelected, in: RoundedRectangle(cornerRadius: AppLayout.prPaneBoxRadius))
+            Text("A fork of this thread")
+                .font(.sh(.ui, weight: .regular))
+                .foregroundStyle(Color.sh.textTertiary)
+                .lineLimit(1)
+            Spacer(minLength: SH.Space.m)
+            Button("End", action: end)
+                .buttonStyle(PaneWordButtonStyle(emphasis: false))
+                .help("End the side chat and delete it")
+        }
+        .padding(.leading, AppLayout.prPaneColumnLeading)
+        .padding(.trailing, SH.Space.m)
+        .frame(height: AppLayout.prPaneHeadHeight)
+        .accessibilityElement(children: .contain)
     }
 }
 

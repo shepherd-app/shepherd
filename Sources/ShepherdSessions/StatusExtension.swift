@@ -148,6 +148,7 @@ public enum StatusExtension {
         deferTools: Bool = false,
         threadsStartThreads: Bool = false,
         userHome: String = NSHomeDirectory(),
+        readOnly: Bool = false,
         model: String?,
         thinking: ThinkingLevel?
     ) throws -> SessionCommand {
@@ -171,7 +172,7 @@ public enum StatusExtension {
         }
         let line = try PiLaunch.agent(home: home, cwd: cwd, sessionID: piSessionID, model: model, thinking: thinking?.rawValue,
                                       extensions: extensions, untrustedProject: PiLaunch.isHomeFolder(cwd, userHome: userHome),
-                                      coordinator: projectContext?.coordinator == true)
+                                      coordinator: projectContext?.coordinator == true, readOnly: readOnly)
         var env = [
             "SHEPHERD_AGENT_ID": agentID.rawValue,
             "SHEPHERD_SOCKET": socketPath,
@@ -246,6 +247,11 @@ public enum StatusExtension {
                 for key in ["SHEPHERD_EXT_PANES", "SHEPHERD_NATIVE_CHILDREN", "SHEPHERD_EXT_CHILDREN", "SHEPHERD_EXT_BROWSER", "SHEPHERD_COMPUTER_USE", "SHEPHERD_DEFER_TOOLS", "SHEPHERD_EXT_GOAL", HooksExtension.environmentKey] { env[key] = "" }
                 env["SHEPHERD_GOALS_ENABLED"] = "0"
             }
+        }
+        if readOnly {
+            // A side chat (`/btw`), whose tools `PiLaunch.agent` limits: no goal it inherited goes on, and no hook runs a command.
+            env["SHEPHERD_GOALS_ENABLED"] = "0"
+            env[HooksExtension.environmentKey] = ""
         }
         if let model { env["SHEPHERD_MODEL"] = model }
         return SessionCommand(argv: line.argv, env: env)

@@ -280,10 +280,12 @@ public extension ShepherdState {
         for agent in agents where agent.executionFor != nil || agent.projectWorkerFor.map(projectIDs.contains) == true { ids.insert(agent.id) }
         return ids
     }
-    /// What the sidebar lists as a thread of its own: an ordinary thread no Project started.
-    func isSidebarThread(_ agent: Agent) -> Bool { isOrdinaryThread(agent) && !isProjectWorker(agent.id) }
+    /// What the sidebar lists as a thread of its own: an ordinary thread no Project started, and no thread's side chat (`/btw`).
+    func isSidebarThread(_ agent: Agent) -> Bool { isOrdinaryThread(agent) && !isProjectWorker(agent.id) && agent.sideChatOf == nil }
     /// `isSidebarThread` with the workers already gathered (`projectWorkerIDs`), for a loop over every agent.
-    func isSidebarThread(_ agent: Agent, workers: Set<AgentID>) -> Bool { isOrdinaryThread(agent) && !workers.contains(agent.id) }
+    func isSidebarThread(_ agent: Agent, workers: Set<AgentID>) -> Bool {
+        isOrdinaryThread(agent) && !workers.contains(agent.id) && agent.sideChatOf == nil
+    }
     var withoutProjectCoordinators: ShepherdState {
         var copy = self
         let ids = Set(agents.filter { $0.coordinatorFor != nil }.map(\.id))

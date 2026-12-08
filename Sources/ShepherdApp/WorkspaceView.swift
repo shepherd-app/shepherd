@@ -613,7 +613,8 @@ struct PaneLeafView: View, Equatable {
                             return await ModelCatalog.loadLocal(from: vm.pi.catalog).models.map(\.id)
                         },
                         providerKnown: { [vm] id in vm.piAuth.providers?.contains { $0.id == id } ?? ThreadAuthNotice.known(id) }),
-                    slashLogin: vm.slashLoginActions
+                    slashLogin: vm.slashLoginActions,
+                    slashBtw: { [vm] in vm.startSideChat(from: agentID, question: $0) }
                 )
                 // Design references reach an ordinary thread only.
                 .environment(\.designReferences, vm.designReferenceChips(for: agentID))
@@ -665,6 +666,8 @@ struct AgentThreadPane: View {
     var authNotice: ThreadAuthNotice? = nil
     var authActions: ThreadAuthActions? = nil
     var slashLogin: SlashLoginActions? = nil
+    /// `/btw` in the composer (`ThreadView.slashBtw`); never in a design's chat.
+    var slashBtw: ((String) -> Void)? = nil
     /// A design's chat (`ThreadView.designChat`).
     var designChat = false
 
@@ -673,7 +676,7 @@ struct AgentThreadPane: View {
                    agentName: agentName, workingDirectory: workingDirectory, inspectSubagent: inspectSubagent,
                    steerSubagent: steerSubagent, inspectedRunID: inspectedRunID, review: review, turnActions: turnActions,
                    restartPi: restartPi, authNotice: authNotice, authActions: authActions, slashLogin: designChat ? nil : slashLogin,
-                   designChat: designChat, allowsLocalFiles: true, retainedInput: input)
+                   slashBtw: designChat ? nil : slashBtw, designChat: designChat, allowsLocalFiles: true, retainedInput: input)
     }
 }
 

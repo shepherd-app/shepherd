@@ -75,6 +75,8 @@ struct Composer: View, Equatable {
     var hidesNotSignedIn = false
     /// `/login` and `/logout`: Shepherd's own commands, for this Mac's agents (nil elsewhere).
     var slashLogin: SlashLoginActions? = nil
+    /// `/btw <question>`: starts a side chat with the question (`SlashBtw`), for this Mac's ordinary threads (nil elsewhere).
+    var slashBtw: ((String) -> Void)? = nil
     /// A Project's conversation: a send goes through the Project's revision-checked runtime (the host refuses a raw
     /// native send to a coordinator), and nothing else changes. nil for every ordinary thread.
     @Environment(\.projectComposerSend) private var projectSend
@@ -262,7 +264,7 @@ struct Composer: View, Equatable {
     /// commands stay out unless Settings ▸ Skills lists them.
     private var commands: [NativeCommand] {
         let pi = AppSettings.shared.skillsInSlashMenu ? store.commands : store.commands.filter { $0.source != "skill" }
-        return slashLogin == nil ? pi : pi + SlashLogin.commands
+        return (slashLogin == nil ? pi : pi + SlashLogin.commands) + (slashBtw == nil ? [] : [SlashBtw.command])
     }
     /// "/login " (or "/logout ") being typed: its verb and argument so far, for the provider list.
     /// The store derives the draft's first word once per edit, so a draft that starts with anything
@@ -375,6 +377,7 @@ struct Composer: View, Equatable {
             && (lhs.listModels == nil) == (rhs.listModels == nil) && (lhs.jumpToLatest == nil) == (rhs.jumpToLatest == nil)
             && (lhs.inspectSubagent == nil) == (rhs.inspectSubagent == nil) && (lhs.steerSubagent == nil) == (rhs.steerSubagent == nil)
             && (lhs.restartPi == nil) == (rhs.restartPi == nil) && (lhs.slashLogin == nil) == (rhs.slashLogin == nil)
+            && (lhs.slashBtw == nil) == (rhs.slashBtw == nil)
     }
 
     /// Everything here is anchored to the bottom of the thread: what opens above the card grows
@@ -1156,6 +1159,12 @@ struct Composer: View, Equatable {
             openLogin(SlashLogin.Command(verb: verb, provider: nil))
             return
         }
+        // `/btw` needs its question: picked, it waits for one.
+        if command.source == SlashBtw.source {
+            complete(command)
+            composing = true
+            return
+        }
         if attachSkill(command) { return }
         let token = commandToken
         store.draft = token?.draft(running: command.name, then: "") ?? "/\(command.name)"
@@ -1199,6 +1208,14 @@ struct Composer: View, Equatable {
         // `/login …` typed out and sent: Sign-in opens; nothing reaches pi.
         if let slashLogin, let command = SlashLogin.parse(store.draft, choices: slashLogin.choices()) {
             openLogin(command)
+            return
+        }
+        // `/btw …` sent: the question goes to a new side chat, never to this thread; `/btw` alone waits for one.
+        if let slashBtw, let question = SlashBtw.parse(store.draft) {
+            guard !question.isEmpty else { return }
+            store.draft = ""
+            dismissedQuery = nil
+            slashBtw(question)
             return
         }
         if let projectSend {
@@ -1753,7 +1770,7 @@ final class SlashMatchCache {
 
     static func row(_ command: NativeCommand) -> SHSlashCommand {
         SHSlashCommand(name: command.name, description: command.description, arguments: command.arguments,
-                       tag: command.source.flatMap { $0 == "extension" ? nil : $0 == SlashLogin.source ? SlashLogin.tag : $0 })
+                       tag: command.source.flatMap { $0 == "extension" ? nil : $0 == SlashLogin.source ? SlashLogin.tag : $0 == SlashBtw.source ? SlashBtw.tag : $0 })
     }
 }
 

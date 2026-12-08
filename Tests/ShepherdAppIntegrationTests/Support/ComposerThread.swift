@@ -35,7 +35,7 @@ final class ComposerThread {
          commands: [NativeCommand] = ModelCatalogFixture.commands, dialogs: [NativeThreadDialog] = [], dark: Bool = false,
          focused: Bool = false, animated: Bool = true, speed: Bool = false, fast: Bool = false, model: String = "anthropic/claude-opus-4-5",
          thinkingLevels: [String]? = nil, designReferences: DesignReferenceChips? = nil, running: Bool = false, images: Bool = false,
-         slashLogin: Bool = false) {
+         slashLogin: Bool = false, slashBtw: ((String) -> Void)? = nil) {
         self.size = size
         snapshot = Self.snapshot(messages: messages, commands: commands, dialogs: dialogs, model: speed ? "openai/gpt-6-luna" : model, speed: speed)
         if images { snapshot.supportedActions.append("sendImages") }
@@ -68,7 +68,8 @@ final class ComposerThread {
         }
         hosted = { [store, input = self.input, commands = self.commands, modelDefaults] in
             AnyView(ThreadView(store: store, active: true, isFocused: focused, request: request, commandKey: Self.key, listModels: { ModelCatalog(models) },
-                            slashLogin: slashLogin ? SlashLoginActions(open: { _ in }, choices: { [] }) : nil, retainedInput: input)
+                            slashLogin: slashLogin ? SlashLoginActions(open: { _ in }, choices: { [] }) : nil, slashBtw: slashBtw,
+                            retainedInput: input)
                 .environment(\.threadCommands, commands)
                 .environment(\.composerModelDefaults, modelDefaults)
                 .environment(\.designReferences, designReferences)

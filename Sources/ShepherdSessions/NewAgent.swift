@@ -58,6 +58,8 @@ public struct NewAgentConfig {
     public var startedBy: StartedBy?
     /// A thread another Mac moved here keeps what it was (`FleetMove.swift`).
     public var movedFrom: MovedFrom?
+    /// A thread's side chat (`Agent.sideChatOf`): launched with read-only tools.
+    public var sideChatOf: AgentID?
     public var nameIsFinal: Bool?
     public var pushMuted = false
     public var lastActiveAt: Double?
@@ -139,6 +141,7 @@ public struct NewAgentConfig {
         agent.dispatchedFrom = dispatchedFrom
         agent.startedBy = startedBy
         agent.movedFrom = movedFrom
+        agent.sideChatOf = sideChatOf
         agent.pushMuted = pushMuted
         return (agent, tab, primary)
     }

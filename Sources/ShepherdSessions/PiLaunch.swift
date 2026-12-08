@@ -36,7 +36,8 @@ public enum PiLaunch {
     /// whose `.pi` is pi's global config, not a project) and the coordinator pass `--no-approve`.
     /// Throws when the session folder resolves outside the home.
     public static func agent(home: PiHome, cwd: String, sessionID: String, model: String?, thinking: String?,
-                             extensions: [String], untrustedProject: Bool = false, coordinator: Bool = false) throws -> Line {
+                             extensions: [String], untrustedProject: Bool = false, coordinator: Bool = false,
+                             readOnly: Bool = false) throws -> Line {
         let sessionDirectory = home.sessionDirectory(forCwd: cwd).path
         guard home.contains(sessionDirectory) else { throw OutsideHome(path: sessionDirectory) }
         var script = "cd -- \(quoted(cwd)) && exec \(quoted(home.launcher.path)) --mode rpc --session-dir \(quoted(sessionDirectory))"
@@ -46,6 +47,9 @@ public enum PiLaunch {
         // prompt templates stay on, so a `$skill` or `/template` sent from the Project's composer reaches the coordinator expanded,
         // as in any thread. Its project's are not loaded (`--no-approve`), and with no read tool pi lists no skill in its prompt.
         if coordinator { script += " --no-builtin-tools --no-extensions --no-context-files" }
+        // A side chat (`/btw`) reads and searches the thread's folder and changes nothing: an allowlist drops every other tool,
+        // the extensions' included, and pi's own MCP stays off (an MCP tool could act on anything).
+        if readOnly { script += " --tools read,grep,find,ls --no-mcp" }
         if let model { script += " --model \(quoted(model))" }
         if let thinking { script += " --thinking \(quoted(thinking))" }
         for path in extensions { script += " -e \(quoted(path))" }

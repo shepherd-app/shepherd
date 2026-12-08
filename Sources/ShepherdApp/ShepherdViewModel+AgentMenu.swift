@@ -97,6 +97,46 @@ extension ShepherdViewModel {
     /// "Restyle native UI (fork)".
     nonisolated static func forkName(_ name: String) -> String { "\(name) (fork)" }
 
+    /// The side chat (`/btw`) a thread's side pane shows: its newest.
+    func sideChat(of id: AgentID) -> AgentID? { state.agents.last { $0.sideChatOf == id }?.id }
+
+    /// `/btw <question>`: the conversation so far, copied into a new pi session as Fork Thread copies it, becomes the thread's
+    /// side chat, and `question` its first message. It runs read-only, in the thread's folder, and shows in the thread's side
+    /// pane; the side chat it replaces goes. Nothing reaches the thread itself, which goes on with any turn it runs. A failure
+    /// says why and leaves the earlier side chat as it was.
+    func startSideChat(from id: AgentID, question: String) {
+        guard let source = sessionSource(id), source.agent.sideChatOf == nil else { return }
+        let earlier = state.agents.filter { $0.sideChatOf == id }.map(\.id)
+        Task {
+            do {
+                let (sessionID, cwd, root) = (source.sessionID, source.cwd, pi.sessionsRoot)
+                // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own.
+                let forked = try await Task.detached(priority: .userInitiated) {
+                    try PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+                        .map { try PiSessionFile.fork(sessionFile: $0.path, cwd: cwd, sessionsRoot: root) }
+                }.value
+                var config = NewAgentConfig(spaceID: source.agent.spaceID, workingDirectory: cwd, model: source.agent.model,
+                                            thinking: source.agent.thinkingLevel ?? settings.defaultThinking, initialPrompt: question)
+                config.initialName = "Side chat"
+                config.piSessionID = forked
+                config.sideChatOf = id
+                _ = try await startAgent(config, selectAfter: false, focusWindow: false)
+                for old in earlier { deleteAgent(old) }
+                showSidePane(.local(id), tab: .sideChat)
+            } catch {
+                actionError = ActionError(title: "Couldn’t start a side chat", message: ActionError.describe(error))
+            }
+        }
+    }
+
+    /// The side chat's End: it is deleted, as Delete Agent would, without asking (its conversation was a fork).
+    func endSideChat(of id: AgentID) {
+        guard let sideChat = sideChat(of: id) else { return }
+        deleteAgent(sideChat)
+        // The pane stays open, on Changes: the tab it was on goes with the side chat.
+        if subagentInspector.tab(for: .local(id)) == .sideChat { showSidePane(.local(id), tab: .changes) }
+    }
+
     /// Copy Transcript: what was said in the agent's session, the whole of it, on the pasteboard.
     func copyAgentTranscript(_ id: AgentID) {
         guard let source = sessionSource(id) else { return }

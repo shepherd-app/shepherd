@@ -220,6 +220,16 @@ struct AgentLaunchCommandTests {
         #expect(ShellIntegration.command(shell: ["/bin/zsh"]).env["SHEPHERD_HOOKS_DIR"] == "")
     }
 
+    /// A side chat (`/btw`) reads and searches only, carries on no goal it inherited with the fork, and runs no hook's command.
+    @Test func aSideChatLaunchesReadOnlyWithNoGoalOrHooks() throws {
+        let sideChat = try StatusExtension.command(home: Self.home, cwd: "/tmp/project", agentID: AgentID(rawValue: "agent-id"),
+            piSessionID: "s", socketPath: "/tmp/shepherd.sock", extensionPath: "/tmp/status.ts",
+            panesExtensionPath: nil, reviewExtensionPath: nil, subagentsExtensionPath: nil, goalsEnabled: true, readOnly: true,
+            model: nil, thinking: nil)
+        #expect(sideChat.argv[3].contains(" --tools read,grep,find,ls --no-mcp"))
+        #expect(sideChat.env["SHEPHERD_GOALS_ENABLED"] == "0" && sideChat.env["SHEPHERD_HOOKS_DIR"] == "")
+    }
+
     /// ask_user needs a person watching: a thread or a design has one, an automation run does not.
     @Test func theAskTheUserToolLoadsForThreadsNotAutomationRuns() {
         #expect(command().env["SHEPHERD_EXT_ASK"] == "1")
