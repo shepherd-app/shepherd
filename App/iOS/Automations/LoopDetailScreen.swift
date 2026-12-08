@@ -64,6 +64,7 @@ struct LoopDetailContent: View {
                         Text("Reading the loop…").shText(.caption).shShimmer(active: true)
                     }
                     if !(pad && cycle?.phase == .picking) { journalBlock(record, unit: spec.metric?.unit ?? "") }
+                    if let sources = store.triggerStatuses[key]?.sources, !sources.isEmpty { LoopSourcesBlock(sources: sources) }
                     if let reason = row.abilities.readOnlyReason { SettingsFootnote(reason) }
                 }
                 .padding(MobileLayout.gutter)
@@ -323,8 +324,12 @@ struct LoopDetailContent: View {
         let paused = store.triggerStatuses[key].map { $0.state == .paused }
         let busy = store.busy.contains(key)
         return Menu {
-            if let paused {
-                Button(paused ? "Resume" : "Pause", systemImage: paused ? "play" : "pause") { paused ? store.resume(key) : store.pause(key) }
+            // Two fixed items rather than one whose symbol follows the state (DesignRules › symbol-rename-under-animation).
+            if paused == true {
+                Button("Resume", systemImage: "play") { store.resume(key) }
+                    .disabled(!row.abilities.triggers || busy)
+            } else if paused == false {
+                Button("Pause", systemImage: "pause") { store.pause(key) }
                     .disabled(!row.abilities.triggers || busy)
             }
             if let cycle, !cycle.phase.isEnded {
@@ -337,7 +342,7 @@ struct LoopDetailContent: View {
                 Button("Read Now", systemImage: SHGlyph.resync.symbolName) { store.sendLoopControl(key, .readNow) }
                     .disabled(busy)
             }
-            Button("Journal", systemImage: "book") { openJournal() }
+            Button("Journal", systemImage: SHGlyph.journal.symbolName) { openJournal() }
             Button("Delete Loop", systemImage: "trash", role: .destructive) { confirmingDelete = true }
                 .disabled(!row.abilities.edit)
         } label: {

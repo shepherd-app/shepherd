@@ -29,6 +29,10 @@ struct AutomationEditorScreen: View {
     /// A Goal loop's definition (Settings ▸ Experiments ▸ Loops on the host), and the built-in it started from.
     @State private var loop = LoopSpecForm()
     @State private var template = "blank"
+    /// The host's MCP servers and their tools, for a Goal loop's MCP metric, sources and servers.
+    @State private var servers: [HostMCPServer] = []
+    /// The Goal loop page pushed by the store (`AutomationsStore.editorPage`), not by a tap.
+    @State private var page: LoopEditorPage?
     @FocusState private var focused: Field?
 
     private enum Field { case name, prompt }
@@ -50,25 +54,27 @@ struct AutomationEditorScreen: View {
             if loops, automation == nil {
                 LoopTemplateChips(chosen: template) { start($0) }
             }
-            Section {
-                TextField("Name", text: $draft.name)
-                    .font(.sh(.ui))
-                    .focused($focused, equals: .name)
-                    .submitLabel(.next)
-                    .onSubmit { focused = .prompt }
-                    .accessibilityLabel(store.loopsShown ? "Loop name" : "Automation name")
-            } header: {
-                Text("Name")
-            }
-            if loops {
-                LoopKindSection(loop: $loop, savedGoal: savedGoal) {
-                    // A Goal loop runs on a trigger: a new one starts on a schedule.
-                    if loop.goal.isEmpty, form.kind == .manual { form.kind = .schedule }
-                }
-            }
             if goal {
-                LoopMeasureSection(loop: $loop)
-                LoopRunSection(loop: $loop)
+                // LoopEditorPhone: the name, kind and goal in one card, then a summary row per setting.
+                LoopGoalCard(name: $draft.name, loop: $loop, savedGoal: savedGoal)
+                LoopSummarySections(loop: loop, form: form)
+            } else {
+                Section {
+                    TextField("Name", text: $draft.name)
+                        .font(.sh(.ui))
+                        .focused($focused, equals: .name)
+                        .submitLabel(.next)
+                        .onSubmit { focused = .prompt }
+                        .accessibilityLabel(store.loopsShown ? "Loop name" : "Automation name")
+                } header: {
+                    Text("Name")
+                }
+                if loops {
+                    LoopKindSection(loop: $loop, savedGoal: savedGoal) {
+                        // A Goal loop runs on a trigger: a new one starts on a schedule.
+                        if loop.goal.isEmpty, form.kind == .manual { form.kind = .schedule }
+                    }
+                }
             }
             Section {
                 TextEditor(text: $draft.prompt)
@@ -104,7 +110,8 @@ struct AutomationEditorScreen: View {
             } footer: {
                 if !draft.cwd.isEmpty { Text(draft.cwd).font(.sh(.mono)) }
             }
-            if triggers {
+            // A Goal loop's trigger, limits and pins are its pages'.
+            if triggers, !goal {
                 AutomationTriggerSections(form: $form, check: check, scheduleNote: scheduleNote, hostName: target?.name ?? "The host",
                                           threads: AutomationThreads.of(target?.state ?? ShepherdState(), current: form.thread),
                                           models: models)
@@ -144,6 +151,21 @@ struct AutomationEditorScreen: View {
                 }
             }
         }
+        .navigationDestination(for: LoopEditorPage.self) { page in
+            LoopEditorPageView(page: page, loop: $loop, form: $form,
+                               context: LoopEditorContext(check: check, scheduleNote: scheduleNote, hostName: target?.name ?? "The host",
+                                                          models: models, servers: servers))
+        }
+        .navigationDestination(item: $page) { page in
+            LoopEditorPageView(page: page, loop: $loop, form: $form,
+                               context: LoopEditorContext(check: check, scheduleNote: scheduleNote, hostName: target?.name ?? "The host",
+                                                          models: models, servers: servers))
+        }
+        .onChange(of: store.editorPage, initial: true) {
+            guard let next = store.editorPage else { return }
+            page = next
+            store.editorPage = nil
+        }
         .onAppear { load(store) }
         .onChange(of: store.model) { load(store) }
         .onChange(of: form, initial: true) { recheck(zone, hostName: target?.name ?? "The host") }
@@ -151,6 +173,12 @@ struct AutomationEditorScreen: View {
         .task(id: target?.id) {
             guard triggers, let target else { return }
             models = await ComposerStates.shared.listing(for: target)?.models ?? []
+        }
+        .task(id: loops ? target?.id : nil) {
+            // A loop names the host's MCP servers; a host that can't list them takes names typed in.
+            guard loops, let target, target.supports(RemoteProtocol.hostInventoryCapability), let client = target.connectedClient,
+                  case .mcp(let inventory)? = try? await client.hostInventory(.mcp) else { return }
+            servers = inventory.servers
         }
     }
 

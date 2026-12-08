@@ -128,12 +128,10 @@ struct AutomationKeyMenu: View {
     var body: some View {
         let store = AutomationsStore.of(hosts)
         let listed = store.model.row(key)
-        if store.isGoalLoop(key) {
+        if store.isGoalLoop(key) || store.loopsShown {
             Button("Open Loop", systemImage: SHGlyph.loops.symbolName) { AutomationsHooks.open(key, navigator: navigator) }
         } else {
-            Button(store.loopsShown ? "Open Loop" : "Open Automation", systemImage: store.loopsShown ? SHGlyph.loops.symbolName : SHGlyph.automation.symbolName) {
-                AutomationsHooks.open(key, navigator: navigator)
-            }
+            Button("Open Automation", systemImage: SHGlyph.automation.symbolName) { AutomationsHooks.open(key, navigator: navigator) }
         }
         if let listed {
             if listed.live {

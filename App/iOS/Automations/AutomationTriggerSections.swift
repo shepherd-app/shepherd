@@ -10,6 +10,19 @@ import ShepherdRemote
 /// `scheduleNote` come from the form in the host's time zone, worked out when either changes
 /// (never in `body`).
 struct AutomationTriggerSections: View {
+    /// The groups of sections a screen shows: a Goal loop's editor spreads them over its pages.
+    struct Parts: OptionSet {
+        let rawValue: Int
+        /// Trigger, its GitHub triggers and who can fire them.
+        static let trigger = Parts(rawValue: 1)
+        /// Where runs go and where they work.
+        static let destination = Parts(rawValue: 2)
+        static let limits = Parts(rawValue: 4)
+        /// Model, thinking and speed.
+        static let pins = Parts(rawValue: 8)
+        static let all: Parts = [.trigger, .destination, .limits, .pins]
+    }
+
     @Binding var form: AutomationTriggerForm
     let check: AutomationTriggerForm.Check
     /// "Next run Today 09:00 (Eastern Time, build-01's time zone)." (`AutomationHostZone.footnote`).
@@ -17,8 +30,19 @@ struct AutomationTriggerSections: View {
     let hostName: String
     let threads: [AutomationThreads.Choice]
     let models: [String]
+    var parts: Parts = .all
 
     var body: some View {
+        if parts.contains(.trigger) { trigger }
+        if form.kind != .manual {
+            if parts.contains(.destination) { destination }
+            if parts.contains(.trigger), form.kind == .github { gate }
+            if parts.contains(.limits) { limits }
+        }
+        if parts.contains(.pins) { pins }
+    }
+
+    @ViewBuilder private var trigger: some View {
         Section {
             Picker("Trigger", selection: $form.kind) {
                 ForEach(AutomationTriggerForm.Kind.allCases, id: \.self) { Text($0.title).tag($0) }
@@ -51,12 +75,6 @@ struct AutomationTriggerSections: View {
             }
         }
         if form.kind == .github { github }
-        if form.kind != .manual {
-            destination
-            if form.kind == .github { gate }
-            limits
-        }
-        pins
     }
 
     // MARK: Schedule
@@ -268,8 +286,4 @@ enum AutomationThreads {
         }
         return choices
     }
-}
-
-private extension String {
-    var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() }
 }

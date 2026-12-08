@@ -284,10 +284,14 @@ private struct SidebarProjectMenu: View {
                         .disabled(!editable)
                 }
             } else {
-                Button(paused ? "Resume" : "Pause", systemImage: paused ? "play" : "pause") {
-                    Task { _ = await projects.model.setPaused(ref, !paused) }
+                // Two fixed items rather than one whose symbol follows the state (DesignRules › symbol-rename-under-animation).
+                if paused {
+                    Button("Resume", systemImage: "play") { Task { _ = await projects.model.setPaused(ref, false) } }
+                        .disabled(!editable || project.interruptPending)
+                } else {
+                    Button("Pause", systemImage: "pause") { Task { _ = await projects.model.setPaused(ref, true) } }
+                        .disabled(!editable)
                 }
-                .disabled(!editable || (paused && project.interruptPending))
                 if projects.canArchive(ref) {
                     Button("Archive", systemImage: "archivebox") { Task { _ = await projects.model.setArchived(ref, true) } }
                         .disabled(!editable)

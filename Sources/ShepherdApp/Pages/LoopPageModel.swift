@@ -34,6 +34,8 @@ struct LoopPageModel: Equatable {
     struct Fact: Equatable, Identifiable {
         var label: String
         var value: String
+        /// Drawn as a failure (an MCP source whose polls fail).
+        var failing = false
         var id: String { label }
     }
 
@@ -87,6 +89,8 @@ struct LoopPageModel: Equatable {
     var pinned: [Lesson] = []
     var recentCycles: [CycleSummary] = []
     var guardrails: [Fact] = []
+    /// Each MCP source: when it last polled and polls next, what it has seen, why it fails.
+    var sources: [Fact] = []
 
     var entries: [Entry] = []
     /// Older entries wait on the host: Show older entries reads the next page.
@@ -140,7 +144,8 @@ struct LoopPageModel: Equatable {
     // MARK: Making it
 
     static func make(key: AutomationKey, automation: Automation, record: LoopRecord?, runCount: Int, canEdit: Bool, canRun: Bool,
-                     paused: Bool?, hostName: String?, now: Date = Date(), calendar: Calendar = .current) -> LoopPageModel? {
+                     paused: Bool?, hostName: String?, sources: [LoopSourceStatus] = [], now: Date = Date(),
+                     calendar: Calendar = .current) -> LoopPageModel? {
         guard let spec = automation.loop else { return nil }
         let cycles = record?.cycles ?? []
         let values = LoopWords.values(record?.readings ?? [])
@@ -170,6 +175,10 @@ struct LoopPageModel: Equatable {
         model.pinned = journal.filter { $0.pinned && $0.kind == .note }.map { Lesson(id: $0.id, caption: "Pinned by you", text: $0.text) }
         model.recentCycles = cycles.dropLast().reversed().prefix(4).map { summary($0, unit: spec.metric?.unit ?? "") }
         model.guardrails = guardrails(spec, cycles: cycles, automation: automation, hostName: hostName, now: now, calendar: calendar)
+        model.sources = sources.map { status in
+            let words = LoopWords.sourceStatus(status, now: now)
+            return Fact(label: words.label, value: words.value, failing: words.failing)
+        }
         model.entries = journal.map { entry in
             let (day, time) = LoopWords.journalDay(entry.at, now: now, calendar: calendar)
             let title: String = switch entry.kind {

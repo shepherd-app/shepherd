@@ -142,6 +142,24 @@ extension PreviewTests {
         }
     }
 
+    /// With Loops off the editor is Automations' own, exactly as before the loop editor's pages:
+    /// New automation and Edit Weekly dependency bumps match their baselines, pixel for pixel
+    /// outside the folder's field (a scratch folder's random name).
+    @Test func automationEditorWithLoopsOffMatchesItsBaseline() async throws {
+        let fixture = try await triggerWorkspace()
+        defer { fixture.workspace.stop() }
+        let vm = fixture.workspace.vm
+        #expect(!vm.loopsEnabled)
+        let manual = try #require(vm.state.automations.first { $0.name == "Weekly dependency bumps" })
+        let key = AutomationKey(host: PageHost.localID, automation: manual.id)
+        let size = CGSize(width: AppLayout.automationSheetWidth + 80, height: AppLayout.automationSheetBodyMaxHeight + 260)
+        try await Preview.render("automation-editor-loops-off-edit", size: size) { AutomationEditorSheet(vm: vm, target: .edit(key)) {} }
+        // The Folder row's field, in the render's pixels.
+        try expectBaseline("automation-editor-loops-off-edit", masking: [CGRect(x: 130, y: 146, width: 332, height: 32)])
+        try await Preview.render("automation-editor-loops-off-new", size: size) { AutomationEditorSheet(vm: vm, target: .new) {} }
+        try expectBaseline("automation-editor-loops-off-new")
+    }
+
     /// Edit Nightly triage: the Schedule section with its preset, time and next run.
     @Test(arguments: [(0, 20), (2, 20), (2, 0)]) func automationEditorSchedule(maxConcurrent: Int, maxPerDay: Int) async throws {
         let fixture = try await triggerWorkspace(maxConcurrent: maxConcurrent, maxPerDay: maxPerDay)
