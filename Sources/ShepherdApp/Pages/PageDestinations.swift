@@ -15,8 +15,8 @@ struct AutomationsDestination: View {
     var body: some View {
         let _ = SHRenderProbe.tick("page.automations")
         Group {
-            // With Loops on, a Goal loop opens on its own page; the list stays mounted beneath nothing else.
-            if let key = vm.loopPage, vm.loopsEnabled, let page = loopPageModel(key) {
+            // A Goal loop opens on its own page; the list stays mounted beneath nothing else.
+            if let key = vm.loopPage, let page = loopPageModel(key) {
                 LoopPage(model: page, runs: loopRuns(key), tab: Binding(get: { vm.loopPageTab }, set: { vm.loopPageTab = $0 }),
                          actions: loopActions(key), chrome: chrome)
                     .id(key)
@@ -26,8 +26,8 @@ struct AutomationsDestination: View {
             }
         }
             .task(id: vm.automationRunsSignature) { await vm.loadAutomationPageRuns() }
-            // Every Goal loop and the digest, now and whenever Loops is turned on.
-            .task(id: vm.loopsEnabled) { await vm.loadLoops() }
+            // Every Goal loop and the digest.
+            .task { await vm.loadLoops() }
             .sheet(item: Binding(get: { vm.loopPickRequest.map(LoopPickTarget.init) }, set: { vm.loopPickRequest = $0?.key })) { target in
                 LoopPickSheet(vm: vm, key: target.key) { vm.loopPickRequest = nil }
                     .dialogSheetFrame()

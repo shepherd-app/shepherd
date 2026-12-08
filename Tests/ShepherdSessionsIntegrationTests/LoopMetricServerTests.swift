@@ -36,7 +36,7 @@ struct LoopMetricServerTests {
         await MainActor.run {
             server.serveAutomations(server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
                 AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                           worktreeFetchBeforeCreate: false, projectsEnabled: false, loopsEnabled: true)
+                                           worktreeFetchBeforeCreate: false, projectsEnabled: false)
             }))
         }
 

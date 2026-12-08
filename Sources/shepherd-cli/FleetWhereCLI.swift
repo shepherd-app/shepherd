@@ -20,10 +20,13 @@ enum FleetWhereCLI {
     /// The argument the app's executable takes (`FleetWhereCommand.argument`, which this tool doesn't link).
     static let appArgument = "--fleet-where"
 
-    static func run() -> Never {
+    static func run() -> Never { runApp([appArgument]) }
+
+    /// Runs the app's executable beside this one with `arguments`, in this process (stdin, stdout and the exit status are its).
+    static func runApp(_ arguments: [String]) -> Never {
         let cli = URL(fileURLWithPath: CommandLine.arguments[0].contains("/") ? CommandLine.arguments[0] : executablePath())
         guard let app = appExecutable(cli: cli) else { fail("this isn't inside a Shepherd app") }
-        let argv = [app.path, appArgument]
+        let argv = [app.path] + arguments
         var pointers = argv.map { strdup($0) } + [nil]
         execv(app.path, &pointers)
         fail("couldn't start Shepherd: \(String(cString: strerror(errno)))")

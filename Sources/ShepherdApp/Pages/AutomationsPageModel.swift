@@ -39,7 +39,7 @@ struct AutomationsPageRow: Identifiable, Equatable {
     var canEdit: Bool
     /// Why Edit and Delete are off, when they are ("Host offline", a Project's automation).
     var disabledReason: String?
-    /// The Loops list's columns, while Settings ▸ Experiments ▸ Loops is on.
+    /// The Loops list's columns.
     var loop: LoopListColumns?
 
     var id: AutomationKey { key }
@@ -203,8 +203,6 @@ struct AutomationsPageModel: Equatable {
     var hasTriggers = false
     /// Each connected host that serves triggers and has a triggered automation, with its own Pause all.
     var hostPauses: [AutomationsPageHostPause] = []
-    /// Settings ▸ Experiments ▸ Loops: the page is the Loops list, Goals over Runs.
-    var loops = false
     var digest: LoopDigestModel?
     /// The selected row when it is a Goal loop: its card stands in for `detail`.
     var loopCard: LoopCardModel?
@@ -232,7 +230,7 @@ struct AutomationsPageModel: Equatable {
     /// word the dates (tests fix them).
     static func make(hosts: [AutomationHost], runs: [AutomationKey: [AutomationRun]], selection: AutomationKey?,
                      filter: String, pending: Set<AutomationKey> = [], triggers: [AutomationKey: AutomationTriggerStatus] = [:],
-                     allPaused: Bool = false, runProblems: [AutomationKey: String] = [:], loops: LoopsPageInput? = nil, now: Date = Date(),
+                     allPaused: Bool = false, runProblems: [AutomationKey: String] = [:], loops: LoopsPageInput = LoopsPageInput(), now: Date = Date(),
                      timeZone: TimeZone = .current, locale: Locale = .current) -> AutomationsPageModel {
         let shared = AutomationsModel(hosts: hosts, runs: runs)
         let query = filter.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -273,11 +271,9 @@ struct AutomationsPageModel: Equatable {
             return page
         }
         if shared.rows.isEmpty {
-            model.emptyText = loops == nil
-                ? "No automations yet. An automation saves a prompt that starts a thread on a host, by hand or whenever Shepherd starts."
-                : "No loops yet. A loop starts a thread on its triggers, or works toward a goal in cycles: suggest, pick, build, reflect."
+            model.emptyText = "No loops yet. A loop starts a thread on its triggers, or works toward a goal in cycles: suggest, pick, build, reflect."
         } else if kept.isEmpty {
-            model.emptyText = loops == nil ? "No automations match “\(query)”." : "No loops match “\(query)”."
+            model.emptyText = "No loops match “\(query)”."
         }
         if let selected, var detail = shared.detail(selected, runs: runs[selected], now: now, timeZone: timeZone, locale: locale) {
             detail.runsProblem = runProblems[selected]
@@ -292,19 +288,16 @@ struct AutomationsPageModel: Equatable {
                 model.detail?.banner = AutomationsPageBanner(state: .failed, title: "Run history is damaged", message: problem, canResume: false)
             }
         }
-        if let loops {
-            model.addLoops(loops, saved: saved, triggers: triggers, now: now)
-        }
+        model.addLoops(loops, saved: saved, triggers: triggers, now: now)
         return model
     }
 
     // MARK: Loops
 
-    /// The Loops list (Settings ▸ Experiments ▸ Loops): every row's Goal, Now, Trigger and Last
+    /// The Loops list: every row's Goal, Now, Trigger and Last
     /// columns, the selected Goal loop's card, and the day's digest.
     private mutating func addLoops(_ input: LoopsPageInput, saved: [AutomationKey: Automation],
                                    triggers: [AutomationKey: AutomationTriggerStatus], now: Date) {
-        loops = true
         for index in rows.indices {
             let key = rows[index].key
             guard let automation = saved[key] else { continue }

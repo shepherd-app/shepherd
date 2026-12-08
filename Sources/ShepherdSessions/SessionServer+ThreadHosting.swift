@@ -288,6 +288,10 @@ extension SessionServer {
         }
         config.dispatchedFrom = request.dispatchedFrom
         config.startedBy = request.startedBy
+        if let origin = request.automationOrigin {
+            config.automationOrigin = origin
+            config.isAutomation = true
+        }
         // A thread Fleet started for work in a folder of the repository starts in that folder of its fresh checkout,
         // so its checkout is made before the thread is.
         if let subdirectory = request.subdirectory, config.worktreePath != nil {

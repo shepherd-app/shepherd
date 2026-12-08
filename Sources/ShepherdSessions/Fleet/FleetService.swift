@@ -569,11 +569,11 @@ final class FleetService: @unchecked Sendable {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet reports a dispatch."))
             }
             reply(dispatch.changed(record, from: from) ? .ok(id: id) : Self.refusal(id, FleetDispatchProtocol.Code.unknownDispatch, "No such dispatch."))
-        case .fleetDispatchResult(let id, let dispatchID, let text, let facts):
+        case .fleetDispatchResult(let id, let dispatchID, let text, let facts, let loopReport):
             guard caller.access == .member, let from = caller.peerHostID else {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "Only a Mac in the fleet reports a dispatch."))
             }
-            reply(dispatch.result(dispatchID, text: text, facts: facts, from: from) ? .ok(id: id) : Self.refusal(id, FleetDispatchProtocol.Code.unknownDispatch, "No such dispatch."))
+            reply(dispatch.result(dispatchID, text: text, facts: facts, loopReport: loopReport, from: from) ? .ok(id: id) : Self.refusal(id, FleetDispatchProtocol.Code.unknownDispatch, "No such dispatch."))
         case .fleetRepoManifest(let id, let update):
             // Members only, like every fleet store: a device or the shared token is never told what a Mac holds of a repository.
             guard caller.access == .member, let from = caller.peerHostID else {
@@ -1643,7 +1643,7 @@ final class FleetService: @unchecked Sendable {
         case .fleetIntroduce(let id, _), .fleetRevoke(let id, _, _), .fleetSync(let id, _), .fleetPressure(let id, _), .fleetReadiness(let id, _),
              .fleetPressureNow(let id), .fleetCheck(let id, _), .fleetCheckNow(let id), .fleetRepoManifest(let id, _), .fleetSnapshotPart(let id, _, _), .fleetBlobPush(let id, _, _),
              .fleetDispatchCreate(let id, _), .fleetDispatchControl(let id, _, _), .fleetDispatchChanged(let id, _),
-             .fleetDispatchResult(let id, _, _, _), .fleetSyncDevices(let id, _), .fleetRoutes(let id, _), .hostUpdate(let id, _):
+             .fleetDispatchResult(let id, _, _, _, _), .fleetSyncDevices(let id, _), .fleetRoutes(let id, _), .hostUpdate(let id, _):
             return id
         default:
             return nil

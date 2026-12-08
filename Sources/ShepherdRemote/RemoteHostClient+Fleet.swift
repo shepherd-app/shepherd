@@ -200,8 +200,8 @@ extension RemoteHostClient {
     }
 
     /// Hands the Mac that sent a dispatch the thread's result.
-    public func fleetDispatchResult(_ dispatchID: UUID, text: String, branchFacts: FleetBranchFacts?) async throws {
-        try expectFleetOk(try await request { .fleetDispatchResult(id: $0, dispatchID: dispatchID, text: text, branchFacts: branchFacts) })
+    public func fleetDispatchResult(_ dispatchID: UUID, text: String, branchFacts: FleetBranchFacts?, loopReport: LoopStepReport? = nil) async throws {
+        try expectFleetOk(try await request { .fleetDispatchResult(id: $0, dispatchID: dispatchID, text: text, branchFacts: branchFacts, loopReport: loopReport) })
     }
 
     private static func dispatchRecord(from reply: RemoteReply) throws -> FleetDispatchRecord {

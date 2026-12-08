@@ -72,7 +72,7 @@ extension ShepherdViewModel {
         }
         // Another host's loop changed: read that loop again, so its row and a waiting Pick show at once.
         remoteHosts.onRemoteLoopChanged = { [weak self] host, automationID in
-            guard let self, self.loopsEnabled else { return }
+            guard let self else { return }
             Task { await self.loadLoop(AutomationKey(host: host, automation: automationID)) }
         }
         // The sidebar's pull request badges: the host looks them up.

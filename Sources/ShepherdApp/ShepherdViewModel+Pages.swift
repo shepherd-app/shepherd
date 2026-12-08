@@ -40,9 +40,9 @@ extension ShepherdViewModel {
                                   runProblems: automationRunProblems, loops: loopsPageInput, now: now)
     }
 
-    /// The Loops list's loops and digest while Settings ▸ Experiments ▸ Loops is on; nil keeps the Automations page.
-    var loopsPageInput: LoopsPageInput? {
-        loopsEnabled ? LoopsPageInput(records: loopRecords, digest: loopDigest) : nil
+    /// The Loops list's loops and digest.
+    var loopsPageInput: LoopsPageInput {
+        LoopsPageInput(records: loopRecords, digest: loopDigest)
     }
 
     /// The page as its view draws it: derived again only when what it reads changed (a run's
@@ -211,7 +211,7 @@ struct AutomationsPageInputs: Equatable {
     var triggers: [AutomationKey: AutomationTriggerStatus]
     var allPaused: Bool
     var runProblems: [AutomationKey: String]
-    var loops: LoopsPageInput?
+    var loops: LoopsPageInput
     /// The minute its relative times were worded in.
     var minute: Int
 }

@@ -3,7 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-// Loops (Settings ▸ Experiments ▸ Loops on Studio; LoopsPhone, LoopPhone, LoopPickPhone, LoopEditorPhone,
+// Loops (Studio's; LoopsPhone, LoopPhone, LoopPickPhone, LoopEditorPhone,
 // LoopsPad): four Goal loops (Checkout latency waits on your pick in cycle 7, Security merged a PR,
 // CI health met its goal and watches, Bug backlog builds in cycle 4) beside Home's automations as Run
 // loops. Studio answers each loop's cycles, readings, journal and the day's digest; it changes nothing.
@@ -53,12 +53,11 @@ enum LoopFixtureData {
                  doneCheck: .metric, afterDone: .keepWatching, onSlip: true)
     }
 
-    /// Home's fleet with Loops on at Studio, its four Goal loops and a nightly Run loop.
+    /// Home's fleet with Studio's four Goal loops and a nightly Run loop.
     static func fleet() -> [FixtureHostData] {
         let now = Date().timeIntervalSince1970
         let space = HomeFixtureData.hiddenSpace
-        var settings = FixtureData.hostSettings()
-        settings.loopsEnabled = true
+        let settings = FixtureData.hostSettings()
         let records = self.records(now: now)
         return HomeFixtureData.fleet().map { host in
             var host = host

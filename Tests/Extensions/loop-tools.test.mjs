@@ -1,5 +1,5 @@
-// The loop tools (Extensions/shepherd-panes.ts): with Settings ▸ Experiments ▸ Loops on, a thread gets the loop_* tools
-// beside automation_*, which say they are aliases; a loop's step thread (SHEPHERD_LOOP_STEP) gets only its own step's
+// The loop tools (Extensions/shepherd-panes.ts): a thread gets the loop_* tools beside automation_*, which say they are
+// aliases; a loop's step thread (SHEPHERD_LOOP_STEP) gets only its own step's
 // report tool; an automation's thread gets neither family. The extension only asks the host; the host checks who reports.
 // Run: PI_PACKAGE_DIR=/path/to/pi-coding-agent node --test Tests/Extensions/loop-tools.test.mjs
 import "./hermetic-env.mjs";
@@ -28,7 +28,7 @@ const LOOPS = ["loop_list", "loop_read", "loop_signal", "loop_create", "loop_upd
   "loop_pause", "loop_resume", "loop_pick"];
 const STEP_REPORTS = { suggest: ["loop_suggest"], solutions: ["loop_options"], build: [], reflect: ["loop_reflect", "loop_metric"] };
 const ALL_REPORTS = ["loop_suggest", "loop_options", "loop_reflect", "loop_metric", "loop_note"];
-const ENV = ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOPS", "SHEPHERD_LOOP_STEP", "SHEPHERD_DEFER_TOOLS"];
+const ENV = ["SHEPHERD_AUTOMATION", "SHEPHERD_LOOP_STEP", "SHEPHERD_DEFER_TOOLS"];
 
 /// The extension installed with `env` against a local Shepherd socket that answers every loop request.
 async function harness(env = {}) {
@@ -71,8 +71,8 @@ async function harness(env = {}) {
   };
 }
 
-test("with Loops on, a thread gets loop_* deferred beside automation_*, which say they are aliases", async () => {
-  const h = await harness({ SHEPHERD_LOOPS: "1", SHEPHERD_DEFER_TOOLS: "1" });
+test("a thread gets loop_* deferred beside automation_*, which say they are aliases, with no setting to turn them on", async () => {
+  const h = await harness({ SHEPHERD_DEFER_TOOLS: "1" });
   try {
     for (const name of [...AUTOMATIONS, ...LOOPS]) assert.ok(h.tools.has(name), `${name} is registered`);
     for (const name of LOOPS) {
@@ -87,19 +87,8 @@ test("with Loops on, a thread gets loop_* deferred beside automation_*, which sa
   }
 });
 
-test("with Loops off, automation_* are as they were and no loop tool registers", async () => {
-  const h = await harness();
-  try {
-    for (const name of AUTOMATIONS) assert.ok(h.tools.has(name), `${name} is registered`);
-    assert.ok(!/Alias of/.test(h.tools.get("automation_create").description));
-    for (const name of [...LOOPS, ...ALL_REPORTS]) assert.ok(!h.tools.has(name), `${name} is not registered`);
-  } finally {
-    await h.close();
-  }
-});
-
 test("a run loop's thread gets loop_signal alone, to wake a goal loop, and nothing that manages loops", async () => {
-  const h = await harness({ SHEPHERD_LOOPS: "1", SHEPHERD_AUTOMATION: "1" });
+  const h = await harness({ SHEPHERD_AUTOMATION: "1" });
   try {
     assert.ok(h.tools.has("loop_signal"));
     for (const name of [...AUTOMATIONS, ...LOOPS.filter((name) => name !== "loop_signal"), ...ALL_REPORTS]) assert.ok(!h.tools.has(name), `${name} is not registered`);
@@ -113,7 +102,7 @@ test("a run loop's thread gets loop_signal alone, to wake a goal loop, and nothi
 
 for (const [step, reports] of Object.entries(STEP_REPORTS)) {
   test(`a ${step} step thread gets its own report tool, loop_read and loop_note, and nothing that manages loops`, async () => {
-    const h = await harness({ SHEPHERD_LOOPS: "1", SHEPHERD_AUTOMATION: "1", SHEPHERD_LOOP_STEP: `loop-1:cycle-7:${step}`, SHEPHERD_DEFER_TOOLS: "1" });
+    const h = await harness({ SHEPHERD_AUTOMATION: "1", SHEPHERD_LOOP_STEP: `loop-1:cycle-7:${step}`, SHEPHERD_DEFER_TOOLS: "1" });
     try {
       for (const name of [...reports, "loop_read", "loop_note"]) {
         assert.ok(h.tools.has(name), `${name} is registered`);
@@ -148,7 +137,7 @@ test("a step's report names no loop or cycle (the host knows the sender's), and 
 });
 
 test("loop_create sends a goal section; without one it is a run loop like automation_create", async () => {
-  const h = await harness({ SHEPHERD_LOOPS: "1" });
+  const h = await harness({});
   try {
     await h.tools.get("loop_create").execute("call-1", { name: "Support bugs", prompt: "Fix reported bugs.", cwd: "/tmp/acme",
       trigger: { type: "schedule", rrule: "FREQ=HOURLY" }, goal: "Bugs in #support get a fix", mcpServers: ["slack"] });
@@ -164,7 +153,7 @@ test("loop_create sends a goal section; without one it is a run loop like automa
 });
 
 test("loop_create turns MCP sources, an MCP metric, step models and a write policy into the goal section, naming their servers", async () => {
-  const h = await harness({ SHEPHERD_LOOPS: "1" });
+  const h = await harness({});
   try {
     await h.tools.get("loop_create").execute("call-1", { name: "Chat bugs", prompt: "Fix reported bugs.", cwd: "/tmp/acme",
       goal: "Bugs reported in #bugs get a fix", onSignal: true,

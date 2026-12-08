@@ -65,7 +65,7 @@ extension ShepherdViewModel {
         items.append(PaletteItem(id: "action.openExtensions", kind: .action("openExtensions"), section: .commands,
                                  title: "Open Extensions", icon: "puzzlepiece.extension"))
         items.append(PaletteItem(id: "action.openAutomations", kind: .action("openAutomations"), section: .commands,
-                                 title: "Open Automations", icon: SHGlyph.automation.symbolName))
+                                 title: "Open Loops", icon: SHGlyph.loops.symbolName))
         items.append(PaletteItem(id: "action.openForge", kind: .action("openForge"), section: .commands,
                                  title: "Open Issues & PRs", icon: "arrow.triangle.pull"))
         if designToolEnabled {

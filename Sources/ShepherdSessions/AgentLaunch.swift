@@ -12,8 +12,6 @@ public struct AgentLaunchSettings: Equatable, Sendable {
     public var nativeSubagents = false
     public var childEnvironment: [String: String] = [:]
     public var goals = false
-    /// Settings ▸ Experiments ▸ Loops: threads get the loop_* tools.
-    public var loops = false
     /// Settings ▸ Agents ▸ Text generation model; "" for Automatic.
     public var textGenerationModel = ""
     /// Settings ▸ Agents ▸ Image reading model; "" for Automatic.
@@ -99,7 +97,6 @@ public enum AgentLaunch {
             visionExtensionPath: try VisionExtension.installedPath(),
             visionModel: settings.visionModel,
             isAutomation: isAutomation,
-            loops: settings.loops,
             loopStep: agent.automationOrigin.flatMap { origin in
                 origin.loopStep.map { "\(origin.automationID.rawValue):\($0.cycleID.uuidString):\($0.step.rawValue)" }
             },

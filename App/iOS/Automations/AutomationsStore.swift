@@ -51,10 +51,7 @@ final class AutomationsStore {
     private(set) var unreadRunCounts: [AutomationKey: Int] = [:]
     /// The last change a host refused.
     var failure: Failure?
-    /// Hosts whose Settings ▸ Experiments ▸ Loops is on, as their settings last said: their
-    /// automations are Loops, Goal loops among them.
-    private(set) var loopsOn: Set<UUID> = []
-    /// Each Goal loop on a host with Loops on, as its host last sent it.
+    /// Each Goal loop on a host that serves them (`loops.v1`), as its host last sent it.
     private(set) var loops: [AutomationKey: LoopRecord] = [:]
     /// Each host's daily digest of its loops.
     private(set) var digests: [UUID: LoopDigest] = [:]
@@ -83,7 +80,6 @@ final class AutomationsStore {
     @ObservationIgnored private let readRuns: (RemoteHostClient, AutomationID) async throws -> [AutomationRun]
     @ObservationIgnored private let readStatus: (RemoteHostClient, AutomationID) async throws -> AutomationTriggerStatus
     @ObservationIgnored private let dates: () -> (now: Date, locale: Locale, zone: TimeZone)
-    @ObservationIgnored private let readLoopsOn: (RemoteHostClient) async throws -> Bool
     @ObservationIgnored private let loopRequest: (RemoteHostClient, AutomationID, RemoteAutomationRequest) async throws -> RemoteAutomationResult
     #if DEBUG
     // Counters distinguish cache hits from equality-suppressed publication in portable checks.
@@ -144,7 +140,6 @@ final class AutomationsStore {
         store.runs = store.runs.filter { $0.key.host != host }
         store.readAt = store.readAt.filter { $0.key.host != host }
         store.statuses = store.statuses.filter { $0.key.host != host }
-        store.loopsOn.remove(host)
         store.loops = store.loops.filter { $0.key.host != host }
         store.digests[host] = nil
         store.hostZones[host] = nil
@@ -162,7 +157,6 @@ final class AutomationsStore {
     init(hosts: MobileHosts, readRuns: @escaping (RemoteHostClient, AutomationID) async throws -> [AutomationRun],
          readStatus: @escaping (RemoteHostClient, AutomationID) async throws -> AutomationTriggerStatus = { try await $0.automationStatus($1) },
          dates: @escaping () -> (now: Date, locale: Locale, zone: TimeZone) = { (Date(), .current, .current) },
-         readLoopsOn: @escaping (RemoteHostClient) async throws -> Bool = { try await $0.hostSettings(.fetch).loopsEnabled },
          loopRequest: @escaping (RemoteHostClient, AutomationID, RemoteAutomationRequest) async throws -> RemoteAutomationResult = {
              try await $0.automation($1, request: $2)
          }) {
@@ -170,7 +164,6 @@ final class AutomationsStore {
         self.readRuns = readRuns
         self.readStatus = readStatus
         self.dates = dates
-        self.readLoopsOn = readLoopsOn
         self.loopRequest = loopRequest
         chosen = Self.firstChoice
         forgotten = Self.forgottenHosts
@@ -220,11 +213,11 @@ final class AutomationsStore {
         let reconnected = connections != sessions
         if reconnected {
             // A new connection reads every run again, even if its presentation is unchanged, and
-            // whether its Loops are on; its loops' changes reach here as the host pushes them.
+            // its loops; their changes reach here as the host pushes them.
             sessions = connections
             readAt = [:]
             listenForLoops()
-            Task { await refreshLoopsOn() }
+            Task { await loadLoops() }
         }
         guard !next.elementsEqual(inputs, by: { $0.hasSameAutomationInputs(as: $1) }) else {
             if reconnected, watchers > 0 { Task { await refreshRuns() } }
@@ -328,7 +321,6 @@ final class AutomationsStore {
         derive()
         await refreshRuns()
         await refreshStatuses()
-        await refreshLoopsOn()
         await loadLoops()
         // Pending events and checks change on the host without a state push: read the triggers
         // again while a screen shows them, never off screen.
@@ -344,8 +336,6 @@ final class AutomationsStore {
                 // Date labels do not wait for the host's status requests to finish.
                 derive()
                 await refreshStatuses()
-                // Loops turned on or off on the Mac reach here too.
-                await refreshLoopsOn()
             }
         }
         watchers -= 1
@@ -419,7 +409,6 @@ final class AutomationsStore {
     func refresh() async {
         await refreshRuns()
         await refreshStatuses()
-        await refreshLoopsOn()
         await loadLoops()
     }
 
@@ -514,16 +503,9 @@ final class AutomationsStore {
     static let loopCycleLimit = 20
     static let loopJournalLimit = 200
 
-    /// Loops show (the tab, the list's Goals and Runs, the sidebar's words): a connected host has
-    /// Settings ▸ Experiments ▸ Loops on. Off everywhere, every screen is Automations.
-    var loopsShown: Bool {
-        hosts.hosts.contains { loopsOn.contains($0.id) && $0.phase.isConnected && !forgotten.contains($0.id) }
-    }
-
-    /// `host` serves Goal loops here: it has the experiment on and takes `loops.v1`. A host without
-    /// it gets Run loops only: no Goal, no built-ins.
+    /// `host` serves Goal loops here (`loops.v1`). A host without it gets Run loops only: no Goal, no built-ins.
     func servesLoops(_ host: UUID) -> Bool {
-        loopsOn.contains(host) && hosts.host(host)?.supports(RemoteProtocol.loopsCapability) == true
+        hosts.host(host)?.supports(RemoteProtocol.loopsCapability) == true
     }
 
     /// The automation as its host saved it.
@@ -531,7 +513,7 @@ final class AutomationsStore {
         hosts.host(key.host)?.state.automations.first { $0.id == key.automation }
     }
 
-    /// A Goal loop, while its host has Loops on (off, it is an automation like any other).
+    /// A Goal loop on a host that serves them.
     func isGoalLoop(_ key: AutomationKey) -> Bool {
         servesLoops(key.host) && saved(key)?.loop != nil
     }
@@ -539,34 +521,6 @@ final class AutomationsStore {
     /// Each Goal loop's newest cycle, for the sidebar's words and a waiting Pick in Needs you.
     var loopCycles: [AutomationKey: LoopCycle] {
         loops.compactMapValues(\.latest).filter { isGoalLoop($0.key) }
-    }
-
-    /// Settings ▸ Experiments ▸ Loops switched here: shown at once, before the host is read again.
-    func setLoopsOn(_ host: UUID, _ on: Bool) {
-        guard !forgotten.contains(host) else { return }
-        if on { loopsOn.insert(host) } else { loopsOn.remove(host) }
-        if on { Task { await loadLoops() } }
-    }
-
-    /// Reads whether each connected host has Loops on. A host that can't say keeps what it said.
-    func refreshLoopsOn() async {
-        var next = loopsOn
-        for host in hosts.hosts where !forgotten.contains(host.id) {
-            guard let client = host.connectedClient, host.supports(RemoteProtocol.loopsExperimentCapability) else {
-                if !host.phase.isConnected || !host.supports(RemoteProtocol.loopsExperimentCapability) { next.remove(host.id) }
-                continue
-            }
-            if let on = try? await readLoopsOn(client) {
-                if on { next.insert(host.id) } else { next.remove(host.id) }
-            }
-        }
-        next = next.filter { !forgotten.contains($0) }
-        if next != loopsOn {
-            let turnedOn = !next.subtracting(loopsOn).isEmpty
-            loopsOn = next
-            loops = loops.filter { servesLoops($0.key.host) }
-            if turnedOn { await loadLoops() }
-        }
     }
 
     /// Each host's loop pushes (`automationsChanged` naming a loop) read that loop again.
@@ -583,7 +537,7 @@ final class AutomationsStore {
         }
     }
 
-    /// Reads every Goal loop on the hosts with Loops on, and each host's digest. Gone loops drop.
+    /// Reads every Goal loop on the hosts that serve them, and each host's digest. Gone loops drop.
     func loadLoops() async {
         var keys: [AutomationKey] = []
         for host in hosts.hosts where servesLoops(host.id) && host.phase.isConnected {

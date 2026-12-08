@@ -176,9 +176,9 @@ private struct SidebarTreeItemView: View, Equatable {
                 SHAutomationGroupRow(group.group.name, count: group.group.count, unread: group.group.unread, expanded: group.expanded,
                                      rollup: group.group.rollup, paused: group.group.paused) { vm.toggleRunGroup(key) }
                     .padding(.leading, CGFloat(group.depth) * (SHProjectMetrics.chevronSlot + SHProjectMetrics.gap))
-                    .help("\(group.group.name): runs of this automation")
+                    .help("\(group.group.name): runs of this loop")
                     .contextMenu {
-                        Button("Show in Automations", systemImage: SHGlyph.automation.symbolName) {
+                        Button("Show in Loops", systemImage: SHGlyph.loops.symbolName) {
                             vm.showAutomation(group.group.automation)
                         }
                     }

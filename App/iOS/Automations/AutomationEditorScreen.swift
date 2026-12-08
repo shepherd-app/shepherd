@@ -56,7 +56,7 @@ struct AutomationEditorScreen: View {
                     .focused($focused, equals: .name)
                     .submitLabel(.next)
                     .onSubmit { focused = .prompt }
-                    .accessibilityLabel(store.loopsShown ? "Loop name" : "Automation name")
+                    .accessibilityLabel("Loop name")
             } header: {
                 Text("Name")
             }
@@ -129,7 +129,7 @@ struct AutomationEditorScreen: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.sh.bgWindow)
-        .navigationTitle(store.loopsShown ? (automation == nil ? "New loop" : "Edit loop") : automation == nil ? "New automation" : "Edit automation")
+        .navigationTitle(automation == nil ? "New loop" : "Edit loop")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -139,7 +139,7 @@ struct AutomationEditorScreen: View {
                 if saving {
                     SHBusyLabel("Saving…")
                 } else {
-                    Button(store.loopsShown && automation == nil ? "Create" : "Save") { save(host: target?.id, store: store, goal: goal) }
+                    Button(automation == nil ? "Create" : "Save") { save(host: target?.id, store: store, goal: goal) }
                         .disabled(!canSave)
                 }
             }
