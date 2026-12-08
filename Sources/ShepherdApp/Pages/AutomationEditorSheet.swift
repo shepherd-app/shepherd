@@ -574,6 +574,40 @@ enum SignalKind: Identifiable {
     }
 }
 
+/// Start from: Blank or a built-in, as chips that flow onto the next line rather than squeeze, so a
+/// chip never breaks a word ("Performance").
+struct LoopStartFromChips: View {
+    /// "blank" or a built-in's id.
+    let chosen: String
+    let choose: (LoopTemplate?) -> Void
+
+    var body: some View {
+        SHFlowLayout(spacing: SH.Space.m, lineSpacing: SH.Space.s) {
+            Self.chip("Blank", on: chosen == "blank") { choose(nil) }
+            ForEach(LoopTemplate.builtIns) { builtIn in
+                Self.chip(builtIn.name, on: chosen == builtIn.id) { choose(builtIn) }
+            }
+        }
+    }
+
+    static func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.sh(.ui, weight: on ? .medium : .regular))
+                .foregroundStyle(Color.sh.textPrimary)
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, SH.Space.l)
+                .padding(.vertical, SH.Space.s)
+                .background(on ? Color.sh.bgSelected : Color.clear, in: Capsule())
+                .overlay { Capsule().strokeBorder(on ? Color.clear : Color.sh.lineStrong, lineWidth: 1) }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
 /// The New loop sheet's measures (LoopEditor).
 enum LoopEditorMetrics {
     /// A Goal loop's sheet is wider and taller than an automation's: its rows hold a metric's target and how it's read.
@@ -593,12 +627,7 @@ extension AutomationEditorSheet {
     @ViewBuilder var loopKindRows: some View {
         if editing == nil {
             SheetRow("Start from") {
-                HStack(spacing: SH.Space.m) {
-                    chip("Blank", on: template == "blank") { startBlank() }
-                    ForEach(LoopTemplate.builtIns) { builtIn in
-                        chip(builtIn.name, on: template == builtIn.id) { start(builtIn) }
-                    }
-                }
+                LoopStartFromChips(chosen: template, choose: { builtIn in if let builtIn { start(builtIn) } else { startBlank() } })
             }
         }
         SheetRow("Kind") {
@@ -610,21 +639,6 @@ extension AutomationEditorSheet {
                 .disabled(savedGoal)
                 .help(savedGoal ? "A goal loop stays one. Delete it and make a run loop instead." : "")
         }
-    }
-
-    private func chip(_ title: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.sh(.ui, weight: on ? .medium : .regular))
-                .foregroundStyle(Color.sh.textPrimary)
-                .padding(.horizontal, SH.Space.l)
-                .padding(.vertical, SH.Space.s)
-                .background(on ? Color.sh.bgSelected : Color.clear, in: Capsule())
-                .overlay { Capsule().strokeBorder(on ? Color.clear : Color.sh.lineStrong, lineWidth: 1) }
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
     }
 
     private func startBlank() {

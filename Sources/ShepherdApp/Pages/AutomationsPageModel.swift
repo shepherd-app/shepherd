@@ -60,6 +60,8 @@ struct LoopListColumns: Equatable {
     /// A Goal loop's Last ("Pick waits on you, 2h"); a Run loop shows its last run instead.
     var last: String?
     var lastTone: LoopTone = .normal
+    /// Where its threads run, under its name: the Mac's name, or "Auto" for a Goal loop placed across the Fleet.
+    var runsOn = ""
 }
 
 /// The selected Goal loop beside the Loops list (LoopsList's card): its metric and chart, its
@@ -288,7 +290,8 @@ struct AutomationsPageModel: Equatable {
                 model.detail?.banner = AutomationsPageBanner(state: .failed, title: "Run history is damaged", message: problem, canResume: false)
             }
         }
-        model.addLoops(loops, saved: saved, triggers: triggers, now: now)
+        model.addLoops(loops, saved: saved, triggers: triggers, hostNames: Dictionary(hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a }),
+                       now: now)
         return model
     }
 
@@ -297,11 +300,13 @@ struct AutomationsPageModel: Equatable {
     /// The Loops list: every row's Goal, Now, Trigger and Last
     /// columns, the selected Goal loop's card, and the day's digest.
     private mutating func addLoops(_ input: LoopsPageInput, saved: [AutomationKey: Automation],
-                                   triggers: [AutomationKey: AutomationTriggerStatus], now: Date) {
+                                   triggers: [AutomationKey: AutomationTriggerStatus], hostNames: [UUID: String], now: Date) {
         for index in rows.indices {
             let key = rows[index].key
             guard let automation = saved[key] else { continue }
             rows[index].loop = Self.loopColumns(automation, record: input.records[key], fallbackGlyph: rows[index].triggerGlyph, now: now)
+            let runsOn = Self.runsOn(automation.loop?.placement, host: rows[index].host, hostNames: hostNames)
+            rows[index].loop?.runsOn = runsOn
         }
         // Goals lead, as the list draws them.
         rows = goalRows + runRows
@@ -326,6 +331,16 @@ struct AutomationsPageModel: Equatable {
                                nowUnit: latest == nil ? nil : spec.metric?.unit, trigger: LoopWords.trigger(automation),
                                triggerGlyph: spec.onSlip ? SHGlyph.loops.symbolName : fallbackGlyph,
                                last: record == nil ? nil : last, lastTone: tone)
+    }
+
+    /// Where a loop's threads run, as the list says it: its host's name ("This Mac", "build-01"), the
+    /// Mac a Goal loop is placed on, or "Auto" when it goes wherever the Fleet has room.
+    static func runsOn(_ placement: LoopPlacement?, host: String, hostNames: [UUID: String]) -> String {
+        switch placement {
+        case .auto?: "Auto"
+        case .mac(let id)?: LoopWords.placement(.mac(hostID: id), hostName: hostNames[id])
+        case .thisMac?, nil: host
+        }
     }
 
     /// The chart's marks: each merged pull request where it merged (older cycles: where Reflect started).
@@ -481,14 +496,16 @@ struct AutomationsPageModel: Equatable {
 
     /// The table's Last run: the run's word with its time ("Finished, 6h ago").
     static func lastRun(_ row: AutomationListRow, runsKnown: Bool) -> SHRunOutcome? {
-        // Until the runs are read, a row without a run knows only whether it is on.
-        guard runsKnown || row.run != nil || row.offline else { return nil }
+        // Until the runs are read, a row without a run knows only whether it is on: an off one says "Off".
+        guard runsKnown || row.run != nil || row.offline || !row.enabled else { return nil }
         let clock: SHRowClock? = switch row.clock {
         case .elapsed(let since)?: .elapsed(since: since)
         case .ago(let at)?: .ago(at)
         case nil: nil
         }
-        return SHRunOutcome(row.status, state: state(row.tone), clock: clock)
+        // The Loops list shows an off loop with its switch and a muted row, so its Last column keeps how
+        // the last run went ("Asked you", "Stopped") rather than "Off · …"; without runs it says "Off".
+        return SHRunOutcome(row.lastStatus, state: state(row.tone), clock: clock)
     }
 
     /// A tone as the page colors it: stopped and off are quiet (a hollow dot).
