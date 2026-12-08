@@ -273,7 +273,15 @@
     the request adds `status`, `pause`, `resume`, `runEvent`, `dismissEvent`, `markRead`,
     `setAllPaused` and (local clients only) `setRunPullRequest`. The Mac shows a host's
     automations under its sidebar section; the iOS client in Automations. A host without the
-    capability shows them read-only
+    capability shows them read-only. With `loops.v1` a draft may carry `loop` (a Goal loop's
+    `LoopSpec`; nil keeps the host's, and saving a new or changed one fails `loops_off` while
+    Settings ▸ Experiments ▸ Loops is off), runs carry `cycleID` and `step`, and the request adds a
+    Goal loop's `cycles`, `cycle`, `journal`, `readings`, `readNow`, `digest`, `addNote`,
+    `pinEntry`, `deleteEntry` and `addSignal`, and the cycle controls `pick`, `explore`, `dismiss`,
+    `retryStep` and `stopCycle`, each control fenced by the cycle's `revision` (`stale_revision`,
+    `not_picking`). A client sends none of them to a host without it. `automationsChanged` may
+    name the automation and cycle that changed, and `automationNotify` a `kind` (pick, goal met or
+    slipped, PR opened, guardrail, digest; one a client doesn't know reads as none)
   - `forge` (`issuesAndPRs.v1`, `RemoteForgeRequest`, answered `forgeResult` or an error whose
     code is a `ForgeError.Code`): Issues & PRs through the host's own gh, the same answers the Mac
     gets from its host (`SessionServer.forge`). Reads: the repositories the host knows (its spaces' and
@@ -344,7 +352,7 @@
     repo's `.mcp.json`, and the slash commands with their switches (missing from an older host:
     the Mac's defaults). `experiments.designTool.v1` switches the Design tool; it is offered while
     the tool is off (it is not one of `designCapabilities`), and turning it on re-offers
-    `designs.v1` with `capabilitiesChanged`. The bundled extension list gains `designReferences`. `experiments.computerUse.v1` switches Computer use (`computerUseEnabled`, missing from an older host: off); running threads follow at their next start. `hostSettings.closeOnMerge.v1` adds Close threads
+    `designs.v1` with `capabilitiesChanged`. The bundled extension list gains `designReferences`. `experiments.computerUse.v1` switches Computer use (`computerUseEnabled`, missing from an older host: off); running threads follow at their next start. `experiments.loops.v1` switches Loops (`loopsEnabled`, missing from an older host: off). `hostSettings.closeOnMerge.v1` adds Close threads
     when their pull request merges (missing from an older host: off). `hostSettings.subThreads.v1`
     adds Threads can start threads and Where they work (`threadsStartThreads`, `subThreadPlace`;
     missing from an older host: off and the same checkout).

@@ -1044,6 +1044,8 @@ public final class SessionServer: @unchecked Sendable {
     private let agentRecovery: AgentRecoveryStore
     /// How each automation's runs went (support directory), for remote clients.
     let runLog: AutomationRunLog
+    /// Goal loops' cycles, journals, readings, inboxes and the digests (`<support>/loops`).
+    let loopStore: LoopStore
     /// Fires triggered automations (schedules, GitHub). `serveAutomations` installs its host.
     public let automationTriggers: AutomationTriggers
     /// The Changes pane's engine: scopes, diffs, the base picker, and each agent's turns with
@@ -1571,6 +1573,7 @@ public final class SessionServer: @unchecked Sendable {
         self.originStore = ThreadOriginStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true))
         self.agentRecovery = AgentRecoveryStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("agent-recovery", isDirectory: true))
         self.runLog = AutomationRunLog(url: stateURL.deletingLastPathComponent().appendingPathComponent("automation-runs.json"))
+        self.loopStore = LoopStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("loops", isDirectory: true))
         self.automationTriggers = AutomationTriggers(url: stateURL.deletingLastPathComponent().appendingPathComponent("automation-triggers.json"),
                                                      source: triggerSource ?? .gh())
         let instructions = InstructionsStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("instructions", isDirectory: true))
@@ -2378,7 +2381,10 @@ public final class SessionServer: @unchecked Sendable {
                     projects.migrateExistingProjectConfiguration(in: store.state)
                     projects.remember(store.state)
                 }
-                if !repair { runLog.reload() }
+                if !repair {
+                    runLog.reload()
+                    loopStore.reload()
+                }
                 return (repair, recovered)
             }
             if !repair { try finishStart(recovered: recovered) }
@@ -2893,6 +2899,7 @@ public final class SessionServer: @unchecked Sendable {
         // Where delivered messages came from is written off the queue; a relaunch reads it.
         originStore.flush()
         runLog.flush()
+        loopStore.flush()
     }
 
     private func releaseOwnershipOnQueue() {
@@ -3517,7 +3524,8 @@ public final class SessionServer: @unchecked Sendable {
         try requireStarted()
         guard localAcceptSource == nil else { throw SessionServerError.conflict("local listener already running") }
         // This Mac's app reads the run log again after each change (`automationsChanged`).
-        runLog.changed = { [weak self] in self?.sendToLocalApps(.automationsChanged) }
+        runLog.changed = { [weak self] in self?.sendToLocalApps(.automationsChanged()) }
+        loopStore.changed = { [weak self] id, cycleID in self?.sendToLocalApps(.automationsChanged(automationID: id, cycleID: cycleID)) }
         var addr = try Self.socketAddress(for: path)
         // Only the workspace's owner binds here, and this server holds the ownership lock: any
         // socket file left is a dead host's.
@@ -4799,7 +4807,10 @@ public final class SessionServer: @unchecked Sendable {
         } else if !exists {
             return fail("no_such_automation", "The automation no longer exists on the host.")
         }
-        let reads: Bool = switch request { case .runs, .status, .markRead, .setRunPullRequest: true; default: false }
+        let reads: Bool = switch request {
+        case .runs, .status, .markRead, .setRunPullRequest, .cycles, .cycle, .journal, .readings, .digest: true
+        default: false
+        }
         if !reads, store.state.automations.contains(where: { $0.id == automationID && $0.projectID != nil }) {
             return fail(Self.projectAutomationScopeError.code, Self.projectAutomationScopeError.description)
         }
@@ -4851,6 +4862,9 @@ public final class SessionServer: @unchecked Sendable {
             return answer { try await triggers.runPending(automation, eventID: eventID); return .ok }
         case .setAllPaused(let paused):
             return answer { try await triggers.setAllPaused(paused); return .ok }
+        case .cycles, .cycle, .pick, .explore, .dismiss, .retryStep, .stopCycle, .journal, .addNote, .pinEntry, .deleteEntry,
+             .readings, .readNow, .digest, .addSignal:
+            return remoteLoop(id: id, automationID: automationID, request: request, client: client)
         case .setEnabled(let enabled):
             routed = .update(automationID: automationID, name: nil, prompt: nil, cwd: nil, enabled: enabled)
         case .run:
@@ -4868,13 +4882,13 @@ public final class SessionServer: @unchecked Sendable {
             if case .create = request {
                 var automation = Automation(id: automationID, name: fields.name, prompt: fields.prompt, cwd: fields.cwd,
                                             enabled: draft.enabled)
-                if let settings = draft.settings {
+                if let settings = draft.appliedSettings {
                     do { try settings.apply(to: &automation) } catch { return fail("invalid_automation", error.message) }
                 }
                 routed = .create(automation: automation, start: false)
             } else {
                 routed = .update(automationID: automationID, name: fields.name, prompt: fields.prompt, cwd: fields.cwd,
-                                 enabled: draft.enabled, settings: draft.settings)
+                                 enabled: draft.enabled, settings: draft.appliedSettings)
             }
         }
         guard let handler = onAutomationRequest else {
@@ -4891,6 +4905,72 @@ public final class SessionServer: @unchecked Sendable {
                     }
                 }
             }
+        }
+    }
+
+    /// A Goal loop's cycles, journal, readings and digest (`RemoteProtocol.loopsCapability`), served
+    /// from `loopStore` on the queue. Cycle controls are fenced by the cycle's revision; the cycle
+    /// runtime that acts on them isn't here yet, so a control that passes the fence is refused.
+    private func remoteLoop(id: Int, automationID: AutomationID, request: RemoteAutomationRequest, client: ExtensionConnection) {
+        func fail(_ code: String, _ message: String) { send(.error(id: id, code: code, message: message), to: client) }
+        func reply(_ result: RemoteAutomationResult) { send(.automationResult(id: id, result: result), to: client) }
+        let loops = loopStore
+        do {
+            switch request {
+            case .cycles(let limit):
+                return reply(.cycles(Array(try loops.cycles(automationID).suffix(max(1, min(limit, LoopStore.cycleLimit))))))
+            case .cycle(let cycleID):
+                guard let cycle = try loops.cycle(automationID, cycleID: cycleID) else { return fail("no_such_cycle", "The cycle no longer exists on the host.") }
+                return reply(.cycle(cycle))
+            case .journal(let before, let limit, let kind):
+                return reply(.journal(loops.journal(automationID, before: before, limit: limit, kind: kind)))
+            case .readings(let since):
+                return reply(.readings(loops.readings(automationID, since: since)))
+            case .digest(let day):
+                let today = LoopStore.day(Date(), calendar: .current)
+                return reply(.digest(loops.digest(day: day) ?? LoopDigest(day: day ?? today, builtAt: 0)))
+            default: break
+            }
+            // The rest change a loop: only a Goal loop has one.
+            guard self.store.state.automations.first(where: { $0.id == automationID })?.loop != nil else {
+                return fail("not_a_loop", "Only a goal loop keeps cycles and a journal.")
+            }
+            switch request {
+            case .pick(let cycleID, let revision, _, _), .explore(let cycleID, let revision, _), .dismiss(let cycleID, let revision, _, _),
+                 .retryStep(let cycleID, let revision, _), .stopCycle(let cycleID, let revision):
+                guard let cycle = try loops.cycle(automationID, cycleID: cycleID) else { return fail("no_such_cycle", "The cycle no longer exists on the host.") }
+                guard cycle.revision == revision else {
+                    return fail(RemoteAutomationRequest.staleRevisionCode, "The cycle changed since you looked; read it again.")
+                }
+                if case .pick = request, cycle.phase != .picking {
+                    return fail(RemoteAutomationRequest.notPickingCode, "Cycle \(cycle.number) isn't waiting for a pick.")
+                }
+                return fail("unsupported", "This host can't run loop cycles yet.")
+            case .readNow:
+                return fail("unsupported", "This host can't read loop metrics yet.")
+            case .addNote(let text):
+                let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return fail("invalid_note", "A note needs some text.") }
+                loops.append(automationID, LoopJournalEntry(at: Date().timeIntervalSince1970, kind: .note,
+                                                            text: AutomationRunText.bounded(text, bytes: 4 * 1024)))
+                return reply(.ok)
+            case .pinEntry(let entryID, let pinned):
+                guard try loops.setPinned(automationID, entryID: entryID, pinned: pinned) else { return fail("no_such_entry", "The journal entry no longer exists.") }
+                return reply(.ok)
+            case .deleteEntry(let entryID):
+                guard try loops.deleteEntry(automationID, entryID: entryID) else { return fail("no_such_entry", "The journal entry no longer exists.") }
+                return reply(.ok)
+            case .addSignal(let name, let text):
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fail("invalid_signal", "A signal needs some text.") }
+                try loops.addSignal(automationID, name: name, text: text)
+                return reply(.ok)
+            default:
+                return fail("unsupported", "Not a loop request.")
+            }
+        } catch let damaged as LoopStore.Damaged {
+            fail(RemoteAutomationRequest.loopDamagedCode, damaged.description)
+        } catch {
+            fail("failed", "\(error)")
         }
     }
 
@@ -6007,7 +6087,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Tells this Mac's app showing the host's threads as its own that automations' triggers
     /// changed (`AutomationHosting.triggersChanged`). Any thread.
     func pushAutomationsChanged() {
-        queue.async { [self] in sendToLocalApps(.automationsChanged) }
+        queue.async { [self] in sendToLocalApps(.automationsChanged()) }
     }
 
     /// Server queue: tells this Mac's app showing the host's threads as its own that a Settings
@@ -9032,6 +9112,8 @@ public final class SessionServer: @unchecked Sendable {
                 throw SessionServerError.noSuchAutomation(automationID)
             }
             try self.mutateState { $0.automations.removeAll { $0.id == automationID } }
+            // A Goal loop's cycles, journal, readings and inbox go with it.
+            self.loopStore.remove(automationID)
         }
     }
 
@@ -9701,10 +9783,11 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Hands an automation's banner to this Mac's app showing the host's threads as its own;
     /// false (nothing sent) when no such app is connected. Main actor.
+    /// `kind` says what a loop's banner is about (nil: an ordinary automation banner).
     @MainActor
-    public func relayAutomationNotifyToLocalApp(title: String, body: String) -> Bool {
+    public func relayAutomationNotifyToLocalApp(title: String, body: String, kind: AutomationNotifyKind? = nil) -> Bool {
         guard localAppConnected else { return false }
-        queue.async { [self] in sendToLocalApps(.automationNotify(title: title, body: body)) }
+        queue.async { [self] in sendToLocalApps(.automationNotify(title: title, body: body, kind: kind)) }
         return true
     }
 

@@ -277,6 +277,20 @@ extension RemoteAutomationRequest {
         case .status, .pause, .resume, .runEvent, .dismissEvent, .markRead, .setAllPaused: true
         case .create(let draft), .update(let draft): draft.settings != nil
         case .setEnabled, .run, .stop, .runs, .delete, .setRunPullRequest: false
+        case .cycles, .cycle, .pick, .explore, .dismiss, .retryStep, .stopCycle, .journal, .addNote, .pinEntry, .deleteEntry,
+             .readings, .readNow, .digest, .addSignal: false
+        }
+    }
+
+    /// Only a host with `RemoteProtocol.loopsCapability` takes it: a Goal loop's requests, and a
+    /// draft that carries a loop definition (an older host would save the rest and drop the loop).
+    public var needsLoops: Bool {
+        switch self {
+        case .cycles, .cycle, .pick, .explore, .dismiss, .retryStep, .stopCycle, .journal, .addNote, .pinEntry, .deleteEntry,
+             .readings, .readNow, .digest, .addSignal: true
+        case .create(let draft), .update(let draft): draft.loop != nil || draft.settings?.loop != nil
+        case .setEnabled, .run, .stop, .runs, .delete, .status, .pause, .resume, .runEvent, .dismissEvent, .markRead,
+             .setAllPaused, .setRunPullRequest: false
         }
     }
 }

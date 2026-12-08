@@ -151,6 +151,10 @@ extension SessionServer {
     /// Trigger settings on a Project draft: a run there is a Project task, so it never goes to an
     /// existing thread, and its workspace is the Project's linked Space.
     static func applyDraftSettings(_ draft: RemoteAutomationDraft, to automation: inout Automation) throws {
+        // Project loops are Run loops in v1: a Goal loop's cycle would outlive the Project's pause.
+        if draft.loop != nil || draft.settings?.loop != nil {
+            throw LogicalProjectsError("project_scope", "Project loops are run loops for now: a goal loop can't belong to a Project.")
+        }
         guard let settings = draft.settings else { return }
         do { try settings.apply(to: &automation) } catch {
             throw LogicalProjectsError("invalid_automation", error.message)

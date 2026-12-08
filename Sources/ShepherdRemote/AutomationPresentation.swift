@@ -386,6 +386,20 @@ public struct AutomationsModel: Equatable, Sendable {
         case .setRunPullRequest: ("record the run's pull request", nil)
         case .setAllPaused(let paused): (paused ? "pause all triggers" : "resume all triggers",
                                          "triggers may have been \(paused ? "paused" : "resumed")")
+        case .cycles, .cycle: ("read the cycles", nil)
+        case .pick: ("send the pick", "the pick may have been taken")
+        case .explore: ("explore the suggestion", "the suggestion may be being explored")
+        case .dismiss: ("dismiss the suggestion", "the suggestion may have been dismissed")
+        case .retryStep: ("retry the step", "the step may have started again")
+        case .stopCycle: ("stop the cycle", "the cycle may have stopped")
+        case .journal: ("read the journal", nil)
+        case .addNote: ("add the note", "the note may have been added")
+        case .pinEntry(_, let pinned): (pinned ? "pin the entry" : "unpin the entry", "the entry may have been \(pinned ? "pinned" : "unpinned")")
+        case .deleteEntry: ("delete the entry", "the entry may have been deleted")
+        case .readings: ("read the metric", nil)
+        case .readNow: ("read the metric now", nil)
+        case .digest: ("read the digest", nil)
+        case .addSignal: ("add the signal", "the signal may have been added")
         }
         switch error {
         case RemoteHostClientError.rejected(_, let message):

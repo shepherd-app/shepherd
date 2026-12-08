@@ -400,6 +400,7 @@ struct SettingsWritePathTests {
             next(K.captureKeepVideo, \.captureKeepVideo),
             probe(K.captureMicrophone, \.captureMicrophone, to: "acme-microphone", show: { $0 ?? "nil" }),
             probe(K.captureLanguage, \.captureLanguage, to: "fr-FR", show: { $0 ?? "nil" }),
+            flip(K.loopsEnabled, \.loopsEnabled),
             probe(K.fleetWeights, \.fleetWeights, to: [FleetSendWeight.settingKey(hostID: hostID): .prefer], show: { encoded($0) }),
             flip(K.fleetThreadsCanSend, \.fleetThreadsCanSend),
             probe(K.fleetThreadCap, \.fleetThreadCap, to: 5),
@@ -427,7 +428,7 @@ struct SettingsWritePathTests {
                  .commitRemainingWork, .generatePRDescriptions, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod, .closeOnMerge,
                  .bundledExtension, .updatePiDaily, .updateExtensionsDaily, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap,
                  .fleetUncommitted, .fleetSnapshotExcludes, .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf,
-                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .subagentDefaults,
+                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .loopsEnabled, .subagentDefaults,
                  .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand: break
             }
         }
@@ -471,6 +472,7 @@ struct SettingsWritePathTests {
             ("threadsStartThreads", .threadsStartThreads(true)),
             ("subThreadPlace", .subThreadPlace(.worktree)),
             ("computerUseEnabled", .computerUseEnabled(true)),
+            ("loopsEnabled", .loopsEnabled(true)),
             ("subagentDefaults", .subagentDefaults(.init(concurrency: 8, model: "acme/child", thinking: .high, context: .fork))),
             ("subagentDefaults.aboveRange", .subagentDefaults(.init(concurrency: 99))),
             ("worktreeDeleteAction", .worktreeDeleteAction(.keepWorktree)),
