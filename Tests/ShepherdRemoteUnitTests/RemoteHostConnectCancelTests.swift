@@ -38,6 +38,10 @@ struct RemoteHostConnectCancelTests {
         var pair: [Int32] = [0, 0]
         guard socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0 else { return }
         let (clientEnd, hostEnd) = (pair[0], pair[1])
+        // As the real openers do: a write after the other end closed (the cancelled connect closes its end)
+        // returns EPIPE instead of killing the test process with SIGPIPE.
+        var one: Int32 = 1
+        for fd in pair { _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) }
         // The client reads its end from a dispatch source, as it does a real socket, and must never block on it.
         _ = fcntl(clientEnd, F_SETFL, fcntl(clientEnd, F_GETFL) | O_NONBLOCK)
         let client = RemoteHostClient { _, _ in clientEnd }
