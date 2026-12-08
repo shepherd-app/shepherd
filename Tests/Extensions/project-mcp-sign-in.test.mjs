@@ -14,6 +14,22 @@ const sdk = process.env.PI_PACKAGE_DIR
   : path.join(root, ".build/pi-engine/Resources/pi-engine/dist/bundle/index.js");
 const node = process.env.PI_PACKAGE_DIR ? process.execPath : path.join(root, ".build/pi-engine/Helpers/node");
 
+// pi refuses sign-in over plain http to anything but this machine; the bridge shows why instead of its generic line.
+test("project OAuth over plain http to another machine fails with the reason", { timeout: 30000 }, async (t) => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-project-oauth-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const proc = spawn(node, [path.join(root, "Extensions/shepherd-project-mcp-sign-in.mjs"), sdk, home], { env: { ...process.env, PI_CODING_AGENT_DIR: home }, stdio: ["pipe", "pipe", "inherit"] });
+  t.after(() => { if (proc.exitCode == null) proc.kill(); });
+  const events = [];
+  createInterface({ input: proc.stdout }).on("line", (line) => events.push(JSON.parse(line)));
+  const exited = new Promise((resolve) => proc.once("exit", resolve));
+  const config = { server: "issues", config: { url: "http://mcp.example.invalid/mcp" }, shared: false, directory: home, space: "/spaces/acme-web", command: "login" };
+  proc.stdin.write(JSON.stringify({ type: "answer", id: "config", value: JSON.stringify(config) }) + "\n");
+  assert.equal(await exited, 0);
+  assert.deepEqual(events.at(-1), { type: "failed", code: "other", reason: "mcp.example.invalid uses an insecure http:// address. Sign-in needs https://." });
+  assert.ok(!events.some((event) => event.type === "event" && event.event.type === "auth_url"), "no sign-in page");
+});
+
 for (const shared of [false, true]) test(`project OAuth uses host credentials without global config, shared=${shared}`, { timeout: 30000 }, async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-project-oauth-"));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));

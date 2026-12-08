@@ -112,7 +112,15 @@ initialization finishes so startup UI answers can get through; all other command
 initialization. MCP's OAuth store keys a server the global `mcp.json` doesn't name by the space in
 `SHEPHERD_MCP_SPACE` (a space's parent when it has one, the owning space for a worktree), so two spaces
 can sign the same server name and URL into different accounts; a space takes over its old unscoped
-sign-in. Its hash is recorded in the engine pin.
+sign-in. MCP OAuth (sign-in, code exchange and refresh, in pi-mcp's flow and its bundle twin) refuses a server
+on plain `http://`, or an authorization server advertising an `http://` authorization, token or registration
+endpoint, before it registers, opens a page or sends a token: "<host> uses an insecure http:// address. Sign-in
+needs https://." Loopback (`localhost`, `127.0.0.0/8`, `::1`) is exempt, and servers without sign-in still
+connect over http. `mcp-insecure-sign-in.test.mjs` covers it. pi-mcp's Streamable HTTP transport (and its bundle
+twin) likewise never attaches a credential (a sign-in saved before that refusal, or an `auth.provider` token) to a
+non-loopback `http://` server: the connection fails with the same words plus "Change the server's address to
+https://, or sign out of it.", which Settings ▸ MCP servers shows on the row and a tool call reports.
+`mcp-insecure-credentials.test.mjs` covers it. Its hash is recorded in the engine pin.
 The same patch adds message-free checkpoint recovery to the readable SDK, RPC and bundled SDK/CLI.
 `checkpoint-recovery.js` owns validation and append-only receipts; its declaration file describes
 that SDK contract. This is a Shepherd patch, not a claim that unpatched upstream Pi exposes recovery.

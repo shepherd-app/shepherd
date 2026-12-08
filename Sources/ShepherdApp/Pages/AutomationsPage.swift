@@ -412,13 +412,16 @@ struct LoopTableRowView: View, Equatable {
             Button { actions.select(key) } label: { Color.clear.contentShape(Rectangle()) }
                 .buttonStyle(.shRow(selected: row.selected, radius: M.rowRadius))
                 .simultaneousGesture(TapGesture(count: 2).onEnded { if loop?.isGoal == true { actions.openLoop(key) } })
-                .accessibilityLabel([row.name, row.enabled ? "on" : "off", loop.map { "runs on \($0.runsOn)" }, loop?.goal,
-                                     loop?.now.map { "now \($0) \(loop?.nowUnit ?? "")" },
+                .accessibilityLabel([row.name, row.enabled ? "on" : "off", row.unread > 0 ? "\(row.unread) unread" : nil, row.note,
+                                     loop.map { "runs on \($0.runsOn)" }, loop?.goal, loop?.now.map { "now \($0) \(loop?.nowUnit ?? "")" },
                                      loop?.trigger, loop?.last ?? row.lastRun?.text].compactMap { $0 }.joined(separator: ", "))
+                .help(row.note.map { [$0, loop?.runsOn].compactMap { $0 }.joined(separator: "\n") } ?? "")
                 .accessibilityAddTraits(row.selected ? .isSelected : [])
             SHTableColumns(LoopsListMetrics.columns, spacing: M.columnGap) {
                 Color.clear.frame(height: 1)
-                // Where it runs sits under the name, as the Automations table's Host column did: a Fleet runs as one unit.
+                // Under the name: what is wrong or waiting with its trigger ("Paused · gh isn't signed in"), as the
+                // Automations table's note did; otherwise where it runs, as its Host column did (a Fleet runs as one
+                // unit). One line keeps the row 44pt; the tooltip and VoiceOver give both.
                 VStack(alignment: .leading, spacing: SH.Space.xxs) {
                     HStack(spacing: SH.Space.s) {
                         Text(row.name)
@@ -427,7 +430,13 @@ struct LoopTableRowView: View, Equatable {
                             .lineLimit(1)
                         if row.unread > 0 { SHCountBadge(row.unread) }
                     }
-                    if let runsOn = loop?.runsOn, !runsOn.isEmpty {
+                    if let note = row.note {
+                        Text(note)
+                            .font(.sh(.caption))
+                            .foregroundStyle(row.noteState?.textColor ?? sh.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else if let runsOn = loop?.runsOn, !runsOn.isEmpty {
                         Text(runsOn)
                             .font(.sh(.caption))
                             .foregroundStyle(sh.textTertiary)
@@ -550,6 +559,33 @@ struct LoopListCard: View, Equatable {
                         SHBanner(.failed, title: "Part of this loop can't be read", message: problem) { EmptyView() }
                             .padding(.top, M.labelTop)
                     }
+                    // Why its trigger stopped and what waits, as the Automations detail showed them.
+                    if let banner = card.banner {
+                        SHBanner(banner.state, title: banner.title, message: banner.message) {
+                            if banner.canResume {
+                                Button("Resume") { actions.resume(key) }
+                                    .buttonStyle(.sh(.secondary, size: .s))
+                                    .disabled(!card.canEdit)
+                            } else if banner.resumesAll {
+                                Button("Resume all") { actions.setAllPaused(key.host, false) }
+                                    .buttonStyle(.sh(.secondary, size: .s))
+                                    .disabled(!card.canEdit)
+                            }
+                        }
+                        .padding(.top, M.labelTop)
+                    }
+                    if !card.pending.isEmpty {
+                        VStack(alignment: .leading, spacing: SH.Space.m) {
+                            Text("Waiting · \(card.pending.count)").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(card.pending) { event in
+                                SHAutomationPendingEvent(event.title, waited: event.waited, enabled: card.canRun,
+                                                         run: { actions.runEvent(key, event.id) },
+                                                         dismiss: { actions.dismissEvent(key, event.id) })
+                            }
+                        }
+                        .padding(.top, M.labelTop)
+                    }
                     if card.target != nil { metric }
                     if let title = card.cycleTitle {
                         Text(title)
@@ -638,7 +674,8 @@ struct LoopListCard: View, Equatable {
             .buttonStyle(.shLink(color: Color.sh.textPrimary, font: .sh(.ui, weight: card.canPick ? .regular : .medium)))
             .disabled(!card.canRun)
             .help("Starts a cycle now, outside its triggers")
-            if let paused = card.paused {
+            // A paused trigger's banner holds Resume.
+            if let paused = card.paused, !(paused && card.banner?.canResume == true) {
                 Button(paused ? "Resume" : "Pause") { paused ? actions.resume(key) : actions.pause(key) }
                     .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
                     .disabled(!card.canEdit)

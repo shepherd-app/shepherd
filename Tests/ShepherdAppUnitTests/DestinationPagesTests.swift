@@ -135,6 +135,42 @@ struct AutomationsPageTests {
                            "Nightly": "build-01", "CI health": "build-01"])
     }
 
+    /// A Goal loop on a host that went offline says so in Last, as the Automations table did, rather
+    /// than the cycle it read before the host went away.
+    @Test func anOfflineHostsGoalLoopSaysHostOffline() {
+        let loop = Automation(name: "Latency", prompt: "p", cwd: "/tmp", loop: LoopSpec(goal: "p95 under 300 ms"))
+        let key = AutomationKey(host: remoteID, automation: loop.id)
+        let record = LoopRecord(cycles: [LoopCycle(number: 4, startedAt: night, phase: .building)])
+        func row(connected: Bool) -> AutomationsPageRow? {
+            AutomationsPageModel.make(hosts: [host(remoteID, "build-01", automations: [loop], connected: connected)], runs: [:],
+                                      selection: nil, filter: "", loops: LoopsPageInput(records: [key: record]),
+                                      now: Date(timeIntervalSince1970: night + 3600), timeZone: utc, locale: locale).rows.first
+        }
+        #expect(row(connected: true)?.loop?.last == "Building, cycle 4")
+        let offline = row(connected: false)
+        #expect(offline?.loop?.last == nil)
+        #expect(offline?.lastRun == SHRunOutcome("Host offline"))
+        #expect(offline?.loop?.runsOn == "build-01")
+    }
+
+    /// A Goal loop's card stands in for the Automations detail, so it keeps the detail's word on the
+    /// trigger: why it paused, with Resume, and the events waiting for a free slot.
+    @Test func aGoalLoopsCardSaysWhyItsTriggerPausedAndWhatWaits() {
+        let loop = Automation(name: "Latency", prompt: "p", cwd: "/tmp", enabled: true, loop: LoopSpec(goal: "p95 under 300 ms"))
+        let key = AutomationKey(host: PageHost.localID, automation: loop.id)
+        let reason = "Its metric failed 3 readings in a row: exit status 1. Fix it, then resume."
+        let event = AutomationEvent(id: "signal:1", title: "p95 alert", occurredAt: night)
+        let model = AutomationsPageModel.make(hosts: [host(PageHost.localID, PageHost.localName, automations: [loop])], runs: [key: []],
+                                              selection: key, filter: "",
+                                              triggers: [key: AutomationTriggerStatus(state: .paused, reason: reason, pending: [event])],
+                                              now: Date(timeIntervalSince1970: night + 3600), timeZone: utc, locale: locale)
+        #expect(model.detail == nil, "the card stands in for the detail")
+        #expect(model.rows.first?.note == "Paused · " + reason)
+        #expect(model.loopCard?.banner == AutomationsPageBanner(state: .failed, title: "Paused", message: reason, canResume: true))
+        #expect(model.loopCard?.pending.map(\.title) == ["p95 alert"])
+        #expect(model.loopCard?.paused == true)
+    }
+
     /// An offline host's automations and an older host's are read-only; a change on its way
     /// holds that one row's controls.
     @Test func whatCanBeChangedFollowsTheHost() {
