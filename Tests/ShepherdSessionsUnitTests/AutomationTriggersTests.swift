@@ -25,6 +25,15 @@ struct AutomationTriggersTests {
         var origin: String? = "acme/app"
         /// Why the host holds runs; a start then fails as the real host's does.
         var hold: String?
+        // Goal loops: the metric's next value (or failure), and what the loop host was given.
+        var metric: Result<Double, AutomationTriggers.SourceError> = .success(0)
+        var metricReads = 0
+        var readings: [LoopReading] = []
+        var heard: [LoopReading] = []
+        var journal: [LoopJournalEntry] = []
+        var loopNotes: [String] = []
+        var cycles: [LoopCycle] = []
+        var digests: [LoopDigest] = []
 
         func with<T>(_ body: (World) throws -> T) rethrows -> T { try lock.withLock { try body(self) } }
         func advance(_ seconds: TimeInterval) { with { $0.now = $0.now.addingTimeInterval(seconds) } }
@@ -32,7 +41,7 @@ struct AutomationTriggersTests {
 
     static func engine(_ world: World, url: URL = FileManager.default.temporaryDirectory
         .appendingPathComponent("triggers-\(UUID().uuidString).json")) async -> AutomationTriggers {
-        let source = AutomationTriggers.Source(
+        var source = AutomationTriggers.Source(
             activity: { _ in
                 try world.with { w in
                     w.reads += 1
@@ -41,10 +50,17 @@ struct AutomationTriggersTests {
                 }
             },
             originRepo: { _ in world.with { $0.origin } })
+        source.readMetric = { _, _ throws(AutomationTriggers.SourceError) in
+            let next = world.with { w in
+                w.metricReads += 1
+                return w.metric
+            }
+            return try next.get()
+        }
         var utc = Calendar(identifier: .gregorian)
         utc.timeZone = TimeZone(identifier: "UTC")!
         let engine = AutomationTriggers(url: url, source: source, clock: { world.with { $0.now } }, calendar: utc)
-        await engine.install(AutomationTriggers.Host(
+        var host = AutomationTriggers.Host(
             automations: { world.with { $0.automations } },
             liveRuns: { id in world.with { $0.live[id] ?? [] } },
             threadState: { _ in world.with { $0.thread } },
@@ -61,7 +77,17 @@ struct AutomationTriggersTests {
             },
             recordFailure: { _, event, message in world.with { $0.failures.append("\(event?.id ?? "-"): \(message)") } },
             notify: { title, _ in world.with { $0.notes.append(title) } },
-            holdReason: { _ in world.with { $0.hold } }))
+            holdReason: { _ in world.with { $0.hold } })
+        host.loopReading = { _, reading in world.with { $0.heard.append(reading) } }
+        await engine.install(host)
+        await engine.installLoops(AutomationTriggers.LoopHost(
+            record: { _, reading, entries in world.with { $0.readings.append(reading); $0.journal += entries } },
+            cycles: { _ in world.with { $0.cycles } },
+            history: { _, since in
+                world.with { w in LoopHistory(journal: w.journal.filter { $0.at >= since }, readings: w.readings.filter { $0.at >= since }, cycles: w.cycles) }
+            },
+            saveDigest: { digest in world.with { $0.digests.append(digest) } },
+            notify: { _, title, _, kind in world.with { $0.loopNotes.append("\(kind.rawValue): \(title)") } }))
         return engine
     }
 
@@ -667,5 +693,209 @@ struct AutomationTriggersTests {
         engine = await Self.engine(world, url: url)
         await engine.tick()
         #expect(world.started.flatMap { $0.map { $0.number } } == [2])
+    }
+
+    // MARK: Goal loops
+
+    static func goal(target: Double = 300, interval: Int = 3600, source: LoopMetricSpec.Source = .command("scripts/bench --p95"),
+                     onSlip: Bool = true, continues: Bool = false, cap: Int = 6) -> Automation {
+        var automation = Automation(id: AutomationID(rawValue: "6F1B3C2A-8D4E-4F51-9A0B-2C7D5E8F1A33"), name: "Checkout latency",
+                                    prompt: "make checkout fast", cwd: "/tmp", trigger: .manual)
+        var budget = LoopBudget.default
+        budget.cyclesPerDay = cap
+        automation.loop = LoopSpec(goal: "p95 under 300 ms",
+                                   metric: LoopMetricSpec(source: source, unit: "ms", target: target, intervalSeconds: interval),
+                                   budget: budget, onSlip: onSlip, continues: continues)
+        return automation
+    }
+
+    /// Reads the next value an hour later, with no run still going.
+    static func reading(_ value: Double, _ world: World, _ engine: AutomationTriggers, after seconds: TimeInterval = 3600) async {
+        world.with {
+            $0.metric = .success(value)
+            $0.live = [:]
+        }
+        world.advance(seconds)
+        await engine.tick()
+    }
+
+    static func titles(_ world: World) -> [String] { world.with { $0.started.flatMap { $0.map(\.title) } } }
+    /// The loop's banners, without the daily digest.
+    static func loopNotes(_ world: World) -> [String] { world.with { $0.loopNotes.filter { !$0.hasPrefix("digest") } } }
+
+    @Test func aSlipFiresOneCycleAndNotAgainWhileItStaysSlipped() async {
+        let world = World()
+        world.automations = [Self.goal()]
+        world.metric = .success(290)
+        let engine = await Self.engine(world)
+        await engine.tick()
+        #expect(Self.titles(world).isEmpty)
+
+        await Self.reading(320, world, engine) // 6.7% past the target
+        #expect(Self.titles(world) == ["Metric slipped: 320 ms, target 300 ms"])
+        #expect(Self.loopNotes(world).last == "goalSlipped: Checkout latency slipped")
+        await Self.reading(330, world, engine)
+        #expect(Self.titles(world).count == 1)
+        await Self.reading(310, world, engine) // within 5% of the target: no slip
+        #expect(Self.titles(world).count == 1)
+        await Self.reading(340, world, engine) // past it again: a new slip
+        #expect(Self.titles(world) == ["Metric slipped: 320 ms, target 300 ms", "Metric slipped: 340 ms, target 300 ms"])
+
+        let values = world.with { $0.readings.map(\.value) }
+        #expect(values == [290, 320, 330, 310, 340])
+        #expect(world.with { $0.heard == $0.readings })
+        #expect(world.with { $0.journal.map(\.kind) } == [.goalMet, .goalSlipped, .goalSlipped])
+    }
+
+    @Test func meetingTheTargetSetsMetAndNotifiesOnce() async {
+        let world = World()
+        world.automations = [Self.goal()]
+        world.metric = .success(412)
+        let engine = await Self.engine(world)
+        await engine.tick()
+        // A new loop short of its target starts its first cycle, with no "slipped" banner.
+        #expect(Self.titles(world) == ["Metric slipped: 412 ms, target 300 ms"])
+        #expect(Self.loopNotes(world).isEmpty)
+        #expect(world.with { $0.journal.map(\.text) } == ["Started at 412 ms, target 300 ms"])
+
+        await Self.reading(288, world, engine)
+        await Self.reading(280, world, engine)
+        #expect(Self.loopNotes(world) == ["goalMet: Checkout latency met its goal"])
+        #expect(world.with { $0.journal.filter { $0.kind == .goalMet }.map(\.text) } == ["Goal met: 288 ms, target 300 ms"])
+        #expect(Self.titles(world).count == 1)
+    }
+
+    @Test func threeFailedReadingsInARowPauseTheLoop() async throws {
+        let world = World()
+        let automation = Self.goal()
+        world.automations = [automation]
+        world.metric = .failure(AutomationTriggers.SourceError("The metric took longer than 120 seconds to read.", permanent: false))
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(3600)
+        await engine.tick()
+        #expect(await engine.status(of: automation).state == .active)
+        world.advance(3600)
+        await engine.tick()
+
+        let status = await engine.status(of: automation)
+        #expect(status.state == .paused)
+        #expect(status.reason == "Its metric failed 3 readings in a row: The metric took longer than 120 seconds to read.. Fix it, then resume.")
+        #expect(Self.loopNotes(world) == ["guardrail: Checkout latency paused"])
+        // Each failure is a gap in the readings.
+        #expect(world.with { $0.readings.map(\.value) } == [nil, nil, nil])
+        world.advance(3600)
+        await engine.tick()
+        #expect(world.with { $0.metricReads } == 3)
+
+        try await engine.resume(automation.id)
+        await Self.reading(290, world, engine, after: 60)
+        #expect(world.with { $0.metricReads } == 4)
+        #expect(await engine.status(of: automation).state == .active)
+    }
+
+    @Test func readingsKeepTheMetricsIntervalAndDontCatchUp() async {
+        let world = World()
+        world.automations = [Self.goal(interval: 600)]
+        world.metric = .success(290)
+        let engine = await Self.engine(world)
+        await engine.tick()
+        world.advance(300)
+        await engine.tick()
+        #expect(world.with { $0.metricReads } == 1)
+        world.advance(300)
+        await engine.tick()
+        #expect(world.with { $0.metricReads } == 2)
+        // The Mac slept through many readings: one now, the next an interval later.
+        world.advance(5 * 3600)
+        await engine.tick()
+        world.advance(60)
+        await engine.tick()
+        #expect(world.with { $0.metricReads } == 3)
+        world.advance(600)
+        await engine.tick()
+        #expect(world.with { $0.metricReads } == 4)
+    }
+
+    @Test func continueStartsTheNextCycleWhenOneEndsUpToTheDailyCap() async {
+        let world = World()
+        world.automations = [Self.goal(onSlip: false, continues: true, cap: 3)]
+        world.metric = .success(412)
+        let engine = await Self.engine(world)
+        await engine.tick()
+        let start = world.with { $0.now.timeIntervalSince1970 }
+        // A cycle that found nothing to do doesn't continue.
+        world.with { $0.cycles = [LoopCycle(number: 1, startedAt: start, endedAt: start + 30, phase: .nothingToDo)] }
+        await Self.reading(412, world, engine, after: 60)
+        #expect(Self.titles(world).isEmpty)
+
+        world.with { $0.cycles.append(LoopCycle(number: 2, startedAt: start + 60, endedAt: start + 90, phase: .done)) }
+        await Self.reading(412, world, engine, after: 60)
+        #expect(Self.titles(world) == ["Continues after cycle 2"])
+        await Self.reading(412, world, engine, after: 60)
+        #expect(Self.titles(world).count == 1)
+
+        // Three started today with a cap of three: it stops, and says so once.
+        world.with { $0.cycles.append(LoopCycle(number: 3, startedAt: start + 200, endedAt: start + 230, phase: .done)) }
+        await Self.reading(412, world, engine, after: 60)
+        #expect(Self.titles(world).count == 1)
+        #expect(Self.loopNotes(world) == ["guardrail: Checkout latency stopped continuing"])
+        world.with { $0.cycles.append(LoopCycle(number: 4, startedAt: start + 300, endedAt: start + 330, phase: .done)) }
+        await Self.reading(412, world, engine, after: 60)
+        #expect(Self.titles(world).count == 1)
+        #expect(Self.loopNotes(world).count == 1)
+    }
+
+    @Test func readNowBeforeASuggestReusesAFreshReadingAndBeforeReflectSetsTheBaseline() async throws {
+        let world = World()
+        let automation = Self.goal()
+        world.automations = [automation]
+        world.metric = .success(290)
+        let engine = await Self.engine(world)
+        let first = try await engine.readNow(automation, before: .suggest)
+        #expect(first?.value == 290)
+        world.advance(30)
+        #expect(try await engine.readNow(automation, before: .suggest) == first)
+        #expect(world.with { $0.metricReads } == 1)
+        #expect(world.with { $0.journal.map(\.text) } == ["290 ms before Suggest", "Goal met: 290 ms, target 300 ms"])
+
+        world.advance(120)
+        world.metric = .success(270)
+        #expect(try await engine.readNow(automation, before: .reflect)?.value == 270)
+        // 310 is within 5% of the target, but 15% worse than after the last change: a slip.
+        await Self.reading(310, world, engine)
+        #expect(Self.titles(world) == ["Metric slipped: 310 ms, target 300 ms"])
+    }
+
+    @Test func aValueAStepThreadReadCountsLikeAReading() async throws {
+        let world = World()
+        let automation = Self.goal(source: .agent(description: "p95 from the analytics MCP server"))
+        world.automations = [automation]
+        let engine = await Self.engine(world)
+        await engine.tick()
+        #expect(world.with { $0.metricReads } == 0)
+        #expect(try await engine.readNow(automation) == nil)
+
+        try await engine.recordReading(automation, value: 280, before: .reflect)
+        #expect(world.with { $0.readings.map(\.value) } == [280])
+        #expect(world.with { $0.heard.count } == 1)
+        #expect(Self.loopNotes(world) == ["goalMet: Checkout latency met its goal"])
+    }
+
+    @Test func theDigestIsBuiltAtNineOnceADayWhenSomethingChanged() async {
+        let world = World() // 08:00 UTC
+        world.automations = [Self.goal()]
+        world.metric = .success(412)
+        let engine = await Self.engine(world)
+        await engine.tick()
+        #expect(world.with { $0.digests.isEmpty })
+
+        await Self.reading(400, world, engine) // 09:00
+        let digests = world.with { $0.digests }
+        #expect(digests.map(\.day) == ["2027-01-15"])
+        #expect(digests.first?.items.map(\.line) == ["Checkout latency: 412 → 400 ms"])
+        #expect(world.with { $0.loopNotes.filter { $0.hasPrefix("digest") } } == ["digest: Today's digest"])
+        await Self.reading(390, world, engine)
+        #expect(world.with { $0.digests.count } == 1)
     }
 }
