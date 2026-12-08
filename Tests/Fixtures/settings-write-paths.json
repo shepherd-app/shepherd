@@ -1705,6 +1705,14 @@
     {
       "fields": {
         "accepted": "yes",
+        "unit": "setting:host.designToolEnabled",
+        "value": "true"
+      },
+      "step": "sync.host.designToolEnabled"
+    },
+    {
+      "fields": {
+        "accepted": "yes",
         "reply.settings.fleetWeights": "{\"fleet.weight.00000000-0000-4000-8000-0000000000A1\":\"prefer\",\"fleet.weight.00000000-0000-4000-8000-0000000000B2\":\"lessOften\"}",
         "stored.shepherd.fleet.weights": "{\"fleet.weight.00000000-0000-4000-8000-0000000000A1\":\"prefer\",\"fleet.weight.00000000-0000-4000-8000-0000000000B2\":\"lessOften\"}",
         "unit": "setting:fleet.weight.00000000-0000-4000-8000-0000000000B2",

@@ -7,6 +7,7 @@ extension SidePanePreviewTests {
         case gxSidePane
         case gxSidePaneTabs
         case gxSubagentInspectorInTheWindow
+        case sideChatTab
     }
 
     @Test(arguments: Surface.allCases)
@@ -16,6 +17,7 @@ extension SidePanePreviewTests {
         case .gxSidePane: try await gxSidePane()
         case .gxSidePaneTabs: try await gxSidePaneTabs()
         case .gxSubagentInspectorInTheWindow: try await gxSubagentInspectorInTheWindow()
+        case .sideChatTab: try await sideChatTab()
         }
     }
 }

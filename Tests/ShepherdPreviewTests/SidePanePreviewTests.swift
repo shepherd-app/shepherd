@@ -76,7 +76,7 @@ struct SidePanePreviewTests {
 
     /// `/btw why retry there?` while the thread works: the pane opens on Side chat, last in the strip, with its read-only head
     /// and End over the side chat's own thread (the fork's turns, then the question and its answer) and composer.
-    @Test func sideChatTab() async throws {
+    func sideChatTab() async throws {
         let fixture = ThreadFixture(Threads.running)
         var side = Threads.idle
         side.messages += [
