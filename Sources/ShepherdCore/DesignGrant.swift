@@ -27,12 +27,16 @@ public struct DesignGrant: Codable, Hashable, Sendable {
     /// `design-refs/<agent>/<payload>/`. Nil for a grant from before copies were kept, which
     /// answers nothing and goes at startup.
     public var payload: UUID?
+    /// The Mac of the fleet whose design it is, when the copy came from another Mac (`FleetDesignRequest.referenceCopy`); nil for
+    /// this Mac's own. Design ids are unique across Macs, so a grant is still found by its design's id.
+    public var fleetHost: UUID?
 
     /// An agent keeps at most this many; the oldest go first.
     public static let maxPerAgent = 100
 
     public init(designID: DesignID, board: String?, element: String? = nil, label: String? = nil, revision: UInt64,
-                boardSHA: String? = nil, grantedAt: Double, payload: UUID? = nil, page: String? = nil) {
+                boardSHA: String? = nil, grantedAt: Double, payload: UUID? = nil, page: String? = nil, fleetHost: UUID? = nil) {
+        self.fleetHost = fleetHost
         self.designID = designID
         self.board = board
         self.page = page

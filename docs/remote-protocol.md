@@ -498,6 +498,24 @@
     `designGitChanged` and its import's `designImportProgress` pushes. A host that cannot read
     a design's saved thread notes refuses note reads and writes (`thread_notes_unavailable`).
     The design index still loads, with an optional `threadNotesWarning` in its snapshot.
+    A host that serves designs also takes a thread send whose references name a design on
+    another Mac of its fleet (`design.references.fleet.v1`): it copies the piece from that Mac
+    (below) and keeps it as its own copy, with the grant's `fleetHost` naming that Mac.
+  - `fleetDesign` (`fleet.designs.v1`, members only, over the connection either Mac opened: a
+    Mac lists it in its link's `hello` and serves it from `fleetPeerCall` too): another Mac of
+    the fleet reads this one's designs for its own agents (`FleetDesignRequest`). `list` (its
+    designs and systems), `read` (a canvas, or one board's source), `systems` and `system` (as
+    `system_read`), `pin` (a composer's piece), and a sent piece's copy (`referenceCopy`, drawn
+    by this Mac's app and kept until `referenceDone`, its files read in pieces with
+    `referenceFile`). Designs stay on the Mac that made them; nothing syncs and nothing is
+    written. An ordinary thread's `design_list` names every other Mac's designs and why a Mac's
+    are missing (`ExtensionReply.designList`'s `elsewhere`), and `design_read` and
+    `system_read` of a design this Mac doesn't hold ask the Mac that does; writes to it are
+    refused. A Composer's pasted `local` reference to a design this host doesn't hold is pinned
+    by the Mac that does (`pin`), and its send copies it from there. A Mac without the capability
+    (an older Shepherd) is never sent the request: the agent reads "Update Shepherd on that Mac",
+    at once. The Design tool switch syncs across the fleet (`setting:host.designToolEnabled`), so
+    every Mac's threads have the design tools.
     Answered by the server itself; boards render on the client
   - `tunnel` (`browser.tunnel.v1`, offered while the host can serve it, and only to a client that
     lists it in `hello`): a thread's Browser page on a viewing Mac reaches the host's dev server.

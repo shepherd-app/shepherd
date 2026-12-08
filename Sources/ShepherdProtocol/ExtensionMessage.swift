@@ -174,6 +174,16 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
 
     /// Existing canvases available to the calling thread. Answered with `designList`.
     case designList(id: Int, agentID: AgentID)
+    /// An ordinary thread's `design_create`: a new design named `name`, drawn in the design system
+    /// `systemNamespace` when one is given, with no agent of its own yet. Answered with `design`.
+    case designCreate(id: Int, agentID: AgentID, name: String, systemNamespace: String?)
+    /// An ordinary thread's `design_list`: every design system this host keeps, none installed
+    /// (`ExtensionReply.designSystems`).
+    case designSystemList(id: Int, agentID: AgentID)
+    /// An ordinary thread's `system_create`: a design system written as `designSystemWrite` writes
+    /// one, read from the thread's space and kept as that space's, owned by no design. `install` is
+    /// ignored. Answered with `designSystemWritten`.
+    case designSystemCreate(id: Int, agentID: AgentID, system: DesignSystemWrite)
 
     /// The design extension's `design_read`: the design's index, revision and board hashes
     /// (`ExtensionReply.design`), or with `path` one board's source (`designBoard`). Only the
@@ -304,6 +314,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case designList, designRead, designWriteBoard, designEditBoard, designUpdateIndex, designComments, designCommentReply
         case designEditBoards, designSearch, designCheckpoint, designRender, designExport, designExtract
         case designSystemRead, designSystemWrite, designProposeComments
+        case designCreate, designSystemList, designSystemCreate
         case designGet, designNote, designPropose
         case helloBrowser, browser
         case registerProject, refreshProjects, addChildProject, editProject, deleteProject, projectRuntime, projectPublish, projectContext
@@ -580,6 +591,21 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             )
         case .designList:
             self = .designList(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
+        case .designCreate:
+            self = .designCreate(
+                id: try c.decode(Int.self, forKey: .id),
+                agentID: try c.decode(AgentID.self, forKey: .agentID),
+                name: try c.decode(String.self, forKey: .name),
+                systemNamespace: try c.decodeIfPresent(String.self, forKey: .namespace)
+            )
+        case .designSystemList:
+            self = .designSystemList(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
+        case .designSystemCreate:
+            self = .designSystemCreate(
+                id: try c.decode(Int.self, forKey: .id),
+                agentID: try c.decode(AgentID.self, forKey: .agentID),
+                system: try c.decode(DesignSystemWrite.self, forKey: .system)
+            )
         case .designRead:
             self = .designRead(
                 id: try c.decode(Int.self, forKey: .id),
@@ -1025,6 +1051,21 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.designList, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
+        case .designCreate(let id, let agentID, let name, let systemNamespace):
+            try c.encode(Kind.designCreate, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(name, forKey: .name)
+            try c.encodeIfPresent(systemNamespace, forKey: .namespace)
+        case .designSystemList(let id, let agentID):
+            try c.encode(Kind.designSystemList, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+        case .designSystemCreate(let id, let agentID, let system):
+            try c.encode(Kind.designSystemCreate, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            try c.encode(system, forKey: .system)
         case .designRead(let id, let agentID, let designID, let path):
             try c.encode(Kind.designRead, forKey: .type)
             try c.encode(id, forKey: .id)
@@ -1551,7 +1592,9 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
 
     /// A `designRead` without a path: the design's index, revision and board hashes.
     case design(id: Int, snapshot: DesignSnapshot)
-    case designList(id: Int, designs: [Design])
+    /// This Mac's designs, and for an ordinary thread those the fleet's other Macs hold (`elsewhere`, read from them
+    /// as the agent asks: `fleet.designs.v1`); nil for a design's agent or a Mac with no fleet.
+    case designList(id: Int, designs: [Design], elsewhere: FleetDesignsListing?)
     /// A `designRead` with a path: that board's source.
     case designBoard(id: Int, board: DesignBoardSource)
     /// What a `designWriteBoard` or `designUpdateIndex` left behind.
@@ -1601,7 +1644,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case type, id, code, message, panes, pane, paneID, lines, automations, agents, text, delivery
         case runID, action, mode, scope, deadline, sweepChildren
         case outcome
-        case snapshot, board, replaced, path, designs
+        case snapshot, board, replaced, path, designs, elsewhere
         case comments, comment
         case listing, system
         case proposals
@@ -1727,7 +1770,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
                 outcome: try c.decode(SuggestionOutcome.self, forKey: .outcome)
             )
         case .designList:
-            self = .designList(id: try c.decode(Int.self, forKey: .id), designs: try c.decode([Design].self, forKey: .designs))
+            self = .designList(id: try c.decode(Int.self, forKey: .id), designs: try c.decode([Design].self, forKey: .designs),
+                               elsewhere: try c.decodeIfPresent(FleetDesignsListing.self, forKey: .elsewhere))
         case .design:
             self = .design(
                 id: try c.decode(Int.self, forKey: .id),
@@ -1945,10 +1989,11 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             try c.encode(Kind.suggestion, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(outcome, forKey: .outcome)
-        case .designList(let id, let designs):
+        case .designList(let id, let designs, let elsewhere):
             try c.encode(Kind.designList, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(designs, forKey: .designs)
+            try c.encodeIfPresent(elsewhere, forKey: .elsewhere)
         case .design(let id, let snapshot):
             try c.encode(Kind.design, forKey: .type)
             try c.encode(id, forKey: .id)

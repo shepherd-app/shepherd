@@ -491,7 +491,7 @@ struct SettingsWritePathTests {
             "textGenerationModel": "\"acme/text-c\"", "visionModel": "\"acme/vision-c\"", "compactAtPercent": "60",
             "queueDelivery": "\"all\"", "worktreeBase": "\"fresh\"", "fetchBeforeCreating": "true", "generatePRDescriptions": "true",
             "closeOnMerge": "false", "worktreeDeleteAction": "\"removeWorktree\"", "fleetThreadsCanSend": "false", "fleetThreadCap": "7",
-            "fleetAutoDispatch": "false", "fleetBatteryCountsHalf": "true", "fleetUncommitted": "\"sendThem\"",
+            "fleetAutoDispatch": "false", "fleetBatteryCountsHalf": "true", "fleetUncommitted": "\"sendThem\"", "designToolEnabled": "true",
         ]
         precondition(Set(hostValues.keys) == Set(FleetHostSetting.allCases.map(\.rawValue)), "a synced host setting has no sample value")
         let weight = FleetWeightSetting.unit(hostID: hostID)

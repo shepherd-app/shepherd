@@ -127,6 +127,8 @@ public struct MessageSpec: Hashable, Sendable {
         .hooks: MessageSpec(.authenticated),
         .apps: MessageSpec(.authenticated),
         .design: MessageSpec(.authenticated),
+        .fleetDesign: MessageSpec(.fleetPeer(refusal: "Only a Mac in the fleet reads its designs this way."),
+                                  requires: .offered(.fleetDesigns, "Update Shepherd on this Mac to read its designs from another.")),
         .tunnel: MessageSpec(.authenticated),
         .browserClaim: MessageSpec(.authenticated),
         .browserRelease: MessageSpec(.authenticated),

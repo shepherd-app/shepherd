@@ -55,7 +55,7 @@ public enum DesignSystemError: Error, Hashable, Sendable, CustomStringConvertibl
         case .invalidNamespace(let name): return "\"\(name.prefix(80))\" can't name a design system: [a-z0-9][a-z0-9_-]{0,63}"
         case .noSuchSystem(let name): return "no design system \(name)"
         case .readOnly(let name): return "\(name) is built into Shepherd: install it, but never write or sync it"
-        case .notYours(let name): return "\(name) was built by another design's agent; write a system of your own under another namespace"
+        case .notYours(let name): return "\(name) was built by another design's agent or another space's thread; write a system of your own under another namespace"
         case .invalidTokens(let problems): return "tokens.json: " + problems.prefix(12).joined(separator: "; ")
         case .noTokens(let name): return "\(name) needs its tokens.json"
         case .invalidFile(let path): return "\"\(path.prefix(120))\" can't be a file of a design system: a relative path of json, css, js, md, html, svg or txt, never system.json or tokens.json (pass tokens)"
@@ -215,8 +215,9 @@ public final class DesignSystemStore: @unchecked Sendable {
 
     /// Writes a system's tokens and files for `owner`'s agent, reading its `sources` from
     /// `sourceRoot` (the owner's project) to check they are there. A new system becomes the
-    /// owner's; an existing one must be.
-    func write(_ write: DesignSystemWrite, owner: DesignID, spaceID: SpaceID?, sourceRoot: URL?,
+    /// owner's; an existing one must be. With no owner (an ordinary thread's `system_create`), the
+    /// system is `spaceID`'s: an existing one must have no owner and that space.
+    func write(_ write: DesignSystemWrite, owner: DesignID?, spaceID: SpaceID?, sourceRoot: URL?,
                at now: Double) async throws -> (summary: DesignSystemSummary, changed: Bool, notes: [String]) {
         try await run { try self.writeOnQueue(write, owner: owner, spaceID: spaceID, sourceRoot: sourceRoot, at: now) }
     }
@@ -392,7 +393,7 @@ public final class DesignSystemStore: @unchecked Sendable {
 
     // MARK: Queue
 
-    private func writeOnQueue(_ write: DesignSystemWrite, owner: DesignID, spaceID: SpaceID?, sourceRoot: URL?,
+    private func writeOnQueue(_ write: DesignSystemWrite, owner: DesignID?, spaceID: SpaceID?, sourceRoot: URL?,
                               at now: Double) throws -> (summary: DesignSystemSummary, changed: Bool, notes: [String]) {
         let namespace = write.namespace
         guard DesignPath.isSystemNamespace(namespace) else { throw DesignSystemError.invalidNamespace(namespace) }
@@ -403,7 +404,8 @@ public final class DesignSystemStore: @unchecked Sendable {
         var info: DesignSystemInfo
         if exists {
             info = try infoOnQueue(namespace)
-            guard info.ownerDesignID == owner else { throw DesignSystemError.notYours(namespace) }
+            // A design's agent writes the systems its design built; a thread (no owner), the ones a thread in its space made.
+            guard info.ownerDesignID == owner, owner != nil || info.spaceID == spaceID else { throw DesignSystemError.notYours(namespace) }
         } else {
             let count = ((try? manager.contentsOfDirectory(atPath: directory.path)) ?? []).filter(DesignPath.isSystemNamespace).count
             guard count < Self.maxSystems else { throw DesignSystemError.tooManySystems }
