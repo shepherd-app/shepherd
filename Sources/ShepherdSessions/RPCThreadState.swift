@@ -727,6 +727,15 @@ final class RPCThreadState {
         updateBootstrapDeadline()
     }
 
+    /// Startup that is still making progress (another history page landed) is bounded afresh from now.
+    private func bootstrapProgressed() {
+        guard bootstrapTimeout != nil, !isServable else { return }
+        let failed = bootstrapFailure != nil
+        bootstrapWaitingForHuman = nil
+        updateBootstrapDeadline()
+        if failed { onRevision?() }
+    }
+
     /// Human response time is not startup work. Bound the machine's wait again after an answer.
     private func updateBootstrapDeadline() {
         guard let timeout = bootstrapTimeout, !isServable else { return }
@@ -1977,9 +1986,35 @@ final class RPCThreadState {
             if self.originsPending { self.afterOpeningOriginReads.append { receive(result) } }
             else { receive(result) }
         }
-        session.request(.getMessages, timeout: timeout,
-                        onLateResponse: bootstrap ? { receiveAfterOrigins(.success($0)) } : nil, completion: receiveAfterOrigins)
+        readHistoryPages(timeout: timeout, bootstrap: bootstrap, generation: generation, completion: receiveAfterOrigins)
         return sequence
+    }
+
+    /// pi's saved history, read in pages well under the record limit and answered as one response. A 23-hour thread's history
+    /// was 270 MB in one record (OpenAI's encrypted reasoning was half of it), over the limit: the reader dropped it, the
+    /// read timed out, and the thread was never ready. Each page is its own request with its own timeout, and during
+    /// bootstrap each one that lands re-arms the readiness deadline. A pi that does not page answers whole, with no `next`.
+    private func readHistoryPages(after: String? = nil, gathered: [RPCMessage] = [], restarts: Int = 0, timeout: TimeInterval,
+                                  bootstrap: Bool, generation: String, completion: @escaping (Result<RPCResponse, RPCError>) -> Void) {
+        let page: (Result<RPCResponse, RPCError>) -> Void = { [weak self] result in
+            guard let self, generation == self.generation, case .success(let response) = result else { completion(result); return }
+            if response.success, let next = response.nextPage, let messages = response.messages {
+                if bootstrap { self.bootstrapProgressed() }
+                self.readHistoryPages(after: next, gathered: gathered + messages, restarts: restarts, timeout: timeout,
+                                      bootstrap: bootstrap, generation: generation, completion: completion)
+            } else if response.success, !gathered.isEmpty, let messages = response.messages {
+                var whole = response
+                whole.payload = .messages(gathered + messages)
+                completion(.success(whole))
+            } else if !response.success, response.error == "history_changed", restarts < 3 {
+                // The branch moved under the read (a tree switch): start again from its root.
+                self.readHistoryPages(restarts: restarts + 1, timeout: timeout, bootstrap: bootstrap, generation: generation, completion: completion)
+            } else {
+                completion(result)
+            }
+        }
+        session.request(.getMessagesPage(after: after, maxBytes: session.recordLimit / 8), timeout: timeout,
+                        onLateResponse: bootstrap ? { page(.success($0)) } : nil, completion: page)
     }
 
     /// Two in flight preserve newer-success progress while an older answer hydrates. Only

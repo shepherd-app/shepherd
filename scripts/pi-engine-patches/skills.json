@@ -446,7 +446,7 @@
     {
       "path": "dist/modes/rpc/rpc-mode.js",
       "before": "505297dba2df1de3003c0399b3312fd581359a4e27a5e9262b274b6cb5cb4ef3",
-      "after": "386d010e2cb958d7a761c5ff5952fd9b7af0cc4d49a53d8d5f8d337ff7ebe3fe",
+      "after": "50777729df6989791936080d2439c4c95c09b4dee9d4d55117069a804a181e40",
       "edits": [
         {
           "old": "    // Handle a single command",
@@ -510,11 +510,11 @@
         },
         {
           "old": "import { watchSkillPaths } from \"../../core/shepherd-skill-watch.js\";\n",
-          "new": "import { watchSkillPaths } from \"../../core/shepherd-skill-watch.js\";\nimport { findHistoryImage, historyImageRefs } from \"../../core/shepherd-history-images.js\";\n"
+          "new": "import { watchSkillPaths } from \"../../core/shepherd-skill-watch.js\";\nimport { findHistoryImage, historyImageRefs, historyPage } from \"../../core/shepherd-history-images.js\";\nimport { sessionEntryToContextMessages } from \"../../core/session-manager.js\";\n"
         },
         {
           "old": "                return success(id, \"get_messages\", { messages: command.history === true ? session.getRecoveryTranscript() : session.messages });\n            }\n",
-          "new": "                const messages = command.history === true ? session.getRecoveryTranscript() : session.messages;\n                return success(id, \"get_messages\", { messages: command.images === \"refs\" ? historyImageRefs(messages) : messages });\n            }\n            case \"get_image\": {\n                const image = typeof command.sha256 === \"string\" ? findHistoryImage(session.getRecoveryTranscript(), command.sha256) : undefined;\n                return image ? success(id, \"get_image\", image) : error(id, \"get_image\", \"image_not_found\");\n            }\n"
+          "new": "                const prepare = messages => command.images === \"refs\" ? historyImageRefs(messages) : messages;\n                if (command.history === true && typeof command.maxBytes === \"number\") {\n                    const page = historyPage(session.sessionManager.getBranch(), sessionEntryToContextMessages,\n                        { after: command.after, maxBytes: command.maxBytes, prepare });\n                    return page ? success(id, \"get_messages\", page) : error(id, \"get_messages\", \"history_changed\");\n                }\n                return success(id, \"get_messages\", { messages: prepare(command.history === true ? session.getRecoveryTranscript() : session.messages) });\n            }\n            case \"get_image\": {\n                const image = typeof command.sha256 === \"string\" ? findHistoryImage(session.getRecoveryTranscript(), command.sha256) : undefined;\n                return image ? success(id, \"get_image\", image) : error(id, \"get_image\", \"image_not_found\");\n            }\n"
         }
       ]
     },
@@ -715,7 +715,7 @@
     {
       "path": "dist/modes/rpc/rpc-types.d.ts",
       "before": "68b6dc2e47a3969c09c961a40d0462473407b6786f3bd02715fa035e816e2af1",
-      "after": "9d48f03c0d39f334502b1117f527e85603f24c9083fb228633310c91671c72a6",
+      "after": "e2596482465cd4bc670b9e2ad14e1998aeffd86d795fdc4948d1ba9757d56878",
       "edits": [
         {
           "old": "export type RpcCommand = {",
@@ -723,7 +723,7 @@
         },
         {
           "old": "    type: \"get_messages\";",
-          "new": "    type: \"get_messages\";\n    history?: boolean;"
+          "new": "    type: \"get_messages\";\n    history?: boolean;\n    images?: \"refs\";\n    after?: string;\n    maxBytes?: number;"
         },
         {
           "old": "    pendingMessageCount: number;",
@@ -763,7 +763,7 @@
     {
       "path": "dist/core/shepherd-history-images.js",
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "after": "8944fe5ed241613720eef0df6d65ce76a63aae99097efcaeeef8e23b184287b6",
+      "after": "ae67dec701c02a73c0cc664075d897c178c86ab0b5db13ae703c05caf2e1c157",
       "source": "history-images.js"
     },
     {

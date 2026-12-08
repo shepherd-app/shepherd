@@ -290,6 +290,26 @@ def image_refs(messages):
     return [dict(m, content=[ref(b) for b in m["content"]]) if isinstance(m.get("content"), list) else m for m in messages]
 
 
+def history_page(after, max_bytes, prepare):
+    """`get_messages` with `maxBytes`, as the pinned engine pages it: the messages after the one `after` names (by index
+    here; pi names entries), up to about `max_bytes` of JSON and at least one, and `next` while more remain."""
+    start = 0
+    if after is not None:
+        if not str(after).isdigit() or int(after) >= len(MESSAGES):
+            return None
+        start = int(after) + 1
+    page, size, end = [], 0, start
+    while end < len(MESSAGES):
+        message = prepare([MESSAGES[end]])[0]
+        n = len(json.dumps(message).encode())
+        if end > start and size + n > max_bytes:
+            break
+        page.append(message)
+        size += n
+        end += 1
+    return {"messages": page, "next": str(end - 1)} if end < len(MESSAGES) else {"messages": page}
+
+
 def saved_image(messages, sha256):
     for m in messages:
         for block in m.get("content") if isinstance(m.get("content"), list) else []:
@@ -1754,6 +1774,13 @@ for raw in sys.stdin.buffer:
         elif fail_switched_history:
             fail_switched_history = False
             respond(cmd, t, success=False, error="Switched history unavailable")
+        elif isinstance(cmd.get("maxBytes"), int):
+            with out_lock:
+                page = history_page(cmd.get("after"), cmd["maxBytes"], image_refs if cmd.get("images") == "refs" else (lambda m: m))
+                if page is None:
+                    respond(cmd, t, success=False, error="history_changed")
+                else:
+                    respond(cmd, t, data=page)
         else:
             with out_lock:
                 respond(cmd, t, data={"messages": image_refs(MESSAGES) if cmd.get("images") == "refs" else MESSAGES})
