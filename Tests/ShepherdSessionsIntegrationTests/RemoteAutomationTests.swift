@@ -367,12 +367,14 @@ struct RemoteAutomationTests {
             ((try? FileManager.default.contentsOfDirectory(atPath: loopFolder.appendingPathComponent("inbox").path)) ?? []).count == 1
         }
 
-        // Reads, and cycle controls the host can't act on yet.
+        // Reads, and a control on a cycle that doesn't exist.
         #expect(try await client.automation(id, request: .cycles(limit: 10)) == .cycles([]))
         #expect(try await client.automation(id, request: .readings(since: nil)) == .readings([]))
         guard case .digest = try await client.automation(id, request: .digest(day: "2026-12-07")) else { Issue.record("expected a digest"); return }
         #expect(await code { try await client.automation(id, request: .pick(cycleID: UUID(), revision: 1, optionID: "o", text: nil)) } == "no_such_cycle")
-        #expect(await code { try await client.automation(id, request: .readNow) } == "unsupported")
+        // Read now records a reading: this host reads no metric, so it is a gap with its reason.
+        guard case .readings(let read) = try await client.automation(id, request: .readNow) else { Issue.record("expected a reading"); return }
+        #expect(read.count == 1 && read.first?.value == nil && read.first?.failure != nil)
 
         // A Run loop keeps no journal.
         let run = AutomationID()

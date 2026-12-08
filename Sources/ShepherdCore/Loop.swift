@@ -530,6 +530,8 @@ public struct LoopCycle: Codable, Hashable, Sendable, Identifiable {
     public var pick: LoopPick?
     public var pullRequestURL: String?
     public var prState: PRState?
+    /// When the pull request merged or closed: Reflect starts after the metric's next reading, or a day later.
+    public var prChangedAt: Double?
     public var reflection: LoopReflection?
     /// Tokens its steps used, against `LoopBudget.tokensPerCycle`.
     public var tokens: Int
@@ -537,7 +539,8 @@ public struct LoopCycle: Codable, Hashable, Sendable, Identifiable {
     public init(id: UUID = UUID(), number: Int, revision: UInt64 = 1, trigger: String? = nil, startedAt: Double,
                 endedAt: Double? = nil, phase: Phase = .suggesting, steps: [LoopStepRecord] = [],
                 suggestions: [LoopSuggestion] = [], options: [LoopOption] = [], pick: LoopPick? = nil,
-                pullRequestURL: String? = nil, prState: PRState? = nil, reflection: LoopReflection? = nil, tokens: Int = 0) {
+                pullRequestURL: String? = nil, prState: PRState? = nil, prChangedAt: Double? = nil, reflection: LoopReflection? = nil,
+                tokens: Int = 0) {
         self.id = id
         self.number = number
         self.revision = revision
@@ -551,13 +554,14 @@ public struct LoopCycle: Codable, Hashable, Sendable, Identifiable {
         self.pick = pick
         self.pullRequestURL = pullRequestURL
         self.prState = prState
+        self.prChangedAt = prChangedAt
         self.reflection = reflection
         self.tokens = tokens
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, number, revision, trigger, startedAt, endedAt, phase, steps, suggestions, options, pick
-        case pullRequestURL, prState, reflection, tokens
+        case pullRequestURL, prState, prChangedAt, reflection, tokens
     }
 
     public init(from decoder: Decoder) throws {
@@ -575,6 +579,7 @@ public struct LoopCycle: Codable, Hashable, Sendable, Identifiable {
         pick = try c.decodeIfPresent(LoopPick.self, forKey: .pick)
         pullRequestURL = try c.decodeIfPresent(String.self, forKey: .pullRequestURL)
         prState = try c.decodeIfPresent(PRState.self, forKey: .prState)
+        prChangedAt = try c.decodeIfPresent(Double.self, forKey: .prChangedAt)
         reflection = try c.decodeIfPresent(LoopReflection.self, forKey: .reflection)
         tokens = try c.decodeIfPresent(Int.self, forKey: .tokens) ?? 0
     }

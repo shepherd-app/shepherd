@@ -12,6 +12,8 @@ public struct AgentLaunchSettings: Equatable, Sendable {
     public var nativeSubagents = false
     public var childEnvironment: [String: String] = [:]
     public var goals = false
+    /// Settings ▸ Experiments ▸ Loops: threads get the loop_* tools.
+    public var loops = false
     /// Settings ▸ Agents ▸ Text generation model; "" for Automatic.
     public var textGenerationModel = ""
     /// Settings ▸ Agents ▸ Image reading model; "" for Automatic.
@@ -97,10 +99,16 @@ public enum AgentLaunch {
             visionExtensionPath: try VisionExtension.installedPath(),
             visionModel: settings.visionModel,
             isAutomation: isAutomation,
+            loops: settings.loops,
+            loopStep: agent.automationOrigin.flatMap { origin in
+                origin.loopStep.map { "\(origin.automationID.rawValue):\($0.cycleID.uuidString):\($0.step.rawValue)" }
+            },
             instructions: (try InstructionsExtension.installedPath(), ShepherdPaths.instructionsDirectory().path),
             suggestFiles: suggestFiles.map(\.fileName),
             design: try agent.designID.map { (try DesignExtension.installedPath(), $0, try DesignExtension.installedSkillDirectory()) },
-            designTools: settings.designTool && agent.designID == nil && agent.coordinatorFor == nil && !isAutomation
+            // A loop's Solutions thread may draw an option's mockup; other automation threads draw nothing.
+            designTools: settings.designTool && agent.designID == nil && agent.coordinatorFor == nil
+                && (!isAutomation || agent.automationOrigin?.loopStep?.step == .solutions)
                 ? (try DesignExtension.installedPath(), try DesignExtension.installedSkillDirectory()) : nil,
             designReferences: wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool)
                 ? (try DesignReferencesExtension.installedPath(), !agent.designGrants.isEmpty) : nil,

@@ -133,6 +133,8 @@ public final class PullRequestLinks {
             hosting.changed()
         }
         if let found, found.isOpen { seenOpen[id] = found.ref }
+        // A loop's Build thread: its pull request moves the cycle (review, then Reflect).
+        server?.loopPullRequestSeen(id, found)
         await closeIfMerged(id)
         return found
     }
