@@ -25,6 +25,8 @@ enum FleetFileTree {
     /// A tree over its limit is left to its own Mac: a unit per file would only slow every Mac down.
     static let skillLimits = Limits(files: 2_000, bytes: 32 << 20)
     static let extensionLimits = Limits(files: 10_000, bytes: 128 << 20)
+    /// What one design (or design system) may hold and still sync: what an import takes.
+    static let designLimits = Limits(files: DesignImport.maxFiles, bytes: DesignImport.maxTotalBytes)
 
     /// Names no tree syncs: version control and Finder's own files.
     static func isNoise(_ name: String) -> Bool { name == ".git" || name == ".DS_Store" }

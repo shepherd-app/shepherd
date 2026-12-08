@@ -325,6 +325,48 @@ struct ClientSkillsTests {
         #expect(state("xlsx") == .install)
     }
 
+    /// skills.sh matches a skill by repository and name, not name alone: with pdf installed from
+    /// anthropics/skills, acme/skills' pdf reads Name taken (a host keeps one skill per name, and an
+    /// install would replace it), and neither its Install nor the installed one's Update touches the other.
+    @Test func aSameNamedSkillFromAnotherRepositoryIsNotTheInstalledOne() async throws {
+        let first = FakeSkillsClient([Self.skill("pdf", source: Self.anthropic, update: SkillUpdate(commit: "new", filesChanged: 1))])
+        first.repo = RepoSkills(repo: "acme/skills", branch: "main", commit: "acme1",
+                                skills: [RepoSkill(path: "skills/pdf", name: "pdf", summary: "Acme's PDFs")])
+        let hosts = [Self.host("This Mac", first)]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        let ours = DirectorySkill(slug: "pdf", name: "pdf", source: "anthropics/skills", installs: 1)
+        let theirs = DirectorySkill(slug: "pdf", name: "pdf", source: "acme/skills", installs: 1)
+        #expect(SkillResultState(ours, model: model, hosts: hosts) == .update)
+        #expect(SkillResultState(theirs, model: model, hosts: hosts) == .nameTaken)
+        #expect(model.row(for: ours, in: hosts)?.name == "pdf")
+        #expect(model.row(for: theirs, in: hosts) == nil)
+
+        // Installing acme's is refused before anything is installed: the installed pdf stays anthropics'.
+        await model.install(theirs.id, source: theirs.source, skill: theirs.slug, invocation: nil, in: hosts)
+        #expect(first.requests == ["fetch", "lookUp"])
+        #expect(first.skills.skill("pdf")?.source == Self.anthropic)
+        #expect(model.installs[theirs.id]?.failure == "pdf from anthropics/skills is installed. Remove it to install this one.")
+
+        // The installed one's Update installs from its own repository.
+        let installed = try #require(model.row(for: ours, in: hosts))
+        await model.update(installed.name, in: hosts)
+        #expect(first.skills.skill("pdf")?.source == SkillSource(repo: "anthropics/skills", path: "skills/pdf", commit: "new"))
+        #expect(SkillResultState(ours, model: model, hosts: hosts) == .installed)
+        #expect(SkillResultState(theirs, model: model, hosts: hosts) == .nameTaken)
+    }
+
+    /// A Local skill takes its name too; a skill from the same repository matches whatever the case.
+    @Test func aLocalSkillTakesItsNameAndRepositoriesMatchInAnyCase() async {
+        let first = FakeSkillsClient([Self.skill("notes"), Self.skill("docx", source: SkillSource(repo: "Anthropics/Skills", path: "skills/docx", commit: "c"))])
+        let hosts = [Self.host("This Mac", first)]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        #expect(SkillResultState(DirectorySkill(slug: "notes", name: "notes", source: "acme/skills", installs: 1), model: model, hosts: hosts) == .nameTaken)
+        #expect(SkillResultState(DirectorySkill(slug: "docx", name: "docx", source: "anthropics/skills", installs: 1), model: model, hosts: hosts) == .installed)
+        #expect(SkillsPresentation.nameTaken(Self.skill("notes")) == "Local notes is installed. Remove it to install this one.")
+    }
+
     @Test func aHostThatRefusesAnInstallSaysWhy() async throws {
         let first = FakeSkillsClient()
         first.refusesInstalls = true

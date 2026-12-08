@@ -91,6 +91,7 @@ extension FleetDispatch {
         record.updatedAt = record.createdAt
         record.parentDepth = create.from.depth
         record.comparisonBranch = create.comparisonBranch
+        record.designReferences = create.designReferences
         // A name the person gave the branch, or the branch they chose, is the name here; a thread's own dispatch gets `fleet/<title>`.
         let exact = create.start?.branch != nil || create.kind == .move
         // No checkout yet: the Mac gets one first, and says where that stands (the card "Cloning acme-web on Mac mini").
@@ -211,7 +212,17 @@ extension FleetDispatch {
                 FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil)
                 return
             }
-            let outcome = await self.host.createThread(request)
+            var outcome = await self.host.createThread(request)
+            // Design pieces go with the task as its first message, from this Mac's copy of the fleet's designs, once pi serves.
+            if case .success(let agent) = outcome, !record.designReferences.isEmpty {
+                do {
+                    try await self.host.sendDesignReferences(agent, Self.prompt(for: record, branch: branch), record.designReferences)
+                } catch {
+                    await self.onQueue { self.host.terminateThread(agent) }
+                    let reason = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                    outcome = .failure(RemoteCreateAgentError("The thread started, but its design pieces didn't go: \(reason)"))
+                }
+            }
             if let built, case .failure = outcome {
                 FleetSnapshotApply.discard(repo: repo, worktree: built.path, branch: branch, ref: built.madeRef ? id : nil)
             }
@@ -236,7 +247,8 @@ extension FleetDispatch {
     private func threadRequest(for record: FleetDispatchRecord, branch: String, space: Space, worktree: String? = nil, startPoint: String? = nil) -> RemoteCreateAgentRequest {
         var request = RemoteCreateAgentRequest(
             spaceID: space.id, cwd: space.path, model: record.model, thinking: record.thinking.flatMap(ThinkingLevel.init(rawValue:)),
-            initialPrompt: Self.prompt(for: record, branch: branch), worktreeBranch: branch, worktreeBase: startPoint ?? record.commitSHA,
+            // With design pieces, the task goes with them once pi serves (`FleetDispatchHost.sendDesignReferences`).
+            initialPrompt: record.designReferences.isEmpty ? Self.prompt(for: record, branch: branch) : nil, worktreeBranch: branch, worktreeBase: startPoint ?? record.commitSHA,
             // It starts at its pinned commit, or at the base ref the person chose (already fetched); one from an older sender, with no
             // commit, starts where this Mac's Settings ▸ Worktrees say.
             worktreeFetchFirst: (startPoint ?? record.commitSHA) == nil ? nil : false)

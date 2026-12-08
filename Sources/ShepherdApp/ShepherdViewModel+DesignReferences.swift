@@ -63,7 +63,7 @@ extension ShepherdViewModel {
     @discardableResult
     func attachDesignReference(_ reference: DesignReference, to agentID: AgentID) async throws -> NativeAttachedReference {
         try requireReferenceThread(agentID)
-        let prepared = try await prepareDesignReference(reference)
+        let prepared = try await prepareDesignReference(Self.sameDesign(reference, in: state.designs, as: .local) ?? reference)
         let attached = NativeAttachedReference(reference: prepared.reference, label: prepared.reference.label ?? prepared.piece,
                                                outline: prepared.outline)
         guard threadStores.store(for: agentID).attach(reference: attached) else {
@@ -78,6 +78,17 @@ extension ShepherdViewModel {
     @discardableResult
     func sendLatestDesignReference(_ reference: DesignReference, to agentID: AgentID) async throws -> NativeAttachedReference {
         try await attachDesignReference(reference.unpinned, to: agentID)
+    }
+
+    /// A piece of a design named by another Mac, when the thread's host holds that design too (the fleet's designs are the same on
+    /// every Mac, `fleet.designs.v2`): the same piece of the host's copy, named as the host names its own, at its version there
+    /// now (each Mac counts its own revisions). Nil when the host doesn't hold it, or the reference already names it so.
+    nonisolated static func sameDesign(_ reference: DesignReference, in designs: [Design], as host: DesignReferenceHost) -> DesignReference? {
+        guard reference.host != host, designs.contains(where: { $0.id == reference.designID && !$0.buildsSystem }) else { return nil }
+        var same = reference
+        same.host = host
+        same.revision = nil
+        return same
     }
 
     /// Implement in a thread…: sends `text` with `references` to `agentID`'s thread now, without

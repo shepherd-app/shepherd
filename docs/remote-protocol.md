@@ -499,24 +499,6 @@
     `designGitChanged` and its import's `designImportProgress` pushes. A host that cannot read
     a design's saved thread notes refuses note reads and writes (`thread_notes_unavailable`).
     The design index still loads, with an optional `threadNotesWarning` in its snapshot.
-    A host that serves designs also takes a thread send whose references name a design on
-    another Mac of its fleet (`design.references.fleet.v1`): it copies the piece from that Mac
-    (below) and keeps it as its own copy, with the grant's `fleetHost` naming that Mac.
-  - `fleetDesign` (`fleet.designs.v1`, members only, over the connection either Mac opened: a
-    Mac lists it in its link's `hello` and serves it from `fleetPeerCall` too): another Mac of
-    the fleet reads this one's designs for its own agents (`FleetDesignRequest`). `list` (its
-    designs and systems), `read` (a canvas, or one board's source), `systems` and `system` (as
-    `system_read`), `pin` (a composer's piece), and a sent piece's copy (`referenceCopy`, drawn
-    by this Mac's app and kept until `referenceDone`, its files read in pieces with
-    `referenceFile`). Designs stay on the Mac that made them; nothing syncs and nothing is
-    written. An ordinary thread's `design_list` names every other Mac's designs and why a Mac's
-    are missing (`ExtensionReply.designList`'s `elsewhere`), and `design_read` and
-    `system_read` of a design this Mac doesn't hold ask the Mac that does; writes to it are
-    refused. A Composer's pasted `local` reference to a design this host doesn't hold is pinned
-    by the Mac that does (`pin`), and its send copies it from there. A Mac without the capability
-    (an older Shepherd) is never sent the request: the agent reads "Update Shepherd on that Mac",
-    at once. The Design tool switch syncs across the fleet (`setting:host.designToolEnabled`), so
-    every Mac's threads have the design tools.
     Answered by the server itself; boards render on the client
   - `tunnel` (`browser.tunnel.v1`, offered while the host can serve it, and only to a client that
     lists it in `hello`): a thread's Browser page on a viewing Mac reaches the host's dev server.
@@ -708,6 +690,18 @@
   a hash of what it wrote so its own writes never return as ops, and never writes a blob it doesn't hold. `FleetSnapshot.sync`
   (`FleetSyncStatus`: each peer in sync, catching up or offline, and a one line notice of what the first sync replaced)
   rides `fleetRead` for Settings ▸ Fleet.
+  Designs and design systems are the same on every Mac (`fleet.designs.v2`, listed in a link's `hello` and offered to members;
+  `FleetDesignsSource`): `design:<id>` (inline JSON `{name, system?, createdAt, importedFrom?}`; its deletion deletes the design),
+  `designFile:<id>/<path>` (a blob: each file under the design's `project/` and `assets/`, and its `thread-notes.json` and
+  `comments.json`; a design over 10,000 files or 256 MiB stays on its Mac) and `designSystem:<namespace>/<path>` (a blob: each file of
+  a system under `design-systems/`). Each Mac keeps its own revision counter, board versions, pins, checkpoints, exports, design
+  agent and Recents; a system build stays on its Mac (the system it writes syncs). Files are written through the design store's
+  queue in order, a board replaced keeps its old source as its next version there, and the revision moves once per batch. A thread
+  started on another Mac with design pieces (`FleetUserThread`/`FleetDispatchCreate.designReferences`, `local` references with no
+  revision) is sent them with its task by the Mac that runs it, from its own copy, once pi serves; a Mac without the capability isn't
+  chosen for one (`FleetPlacement.Lack.sharedDesigns`). An ordinary thread's `design_list` names a connected Mac without it in
+  `notes`. A Mac on an older build stores and relays the units and applies them once it updates. The Design tool switch syncs
+  (`setting:host.designToolEnabled`).
   Slice 2c adds sign-ins, units only a Mac of the fleet ever holds (`FleetUnit.isCredential`; the access check above is the whole gate, and a device is refused `forbidden` for every request, a credential included): `credential:<provider>` (inline JSON: one provider's entry in pi's `auth.json`, as pi stores it, sorted keys) and `mcpAuth:<key>` (one MCP server's sign-in in `mcp-auth.json`, pi's key `mcp__<name>|<url>`; only an entry with `tokens`, so a sign-in under way is not shared). Each is applied one key at a time under pi's own lock (`PiSettingsFile`), so a provider pi wrote meanwhile is never overwritten, and pi's rewrites (a sign-in, a token refresh, an account switch, a sign-out) are read back by the watcher as ops. There is no sealing, no fleet key and no Keychain: a sign-in that lives only in a Mac's Keychain is not in either file and does not sync, and the op log, blobs and history stay mode 0600 like `auth.json`. Each op of a unit is a new generation of that sign-in, ordered by the clock like any unit. An OAuth refresh token rotates, so before an agent's pi starts the host runs a fence (`FleetSync.catchUpCredentials`): it reads its own sign-ins, sends each connected peer `hello(vector, fresh: true)` (`fresh` is written only when set), the peer reads its own sign-ins before answering and pushes what the asker lacks, and the launch waits until the answer's vector is held and written, at most 3 s (a peer that doesn't catch it up in time is not waited for again for 60 s). With no peer connected, or none ahead, it returns at once. A host keeps a provider (or MCP server) out of the sync with a JSON array of names in `<support>/fleet/credentials-excluded.json` (read at each pass; there is no Settings row for it yet).
 - **Fleet links and routes** (`fleet.link.v1`, offered with `fleet.v1`, `FleetRoutesWire.swift`): a pair of Macs holds one authenticated
   connection whichever of them opened it, so a pair where only one can dial the other (a router that blocks one direction between VLANs)

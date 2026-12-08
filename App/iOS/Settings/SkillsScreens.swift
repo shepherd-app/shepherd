@@ -451,6 +451,11 @@ private struct SkillResultLine: View, Equatable {
                 .lineLimit(1)
         case .update:
             SHUpdatePill()
+        case .nameTaken:
+            Text("Name taken")
+                .font(.sh(.caption))
+                .foregroundStyle(sh.textTertiary)
+                .lineLimit(1)
         }
     }
 }
@@ -564,19 +569,26 @@ struct SkillResultScreen: View {
                         .font(.sh(.ui, weight: .medium))
                         .foregroundStyle(Color.sh.done)
                     Spacer(minLength: SH.Space.m)
-                    Button("Open") { navigator.open(.settings(.skill(skill.slug))) }
+                    // The installed skill this entry is, which may be named apart from its slug.
+                    Button("Open") { navigator.open(.settings(.skill(model.row(for: skill, in: hosts)?.name ?? skill.slug))) }
                         .buttonStyle(.settingsPill)
                 }
                 .padding(.horizontal, SH.Space.xs)
             case .update:
+                let installed = model.row(for: skill, in: hosts)
                 Button {
-                    Task { await model.update(skill.slug, in: hosts) }
+                    guard let installed else { return }
+                    Task { await model.update(installed.name, in: hosts) }
                 } label: {
                     Label("Update", systemImage: "arrow.down.to.line")
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.settingsPrimary)
-                .disabled(model.row(skill.slug, in: hosts)?.isUpdating == true)
+                .disabled(installed?.isUpdating != false)
+            case .nameTaken:
+                if let taken = model.row(skill.slug, in: hosts) {
+                    SettingsFootnote(SkillsPresentation.nameTaken(taken.skill))
+                }
             }
             if let install = model.installs[skill.id], install.isRunning || install.failure != nil {
                 SkillInstallLine(install: install)

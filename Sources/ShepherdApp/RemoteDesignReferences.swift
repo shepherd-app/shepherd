@@ -10,7 +10,8 @@ import ShepherdSidebar
 // at…" lines and @ picker as a local thread's, for that host's own designs. In a host's thread a
 // reference is named as the host sees it (`local` there), as its own sends and snapshots name it;
 // the host pins, keeps and reads each piece, and this Mac draws the pictures from the files the
-// host served. A reference to any other Mac's design is refused before it goes.
+// host served. A reference to another Mac's design goes as the host's own copy of it when the host holds that design too (the
+// fleet's designs are on every Mac of it); any other is refused before it goes.
 
 @MainActor
 extension ShepherdViewModel {
@@ -108,7 +109,13 @@ extension ShepherdViewModel {
         switch reference.host {
         case .local: mine = reference.fromHost(ref.hostID)
         case .remote(let id) where id == ref.hostID: mine = reference
-        case .remote: throw DesignReferenceFailure(RemoteHostClient.designReferencesRefusal)
+        case .remote:
+            // Another Mac's design that the host holds too (the fleet's designs): the host's own copy of it.
+            guard let held = remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.state.designs,
+                  let same = Self.sameDesign(reference, in: held, as: .remote(ref.hostID)) else {
+                throw DesignReferenceFailure(RemoteHostClient.designReferencesRefusal)
+            }
+            mine = same
         }
         let prepared = try await prepareDesignReference(mine)
         guard let named = prepared.reference.onHost(ref.hostID) else { throw DesignReferenceFailure(RemoteHostClient.designReferencesRefusal) }

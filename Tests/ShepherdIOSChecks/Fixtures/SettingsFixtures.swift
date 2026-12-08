@@ -54,6 +54,11 @@ extension FixtureCatalog {
             // and a repository's skills to pick from.
             FixtureScreen(name: "settings-skills", routes: [.settings(.skills)], tab: .settings),
             FixtureScreen(name: "settings-skill", routes: [.settings(.skills), .settings(.skill("pdf"))], tab: .settings),
+            // acme/skills' pdf on skills.sh, while pdf from anthropics/skills is installed: Name taken, no Install.
+            FixtureScreen(name: "settings-skill-result-name-taken",
+                          routes: [.settings(.skills), .settings(.skillResult(DirectorySkill(slug: "pdf", name: "pdf", source: "acme/skills",
+                                                                                             installs: 1_200)))],
+                          tab: .settings),
             FixtureScreen(name: "settings-skills-repo", hosts: FixtureData.skillsRepoHosts(),
                           routes: [.settings(.skills), .settings(.skillsRepo("anthropics/skills"))], tab: .settings),
             // A host whose skills.json won't read: the banner, with every skill shown without a source.

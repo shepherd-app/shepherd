@@ -20,7 +20,7 @@ public struct DesignReferenceError: Error, Hashable, Sendable, CustomStringConve
     }
 
     static let remote = DesignReferenceError(
-        "remote_design", "That design is on another Mac, and this thread holds no copy of it from there. Read it with design_read, or ask the user to send the piece.")
+        "remote_design", "That reference names a design as another Mac names it. Use one from this Mac's design_list, or ask the user to send the piece here.")
     static let notAThread = DesignReferenceError("not_a_thread", "A design's agent reads its design with its own tools, not references.")
     static let notGranted = DesignReferenceError(
         "not_granted", "That design piece was not sent to this thread. design_get reads only the copies sent with its messages.")
