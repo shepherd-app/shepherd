@@ -35,6 +35,8 @@ In an ordinary coding thread, use `design_list()` to find the design the user na
 its `designID` on every design tool call. Act on designs only when asked. `comment_reply` and
 `markup_propose` belong to the design's own agent and are unavailable here. Keep repository work
 separate from design edits; these tools never require direct access to Shepherd's support files.
+`design_list()` also names the designs on the user's other paired Macs (each with its `mac`): read
+them with `design_read` and `system_read` like this Mac's; they can't be changed from here.
 
 A design belongs to no project. In its own thread, your working directory is the design's folder,
 which only these tools change. Its design system is the one installed in it (`system_read`).

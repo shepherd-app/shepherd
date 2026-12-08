@@ -63,6 +63,9 @@ final class FleetService: @unchecked Sendable {
     /// Server queue: serve `request` of the Mac `peer`, which asked this one to update itself, through the host's updater
     /// (`SessionServer.serveHostUpdate`). Returns why nothing was started, if so; `reply` is called once, nil when the updater didn't answer in time.
     var onHostUpdate: ((RemoteHostUpdateRequest, UUID, @escaping () -> Bool, @escaping (HostUpdateStatus?) -> Void) -> (code: String, message: String)?)?
+    /// Server queue: answer a fleet Mac's read of this Mac's designs (`RemoteRequest.fleetDesign`) that came back over the connection
+    /// that Mac opened (`SessionServer.serveFleetDesign`), with the reply's id.
+    var onFleetDesign: ((Int, FleetDesignRequest, UUID, @escaping @Sendable (RemoteReply) -> Void) -> Void)?
     /// This host's own updater, for an update of this Mac that a client asked for (`FleetAction.update` with this Mac's id); nil when it has none.
     var localHostUpdate: (@Sendable (RemoteHostUpdateRequest) async -> HostUpdateStatus?)?
     /// What this host's app is called ("Shepherd Nightly"): the words of the Update panel.
@@ -1632,6 +1635,13 @@ final class FleetService: @unchecked Sendable {
             guard !self.stopped, self.peers.record(peer).map({ !$0.revoked }) == true else {
                 return reply(Self.refusal(id, FleetProtocol.Code.forbidden, "That Mac isn't in the fleet."))
             }
+            // A read of this Mac's designs is the server's, as on a connection the peer opened.
+            if case .fleetDesign(_, let design) = request {
+                guard let serve = self.onFleetDesign else {
+                    return reply(Self.refusal(id, "unsupported", "This Mac doesn't serve its designs to the fleet."))
+                }
+                return serve(id, design, peer, reply)
+            }
             let caller = FleetCaller(connection: -1, isLocal: false, authenticated: true, peerHostID: peer, observedHost: nil, deviceID: nil, clientName: nil)
             self.serve(request, from: caller, reply: reply)
         }
@@ -1643,7 +1653,8 @@ final class FleetService: @unchecked Sendable {
         case .fleetIntroduce(let id, _), .fleetRevoke(let id, _, _), .fleetSync(let id, _), .fleetPressure(let id, _), .fleetReadiness(let id, _),
              .fleetPressureNow(let id), .fleetCheck(let id, _), .fleetCheckNow(let id), .fleetRepoManifest(let id, _), .fleetSnapshotPart(let id, _, _), .fleetBlobPush(let id, _, _),
              .fleetDispatchCreate(let id, _), .fleetDispatchControl(let id, _, _), .fleetDispatchChanged(let id, _),
-             .fleetDispatchResult(let id, _, _, _), .fleetSyncDevices(let id, _), .fleetRoutes(let id, _), .hostUpdate(let id, _):
+             .fleetDispatchResult(let id, _, _, _), .fleetSyncDevices(let id, _), .fleetRoutes(let id, _), .hostUpdate(let id, _),
+             .fleetDesign(let id, _):
             return id
         default:
             return nil
@@ -1802,6 +1813,11 @@ final class FleetService: @unchecked Sendable {
 
     /// Whether the link to `hostID` is connected.
     func isConnected(_ hostID: UUID) -> Bool { links[hostID]?.phase == .connected }
+
+    /// The Macs in the fleet now and the link to each, when there is one (`fleet.designs.v1` reads go over it). Server queue.
+    func memberLinks() -> [(hostID: UUID, name: String, link: RemoteHostClient?)] {
+        peers.members.map { ($0.hostID, $0.name, links[$0.hostID]?.active) }
+    }
 
     /// Which connection carries the link to `hostID` now: the one this host dialed, or the one the Mac opened. Nil without a link.
     func linkRoute(_ hostID: UUID) -> (route: FleetRoute?, viaItsLink: Bool)? {

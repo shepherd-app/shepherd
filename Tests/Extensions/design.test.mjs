@@ -163,6 +163,23 @@ test("ordinary threads list designs and explicitly target concurrent calls witho
   }, { ordinary: true, deferred: true });
 });
 
+test("design_list names the designs other Macs of the fleet hold, and why a Mac's are missing", async () => {
+  await withDesign(() => ({
+    type: "designList", designs: [{ id: "d1", name: "Checkout", boardCount: 1 }],
+    elsewhere: {
+      designs: [{ id: "d2", name: "Onboarding", boardCount: 3, mac: "MacBook Pro", macID: "9B2F6C1E-4A7D-4E0B-8C3A-2D5F7A9B1C0E" }],
+      notes: ["Mac mini isn't connected now, so its designs aren't listed."],
+    },
+  }), async (pi) => {
+    const listed = (await pi.tools.get("design_list").execute("list", {})).content[0].text.split("\n");
+    assert.deepEqual(JSON.parse(listed[0]), [
+      { id: "d1", name: "Checkout", boardCount: 1, mac: "this Mac" },
+      { id: "d2", name: "Onboarding", boardCount: 3, mac: "MacBook Pro" },
+    ]);
+    assert.deepEqual(listed.slice(1), ["Mac mini isn't connected now, so its designs aren't listed."]);
+  }, { ordinary: true });
+});
+
 test("concurrent multi-request tools keep their explicit design targets", async () => {
   await withDesign((frame) => frame.type === "designSystemRead"
     ? { type: "designSystems", listing: { systems: [], installed: [] } }
