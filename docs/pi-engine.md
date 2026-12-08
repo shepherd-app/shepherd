@@ -148,6 +148,13 @@ flag `get_messages` is unchanged. A long design session's renders had made its h
 over the host's 256 MiB limit, so the agent never became ready. `history-images.test.mjs` covers
 png, gif, jpeg and webp headers, a mislabelled image and an unknown hash.
 
+`get_messages` with `maxBytes` answers the history in pages (`historyPage` in the same file): the messages of the
+branch entries after the one `after` names, up to about `maxBytes` of JSON and at least one entry, with `next` naming
+the last entry sent while more remain, or `history_changed` when `after` left the branch. The host asks for pages of
+an eighth of its record limit and joins them into one history. A 23-hour thread's history was 270 MB in one record
+(OpenAI's encrypted reasoning was half of it), so it never became ready. `history-images.test.mjs` checks pages join
+up to the whole answer.
+
 The patch also bounds a model request that goes quiet (`stream-idle.js`, wrapped around the provider stream in
 `sdk.js` for the modular runtime and its bundle twin). pi's `httpIdleTimeoutMs` (default 5 minutes) counts bytes, so a
 provider that holds a stalled response open with keep-alives (Anthropic's `ping` events) never tripped it and the turn

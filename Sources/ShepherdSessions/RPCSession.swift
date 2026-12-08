@@ -67,11 +67,13 @@ final class RPCSession: @unchecked Sendable {
 
     /// Same bound as the PTY input queue. Rejected writes are all-or-none.
     static let outputQueueLimit = PTYSession.inputQueueLimit
-    /// Strict JSONL: one record per LF. Not the 1 MiB network frame cap: pi answers
-    /// `get_messages` with the whole context in one record, and a long session's (big tool
-    /// results) runs to many megabytes. Dropping it left the thread showing no history at all.
-    /// This bound only stops a runaway child from growing the buffer without limit.
+    /// Strict JSONL: one record per LF. Not the 1 MiB network frame cap: a `get_messages` page
+    /// (an eighth of this) runs to many megabytes, and a pi that does not page answers whole.
+    /// Dropping it left the thread showing no history at all. This bound only stops a runaway
+    /// child from growing the buffer without limit.
     static let maxRecordBytes = 256 * 1024 * 1024
+    /// This session's record bound: `maxRecordBytes`, smaller in tests. History is read in pages under it (`RPCThreadState.refreshMessages`).
+    var recordLimit = RPCSession.maxRecordBytes
     /// stderr is diagnostics only; a runaway line is cut here.
     static let maxStderrLineBytes = 64 * 1024
     /// `kill()` waits this long for SIGTERM before SIGKILL.
@@ -590,8 +592,8 @@ final class RPCSession: @unchecked Sendable {
             }
             let base = stdoutBuffer.startIndex
             let end = lf > start && stdoutBuffer[base + lf - 1] == 0x0D ? lf - 1 : lf
-            if end - start > Self.maxRecordBytes {
-                ShepherdLog.warning("rpc session \(id) dropped a \(end - start)-byte record (limit \(Self.maxRecordBytes))")
+            if end - start > recordLimit {
+                ShepherdLog.warning("rpc session \(id) dropped a \(end - start)-byte record (limit \(recordLimit))")
                 onRecordDropped?()
                 continue
             }
@@ -601,8 +603,8 @@ final class RPCSession: @unchecked Sendable {
         if consumed > 0 {
             stdoutBuffer.removeSubrange(stdoutBuffer.startIndex..<(stdoutBuffer.startIndex + consumed))
         }
-        if stdoutBuffer.count > Self.maxRecordBytes {
-            ShepherdLog.warning("rpc session \(id) dropping an unterminated record over \(Self.maxRecordBytes) bytes")
+        if stdoutBuffer.count > recordLimit {
+            ShepherdLog.warning("rpc session \(id) dropping an unterminated record over \(recordLimit) bytes")
             stdoutBuffer.removeAll(keepingCapacity: false)
             discardingRecord = true
             onRecordDropped?()

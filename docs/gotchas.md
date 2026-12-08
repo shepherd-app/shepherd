@@ -4,8 +4,8 @@
 
 - **Socket paths:** `sun_path` caps Unix socket paths at 104 bytes. Tests build sockets under
   short temporary paths.
-- **Frame sizes:** RPC stdout records may be up to 256 MiB (`get_messages` returns a whole
-  history in one record), but extension-socket and TCP frames stay capped at 1 MiB.
+- **Frame sizes:** RPC stdout records may be up to 256 MiB (history is read in pages of an eighth
+  of that), but extension-socket and TCP frames stay capped at 1 MiB.
 - **Replay** into a fresh surface is a `SessionScreen.snapshot()`: an ANSI reconstruction (up to
   2000 lines of styled scrollback, the alt screen, cursor, and modes), not raw bytes. Cosmetic
   artifacts are acceptable; lost bytes are not. The watermark protocol prevents duplication and

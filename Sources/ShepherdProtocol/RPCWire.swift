@@ -138,6 +138,9 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     case setSessionName(String)
     /// The saved history, with each image named by `RPCImageRef` instead of carrying its bytes (Shepherd's pinned engine).
     case getMessages
+    /// `getMessages` one page at a time: the saved history after the entry `after` names (from the start when nil), up to
+    /// about `maxBytes`. The answer's `nextPage` names where the next page starts; nil on the last (Shepherd's pinned engine).
+    case getMessagesPage(after: String?, maxBytes: Int)
     /// One saved image's bytes, by the SHA-256 `getMessages` named it with (Shepherd's pinned engine).
     case getImage(sha256: String)
     case recoverCheckpoint(token: String, operationID: UUID)
@@ -168,7 +171,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .clearQueue: return "clear_queue"
         case .getState: return "get_state"
         case .setSessionName: return "set_session_name"
-        case .getMessages: return "get_messages"
+        case .getMessages, .getMessagesPage: return "get_messages"
         case .getImage: return "get_image"
         case .getRestartRecovery: return "get_restart_recovery"
         case .resumeSession: return "resume_session"
@@ -187,7 +190,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name
+        case type, message, images, streamingBehavior, provider, modelId, level, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -215,6 +218,11 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .getMessages:
             try c.encode(true, forKey: .history)
             try c.encode("refs", forKey: .images)
+        case .getMessagesPage(let after, let maxBytes):
+            try c.encode(true, forKey: .history)
+            try c.encode("refs", forKey: .images)
+            try c.encodeIfPresent(after, forKey: .after)
+            try c.encode(maxBytes, forKey: .maxBytes)
         case .getImage(let sha256):
             try c.encode(sha256, forKey: .sha256)
         case .recoverCheckpoint(let token, let operationID), .resumeSession(let token, let operationID):
@@ -264,6 +272,8 @@ public struct RPCResponse: Decodable, Hashable, Sendable {
     public var success: Bool
     public var payload: Payload?
     public var error: String?
+    /// A `getMessagesPage` answer's `next`: the entry the next page starts after; nil on the last page.
+    public var nextPage: String?
 
     public init(id: String? = nil, command: String, success: Bool, data: JSONValue? = nil, error: String? = nil) {
         self.id = id
@@ -299,6 +309,7 @@ public struct RPCResponse: Decodable, Hashable, Sendable {
 
     private struct MessagesData: Decodable {
         let messages: [RPCMessage]
+        let next: String?
     }
 
     public init(from decoder: Decoder) throws {
@@ -308,9 +319,11 @@ public struct RPCResponse: Decodable, Hashable, Sendable {
         success = try c.decodeIfPresent(Bool.self, forKey: .success) ?? false
         if command == "get_messages", let typed = try? c.decode(MessagesData.self, forKey: .data) {
             payload = .messages(typed.messages)
+            nextPage = typed.next
         } else {
             // Anything the typed payload does not fit keeps the lenient path.
             payload = try c.decodeIfPresent(JSONValue.self, forKey: .data).map(Payload.json)
+            if command == "get_messages" { nextPage = data?["next"]?.stringValue }
         }
         error = try c.decodeIfPresent(String.self, forKey: .error)
     }
