@@ -55,7 +55,9 @@
     Settings > Experiments > Goals is on. The host's internal configure command updates running
     controllers without restarting pi; off pauses/cancels goal work without aborting tools.
     There is no checker model; the worker finishes a goal itself. `SHEPHERD_HOOKS_DIR` (every agent but a project
-    coordinator) is `<support>/hooks`, where the hooks runtime reads `settings.json`.
+    coordinator and a side chat) is `<support>/hooks`, where the hooks runtime reads `settings.json`.
+  - A side chat (`/btw`, `Agent.sideChatOf`) launches with `--tools read,grep,find,ls --no-mcp` (pi registers no other tool, so
+    no extension or codemode script can turn one on), no MCP extension, `SHEPHERD_GOALS_ENABLED=0` and an empty `SHEPHERD_HOOKS_DIR`.
     For Settings ▸ Tools ▸ MCP servers, pi's own MCP
     (`-e builtin:mcp`, no variable) and `SHEPHERD_MCP_SECRET_<SERVER>_<NAME>`, one per Keychain
     secret the derived `mcp.json` refers to, with `SHEPHERD_MCP_SECRETS` naming them (the launcher keeps them from the model's shell and the servers that don't name them), and `SHEPHERD_EXT_MCP_PROJECT=1` (the installed

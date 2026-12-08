@@ -237,6 +237,14 @@ extension SessionServer {
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
+        if let parent = request.sideChatOf {
+            // A side chat hangs off an ordinary thread that is no side chat itself, and keeps the name it was given.
+            guard let owner = state.agents.first(where: { $0.id == parent }), owner.sideChatOf == nil, state.isOrdinaryThread(owner) else {
+                throw RemoteCreateAgentError("The thread this side chat belongs to no longer exists.")
+            }
+            config.sideChatOf = parent
+            config.nameIsFinal = true
+        }
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value

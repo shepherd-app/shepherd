@@ -4472,6 +4472,7 @@ public final class SessionServer: @unchecked Sendable {
             request.worktreePath = thread.worktreePath
             request.worktreeBranchExists = thread.worktreeBranchExists == true
             request.standalone = thread.spaceID == nil
+            request.sideChatOf = thread.sideChatOf
             guard !request.standalone || thread.agentID != nil else {
                 send(.error(id: id, code: "invalid", message: "A standalone thread needs its id."), to: client)
                 return
@@ -8977,6 +8978,10 @@ public final class SessionServer: @unchecked Sendable {
     /// only one side of that relationship exists.
     public func deleteAgent(_ agentID: AgentID) async throws {
         let (_, sweep) = try await deleteAgent(agentID, closingDispatch: nil)
+        // Its side chats (`/btw`) go with it: no list holds them to reach otherwise.
+        for sideChat in state.agents where sideChat.sideChatOf == agentID {
+            do { try await deleteAgent(sideChat.id) } catch SessionServerError.noSuchAgent {}
+        }
         _ = await sweep?.value
     }
 
@@ -11752,6 +11757,8 @@ public final class SessionServer: @unchecked Sendable {
         case .done: "Turn finished"
         }
         let agent = store.state.agents.first { $0.id == agentID }
+        // A side chat (`/btw`) answers beside the thread it was asked from, which no phone shows.
+        if agent?.sideChatOf != nil { return }
         if kind == .error, let automation = store.state.automations.first(where: {
             $0.agentID == agentID || $0.id == agent?.automationOrigin?.automationID }) {
             pushNotifications.send(agentID: agentID, kind: kind, title: automation.name, preview: preview,
