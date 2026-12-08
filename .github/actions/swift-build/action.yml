@@ -70,6 +70,19 @@ runs:
         mkdir -p .build
         echo "$VERSION" > "$marker"
 
+    # Xcode mounts its Metal toolchain under a path that changes with every runner, and SwiftPM's saved build
+    # description names that path, so a reused description can't spawn `metal` (SwiftTerm's shaders). Drop the
+    # descriptions when they name another mount; build.db and the products stay, so SwiftPM only replans.
+    - name: Replan when the Metal toolchain moved
+      shell: bash
+      run: |
+        data=.build/out/Intermediates.noindex/XCBuildData
+        metal=$(xcrun -f metal 2>/dev/null) || exit 0  # no Metal toolchain: nothing to compare
+        if grep -rqas 'MetalToolchain' "$data"/*.xcbuilddata && ! grep -rqasF "$metal" "$data"/*.xcbuilddata; then
+          echo "the saved build description names another Metal toolchain mount; replanning for $metal"
+          rm -rf "$data"/*.xcbuilddata "$data/prior-build-descriptions.txt"
+        fi
+
     - name: Restore unchanged checkout input timestamps
       shell: bash
       run: python3 scripts/ci_mtimes.py restore
