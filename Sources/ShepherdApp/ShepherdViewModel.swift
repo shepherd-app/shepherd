@@ -614,6 +614,8 @@ final class ShepherdViewModel {
     var showComponentGallery = false
     /// ⌘K command palette visibility.
     var showCommandPalette = false
+    /// The scope the palette opens in: All (⌘K and the sidebar's search), or Go to (⌘P).
+    var commandPaletteScope: PaletteItem.Scope = .all
     /// An image open full size (ThreadImageOpen); nil when none is.
     var imageViewer: ImageViewerState?
     /// A file an agent edited, open over the window (OutsideFileE); nil when none is.

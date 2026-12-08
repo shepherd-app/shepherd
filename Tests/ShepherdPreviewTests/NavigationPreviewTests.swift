@@ -869,6 +869,22 @@ extension PreviewTests {
         }
     }
 
+    /// Go to (⌘P) on "preview": threads, then the thread's files, each best match first; no commands.
+    @Test func commandPaletteGoTo() async throws {
+        let (workspace, agents) = try await populatedWorkspace()
+        defer { workspace.stop() }
+        workspace.vm.selectAgent(agents[3].id)
+        let root = PaletteFilesRoot(agentID: agents[3].id, path: "/work/shepherd")
+        let files = ShepherdViewModel.paletteFileItems(["Sources/ShepherdApp/PreviewHost.swift", "Tests/ShepherdPreviewTests/PreviewRenderer.swift",
+                                                         "docs/previews.md", "Sources/ShepherdUI/Prefetch.swift"].map { root.path + "/" + $0 }, in: root)
+        try await Preview.render("command-palette-go-to", size: CGSize(width: 1000, height: 640)) {
+            Color.sh.bgWindow
+                .shCommandPalette(isPresented: .constant(true)) {
+                    PaletteCard(items: workspace.vm.paletteItems + files, run: { _ in }, close: {}, initialQuery: "preview", initialScope: .goTo)
+                }
+        }
+    }
+
     /// "term" finds the Pane menu's terminal commands under This thread, with their keycaps.
     @Test func commandPaletteTerminalCommands() async throws {
         let (workspace, agents) = try await populatedWorkspace()

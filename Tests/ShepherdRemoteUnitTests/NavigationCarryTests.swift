@@ -144,6 +144,12 @@ import Testing
         #expect(MobileTab.landing(of: search, from: phone.tab) == .home)
     }
 
+    /// Go to (⌘P) folds to the same search screen, its query kept.
+    @Test func goToFoldsToSearchWithItsQuery() {
+        let phone = NavigationCarry.narrow(selection: Self.ref, path: [], presented: .search(.goTo(query: "router")))
+        #expect(phone.search == .search(.search(query: "router")))
+    }
+
     @Test func aForgottenHostsRoutesDoNotComeBackOnFold() {
         let pad = NavigationCarry.widen(tab: .home, path: [Self.thread, .review(.commit(Self.ref)), .thread(Self.other)])
         let detail = NavigationCarry.removing(host: Self.host, from: pad.path)

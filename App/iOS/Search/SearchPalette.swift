@@ -8,20 +8,29 @@ import ShepherdUI
 /// on the left, and a live preview of the selected thread on the right. The arrow keys move the
 /// selection, Return opens it, Esc closes; a tap opens a row at once, and the pointer moves the
 /// selection. Threads come first, then conversations, then actions for the thread on screen and
-/// the app's own.
+/// the app's own. In its Go to scope (⌘P) it lists threads, Projects and the on-screen thread's
+/// files instead, as the Mac's Go to does.
 struct SearchPalette: View {
     let initialQuery: String
+    let goTo: Bool
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
-    @State private var store = MobileSearchStore(includesActions: true)
+    @Environment(MobileProjects.self) private var projects
+    @State private var store: MobileSearchStore
     @State private var preview = PalettePreviewStore()
     @FocusState private var focused: Bool
+
+    init(initialQuery: String, goTo: Bool = false) {
+        self.initialQuery = initialQuery
+        self.goTo = goTo
+        _store = State(initialValue: MobileSearchStore(includesActions: !goTo, goTo: goTo))
+    }
 
     var body: some View {
         @Bindable var store = store
         VStack(spacing: 0) {
             HStack(spacing: SH.Space.m) {
-                SHTouchSearchField("Search threads and actions", text: $store.query, focus: $focused, large: true) {
+                SHTouchSearchField(goTo ? "Go to a thread, project or file" : "Search threads and actions", text: $store.query, focus: $focused, large: true) {
                     if let entry = store.selected { activate(entry) }
                 }
                 .onKeyPress(keys: [.upArrow, .downArrow], phases: [.down, .repeat]) { press in
@@ -64,6 +73,15 @@ struct SearchPalette: View {
         .task(id: store.selected?.thread) {
             await preview.follow(store.selected?.thread, hosts: hosts)
         }
+        .onChange(of: projects.rows, initial: true) { if goTo { store.goToProjects = projects.rows } }
+        .task(id: goTo ? navigator.selectedThread : nil) {
+            guard goTo, let ref = navigator.selectedThread, let host = hosts.host(ref.host),
+                  host.supports(RemoteProtocol.filesCapability), let client = host.connectedClient else { return }
+            let files = await GoToFiles.walk(ref) { path, hidden in
+                try await client.listFiles(agentID: ref.agent, path: path, showHidden: hidden)
+            }
+            if !Task.isCancelled { store.goToFiles = files }
+        }
         .onDisappear { store.detach() }
     }
 
@@ -93,6 +111,14 @@ struct SearchPalette: View {
         case .newDesign(let brief):
             navigator.dismissPresented()
             DesignsHooks.create(brief: brief, navigator: navigator)
+        case .openProject(let ref):
+            navigator.dismissPresented()
+            navigator.open(.projects(.project(ref)))
+        case .openFile(let ref, let path):
+            navigator.dismissPresented()
+            navigator.open(.sidePane(.files(ref)))
+            let model = ThreadFilesStores.shared.model(for: ref, hosts: hosts)
+            Task { await model.open(path) }
         }
     }
 }
@@ -237,7 +263,7 @@ private struct PalettePreviewPane: View {
         case .delete: [SHHighlightRun("Stops the agent and closes its thread. You confirm on the next screen.")]
         case .newThread: [SHHighlightRun("Start an agent on any connected host.")]
         case .settings: [SHHighlightRun("Fleet, instructions, skills, experiments, and each host’s settings.")]
-        case .openDesign: entry.detail
+        case .openDesign, .openProject, .openFile: entry.detail
         case .newDesign: [SHHighlightRun("A design agent draws it as boards on the host.")]
         }
     }
@@ -250,7 +276,7 @@ private struct PalettePreviewPane: View {
         case .delete: "Delete…"
         case .newThread: "New thread"
         case .settings: "Open Settings"
-        case .openDesign: "Open"
+        case .openDesign, .openProject, .openFile: "Open"
         case .newDesign: "New design"
         }
     }

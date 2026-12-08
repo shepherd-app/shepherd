@@ -29,10 +29,9 @@ public enum NavigationCarry {
     public static func narrow(selection: AgentRef?, path: [MobileRoute], presented: MobileRoute?)
         -> (tab: MobileTab, path: [MobileRoute], search: MobileRoute?) {
         let stack = (selection.map { [MobileRoute.thread($0)] } ?? []) + path
-        let search: MobileRoute? = if case .search(.palette(let query))? = presented {
-            .search(.search(query: query))
-        } else {
-            nil
+        let search: MobileRoute? = switch presented {
+        case .search(.palette(let query))?, .search(.goTo(let query))?: .search(.search(query: query))
+        default: nil
         }
         if let start = stack.lastIndex(where: { MobileTab.owner(of: $0) != nil }), let owner = MobileTab.owner(of: stack[start]) {
             return (owner, owner == .home ? stack : Array(stack[start...].drop(while: \.isTabRoot)), search)
