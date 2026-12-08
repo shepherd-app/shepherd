@@ -421,16 +421,95 @@ public enum LoopJournalFilter: String, CaseIterable, Hashable, Sendable {
 
 // MARK: - The editor
 
+/// One summary row of the loop editor (LoopEditorPhone): "Target" over "Lower is better · read
+/// hourly", "300 ms" at the trailing edge. The iPhone and iPad push each row's page; the Mac sheet
+/// opens the ones it doesn't show inline.
+public struct LoopEditorRow: Equatable, Sendable {
+    public var title: String
+    public var detail: String?
+    public var value: String?
+
+    public init(_ title: String, detail: String? = nil, value: String? = nil) {
+        self.title = title
+        self.detail = detail
+        self.value = value
+    }
+}
+
+/// The MCP metric's call as fields: the server and tool, its arguments as JSON, and the dot path
+/// to the number in its result.
+public struct LoopMCPCallForm: Equatable, Sendable {
+    public var server = ""
+    public var tool = ""
+    public var arguments = "{}"
+    /// Empty: the last number the tool answers.
+    public var path = ""
+
+    public init() {}
+
+    public init(_ call: LoopMCPCall, path: String?) {
+        server = call.server
+        tool = call.tool
+        arguments = call.arguments
+        self.path = path ?? ""
+    }
+
+    public var call: LoopMCPCall {
+        LoopMCPCall(server: server.trimmingCharacters(in: .whitespacesAndNewlines), tool: tool.trimmingCharacters(in: .whitespacesAndNewlines),
+                    arguments: arguments)
+    }
+
+    public var trimmedPath: String? {
+        let path = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        return path.isEmpty ? nil : path
+    }
+}
+
+/// An MCP source as its page edits it: the call, where the items are, what names each one, and how
+/// often the host polls. `source()` says what's wrong in the host's words.
+public struct LoopMCPSourceForm: Equatable, Sendable {
+    /// The polling intervals the page offers (the host takes a minute at the least).
+    public static let intervals = [60, 120, 300, 600, 900, 1800, 3600]
+
+    public var call = LoopMCPCallForm()
+    /// Empty: the result itself when it's a list, else its first list.
+    public var items = ""
+    public var id = "id"
+    public var intervalSeconds = LoopMCPSource.defaultInterval
+
+    public init() {}
+
+    public init(_ source: LoopMCPSource) {
+        call = LoopMCPCallForm(source.call, path: nil)
+        items = source.items ?? ""
+        id = source.id
+        intervalSeconds = source.intervalSeconds
+    }
+
+    public func source() throws(LoopFormError) -> LoopMCPSource {
+        let items = items.trimmingCharacters(in: .whitespacesAndNewlines)
+        let source = LoopMCPSource(call: call.call, items: items.isEmpty ? nil : items, id: id.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   intervalSeconds: intervalSeconds)
+        if let problem = source.validationError { throw LoopFormError(problem) }
+        return source
+    }
+
+    public var error: String? {
+        do { _ = try source(); return nil } catch { return error.message }
+    }
+
+    /// The hint under the arguments: what `{{since}}` becomes.
+    public static let argumentsHint = "A JSON object. \(LoopMCPCall.sincePlaceholder) becomes when the last poll began, so each poll asks only for what's new."
+}
+
 /// The Goal sections of the loop editor as plain fields (the Mac sheet and the iOS form). Text
-/// fields stay text until `spec` reads them, so a half-typed target never moves.
+/// fields stay text until `spec` reads them, so a half-typed target never moves. Every setting of a
+/// `LoopSpec` has a field here: what the form can't show it still saves as it was.
 public struct LoopSpecForm: Equatable, Sendable {
     public enum Kind: String, CaseIterable, Hashable, Sendable { case run, goal }
     public enum MetricKind: String, CaseIterable, Hashable, Sendable {
-        /// `mcp` reads a tool on one of the loop's MCP servers; the editor shows one but doesn't offer it yet.
+        /// `mcp` reads a tool on one of the loop's MCP servers (`mcpMetric`).
         case none, command, ci, githubCount, agent, mcp
-
-        /// The kinds the editor offers.
-        public static let allCases: [MetricKind] = [.none, .command, .ci, .githubCount, .agent]
 
         public var title: String {
             switch self {
@@ -453,13 +532,23 @@ public struct LoopSpecForm: Equatable, Sendable {
             case .command: "A command exits 0"
             }
         }
+
+        /// The summary row's word: "Meets target".
+        public var short: String {
+            switch self {
+            case .metric: "Meets target"
+            case .agent: "Reflect judges"
+            case .command: "Command exits 0"
+            }
+        }
     }
 
     public var kind: Kind = .run
     public var goal = ""
     public var metricKind: MetricKind = .none
-    /// The command, workflow, search or description, by `metricKind`.
+    /// The command, workflow, search or description, by `metricKind` (an MCP metric is `mcpMetric`).
     public var metricText = ""
+    public var mcpMetric = LoopMCPCallForm()
     public var ciMeasure: LoopMetricSpec.CIMeasure = .passRate
     public var ciRuns = 20
     public var better: LoopMetricSpec.Direction = .lower
@@ -471,6 +560,7 @@ public struct LoopSpecForm: Equatable, Sendable {
     public var doneCommand = ""
     public var afterDone: LoopAfterDone = .stop
     public var signals: [LoopSignalSource] = [.github(.all)]
+    /// The servers step threads may see, and the only ones the host calls for the metric and sources.
     public var mcpServers: [String] = []
     public var onSlip = false
     public var continues = false
@@ -480,15 +570,18 @@ public struct LoopSpecForm: Equatable, Sendable {
     public var placement: LoopPlacement = .thisMac
     /// Starts a cycle when a signal or new MCP items arrive (`LoopSpec.onSignal`).
     public var onSignal = false
-    /// What the saved spec held that this form doesn't edit (step notes, an MCP metric's call, step
-    /// models, the write policy), kept as they were.
+    /// A model and thinking level per step; a step without one takes the loop's.
+    public var stepModels = LoopStepModels()
+    public var writes = LoopWritePolicy()
+    /// Step notes, which no editor shows: kept as they were.
     var notes = LoopStepNotes()
-    var mcpMetric: LoopMetricSpec.Source?
-    var stepModels = LoopStepModels()
-    var writes = LoopWritePolicy()
 
     /// The intervals the editor offers.
     public static let intervals = [300, 900, 1800, 3600, 6 * 3600, 86_400]
+    /// The steps that take their own model.
+    public static let modelSteps: [LoopStep] = [.suggest, .solutions, .build, .reflect]
+    /// The steps the write policy lists; only those after Pick can be switched on.
+    public static let writeSteps: [LoopStep] = [.suggest, .solutions, .build, .reflect]
 
     public init() {}
 
@@ -502,7 +595,7 @@ public struct LoopSpecForm: Equatable, Sendable {
             case .ci(let workflow, let measure, let runs): (metricKind, metricText, ciMeasure, ciRuns) = (.ci, workflow, measure, runs)
             case .githubCount(let query): (metricKind, metricText) = (.githubCount, query)
             case .agent(let description): (metricKind, metricText) = (.agent, description)
-            case .mcp(let call, let path): (metricKind, metricText, mcpMetric) = (.mcp, "\(call.server) \(call.tool)" + (path.map { " · \($0)" } ?? ""), metric.source)
+            case .mcp(let call, let path): (metricKind, mcpMetric) = (.mcp, LoopMCPCallForm(call, path: path))
             }
             better = metric.better
             target = LoopWords.number(metric.target)
@@ -564,9 +657,7 @@ public struct LoopSpecForm: Equatable, Sendable {
             case .ci: source = .ci(workflow: text, measure: ciMeasure, runs: ciRuns)
             case .githubCount: source = .githubCount(query: text)
             case .agent: source = .agent(description: text)
-            case .mcp:
-                guard let mcpMetric else { throw LoopFormError("Name the MCP tool the metric reads.") }
-                source = mcpMetric
+            case .mcp: source = .mcp(mcpMetric.call, path: mcpMetric.trimmedPath)
             }
             let typed = target.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: ".")
             guard let value = Double(typed), value.isFinite else { throw LoopFormError("The target must be a number in \(unit.isEmpty ? "the metric's unit" : unit).") }
@@ -602,27 +693,199 @@ public struct LoopSpecForm: Equatable, Sendable {
         "When a reading misses the target by more than \(LoopWords.number(slipPercent))%"
     }
 
-    /// The signal chips: "GitHub issues labeled perf", "Command: npm audit", "MCP: tracing".
+    /// The signal chips: "GitHub issues labeled perf", "Command: npm audit", "MCP: team-chat search_messages".
     public var signalWords: [String] {
-        signals.map { signal in
-            switch signal {
-            case .github(let github):
-                var kinds: [String] = []
-                if github.issues { kinds.append("issues") }
-                if github.pullRequests { kinds.append("PRs") }
-                if github.ciFailures { kinds.append("CI failures") }
-                if github.alerts { kinds.append("alerts") }
-                let what = kinds.count == 4 ? "activity" : kinds.joined(separator: ", ")
-                return "GitHub \(what.isEmpty ? "nothing" : what)" + (github.filter.map { " matching \($0)" } ?? "")
-            case .command(let command): return "Command: \(command)"
-            case .mcp(let source): return "MCP: \(source.call.server) \(source.call.tool)"
-            case .unknown: return "Unknown"
-            }
-        } + mcpServers.map { "MCP: \($0)" }
+        signals.map(Self.words)
+    }
+
+    static func words(_ signal: LoopSignalSource) -> String {
+        switch signal {
+        case .github(let github):
+            var kinds: [String] = []
+            if github.issues { kinds.append("issues") }
+            if github.pullRequests { kinds.append("PRs") }
+            if github.ciFailures { kinds.append("CI failures") }
+            if github.alerts { kinds.append("alerts") }
+            let what = kinds.count == 4 ? "activity" : kinds.joined(separator: ", ")
+            return "GitHub \(what.isEmpty ? "nothing" : what)" + (github.filter.map { " matching \($0)" } ?? "")
+        case .command(let command): return "Command: \(command)"
+        case .mcp(let source): return "MCP: \(source.call.server) \(source.call.tool)"
+        case .unknown: return "Unknown"
+        }
+    }
+
+    // MARK: MCP servers and sources
+
+    /// The loop names `server` already (pi treats `-` and `_` in a name alike).
+    public func names(_ server: String) -> Bool {
+        let key = LoopMCPCall.normalized(server)
+        return !key.isEmpty && mcpServers.contains { LoopMCPCall.normalized($0) == key }
+    }
+
+    /// Adds `server` to the servers steps may use: the host calls only servers the loop names.
+    public mutating func useServer(_ server: String) {
+        let name = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, !names(name) { mcpServers.append(name) }
+    }
+
+    /// The MCP metric reads `server`, which the loop then names.
+    public mutating func setMetricServer(_ server: String) {
+        mcpMetric.server = server
+        useServer(server)
+    }
+
+    /// The loop's MCP sources and where each is in `signals`.
+    public var mcpSources: [(index: Int, source: LoopMCPSource)] {
+        signals.enumerated().compactMap { index, signal in
+            if case .mcp(let source) = signal { (index, source) } else { nil }
+        }
+    }
+
+    /// Saves a source's page: replaces the signal at `index`, else adds it; its server joins the loop's.
+    public mutating func saveSource(_ draft: LoopMCPSourceForm, at index: Int?) throws(LoopFormError) {
+        let source = try draft.source()
+        if let index, signals.indices.contains(index) { signals[index] = .mcp(source) } else { signals.append(.mcp(source)) }
+        useServer(source.call.server)
+    }
+
+    public mutating func removeSignal(at index: Int) {
+        if signals.indices.contains(index) { signals.remove(at: index) }
+    }
+
+    // MARK: Steps
+
+    public func stepModel(_ step: LoopStep) -> LoopStepModel? { stepModels[step] }
+
+    /// A step's model and thinking; both nil take the loop's own.
+    public mutating func setStepModel(_ step: LoopStep, model: String?, thinking: ThinkingLevel?) {
+        let model = model.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
+        let value = model == nil && thinking == nil ? nil : LoopStepModel(model: model, thinking: thinking)
+        switch step {
+        case .suggest: stepModels.suggest = value
+        case .solutions: stepModels.solutions = value
+        case .build: stepModels.build = value
+        case .reflect: stepModels.reflect = value
+        case .pick, .run: break
+        }
+    }
+
+    /// Only the steps after Pick may be given writes here; one before it (set elsewhere) can be taken away.
+    public static func canAllowWrites(_ step: LoopStep) -> Bool { step == .build || step == .reflect }
+
+    public func writes(in step: LoopStep) -> Bool { writes.steps.contains(step) }
+
+    public mutating func setWrites(_ on: Bool, in step: LoopStep) {
+        if on {
+            guard Self.canAllowWrites(step), !writes.steps.contains(step) else { return }
+            writes.steps = Self.writeSteps.filter { writes.steps.contains($0) || $0 == step }
+        } else {
+            writes.steps.removeAll { $0 == step }
+        }
+    }
+
+    /// Adds a write-tool pattern ("chat/post_*"); says why one can't be.
+    public mutating func addWriteTool(_ pattern: String) throws(LoopFormError) {
+        let pattern = pattern.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let problem = LoopWritePolicy(tools: [pattern]).validationError { throw LoopFormError(problem) }
+        if !writes.tools.contains(pattern) { writes.tools.append(pattern) }
+    }
+
+    // MARK: Summary rows
+
+    public var metricRow: LoopEditorRow {
+        switch metricKind {
+        case .none: LoopEditorRow("Metric", detail: "Reflect judges the goal in words", value: MetricKind.none.title)
+        case .mcp:
+            LoopEditorRow("Metric", detail: mcpMetric.server.isEmpty ? nil : ([mcpMetric.server, mcpMetric.tool].joined(separator: " ")
+                + (mcpMetric.trimmedPath.map { " · \($0)" } ?? "")), value: metricKind.title)
+        default: LoopEditorRow("Metric", detail: metricText.isEmpty ? nil : metricText, value: metricKind.title)
+        }
+    }
+
+    public var targetRow: LoopEditorRow {
+        LoopEditorRow("Target", detail: (better == .lower ? "Lower is better" : "Higher is better") + " · read " + LoopWords.interval(intervalSeconds),
+                      value: target.isEmpty ? nil : target + LoopWords.unitSuffix(unit))
+    }
+
+    public var doneRow: LoopEditorRow {
+        LoopEditorRow("Done when", detail: afterDone == .keepWatching ? "Then keep watching" : "Then stop", value: done.short)
+    }
+
+    /// "Weekdays at 09:00, and on a slip", with how many triggers start a cycle.
+    public func triggersRow(_ trigger: AutomationTrigger) -> LoopEditorRow {
+        var parts: [String] = []
+        if let words = AutomationTriggerText.summary(trigger) { parts.append(words) }
+        if onSlip, metricKind != .none { parts.append("on a slip") }
+        if onSignal { parts.append("on a signal") }
+        let count = parts.count + (continues ? 1 : 0)
+        if continues { parts.append("continues") }
+        let detail = parts.isEmpty ? "Only when you run it" : parts.count == 1 ? parts[0]
+            : parts.dropLast().joined(separator: ", ") + ", and " + parts.last!
+        return LoopEditorRow("Triggers", detail: detail, value: count == 0 ? nil : "\(count)")
+    }
+
+    public var pickRow: LoopEditorRow {
+        LoopEditorRow("Pick", detail: explore == .top ? "Explore the top suggestion" : "Explore every suggestion",
+                      value: pick == .ask ? "Ask me" : "Recommended")
+    }
+
+    /// "2 at once · 6 a day · 2 open PRs"; `maxConcurrent` is the automation's own.
+    public func limitsRow(maxConcurrent: Int) -> LoopEditorRow {
+        let concurrent = maxConcurrent == 0 ? "No limit at once" : "\(maxConcurrent) at once"
+        let daily = budget.cyclesPerDay == 0 ? "no daily cap" : "\(budget.cyclesPerDay) a day"
+        return LoopEditorRow("Limits", detail: [concurrent, daily, "\(budget.openPRs) open PRs"].joined(separator: " · "))
+    }
+
+    public var signalsRow: LoopEditorRow {
+        LoopEditorRow("Signals", detail: signals.isEmpty ? "Only the inbox" : signalWords.joined(separator: ", "),
+                      value: signals.isEmpty ? nil : "\(signals.count)")
+    }
+
+    public var serversRow: LoopEditorRow {
+        LoopEditorRow("MCP servers", detail: mcpServers.isEmpty ? "Steps use no MCP servers" : mcpServers.joined(separator: ", "),
+                      value: mcpServers.isEmpty ? "None" : "\(mcpServers.count)")
+    }
+
+    /// "Suggest: claude-haiku-4-5 · low"; "Each step uses the loop's model" when none has its own.
+    public var stepModelsRow: LoopEditorRow {
+        let own = Self.modelSteps.compactMap { step in stepModels[step].map { (step, $0) } }
+        guard !own.isEmpty else { return LoopEditorRow("Step models", detail: "Each step uses the loop's model") }
+        let detail = own.map { step, model in LoopWords.title(step) + ": " + Self.modelWords(model) }.joined(separator: ", ")
+        return LoopEditorRow("Step models", detail: detail, value: "\(own.count)")
+    }
+
+    /// "claude-haiku-4-5 · low", "The loop's model · high".
+    public static func modelWords(_ model: LoopStepModel) -> String {
+        let name = model.model.map { $0.split(separator: "/").last.map(String.init) ?? $0 } ?? "The loop's model"
+        return name + (model.thinking.map { " · " + $0.title.lowercased() } ?? "")
+    }
+
+    /// "In Build and Reflect · any tool not marked read-only".
+    public var writesRow: LoopEditorRow {
+        let steps = Self.writeSteps.filter(writes.steps.contains).map(LoopWords.title)
+        let whereWords = steps.isEmpty ? "Never" : "In " + (steps.count == 1 ? steps[0] : steps.dropLast().joined(separator: ", ") + " and " + steps.last!)
+        let what = writes.tools.isEmpty ? "any tool not marked read-only" : writes.tools.joined(separator: ", ")
+        return LoopEditorRow("Writes", detail: whereWords + " · " + what)
     }
 }
 
 public struct LoopFormError: Error, Equatable, Sendable {
     public var message: String
     public init(_ message: String) { self.message = message }
+}
+
+extension LoopWords {
+    /// A source on the loop's page: "team-chat search_messages" beside "Polled 4m ago · next in 1m ·
+    /// 128 seen", or why its polls fail.
+    public static func sourceStatus(_ status: LoopSourceStatus, now: Date = Date()) -> (label: String, value: String, failing: Bool) {
+        let seconds = now.timeIntervalSince1970
+        var parts: [String] = [status.lastPolledAt.map { "Polled \(duration(seconds - $0)) ago" } ?? "Not polled yet"]
+        if let next = status.nextPollAt { parts.append(next > seconds ? "next in \(duration(next - seconds))" : "next now") }
+        parts.append("\(status.seen) seen")
+        if status.failures > 0 {
+            parts.append(status.failures == 1 ? "1 failed poll" : "\(status.failures) failed polls in a row")
+            if let problem = status.problem { parts.append(problem) }
+        }
+        return ("\(status.server) \(status.tool)", parts.joined(separator: " · "), status.failures > 0)
+    }
 }

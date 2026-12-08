@@ -270,6 +270,7 @@ struct LoopPage: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         facts("Guardrails", model.guardrails).padding(.top, LoopPageMetrics.sectionGap)
+        if !model.sources.isEmpty { facts("Sources", model.sources).padding(.top, LoopPageMetrics.sectionGap) }
     }
 
     private func facts(_ title: String, _ facts: [LoopPageModel.Fact]) -> some View {
@@ -279,7 +280,8 @@ struct LoopPage: View {
             ForEach(facts) { fact in
                 HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
                     Text(fact.label).foregroundStyle(Color.sh.textSecondary).frame(width: LoopPageMetrics.factLabel, alignment: .leading)
-                    Text(fact.value).foregroundStyle(Color.sh.textPrimary)
+                    Text(fact.value).foregroundStyle(fact.failing ? Color.sh.failed : Color.sh.textPrimary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 .font(.sh(.ui, weight: .regular))
                 .accessibilityElement(children: .combine)

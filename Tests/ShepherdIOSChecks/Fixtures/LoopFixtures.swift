@@ -31,8 +31,31 @@ extension FixtureCatalog {
             FixtureScreen(name: "loop-edit", hosts: fleet, routes: [.home(.automations)],
                           presented: .automations(.edit(host: FixtureData.studio, automation: LoopFixtureData.checkout)),
                           tab: .automations, prepare: settle),
-        ]
+            // Bug backlog reads a tracker and team chat through MCP: its editor and each page it pushes.
+            FixtureScreen(name: "loop-edit-mcp", hosts: fleet, routes: [.home(.automations)],
+                          presented: .automations(.edit(host: FixtureData.studio, automation: LoopFixtureData.bugs)),
+                          tab: .automations, prepare: settle),
+            FixtureScreen(name: "loop-detail-sources", hosts: fleet,
+                          routes: [.home(.automations), .automations(.detail(host: FixtureData.studio, automation: LoopFixtureData.bugs))],
+                          tab: .automations, prepare: settle),
+        ] + pages.map { name, page, loop in
+            FixtureScreen(name: "loop-page-\(name)", hosts: fleet, routes: [.home(.automations)],
+                          presented: .automations(.edit(host: FixtureData.studio, automation: loop)), tab: .automations,
+                          prepare: { app in
+                              await settle(app)
+                              AutomationsStore.of(app.hosts).editorPage = page
+                          })
+        }
     }
+
+    /// Each page of the Goal loop editor, on the loop it shows best.
+    private static let pages: [(String, LoopEditorPage, AutomationID)] = [
+        ("metric", .metric, LoopFixtureData.checkout), ("target", .target, LoopFixtureData.checkout), ("done", .done, LoopFixtureData.checkout),
+        ("triggers", .triggers, LoopFixtureData.checkout), ("pick", .pick, LoopFixtureData.checkout), ("limits", .limits, LoopFixtureData.checkout),
+        ("runs-on", .runsOn, LoopFixtureData.checkout), ("step-models", .stepModels, LoopFixtureData.bugs),
+        ("signals", .signals, LoopFixtureData.bugs), ("source", .source(1), LoopFixtureData.bugs),
+        ("servers", .servers, LoopFixtureData.bugs), ("writes", .writes, LoopFixtureData.bugs),
+    ]
 }
 
 enum LoopFixtureData {
@@ -51,6 +74,20 @@ enum LoopFixtureData {
                      better: LoopMetricSpec.Direction = .lower) -> LoopSpec {
         LoopSpec(goal: goal, metric: LoopMetricSpec(source: source, unit: unit, better: better, target: target),
                  doneCheck: .metric, afterDone: .keepWatching, onSlip: true)
+    }
+
+    /// Bug backlog's MCP side: a source polling team chat, the two servers its steps see, Suggest on a
+    /// cheaper model, writes held to Build.
+    static var bugsSpec: LoopSpec {
+        var loop = spec("Under 20 open", .githubCount(query: "is:issue is:open label:bug"), unit: "", target: 20)
+        loop.signals = [.github(.all), .mcp(LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages",
+                                                                             arguments: #"{"channel":"bugs","after":"{{since}}"}"#),
+                                                          items: "messages", id: "ts"))]
+        loop.mcpServers = ["tracker", "team-chat"]
+        loop.onSignal = true
+        loop.stepModels = LoopStepModels(suggest: LoopStepModel(model: "anthropic/claude-haiku-4-5", thinking: .low))
+        loop.writes = LoopWritePolicy(steps: [.build], tools: ["team-chat/post_reply"])
+        return loop
     }
 
     /// Home's fleet with Loops on at Studio, its four Goal loops and a nightly Run loop.
@@ -78,7 +115,7 @@ enum LoopFixtureData {
                 Automation(id: ci, name: "CI health", prompt: "Keep the default branch green.", cwd: "/Users/dev/acme-web", trigger: daily,
                            loop: spec("Main green", .ci(workflow: "ci.yml", measure: .passRate, runs: 20), unit: "%", target: 95, better: .higher)),
                 Automation(id: bugs, name: "Bug backlog", prompt: "Fix the newest, most reacted bugs first.", cwd: "/Users/dev/acme-api",
-                           trigger: daily, loop: spec("Under 20 open", .githubCount(query: "is:issue is:open label:bug"), unit: "", target: 20)),
+                           trigger: daily, loop: bugsSpec),
                 Automation(id: nightly, name: "Nightly migrations dry run", prompt: "Run every migration against a copy of prod.",
                            cwd: "/Users/dev/acme-api", trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=2;BYMINUTE=0"))),
             ] + host.state.automations
@@ -89,6 +126,14 @@ enum LoopFixtureData {
                 LoopDigest.Item(automationID: bugs, name: "Bug backlog", metric: 34, change: -2, cycles: 1, prsOpened: 0),
             ])
             host.reply = { request in
+                if case .hostInventory(let id, .mcp) = request {
+                    return .hostInventory(id: id, result: .mcp(HostMCPInventory(servers: [
+                        HostMCPServer(name: "tracker", kind: .remote, endpoint: "https://tracker.example.com/mcp", status: .connected, tools: 3,
+                                      toolNames: ["count_issues", "search_issues", "close_issue"]),
+                        HostMCPServer(name: "team-chat", kind: .remote, endpoint: "https://chat.example.com/mcp", status: .connected, tools: 2,
+                                      toolNames: ["search_messages", "post_reply"]),
+                    ], configPath: "~/.pi/agent/mcp.json")))
+                }
                 guard case .automation(let id, let automation, let command) = request else { return earlier?(request) }
                 let record = records[automation]
                 switch command {
@@ -96,7 +141,12 @@ enum LoopFixtureData {
                 case .readings: return .automationResult(id: id, result: .readings(record?.readings ?? []))
                 case .journal: return .automationResult(id: id, result: .journal(LoopJournalPage(entries: record?.journal ?? [])))
                 case .digest: return .automationResult(id: id, result: .digest(digest))
-                case .status: return .automationResult(id: id, result: .status(AutomationTriggerStatus(state: .active, nextRunAt: now + 9 * 3600)))
+                case .status:
+                    // Bug backlog's chat source, polled 4m ago.
+                    let sources = automation == bugs ? [
+                        LoopSourceStatus(server: "team-chat", tool: "search_messages", lastPolledAt: now - 240, nextPollAt: now + 60, seen: 128),
+                    ] : nil
+                    return .automationResult(id: id, result: .status(AutomationTriggerStatus(state: .active, nextRunAt: now + 9 * 3600, sources: sources)))
                 case .runs: return earlier?(request) ?? .automationResult(id: id, result: .runs([]))
                 default: return earlier?(request)
                 }
