@@ -254,7 +254,7 @@ extension PreviewTests {
         var state = workspace.server.state
         let space = try #require(state.spaces.first)
         let bugs = try #require(state.automations.first { $0.name == "Bug backlog" })
-        var (build, tab) = try await workspace.agent("Build · cycle 4", in: space, order: 0, status: .working)
+        var (build, tab) = try await workspace.agent("Bug backlog · Build · Cycle 4", in: space, order: 0, status: .working)
         build.automationOrigin = AutomationOrigin(automationID: bugs.id, loopStep: LoopStepRef(cycleID: UUID(), step: .build))
         build.lastActiveAt = (Date().timeIntervalSince1970 - 840) * 1000
         state.agents.append(build)

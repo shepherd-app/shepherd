@@ -190,7 +190,7 @@ struct SidebarAutomationsTests {
         build.status = .working
         let lists = SidebarDerivation.lists(SidebarSource(local: ShepherdState(spaces: [space], agents: [build], automations: [loop])))
         #expect(lists.automationRows.map(\.name) == ["Checkout latency"])
-        #expect(lists.automations.map(\.title) == [build.name])
+        #expect(lists.automations.map(\.title) == ["Build · Cycle 4"], "under its loop, a step's title drops the loop's name")
         #expect(lists.automations.first?.foldedUnder == local(loop.id))
         #expect(lists.working.isEmpty, "a step thread at work sits under its loop, not in Working")
     }

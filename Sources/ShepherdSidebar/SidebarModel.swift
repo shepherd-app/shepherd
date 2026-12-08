@@ -65,7 +65,7 @@ public enum SidebarRowID: Hashable, Sendable {
 /// One row of Needs you, Pinned or Recents, as the row draws it and its context menu needs it.
 public struct SidebarListRow: Identifiable, Equatable {
     public let id: SidebarRowID
-    public let title: String
+    public var title: String
     public var leading: SHSidebarRow.Leading
     public var accessory: SHSidebarRow.Accessory
     public var hasGoal = false
@@ -693,6 +693,14 @@ public enum SidebarDerivation {
             let ka = a.element.foldedUnder.flatMap { position[$0] } ?? .max, kb = b.element.foldedUnder.flatMap { position[$0] } ?? .max
             return ka != kb ? ka < kb : a.offset < b.offset
         }.map(\.element)
+        // A Goal loop's step thread under its loop drops the loop's name its title repeats: "Build · Cycle 4".
+        lists.automations = lists.automations.map { row in
+            guard let key = row.foldedUnder, let loop = tallies[key]?.automation, loop.loop != nil,
+                  row.title.hasPrefix(loop.name + " · ") else { return row }
+            var row = row
+            row.title = String(row.title.dropFirst(loop.name.count + 3))
+            return row
+        }
         lists.done.sort { a, b in
             let left = source.completions[a.id], right = source.completions[b.id]
             let leftTime = left?.completedAt ?? -1, rightTime = right?.completedAt ?? -1
