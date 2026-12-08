@@ -86,6 +86,7 @@ extension ThreadPreviewTests {
         case threadHistoryLayoutMatrix
         case threadActivityIdle
         case threadTurnHovered
+        case threadFindBar
         case threadJumpPill
         case threadActivityLong
         case threadActivityRunning
@@ -220,6 +221,7 @@ extension ThreadPreviewTests {
         case .threadHistoryLayoutMatrix: try await threadHistoryLayoutMatrix()
         case .threadActivityIdle: try await threadActivityIdle()
         case .threadTurnHovered: try await threadTurnHovered()
+        case .threadFindBar: try await threadFindBar()
         case .threadJumpPill: try await threadJumpPill()
         case .threadActivityLong: try await threadActivityLong()
         case .threadActivityRunning: try await threadActivityRunning()

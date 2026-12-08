@@ -4,7 +4,7 @@ import SwiftUI
 public enum MobileShortcut: CaseIterable, Sendable {
     case search, goTo, newThread, newWindow, stop, rename, previousThread, nextThread, previousNeedingYou, nextNeedingYou, focusComposer
     case toggleSidebar, toggleSidePane, chooseModel, chooseSpace, toggleTerminal
-    case saveFile, alternateSend
+    case saveFile, alternateSend, find
 
     public var shortcut: KeyboardShortcut {
         switch self {
@@ -30,6 +30,8 @@ public enum MobileShortcut: CaseIterable, Sendable {
         case .toggleTerminal: KeyboardShortcut("j")
         case .saveFile: KeyboardShortcut("s")
         case .alternateSend: KeyboardShortcut(.return)
+        // The thread's find bar, over the system's Find (as the Mac's Edit ▸ Find…).
+        case .find: KeyboardShortcut("f")
         }
     }
 

@@ -648,6 +648,7 @@ extension TerminalConfiguration {
         "cmd+p", "shift+cmd+p",
         // ⌘J shows or hides the terminal panel; ⇧⌘↩ maximizes it (ghostty's toggle_split_zoom).
         "cmd+j", "shift+cmd+enter",
+        // Never ⌘F: a focused terminal searches its own scrollback; Edit ▸ Find… finds in the thread from everywhere else.
     ]
 
     /// `extraUnbinds` carries the host's user-customized chords (ghostty

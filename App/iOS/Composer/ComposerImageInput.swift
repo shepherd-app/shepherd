@@ -188,6 +188,9 @@ final class ComposerPasteTextView: UITextView {
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(paste(_:)), pastesImages { return true }
+        // The composer is always in a thread, whose find bar answers ⌘F (`PadThreadFindBar`). The field's Find (the system's Edit ▸
+        // Find, ⌘F) would take the key first and, with no find interaction, do nothing.
+        if action == #selector(find(_:)) { return false }
         return super.canPerformAction(action, withSender: sender)
     }
 

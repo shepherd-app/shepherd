@@ -93,6 +93,18 @@ struct KeybindingsTests {
         #expect(ShortcutAction(rawValue: "splitHorizontal") == nil)
     }
 
+    /// ⌘F finds in the thread from anywhere in the window but a focused terminal, which keeps it for its scrollback: no other
+    /// action may share it, and neither the default nor a rebound chord is unbound from Ghostty.
+    @Test func findInThreadSharesNoChordAndStaysWithFocusedTerminals() {
+        let keys = KeybindingsStore(store: Fixture.defaults())
+        #expect(ShortcutAction.allCases.filter { $0.defaultChord == ShortcutAction.findInThread.defaultChord } == [.findInThread])
+        #expect(ShortcutAction.allCases.allSatisfy { $0 == .findInThread || ShortcutAction.findInThread.sharesScope(with: $0) })
+        #expect(keys.validate(ShortcutAction.findInThread.defaultChord, for: .copyDesignReference) == .conflict(.findInThread))
+        #expect(!ShortcutAction.findInThread.reachesPastTerminals)
+        #expect(keys.assign(KeyChord(key: "f", command: true, option: true), to: .findInThread) == nil)
+        #expect(keys.customGhosttyUnbinds.isEmpty, "a rebound Find in Thread is still the focused terminal's")
+    }
+
     @Test func defaultsNeedNoCustomGhosttyUnbinds() {
         #expect(KeybindingsStore(store: Fixture.defaults()).customGhosttyUnbinds.isEmpty)
     }
