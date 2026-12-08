@@ -172,7 +172,9 @@ extension PreviewTests {
     }
 
     /// `offRun`: the off Stale branch cleanup's last run, when it has one.
-    private func loopsPage(_ fixture: LoopFixture, offRun: AutomationRun? = nil) -> AutomationsPageModel {
+    /// `problems`: loops whose triggers aren't watching, by name.
+    private func loopsPage(_ fixture: LoopFixture, offRun: AutomationRun? = nil,
+                           problems: [String: AutomationTriggerStatus] = [:]) -> AutomationsPageModel {
         let vm = fixture.workspace.vm
         let local = AutomationHost(id: PageHost.localID, name: PageHost.localName, connected: true, manageable: true, state: fixture.shown,
                                    triggers: true)
@@ -184,7 +186,9 @@ extension PreviewTests {
         let runs = [key("Nightly migrations dry run"): [AutomationRun(startedAt: now - 6 * 3600, settledAt: now - 6 * 3600 + 300, result: .finished)],
                     key("Merge PR #24 after CI"): [AutomationRun(startedAt: now - 5 * 3600, settledAt: now - 5 * 3600 + 60, result: .finished)],
                     key("Stale branch cleanup"): offRun.map { [$0] } ?? []]
-        let triggers = Dictionary(uniqueKeysWithValues: fixture.shown.automations.map { (key($0.name), AutomationTriggerStatus(state: .active)) })
+        let triggers = Dictionary(uniqueKeysWithValues: fixture.shown.automations.map {
+            (key($0.name), problems[$0.name] ?? AutomationTriggerStatus(state: .active))
+        })
         return AutomationsPageModel.make(hosts: [local], runs: runs, selection: fixture.key, filter: "", triggers: triggers,
                                          loops: vm.loopsPageInput)
     }
@@ -214,6 +218,26 @@ extension PreviewTests {
         let model = loopsPage(fixture, offRun: AutomationRun(startedAt: now - 26 * 3600, endedAt: now - 25 * 3600, result: .needsYou))
         #expect(model.runRows.last?.lastRun?.text == "Asked you")
         try await Preview.render("loops-list-off-asked", size: Self.loopPageSize) {
+            AutomationsPage(model: model, actions: Self.noAutomationActions)
+        }
+    }
+
+    /// Loops whose triggers stopped: an MCP source's failure and a failing metric paused two, GitHub is
+    /// retrying another; each says why under its name where it would say where it runs. The selected
+    /// one's card says why it paused, with Resume, and the signal waiting.
+    @Test func loopsListTriggerProblems() async throws {
+        let fixture = try await loopFixture()
+        defer { fixture.workspace.stop() }
+        let model = loopsPage(fixture, problems: [
+            "CI health": AutomationTriggerStatus(state: .paused, reason: "Its metric failed 3 readings in a row: exit status 1. Fix it, then resume."),
+            "Checkout latency": AutomationTriggerStatus(state: .paused, reason: "Its tracker source failed: the server isn't running. Fix it, then resume.",
+                                                        pending: [AutomationEvent(id: "signal:1", title: "p95 alert from the tracing source",
+                                                                                  occurredAt: Date().timeIntervalSince1970 - 720)]),
+            "Nightly migrations dry run": AutomationTriggerStatus(state: .retrying, reason: "GitHub is rate limiting"),
+        ])
+        #expect(model.goalRows.first { $0.name == "CI health" }?.note?.hasPrefix("Paused · Its metric failed") == true)
+        #expect(model.loopCard?.banner?.title == "Paused" && model.loopCard?.pending.count == 1)
+        try await Preview.render("loops-list-problems", size: Self.loopPageSize) {
             AutomationsPage(model: model, actions: Self.noAutomationActions)
         }
     }
