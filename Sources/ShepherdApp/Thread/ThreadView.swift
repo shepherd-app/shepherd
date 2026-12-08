@@ -87,7 +87,8 @@ struct ThreadView: View {
         workerStyle?.composerHidden == true || (projectSend == nil && store.offline && !store.supports("send"))
     }
     private var userOrigins: ProjectUserOrigins {
-        ProjectUserOrigins(assignment: workerStyle?.assignmentOperations ?? [], runtime: projectSend?.runtimeOperations ?? [])
+        ProjectUserOrigins(assignment: workerStyle?.assignmentOperations ?? [], runtime: projectSend?.runtimeOperations ?? [],
+                           coordinator: projectSend != nil)
     }
     /// Only this Mac's agents may receive paths from this Mac.
     var allowsLocalFiles = false
@@ -569,7 +570,7 @@ struct ThreadView: View {
 
     /// The rows the thread draws: its list, less a Project's user turns made only of the runtime's wake-ups.
     private func listedRows(_ origins: ProjectUserOrigins) -> [NativeThreadRow] {
-        origins.runtime.isEmpty ? store.listRows : store.listRows.filter { !origins.drops($0) }
+        origins.runtime.isEmpty && !origins.coordinator ? store.listRows : store.listRows.filter { !origins.drops($0) }
     }
 
     /// How many rows at the end of the thread are laid out for real. At rest, the last rows its cost allows (`restingCount`). While the

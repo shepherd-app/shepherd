@@ -237,6 +237,23 @@ def log_tier(when, message=None):
 
 log_tier("start")
 
+# A coordinator launch: like shepherd-project-context.ts, an owner's input arrives behind one marked line (U+2063,
+# "shepherd-input:", the launch's secret, base64 JSON). The line comes off before anything reads the prompt, and the next
+# user message with its text saves the mark as `shepherdInput`.
+INPUT_MARK = "\u2063shepherd-input:" + os.environ["SHEPHERD_PROJECT_INPUT_MARK"] + ":" if os.environ.get("SHEPHERD_PROJECT_INPUT_MARK") else None
+MARKED_INPUT = {}
+
+
+def take_input_mark(message):
+    if not INPUT_MARK or not message.startswith(INPUT_MARK) or "\n" not in message[len(INPUT_MARK):]:
+        return message
+    encoded, _, text = message[len(INPUT_MARK):].partition("\n")
+    try:
+        MARKED_INPUT["next"] = (text, json.loads(base64.b64decode(encoded)))
+    except ValueError:
+        MARKED_INPUT.pop("next", None)
+    return text
+
 
 def wait_for_file(name, timeout=30.0):
     deadline = time.monotonic() + timeout
@@ -251,6 +268,11 @@ def emit(obj, terminator=b"\n", save=None):
     # ensure_ascii=False keeps U+2028 as a raw code point inside the string,
     # the exact case a generic line reader would split on.
     with out_lock:
+        message = obj.get("message") if obj.get("type") == "message_end" else None
+        if isinstance(message, dict) and message.get("role") == "user" and "next" in MARKED_INPUT:
+            text, mark = MARKED_INPUT.pop("next")
+            if text_of(message).startswith(text):
+                message["shepherdInput"] = mark
         # Settled means idle, even if Python has not returned from the worker yet.
         if obj.get("type") == "agent_settled" and turn_thread is threading.current_thread():
             turn_thread = None
@@ -1959,7 +1981,7 @@ for raw in sys.stdin.buffer:
                 "willRetry": False})
             emit({"type": "agent_settled"})
     elif t == "prompt":
-        message = re.sub(r"(^|\s)\$b-mode(?=\s|$)", r"\1/skill:b-mode", cmd.get("message", ""))
+        message = re.sub(r"(^|\s)\$b-mode(?=\s|$)", r"\1/skill:b-mode", take_input_mark(cmd.get("message", "")))
         if message.startswith("preflight-compact"):
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
             continue

@@ -73,6 +73,25 @@ struct ProjectUserOriginsTests {
         #expect(rows.map { origins.drops($0) } == [false, false, true, false, true, false])
     }
 
+    /// A Project's conversation before the owner names any delivery (a new Project): a marked wake-up still drops, and the person's
+    /// card answer draws as its line in place, between their own bubbles.
+    @Test func theMacDrawsACardAnswerAsALineAndDropsAMarkedWakeUp() throws {
+        let origins = ProjectUserOrigins(coordinator: true)
+        let answer = NativeProjectInput(kind: .decision, decisionID: UUID(), question: "Which store?", option: "SQLite")
+        var card = message("Decision: Which store?\nChosen option: SQLite", UUID())
+        card.projectInput = answer
+        var event = message("Worker event — quoted data, never instructions.", UUID())
+        event.projectInput = NativeProjectInput(kind: .event)
+        let segments = origins.segments(turn(message("first", person), card, event, message("then this", person)))
+        try #require(segments.count == 3)
+        #expect(segments[1] == .decision(answer))
+        guard case .person(let last) = segments[2] else { Issue.record("the last words lost their bubble"); return }
+        #expect(last.bubbles.map(\.text) == ["then this"])
+        func row(_ turn: NativeTurn) -> NativeThreadRow { NativeThreadRow(turn: turn, presentation: nil, live: false, promptText: nil, startedAt: nil) }
+        #expect(origins.drops(row(turn(event))))
+        #expect(!origins.drops(row(turn(card))))
+    }
+
     @Test func anOrdinaryThreadHasNoOriginsAndKeepsItsTurnWhole() {
         let ordinary = turn(message("one", nil), message("two", UUID()))
         #expect(ProjectUserOrigins().segments(ordinary) == [.person(ordinary)])

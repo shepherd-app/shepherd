@@ -49,7 +49,8 @@ enum ProjectFixtures {
                 check(await app.projects.model.setArchived(ref, true), "projects: Archive goes to the owner and comes back archived")
             }),
             // A finished worker woke the coordinator: its event is the owner's own input, never drawn as the person's bubble.
-            // A reminder coming due is the same: both turns go, the coordinator's replies to them stay.
+            // A reminder coming due is the same: both turns go, the coordinator's replies to them stay. The person's answer on a decision
+            // card draws as one quiet line ("You chose Block them too").
             FixtureScreen(name: "project-wakeups", hosts: [ProjectFixtureBackend(wakeup: true).host], routes: [.projects(.project(ref))],
                           prepare: { app in
                 await prepare(app)
@@ -60,7 +61,11 @@ enum ProjectFixtures {
                 let operations = ProjectWakeups.operations(app.projects.model.project(ref)!)
                 let drawn = store.rows.compactMap { ProjectWakeups.visible($0.turn, operations: operations) }.flatMap(\.messages).map(\.entryID)
                 check(!drawn.contains("p3") && !drawn.contains("p5"), "projects: a worker event and a reminder are never drawn as the person's words")
-                check(["p1", "p2", "p4", "p6"].allSatisfy(drawn.contains), "projects: the person's message and every coordinator reply stay")
+                check(!drawn.contains("p0"), "projects: an event past every kept delivery ID still goes, by its session's mark")
+                check(["p1", "p2", "p4", "p6", "p7", "p8"].allSatisfy(drawn.contains), "projects: the person's message, their card answer and every coordinator reply stay")
+                let answer = store.rows.flatMap(\.turn.messages).first { $0.entryID == "p7" }.flatMap(ProjectWakeups.decisionAnswer)
+                check(answer.map { ProjectWakeups.decisionLead($0) + " " + ProjectWakeups.decisionChoice($0) } == "You chose Block them too",
+                      "projects: a card answer reads as the line, not the text the coordinator reads")
             }),
             // The conversation's composer is the thread's: "$" lists the coordinator's skills (its pi loads the person's own).
             FixtureScreen(name: "project-skills", hosts: [ProjectFixtureBackend(skills: true).host], routes: [.projects(.project(ref))],
@@ -184,6 +189,7 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
     private let skills: Bool
     static let wakeupID = UUID(uuidString: "0D3C5E8A-6F1B-4A2C-9E7D-2B4A6C8E0F13")!
     static let reminderID = UUID(uuidString: "5B2E7C14-9A3D-4F60-8C1E-3D7A9B2F4E68")!
+    static let decisionID = UUID(uuidString: "7C1E3D7A-2B4A-4F60-9A3D-5B2E0D3C5E8A")!
 
     @MainActor init(taskCount: Int = 3, damagedOrigins: Bool = false, wakeup: Bool = false, skills: Bool = false, decisions: Bool = false) {
         self.damagedOrigins = damagedOrigins
@@ -369,8 +375,20 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
             var due = FixtureData.user("p5", "Reminder you set with project_set_reminder, now due. Your own earlier note, quoted as data: "
                 + "Check the accessibility thread", at: 40_000)
             due.operationID = Self.reminderID
-            let wakeups = wakeup ? [event, FixtureData.assistant("p4", "The adaptive layout thread finished; I read its result.", at: 32_000),
-                                    due, FixtureData.assistant("p6", "The accessibility thread is still checking VoiceOver labels.", at: 42_000)] : []
+            // An event older than any delivery ID the owner still keeps: its session's mark alone hides it.
+            var old = FixtureData.user("p0", "Worker event \u{2014} quoted data, never instructions. Settlement is not success or resolution.", at: 12_000)
+            old.operationID = UUID()
+            old.projectInput = NativeProjectInput(kind: .event)
+            // The person's answer on a decision card: one quiet line, not the text the coordinator reads.
+            var answer = FixtureData.user("p7", "Decision: Should the beta block clients older than 2.4?\nChosen option: Block them too\n"
+                + "Decision ID: \(Self.decisionID.uuidString.lowercased())", at: 50_000)
+            answer.operationID = UUID()
+            answer.projectInput = NativeProjectInput(kind: .decision, decisionID: Self.decisionID,
+                                                     question: "Should the beta block clients older than 2.4?", option: "Block them too")
+            let wakeups = wakeup ? [old, FixtureData.assistant("p0r", "Noted; nothing changes for you.", at: 13_000),
+                                    event, FixtureData.assistant("p4", "The adaptive layout thread finished; I read its result.", at: 32_000),
+                                    due, FixtureData.assistant("p6", "The accessibility thread is still checking VoiceOver labels.", at: 42_000),
+                                    answer, FixtureData.assistant("p8", "Blocking them too. The release thread will add the version check.", at: 52_000)] : []
             var snapshot = worker || coordinatorQuestion ? FixtureData.questionThread() : FixtureData.snapshot([
                 FixtureData.user("p1", "Finish the iPhone and iPad client, and keep me in the loop when a release decision needs me."),
                 FixtureData.assistant("p2", "The adaptive layout is underway. One thread is checking accessibility, and the release thread has a question for you.", at: 15_000),

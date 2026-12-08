@@ -1160,9 +1160,15 @@ extension SessionServer {
                 do { images = try loaded.get() }
                 catch { completed(.failure(code: "project_image_unavailable", message: "Project input images are unavailable. Nothing was sent without them.")); return }
                 self.projectStartedPrompts.remove(agentID)
+                let delivery = message.nativeDeliveryID ?? message.id
+                // The owner's own input (a worker event, a reminder, a card answer) is marked on the message pi saves, so every client
+                // tells it from the person's words for as long as the session lasts. The person's own message carries no mark.
+                if let input = Self.projectInput(message, decision: current.decisions.first { $0.id == message.decisionID }) {
+                    thread.markProjectInput(delivery, input)
+                }
                 self.dispatchProjectInput(projectID: projectID, thread: thread, model: current.settings.conversationModel,
                     thinking: current.settings.conversationThinking,
-                    request: .send(expectedSessionID: session, generation: generation, operationID: message.nativeDeliveryID ?? message.id,
+                    request: .send(expectedSessionID: session, generation: generation, operationID: delivery,
                                    text: message.text, delivery: .followUp, images: images.isEmpty ? nil : images), completion: completed)
             }
             if message.images?.isEmpty != false { deliver(.success([])) }
@@ -1370,6 +1376,15 @@ extension SessionServer {
         case .cancel: return nil
         }
         return NativeRedaction.projectData("\(String((question ?? "The question").prefix(300))) → \(value)")
+    }
+
+    /// What the coordinator's session marks `message` as (`NativeProjectInput`): nil for the person's own words.
+    static func projectInput(_ message: ProjectMessage, decision: ProjectDecision?) -> NativeProjectInput? {
+        if message.source != nil { return NativeProjectInput(kind: .event) }
+        if message.reminder != nil { return NativeProjectInput(kind: .reminder) }
+        guard let decisionID = message.decisionID, let decision else { return nil }
+        return NativeProjectInput(kind: .decision, decisionID: decisionID, question: decision.question,
+                                  option: decision.chosenOption, words: decision.chosenOption == nil ? decision.answerText : nil)
     }
 
     /// The person's card answer as the coordinator reads it: their own message, naming the decision it settles.
