@@ -38,6 +38,8 @@ public enum NativeToolWords {
         "checkpoint_restore": w({ "Restoring" + q($0) }, { "Restored checkpoint" + q($0) }, { "Couldn’t restore" + q($0) }, times("Restored checkpoints")),
         "comment_list": w({ _ in "Reading comments" }, { _ in "Read the comments" }, { _ in "Couldn’t read the comments" }, times("Read the comments")),
         "comment_reply": w({ _ in "Replying to a comment" }, { _ in "Replied to a comment" }, { _ in "Couldn’t reply" }, { "Replied to \($0) comments" }),
+        "design_create": w({ "Creating the design" + q($0) }, { "Created the design" + q($0) }, { _ in "Couldn’t create the design" }, { "Created \($0) designs" }),
+        "system_create": w({ "Creating the system" + s($0) }, { "Created the system" + s($0) }, { "Couldn’t create the system" + s($0) }, { "Created \($0) systems" }),
         "system_write": w({ "Writing the system" + s($0) }, { "Wrote the system" + s($0) }, { "Couldn’t write the system" + s($0) }, times("Wrote the system")),
         "design_show": w({ _ in "Showing a board" }, { _ in "Showed a board" }, { _ in "Couldn’t show the board" }, { "Showed \($0) boards" }),
         "design_note": w({ _ in "Leaving a note" }, { _ in "Left a note" }, { _ in "Couldn’t leave the note" }, { "Left \($0) notes" }),
@@ -64,6 +66,10 @@ public enum NativeToolWords {
                      { "Couldn’t start" + ($0.map { " \($0)" } ?? " the app") }, { "Started \($0) apps" }),
         "app_stop": w({ "Stopping" + ($0.map { " \($0)" } ?? " an app") }, { "Stopped" + ($0.map { " \($0)" } ?? " an app") },
                       { _ in "Couldn’t stop the app" }, { "Stopped \($0) apps" }),
+        "app_save": w({ "Saving" + ($0.map { " \($0)" } ?? " an app") }, { "Saved" + ($0.map { " \($0)" } ?? " an app") },
+                      { "Couldn’t save" + ($0.map { " \($0)" } ?? " the app") }, { "Saved \($0) apps" }),
+        "app_remove": w({ "Removing" + ($0.map { " \($0)" } ?? " an app") }, { "Removed" + ($0.map { " \($0)" } ?? " an app") },
+                        { "Couldn’t remove" + ($0.map { " \($0)" } ?? " the app") }, { "Removed \($0) apps" }),
         "app_logs": w({ _ in "Reading app logs" }, { s in "Read the logs" + (s.map { " of \($0)" } ?? "") }, { _ in "Couldn’t read the logs" }, times("Read app logs")),
         // Helpers and threads
         "shepherd_child_message": w({ "Messaging" + s($0) }, { "Messaged" + ($0.map { " \($0)" } ?? " a helper") }, { _ in "Couldn’t message the helper" }, { "Sent \($0) messages to helpers" }),
@@ -147,11 +153,12 @@ public enum NativeToolWords {
         case "board_render", "board_interact": return string("path")
         case "design_export": return string("format")
         case "checkpoint_create", "checkpoint_restore": return string("name")
-        case "system_write": return string("namespace")
+        case "design_create": return string("name")
+        case "system_write", "system_create": return string("namespace")
         case "project_register", "project_add_child": return string("name")
         case "terminal_open": return string("command")
         case "terminal_run": return string("text")
-        case "app_run", "app_stop", "app_logs": return string("name") ?? string("app") ?? string("id")
+        case "app_run", "app_stop", "app_logs", "app_save", "app_remove": return string("name") ?? string("app") ?? string("id")
         case "shepherd_child_message", "shepherd_child_result", "shepherd_child_resume", "shepherd_child_cancel": return string("id")
         case "agent_spawn": return string("prompt").map { String($0.prefix(60)) }
         case "agent_rename": return string("title") ?? string("name")

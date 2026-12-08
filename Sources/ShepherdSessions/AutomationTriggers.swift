@@ -109,7 +109,8 @@ public actor AutomationTriggers {
         public var originRepo: @Sendable (_ directory: String) async -> String?
         /// Reads a Goal loop's metric in its directory. Until a reader is installed every reading
         /// fails, so nothing reads a metric by default.
-        public var readMetric: @Sendable (_ metric: LoopMetricSpec, _ directory: String) async throws(SourceError) -> Double = { _, _ in
+        public var readMetric: @Sendable (_ metric: LoopMetricSpec, _ directory: String) async throws(SourceError) -> Double = { (_, _) throws(SourceError) in
+            // Swift 6.3 (Xcode 26) infers an untyped `throws` for a closure that doesn't name its error type.
             throw SourceError("This host can't read loop metrics yet.", permanent: true)
         }
 

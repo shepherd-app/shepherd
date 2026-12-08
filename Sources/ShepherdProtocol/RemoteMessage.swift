@@ -899,7 +899,11 @@ public struct RemoteBranchConflict: Codable, Hashable, Sendable {
 
 /// Client → host. The first message on a connection must be a successful
 /// `hello`; anything else closes the connection.
-public enum RemoteRequest: Codable, Hashable, Sendable {
+///
+/// `indirect` keeps a value one pointer wide. Inline, the largest case made the enum kilobytes wide, and a debug build reserves a
+/// temporary of the whole enum for every case its `init(from:)` builds: one request decode took over 200 KiB of stack, and a
+/// `fleetPeerAnswer` (a reply inside a request) overflowed a 512 KiB thread (`WireStackTests`).
+public indirect enum RemoteRequest: Codable, Hashable, Sendable {
     case pushRegistration(id: Int, registration: RemotePushRegistration)
     case pushUnregister(id: Int, registrationID: String)
     case nativeThread(id: Int, agentID: AgentID, request: NativeThreadRequest)
@@ -973,7 +977,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     case fleetRoutes(id: Int, report: FleetRouteReport)
     /// After `hello` with a peer's token (`fleetLinkCapability`): the answer to a `RemoteReply.fleetPeerCall` the host sent over this
     /// connection, which this Mac opened to it. `id` is the call's.
-    indirect case fleetPeerAnswer(id: Int, reply: RemoteReply)
+    case fleetPeerAnswer(id: Int, reply: RemoteReply)
     /// Authenticate with a token a client or a Mac made for itself and the host holds the hash of (a device's or a
     /// Mac's, after pairing with a code); the local socket needs none. `capabilities` says what the client understands
     /// (`RemoteProtocol.clientCapabilities`); older clients send none.
@@ -1874,8 +1878,8 @@ public enum RemoteSettingsPage: String, Codable, Hashable, Sendable, CaseIterabl
 }
 
 /// Host → client. Replies correlate by request `id`; `stateChanged` is an
-/// unsolicited push after every host-side mutation.
-public enum RemoteReply: Codable, Hashable, Sendable {
+/// unsolicited push after every host-side mutation. Boxed like `RemoteRequest`, for the same reason.
+public indirect enum RemoteReply: Codable, Hashable, Sendable {
     case nativeThread(id: Int, result: NativeThreadResult)
     case nativeThreadChanged(agentID: AgentID)
     case fleetDigest(id: Int, result: NativeFleetDigestResult)
@@ -1902,7 +1906,7 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     case fleetDispatchAccepted(id: Int, record: FleetDispatchRecord)
     /// A request of the Mac this host holds a link to, sent over the connection that Mac opened (`fleetLinkCapability`), which
     /// answers it with `RemoteRequest.fleetPeerAnswer` carrying the same `id`. Sent only to a Mac that listed the capability in `hello`.
-    indirect case fleetPeerCall(id: Int, request: RemoteRequest)
+    case fleetPeerCall(id: Int, request: RemoteRequest)
     /// The answer to `RemoteRequest.fleetDispatchControl`: the receiving Mac's record now.
     case fleetDispatchState(id: Int, record: FleetDispatchRecord)
     /// The answer to `RemoteRequest.fleetRepoManifest`.
