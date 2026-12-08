@@ -5,6 +5,8 @@ import ShepherdCore
 import ShepherdRemote
 import ShepherdUI
 import ShepherdSidebar
+import TerminalSurfaceKit
+import WebKit
 
 /// A tab of the side pane beside a thread (FileOpenSplit board for Files).
 /// Pull request takes ⌃3 (the removed Artifacts tab's), Subagents ⌃4 and Files ⌃5. The digit is fixed per tab (not derived
@@ -334,8 +336,8 @@ extension SidePaneTab {
 final class ThreadCommandCenter {
     /// `thinkingMenu` has no chord of its own; it opens the composer's thinking menu the way ⇧⌘M
     /// opens the model picker. `speedMenu` is the same for the Speed menu (⌘K's Toggle fast mode
-    /// switches the tier without opening it).
-    enum Command: Equatable { case modelPicker, thinkingMenu, speedMenu, previousTurn, nextTurn, inspectSubagent }
+    /// switches the tier without opening it). `find` opens the thread's find bar (⌘F).
+    enum Command: Equatable { case modelPicker, thinkingMenu, speedMenu, previousTurn, nextTurn, inspectSubagent, find }
 
     struct Request: Equatable {
         let command: Command
@@ -378,6 +380,19 @@ extension ShepherdViewModel {
     func chooseNewThreadSpace() {
         guard shownDestination == .newThread else { NSSound.beep(); return }
         newThread.requestPicker(.space)
+    }
+
+    /// ⌘F, Edit ▸ Find…: the find bar over the thread on screen, from wherever the keyboard is in the window (the composer
+    /// too). Settings answers ⌘F with its own search before the menu sees it. A focused terminal keeps ⌘F for its scrollback (Ghostty
+    /// takes the key before the menu), and a focused Browser page for find in page: the menu leaves both alone.
+    func findInThread(from responder: NSResponder?) {
+        guard !showSettings else { return }
+        var view = responder as? NSView
+        while let current = view {
+            if current is WKWebView || TerminalSurfaceView.isSurface(current) { return }
+            view = current.superview
+        }
+        sendThreadCommand(.find)
     }
 
     /// ⌘. — stop the visible agent's turn.

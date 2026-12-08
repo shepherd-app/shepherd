@@ -142,6 +142,11 @@ private struct TerminalRenderingBridge: NSViewRepresentable {
     }
 }
 
+extension TerminalSurfaceView {
+    /// Whether `view` is a terminal's own surface, the view that holds the keyboard while a terminal is focused.
+    @MainActor public static func isSurface(_ view: NSView) -> Bool { TerminalFirstResponder.isSurfaceView(view) }
+}
+
 /// Finds the AppKit view hosting a specific ghostty surface and drives its
 /// first-responder state.
 ///

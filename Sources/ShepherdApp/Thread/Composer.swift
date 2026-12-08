@@ -689,7 +689,7 @@ struct Composer: View, Equatable {
         case .modelPicker: openModels()
         case .thinkingMenu: toggleThinking()
         case .speedMenu: toggleSpeed()
-        case .previousTurn, .nextTurn, .inspectSubagent: break
+        case .previousTurn, .nextTurn, .inspectSubagent, .find: break
         }
     }
 

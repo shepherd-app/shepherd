@@ -119,6 +119,8 @@ struct ThreadView: View {
     /// What the context details ask the thread to find (Largest, Show summary). A stable object,
     /// not a closure, so the composer is not redrawn with every render of the thread.
     @State private var finder = ThreadFinder()
+    /// ⌘F's find bar (`ThreadFindBar`), which hands its matches to `finder`.
+    @State private var threadFind = ThreadFind()
     @State private var hovering = false
     @State private var wheelMonitor: Any?
     /// Composer height and responsive gutters are observed by their consumers, not the
@@ -308,6 +310,10 @@ struct ThreadView: View {
                     if let move = fleetThread?.move, let actions = fleetThread?.actions {
                         FleetMoveCardView(card: move, cancel: { actions.cancelMove($0) }, dismiss: { actions.dismissMove($0) }).equatable()
                     }
+                }
+                // ⌘F's bar insets the top while it shows, so a match brought to the top lands below it, not under it.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    ThreadFindBar(find: threadFind, store: store, finder: finder) { rows in rows.filter { !origins.drops($0) } }
                 }
                 #if DEBUG
                 .onChange(of: measuredHistory != nil && (parksHistory || history.isEmpty)) { _, release in
@@ -1068,6 +1074,8 @@ struct ThreadView: View {
         case .inspectSubagent:
             if let run = store.subagents.first(where: { !$0.isTerminal }) ?? store.subagents.last { inspectSubagent?(run) }
             else { NSSound.beep() }
+        case .find:
+            threadFind.open()
         case .previousTurn, .nextTurn:
             historyAnchor.cancel()
             historyPaging.beginScroll()

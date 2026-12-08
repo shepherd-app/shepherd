@@ -64,6 +64,8 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// listening (`DictationKeyGesture`). One of the right-hand modifiers (`KeyChord.holdKey`), never a chord, so it has
     /// no menu item and nothing in a terminal answers it; only while Shepherd is in front.
     case dictate
+    /// Edit ▸ Find…: the find bar over the thread on screen. A focused terminal or Browser page keeps the chord.
+    case findInThread
 
     var id: String { rawValue }
 
@@ -110,6 +112,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .screenCapture: return "Start or Finish Screen Capture"
         case .dictate: return "Hold to Talk"
         case .focusComposer: return "Focus Composer"
+        case .findInThread: return "Find in Thread"
         }
     }
 
@@ -117,10 +120,11 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     var sentenceTitle: String { title.prefix(1) + title.dropFirst().lowercased() }
 
     /// Where a chord is answered: everywhere in the app, only in the composer (and a focused
-    /// queued message), only on a design's canvas, only while a thread's Browser shows, or in
-    /// every app (the system hands it to Shepherd before any window sees it).
+    /// queued message), only on a design's canvas, only while a thread's Browser shows, in
+    /// every app (the system hands it to Shepherd before any window sees it), or anywhere in the
+    /// window but a focused terminal or Browser page, which keep it (⌘F, their own find).
     enum Scope: Hashable {
-        case app, composer, canvas, browser, global
+        case app, composer, canvas, browser, global, thread
     }
 
     var scope: Scope {
@@ -129,6 +133,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .implementInThread, .copyDesignReference, .designJumpBack: .canvas
         case .focusAddressBar, .selectElement, .browserNewTab: .browser
         case .screenCapture: .global
+        case .findInThread: .thread
         default: .app
         }
     }
@@ -141,13 +146,13 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// action meets every other; the canvas meets no other scope. The Browser sits beside a
     /// thread's composer, so those two meet.
     func sharesScope(with other: ShortcutAction) -> Bool {
-        if scope == .global || other.scope == .global { return true }
+        if scope == .global || other.scope == .global || scope == .thread || other.scope == .thread { return true }
         if scope == .app || other.scope == .app || scope == other.scope { return true }
         return Set([scope, other.scope]) == [.composer, .browser]
     }
 
     /// A focused terminal must let it through: the app's own chords, and the Browser's, which
-    /// sit beside a thread's terminal panel.
+    /// sit beside a thread's terminal panel. Never Find in Thread's: a terminal finds in its own scrollback.
     var reachesPastTerminals: Bool { scope == .app || scope == .browser }
 
     var defaultChord: KeyChord {
@@ -205,6 +210,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .dictate: return KeyChord(holdKey: .rightCommand)
         // VS Code's "focus this surface" shape; free in macOS and Ghostty.
         case .focusComposer: return KeyChord(key: "/", command: true)
+        case .findInThread: return KeyChord(key: "f", command: true)
         }
     }
 }

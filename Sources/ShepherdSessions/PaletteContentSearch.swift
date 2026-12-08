@@ -135,11 +135,9 @@ public enum PaletteContentSearch {
     /// A snippet of the match in one session line's user or assistant text.
     private static func snippet(for query: String, inSessionLine line: String) -> String? {
         guard let entry = try? decoder.decode(Entry.self, from: Data(line.utf8)), entry.type == "message",
-              let message = entry.message, message.role == "user" || message.role == "assistant" else { return nil }
-        for (index, raw) in (message.content?.texts ?? []).enumerated() {
-            // A design view record fenced ahead of a user's message is pi's to read, not theirs.
-            let text = index == 0 && message.role == "user" ? DesignViewRecord.strippingFence(from: raw) : raw
-            if let range = text.range(of: query, options: .caseInsensitive) {
+              let message = entry.message else { return nil }
+        for text in TranscriptSearch.said(role: message.role, texts: message.content?.texts ?? []) {
+            if let range = TranscriptSearch.range(of: query, in: text) {
                 return snippet(around: range, in: text)
             }
         }

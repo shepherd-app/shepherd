@@ -956,7 +956,8 @@ private final class FilesTextView: NSTextView {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+        // Only while the file has the keyboard: elsewhere in the window ⌘F finds in the thread (Edit ▸ Find…).
+        if window?.firstResponder === self, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
            event.charactersIgnoringModifiers == "f" {
             let item = NSMenuItem()
             item.tag = NSTextFinder.Action.showFindInterface.rawValue

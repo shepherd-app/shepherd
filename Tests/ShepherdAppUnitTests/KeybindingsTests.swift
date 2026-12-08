@@ -21,7 +21,7 @@ struct KeybindingsTests {
         (.stopAgent, "⌘."), (.previousTurn, "⌥⌘↑"), (.nextTurn, "⌥⌘↓"), (.inspectSubagent, "⌘I"),
         (.alternateSend, "⌘↩"), (.cycleThinkingLevel, "⇧⇥"), (.importDesign, "⇧⌘I"), (.implementInThread, "⌘↩"), (.copyDesignReference, "⇧⌘C"), (.designJumpBack, "⌘["), (.designJump, "⇧⌘P"), (.quickOpen, "⌘P"),
         (.focusAddressBar, "⌘L"), (.selectElement, "⇧⌘C"), (.browserNewTab, "⌘T"),
-        (.chooseSpace, "⌥⌘P"),
+        (.chooseSpace, "⌥⌘P"), (.findInThread, "⌘F"),
     ])
     func defaultsMatchTheDesignTable(action: ShortcutAction, display: String) {
         let keys = KeybindingsStore(store: Fixture.defaults())
@@ -119,6 +119,18 @@ struct KeybindingsTests {
         #expect(keys.overrides.count == 3, "the stored chord of the removed Split Horizontally is ignored")
         #expect(keys.isDefault(.previousTerminal))
         #expect(ShortcutAction(rawValue: "splitHorizontal") == nil)
+    }
+
+    /// ⌘F finds in the thread from anywhere in the window but a focused terminal, which keeps it for its scrollback: no other
+    /// action may share it, and neither the default nor a rebound chord is unbound from Ghostty.
+    @Test func findInThreadSharesNoChordAndStaysWithFocusedTerminals() {
+        let keys = KeybindingsStore(store: Fixture.defaults())
+        #expect(ShortcutAction.allCases.filter { $0.defaultChord == ShortcutAction.findInThread.defaultChord } == [.findInThread])
+        #expect(ShortcutAction.allCases.allSatisfy { $0 == .findInThread || ShortcutAction.findInThread.sharesScope(with: $0) })
+        #expect(keys.validate(ShortcutAction.findInThread.defaultChord, for: .copyDesignReference) == .conflict(.findInThread))
+        #expect(!ShortcutAction.findInThread.reachesPastTerminals)
+        #expect(keys.assign(KeyChord(key: "f", command: true, option: true), to: .findInThread) == nil)
+        #expect(keys.customGhosttyUnbinds.isEmpty, "a rebound Find in Thread is still the focused terminal's")
     }
 
     @Test func defaultsNeedNoCustomGhosttyUnbinds() {

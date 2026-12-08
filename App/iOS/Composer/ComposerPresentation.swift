@@ -43,6 +43,8 @@ final class ComposerPresentation {
     private(set) var focusRequest = 0
 
     func focusComposer() { focusRequest += 1 }
+    /// ⌘F's find bar over this window's thread (`PadThreadFindBar`), which brings its matches into view through `find(_:)`.
+    let threadFind = ThreadFind()
 
     func find(_ entryID: String) { findRequest = ThreadFindRequest(entryID: entryID) }
 

@@ -32,6 +32,9 @@ struct MobileShortcutTests {
         } else if action == .goTo {
             // The app has no Print command, so ⌘P is Go to, as on the Mac.
             #expect(action.shortcut == KeyboardShortcut("p"))
+        } else if action == .find {
+            // Over a thread, its find bar takes the system's Find chord, as the Mac's Edit ▸ Find… does.
+            #expect(action.shortcut == KeyboardShortcut("f"))
         } else {
             #expect(!reserved.contains(action.shortcut))
         }
@@ -50,7 +53,7 @@ struct MobileShortcutTests {
         #expect(MobileShortcut.newWindow.shortcut == KeyboardShortcut("n", modifiers: [.command, .option]))
     }
 
-    @Test(arguments: [(MobileShortcut.newThread, "⌘N"), (.newWindow, "⌥⌘N"), (.toggleSidebar, "⇧⌘S"), (.search, "⌘K"), (.goTo, "⌘P")])
+    @Test(arguments: [(MobileShortcut.newThread, "⌘N"), (.newWindow, "⌥⌘N"), (.toggleSidebar, "⇧⌘S"), (.search, "⌘K"), (.goTo, "⌘P"), (.find, "⌘F")])
     func chordsReadAsTheMacShowsThem(action: MobileShortcut, display: String) {
         #expect(action.display == display)
     }
