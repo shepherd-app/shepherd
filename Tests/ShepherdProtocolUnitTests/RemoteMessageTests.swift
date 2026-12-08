@@ -888,6 +888,7 @@ struct RemoteRequestTests {
         .killTerminalProcess(paneID: PaneID(rawValue: "p")), .startTerminal(paneID: PaneID(rawValue: "p")),
         .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
+        .startSideChat(question: "why retry there?"),
     ]
 
     // Add nested round-trip cases here so the same messages are pinned by WireCodecTests.
@@ -1658,7 +1659,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.loopsCapability, RemoteProtocol.loopsExperimentCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
-            RemoteProtocol.pushMuteCapability,
+            RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability,
             RemoteProtocol.automationTriggersCapability, RemoteProtocol.forgeCapability, RemoteProtocol.forgeBrowseCapability,
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,

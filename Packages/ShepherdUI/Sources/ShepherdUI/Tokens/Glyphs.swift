@@ -50,6 +50,10 @@ public enum SHGlyph: CaseIterable, Sendable {
     case capture
     /// Dictation (DictationA, DictationAPhone): the composer's mic, at rest and while listening.
     case dictation
+    /// A loop (LoopsList, LoopCycle): Loops in the nav, a loop's metric trigger, and the iPhone's tab.
+    case loops
+    /// Sync: re-sync a design or design system from its source, and a sign-in shared with your terminal pi. The same circling arrows as `loops`.
+    case resync
 
     /// The SF Symbol that draws it, fill variant included.
     public var symbolName: String {
@@ -72,6 +76,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         case .reviewQueue: "list.bullet.rectangle"
         case .capture: "arrowtriangle.right.fill"
         case .dictation: "mic"
+        case .loops, .resync: "arrow.triangle.2.circlepath"
         }
     }
 

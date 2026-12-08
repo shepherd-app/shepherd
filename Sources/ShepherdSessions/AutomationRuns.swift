@@ -209,7 +209,8 @@ final class AutomationRunLog: @unchecked Sendable {
             guard !list.contains(where: { $0.agentID == agent.id }) else { continue }
             let origin = agent.automationOrigin
             list.append(following(AutomationRun(startedAt: time, result: .running, agentID: agent.id,
-                                                trigger: origin?.trigger, triggerURL: origin?.triggerURL),
+                                                trigger: origin?.trigger, triggerURL: origin?.triggerURL,
+                                                cycleID: origin?.loopStep?.cycleID, step: origin?.loopStep?.step),
                                   status: agent.status, at: time))
         }
         return list

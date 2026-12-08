@@ -92,7 +92,8 @@ extension ShepherdViewModel {
                 notifications.remove([AgentBanners.identifier("offline", offline)])
             }
             guard connection.phase == .connected else { continue }
-            for agent in connection.state.agents where connection.state.isOrdinaryThread(agent) {
+            // A side chat (`/btw`) asks in its thread's side pane, as one of this Mac's does (`notifiesAsThread`).
+            for agent in connection.state.agents where connection.state.isOrdinaryThread(agent) && agent.sideChatOf == nil {
                 let ref = RemoteAgentRef(hostID: connection.id, agentID: agent.id)
                 let target = BannerTarget.remote(ref)
                 live.insert(ref)

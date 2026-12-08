@@ -474,7 +474,8 @@ public struct FleetModel: Equatable, Sendable {
             }, uniquingKeysWith: { first, _ in first })
             let workers = host.state.projectWorkerIDs
             var running = 0, needs = 0
-            for var agent in host.state.agents {
+            // A side chat (`/btw`) is its thread's, in that thread's side pane: never a row, never needing you.
+            for var agent in host.state.agents where agent.sideChatOf == nil {
                 let ref = FleetRef(host: host.id, agent: agent.id)
                 let digest = digests[ref]
                 // Its own turn ended while its subagents still run: Working, as on the Mac.

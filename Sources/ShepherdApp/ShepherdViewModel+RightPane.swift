@@ -215,8 +215,12 @@ extension ShepherdViewModel {
         subagentInspector.maximized.remove(owner)
     }
 
-    /// Hides `owner`'s pane: the inspector closes, and the review is discarded like a cancel.
+    /// Hides `owner`'s pane: the inspector closes, and the review is discarded like a cancel. A side chat it showed ends: a side
+    /// chat lives only while it is open (`endSideChat`).
     func hideSidePane(_ owner: SidePaneOwner) {
+        if subagentInspector.open.contains(owner), subagentInspector.run(for: owner) == nil, subagentInspector.tab(for: owner) == .sideChat {
+            endSideChat(of: owner)
+        }
         leaveQueuedReview(for: owner)
         if subagentInspector.maximized.contains(owner) { subagentInspector.maximized.remove(owner) }
         closeInspector(owner)
@@ -316,8 +320,8 @@ extension ShepherdViewModel {
             browser = remoteHosts.allConnections.first { $0.id == ref.hostID }?.supportsBrowser == true
         }
         let pullRequest = if case .local(let id) = owner { branchPullRequests[id] != nil } else { false }
-        let sideChat = if case .local(let id) = owner { self.sideChat(of: id) != nil } else { false }
-        return SidePaneTab.tabs(browser: browser, pullRequest: pullRequest, design: subagentInspector.boards[owner] != nil, sideChat: sideChat)
+        return SidePaneTab.tabs(browser: browser, pullRequest: pullRequest, design: subagentInspector.boards[owner] != nil,
+                                sideChat: sideChat(of: owner) != nil)
             .filter { $0 != .subagents || hasRuns }
     }
 

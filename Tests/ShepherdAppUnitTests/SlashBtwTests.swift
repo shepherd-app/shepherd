@@ -1,4 +1,5 @@
 import ShepherdProtocol
+import ShepherdRemote
 import ShepherdUI
 import Testing
 @testable import ShepherdApp
@@ -27,5 +28,7 @@ struct SlashBtwTests {
     @Test func itsMenuRowSaysWhatItDoesAndTakesAQuestion() {
         let row = SlashMatchCache.row(SlashBtw.command)
         #expect(row.name == "btw" && row.arguments == "<question>" && row.tag == "side chat")
+        // The iPhone and iPad's list tags it the same.
+        #expect(NativeSlashMatches.tag(SlashBtw.command) == "side chat")
     }
 }

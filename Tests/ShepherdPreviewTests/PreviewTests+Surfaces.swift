@@ -57,6 +57,9 @@ extension PreviewTests {
         case commandPaletteIdle
         case commandPaletteAgents
         case commandPaletteGoTo
+        case loopCycle
+        case loopJournal
+        case loopEditor
         case commandPaletteTerminalCommands
         case threadToolbar
         case threadIdle
@@ -132,6 +135,9 @@ extension PreviewTests {
         case .commandPaletteIdle: try await commandPaletteIdle()
         case .commandPaletteAgents: try await commandPaletteAgents()
         case .commandPaletteGoTo: try await commandPaletteGoTo()
+        case .loopCycle: try await loopCycle()
+        case .loopJournal: try await loopJournal()
+        case .loopEditor: try await loopEditor()
         case .commandPaletteTerminalCommands: try await commandPaletteTerminalCommands()
         case .threadToolbar: try await threadToolbar()
         case .threadIdle: try await threadIdle()

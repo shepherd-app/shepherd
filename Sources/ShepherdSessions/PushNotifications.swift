@@ -401,6 +401,24 @@ final class PushNotifications: @unchecked Sendable {
         ShepherdLog.push("push \(kind.rawValue) for \(agentID.rawValue) posted to \(posted) of \(wanted.count) phones")
     }
 
+    /// A Goal loop's alert. It names (and opens) the loop, as an automation's failed run does, and
+    /// stacks with the loop's others. The relay knows only the thread kinds, so each loop kind goes
+    /// as the closest one: a waiting pick asks, a slip or guardrail is a failure, the rest are
+    /// finished work that waits for the Scheduled Summary.
+    func sendLoop(_ automationID: AutomationID, kind: AutomationNotifyKind, title: String, preview: String) {
+        guard let id = UUID(uuidString: automationID.rawValue) else { return }
+        let (push, subtitle): (Kind, String) = switch kind {
+        case .pick: (.needsAnswer, "Pick waits on you")
+        case .goalSlipped: (.error, "Goal slipped")
+        case .guardrail: (.error, "Loop stopped")
+        case .goalMet: (.done, "Goal met")
+        case .prOpened: (.done, "PR opened")
+        case .digest: (.done, "Daily digest")
+        }
+        send(agentID: AgentID(rawValue: id.uuidString.lowercased()), kind: push, title: title, preview: preview,
+             group: kind == .digest ? "loops:digest" : "automation:\(automationID.rawValue)", subtitle: subtitle)
+    }
+
     /// One delivery of `bodies.first`; the rest are the same event in older relays' shapes, each sent once
     /// if the one before is refused.
     private func post(_ bodies: ArraySlice<(Relay, Data)>, to registration: Registration) {

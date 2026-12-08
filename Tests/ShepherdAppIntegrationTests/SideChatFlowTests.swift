@@ -41,9 +41,14 @@ struct SideChatFlowTests {
         store.draft = "slow"
         await store.send()
         try await eventuallyOnMain("the thread to be working") { store.running }
-        // What pi wrote of the thread so far, where the side chat forks it from.
-        let sessionID = try #require(vm.state.agents.first { $0.id == id }).effectivePiSessionID
-        let directory = PiSessionFile.projectDirectory(forCwd: space.path, sessionsRoot: app.server.pi.sessionsRoot)
+        try Self.writeEarlierTurns(of: id, in: space, on: app.server)
+        return Busy(app: app, vm: vm, parent: id, log: log, store: store, polling: polling)
+    }
+
+    /// What pi wrote of the thread so far, on the host it runs on, where the side chat forks it from.
+    private static func writeEarlierTurns(of id: AgentID, in space: Space, on server: SessionServer) throws {
+        let sessionID = try #require(server.state.agents.first { $0.id == id }).effectivePiSessionID
+        let directory = PiSessionFile.projectDirectory(forCwd: space.path, sessionsRoot: server.pi.sessionsRoot)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let lines = [
             #"{"type":"session","version":3,"id":"\#(sessionID)","timestamp":"2026-09-24T00:00:00.000Z","cwd":"\#(PiSessionFile.realPath(space.path))"}"#,
@@ -51,7 +56,33 @@ struct SideChatFlowTests {
             #"{"type":"message","id":"e1","parentId":"e0","timestamp":"2026-09-24T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"\#(Busy.priorAnswer)"}],"provider":"anthropic","model":"claude-sonnet-4-5","stopReason":"stop","timestamp":2}}"#,
         ]
         try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: directory.appendingPathComponent("2026-09-24T00-00-00-000Z_\(sessionID).jsonl"))
-        return Busy(app: app, vm: vm, parent: id, log: log, store: store, polling: polling)
+    }
+
+    /// Another Mac running one thread, paired with this Mac's app.
+    private struct Paired {
+        let local: AppHarness
+        let remote: RemoteHostHarness
+        let vm: ShepherdViewModel
+        let parent: AgentID
+        let log: URL
+        let owner: SidePaneOwner
+        @MainActor func stop() { local.stop(); remote.stop() }
+    }
+
+    private func pairedThread(sideChatCapable: Bool = true) async throws -> Paired {
+        try StubPi.installAsEngine()
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        if !sideChatCapable { remote.host.server.advertisedCapabilities.removeAll { $0 == RemoteProtocol.sideChatCapability } }
+        let log = remote.host.dir.appendingPathComponent("parent-pi.log")
+        let space = Fixture.space(path: remote.host.dir.path)
+        let parent = try await remote.host.liveAgent(in: space, log: log)
+        try await remote.host.start(with: Fixture.state(spaces: [space], agents: [parent]))
+        _ = try await remote.host.readyThread(parent.agent.id)
+        try Self.writeEarlierTurns(of: parent.agent.id, in: space, on: remote.host.server)
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        return Paired(local: local, remote: remote, vm: vm, parent: parent.agent.id, log: log,
+                      owner: .remote(RemoteAgentRef(hostID: connection.id, agentID: parent.agent.id)))
     }
 
     private func snapshot(_ server: SessionServer, _ id: AgentID) async throws -> NativeThreadSnapshot {
@@ -68,7 +99,7 @@ struct SideChatFlowTests {
         let before = try await snapshot(server, parent)
         #expect(before.running)
 
-        vm.startSideChat(from: parent, question: "why retry there?")
+        vm.startSideChat(from: .local(parent), question: "why retry there?")
 
         try await eventuallyOnMain("the side chat to exist", timeout: .seconds(20)) { vm.sideChat(of: parent) != nil }
         let sideChatID = try #require(vm.sideChat(of: parent))
@@ -113,17 +144,17 @@ struct SideChatFlowTests {
         let busy = try await busyThread()
         defer { busy.stop() }
         let (vm, server, parent) = (busy.vm, busy.app.server, busy.parent)
-        vm.startSideChat(from: parent, question: "first")
+        vm.startSideChat(from: .local(parent), question: "first")
         try await eventuallyOnMain("the first side chat", timeout: .seconds(20)) { vm.sideChat(of: parent) != nil }
         let first = try #require(vm.sideChat(of: parent))
 
-        vm.startSideChat(from: parent, question: "second")
+        vm.startSideChat(from: .local(parent), question: "second")
         try await eventuallyOnMain("the second side chat, alone", timeout: .seconds(20)) {
             vm.state.agents.filter { $0.sideChatOf == parent }.map(\.id).count == 1 && vm.sideChat(of: parent) != first
         }
         #expect(!server.state.agents.contains { $0.id == first })
 
-        vm.endSideChat(of: parent)
+        vm.endSideChat(of: .local(parent))
         try await eventuallyOnMain("the side chat to go", timeout: .seconds(20)) {
             !server.state.agents.contains { $0.sideChatOf == parent }
         }
@@ -135,11 +166,111 @@ struct SideChatFlowTests {
         let busy = try await busyThread()
         defer { busy.stop() }
         let (vm, server, parent) = (busy.vm, busy.app.server, busy.parent)
-        vm.startSideChat(from: parent, question: "first")
+        vm.startSideChat(from: .local(parent), question: "first")
         try await eventuallyOnMain("the side chat", timeout: .seconds(20)) { vm.sideChat(of: parent) != nil }
 
         try await server.deleteAgent(parent)
 
         #expect(!server.state.agents.contains { $0.id == parent || $0.sideChatOf == parent })
+    }
+
+    /// A side chat lives only while it is open: hiding the pane while it shows the side chat ends it on the host, and the pane has
+    /// no Side chat tab to bring it back.
+    @Test func closingThePaneOnTheSideChatDeletesItForGood() async throws {
+        let busy = try await busyThread()
+        defer { busy.stop() }
+        let (vm, server, parent) = (busy.vm, busy.app.server, busy.parent)
+        let owner = SidePaneOwner.local(parent)
+        vm.startSideChat(from: owner, question: "first")
+        try await eventuallyOnMain("the pane on the side chat", timeout: .seconds(20)) {
+            vm.subagentInspector.open.contains(owner) && vm.subagentInspector.tab(for: owner) == .sideChat
+        }
+        let sideChat = try #require(vm.sideChat(of: parent))
+
+        // The pane's close button and ⇧⌘B both hide it this way.
+        vm.hideSidePane(owner)
+
+        try await eventuallyOnMain("the side chat to be deleted on its host", timeout: .seconds(20)) {
+            !server.state.agents.contains { $0.id == sideChat } && vm.sideChat(of: parent) == nil
+        }
+        #expect(server.state.agents.contains { $0.id == parent }, "the thread stays")
+        #expect(!vm.subagentInspector.open.contains(owner), "closing the pane does not open it again on Changes")
+        vm.showSidePane(owner)
+        #expect(!vm.sidePaneTabs(for: owner).contains(.sideChat), "no tab brings it back")
+        #expect(vm.subagentInspector.tab(for: owner) == .changes)
+    }
+
+    /// Hiding the pane on another tab leaves the side chat as it is: only closing the side chat ends it.
+    @Test func hidingThePaneOnAnotherTabKeepsTheSideChat() async throws {
+        let busy = try await busyThread()
+        defer { busy.stop() }
+        let (vm, server, parent) = (busy.vm, busy.app.server, busy.parent)
+        let owner = SidePaneOwner.local(parent)
+        vm.startSideChat(from: owner, question: "first")
+        try await eventuallyOnMain("the pane on the side chat", timeout: .seconds(20)) { vm.subagentInspector.tab(for: owner) == .sideChat }
+        vm.showSidePane(owner, tab: .files)
+        vm.hideSidePane(owner)
+        await busy.app.settle()
+        #expect(server.state.agents.contains { $0.sideChatOf == parent })
+        #expect(vm.sidePaneTabs(for: owner).contains(.sideChat))
+    }
+
+    /// The thread runs on another Mac: `/btw` there has that Mac fork it and run the side chat, read-only, from its own copy of the
+    /// conversation. This Mac's side pane shows it; nothing is made on this Mac's own host, and the thread is sent nothing.
+    @Test func btwOnAnotherMacsThreadRunsOnThatMac() async throws {
+        let paired = try await pairedThread()
+        defer { paired.stop() }
+        let (vm, remote, owner) = (paired.vm, paired.remote.host.server, paired.owner)
+
+        vm.startSideChat(from: owner, question: "why retry there?")
+
+        try await eventuallyOnMain("the side chat on the other Mac", timeout: .seconds(20)) { vm.sideChat(of: owner) != nil }
+        guard case .remote(let sideChat)? = vm.sideChat(of: owner) else { Issue.record("the side chat is the other Mac's"); return }
+        let record = try #require(remote.state.agents.first { $0.id == sideChat.agentID })
+        #expect(record.sideChatOf == paired.parent)
+        #expect(!remote.state.isSidebarThread(record))
+        #expect(!paired.local.server.state.agents.contains { $0.sideChatOf != nil }, "nothing runs on this Mac")
+        try await eventuallyOnMain("the side pane to open on the side chat") {
+            vm.subagentInspector.open.contains(owner) && vm.subagentInspector.tab(for: owner) == .sideChat
+        }
+        #expect(vm.sidePaneTabs(for: owner).contains(.sideChat))
+
+        // Forked on that Mac, from its copy of the conversation, and launched read-only there.
+        let forked = try #require(record.piSessionID)
+        let file = try #require(PiSessionFile.file(sessionID: forked, cwd: paired.remote.host.dir.path, sessionsRoot: remote.pi.sessionsRoot))
+        let transcript = try String(contentsOf: file, encoding: .utf8)
+        #expect(transcript.contains(Busy.priorQuestion) && transcript.contains(Busy.priorAnswer))
+        try await eventuallyOnMain("the side chat's pi to start", timeout: .seconds(20)) {
+            StubPi.launches().contains { $0.argv.contains(forked) }
+        }
+        let launch = try #require(StubPi.launches().last { $0.argv.contains(forked) })
+        let tools = try #require(launch.argv.firstIndex(of: "--tools"))
+        #expect(launch.argv[tools + 1] == "read,grep,find,ls" && launch.argv.contains("--no-mcp"), "read-only: \(launch.argv)")
+        try await eventuallyAsync("the question to reach the side chat", timeout: .seconds(20)) {
+            guard case .snapshot(let side)? = try? await remote.nativeThread(agentID: sideChat.agentID, request: .snapshot()) else { return false }
+            return side.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text.contains("why retry there?") } }
+        }
+        #expect(!AppHarness.prompts(in: paired.log).contains { $0.contains("why retry there?") }, "the thread is sent nothing")
+
+        // End reaches that Mac too.
+        vm.endSideChat(of: owner)
+        try await eventuallyOnMain("the side chat to go from the other Mac", timeout: .seconds(20)) {
+            !remote.state.agents.contains { $0.sideChatOf == paired.parent } && vm.sideChat(of: owner) == nil
+        }
+    }
+
+    /// A Mac too old for `/btw` is asked nothing: this Mac says to update it at once, and never waits on it.
+    @Test func anOlderMacRefusesBtwWithAClearUpdate() async throws {
+        let paired = try await pairedThread(sideChatCapable: false)
+        defer { paired.stop() }
+        let (vm, owner) = (paired.vm, paired.owner)
+
+        vm.startSideChat(from: owner, question: "why retry there?")
+
+        try await eventuallyOnMain("the refusal", timeout: .seconds(5)) { vm.actionError != nil }
+        #expect(vm.actionError?.title == "Couldn’t start a side chat")
+        #expect(vm.actionError?.message.contains("Update Shepherd on the Mac this thread runs on") == true, "\(String(describing: vm.actionError))")
+        #expect(!paired.remote.host.server.state.agents.contains { $0.sideChatOf != nil })
+        #expect(vm.sideChat(of: owner) == nil)
     }
 }

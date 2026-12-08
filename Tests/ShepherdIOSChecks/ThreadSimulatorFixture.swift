@@ -412,7 +412,8 @@ final class FixtureRunner {
         case "tabs":
             withSHAnimation(.pane) { pane.isOpen = true }
             try? await Task.sleep(for: .seconds(interval))
-            let tabs = PadSidePaneTab.allCases
+            // Side chat is a tab only while a thread has one.
+            let tabs = PadSidePaneTab.allCases.filter { $0 != .sideChat }
             for index in 0..<count {
                 let tab = tabs[(index + 1) % tabs.count]
                 pane.show(tab)

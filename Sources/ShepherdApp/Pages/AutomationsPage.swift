@@ -30,6 +30,9 @@ struct AutomationsPageActions {
     /// Pause all triggers on a host (This Mac's `PageHost.localID`), or resume them.
     var setAllPaused: (UUID, Bool) -> Void = { _, _ in }
     var openURL: (URL) -> Void = { _ in }
+    /// A Goal loop's page (its cycle, journal and runs), and its Pick sheet.
+    var openLoop: (AutomationKey) -> Void = { _ in }
+    var pick: (AutomationKey) -> Void = { _ in }
 }
 
 /// The Automations page (NavAutomations): the header with Pause all triggers, the filter and New
@@ -44,18 +47,22 @@ struct AutomationsPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SHDesignsBar("Automations", leadingInset: chrome.leadingInset, sidebar: chrome.showSidebar,
+            SHDesignsBar(model.loops ? "Loops" : "Automations", leadingInset: chrome.leadingInset, sidebar: chrome.showSidebar,
                          sidebarShortcut: KeybindingsStore.shared.display(.toggleSidebar)) {
-                SHDesignsFilterField("Filter automations", text: Binding(get: { model.filter }, set: actions.setFilter))
+                SHDesignsFilterField(model.loops ? "Filter loops" : "Filter automations", text: Binding(get: { model.filter }, set: actions.setFilter))
                 SHToolbarCapsule {
                     pause
-                    Button("New automation", systemImage: "plus", action: actions.create)
+                    Button(model.loops ? "New loop" : "New automation", systemImage: "plus", action: actions.create)
                         .buttonStyle(.shBar)
                 }
             }
             HStack(alignment: .top, spacing: AppLayout.automationPageGap) {
-                table
-                if let detail = model.detail {
+                if model.loops { LoopsTable(model: model, actions: actions) } else { table }
+                if let card = model.loopCard {
+                    LoopListCard(card: card, actions: actions)
+                        .equatable()
+                        .frame(width: SHAutomationDetailMetrics.width)
+                } else if let detail = model.detail {
                     AutomationDetailPane(detail: detail, actions: actions)
                         .equatable()
                         .frame(width: SHAutomationDetailMetrics.width)
@@ -378,5 +385,317 @@ struct AutomationDetailPane: View, Equatable {
         }
         .buttonStyle(.shLink(color: main ? Color.sh.textPrimary : Color.sh.textSecondary,
                              font: .sh(.ui, weight: main ? .medium : .regular)))
+    }
+}
+
+// MARK: Loops
+
+/// The Loops list's measures (LoopsList).
+enum LoopsListMetrics {
+    /// Switch, Loop, Goal, Now, Trigger, Last.
+    static let columns: [SHTableColumns.Column] = [.fixed(SHAutomationTableMetrics.switchColumn), .flex(1.1), .flex(1.2),
+                                                   .fixed(nowColumn), .flex(1.3), .flex(1.4)]
+    static let nowColumn: CGFloat = 72
+    static let sectionTop: CGFloat = SH.Space.l
+}
+
+/// The Loops list (Settings ▸ Experiments ▸ Loops, LoopsList): the day's digest, then Goals and
+/// Runs under one head (Loop · Goal · Now · Trigger · Last).
+struct LoopsTable: View {
+    let model: AutomationsPageModel
+    let actions: AutomationsPageActions
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let digest = model.digest {
+                LoopDigestStrip(subtitle: digest.subtitle, items: digest.items)
+                    .padding(.horizontal, SHAutomationTableMetrics.rowInset)
+                Rectangle().fill(Color.sh.lineSubtle).frame(height: 1)
+                    .padding(.horizontal, SHAutomationTableMetrics.rowInset)
+                    .padding(.bottom, SH.Space.s)
+            }
+            SHAutomationHead(["", "Loop", "Goal", "Now", "Trigger", "Last"], columns: LoopsListMetrics.columns)
+            if let empty = model.emptyText {
+                Text(empty)
+                    .shText(.caption)
+                    .foregroundStyle(Color.sh.textTertiary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: AppLayout.automationEmptyMaxWidth)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        section("Goals", model.goalRows)
+                        section("Runs", model.runRows)
+                    }
+                }
+                .scrollIndicators(.automatic)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder private func section(_ title: String, _ rows: [AutomationsPageRow]) -> some View {
+        if !rows.isEmpty {
+            HStack(spacing: SH.Space.s) {
+                Text(title)
+                Text("\(rows.count)")
+            }
+            .font(.sh(.caption))
+            .foregroundStyle(Color.sh.textTertiary)
+            .padding(.horizontal, SHAutomationTableMetrics.rowInset)
+            .padding(.top, LoopsListMetrics.sectionTop)
+            .padding(.bottom, SH.Space.s)
+            .accessibilityAddTraits(.isHeader)
+            ForEach(rows) { row in
+                LoopTableRowView(row: row, actions: actions)
+                    .equatable()
+            }
+        }
+    }
+}
+
+/// One loop in the list: its switch and name, its goal, the metric now, what starts it, and the
+/// last thing that happened. A click selects it; a Goal loop's menu opens its page.
+struct LoopTableRowView: View, Equatable {
+    let row: AutomationsPageRow
+    let actions: AutomationsPageActions
+
+    nonisolated static func == (a: LoopTableRowView, b: LoopTableRowView) -> Bool { a.row == b.row }
+
+    var body: some View {
+        let _ = SHRenderProbe.tick("loops.row")
+        let sh = Color.sh
+        let M = SHAutomationTableMetrics.self
+        let key = row.key
+        let loop = row.loop
+        ZStack {
+            Button { actions.select(key) } label: { Color.clear.contentShape(Rectangle()) }
+                .buttonStyle(.shRow(selected: row.selected, radius: M.rowRadius))
+                .simultaneousGesture(TapGesture(count: 2).onEnded { if loop?.isGoal == true { actions.openLoop(key) } })
+                .accessibilityLabel([row.name, row.enabled ? "on" : "off", loop?.goal, loop?.now.map { "now \($0) \(loop?.nowUnit ?? "")" },
+                                     loop?.trigger, loop?.last ?? row.lastRun?.text].compactMap { $0 }.joined(separator: ", "))
+                .accessibilityAddTraits(row.selected ? .isSelected : [])
+            SHTableColumns(LoopsListMetrics.columns, spacing: M.columnGap) {
+                Color.clear.frame(height: 1)
+                HStack(spacing: SH.Space.s) {
+                    Text(row.name)
+                        .font(.sh(.ui, weight: .medium))
+                        .foregroundStyle(row.enabled ? sh.textPrimary : sh.textTertiary)
+                        .lineLimit(1)
+                    if row.unread > 0 { SHCountBadge(row.unread) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                cell(loop?.goal ?? "", color: row.enabled ? sh.textSecondary : sh.textTertiary)
+                Group {
+                    if let now = loop?.now {
+                        (Text(now).foregroundStyle(sh.textPrimary)
+                            + Text(LoopWords.unitSuffix(loop?.nowUnit ?? "")).foregroundStyle(sh.textTertiary))
+                            .font(.sh(.ui, weight: .regular))
+                            .lineLimit(1)
+                    } else {
+                        Color.clear.frame(height: 1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: M.triggerGap) {
+                    Image(systemName: loop?.triggerGlyph ?? row.triggerGlyph)
+                        .font(.shSans(M.triggerGlyph))
+                        .frame(width: M.triggerGlyph)
+                        .accessibilityHidden(true)
+                    Text(loop?.trigger ?? row.trigger).font(.sh(.ui, weight: .regular)).lineLimit(1)
+                }
+                .foregroundStyle(row.enabled ? sh.textSecondary : sh.textTertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Group {
+                    if let last = loop?.last {
+                        cell(last, color: !row.enabled ? sh.textTertiary : last.isEmpty ? sh.textTertiary : color(loop?.lastTone ?? .normal))
+                    } else if !row.enabled {
+                        cell("Off", color: sh.textTertiary)
+                    } else if let outcome = row.lastRun {
+                        SHRunOutcomeLabel(outcome)
+                    } else {
+                        Color.clear.frame(height: 1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .allowsHitTesting(false)
+            .padding(.horizontal, M.rowInset)
+            // The switch sits above the row's button so a flip never selects it.
+            SHTableColumns(LoopsListMetrics.columns, spacing: M.columnGap) {
+                SHAutomationSwitch(row.name, isOn: row.enabled, toggle: row.canToggle ? { actions.setEnabled(key, $0) } : nil)
+                    .environment(\.shControlScale, .tweak)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, M.rowInset)
+        }
+        .frame(minHeight: M.rowHeight)
+        .contextMenu {
+            if loop?.isGoal == true {
+                Button("Open Loop") { actions.openLoop(key) }
+                Divider()
+            } else if let run = row.run {
+                Button("Open Run") { actions.openThread(run) }
+                Divider()
+            }
+            if row.live {
+                Button("Stop") { actions.stop(key) }.disabled(!row.canStop)
+            } else {
+                Button("Run Now") { actions.run(key) }.disabled(!row.canRun)
+            }
+            Button("Edit…") { actions.edit(key) }.disabled(!row.canEdit)
+            Divider()
+            Button("Delete Loop", role: .destructive) { actions.delete(key) }.disabled(!row.canEdit)
+            if !row.canEdit, let reason = row.disabledReason { Text(reason) }
+        }
+    }
+
+    private func cell(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.sh(.ui, weight: .regular))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func color(_ tone: LoopTone) -> Color {
+        switch tone {
+        case .quiet: Color.sh.textTertiary
+        case .normal: Color.sh.textSecondary
+        case .attention: Color.sh.lanternText
+        case .failed: Color.sh.failed
+        }
+    }
+}
+
+/// The selected Goal loop beside the list (LoopsList's card): its name and kind, its metric and
+/// chart, its newest cycle's steps, its last lesson, and Pick an option (while a pick waits),
+/// Run now and Pause. Its name opens the loop's page.
+struct LoopListCard: View, Equatable {
+    let card: LoopCardModel
+    let actions: AutomationsPageActions
+
+    nonisolated static func == (a: LoopListCard, b: LoopListCard) -> Bool { a.card == b.card }
+
+    var body: some View {
+        let M = SHAutomationDetailMetrics.self
+        let key = card.key
+        VStack(alignment: .leading, spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                        Button { actions.openLoop(key) } label: {
+                            Text(card.name).font(.shSans(SHLoopMetrics.titleSize, .semibold)).foregroundStyle(Color.sh.textPrimary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Open the loop's cycle and journal")
+                        .accessibilityAddTraits(.isHeader)
+                        Text(card.summary).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
+                    }
+                    .padding(.top, M.headerTop)
+                    if let problem = card.problem {
+                        SHBanner(.failed, title: "Part of this loop can't be read", message: problem) { EmptyView() }
+                            .padding(.top, M.labelTop)
+                    }
+                    if card.target != nil { metric }
+                    if let title = card.cycleTitle {
+                        Text(title)
+                            .font(.sh(.ui, weight: .regular))
+                            .foregroundStyle(Color.sh.textTertiary)
+                            .padding(.top, SH.Space.xl)
+                            .padding(.bottom, SH.Space.m)
+                        VStack(alignment: .leading, spacing: SH.Space.m) {
+                            ForEach(card.steps) { step in
+                                HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
+                                    Text(step.title).foregroundStyle(Color.sh.textSecondary).frame(width: M.factLabel + SH.Space.xxl, alignment: .leading)
+                                    Text(step.word)
+                                        .foregroundStyle(step.attention ? Color.sh.lanternText : step.later ? Color.sh.textTertiary : Color.sh.textPrimary)
+                                        .lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if let took = step.took { Text(took).foregroundStyle(Color.sh.textTertiary) }
+                                }
+                                .font(.sh(.ui, weight: .regular))
+                                .accessibilityElement(children: .combine)
+                            }
+                        }
+                    } else {
+                        Text("No cycles yet. Run now starts one.")
+                            .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
+                            .padding(.top, SH.Space.xl)
+                    }
+                    if let lesson = card.lesson {
+                        Text("Last lesson").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                            .padding(.top, SH.Space.xl).padding(.bottom, SH.Space.s)
+                        Text(lesson)
+                            .font(.sh(.ui, weight: .regular))
+                            .foregroundStyle(Color.sh.textPrimary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, M.promptVertical)
+                            .padding(.horizontal, M.promptHorizontal)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.sh.bgHover, in: RoundedRectangle(cornerRadius: M.promptRadius))
+                    }
+                }
+                .padding(.horizontal, M.side)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            footer
+        }
+        .padding(.bottom, M.cardBottom)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .top)
+        .shCard(radius: M.radius, lift: true)
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    private var metric: some View {
+        VStack(alignment: .leading, spacing: SH.Space.s) {
+            HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
+                Text(card.value ?? "—").font(.shSans(SHLoopMetrics.valueSize, .semibold)).foregroundStyle(Color.sh.textPrimary)
+                if let unit = card.unit, card.value != nil {
+                    Text(unit).font(.shSans(SHLoopMetrics.valueUnitSize)).foregroundStyle(Color.sh.textSecondary)
+                }
+                Spacer(minLength: SH.Space.m)
+                if let target = card.target { Text(target).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary) }
+            }
+            if !card.points.isEmpty {
+                LoopMetricChart(points: card.points, target: card.targetValue,
+                                targetLabel: card.targetValue.map { LoopWords.number($0) }, marks: card.marks)
+                    .equatable()
+                    .frame(height: SHLoopMetrics.sparklineHeight)
+            }
+        }
+        .padding(.top, SH.Space.xl)
+    }
+
+    private var footer: some View {
+        let M = SHAutomationDetailMetrics.self
+        let key = card.key
+        return HStack(spacing: M.actionGap) {
+            if card.canPick {
+                Button("Pick an option") { actions.pick(key) }
+                    .buttonStyle(.shLink(color: Color.sh.textPrimary, font: .sh(.ui, weight: .medium)))
+            }
+            Button { actions.run(key) } label: {
+                HStack(spacing: SH.Space.s) {
+                    Image(systemName: "play.fill").font(.shSans(M.actionGlyph - SH.Space.xxs)).accessibilityHidden(true)
+                    Text("Run now")
+                }
+            }
+            .buttonStyle(.shLink(color: Color.sh.textPrimary, font: .sh(.ui, weight: card.canPick ? .regular : .medium)))
+            .disabled(!card.canRun)
+            .help("Starts a cycle now, outside its triggers")
+            if let paused = card.paused {
+                Button(paused ? "Resume" : "Pause") { paused ? actions.resume(key) : actions.pause(key) }
+                    .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                    .disabled(!card.canEdit)
+            }
+        }
+        .padding(.top, M.actionTop)
+        .padding(.bottom, M.actionBottom)
+        .padding(.horizontal, M.side)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

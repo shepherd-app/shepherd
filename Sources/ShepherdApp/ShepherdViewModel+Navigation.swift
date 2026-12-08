@@ -82,7 +82,7 @@ extension ShepherdViewModel {
     }
 
     private var derivedSidebarSource: SidebarSource {
-        SidebarSource(
+        var source = SidebarSource(
             local: sidebarLocalPresentation.presentationState(state, children: childRuns.rows), localFleetID: thisFleetID,
             openingTurns: sidebarOpeningTurns, completions: sidebarCompletions.records, failedTurns: failedTurns, cannotStart: cannotStart,
             notSignedIn: Set(notSignedIn.keys), waiting: waitingForImport, statusSince: statusSince,
@@ -97,6 +97,9 @@ extension ShepherdViewModel {
             hostRuns: remoteAutomationRuns.compactMapValues(\.last),
             hosts: presentedSidebarHosts, designs: designToolEnabled, missingSpaces: missingSpaces, pullRequests: sidebarPullRequests,
             fleet: sidebarFleet)
+        // Off, a Goal loop's row reads as an automation's and no Pick waits in Needs you.
+        if loopsEnabled { source.loopCycles = loopRecords.compactMapValues(\.latest) }
+        return source
     }
 
     /// The connected hosts as the sidebar reads them, each state derived again only when it or its child rows changed.
@@ -182,6 +185,10 @@ extension ShepherdViewModel {
     func openSidebarDestination(_ target: SidebarDerivation.Destination.Target) {
         switch target {
         case .page(.forge): openForge()
+        case .page(.automations):
+            // Loops in the nav goes back to the list from a loop's page.
+            loopPage = nil
+            openDestination(.automations)
         case .page(let page): openDestination(page)
         }
     }

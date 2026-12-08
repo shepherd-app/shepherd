@@ -27,6 +27,7 @@ import Testing
         .init(route: .search(.search(query: "acme"))),
         .init(route: .terminal(.panes(ref)), pane: .terminal),
         .init(route: .sidePane(.files(ref)), pane: .files),
+        .init(route: .sidePane(.sideChat(ref)), pane: .sideChat),
         .init(route: .browser(.page(ref)), pane: .browser),
         .init(route: .forge(.list)),
     ]

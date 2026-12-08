@@ -20,6 +20,7 @@ struct ExtensionMessageTests {
              .sendPaneInput, .readPane, .requestReview, .app, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
+             .loopList, .loopRead, .loopSignal, .createLoop, .updateLoop, .loopPick, .loopSuggest, .loopOptions, .loopReflect, .loopMetric, .loopNote,
              .designList, .designRead, .designWriteBoard, .designEditBoard, .designUpdateIndex, .designComments, .designCommentReply,
              .designEditBoards, .designSearch, .designCheckpoint, .designRender, .designExport, .designExtract,
              .designSystemRead, .designSystemWrite, .designProposeComments, .designGet, .designNote, .designPropose,
@@ -29,7 +30,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 78
+    static let caseCount = 89
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -118,6 +119,25 @@ struct ExtensionMessageTests {
         .deleteAutomation(id: 13, automationID: automation),
         .startAutomation(id: 14, automationID: automation),
         .stopAutomation(id: 15, automationID: automation),
+        .loopList(id: 150, agentID: agent),
+        .loopRead(id: 151, agentID: agent, automationID: automation),
+        .loopSignal(id: 152, agentID: agent, automationID: automation, name: "slack #support", text: "Checkout 500s since 9:00"),
+        .createLoop(id: 153, agentID: agent, name: "Checkout latency", prompt: "Make checkout fast.", cwd: "/tmp/repo", enabled: true,
+                    settings: AutomationSettings(trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")),
+                                                 loop: LoopSpec(goal: "p95 under 300 ms", mcpServers: ["sentry"]))),
+        .updateLoop(id: 154, agentID: agent, automationID: automation, name: nil, prompt: nil, cwd: nil, enabled: nil, settings: nil, paused: true),
+        .loopPick(id: 155, agentID: agent, automationID: automation, cycleID: UUID(uuidString: "00000000-0000-0000-0000-0000000000c7")!,
+                  revision: 12, optionID: "s1-b", text: nil),
+        .loopSuggest(id: 156, agentID: agent, suggestions: [LoopSuggestion(id: "s1", title: "Cache tax rates per region", evidence: ["trace 42"],
+                                                                           impact: "p95 −80 ms", confidence: .high)]),
+        .loopOptions(id: 157, agentID: agent, options: [
+            LoopOption(id: "o1", suggestionID: "", letter: "", title: "Redis cache", summary: "Shared"),
+            LoopOption(id: "o2", suggestionID: "", letter: "", title: "In-memory LRU", summary: "Per process", recommended: true),
+        ]),
+        .loopReflect(id: 158, agentID: agent, reflection: LoopReflection(outcome: .helped, lesson: "DB round-trips dominate p95.", goalMet: true,
+                                                                         before: 412, after: 288)),
+        .loopMetric(id: 159, agentID: agent, value: 0.97),
+        .loopNote(id: 160, agentID: agent, text: "The payment SDK is frozen until Q1."),
         .suggestInstruction(id: 20, agentID: agent, line: "- Run `go mod tidy` with any dependency bump.",
                             reason: "CI failed twice on a stale go.sum.", file: .appendSystem),
         .designList(id: 80, agentID: agent),
@@ -446,7 +466,7 @@ struct ExtensionReplyTests {
 
     static func caseName(_ reply: ExtensionReply) -> String {
         switch reply {
-        case .parentInput, .drainingForUpdate, .stopManagedBash, .childCommand, .childStart, .childScope, .projectChildren, .ok, .error, .panes, .paneOpened, .paneContent, .reviewResult, .appResult, .automations,
+        case .parentInput, .drainingForUpdate, .stopManagedBash, .childCommand, .childStart, .childScope, .projectChildren, .ok, .error, .panes, .paneOpened, .paneContent, .reviewResult, .appResult, .loopResult, .automations,
              .agents, .fleetHosts, .fleetDispatch, .fleetDispatches, .message, .agentRequest, .agentResult, .agentRenamed, .suggestion, .designList, .design, .designBoard, .designWritten, .designEdited,
              .designComments, .designComment, .designSystems, .designSystem, .designSystemWritten, .designProposals,
              .designBatchEdited, .designSearchResult, .designCheckpoints, .designRendered, .designExported, .designExtracted,
@@ -454,7 +474,7 @@ struct ExtensionReplyTests {
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 48
+    static let caseCount = 49
     static let system = DesignSystemSummary(
         info: DesignSystemInfo(namespace: "acme-web", title: "acme-web", revision: 3, createdAt: 1_000, updatedAt: 2_000,
                                syncedAt: 2_000, ownerDesignID: DesignID(rawValue: "d1"), spaceID: SpaceID(rawValue: "s1"),
@@ -511,6 +531,7 @@ struct ExtensionReplyTests {
         .paneContent(id: 5, paneID: pane.id, lines: ["$ npm run dev", "listening on :3000"]),
         .reviewResult(id: 7, text: "Looks good.\n\nSummary: ready to merge."),
         .appResult(id: 8, text: "Apps in payments:\n- Web app: running · port 3000"),
+        .loopResult(id: 150, text: "Recorded 1 suggestion; Solutions starts from the top one. You can stop here."),
         .automations(id: 1, automations: [
             AutomationInfo(id: AutomationID(rawValue: "au1"), name: "pr-watch", prompt: "watch", cwd: "/r", enabled: true, agentStatus: "working"),
             AutomationInfo(id: AutomationID(rawValue: "au2"), name: "nightly", prompt: "check", cwd: "/t", enabled: false, agentStatus: nil),

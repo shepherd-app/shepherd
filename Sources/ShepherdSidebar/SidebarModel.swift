@@ -65,7 +65,7 @@ public enum SidebarRowID: Hashable, Sendable {
 /// One row of Needs you, Pinned or Recents, as the row draws it and its context menu needs it.
 public struct SidebarListRow: Identifiable, Equatable {
     public let id: SidebarRowID
-    public let title: String
+    public var title: String
     public var leading: SHSidebarRow.Leading
     public var accessory: SHSidebarRow.Accessory
     public var hasGoal = false
@@ -198,6 +198,10 @@ public struct SidebarAutomation: Identifiable, Equatable {
     public let help: String
     public let accessibilityLabel: String
     public var selected = false
+    /// A Goal loop whose cycle waits on your Pick: it has a second row in Needs you.
+    public var waitsOnPick = false
+    /// That second row, in Needs you: a tap opens the pick (Settings ▸ Experiments ▸ Loops).
+    public var pick = false
 
     public var id: AutomationKey { key }
 
@@ -346,6 +350,9 @@ public struct SidebarSource: Equatable {
     public var pausedAutomations: Set<AutomationID> = []
     /// Every host's trigger status as last read (This Mac's under `PageHost.localID`).
     public var triggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:]
+    /// Each Goal loop's newest cycle as last read, while Settings ▸ Experiments ▸ Loops is on: its row says
+    /// what the cycle is on ("pick", "building"), and a waiting Pick is in Needs you.
+    public var loopCycles: [AutomationKey: LoopCycle] = [:]
     /// Pause all triggers on This Mac.
     public var triggersAllPaused = false
     /// Runs not opened since they settled or asked, by automation, as each host's run log was last read.
@@ -659,8 +666,14 @@ public enum SidebarDerivation {
         }
         lists.pinned = pins.threads.compactMap { pinnedRows[$0] }
         // A run asking you first, then running, then the rest by their latest run, then by name.
+        // A Goal loop whose cycle waits on your Pick ranks with a run asking you, and one whose cycle goes with a running one.
+        func rank(_ key: AutomationKey, _ tally: AutomationTally) -> Int {
+            guard tally.automation.loop != nil, let phase = source.loopCycles[key]?.phase else { return tally.rank }
+            return phase == .picking ? 0 : phase.isEnded ? tally.rank : min(tally.rank, 1)
+        }
         let ordered = tallies.sorted { a, b in
-            if a.value.rank != b.value.rank { return a.value.rank < b.value.rank }
+            let (ra, rb) = (rank(a.key, a.value), rank(b.key, b.value))
+            if ra != rb { return ra < rb }
             if a.value.latest != b.value.latest { return a.value.latest > b.value.latest }
             let order = a.value.automation.name.localizedStandardCompare(b.value.automation.name)
             if order != .orderedSame { return order == .orderedAscending }
@@ -672,7 +685,7 @@ public enum SidebarDerivation {
         lists.automationRows = ordered.map { key, tally in
             automationRow(key, tally, status: source.triggerStatuses[key],
                           allPaused: key.host == PageHost.localID && source.triggersAllPaused, unread: source.unreadRunCounts[key] ?? 0,
-                          showHost: manyHosts)
+                          showHost: manyHosts, cycle: tally.automation.loop == nil ? nil : source.loopCycles[key])
         }
         // Each automation's runs sit together under it, most recently active first.
         let position = Dictionary(uniqueKeysWithValues: lists.automationRows.enumerated().map { ($1.key, $0) })
@@ -680,6 +693,14 @@ public enum SidebarDerivation {
             let ka = a.element.foldedUnder.flatMap { position[$0] } ?? .max, kb = b.element.foldedUnder.flatMap { position[$0] } ?? .max
             return ka != kb ? ka < kb : a.offset < b.offset
         }.map(\.element)
+        // A Goal loop's step thread under its loop drops the loop's name its title repeats: "Build · Cycle 4".
+        lists.automations = lists.automations.map { row in
+            guard let key = row.foldedUnder, let loop = tallies[key]?.automation, loop.loop != nil,
+                  row.title.hasPrefix(loop.name + " · ") else { return row }
+            var row = row
+            row.title = String(row.title.dropFirst(loop.name.count + 3))
+            return row
+        }
         lists.done.sort { a, b in
             let left = source.completions[a.id], right = source.completions[b.id]
             let leftTime = left?.completedAt ?? -1, rightTime = right?.completedAt ?? -1
@@ -804,22 +825,29 @@ public enum SidebarDerivation {
     }
 
     /// An active automation's row: its bolt, name and one word, from what its runs add up to and its trigger's status.
+    /// `cycle`: a Goal loop's newest cycle, whose step its word names while it goes ("pick", "building").
     public static func automationRow(_ key: AutomationKey, _ tally: AutomationTally, status: AutomationTriggerStatus?,
-                              allPaused: Bool, unread: Int, showHost: Bool = false) -> SidebarAutomation {
+                              allPaused: Bool, unread: Int, showHost: Bool = false, cycle: LoopCycle? = nil) -> SidebarAutomation {
         let automation = tally.automation
-        let (word, tone) = automationWord(automation, running: tally.running, asking: tally.asking, status: status, allPaused: allPaused)
+        var (word, tone) = automationWord(automation, running: tally.running, asking: tally.asking, status: status, allPaused: allPaused)
+        if !tally.asking, let step = LoopWords.sidebarWord(cycle) {
+            (word, tone) = (step, cycle?.phase == .picking ? .attention : nil)
+        }
         let paused = automation.isTriggered && (allPaused || status?.allPaused == true || status?.state == .paused)
         let reason = paused || status?.state == .retrying ? status?.reason : nil
         let place = tally.hostName.map { " on \($0)" } ?? ""
         var label = ["\(automation.name)\(place)", "automation", word]
         if unread > 0 { label.append("\(unread) unread") }
         if tally.runs > 0 { label.append(tally.runs == 1 ? "1 run" : "\(tally.runs) runs") }
-        return SidebarAutomation(
-            key: key, name: showHost ? [automation.name, tally.hostName].compactMap { $0 }.joined(separator: " · ") : automation.name, word: word, tone: tone, attention: tally.asking, unread: unread,
+        var row = SidebarAutomation(
+            key: key, name: showHost ? [automation.name, tally.hostName].compactMap { $0 }.joined(separator: " · ") : automation.name, word: word, tone: tone,
+            attention: tally.asking || cycle?.phase == .picking, unread: unread,
             triggered: automation.isTriggered, paused: paused, live: tally.live && !automation.isTriggered,
             project: automation.projectID != nil, runs: tally.runs,
             help: ["\(automation.name)\(place)", reason].compactMap { $0 }.joined(separator: ": "),
             accessibilityLabel: label.joined(separator: ", "))
+        row.waitsOnPick = cycle?.phase == .picking
+        return row
     }
 
     /// The word an active automation's row ends with, in the mono of a design's board count: a run asking you, then how
@@ -928,8 +956,9 @@ public enum SidebarDerivation {
     /// opens them ("Open Hosts", "Open Design systems", "Open Extensions"), Settings ▸ Remote and Settings ▸ Extensions hold the
     /// same settings, and a notification still opens Hosts. Archive is not built, so it is not shown. The Mac and the touch sidebars
     /// (iPhone, iPhone Duo, iPad) both draw these rows: Designs, Projects and Automations are the sections under them.
+    /// `loops`: Settings ▸ Experiments ▸ Loops is on, so Automations is Loops, with the loop glyph.
     public static func destinations(shown: MainDestination?, newThreadChord: String, designs: Bool = false,
-                             automations: SHSidebarDestination.Trailing = .none, forge: Int = 0) -> [Destination] {
+                             automations: SHSidebarDestination.Trailing = .none, forge: Int = 0, loops: Bool = false) -> [Destination] {
         var rows = [
             Destination(target: .page(.newThread), title: "New thread", icon: .newThread, selected: shown == .newThread,
                         child: false, trailing: newThreadChord.isEmpty ? .none : .keycaps(newThreadChord)),
@@ -938,7 +967,8 @@ public enum SidebarDerivation {
             rows.append(Destination(target: .page(.designs), title: "Designs", icon: .symbol("pencil.tip"),
                                     selected: shown == .designs || shown == .newDesign, child: false, trailing: .none))
         }
-        rows.append(Destination(target: .page(.automations), title: "Automations", icon: .symbol("bolt"),
+        rows.append(Destination(target: .page(.automations), title: loops ? "Loops" : "Automations",
+                                icon: .symbol(loops ? SHGlyph.loops.symbolName : "bolt"),
                                 selected: shown == .automations, child: false, trailing: automations))
         // PRSidebarPinned: what needs you across the repositories this host knows.
         rows.append(Destination(target: .page(.forge), title: "Issues & PRs", icon: .symbol(ForgeSymbol.pullRequest),

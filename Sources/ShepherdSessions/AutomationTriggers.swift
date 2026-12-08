@@ -12,6 +12,11 @@ import ShepherdRemote
 /// a 5-minute minimum schedule gap, 60 s between GitHub checks of a repository, pending events
 /// expire after 7 days, dedupe keys after 30, and catch-up after downtime reaches back 24 hours.
 /// A lasting error pauses the automation instead of retrying; passing errors back off to 30 min.
+///
+/// Goal loops are watched on the same clock: their metric is read on its interval (and before
+/// Suggest and Reflect, `readNow`), a reading that slips starts a cycle (`onSlip`), an ended cycle
+/// starts the next (`continues`) up to the daily cap, three failed readings in a row pause the
+/// loop, and at 09:00 the day's digest is built and posted when something changed.
 public actor AutomationTriggers {
     public static let pollInterval: TimeInterval = 60
     public static let tickInterval: TimeInterval = 15
@@ -23,6 +28,10 @@ public actor AutomationTriggers {
     public static let pendingLimit = 100
     /// Times one event's run may fail to start before it is dropped with a failed run.
     public static let startAttempts = 2
+    /// Failed metric readings in a row that pause a Goal loop.
+    public static let readingFailureLimit = 3
+    /// A reading this recent is reused instead of read again (`readNow`).
+    public static let freshReading: TimeInterval = 60
 
     /// What the engine needs from the app. Every closure may be called from any task.
     public struct Host: Sendable {
@@ -65,6 +74,33 @@ public actor AutomationTriggers {
     }
 
     public enum ThreadState: Sendable { case idle, busy, gone }
+
+    /// What Goal loops' metrics and digests need from the app: their files (`LoopStore`, on the
+    /// server queue) and their banners. Until it is installed (`installLoops`) no metric is read
+    /// and no digest is built.
+    public struct LoopHost: Sendable {
+        /// Saves a reading, and the journal entries it made, in the loop's files.
+        public var record: @Sendable (AutomationID, LoopReading, [LoopJournalEntry]) async -> Void
+        /// The loop's cycles, oldest first (none while they can't be read).
+        public var cycles: @Sendable (AutomationID) async -> [LoopCycle]
+        /// Its journal and readings at or after `since`, and its cycles.
+        public var history: @Sendable (AutomationID, _ since: Double) async -> LoopHistory
+        public var saveDigest: @Sendable (LoopDigest) async -> Void
+        /// A loop's banner on this Mac and its phones; `kind` says what it is about.
+        public var notify: @Sendable (AutomationID, _ title: String, _ body: String, AutomationNotifyKind) async -> Void
+
+        public init(record: @escaping @Sendable (AutomationID, LoopReading, [LoopJournalEntry]) async -> Void,
+                    cycles: @escaping @Sendable (AutomationID) async -> [LoopCycle],
+                    history: @escaping @Sendable (AutomationID, Double) async -> LoopHistory,
+                    saveDigest: @escaping @Sendable (LoopDigest) async -> Void,
+                    notify: @escaping @Sendable (AutomationID, String, String, AutomationNotifyKind) async -> Void) {
+            self.record = record
+            self.cycles = cycles
+            self.history = history
+            self.saveDigest = saveDigest
+            self.notify = notify
+        }
+    }
 
     /// Reads GitHub. The default runs `gh`; tests pass a stand-in.
     public struct Source: Sendable {
@@ -133,12 +169,39 @@ public actor AutomationTriggers {
         var windows: [String: Window] = [:]
         /// Why runs are waiting (`Host.holdReason`), as of the last tick.
         var heldReason: String?
+        /// A Goal loop's metric and continue state; nil for a Run loop, so its record reads as before.
+        var watch: LoopWatch?
+    }
+
+    /// A Goal loop's metric and "Continue" state.
+    struct LoopWatch: Codable, Hashable {
+        /// The metric and folder the state below belongs to; a change starts over.
+        var fingerprint = ""
+        var nextReadingAt: Double?
+        /// Failed readings in a row; `readingFailureLimit` of them pause the loop.
+        var failures = 0
+        var goalState: LoopGoalState?
+        /// The newest reading with a value.
+        var last: LoopReading?
+        /// The reading before the last Reflect: one `slipPercent` worse than it is a slip too.
+        var baseline: Double?
+        /// The end of the newest cycle "Continue" has looked at.
+        var continuedAfter: Double?
     }
 
     struct File: Codable {
         var version = 1
         var allPaused = false
         var records: [String: Record] = [:]
+        /// The local day ("2026-12-07") the Goal loops' digest was last due.
+        var digestDay: String?
+    }
+
+    /// A banner to post once the state is saved; a loop's carries its kind.
+    struct Note {
+        var title: String
+        var body: String
+        var loop: (id: AutomationID, kind: AutomationNotifyKind)?
     }
 
     private let url: URL
@@ -146,13 +209,14 @@ public actor AutomationTriggers {
     private let clock: @Sendable () -> Date
     private var calendar: Calendar
     private var host: Host?
+    private var loopHost: LoopHost?
     private var file = File()
     /// The last accepted state, without any uncommitted tick changes. Nil if the startup read failed.
     private var lastGoodFile: File?
     /// Blocks writes and starts until a tick can recover the file.
     private var damage: Damaged?
     /// Notes to post once the tick's state is saved.
-    private var outbox: [(String, String)] = []
+    private var outbox: [Note] = []
     private var loop: Task<Void, Never>?
     private var origins: [String: String?] = [:]
     /// Each repository's last read this tick round, shared by automations watching it.
@@ -179,6 +243,11 @@ public actor AutomationTriggers {
         let initialDamage = self.host == nil && damage != nil
         self.host = host
         if initialDamage { await Self.notifyDamage(to: host) }
+    }
+
+    /// Starts watching Goal loops' metrics and building their digest.
+    public func installLoops(_ loops: LoopHost) {
+        loopHost = loops
     }
 
     /// Starts ticking (the app, once its workspace is adopted). Tests call `tick()` instead.
@@ -265,6 +334,9 @@ public actor AutomationTriggers {
             $0.retryReason = nil
             $0.lastCheckedAt = nil
             $0.baselineAt = now
+            // A loop paused by failed readings reads again on the next tick.
+            $0.watch?.failures = 0
+            $0.watch?.nextReadingAt = nil
         }
         reads = [:]
     }
@@ -390,7 +462,18 @@ public actor AutomationTriggers {
         }
         let notes = outbox
         outbox = []
-        for note in notes { await host.notify(note.0, note.1) }
+        await post(notes, host: host)
+        await digestIfDue(automations, now: now)
+    }
+
+    private func post(_ notes: [Note], host: Host) async {
+        for note in notes {
+            if let loop = note.loop, let loopHost {
+                await loopHost.notify(loop.id, note.title, note.body, loop.kind)
+            } else {
+                await host.notify(note.title, note.body)
+            }
+        }
     }
 
     private func sameFile(_ a: File, _ b: File) -> Bool {
@@ -422,10 +505,17 @@ public actor AutomationTriggers {
         record.windows = record.windows.filter { $0.value.end.map { time - $0 < Self.seenLifetime } ?? true }
         file.records[id] = record
         guard automation.enabled, !file.allPaused, record.pausedReason == nil else { return }
+        if let loop = automation.loop {
+            await watch(automation, loop: loop, now: now, host: host)
+            // Pause or Pause all may have landed while the metric was read: build on them.
+            record = file.records[id] ?? record
+            guard record.pausedReason == nil, !file.allPaused else { return }
+        }
 
         switch automation.trigger {
         case .manual:
-            return
+            // A Goal loop's own triggers (a slip, Continue) queue events like any other.
+            guard automation.isGoalLoop else { return }
         case .schedule(let schedule):
             if let next = record.nextRunAt {
                 if time >= next {
@@ -532,7 +622,7 @@ public actor AutomationTriggers {
 
     private func pauseForError(_ record: inout Record, _ reason: String, automation: Automation) {
         record.pausedReason = reason
-        outbox.append(("\(automation.name) paused", reason))
+        outbox.append(Note(title: "\(automation.name) paused", body: reason))
     }
 
     private func dispatch(_ automation: Automation, host: Host, now: Date) async {
@@ -604,7 +694,8 @@ public actor AutomationTriggers {
             if record.capNotifiedDay != day {
                 record.capNotifiedDay = day
                 let count = record.pending.count
-                outbox.append(("\(automation.name) hit its daily limit", "\(count) event\(count == 1 ? "" : "s") waiting. They run tomorrow, or run one now from Automations."))
+                outbox.append(Note(title: "\(automation.name) hit its daily limit",
+                                   body: "\(count) event\(count == 1 ? "" : "s") waiting. They run tomorrow, or run one now from Automations."))
             }
         }
         for group in batch {
@@ -631,6 +722,205 @@ public actor AutomationTriggers {
                 file.records[id] = current
             }
         }
+    }
+
+    // MARK: Goal loops
+
+    /// Reads the loop's metric when due and starts the next cycle when one ended (`continues`).
+    private func watch(_ automation: Automation, loop: LoopSpec, now: Date, host: Host) async {
+        guard let loops = loopHost else { return }
+        let id = automation.id.rawValue
+        let time = now.timeIntervalSince1970
+        guard var record = file.records[id] else { return }
+        var watch = watched(record, automation)
+        if let metric = loop.metric, metric.isHostRead,
+           // A goal that is met and stops there needs no more readings.
+           !(watch.goalState == .met && loop.afterDone == .stop),
+           watch.nextReadingAt.map({ time >= $0 }) ?? true {
+            // Read once, however late: missed readings aren't caught up.
+            watch.nextReadingAt = time + Double(max(metric.intervalSeconds, LoopMetricSpec.minimumInterval))
+            record.watch = watch
+            file.records[id] = record
+            let reading = await read(metric, automation: automation)
+            // Removed while it read: nothing to record. Paused: recorded, but it starts nothing.
+            guard let current = file.records[id] else { return }
+            let entries = take(reading, automation: automation, metric: metric, before: nil,
+                               fire: current.pausedReason == nil && !file.allPaused, notes: &outbox)
+            await loops.record(automation.id, reading, entries)
+            await host.loopReading(automation.id, reading)
+        } else {
+            record.watch = watch
+            file.records[id] = record
+        }
+        guard loop.continues else { return }
+        let cycles = await loops.cycles(automation.id)
+        guard var current = file.records[id], current.pausedReason == nil, !file.allPaused, var watch = current.watch,
+              let last = cycles.last, let ended = last.endedAt, ended > max(watch.continuedAfter ?? 0, current.baselineAt) else { return }
+        watch.continuedAfter = ended
+        current.watch = watch
+        file.records[id] = current
+        // Nothing to do, stopped, failed or interrupted: a person looks before the next one.
+        let done = last.reflection?.goalMet == true || (loop.doneCheck == .metric && watch.goalState == .met)
+        guard last.phase == .done, !done else { return }
+        let today = calendar.startOfDay(for: now).timeIntervalSince1970
+        let started = cycles.filter { $0.startedAt >= today }.count
+        if loop.budget.cyclesPerDay > 0, started >= loop.budget.cyclesPerDay {
+            let day = Self.dayKey(now, calendar: calendar)
+            guard current.capNotifiedDay != day else { return }
+            current.capNotifiedDay = day
+            file.records[id] = current
+            outbox.append(Note(title: "\(automation.name) stopped continuing",
+                               body: "It ran \(started) cycles today, its daily cap. Its triggers still start cycles.",
+                               loop: (automation.id, .guardrail)))
+            return
+        }
+        current.pending.append(Pending(event: AutomationEvent(id: "continue:\(last.id.uuidString)", title: "Continues after cycle \(last.number)",
+                                                              occurredAt: ended), queuedAt: time))
+        file.records[id] = current
+    }
+
+    /// The record's loop state, started over when the metric or folder changed.
+    private func watched(_ record: Record, _ automation: Automation) -> LoopWatch {
+        let fingerprint = Self.loopFingerprint(automation)
+        if let watch = record.watch, watch.fingerprint == fingerprint { return watch }
+        // Cycles that ended before now never continue.
+        return LoopWatch(fingerprint: fingerprint, continuedAfter: clock().timeIntervalSince1970)
+    }
+
+    /// What a loop's reading state depends on: its metric and folder.
+    static func loopFingerprint(_ automation: Automation) -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let metric = (try? encoder.encode(automation.loop?.metric)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        return [metric, automation.cwd].joined(separator: "|")
+    }
+
+    private func read(_ metric: LoopMetricSpec, automation: Automation) async -> LoopReading {
+        do {
+            let value = try await source.readMetric(metric, automation.cwd)
+            return LoopReading(at: clock().timeIntervalSince1970, value: value)
+        } catch {
+            return LoopReading(at: clock().timeIntervalSince1970, failure: "\(error)")
+        }
+    }
+
+    /// Applies a reading to the loop's state: failures in a row (the limit pauses the loop), the
+    /// goal state and its banners, and the slip trigger when `fire`. A reading `before` a step is
+    /// journaled, and one before Reflect becomes the baseline. Returns the journal entries it made.
+    private func take(_ reading: LoopReading, automation: Automation, metric: LoopMetricSpec, before step: LoopStep?,
+                      fire: Bool, notes: inout [Note]) -> [LoopJournalEntry] {
+        let id = automation.id.rawValue
+        var record = file.records[id] ?? Record()
+        var watch = watched(record, automation)
+        defer {
+            record.watch = watch
+            file.records[id] = record
+        }
+        guard let value = reading.value else {
+            watch.failures += 1
+            if watch.failures >= Self.readingFailureLimit, record.pausedReason == nil {
+                let reason = "Its metric failed \(watch.failures) readings in a row: \(reading.failure ?? "no value"). Fix it, then resume."
+                record.pausedReason = reason
+                notes.append(Note(title: "\(automation.name) paused", body: reason, loop: (automation.id, .guardrail)))
+            }
+            return []
+        }
+        watch.failures = 0
+        watch.last = reading
+        if step == .reflect { watch.baseline = value }
+        var entries: [LoopJournalEntry] = []
+        if let step {
+            entries.append(LoopJournalEntry(at: reading.at, kind: .reading, text: "\(metric.formatted(value)) before \(step.rawValue.capitalized)"))
+        }
+        let previous = watch.goalState
+        let state = metric.goalState(value, baseline: watch.baseline)
+        watch.goalState = state
+        guard state != previous else { return entries }
+        let words = "\(metric.formatted(value)), target \(metric.formatted(metric.target))"
+        switch state {
+        case .met:
+            entries.append(LoopJournalEntry(at: reading.at, kind: .goalMet, text: "Goal met: \(words)"))
+            notes.append(Note(title: "\(automation.name) met its goal", body: "Now \(words).", loop: (automation.id, .goalMet)))
+        case .slipped:
+            // The first reading starts the loop off short of its target: it slipped from nothing.
+            if previous == nil {
+                entries.append(LoopJournalEntry(at: reading.at, kind: .reading, text: "Started at \(words)"))
+            } else {
+                entries.append(LoopJournalEntry(at: reading.at, kind: .goalSlipped, text: "Slipped: \(words)"))
+                notes.append(Note(title: "\(automation.name) slipped", body: "Now \(words).", loop: (automation.id, .goalSlipped)))
+            }
+            if fire, automation.loop?.onSlip == true {
+                record.pending.append(Pending(event: AutomationEvent(id: "metric:\(Int(reading.at))", title: "Metric slipped: \(words)",
+                                                                     occurredAt: reading.at), queuedAt: reading.at))
+            }
+        case .working:
+            break
+        }
+        return entries
+    }
+
+    /// Reads a Goal loop's metric now and records it: right before Suggest and Reflect (`step`),
+    /// or when a person asks. A reading under `freshReading` old is reused rather than read again.
+    /// Nil when the loop has no metric the host reads. A slip found here starts no cycle: one is
+    /// starting, or a person is looking.
+    public func readNow(_ automation: Automation, before step: LoopStep? = nil) async throws -> LoopReading? {
+        try checkStorage()
+        guard let metric = automation.loop?.metric, metric.isHostRead, loopHost != nil else { return nil }
+        let id = automation.id.rawValue
+        if let record = file.records[id], let last = record.watch?.last, record.watch?.fingerprint == Self.loopFingerprint(automation),
+           clock().timeIntervalSince1970 - last.at < Self.freshReading {
+            if step == .reflect, let value = last.value {
+                file.records[id]?.watch?.baseline = value
+                save()
+            }
+            return last
+        }
+        let reading = await read(metric, automation: automation)
+        try await store(reading, automation: automation, metric: metric, before: step)
+        return reading
+    }
+
+    /// A value a step thread read (`loop_metric`): the agent source, which may come from the
+    /// loop's MCP servers or the web. It counts like a reading the host took.
+    public func recordReading(_ automation: Automation, value: Double, before step: LoopStep? = nil) async throws {
+        guard let metric = automation.loop?.metric, value.isFinite else { return }
+        try await store(LoopReading(at: clock().timeIntervalSince1970, value: value), automation: automation, metric: metric, before: step)
+    }
+
+    private func store(_ reading: LoopReading, automation: Automation, metric: LoopMetricSpec, before step: LoopStep?) async throws {
+        try checkStorage()
+        guard let host, let loopHost else { return }
+        var notes: [Note] = []
+        let entries = take(reading, automation: automation, metric: metric, before: step, fire: false, notes: &notes)
+        save()
+        host.changed()
+        await loopHost.record(automation.id, reading, entries)
+        await host.loopReading(automation.id, reading)
+        await post(notes, host: host)
+    }
+
+    /// From `LoopDigest.hour` on, once a local day: builds the Goal loops' digest of the day since
+    /// yesterday's, saves it and posts it, when something changed.
+    private func digestIfDue(_ automations: [Automation], now: Date) async {
+        guard let loopHost, damage == nil else { return }
+        let goals = automations.filter(\.isGoalLoop)
+        let day = LoopStore.day(now, calendar: calendar)
+        guard !goals.isEmpty, calendar.component(.hour, from: now) >= LoopDigest.hour, file.digestDay != day,
+              (try? checkStorage()) != nil else { return }
+        file.digestDay = day
+        save()
+        let due = calendar.date(bySettingHour: LoopDigest.hour, minute: 0, second: 0, of: now) ?? now
+        let since = (calendar.date(byAdding: .day, value: -1, to: due) ?? due).timeIntervalSince1970
+        var loops: [LoopDigest.Loop] = []
+        for automation in goals {
+            // A day more of readings, for yesterday's value.
+            let history = await loopHost.history(automation.id, since - 24 * 3600)
+            loops.append(LoopDigest.Loop(automation: automation, history: history,
+                                         goalState: file.records[automation.id.rawValue]?.watch?.goalState))
+        }
+        guard let digest = LoopDigest.build(day: day, at: now, since: since, loops: loops), let first = digest.items.first else { return }
+        await loopHost.saveDigest(digest)
+        await loopHost.notify(first.automationID, "Today's digest", digest.lines.joined(separator: "\n"), .digest)
     }
 
     private func runsToday(_ record: Record, now: Date) -> Int {
@@ -708,6 +998,28 @@ extension AutomationTriggers.File {
         version = try c.decodeWhenPresent(Int.self, forKey: .version) ?? 1
         allPaused = try c.decodeWhenPresent(Bool.self, forKey: .allPaused) ?? false
         records = try c.decodeWhenPresent([String: AutomationTriggers.Record].self, forKey: .records) ?? [:]
+        digestDay = try c.decodeWhenPresent(String.self, forKey: .digestDay)
+    }
+}
+
+extension AutomationTriggers.LoopWatch {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fingerprint = try c.decodeWhenPresent(String.self, forKey: .fingerprint) ?? ""
+        nextReadingAt = try c.decodeWhenPresent(Double.self, forKey: .nextReadingAt)
+        failures = try c.decodeWhenPresent(Int.self, forKey: .failures) ?? 0
+        goalState = try c.decodeWhenPresent(LoopGoalState.self, forKey: .goalState)
+        last = try c.decodeWhenPresent(LoopReading.self, forKey: .last)
+        baseline = try c.decodeWhenPresent(Double.self, forKey: .baseline)
+        continuedAfter = try c.decodeWhenPresent(Double.self, forKey: .continuedAfter)
+    }
+}
+
+extension LoopMetricSpec {
+    /// The host reads it itself; an agent-read metric comes from a step thread.
+    var isHostRead: Bool {
+        if case .agent = source { return false }
+        return true
     }
 }
 
@@ -738,6 +1050,7 @@ extension AutomationTriggers.Record {
         heads = try c.decodeWhenPresent([String: String].self, forKey: .heads) ?? [:]
         windows = try c.decodeWhenPresent([String: AutomationTriggers.Window].self, forKey: .windows) ?? [:]
         heldReason = try c.decodeWhenPresent(String.self, forKey: .heldReason)
+        watch = try c.decodeWhenPresent(AutomationTriggers.LoopWatch.self, forKey: .watch)
     }
 }
 
@@ -770,7 +1083,7 @@ extension AutomationEvent {
 extension AutomationTriggers.Source {
     /// The user's `gh` (resolved by their login shell, or `ghPath`) and `git`.
     public static func gh(ghPath: String? = nil) -> Self {
-        Self(
+        var source = Self(
             activity: { repo in
                 // The login shell's PATH first; Homebrew's usual places after it, for a user whose
                 // startup files don't add them.
@@ -815,5 +1128,11 @@ extension AutomationTriggers.Source {
                 return GitHubActivity.repo(fromRemote: String(decoding: result.output, as: UTF8.self))
             }
         )
+        source.readMetric = { metric, directory throws(AutomationTriggers.SourceError) in
+            do { return try await LoopMetrics.read(metric, directory: directory, ghPath: ghPath) } catch {
+                throw AutomationTriggers.SourceError("\(error)", permanent: false)
+            }
+        }
+        return source
     }
 }

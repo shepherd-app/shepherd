@@ -118,7 +118,7 @@ public final class SessionServer: @unchecked Sendable {
         try FileManager.default.contentsOfDirectory(atPath: $0)
     }
 
-    private final class ExtensionConnection {
+    final class ExtensionConnection {
         let fd: Int32
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
@@ -1046,6 +1046,10 @@ public final class SessionServer: @unchecked Sendable {
     let runLog: AutomationRunLog
     /// Goal loops' cycles, journals, readings, inboxes and the digests (`<support>/loops`).
     let loopStore: LoopStore
+    /// The cycle runtime's memory between events (server queue).
+    var loopRuntime = LoopRuntime()
+    /// The clock behind loop step budgets and the wait after a merge.
+    @MainActor var loopClock: Task<Void, Never>?
     /// Fires triggered automations (schedules, GitHub). `serveAutomations` installs its host.
     public let automationTriggers: AutomationTriggers
     /// The Changes pane's engine: scopes, diffs, the base picker, and each agent's turns with
@@ -1059,6 +1063,8 @@ public final class SessionServer: @unchecked Sendable {
     /// The names Settings ▸ Pi ▸ Slash commands turned off, left out of every thread's `/` menu.
     private var hiddenSlashCommands: Set<String> = []
     private var goalsEnabled = false
+    /// Settings ▸ Experiments ▸ Goals, as this server serves it (queue).
+    var goalsServed: Bool { goalsEnabled }
     /// Every command pi has listed on this host since the app started (a name once, the last listing
     /// winning), by name: what the Slash commands page lists. Written on the server queue and read
     /// from any thread through `slashCommandCatalog`.
@@ -4185,7 +4191,8 @@ public final class SessionServer: @unchecked Sendable {
                 return
             }
             // An action of a capability this host does not offer (an older host would not know it).
-            if [RemoteProtocol.browserTunnelCapability, RemoteProtocol.terminalStartCapability, RemoteProtocol.checkoutReadCapability].contains(action.capability), !offeredCapabilities.contains(action.capability) {
+            if [RemoteProtocol.browserTunnelCapability, RemoteProtocol.terminalStartCapability, RemoteProtocol.checkoutReadCapability,
+                RemoteProtocol.sideChatCapability].contains(action.capability), !offeredCapabilities.contains(action.capability) {
                 send(.error(id: id, code: "unsupported", message: "This host does not take this action."), to: client)
                 return
             }
@@ -4498,7 +4505,6 @@ public final class SessionServer: @unchecked Sendable {
             request.worktreePath = thread.worktreePath
             request.worktreeBranchExists = thread.worktreeBranchExists == true
             request.standalone = thread.spaceID == nil
-            request.sideChatOf = thread.sideChatOf
             guard !request.standalone || thread.agentID != nil else {
                 send(.error(id: id, code: "invalid", message: "A standalone thread needs its id."), to: client)
                 return
@@ -4862,8 +4868,12 @@ public final class SessionServer: @unchecked Sendable {
             return answer { try await triggers.runPending(automation, eventID: eventID); return .ok }
         case .setAllPaused(let paused):
             return answer { try await triggers.setAllPaused(paused); return .ok }
+        case .readNow:
+            // A Goal loop's metric, read now (a fresh reading is reused) and recorded like any other.
+            guard let automation, automation.loop != nil else { return fail("not_a_loop", "Only a goal loop has a metric.") }
+            return answer { .readings((try await triggers.readNow(automation)).map { [$0] } ?? []) }
         case .cycles, .cycle, .pick, .explore, .dismiss, .retryStep, .stopCycle, .journal, .addNote, .pinEntry, .deleteEntry,
-             .readings, .readNow, .digest, .addSignal:
+             .readings, .digest, .addSignal:
             return remoteLoop(id: id, automationID: automationID, request: request, client: client)
         case .setEnabled(let enabled):
             routed = .update(automationID: automationID, name: nil, prompt: nil, cwd: nil, enabled: enabled)
@@ -4942,12 +4952,17 @@ public final class SessionServer: @unchecked Sendable {
                 guard cycle.revision == revision else {
                     return fail(RemoteAutomationRequest.staleRevisionCode, "The cycle changed since you looked; read it again.")
                 }
-                if case .pick = request, cycle.phase != .picking {
-                    return fail(RemoteAutomationRequest.notPickingCode, "Cycle \(cycle.number) isn't waiting for a pick.")
+                let event: LoopCycles.Event = switch request {
+                case .pick(_, _, let optionID, let text): .pick(optionID: optionID, text: text, by: .person)
+                case .explore(_, _, let suggestionID): .explore(suggestionID: suggestionID)
+                case .dismiss(_, _, let suggestionID, let reason): .dismiss(suggestionID: suggestionID, reason: reason)
+                case .retryStep(_, _, let step): .retry(step)
+                default: .stop
                 }
-                return fail("unsupported", "This host can't run loop cycles yet.")
-            case .readNow:
-                return fail("unsupported", "This host can't read loop metrics yet.")
+                do { try loopControl(automationID, cycleID: cycleID, revision: revision, event) } catch {
+                    return fail(error.code, error.message)
+                }
+                return reply(.ok)
             case .addNote(let text):
                 let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return fail("invalid_note", "A note needs some text.") }
@@ -6248,6 +6263,7 @@ public final class SessionServer: @unchecked Sendable {
         if assignedWorker {
             switch message {
             case .spawnAgent, .moveAgent, .renameAgent, .sendToAgent, .coordinateAgent, .createAutomation, .updateAutomation, .startAutomation,
+                 .createLoop, .updateLoop, .loopPick, .loopSignal,
                  .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename:
                 if let id = message.replyID { reply(.error(id: id, code: "project_scope", message: "Peer threads, automations and Fleet are unavailable in Projects; report extra work to the coordinator, which assigns Project threads."), to: client) }
                 return
@@ -6584,6 +6600,8 @@ public final class SessionServer: @unchecked Sendable {
             routeAutomationRequest(.create(automation: automation, start: start), requestID: id, client: client)
         case .listAutomations(let id):
             routeAutomationRequest(.list, requestID: id, client: client)
+        case .loopList, .loopRead, .loopSignal, .createLoop, .updateLoop, .loopPick, .loopSuggest, .loopOptions, .loopReflect, .loopMetric, .loopNote:
+            serveLoopTool(message, from: client)
         case .updateAutomation(let id, let automationID, let name, let prompt, let cwd, let enabled, let settings):
             routeAutomationRequest(
                 .update(automationID: automationID, name: name, prompt: prompt, cwd: cwd, enabled: enabled, settings: settings),
@@ -6830,7 +6848,7 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Server queue: answers `client` with what `body` works out off the queue, back on it.
-    private func answerOffQueue(id: Int, client: ExtensionConnection,
+    func answerOffQueue(id: Int, client: ExtensionConnection,
                                 _ body: @escaping @Sendable (SessionServer) async throws -> ExtensionReply) {
         nextDesignRequest += 1
         let token = nextDesignRequest
@@ -7014,7 +7032,8 @@ public final class SessionServer: @unchecked Sendable {
 
     private func isOrdinaryDesignToolUser(_ agent: Agent) -> Bool {
         agent.designID == nil && agent.coordinatorFor == nil && !store.state.isDesignAgent(agent)
-            && !Self.unattendedAgentIDs(in: store.state).contains(agent.id)
+            // A loop's Solutions thread may draw an option's mockup.
+            && (!Self.unattendedAgentIDs(in: store.state).contains(agent.id) || agent.automationOrigin?.loopStep?.step == .solutions)
     }
 
     /// Server queue: the ordinary thread behind a request that makes designs or design systems
@@ -7676,7 +7695,7 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
-    private func reply(_ message: ExtensionReply, to client: ExtensionConnection, revocation: (() -> ExtensionReply?)? = nil) {
+    func reply(_ message: ExtensionReply, to client: ExtensionConnection, revocation: (() -> ExtensionReply?)? = nil) {
         guard clients[client.fd] === client else { return }
 
         // Queued image payloads go only to the authenticated child controller, with pi's
@@ -7739,7 +7758,7 @@ public final class SessionServer: @unchecked Sendable {
              .panes(let id, _),
              .paneOpened(let id, _),
              .paneContent(let id, _, _),
-             .reviewResult(let id, _), .appResult(let id, _),
+             .reviewResult(let id, _), .appResult(let id, _), .loopResult(let id, _),
              .automations(let id, _),
              .agents(let id, _, _),
              .fleetHosts(let id, _), .fleetDispatch(let id, _), .fleetDispatches(let id, _, _),
@@ -7908,6 +7927,7 @@ public final class SessionServer: @unchecked Sendable {
                 if status == .done { $0.agents[index].completedAt = max(now, ($0.agents[index].completedAt ?? 0) + 1) }
             }
             runLog.record(from: before, to: store.state)
+            observeLoops(from: before, to: store.state)
             // A turn's failure outlives the status (which a relaunch resets): written to state.json.
             if status == .done, let message = failure?.message { recordAgentFailure(agentID: agentID, message) }
             else if status == .working || status == .done { recordAgentFailure(agentID: agentID, nil) }
@@ -8212,6 +8232,7 @@ public final class SessionServer: @unchecked Sendable {
             projects.remember(state)
         }
         runLog.record(from: before, to: state)
+        observeLoops(from: before, to: state)
         // A fast watcher may settle before the GUI has linked its agent to the automation.
         for automation in state.automations where automation.deleteAfterRun && automation.projectID == nil {
             if let agentID = automation.agentID,
@@ -11385,6 +11406,7 @@ public final class SessionServer: @unchecked Sendable {
                 if moved { $0.agents[index].lastActiveAt = now }
             }
             runLog.record(from: before, to: store.state)
+            observeLoops(from: before, to: store.state)
             changed = true
         }
         // A Project task's run follows the task, not the worker's pi.

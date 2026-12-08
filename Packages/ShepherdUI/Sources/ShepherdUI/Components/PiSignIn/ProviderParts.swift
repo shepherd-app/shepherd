@@ -299,7 +299,7 @@ public struct SHSharedLoginNote: View {
 
     public var body: some View {
         HStack(spacing: SH.Space.s) {
-            Image(systemName: "arrow.triangle.2.circlepath")
+            SHGlyph.resync.image
                 .font(.shSans(SHPiSignInMetrics.noteSize - 1))
                 .accessibilityHidden(true)
             Text("Signing in here and in your terminal pi can sign one of them out.")

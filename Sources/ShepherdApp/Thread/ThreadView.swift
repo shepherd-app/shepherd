@@ -63,7 +63,7 @@ struct ThreadView: View {
     var authActions: ThreadAuthActions? = nil
     /// `/login` and `/logout` in the composer (this Mac's agents).
     var slashLogin: SlashLoginActions? = nil
-    /// `/btw <question>` in the composer: starts a side chat with it (this Mac's ordinary threads).
+    /// `/btw <question>` in the composer: starts a side chat with it (an ordinary thread, on this Mac or another).
     var slashBtw: ((String) -> Void)? = nil
     /// The composer's "Up next" state, when a test or preview drives it.
     var queueState: QueueStackState? = nil

@@ -75,7 +75,7 @@ struct Composer: View, Equatable {
     var hidesNotSignedIn = false
     /// `/login` and `/logout`: Shepherd's own commands, for this Mac's agents (nil elsewhere).
     var slashLogin: SlashLoginActions? = nil
-    /// `/btw <question>`: starts a side chat with the question (`SlashBtw`), for this Mac's ordinary threads (nil elsewhere).
+    /// `/btw <question>`: starts a side chat with the question (`SlashBtw`), for an ordinary thread on this Mac or another (nil elsewhere).
     var slashBtw: ((String) -> Void)? = nil
     /// A Project's conversation: a send goes through the Project's revision-checked runtime (the host refuses a raw
     /// native send to a coordinator), and nothing else changes. nil for every ordinary thread.

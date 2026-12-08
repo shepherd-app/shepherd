@@ -149,7 +149,7 @@ extension SessionServer {
         }
         // A weak reference the trigger actor's closures can share.
         weak let server = self
-        let host = AutomationTriggers.Host(
+        var host = AutomationTriggers.Host(
             automations: { server?.state.automations ?? [] },
             liveRuns: { id in
                 guard let server else { return [] }
@@ -169,12 +169,18 @@ extension SessionServer {
             holdReason: { automation in
                 // With the run history unreadable, nothing fires: events wait in the queue.
                 if let problem = await server?.automationRunHistoryProblem() { return problem }
+                // A Goal loop's events wait while a cycle is before Pick or today's cycles are spent.
+                if let held = await server?.loopHoldReason(automation) { return held }
                 return await MainActor.run { server?.triggerHoldReason(automation) }
             }
         )
+        host.loopReading = { id, reading in await server?.loopReading(id, reading) }
+        startLoopClock()
         let triggers = automationTriggers
+        let loops = loopTriggerHost()
         Task {
             await triggers.install(host)
+            await triggers.installLoops(loops)
             await triggers.enableProjectExecution(true)
         }
     }
@@ -184,6 +190,8 @@ extension SessionServer {
     /// here: their clock fires them.
     @MainActor
     public func autoStartAutomations() async {
+        // Loop steps that were live when the host stopped are over before anything fires again.
+        await enqueueValue { self.recoverLoopCycles() }
         await automationTriggers.start()
         automationHosting?.triggersChanged()
         let pending = state.automations.filter { $0.projectID == nil && $0.enabled && !$0.deleteAfterRun && $0.agentID == nil && !$0.isTriggered }
@@ -461,6 +469,8 @@ extension SessionServer {
     @MainActor
     public func startTriggeredRun(_ automation: Automation, events: [AutomationEvent]) async throws {
         guard let hosting = automationHosting else { throw AgentStartFailure(message: "automations aren't served") }
+        // A Goal loop's event starts a cycle; a Run loop's starts one run, as always.
+        if automation.loop != nil { return try await startCycle(automation, events: events) }
         if let problem = await automationRunHistoryProblem() { throw AgentStartFailure(message: problem) }
         let prompt = AutomationRunText.prompt(automation, events: events, now: Date())
         if let projectID = automation.projectID {
@@ -492,45 +502,17 @@ extension SessionServer {
             return
         }
         let event = events.first
-        let cwd = (automation.cwd as NSString).expandingTildeInPath
-        guard Self.folderExists(cwd) else { throw AgentStartFailure(message: "\(automation.cwd) is not a directory") }
-        let spaceID = try await triggeredRunSpace(cwd)
-        let defaults = hosting.defaults()
-        var model = defaults.model
-        if let pinned = automation.model {
-            // A pinned model that went away falls back to the default rather than failing.
-            let known = await Task.detached { [self] in modelListing().models }.value
-            if known.isEmpty || known.contains(pinned) { model = pinned }
-        }
-        var config = NewAgentConfig(spaceID: spaceID, workingDirectory: cwd, model: model,
-                                    thinking: automation.thinking ?? defaults.thinking, initialPrompt: prompt, isAutomation: true)
-        config.serviceTier = automation.serviceTier
-        config.initialName = event.flatMap { e in e.number.map { "#\($0) \(e.title)" } }
-        let isRepository = await Task.detached { (try? GitWorktree.primaryCheckout(at: cwd)) != nil }.value
-        if automation.workspace == .worktree, isRepository {
-            let branch = AutomationRunText.branch(automation, event: event, now: Date())
-            let fetchFirst = defaults.worktreeFetchBeforeCreate
-            let projectBase = state.spaces.first { $0.id == spaceID }?.worktreeBase
-            let (path, base) = try await Task.detached {
-                let resolution = GitWorktree.resolveBase(repo: cwd, mode: .fresh, fetchFirst: fetchFirst, projectBase: projectBase)
-                return (try GitWorktree.add(repo: cwd, branch: branch, from: resolution.startPoint), resolution.display)
-            }.value
-            config.workingDirectory = path
-            config.worktreeBranch = branch
-            config.worktreeBase = base
-            config.worktreePath = path
-        }
-        config.automationOrigin = AutomationOrigin(automationID: automation.id, eventID: event?.id,
-                                                   trigger: event?.summary ?? AutomationRunText.summary(events),
-                                                   triggerURL: event?.url)
-        _ = try await hosting.startAgent(config)
-        hosting.triggersChanged()
+        try await startLoopThread(automation, prompt: prompt, name: event.flatMap { e in e.number.map { "#\($0) \(e.title)" } },
+                                  branch: AutomationRunText.branch(automation, event: event, now: Date()),
+                                  origin: AutomationOrigin(automationID: automation.id, eventID: event?.id,
+                                                           trigger: event?.summary ?? AutomationRunText.summary(events),
+                                                           triggerURL: event?.url))
     }
 
     /// The space a run's thread lives in: the one whose folder holds the automation's directory
     /// (the closest), else the hidden Automations space, whose triggered threads still last.
     @MainActor
-    private func triggeredRunSpace(_ cwd: String) async throws -> SpaceID {
+    func triggeredRunSpace(_ cwd: String) async throws -> SpaceID {
         let visible = state.spaces.filter { !$0.hidden }
         if let match = visible.filter({ cwd == $0.path || cwd.hasPrefix($0.path + "/") }).max(by: { $0.path.count < $1.path.count }) {
             return match.id
