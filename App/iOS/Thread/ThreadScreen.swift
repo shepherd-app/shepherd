@@ -431,6 +431,10 @@ struct ThreadTranscript: View {
             // The bar is a hard edge: the soft fade left the turns' words legible through the title and its status line as they scrolled
             // under it (the boards' thread starts below its header).
             .scrollEdgeEffectStyle(.hard, for: .top)
+            // ⌘F's bar insets the top while it shows, so a match brought to the top lands below it.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                PadThreadFindBar(find: presentation.threadFind, store: store) { visibleRows($0) } jump: { presentation.find($0) }
+            }
             // Open at the tail and stay pinned while it grows; only the reader's own drag
             // detaches, and sending re-attaches.
             .scrollPosition(id: Binding(get: {

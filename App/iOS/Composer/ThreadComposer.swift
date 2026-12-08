@@ -219,6 +219,7 @@ struct ThreadComposer: View {
         .onChange(of: focused) { _, focused in
             if focused { navigator.focusedComposer = ref } else if navigator.focusedComposer == ref { navigator.focusedComposer = nil }
         }
+        .modifier(FindReturnsFocus(find: presentation.threadFind, focused: $focused))
         .task { if project == nil { GoalNotifications.shared.watch(store, hosts: hosts, ref: ref) } }
         .task {
             guard navigator.refocusComposer == ref else { return }
@@ -714,5 +715,18 @@ private struct ComposerWidget: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The composer takes the keyboard back when ⌘F's find bar closes, if it had it when the bar opened (`PadThreadFindBar`).
+private struct FindReturnsFocus: ViewModifier {
+    let find: ThreadFind
+    @Binding var focused: Bool
+    @State private var tookFocus = false
+
+    func body(content: Content) -> some View {
+        content.onChange(of: find.isOpen) { _, open in
+            if open { tookFocus = focused } else if tookFocus { tookFocus = false; focused = true }
+        }
     }
 }

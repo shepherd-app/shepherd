@@ -160,6 +160,7 @@ struct WorkspaceCommands: Commands {
     var body: some Commands {
         AppSettingsCommands(launch: launch, keys: keys, bindings: keys.overrides)
         FileCommands(launch: launch, keys: keys, bindings: keys.overrides)
+        EditCommands(launch: launch, keys: keys, bindings: keys.overrides)
         ViewCommands(launch: launch, keys: keys, bindings: keys.overrides, themes: themes)
         PaneCommands(launch: launch, keys: keys, bindings: keys.overrides)
         SpaceCommands(launch: launch, keys: keys, bindings: keys.overrides)
@@ -252,6 +253,27 @@ struct FileCommands: Commands {
                     .disabled(!menu.canCloseTerminal)
             }
             .disabled(vm == nil)
+        }
+    }
+}
+
+/// Edit ▸ Find…: the find bar over the thread on screen (`findInThread(from:)`).
+struct EditCommands: Commands {
+    let launch: ShepherdLaunch<ShepherdViewModel>
+    private var vm: ShepherdViewModel? { launch.model }
+    private var menu: MenuState { vm?.menuState ?? .unavailable }
+    let keys: KeybindingsStore
+    let bindings: [ShortcutAction: KeyChord]
+
+    var body: some Commands {
+        CommandGroup(after: .textEditing) {
+            // Read now, before the menu's action runs on the next turn: the keyboard's place decides who finds.
+            Button("Find…") {
+                let responder = NSApp.keyWindow?.firstResponder
+                later { vm?.findInThread(from: responder) }
+            }
+            .keyboardShortcut(keys.shortcut(.findInThread))
+            .disabled(vm == nil || !menu.hasVisibleThread)
         }
     }
 }

@@ -73,6 +73,34 @@ struct ThreadPreviewTests {
         }
     }
 
+    /// ⌘F over the idle thread: "native" said in the prompt and in the reply, and ↩ taken to the newest of the two, which the
+    /// bar's inset keeps below it. Driven as a person does: the command opens it, the words go into its field, ↩ goes to it.
+    @Test func threadFindBar() async throws {
+        let fixture = ThreadFixture(Threads.idle)
+        defer { fixture.store.stop() }
+        var returned: Set<ObjectIdentifier> = []
+        try await Preview.render("thread-find-bar", size: CGSize(width: 1180, height: 760), ready: {
+            guard fixture.store.ready, !fixture.store.rows.isEmpty,
+                  let window = NSApp.windows.last(where: { $0.frame.minX <= -30_000 && $0.contentView != nil }) else { return false }
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else {
+                fixture.commands.send(.find, to: "preview")
+                return false
+            }
+            if editor.string.isEmpty {
+                editor.insertText("native", replacementRange: NSRange(location: NSNotFound, length: 0))
+                return false
+            }
+            guard returned.insert(ObjectIdentifier(window)).inserted else { return true }
+            if let enter = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                            context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36) {
+                window.sendEvent(enter)
+            }
+            return false
+        }) {
+            fixture.thread()
+        }
+    }
+
     /// A thread scrolled up from its tail: the reply runs under the fade the composer lays on
     /// the thread, and "Jump to latest" sits over that fade, above the card, drawn crisply.
     @Test func threadJumpPill() async throws {
