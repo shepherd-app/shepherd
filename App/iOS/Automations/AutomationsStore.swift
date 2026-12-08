@@ -4,6 +4,14 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
+/// A page of the Goal loop editor (`LoopEditorPages.swift`), here beside the store that holds the one open, so the store
+/// compiles without the editor's views (`Tests/ShepherdIOSChecks/run.sh`).
+enum LoopEditorPage: Hashable {
+    case metric, target, done, triggers, pick, limits, runsOn, stepModels, signals, servers, writes
+    /// An MCP source: its index in the loop's signals, or nil for a new one.
+    case source(Int?)
+}
+
 /// Every host's automations (automations track): the rows and details the screens draw,
 /// derived once per change (`AutomationsModel`) from each host's pushed state and the runs it
 /// kept, and the changes sent from here. Views read `model` and `details` and never derive.
