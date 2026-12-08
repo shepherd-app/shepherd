@@ -167,6 +167,40 @@ extension SessionServer {
         }
     }
 
+    /// An ordinary thread's `design_create`: a design as New design makes one (in no space), drawn in
+    /// `systemNamespace` when one is given, with no agent yet: the thread draws its boards, and
+    /// opening it starts its own agent as any design whose agent is gone. A system that isn't
+    /// there refuses it before anything is made. Answers its canvas.
+    func createThreadDesign(name: String, systemNamespace: String?) async throws -> DesignSnapshot {
+        if let systemNamespace { _ = try await designSystems.read(systemNamespace) }
+        let design = Design(name: String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(120)), createdAt: Self.nowMilliseconds())
+        _ = try await createDesign(design)
+        if let systemNamespace {
+            do { try await installDesignSystem(design.id, namespace: systemNamespace) } catch {
+                _ = try? await deleteDesign(design.id, undoable: false)
+                throw error
+            }
+        }
+        return try await designSnapshot(design.id)
+    }
+
+    /// An ordinary thread's `system_create`: the system written as a system build writes one, read
+    /// from the thread's space (its `sources` are that space's stylesheets, which Re-sync reads
+    /// again), owned by no design: Designs › Design systems shows it without a chat, as any system
+    /// no build's agent made. Only a thread in the same space writes it again; a design's system
+    /// and a built-in are never a thread's to write.
+    func createThreadDesignSystem(_ write: DesignSystemWrite, spaceID: SpaceID) async throws -> DesignSystemWriteResult {
+        var write = write
+        write.install = nil
+        guard write.writesFiles else { throw DesignSystemError.invalidTokens(["nothing to write: pass tokens, files, sources or title"]) }
+        guard let space = state.spaces.first(where: { $0.id == spaceID }) else { throw SessionServerError.noSuchSpace(spaceID) }
+        let written = try await designSystems.write(write, owner: nil, spaceID: space.id,
+                                                    sourceRoot: URL(fileURLWithPath: space.path, isDirectory: true),
+                                                    at: Self.nowMilliseconds())
+        if written.changed { designSystemsDidChange() }
+        return DesignSystemWriteResult(summary: written.summary, changed: written.changed, notes: written.notes)
+    }
+
     /// "Build one from a repo" (`RemoteDesignRequest.buildSystem`). A space with a build already
     /// answers that one (and its agent, started if it is gone).
     @MainActor
