@@ -648,7 +648,7 @@
     {
       "path": "dist/bundle/chunks/chunk-4KSTFUIK.js",
       "before": "474ef4df04023a4b1cd177f1f7a9722a9c78929bbdd8fb98aa26d2ccc286d697",
-      "after": "bebbdb0c94bf560ba8da5af90f36eb859961b6cc544aa814c51e0281e683e2f1",
+      "after": "aff5497610b601f19a76cff24c4f0caf18aa0591d66c8fed4adacbd1a64e4807",
       "edits": [
         {
           "old": "import{execSync,spawnSync}from\"child_process\";var commandResultCache=new Map,",
@@ -676,11 +676,15 @@
         },
         {
           "old": "var StreamableHttpTransport=class extends TransportEvents{",
-          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url){let host=url.hostname;if(url.protocol===\"https:\"||host===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(host)||host===\"[::1]\"||host===\"::1\")return;throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or sign out of it.`)}var StreamableHttpTransport=class extends TransportEvents{"
+          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url,hint=\"sign out of it\"){let host=url.hostname;if(url.protocol===\"https:\"||host===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(host)||host===\"[::1]\"||host===\"::1\")return;throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or ${hint}.`)}\n// Shepherd: a credential header written into mcp.json (Authorization, Proxy-Authorization, Cookie, or any name with \"token\", \"key\", \"secret\" or \"auth\" in it, such as X-API-Key) is held to the same rule. Values are already resolved from the environment here, so the name decides.\nfunction shepherdCredentialHeader(headers){return Object.keys(headers??{}).find(name=>/^cookie$|token|key|secret|auth/i.test(name))}var StreamableHttpTransport=class extends TransportEvents{"
         },
         {
           "old": "token&&headers.set(\"Authorization\",`Bearer ${token}`),headers}",
           "new": "token&&(shepherdRefuseInsecureCredentials(this.url),headers.set(\"Authorization\",`Bearer ${token}`)),headers}"
+        },
+        {
+          "old": "buildHeaders(extra,token){let headers=new Headers(this.options.headers);",
+          "new": "buildHeaders(extra,token){let credentialHeader=shepherdCredentialHeader(this.options.headers);credentialHeader&&shepherdRefuseInsecureCredentials(this.url,`remove its ${credentialHeader} header`);let headers=new Headers(this.options.headers);"
         }
       ]
     },
@@ -864,15 +868,19 @@
     {
       "path": "node_modules/@earendil-works/pi-mcp/dist/transports/streamable-http.js",
       "before": "496db066a46069dc133a085d3d0dadaf948d7557d82d50d115c00926ab50d0a8",
-      "after": "9485b26d491424d6f8d857f49d4076ff1d84a1d57d96228ec51814dc8ac2f3e9",
+      "after": "9ddd6b6f000bec14aeffa9466376784de62af5a79e4a67381c69226e89ba74fe",
       "edits": [
         {
           "old": "export class StreamableHttpTransport extends TransportEvents {",
-          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other\n// than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url) {\n    const host = url.hostname;\n    if (url.protocol === \"https:\" || host === \"localhost\" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(host) || host === \"[::1]\" || host === \"::1\")\n        return;\n    throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or sign out of it.`);\n}\nexport class StreamableHttpTransport extends TransportEvents {"
+          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other\n// than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url, hint = \"sign out of it\") {\n    const host = url.hostname;\n    if (url.protocol === \"https:\" || host === \"localhost\" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(host) || host === \"[::1]\" || host === \"::1\")\n        return;\n    throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or ${hint}.`);\n}\n// Shepherd: a credential header written into mcp.json (Authorization, Proxy-Authorization, Cookie, or any name with\n// \"token\", \"key\", \"secret\" or \"auth\" in it, such as X-API-Key) is held to the same rule. Values are already resolved\n// from the environment here, so the name decides.\nfunction shepherdCredentialHeader(headers) {\n    return Object.keys(headers ?? {}).find((name) => /^cookie$|token|key|secret|auth/i.test(name));\n}\nexport class StreamableHttpTransport extends TransportEvents {"
         },
         {
           "old": "        if (token)\n            headers.set(\"Authorization\", `Bearer ${token}`);",
           "new": "        if (token) {\n            shepherdRefuseInsecureCredentials(this.url);\n            headers.set(\"Authorization\", `Bearer ${token}`);\n        }"
+        },
+        {
+          "old": "        const headers = new Headers(this.options.headers);",
+          "new": "        const credentialHeader = shepherdCredentialHeader(this.options.headers);\n        if (credentialHeader)\n            shepherdRefuseInsecureCredentials(this.url, `remove its ${credentialHeader} header`);\n        const headers = new Headers(this.options.headers);"
         }
       ]
     }
