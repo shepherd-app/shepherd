@@ -13,6 +13,10 @@ struct PaletteItem: Identifiable, Equatable {
         case remoteSpace(hostID: UUID)
         case remoteChild(hostID: UUID, agentID: AgentID, child: ChildRun)
         case remoteOperation(hostID: UUID, agentID: AgentID)
+        /// A Project, on this Mac or a connected host: its page.
+        case project(LogicalProjectRef)
+        /// A file in a thread's folder (absolute, under the Files tab's root): the Files tab on it.
+        case file(agentID: AgentID, path: String)
         case action(String)
 
         // Child progress is not palette presentation. Labels/durations/chords are compared by
@@ -29,6 +33,8 @@ struct PaletteItem: Identifiable, Equatable {
             case let (.remoteChild(ah, a, x), .remoteChild(bh, b, y)):
                 ah == bh && a == b && x.runID == y.runID && x.childIndex == y.childIndex && nativeSubagentState(x) == nativeSubagentState(y)
             case let (.remoteOperation(ah, a), .remoteOperation(bh, b)): ah == bh && a == b
+            case let (.project(a), .project(b)): a == b
+            case let (.file(a, x), .file(b, y)): a == b && x == y
             case let (.action(a), .action(b)): a == b
             default: false
             }
@@ -37,7 +43,7 @@ struct PaletteItem: Identifiable, Equatable {
 
     /// Grouping header in the results list, in display order.
     enum Section: Int, CaseIterable {
-        case commands, thisThread, subagents, agents, spaces, conversations
+        case commands, thisThread, subagents, agents, projects, spaces, files, conversations
 
         var title: String {
             switch self {
@@ -45,7 +51,9 @@ struct PaletteItem: Identifiable, Equatable {
             case .thisThread: "This thread"
             case .subagents: "Subagents"
             case .agents: "Agents"
+            case .projects: "Projects"
             case .spaces: "Spaces"
+            case .files: "Files"
             case .conversations: "Found in conversations"
             }
         }
@@ -54,21 +62,23 @@ struct PaletteItem: Identifiable, Equatable {
         /// appear once there is a query or the Agents scope is chosen.
         var isDestination: Bool {
             switch self {
-            case .agents, .spaces, .conversations: true
+            case .agents, .projects, .spaces, .files, .conversations: true
             case .commands, .thisThread, .subagents: false
             }
         }
     }
 
-    /// The scope pills beside the search field.
+    /// The scope pills beside the search field. Go to (⌘P) is where to go, never what to do:
+    /// threads, Projects, Spaces, and the files of the thread on screen.
     enum Scope: CaseIterable {
-        case all, commands, agents
+        case all, commands, agents, goTo
 
         var title: String {
             switch self {
             case .all: "All"
             case .commands: "Commands"
             case .agents: "Agents"
+            case .goTo: "Go to"
             }
         }
 
@@ -76,7 +86,8 @@ struct PaletteItem: Identifiable, Equatable {
             switch self {
             case .all: true
             case .commands: section == .commands || section == .thisThread
-            case .agents: section != .commands && section != .thisThread
+            case .agents: [.subagents, .agents, .spaces, .conversations].contains(section)
+            case .goTo: [.agents, .projects, .spaces, .files].contains(section)
             }
         }
     }
@@ -143,7 +154,7 @@ enum PaletteSearch {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         let scoped = items.filter { scope.includes($0.section) }
         guard !trimmed.isEmpty else {
-            return scope == .all ? scoped.filter { !$0.section.isDestination } : scoped
+            return capFiles(scope == .all ? scoped.filter { !$0.section.isDestination } : scoped)
         }
         var ranked: [(item: PaletteItem, rank: Int)] = []
         for item in scoped {
@@ -161,6 +172,48 @@ enum PaletteSearch {
             }
             return a.rank < b.rank
         }
-        return ranked.map(\.item)
+        return capFiles(ranked.map(\.item))
+    }
+
+    /// The most file rows one list shows: a folder can hold thousands, and a short query matches
+    /// most of them. The best-ranked come first, so the cap keeps those.
+    static let fileRowLimit = 50
+
+    private static func capFiles(_ rows: [PaletteItem]) -> [PaletteItem] {
+        var files = 0
+        return rows.filter { row in
+            guard row.section == .files else { return true }
+            files += 1
+            return files <= fileRowLimit
+        }
+    }
+}
+
+/// A thread and its folder, whose files Go to lists.
+struct PaletteFilesRoot: Hashable {
+    var agentID: AgentID
+    var path: String
+}
+
+/// The files Go to lists for a thread's folder, read off the main thread: regular files under
+/// it, hidden entries and `node_modules` skipped, at most `limit` of them so a large tree stays
+/// quick to read and to rank. Absolute paths, under `root` as the Files tab spells it.
+enum PaletteFiles {
+    static let limit = 5_000
+
+    static func list(root: String, limit: Int = limit) -> [String] {
+        guard let walk = FileManager.default.enumerator(atPath: root) else { return [] }
+        var paths: [String] = []
+        while let relative = walk.nextObject() as? String, paths.count < limit, !Task.isCancelled {
+            let name = (relative as NSString).lastPathComponent
+            let type = walk.fileAttributes?[.type] as? FileAttributeType
+            if type == .typeDirectory {
+                if name.hasPrefix(".") || name == "node_modules" { walk.skipDescendants() }
+                continue
+            }
+            guard type == .typeRegular, !name.hasPrefix(".") else { continue }
+            paths.append((root as NSString).appendingPathComponent(relative))
+        }
+        return paths
     }
 }

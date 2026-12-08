@@ -186,12 +186,44 @@ extension ShepherdViewModel {
                                          title: agent.name, subtitle: connection.config.name, icon: "bubble.left"))
             }
         }
+        for owner in allLogicalProjects {
+            let ref = LogicalProjectRef(home: owner.home, id: owner.project.id)
+            items.append(PaletteItem(id: "project.\(owner.home).\(owner.project.id.rawValue)", kind: .project(ref),
+                                     section: .projects, title: owner.project.name,
+                                     subtitle: owner.project.archived ? "archived" : owner.hostName,
+                                     icon: "square.stack.3d.up"))
+        }
         for space in visibleSpaces {
             items.append(PaletteItem(id: "space.\(space.id.rawValue)", kind: .space(space.id), section: .spaces,
                                      title: space.name, subtitle: (space.path as NSString).abbreviatingWithTildeInPath,
                                      icon: "folder"))
         }
         return items
+    }
+
+    /// The thread on screen whose folder Go to lists files from: this Mac's, as the Files tab
+    /// reads it. A remote thread's files stay in its Files tab.
+    var paletteFilesRoot: PaletteFilesRoot? {
+        guard case .local(let id) = sidePaneOwner, let agent = state.agents.first(where: { $0.id == id }) else { return nil }
+        return PaletteFilesRoot(agentID: id, path: (agentCwd(agent) as NSString).expandingTildeInPath)
+    }
+
+    /// One row per file: its name, and the folder it sits in under the thread's folder.
+    nonisolated static func paletteFileItems(_ paths: [String], in root: PaletteFilesRoot) -> [PaletteItem] {
+        let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        return paths.map { path in
+            let relative = path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : path
+            let folder = (relative as NSString).deletingLastPathComponent
+            return PaletteItem(id: "file.\(path)", kind: .file(agentID: root.agentID, path: path), section: .files,
+                               title: (path as NSString).lastPathComponent, subtitle: folder.isEmpty ? nil : folder, icon: "doc")
+        }
+    }
+
+    /// The Files tab of `agentID`'s side pane, on `path`.
+    func openPaletteFile(_ agentID: AgentID, path: String) {
+        showSidePane(.local(agentID), tab: .files)
+        guard let tree = fileTree(for: agentID) else { return }
+        Task { await tree.select(path: path) }
     }
 
     /// "⌃1": the side pane tab's fixed chord (View menu).
@@ -364,6 +396,10 @@ extension ShepherdViewModel {
             remoteWorktreeSheet = RemoteAgentRef(hostID: hostID, agentID: agentID)
         case .remoteSpace(let hostID):
             remoteSpacePickerHostID = hostID
+        case .project(let ref):
+            openLogicalProject(ref)
+        case .file(let agentID, let path):
+            openPaletteFile(agentID, path: path)
         case .action(let action):
             switch action {
             case "newAgent": openNewThread()

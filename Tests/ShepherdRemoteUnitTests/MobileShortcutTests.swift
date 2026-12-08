@@ -29,6 +29,9 @@ struct MobileShortcutTests {
         if action == .newThread {
             // The File menu replaces the system New Window command for this one chord.
             #expect(action.shortcut == KeyboardShortcut("n"))
+        } else if action == .goTo {
+            // The app has no Print command, so ⌘P is Go to, as on the Mac.
+            #expect(action.shortcut == KeyboardShortcut("p"))
         } else {
             #expect(!reserved.contains(action.shortcut))
         }
@@ -38,7 +41,7 @@ struct MobileShortcutTests {
         #expect(MobileShortcut.newWindow.shortcut == KeyboardShortcut("n", modifiers: [.command, .option]))
     }
 
-    @Test(arguments: [(MobileShortcut.newThread, "⌘N"), (.newWindow, "⌥⌘N"), (.toggleSidebar, "⇧⌘S"), (.search, "⌘K")])
+    @Test(arguments: [(MobileShortcut.newThread, "⌘N"), (.newWindow, "⌥⌘N"), (.toggleSidebar, "⇧⌘S"), (.search, "⌘K"), (.goTo, "⌘P")])
     func chordsReadAsTheMacShowsThem(action: MobileShortcut, display: String) {
         #expect(action.display == display)
     }

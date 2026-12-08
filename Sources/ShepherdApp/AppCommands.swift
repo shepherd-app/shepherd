@@ -270,6 +270,8 @@ struct ViewCommands: Commands {
             Group {
                 Button("Command Palette") { later { vm?.toggleCommandPalette() } }
                     .keyboardShortcut(keys.shortcut(.commandPalette))
+                Button("Go to…") { later { vm?.toggleQuickOpen() } }
+                    .keyboardShortcut(keys.shortcut(.quickOpen))
                 // Over a design (JumpInContext); the toolbar's field opens it too.
                 Button("Jump to a Board…") { later { vm?.toggleDesignJump() } }
                     .keyboardShortcut(keys.shortcut(.designJump))

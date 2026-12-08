@@ -37,8 +37,10 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// Scoped to a design's canvas while a Jump's toast shows (JumpLanded): Back to where the
     /// canvas was.
     case designJumpBack
-    /// View ▸ Jump to a Board…, over a design (JumpInContext's ⌘P); ⌘K stays the command palette.
+    /// View ▸ Jump to a Board…, over a design (⇧⌘P; ⌘P is Go to); ⌘K stays the command palette.
     case designJump
+    /// View ▸ Go to…: the command palette in its Go to scope (threads, Projects, Spaces, files).
+    case quickOpen
     /// Scoped to a thread's Browser tab while it shows (PaneStates › Keyboard): the address field
     /// (⌘L) and Select an element (⇧⌘C). The Browser and a design's canvas never share a screen,
     /// so ⇧⌘C here never meets the canvas's Copy reference. ⌘T opens a new Browser tab
@@ -94,6 +96,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .copyDesignReference: return "Copy Design Reference"
         case .designJumpBack: return "Back After a Jump"
         case .designJump: return "Jump to a Board…"
+        case .quickOpen: return "Go to…"
         case .focusAddressBar: return "Focus Address Bar"
         case .selectElement: return "Select an Element"
         case .browserNewTab: return "New Browser Tab"
@@ -179,8 +182,9 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .copyDesignReference: return KeyChord(key: "c", command: true, shift: true)
         // JumpLanded's toast: ⌘[, the system's Back.
         case .designJumpBack: return KeyChord(key: "[", command: true)
-        // JumpInContext and DZCanvas: the toolbar's field reads ⌘P.
-        case .designJump: return KeyChord(key: "p", command: true)
+        // ⌘P is Go to, as quick open is in editors, so the board jump takes ⇧⌘P; the toolbar's field reads the store.
+        case .designJump: return KeyChord(key: "p", command: true, shift: true)
+        case .quickOpen: return KeyChord(key: "p", command: true)
         // PaneStates › Keyboard: ⌘L the address bar, ⇧⌘C select an element.
         case .focusAddressBar: return KeyChord(key: "l", command: true)
         case .selectElement: return KeyChord(key: "c", command: true, shift: true)
@@ -188,7 +192,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .browserNewTab: return KeyChord(key: "t", command: true)
         case .saveProjectFile: return KeyChord(key: "s", command: true)
         case .quitAndStopAgents: return KeyChord(key: "q", command: true, option: true)
-        // ⇧⌘P is the system's Page Setup…, so the place menu takes ⌥⌘P.
+        // ⇧⌘P is Jump to a Board…, so the place menu takes ⌥⌘P.
         case .chooseSpace: return KeyChord(key: "p", command: true, option: true)
         // The user's choice over the boards' ⌥⇧C: both ⌘ keys together.
         case .screenCapture: return .bothCommand

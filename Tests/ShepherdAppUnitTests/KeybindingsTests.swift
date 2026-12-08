@@ -19,7 +19,7 @@ struct KeybindingsTests {
         (.toggleTerminal, "⌘J"), (.maximizeTerminal, "⇧⌘↩"),
         (.toggleSidebar, "⇧⌘S"), (.toggleRightPane, "⇧⌘B"), (.modelPicker, "⇧⌘M"),
         (.stopAgent, "⌘."), (.previousTurn, "⌥⌘↑"), (.nextTurn, "⌥⌘↓"), (.inspectSubagent, "⌘I"),
-        (.alternateSend, "⌘↩"), (.cycleThinkingLevel, "⇧⇥"), (.importDesign, "⇧⌘I"), (.implementInThread, "⌘↩"), (.copyDesignReference, "⇧⌘C"), (.designJumpBack, "⌘["), (.designJump, "⌘P"),
+        (.alternateSend, "⌘↩"), (.cycleThinkingLevel, "⇧⇥"), (.importDesign, "⇧⌘I"), (.implementInThread, "⌘↩"), (.copyDesignReference, "⇧⌘C"), (.designJumpBack, "⌘["), (.designJump, "⇧⌘P"), (.quickOpen, "⌘P"),
         (.focusAddressBar, "⌘L"), (.selectElement, "⇧⌘C"), (.browserNewTab, "⌘T"),
         (.chooseSpace, "⌥⌘P"),
     ])
@@ -240,6 +240,19 @@ struct KeybindingsTests {
         #expect(keys.assign(custom, to: .closeTerminal) == .conflict(.renameAgent))
         // The default it vacated is free again.
         #expect(keys.assign(ShortcutAction.renameAgent.defaultChord, to: .closeTerminal) == nil)
+    }
+
+    /// ⌘P became Go to's default. A chord saved for another action before then is kept, and the
+    /// validator names Go to as the action it now meets.
+    @Test func aSavedCommandPIsKeptAndItsConflictWithGoToIsFlagged() throws {
+        let store = Fixture.defaults()
+        let commandP = KeyChord(key: "p", command: true)
+        store.set(try JSONEncoder().encode(["renameAgent": commandP]), forKey: KeybindingsStore.defaultsKey)
+        let keys = KeybindingsStore(store: store)
+        #expect(keys.chord(for: .renameAgent) == commandP)
+        #expect(keys.chord(for: .quickOpen) == commandP)
+        #expect(keys.validate(commandP, for: .renameAgent) == .conflict(.quickOpen))
+        #expect(keys.validate(commandP, for: .quickOpen) == .conflict(.renameAgent))
     }
 
     @Test func reassigningAnActionItsOwnChordIsNotAConflict() {

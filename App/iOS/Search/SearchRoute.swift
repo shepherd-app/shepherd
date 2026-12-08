@@ -6,19 +6,21 @@ import ShepherdRemote
 /// on iPad, the search screen on iPhone.
 @MainActor
 enum SearchHooks {
-    static func open(query: String = "", navigator: MobileNavigator) {
+    static func open(query: String = "", goTo: Bool = false, navigator: MobileNavigator) {
         switch navigator.layout {
-        case .pad: navigator.present(.search(.palette(query: query)))
+        case .pad: navigator.present(.search(goTo ? .goTo(query: query) : .palette(query: query)))
         case .phone: navigator.open(.search(.search(query: query)))
         }
     }
 
-    /// ⌘K: opens search, or closes the palette when it is already up. Another sheet (a new
-    /// thread's draft, a delete in progress) is never replaced by it.
-    static func toggle(navigator: MobileNavigator) {
+    /// ⌘K (⌘P for Go to): opens search, switches the palette to the other scope, or closes it when
+    /// it already shows that one. Another sheet (a new thread's draft, a delete in progress) is
+    /// never replaced by it.
+    static func toggle(goTo: Bool = false, navigator: MobileNavigator) {
         switch navigator.presented?.route {
-        case .search(.palette)?: navigator.dismissPresented()
-        case nil: open(navigator: navigator)
+        case .search(.palette)?: goTo ? open(goTo: true, navigator: navigator) : navigator.dismissPresented()
+        case .search(.goTo)?: goTo ? navigator.dismissPresented() : open(navigator: navigator)
+        case nil: open(goTo: goTo, navigator: navigator)
         default: break
         }
     }
@@ -31,6 +33,7 @@ struct SearchDestination: View {
         switch route {
         case .search(let query): MobileSearchScreen(initialQuery: query)
         case .palette(let query): SearchPalette(initialQuery: query)
+        case .goTo(let query): SearchPalette(initialQuery: query, goTo: true)
         case .rename(let ref): RenameAgentSheet(ref: ref)
         case .moveToMac(let ref): MoveToMacSheet(ref: ref)
         case .delete(let ref): DeleteAgentSheet(ref: ref)
@@ -39,7 +42,7 @@ struct SearchDestination: View {
     }
 }
 
-/// ⌘K, in the menu bar and the keyboard shortcuts overlay (the app's scene adds it), for the
+/// ⌘K and ⌘P, in the menu bar and the keyboard shortcuts overlay (the app's scene adds it), for the
 /// focused window's navigator; nil (no window focused) disables it.
 struct SearchCommands: Commands {
     let navigator: MobileNavigator?
@@ -50,6 +53,11 @@ struct SearchCommands: Commands {
                 if let navigator { SearchHooks.toggle(navigator: navigator) }
             }
             .keyboardShortcut(MobileShortcut.search.shortcut)
+            .disabled(navigator == nil)
+            Button("Go to…") {
+                if let navigator { SearchHooks.toggle(goTo: true, navigator: navigator) }
+            }
+            .keyboardShortcut(MobileShortcut.goTo.shortcut)
             .disabled(navigator == nil)
         }
     }
