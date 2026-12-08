@@ -205,6 +205,66 @@ struct ClientSkillsTests {
         #expect(model.row("pdf", in: hosts)?.isUpdating == false)
     }
 
+    /// Two from anthropics/skills and one from northwind/agent-kit have a newer commit; a Local skill never does.
+    static func withUpdates() -> FakeSkillsClient {
+        let newer = SkillUpdate(commit: "new", filesChanged: 1)
+        return FakeSkillsClient([
+            Self.skill("docx", source: SkillSource(repo: "anthropics/skills", path: "skills/docx", commit: "old"), update: newer),
+            Self.skill("nk-check", source: SkillSource(repo: "northwind/agent-kit", path: "skills/nk-check", commit: "old"), update: newer),
+            Self.skill("pdf", source: Self.anthropic, update: newer),
+            Self.skill("ponytail"),
+            Self.skill("xlsx", source: SkillSource(repo: "anthropics/skills", path: "skills/xlsx", commit: "old")),
+        ])
+    }
+
+    /// The Updates tab's count, the rows it keeps, Update N, each source's Update all, the rows that
+    /// draw an Update button and the phone's Settings value all read one fact, so they can't disagree.
+    @Test func oneUpdateStateDrivesTheCountTheRowsAndEverySourcesUpdateAll() async {
+        let hosts = [Self.host("This Mac", Self.withUpdates())]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        let buttons = model.rows(in: hosts).filter(\.hasUpdate).map(\.name)
+        #expect(buttons == ["docx", "nk-check", "pdf"])
+        #expect(model.count(.updates, in: hosts) == buttons.count)
+        #expect(model.rows(in: hosts, filter: .updates).map(\.name) == buttons)
+        #expect(model.updates(in: hosts).map(\.name) == buttons)
+        #expect(SkillsPresentation.settingsValue(model.rows(in: hosts)) == "5 · 3 updates")
+        let groups = model.groups(in: hosts, filter: .all)
+        #expect(groups.map(\.repo) == ["anthropics/skills", "northwind/agent-kit", nil])
+        #expect(groups.map { $0.updates.map(\.name) } == [["docx", "pdf"], ["nk-check"], []])
+        #expect(model.updates(in: hosts, from: "anthropics/skills").map(\.name) == ["docx", "pdf"])
+        #expect(groups.flatMap(\.updates).map(\.name).sorted() == buttons, "the headers' updates add up to the tab's")
+    }
+
+    /// A row's Update installs that skill's newer commit and no other's, and its button goes away.
+    @Test func aRowsUpdateUpdatesOnlyThatSkill() async {
+        let first = Self.withUpdates()
+        let hosts = [Self.host("This Mac", first)]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        await model.update("pdf", in: hosts)
+        #expect(first.requests == ["fetch", "install"])
+        #expect(first.skills.skill("pdf")?.source?.commit == "new")
+        #expect(first.skills.skill("docx")?.source?.commit == "old" && first.skills.skill("nk-check")?.source?.commit == "old")
+        #expect(model.row("pdf", in: hosts)?.hasUpdate == false)
+        #expect(model.updates(in: hosts).map(\.name) == ["docx", "nk-check"])
+        #expect(model.count(.updates, in: hosts) == 2)
+    }
+
+    /// A source's Update all installs that repository's newer commits and leaves every other source's waiting.
+    @Test func aSourcesUpdateAllUpdatesOnlyThatRepository() async {
+        let first = Self.withUpdates()
+        let hosts = [Self.host("This Mac", first)]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        await model.updateAll(in: hosts, from: "anthropics/skills")
+        #expect(first.requests == ["fetch", "install", "install"])
+        #expect(first.skills.skill("docx")?.source?.commit == "new" && first.skills.skill("pdf")?.source?.commit == "new")
+        #expect(first.skills.skill("xlsx")?.source?.commit == "old", "an up-to-date skill isn't reinstalled")
+        #expect(model.updates(in: hosts).map(\.name) == ["nk-check"])
+        #expect(model.groups(in: hosts, filter: .all).first?.updates.isEmpty == true)
+    }
+
     /// A skill from skills.sh installs from its repository: the host looks the repository up to
     /// find the skill's folder, then installs it.
     @Test func aSkillFromTheDirectoryInstallsFromItsRepository() async throws {
