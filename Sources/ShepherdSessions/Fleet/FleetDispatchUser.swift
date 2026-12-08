@@ -12,7 +12,10 @@ extension FleetDispatch {
 
     /// Sends a thread from New thread. Answers once the target took it (or was found unable to), at once when it waits, or
     /// with `nil` when the work stays on this Mac (named or chosen by Auto), which the app starts itself as it always did.
-    func dispatchUserThread(_ thread: FleetUserThread, reply: @escaping (Result<FleetDispatchRecord?, FleetDispatchRefusal>) -> Void) {
+    /// `loopStep`: a Goal loop's step (of the loop `loopName`) this Mac places the same way (`FleetDispatchLoop.swift`); its loop
+    /// starts it here on `nil`.
+    func dispatchUserThread(_ thread: FleetUserThread, loopStep: FleetLoopStep? = nil, loopName: String = "",
+                            reply: @escaping (Result<FleetDispatchRecord?, FleetDispatchRefusal>) -> Void) {
         let id = thread.dispatchID
         // A retry of a send that already went answers what it made.
         if let existing = outbound[id] { return reply(.success(existing.summary)) }
@@ -45,11 +48,13 @@ extension FleetDispatch {
         // new worktree on a branch that exists, or the space's own checkout.
         let start = thread.start ?? FleetThreadStart(place: .newWorktree, base: space.worktreeBase?.fleetNonEmpty)
         var record = FleetDispatchRecord(
-            id: id, kind: .userThread, parentHostID: hostID, parentHostName: hostName(), requestedHost: requested, state: .placing,
+            id: id, kind: loopStep == nil ? .userThread : .loopStep, parentHostID: hostID, parentHostName: hostName(), requestedHost: requested, state: .placing,
             title: Self.title(thread.title, task: task), titleGiven: Self.titleGiven(thread.title), task: task, repoKey: space.repoKey ?? "", model: thread.model?.fleetNonEmpty,
             thinking: thread.thinking?.fleetNonEmpty, spaceID: space.id, start: start, fixes: thread.fixes,
             designReferences: references.map(\.string), createdAt: now)
         record.updatedAt = record.createdAt
+        record.loopStep = loopStep
+        record.parentTitle = loopName
         outbound[id] = record
         firstPlacements.insert(id)
         save()

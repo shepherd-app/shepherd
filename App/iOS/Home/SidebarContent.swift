@@ -52,7 +52,7 @@ struct SidebarContent: View {
             shown: shown, newThreadChord: HardwareKeyboard.shared.attached ? MobileShortcut.newThread.display : "", designs: designs.available,
             automations: SidebarDerivation.automationsTrailing(unread: automations.unreadRuns.count, statuses: automations.triggerStatuses.values,
                                                                allPaused: !automations.allPaused.isEmpty && automations.allPaused.values.allSatisfy { $0 }),
-            forge: forgeShown ? forge.needsYou : 0, loops: automations.loopsShown)
+            forge: forgeShown ? forge.needsYou : 0)
         let review = phone ? HomeFeed.of(hosts).supervisionQueues.review.count : 0
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {

@@ -75,7 +75,6 @@ public struct StoredHostPreferences: Codable, Equatable, Sendable {
         public var projects = false
         public var designTool = false
         public var computerUse = false
-        public var loops = false
 
         public init() {}
     }

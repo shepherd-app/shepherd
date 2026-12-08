@@ -9,13 +9,6 @@ import ShepherdRemote
 // models; Signals, MCP servers, Writes), each pushing its page. Every page edits `LoopSpecForm`
 // (shared with the Mac sheet) or the trigger form, so both platforms save the same loop.
 
-/// A page of the Goal loop editor.
-enum LoopEditorPage: Hashable {
-    case metric, target, done, triggers, pick, limits, runsOn, stepModels, signals, servers, writes
-    /// An MCP source: its index in the loop's signals, or nil for a new one.
-    case source(Int?)
-}
-
 /// What the pages read beside the loop: the trigger form, the host's models and MCP servers.
 struct LoopEditorContext {
     var check: AutomationTriggerForm.Check

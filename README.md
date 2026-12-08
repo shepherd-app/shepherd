@@ -50,8 +50,12 @@ coherent over covering every use case.
   agent.
 - **Browser.** Each thread has a Browser pane. The agent can open pages, read them, click, type,
   take screenshots and read the console, on a page you can watch and take over.
-- **Automations.** Saved prompts that run as their own threads when Shepherd starts, on a
-  schedule, or on GitHub activity, and notify you when something needs you.
+- **Loops.** A Run loop is a saved prompt that runs as its own thread when Shepherd starts, on
+  a schedule, or on GitHub activity, and notifies you when something needs you (what Automations
+  were). A Goal loop works toward a goal you can measure: each cycle suggests changes, drafts
+  options for you to pick from, builds the pick and learns from the result. Its steps run on
+  this Mac, a Mac you name, or wherever your Fleet has room. `shepherd-cli loop list`, `context`
+  and `signal` read a loop and feed it from a script.
 - **Apps.** Add your dev servers, Storybook or the Simulator to a space in Settings ▸ Apps and
   run them from the thread header. Output goes to the terminal panel, web apps open in the
   Browser pane, and agents you allow can start them and read their output.

@@ -2,7 +2,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
-// Goal loops as a client words them (Settings ▸ Experiments ▸ Loops): a cycle's five steps ("Done,
+// Goal loops as a client words them: a cycle's five steps ("Done,
 // 4m", "Waits on you", "After the PR merges"), a metric's value and trend ("412 ms", "−56 ms in 30
 // days · 112 to go"), the Loops list's Now and Last columns, and the editor's form. Pure values,
 // shared by the Mac and the iPhone and iPad (beside `AutomationsModel`).
@@ -112,7 +112,9 @@ public enum LoopWords {
                 if step == .build, cycle.phase == .reviewing, let pr = pullRequestNumber(cycle.pullRequestURL) {
                     return LoopStepCell(step: step, title: title, word: "PR #\(pr) open", state: .current, action: open)
                 }
-                return LoopStepCell(step: step, title: title, word: "Working, \(elapsed)", state: .current, action: open)
+                // A step another Mac of the Fleet runs says where: "Working on Mac mini, 4m".
+                return LoopStepCell(step: step, title: title, word: record.host.map { "Working on \($0), \(elapsed)" } ?? "Working, \(elapsed)",
+                                    state: .current, action: open)
             case .needsYou:
                 return LoopStepCell(step: step, title: title, word: "Asks you", state: .current, attention: true, action: open)
             case .done:

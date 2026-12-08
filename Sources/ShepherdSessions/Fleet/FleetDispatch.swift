@@ -194,6 +194,10 @@ final class FleetDispatch: @unchecked Sendable {
     var onFixEnded: ((UUID) -> Void)?
     /// Fix dispatches whose end has been told of.
     var fixesEnded: Set<UUID> = []
+    /// Server queue: a loop step this Mac placed changed (where it runs, how it ended, its report): its loop moves its cycle.
+    var onLoopStep: ((FleetDispatchRecord) -> Void)?
+    /// What each loop step's loop was last told (`loopStepSignature`), so each change is told once.
+    var loopStepsTold: [UUID: String] = [:]
 
     let directory: URL
     var outbound: [UUID: FleetDispatchRecord] = [:]
@@ -344,6 +348,8 @@ final class FleetDispatch: @unchecked Sendable {
         }
         // A fix that ended before this host started is not news.
         fixesEnded = Set(outbound.values.filter { !$0.fixes.isEmpty && Self.fixEnded.contains($0.state) }.map(\.id))
+        // Nor is a loop step's: its cycle was interrupted when this host stopped (`recoverLoopCycles`).
+        loopStepsTold = Dictionary(outbound.values.filter { $0.kind == .loopStep }.map { ($0.id, Self.loopStepSignature($0)) }) { a, _ in a }
         var changed = false
         for (id, record) in outbound {
             switch record.state {
@@ -389,6 +395,7 @@ final class FleetDispatch: @unchecked Sendable {
             FleetStore.write(data, to: directory.appendingPathComponent(Self.inboundFile))
         }
         updateReserved()
+        notifyLoopSteps()
         onChange?()
     }
 
@@ -725,8 +732,8 @@ final class FleetDispatch: @unchecked Sendable {
         record.hostRunningDispatches = nil
         switch outcome {
         case .place(let target, let reasons):
-            // A thread the person started that stays on this Mac isn't a dispatch: the app starts it itself.
-            if record.kind == .userThread, target == hostID, firstPlacements.remove(id) != nil {
+            // A thread the person started (or a loop's step) that stays on this Mac isn't a dispatch: the app (the loop) starts it itself.
+            if record.kind == .userThread || record.kind == .loopStep, target == hostID, firstPlacements.remove(id) != nil {
                 outbound[id] = nil
                 save()
                 return completion?(.failure(.init(code: Self.keptHere, message: "It stays on this Mac."))) ?? ()
@@ -800,9 +807,11 @@ final class FleetDispatch: @unchecked Sendable {
             // Design pieces go only to a Mac that holds the fleet's designs (`fleet.designs.v2`): an older one isn't ready for them.
             let designs = !record.designReferences.isEmpty && peer.connected
                 && capabilities(of: peer.hostID)?.contains(RemoteProtocol.fleetDesignsCapability) != true ? [FleetPlacement.Lack.sharedDesigns] : []
+            // A loop's step goes only to a Mac that runs one for another (`fleet.dispatch.loop.v1`).
+            let loops = record.kind == .loopStep && peer.connected && !runsLoopSteps(peer.hostID) ? [FleetPlacement.Lack.loopSteps] : []
             macs.append(FleetPlacement.Mac(
                 hostID: peer.hostID, name: peer.name, isLocal: false, connected: peer.connected, hasRepo: hasRepo,
-                lacks: (readiness?.lacks ?? []) + (state?.check?.lacks ?? []) + designs, sample: state?.sample, sampleAge: state?.sampleAge,
+                lacks: (readiness?.lacks ?? []) + (state?.check?.lacks ?? []) + designs + loops, sample: state?.sample, sampleAge: state?.sampleAge,
                 weight: weight(peer.hostID), inFlight: inFlight(peer.hostID)))
         }
         return macs
@@ -864,6 +873,18 @@ final class FleetDispatch: @unchecked Sendable {
             sending.remove(id)
             return failMove(id, FleetDispatchCode.moveRefused, "The thread is gone.")
         }
+        // A loop's step sent to a Mac that can't run one (named, and asleep when it was placed) is refused here, never sent: an older
+        // Shepherd would start it as an ordinary thread with no step tool, and the cycle would wait on a report that can't come.
+        if record.kind == .loopStep, target != hostID, !runsLoopSteps(target) {
+            sending.remove(id)
+            let refusal = Self.refusal(FleetDispatchCode.hostNotReady, FleetPlacement.Lack.loopSteps.name)
+            outbound[id]?.state = .failed
+            outbound[id]?.failure = refusal.code
+            outbound[id]?.failureDetail = refusal.detail
+            outbound[id]?.updatedAt = now
+            save()
+            return completion?(.failure(refusal)) ?? ()
+        }
         let space = record.spaceID.flatMap { wanted in host.state().spaces.first { $0.id == wanted } }
         let repo = FleetRepoSource(origin: record.origin, spaceID: record.spaceID, name: space?.name, worktreeBase: space?.worktreeBase)
         let create = FleetDispatchCreate(
@@ -872,7 +893,7 @@ final class FleetDispatch: @unchecked Sendable {
             model: record.model, thinking: record.thinking,
             from: FleetDispatchSender(hostID: hostID, hostName: hostName(), agentID: record.parentAgentID, agentTitle: record.parentTitle, depth: record.parentDepth),
             snapshot: snapshots[id]?.header, repo: repo, start: record.start, move: record.kind == .move ? handoff(for: record) : nil,
-            comparisonBranch: record.comparisonBranch, designReferences: record.designReferences)
+            comparisonBranch: record.comparisonBranch, designReferences: record.designReferences, loopStep: record.loopStep)
         let finish: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async { self?.created(id, result, completion: completion) }
         }
@@ -1042,13 +1063,15 @@ final class FleetDispatch: @unchecked Sendable {
         return true
     }
 
-    /// The thread finished a run (`fleetDispatchResult`): keep the result, then wake the parent with it.
-    func result(_ id: UUID, text: String, facts: FleetBranchFacts?, from peer: UUID) -> Bool {
+    /// The thread finished a run (`fleetDispatchResult`): keep the result, then wake the parent with it. A loop step's report goes to
+    /// its loop (`onLoopStep`).
+    func result(_ id: UUID, text: String, facts: FleetBranchFacts?, loopReport: LoopStepReport? = nil, from peer: UUID) -> Bool {
         guard var record = outbound[id], record.targetHostID == peer else { return false }
         // A dispatch that was stopped, or already failed, takes no result; the target is told it arrived.
         guard record.state.isLive else { return true }
         record.resultText = String(text.prefix(FleetDispatchProtocol.maxResultBytes))
         record.resultBranchFacts = facts
+        if record.kind == .loopStep { record.loopReport = loopReport }
         record.activity = nil
         record.state = .delivering
         record.updatedAt = now

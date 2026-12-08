@@ -89,7 +89,8 @@ enum HostSettingsMapping {
             threadsStartThreads: agents.threadsStartThreads,
             subThreadPlace: agents.subThreadPlace,
             computerUseEnabled: experiments.computerUse,
-            loopsEnabled: experiments.loops,
+            // Loops are on everywhere: a client from the experiment's releases reads this to show them.
+            loopsEnabled: true,
             subagentDefaults: HostSettings.SubagentDefaults(
                 concurrency: app.childConcurrency,
                 model: app.childModel.isEmpty ? nil : app.childModel,
@@ -164,7 +165,9 @@ enum HostSettingsMapping {
         case .threadsStartThreads(let on): app.threadsStartThreads = on
         case .subThreadPlace(let place): app.subThreadPlace = place
         case .computerUseEnabled(let on): app.computerUseEnabled = on
-        case .loopsEnabled(let on): app.loopsEnabled = on
+        case .loopsEnabled:
+            // The Loops experiment's switch, from a client of its releases: Loops are always on now.
+            break
         case .subagentDefaults(let defaults):
             let range = HostSettings.SubagentDefaults.concurrencyRange
             app.childConcurrency = min(range.upperBound, max(range.lowerBound, defaults.concurrency))

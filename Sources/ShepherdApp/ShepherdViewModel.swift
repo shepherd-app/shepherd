@@ -485,7 +485,7 @@ final class ShepherdViewModel {
     var automationsPageFilter = ""
     /// A sidebar row's Edit…: the Automations page opens its editor on this automation, then clears it.
     var automationEditRequest: AutomationKey?
-    /// Settings ▸ Experiments ▸ Loops: each Goal loop's cycles, readings and journal as its host last
+    /// Each Goal loop's cycles, readings and journal as its host last
     /// sent them, by the page's key (This Mac's under `PageHost.localID`). Read while Loops is on.
     var loopRecords: [AutomationKey: LoopRecord] = [:]
     /// This Mac's daily digest of its loops, while Loops is on.

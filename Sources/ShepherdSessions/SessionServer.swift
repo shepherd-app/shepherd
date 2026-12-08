@@ -2020,6 +2020,8 @@ public final class SessionServer: @unchecked Sendable {
     /// starts and stops and messages, and the parent's own queue for results. Server queue.
     private func wireFleetDispatch(_ service: FleetService) {
         service.dispatch.reservedSink = fleetReserved
+        // A loop's step another Mac runs: its report and its end move the loop's cycle here.
+        service.dispatch.onLoopStep = { [weak self] record in self?.loopStepDispatchChanged(record) }
         service.dispatch.host = FleetDispatchHost(
             state: { [weak self] in self?.store.state ?? ShepherdState() },
             settings: { [weak self] in self?.fleetSettings },
@@ -2274,7 +2276,7 @@ public final class SessionServer: @unchecked Sendable {
              .fleetPressure(let value, _), .fleetReadiness(let value, _), .fleetPressureNow(let value), .fleetCheck(let value, _), .fleetCheckNow(let value), .fleetRepoManifest(let value, _),
              .fleetSnapshotPart(let value, _, _), .fleetBlobPush(let value, _, _),
              .fleetDispatchCreate(let value, _), .fleetDispatchControl(let value, _, _), .fleetDispatchChanged(let value, _),
-             .fleetDispatchResult(let value, _, _, _), .fleetRoutes(let value, _),
+             .fleetDispatchResult(let value, _, _, _, _), .fleetRoutes(let value, _),
              .fleetPairDevice(let value, _, _), .fleetSyncDevices(let value, _):
             id = value
         default: return

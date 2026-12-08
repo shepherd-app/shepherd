@@ -32,6 +32,8 @@ enum LoopCycles {
         case launched(AgentID)
         /// The step's thread couldn't start, or the host gave up on it.
         case stepFailed(AgentID, reason: String)
+        /// The step's thread runs on another Mac of the Fleet (`fleet.dispatch.loop.v1`), named for the cycle.
+        case placed(AgentID, host: String)
         /// `loop_suggest` from the Suggest thread.
         case suggested([LoopSuggestion], by: AgentID)
         /// `loop_options` from a Solutions thread.
@@ -95,6 +97,31 @@ enum LoopCycles {
         let cycle = LoopCycle(number: number, revision: 1, trigger: trigger, startedAt: now, phase: .suggesting)
         return (cycle, [.journal(.cycleStarted, text: "Cycle \(number) started", detail: trigger),
                         .startStep(.suggest, suggestionID: nil)])
+    }
+
+    /// The checks a step's report must pass, here and on a Mac that runs the step for this one (`FleetDispatchLoop.swift`).
+    static func check(suggestions list: [LoopSuggestion]) throws(Refusal) {
+        guard list.count <= suggestionLimit else {
+            throw Refusal("invalid_report", "Give at most \(suggestionLimit) suggestions, the most valuable first.")
+        }
+        guard list.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw Refusal("invalid_report", "Every suggestion needs a title.")
+        }
+    }
+
+    static func check(options list: [LoopOption]) throws(Refusal) {
+        guard optionCounts.contains(list.count) else {
+            throw Refusal("invalid_report", "Give 2 or 3 options, each a different way to act on the suggestion.")
+        }
+        guard list.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw Refusal("invalid_report", "Every option needs a title.")
+        }
+    }
+
+    static func check(reflection: LoopReflection) throws(Refusal) {
+        guard !reflection.lesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Refusal("invalid_report", "Write the lesson: one paragraph on what this cycle taught the loop.")
+        }
     }
 
     /// Before Pick: a loop keeps at most one such cycle; later events wait.
@@ -191,14 +218,13 @@ enum LoopCycles {
                 guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }
                 fail(i, reason)
 
+            case .placed(let agent, let host):
+                guard let i = index(of: agent), Self.isLive(cycle.steps[i]) else { return }
+                cycle.steps[i].host = host
+
             case .suggested(let list, let agent):
                 let i = try reporting(agent, .suggest)
-                guard list.count <= LoopCycles.suggestionLimit else {
-                    throw Refusal("invalid_report", "Give at most \(LoopCycles.suggestionLimit) suggestions, the most valuable first.")
-                }
-                guard list.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-                    throw Refusal("invalid_report", "Every suggestion needs a title.")
-                }
+                try LoopCycles.check(suggestions: list)
                 cycle.suggestions = list.enumerated().map { k, s in
                     var s = s
                     s.id = "s\(k + 1)"
@@ -218,12 +244,7 @@ enum LoopCycles {
 
             case .solved(let list, let agent):
                 let i = try reporting(agent, .solutions)
-                guard LoopCycles.optionCounts.contains(list.count) else {
-                    throw Refusal("invalid_report", "Give 2 or 3 options, each a different way to act on the suggestion.")
-                }
-                guard list.allSatisfy({ !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
-                    throw Refusal("invalid_report", "Every option needs a title.")
-                }
+                try LoopCycles.check(options: list)
                 let suggestionID = cycle.steps[i].suggestionID ?? ""
                 let recommended = list.firstIndex(where: \.recommended) ?? 0
                 let options = list.enumerated().map { k, o in
@@ -245,9 +266,7 @@ enum LoopCycles {
 
             case .reflected(let reflection, let agent):
                 let i = try reporting(agent, .reflect)
-                guard !reflection.lesson.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    throw Refusal("invalid_report", "Write the lesson: one paragraph on what this cycle taught the loop.")
-                }
+                try LoopCycles.check(reflection: reflection)
                 var reflection = reflection
                 // A pull request closed unmerged was rejected, whatever the thread concluded.
                 if cycle.prState == .closed { reflection.outcome = .rejected }

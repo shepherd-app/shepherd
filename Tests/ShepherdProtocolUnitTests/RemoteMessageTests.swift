@@ -695,6 +695,17 @@ struct RemoteRequestTests {
         .fleetDispatchResult(id: 117, dispatchID: RemoteSamples.dispatchID, text: "Nothing to change.", branchFacts: nil),
         .fleetDispatchResult(id: 118, dispatchID: RemoteSamples.dispatchID, text: "Updated the notes.",
                              branchFacts: FleetBranchFacts(branch: "fleet/checkout-notes", uncommittedCheckFailed: true)),
+        .fleetDispatchResult(id: 119, dispatchID: RemoteSamples.dispatchID, text: "Two options.", branchFacts: nil,
+                             loopReport: LoopStepReport(options: [LoopOption(id: "a", suggestionID: "s1", letter: "A", title: "In-memory cache"),
+                                                                  LoopOption(id: "b", suggestionID: "s1", letter: "B", title: "Precompute at deploy")],
+                                                        notes: ["Tax lookups dominate the trace."])),
+        .fleetDispatchCreate(id: 132, create: FleetDispatchCreate(dispatchID: RemoteSamples.dispatchID, kind: .loopStep, task: "Suggest what to change.",
+                                                                  title: "Checkout latency · Suggest · Cycle 3", repoKey: "github.com/acme/web",
+                                                                  commitSHA: "0123456789abcdef0123456789abcdef01234567",
+                                                                  from: FleetDispatchSender(hostID: RemoteSamples.fleetHost, hostName: "MacBook Pro", agentTitle: "Checkout latency"),
+                                                                  start: FleetThreadStart(place: .newWorktree, base: "origin/main"),
+                                                                  loopStep: FleetLoopStep(automationID: AutomationID(rawValue: "loop-1"), cycleID: RemoteSamples.dispatchID,
+                                                                                          step: .suggest, agentID: AgentID(rawValue: "step-1")))),
         .fleetRoutes(id: 140, report: RemoteSamples.routeReport),
         .fleetRoutes(id: 141, report: FleetRouteReport(port: 7434, routes: [])),
         .fleetPeerAnswer(id: 142, reply: .ok(id: 142)),
@@ -1663,7 +1674,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
             RemoteProtocol.computerUseExperimentCapability,
-            RemoteProtocol.loopsCapability, RemoteProtocol.loopsExperimentCapability,
+            RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
             RemoteProtocol.pushMuteCapability, RemoteProtocol.sideChatCapability,
@@ -1671,7 +1682,7 @@ struct RemoteProtocolConstantTests {
             // Offered whenever the host's fleet service runs, which is every host that started (SessionServer.startFleet).
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
-            RemoteProtocol.fleetDesignsCapability,
+            RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).
@@ -1736,6 +1747,9 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")
         #expect(HostSettingChange.loopsEnabled(true).capability == RemoteProtocol.loopsExperimentCapability)
+        #expect(!RemoteProtocol.capabilities.contains(RemoteProtocol.loopsExperimentCapability), "Loops are on: no host offers the switch")
+        #expect(RemoteProtocol.fleetDispatchLoopCapability == "fleet.dispatch.loop.v1")
+        #expect(RemoteProtocol.fleetLinkClientCapabilities.contains(RemoteProtocol.fleetDispatchLoopCapability))
         #expect(!RemoteProtocol.designCapabilities.contains(RemoteProtocol.designToolExperimentCapability))
         #expect(RemoteProtocol.filesCapability == "files.v1")
         #expect(RemoteProtocol.clientCapabilities.contains(RemoteProtocol.filesCapability))

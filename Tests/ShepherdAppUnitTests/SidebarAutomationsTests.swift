@@ -167,7 +167,7 @@ struct SidebarAutomationsTests {
         #expect(online.automationRows.map(\.name) == ["nightly"], "one host's rows need no tag")
     }
 
-    // MARK: Loops (Settings ▸ Experiments ▸ Loops)
+    // MARK: Loops
 
     private func goalLoop(_ name: String) -> Automation {
         Automation(name: name, prompt: "p", cwd: space.path, trigger: daily, loop: LoopSpec(goal: "Under 300 ms"))
@@ -202,13 +202,11 @@ struct SidebarAutomationsTests {
         #expect(!SidebarDerivation.lists(source).items(collapsed: []).contains { if case .header(.needsYou, _, _) = $0 { true } else { false } })
     }
 
-    @Test func theDestinationAndGroupAreLoopsWhileTheExperimentIsOn() {
-        let on = SidebarDerivation.destinations(shown: nil, newThreadChord: "", loops: true).map(\.title)
-        let off = SidebarDerivation.destinations(shown: nil, newThreadChord: "").map(\.title)
-        #expect(on.contains("Loops") && !on.contains("Automations"))
-        #expect(off.contains("Automations") && !off.contains("Loops"))
-        #expect(SidebarActivitySection.automations.title(loops: true) == "Loops")
-        #expect(SidebarActivitySection.automations.title(loops: false) == "Automations")
+    /// Loops are on with no switch: the destination and the group are Loops.
+    @Test func theDestinationAndGroupAreLoops() {
+        let rows = SidebarDerivation.destinations(shown: nil, newThreadChord: "")
+        #expect(rows.map(\.title).contains("Loops") && !rows.map(\.title).contains("Automations"))
+        #expect(SidebarActivitySection.automations.title == "Loops")
     }
 
     /// A phone or iPad has no thread host of its own: its sidebar is the paired source, and a host's loop cycles it read

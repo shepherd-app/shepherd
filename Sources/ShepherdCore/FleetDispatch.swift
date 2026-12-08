@@ -300,6 +300,9 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         case userThread
         /// A thread that moves to this Mac from another (`move` says which): the conversation and the worktree go with it.
         case move
+        /// A Goal loop's step thread its Mac placed here (`loopStep` says which, `fleet.dispatch.loop.v1`): its report goes back in
+        /// `loopReport`, and the loop's Mac applies it to the cycle. Only a Mac that offers the capability is sent one.
+        case loopStep
     }
 
     public var id: UUID
@@ -384,6 +387,10 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
     public var limitProvider: String?
     /// The sending thread's depth (`Agent.threadDepth`), so the thread it starts is one deeper on any Mac. Nil from an older build.
     public var parentDepth: Int?
+    /// A loop step (`kind == .loopStep`): which loop, cycle and step.
+    public var loopStep: FleetLoopStep?
+    /// A loop step's report, as the Mac that ran it checked it; nil until its thread reports, and for any other dispatch.
+    public var loopReport: LoopStepReport?
     /// Epoch milliseconds.
     public var createdAt: Double
     public var updatedAt: Double
@@ -446,7 +453,7 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         case failure, failureDetail, title, titleGiven, titleRevision, task, repoKey, commitSHA, subdir, branch, model, thinking, reasonCodes, without, remoteAgentID
         case activity, lastThreadEventAt, resultText, resultBranchFacts, createdAt, updatedAt, hostRunningDispatches, closeReport, comparisonBranch
         case snapshotBytes, snapshotProgress, snapshotFiles, sendWarning, fileMillis
-        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences
+        case spaceID, origin, clone, start, fixes, move, movedOn, limitProvider, parentDepth, designReferences, loopStep, loopReport
     }
 
     public init(from decoder: Decoder) throws {
@@ -499,6 +506,8 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         designReferences = (try? c.decodeIfPresent([String].self, forKey: .designReferences)) ?? []
         limitProvider = try c.decodeIfPresent(String.self, forKey: .limitProvider)
         parentDepth = try? c.decodeIfPresent(Int.self, forKey: .parentDepth)
+        loopStep = try? c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
+        loopReport = try? c.decodeIfPresent(LoopStepReport.self, forKey: .loopReport)
         createdAt = try c.decodeIfPresent(Double.self, forKey: .createdAt) ?? 0
         updatedAt = try c.decodeIfPresent(Double.self, forKey: .updatedAt) ?? createdAt
     }
@@ -552,6 +561,8 @@ public struct FleetDispatchRecord: Codable, Hashable, Sendable, Identifiable {
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
         try c.encodeIfPresent(limitProvider, forKey: .limitProvider)
         try c.encodeIfPresent(parentDepth, forKey: .parentDepth)
+        try c.encodeIfPresent(loopStep, forKey: .loopStep)
+        try c.encodeIfPresent(loopReport, forKey: .loopReport)
         try c.encode(createdAt, forKey: .createdAt)
         try c.encode(updatedAt, forKey: .updatedAt)
     }

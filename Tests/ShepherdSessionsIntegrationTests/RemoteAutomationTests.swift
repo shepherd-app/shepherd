@@ -294,23 +294,24 @@ struct RemoteAutomationTests {
 
     // MARK: - Loops
 
-    /// A Goal loop is saved only while Settings ▸ Experiments ▸ Loops is on; an edit from a client
-    /// that knows nothing of loops (no `loop`, no settings) keeps the host's definition; and the
-    /// journal and inbox requests change the loop's own files, which go when the loop does.
-    @Test func aLoopNeedsTheExperimentAndSurvivesAnOlderClientsEdit() async throws {
+    /// Loops are on with no switch: a Goal loop is saved from any client, the experiment's switch is
+    /// no longer offered, and an edit from a client that knows nothing of loops (no `loop`, no
+    /// settings) keeps the host's definition; the journal and inbox requests change the loop's own
+    /// files, which go when the loop does.
+    @Test func aLoopIsSavedWithNoSwitchAndSurvivesAnOlderClientsEdit() async throws {
         let remote = try RemoteHost()
         defer { remote.stop() }
-        let loopsOn = Locked(false)
         await MainActor.run {
             let hosting = remote.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
                 AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                           worktreeFetchBeforeCreate: false, projectsEnabled: false, loopsEnabled: loopsOn.current)
+                                           worktreeFetchBeforeCreate: false, projectsEnabled: false)
             })
             remote.server.serveAutomations(hosting)
         }
         let client = try await remote.typed()
         defer { client.disconnect() }
-        #expect(client.capabilities.isSuperset(of: [RemoteProtocol.loopsCapability, RemoteProtocol.loopsExperimentCapability]))
+        #expect(client.capabilities.contains(RemoteProtocol.loopsCapability))
+        #expect(!client.capabilities.contains(RemoteProtocol.loopsExperimentCapability), "no switch is offered")
         func code(_ body: () async throws -> Void) async -> String? {
             do { try await body(); return nil } catch RemoteHostClientError.rejected(let code, _) { return code } catch { return "\(error)" }
         }
@@ -319,16 +320,11 @@ struct RemoteAutomationTests {
         let spec = LoopSpec(goal: "p95 under 300 ms", metric: LoopMetricSpec(source: .command("scripts/bench.sh"), unit: "ms", target: 300))
         let draft = RemoteAutomationDraft(name: "Checkout latency", prompt: "Make checkout fast", cwd: folder, enabled: true, loop: spec)
 
-        #expect(await code { try await client.automation(id, request: .create(draft: draft)) } == RemoteAutomationRequest.loopsOffCode)
-        #expect(remote.server.state.automations.isEmpty, "nothing is saved with Loops off")
-
-        loopsOn.withValue { $0 = true }
         try await client.automation(id, request: .create(draft: draft))
         #expect(remote.server.state.automations.first?.loop == spec)
         #expect(remote.server.state.automations.first?.agentID == nil, "saving a goal loop starts nothing")
 
-        // Off again: an older client's edit, and the editor's edit that carries the saved loop unchanged, both keep it.
-        loopsOn.withValue { $0 = false }
+        // An older client's edit, and the editor's edit that carries the saved loop unchanged, both keep it.
         try await client.automation(id, request: .update(draft: RemoteAutomationDraft(
             name: "Checkout p95", prompt: "Make checkout fast", cwd: folder, enabled: true)))
         let edited = try #require(remote.server.state.automations.first)
@@ -343,9 +339,9 @@ struct RemoteAutomationTests {
         #expect(remote.server.state.automations.first?.loop == spec && remote.server.state.automations.first?.enabled == false)
         var changed = spec
         changed.goal = "p95 under 250 ms"
-        #expect(await code { try await client.automation(id, request: .update(draft: RemoteAutomationDraft(
-            name: "Checkout p95", prompt: "Make checkout fast", cwd: folder, enabled: true, loop: changed))) } == RemoteAutomationRequest.loopsOffCode)
-        #expect(remote.server.state.automations.first?.loop == spec)
+        try await client.automation(id, request: .update(draft: RemoteAutomationDraft(
+            name: "Checkout p95", prompt: "Make checkout fast", cwd: folder, enabled: true, loop: changed)))
+        #expect(remote.server.state.automations.first?.loop == changed, "a changed loop is saved")
 
         // Its journal and inbox.
         try await client.automation(id, request: .addNote(text: "Don't touch the payment SDK until Q1"))
@@ -423,7 +419,7 @@ struct RemoteAutomationTests {
         await MainActor.run {
             let hosting = remote.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
                 AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
-                                           worktreeFetchBeforeCreate: false, projectsEnabled: false, loopsEnabled: true)
+                                           worktreeFetchBeforeCreate: false, projectsEnabled: false)
             })
             remote.server.serveAutomations(hosting)
         }

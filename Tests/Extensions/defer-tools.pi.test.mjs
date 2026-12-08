@@ -74,7 +74,7 @@ test("a thread's first request carries none of the deferred tools or their lines
   // One line, naming each family, and the rule about what arrives, written once.
   const lines = system.split("\\n- ").filter((line) => line.startsWith("Shepherd tools you call from codemode scripts"));
   assert.equal(lines.length, 1, "one line");
-  assert.match(lines[0], /agent_\* \[shepherd_agents\] \(other agent threads, only when the user explicitly asks you to\); fleet_\* \[\w+\] \(send separate work to another Mac\); automation_\* \[\w+\] \(Shepherd automations, the saved watch tasks\); review_diff \[\w+\] \(.*\); shepherd_\* \[\w+\] \(more native helper tools.*\); browser_\* \[shepherd_browser\] \(this thread's Browser page/);
+  assert.match(lines[0], /agent_\* \[shepherd_agents\] \(other agent threads, only when the user explicitly asks you to\); fleet_\* \[\w+\] \(send separate work to another Mac\); automation_\* \[\w+\] \(Shepherd automations, the saved watch tasks\); loop_\* \[shepherd_loops\] \(Shepherd loops: .*\); review_diff \[\w+\] \(.*\); shepherd_\* \[\w+\] \(more native helper tools.*\); browser_\* \[shepherd_browser\] \(this thread's Browser page/);
   assert.match(lines[0], /read its rules with describeNamespace/, "and where a family's rules are");
   assert.ok(!system.includes("Shepherd tools you load with tool_search"), "nothing says to search");
   assert.match(system, /mcp__docs \(codemode\)/, "pi lists the servers on Search as called from scripts");
@@ -305,7 +305,8 @@ test("a watch agent keeps agent_send, terminals and notify direct and defers the
   for (const name of [...PEERS.filter((name) => name !== "agent_send"), ...AUTOMATIONS]) assert.ok(!run1.toolSources[name], `${name} is not registered for a watch agent`);
   const system = JSON.stringify(run1.body.input);
   const line = /Shepherd tools you call from codemode scripts, with no loading: ([^"\\]*)/.exec(system)[1];
-  assert.match(line, /^review_diff \[\w+\] \(.*\); shepherd_\* \[\w+\] \(more native helper tools.*\); browser_\* \[\w+\] \(/, line);
+  // A run loop's thread keeps loop_signal (a watcher that saw something wakes a goal loop) and nothing else of the loops.
+  assert.match(line, /^loop_signal \[shepherd_loops\] \(.*\); review_diff \[\w+\] \(.*\); shepherd_\* \[\w+\] \(more native helper tools.*\); browser_\* \[\w+\] \(/, line);
   assert.ok(!/agent_\*|automation_\*/.test(line), "the line names only what it can load");
   assert.ok(system.includes("Use agent_send, agent_steer"), "agent_send carries the rules it always did");
 });

@@ -115,6 +115,15 @@ struct FleetPlacementTests {
         #expect(try #require(Self.placed(FleetPlacement.place(host: nil, macs: macs))).0 == Self.here)
     }
 
+    /// A loop's step skips a Mac on a Shepherd without `fleet.dispatch.loop.v1` (the sender marks it `loopSteps`): Auto keeps the step
+    /// on a Mac that runs one even when the older Mac has more room, and naming the older Mac is refused with why, never rerouted.
+    @Test func aLoopStepSkipsAMacThatCantRunOne() throws {
+        let older = Self.mac(Self.mini, "Mac mini", lacks: [.loopSteps])
+        let macs = [Self.mac(Self.here, "MacBook Pro", local: true, sample: Self.busy()), older, Self.mac(Self.studio, "Mac Studio", sample: Self.busy(0.5))]
+        #expect(try #require(Self.placed(FleetPlacement.place(host: nil, macs: macs))).0 != Self.mini)
+        #expect(FleetPlacement.place(host: "Mac mini", macs: macs) == .refuse(code: FleetDispatchCode.hostNotReady, detail: "a Shepherd that runs loop steps"))
+    }
+
     @Test func aMacMissingOnlyAnMCPServersCommandStillTakesTheWorkNamedOrAuto() throws {
         let bear = Self.mac(Self.mini, "Mac mini", lacks: [.mcpCommand("bearcli")])
         #expect(bear.withoutCommands == ["bearcli"] && bear.problems(needsXcode: true).isEmpty)

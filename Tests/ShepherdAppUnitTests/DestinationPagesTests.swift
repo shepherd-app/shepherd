@@ -56,7 +56,7 @@ struct AutomationsPageTests {
         let none = make(hosts, filter: "deploy")
         #expect(none.rows.isEmpty && none.detail == nil && none.total == 2)
         #expect(none.emptyText?.contains("deploy") == true)
-        #expect(make([host(PageHost.localID, PageHost.localName, automations: [])]).emptyText?.hasPrefix("No automations yet") == true)
+        #expect(make([host(PageHost.localID, PageHost.localName, automations: [])]).emptyText?.hasPrefix("No loops yet") == true)
     }
 
     @Test func lastRunIsEmptyUntilTheRunsAreReadThenSaysHowTheLastOneWent() {
