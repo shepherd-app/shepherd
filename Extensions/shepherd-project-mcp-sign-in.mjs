@@ -83,11 +83,16 @@ try {
   await resourceLoader.reload();
   const modelRuntime = await ModelRuntime.create({ authPath: path.join(home, "auth.json"), modelsPath: path.join(home, "models.json"), refreshOnCreate: false });
   ({ session } = await createAgentSession({ cwd: directory, agentDir: home, settingsManager, resourceLoader, modelRuntime, sessionManager: SessionManager.inMemory(home), noTools: "all" }));
-  let failed = false;
+  let failed = false, insecure;
   await session.bindExtensions({
     mode: "rpc",
     uiContext: {
-      notify(_message, level) { if (level === "error") failed = true; },
+      notify(message, level) {
+        if (level === "error") failed = true;
+        // pi's refusal of a plain http address (Shepherd's engine patch) names only that address, so it can be
+        // shown; any other failure text may carry a provider's response and stays behind.
+        insecure ??= /\S+ uses an insecure [a-z][a-z0-9+.-]*:\/\/ address\. Sign-in needs https:\/\/\./.exec(String(message))?.[0];
+      },
       input(_title, _placeholder, { signal }) {
         return new Promise((resolve) => {
           const finish = (value) => { redirect = undefined; signal.removeEventListener("abort", abort); resolve(value); };
@@ -102,7 +107,7 @@ try {
   });
   if (!session.extensionRunner.getCommand("mcp")) throw new Error("MCP command is unavailable");
   await session.prompt(`/mcp ${command} ${server}`);
-  send(failed ? { type: "failed", code: "other", reason: "The MCP server couldn't complete sign-in. Check its URL and OAuth settings, then try again." }
+  send(failed ? { type: "failed", code: "other", reason: insecure ?? "The MCP server couldn't complete sign-in. Check its URL and OAuth settings, then try again." }
     : { type: "done", provider: server, credential: "oauth" });
   }
 } catch {
