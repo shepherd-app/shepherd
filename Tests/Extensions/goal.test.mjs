@@ -117,3 +117,27 @@ test("the goal reminder leads the request so the conversation prompt cache survi
   assert.match(messages[0].content[0].text, /SHEPHERD_GOAL_CURRENT_DATA/);
   assert.deepEqual(messages.slice(1), history);
 });
+
+test("restore survives a cleared goal and resumes the goal saved after it with its text and counters", async () => {
+  // A long thread's real branch: goal A cleared ({ version: 2, goal: null }), goal B met and cleared, then later
+  // text-less v2 records for A again. Restore used to throw on the null record, which left A live in memory.
+  const B = "00000000-0000-0000-0000-000000000002";
+  const record = (id, goal) => ({ id, type: "custom", customType: "shepherd.goal", data: { version: 2, goal } });
+  const entries = [
+    record("a", { id: ID, revision: 1, text: "Second goal", state: "working", elapsedSeconds: 0, tokensUsed: 0 }),
+    record("b", { id: ID, revision: 7, state: "working", elapsedSeconds: 900, tokensUsed: 5000 }),
+    record("c", null),
+    record("d", { id: B, revision: 1, text: "Other goal", state: "working", elapsedSeconds: 0, tokensUsed: 0 }),
+    record("e", { id: B, revision: 2, state: "met", elapsedSeconds: 40, tokensUsed: 700, summary: "done" }),
+    record("f", null),
+    record("g", { id: ID, revision: 8, state: "paused", elapsedSeconds: 11425.5, tokensUsed: 101734250 }),
+    record("h", { id: ID, revision: 9, state: "working", elapsedSeconds: 11425.5, tokensUsed: 101734250 }),
+  ];
+  const f = fixture({ entries });
+  assert.equal(f.goal.id, ID); assert.equal(f.goal.text, "Second goal"); assert.equal(f.goal.state, "paused");
+  assert.equal(f.goal.elapsedSeconds, 11425.5); assert.equal(f.goal.tokensUsed, 101734250);
+  await f.action({ action: "resume" });
+  assert.equal(f.goal.state, "working"); assert.equal(f.goal.text, "Second goal"); assert.equal(f.prompts.length, 1);
+  // A clear that is the latest record still leaves no goal.
+  assert.equal(fixture({ entries: entries.slice(0, 3) }).goal, null);
+});
