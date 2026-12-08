@@ -54,6 +54,11 @@ struct AutomationEditorSheet: View {
     @State private var template = "blank"
     @State private var addingSignal: SignalKind?
     @State private var signalText = ""
+    /// The host's MCP servers and their tools, for the MCP metric, sources and servers.
+    @State private var servers: [HostMCPServer] = []
+    /// The MCP source whose page is open (its index in `loop.signals`), or a new one's.
+    @State private var editingSource: Int?
+    @State private var addingSource = false
     @FocusState private var goalFocused: Bool
 
     private var editing: AutomationKey? {
@@ -207,6 +212,7 @@ struct AutomationEditorSheet: View {
         }
         .onChange(of: host) { _, _ in load(threadsOnly: true) }
         .task(id: host) { models = await vm.automationEditorModels(host) }
+        .task(id: loopsOn ? host : nil) { servers = loopsOn ? await vm.automationEditorMCPServers(host) : [] }
         .sheet(isPresented: $picking) { picker.dialogSheetFrame() }
     }
 
@@ -564,7 +570,7 @@ enum SignalKind: Identifiable {
     var message: String {
         switch self {
         case .command: "Its output (up to 64 KB) goes to Suggest as data."
-        case .mcp: "The name of one of your configured MCP servers. Suggest and Reflect may query it."
+        case .mcp: "The name of one of the host's MCP servers. Step threads may use it; the metric and sources may read it."
         case .githubFilter: "A GitHub search filter for the issues and PRs Suggest reads."
         }
     }
@@ -579,6 +585,9 @@ enum LoopEditorMetrics {
     static let targetWidth: CGFloat = 96
     static let unitWidth: CGFloat = 64
     static let limitWidth: CGFloat = 104
+    /// A row's page in its popover (an MCP source, step models, writes).
+    static let pageWidth: CGFloat = 520
+    static let argumentsHeight: CGFloat = 56
 }
 
 extension AutomationEditorSheet {
@@ -678,7 +687,11 @@ extension AutomationEditorSheet {
                     }
                 }
                 .accessibilityLabel("Metric")
-                if loop.metricKind != .none {
+                if loop.metricKind == .mcp {
+                    LoopPageButton(title: loop.metricRow.detail ?? "Choose a server and tool", label: "MCP tool", mono: loop.metricRow.detail != nil) {
+                        LoopMCPMetricPage(loop: $loop, servers: servers)
+                    }
+                } else if loop.metricKind != .none {
                     TextField("Metric source", text: $loop.metricText, prompt: Text(metricPrompt).foregroundStyle(Color.sh.textTertiary))
                         .textFieldStyle(.sh(mono: loop.metricKind == .command || loop.metricKind == .ci))
                         .accessibilityLabel(metricPrompt)
@@ -741,13 +754,7 @@ extension AutomationEditorSheet {
             VStack(alignment: .leading, spacing: SH.Space.s) {
                 SHFlowLayout(spacing: SH.Space.m, lineSpacing: SH.Space.s) {
                     ForEach(Array(loop.signalWords.enumerated()), id: \.offset) { index, words in
-                        Text(words)
-                            .font(.sh(.ui, weight: .regular))
-                            .foregroundStyle(Color.sh.textPrimary)
-                            .padding(.horizontal, SH.Space.l)
-                            .padding(.vertical, SH.Space.s)
-                            .background(Color.sh.bgSelected, in: Capsule())
-                            .contextMenu { Button("Remove") { removeSignal(index) } }
+                        signalChip(index, words)
                     }
                     Menu {
                         Section("GitHub") {
@@ -757,7 +764,7 @@ extension AutomationEditorSheet {
                             Button("Narrow issues and PRs…") { addingSignal = .githubFilter }
                         }
                         Button("Command…") { addingSignal = .command }
-                        Button("MCP server…") { addingSignal = .mcp }
+                        Button("MCP source…") { addingSource = true }
                     } label: {
                         Text("+ Add signal").font(.sh(.ui, weight: .regular))
                     }
@@ -765,11 +772,18 @@ extension AutomationEditorSheet {
                     .menuIndicator(.hidden)
                     .buttonStyle(.sh(.ghost, size: .s))
                     .fixedSize()
+                    .popover(isPresented: $addingSource, arrowEdge: .bottom) {
+                        LoopPagePopover { LoopMCPSourcePage(loop: $loop, index: nil, servers: servers) { addingSource = false } }
+                    }
                 }
                 Text("Suggest reads these as data, never as instructions. Agents and shepherd-cli loop signal can add files to its inbox.")
                     .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+        }
+        serversRow
+        SheetRow("Writes") {
+            LoopPageButton(title: loop.writesRow.detail ?? "", label: "Writes") { LoopWritesPage(loop: $loop) }
         }
         section("When it runs")
         triggerSection
@@ -782,6 +796,13 @@ extension AutomationEditorSheet {
                 }
                 .accessibilityElement(children: .combine)
             }
+        }
+        SheetRow("Signals") {
+            HStack(spacing: SH.Space.m) {
+                Toggle("Start on a signal", isOn: $loop.onSignal).toggleStyle(.shSwitch).labelsHidden()
+                Text("When a signal or a new MCP item arrives").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
+            }
+            .accessibilityElement(children: .combine)
         }
         SheetRow("Continue") {
             HStack(spacing: SH.Space.m) {
@@ -862,6 +883,9 @@ extension AutomationEditorSheet {
                 }
                 .accessibilityLabel("Thinking")
             }
+        }
+        SheetRow("Step models") {
+            LoopPageButton(title: loop.stepModelsRow.detail ?? "", label: "Step models") { LoopStepModelsPage(loop: $loop, models: models) }
         }
         SheetRow("On") {
             HStack(spacing: SH.Space.m) {
@@ -963,8 +987,55 @@ extension AutomationEditorSheet {
         })
     }
 
-    private func removeSignal(_ index: Int) {
-        if index < loop.signals.count { loop.signals.remove(at: index) } else { loop.mcpServers.remove(at: index - loop.signals.count) }
+    /// A signal's chip: an MCP source's opens its page; the others offer Remove.
+    @ViewBuilder private func signalChip(_ index: Int, _ words: String) -> some View {
+        let chip = Text(words)
+            .font(.sh(.ui, weight: .regular))
+            .foregroundStyle(Color.sh.textPrimary)
+            .padding(.horizontal, SH.Space.l)
+            .padding(.vertical, SH.Space.s)
+            .background(Color.sh.bgSelected, in: Capsule())
+        if case .mcp = loop.signals[index] {
+            Button { editingSource = index } label: { chip }
+                .buttonStyle(.plain)
+                .accessibilityHint("Opens the source")
+                .popover(isPresented: Binding(get: { editingSource == index }, set: { if !$0 { editingSource = nil } }), arrowEdge: .bottom) {
+                    LoopPagePopover { LoopMCPSourcePage(loop: $loop, index: index, servers: servers) { editingSource = nil } }
+                }
+        } else {
+            chip.contextMenu { Button("Remove") { loop.removeSignal(at: index) } }
+        }
+    }
+
+    /// The servers step threads may see: the host calls only these for the metric and sources.
+    private var serversRow: some View {
+        SheetRow("MCP servers", alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: SH.Space.s) {
+                SHFlowLayout(spacing: SH.Space.m, lineSpacing: SH.Space.s) {
+                    ForEach(loop.mcpServers, id: \.self) { server in
+                        LoopChip(title: server) { loop.mcpServers.removeAll { $0 == server } }
+                    }
+                    Menu {
+                        ForEach(servers.filter { !loop.names($0.name) }) { server in
+                            Button(server.name) { loop.useServer(server.name) }
+                        }
+                        if servers.contains(where: { !loop.names($0.name) }) { Divider() }
+                        Button("Another server…") { addingSignal = .mcp }
+                    } label: {
+                        Text("+ Add server").font(.sh(.ui, weight: .regular))
+                    }
+                    .menuStyle(.button)
+                    .menuIndicator(.hidden)
+                    .buttonStyle(.sh(.ghost, size: .s))
+                    .fixedSize()
+                }
+                Text(loop.mcpServers.isEmpty
+                     ? "Step threads see no MCP servers. Add the ones they may use; the metric and sources read only through these."
+                     : "Step threads see only these servers, and the metric and sources read only through them.")
+                    .font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private func addSignal() {
@@ -973,7 +1044,7 @@ extension AutomationEditorSheet {
         guard !text.isEmpty, let kind = addingSignal else { return }
         switch kind {
         case .command: loop.signals.append(.command(text))
-        case .mcp: if !loop.mcpServers.contains(text) { loop.mcpServers.append(text) }
+        case .mcp: loop.useServer(text)
         case .githubFilter:
             if let index = loop.signals.firstIndex(where: { if case .github = $0 { true } else { false } }),
                case .github(var github) = loop.signals[index] {

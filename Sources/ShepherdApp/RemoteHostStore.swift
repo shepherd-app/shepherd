@@ -968,6 +968,15 @@ final class RemoteHostStore {
         return try await client.listModels()
     }
 
+    /// The host's MCP servers as its Settings ▸ MCP lists them (`hostInventory.v1`).
+    func mcpServers(hostID: UUID) async throws -> [HostMCPServer] {
+        guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
+            throw RemoteHostClientError.disconnected
+        }
+        guard case .mcp(let inventory) = try await client.hostInventory(.mcp) else { return [] }
+        return inventory.servers
+    }
+
     /// Issues & PRs through the background host on this Mac, which knows its threads' folders.
     func localForge(_ request: RemoteForgeRequest) async -> Result<RemoteForgeResult, ForgeError> {
         guard let client = localHost?.client else { return .failure(ForgeError(.unreachable, "Shepherd's background service isn't running.")) }

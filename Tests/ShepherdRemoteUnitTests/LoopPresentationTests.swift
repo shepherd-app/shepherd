@@ -90,24 +90,191 @@ struct LoopPresentationTests {
         #expect(try form.spec() == nil, "a Run loop has no definition")
     }
 
-    /// What the editor doesn't edit yet (an MCP metric and source, starting on signals, step models,
-    /// the write policy) survives an edit of the rest, and reads in words.
-    @Test func theFormKeepsAnMCPLoopsSettingsItDoesntEdit() throws {
+    /// A loop with every setting away from its default: an MCP metric and source beside GitHub and
+    /// command signals, scoped servers, starting on signals, step models, the write policy, notes.
+    static var everything: LoopSpec {
         let call = LoopMCPCall(server: "tracker", tool: "count_issues", arguments: #"{"state":"open"}"#)
-        let spec = LoopSpec(goal: "No open bugs", metric: LoopMetricSpec(source: .mcp(call, path: "total"), unit: "bugs", better: .lower, target: 0),
-                            signals: [.mcp(LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages"), items: "messages", id: "ts"))],
-                            mcpServers: ["tracker", "team-chat"], onSignal: true,
-                            stepModels: LoopStepModels(suggest: LoopStepModel(model: "anthropic/claude-haiku-4-5", thinking: .low)),
-                            writes: LoopWritePolicy(tools: ["team-chat/post_*"]))
-        var form = LoopSpecForm(spec)
-        #expect(form.metricKind == .mcp && form.metricText == "tracker count_issues · total")
-        #expect(!LoopSpecForm.MetricKind.allCases.contains(.mcp), "not offered until the editor can fill one in")
-        #expect(form.signalWords.first == "MCP: team-chat search_messages")
-        #expect(LoopWords.source(try #require(spec.metric).source) == "tracker count_issues")
-        form.goal = "No open bugs, ever"
-        var edited = spec
-        edited.goal = "No open bugs, ever"
-        #expect(try form.spec() == edited)
+        let source = LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages", arguments: #"{"after":"{{since}}"}"#),
+                                   items: "messages", id: "ts", intervalSeconds: 120)
+        return LoopSpec(goal: "No open bugs", metric: LoopMetricSpec(source: .mcp(call, path: "total"), unit: "bugs", better: .lower, target: 0,
+                                                                   intervalSeconds: 900, slipPercent: 10),
+                        signals: [.github(LoopGitHubSignals(issues: true, pullRequests: false, ciFailures: false, alerts: false, filter: "label:bug")),
+                                  .command("npm audit --json"), .mcp(source)],
+                        steps: LoopStepNotes(suggest: "Triage the newest first"), doneCheck: .command("swift test"), afterDone: .keepWatching,
+                        pick: .recommended, explore: .all,
+                        budget: LoopBudget(cyclesPerDay: 4, openPRs: 3, tokensPerCycle: 8_000_000, stepSeconds: 3600),
+                        placement: .auto, mcpServers: ["tracker", "team-chat"], onSlip: true, continues: true, onSignal: true,
+                        stepModels: LoopStepModels(suggest: LoopStepModel(model: "anthropic/claude-haiku-4-5", thinking: .low),
+                                                   build: LoopStepModel(thinking: .high)),
+                        writes: LoopWritePolicy(steps: [.build], tools: ["team-chat/post_*"]))
+    }
+
+    /// Every setting reads into the form and saves back as it was, and an edit of any one field
+    /// saves that field alone: the rest of the loop comes through untouched.
+    @Test func everySettingRoundTripsAndAnEditKeepsTheRest() throws {
+        let spec = Self.everything
+        #expect(try LoopSpecForm(spec).spec() == spec)
+        typealias Edit = (name: String, form: (inout LoopSpecForm) throws -> Void, spec: (inout LoopSpec) -> Void)
+        let tracker = { (tool: String, arguments: String, path: String?) in
+            LoopMetricSpec.Source.mcp(LoopMCPCall(server: "tracker", tool: tool, arguments: arguments), path: path)
+        }
+        let edits: [Edit] = [
+            ("goal", { $0.goal = "Fewer open bugs" }, { $0.goal = "Fewer open bugs" }),
+            ("metric tool", { $0.mcpMetric.tool = "search_issues" },
+             { $0.metric?.source = tracker("search_issues", #"{"state":"open"}"#, "total") }),
+            ("metric arguments", { $0.mcpMetric.arguments = #"{"state":"all"}"# },
+             { $0.metric?.source = tracker("count_issues", #"{"state":"all"}"#, "total") }),
+            ("metric path", { $0.mcpMetric.path = "" }, { $0.metric?.source = tracker("count_issues", #"{"state":"open"}"#, nil) }),
+            ("metric server", { $0.setMetricServer("bugs-db") }, {
+                $0.metric?.source = .mcp(LoopMCPCall(server: "bugs-db", tool: "count_issues", arguments: #"{"state":"open"}"#), path: "total")
+                $0.mcpServers.append("bugs-db")
+            }),
+            ("source", { form in
+                var draft = LoopMCPSourceForm(try #require(form.mcpSources.first).source)
+                draft.intervalSeconds = 600
+                draft.items = ""
+                try form.saveSource(draft, at: 2)
+            }, { if case .mcp(var source) = $0.signals[2] { source.intervalSeconds = 600; source.items = nil; $0.signals[2] = .mcp(source) } }),
+            ("new source", { form in
+                var draft = LoopMCPSourceForm()
+                draft.call.server = "ci"
+                draft.call.tool = "failed_runs"
+                try form.saveSource(draft, at: nil)
+            }, {
+                $0.signals.append(.mcp(LoopMCPSource(call: LoopMCPCall(server: "ci", tool: "failed_runs"))))
+                $0.mcpServers.append("ci")
+            }),
+            ("remove signal", { $0.removeSignal(at: 1) }, { $0.signals.remove(at: 1) }),
+            ("server", { $0.useServer("docs") }, { $0.mcpServers.append("docs") }),
+            ("on signal", { $0.onSignal = false }, { $0.onSignal = false }),
+            ("step model", { $0.setStepModel(.reflect, model: "openai/gpt-5", thinking: nil) },
+             { $0.stepModels.reflect = LoopStepModel(model: "openai/gpt-5") }),
+            ("step model cleared", { $0.setStepModel(.suggest, model: nil, thinking: nil) }, { $0.stepModels.suggest = nil }),
+            ("write step", { $0.setWrites(true, in: .reflect) }, { $0.writes.steps = [.build, .reflect] }),
+            ("write tool", { try $0.addWriteTool("tracker/close_issue") }, { $0.writes.tools.append("tracker/close_issue") }),
+            ("pick", { $0.pick = .ask }, { $0.pick = .ask }),
+            ("explore", { $0.explore = .top }, { $0.explore = .top }),
+            ("budget", { $0.budget.openPRs = 1 }, { $0.budget.openPRs = 1 }),
+            ("placement", { $0.placement = .thisMac }, { $0.placement = .thisMac }),
+            ("continues", { $0.continues = false }, { $0.continues = false }),
+            ("slip", { $0.onSlip = false }, { $0.onSlip = false }),
+            ("done", { $0.doneCommand = "make test" }, { $0.doneCheck = .command("make test") }),
+            ("target", { $0.target = "2" }, { $0.metric?.target = 2 }),
+        ]
+        for edit in edits {
+            var form = LoopSpecForm(spec)
+            try edit.form(&form)
+            var expected = spec
+            edit.spec(&expected)
+            #expect(try form.spec() == expected, "editing the \(edit.name)")
+        }
+    }
+
+    /// The editor offers an MCP tool's metric; its server joins the loop's servers, which steps then see.
+    @Test func anMCPMetricIsOfferedAndNamesItsServer() throws {
+        #expect(LoopSpecForm.MetricKind.allCases.contains(.mcp))
+        var form = LoopSpecForm()
+        form.kind = .goal
+        form.goal = "No open bugs"
+        form.setMetricKind(.mcp)
+        form.target = "0"
+        #expect(form.error == "Name the MCP server to call.")
+        form.setMetricServer("tracker")
+        form.mcpMetric.tool = "count_issues"
+        form.mcpMetric.path = " total "
+        let metric = try #require(try form.spec()?.metric)
+        #expect(metric.source == .mcp(LoopMCPCall(server: "tracker", tool: "count_issues"), path: "total"))
+        #expect(form.mcpServers == ["tracker"])
+        #expect(form.metricRow == LoopEditorRow("Metric", detail: "tracker count_issues · total", value: "MCP tool"))
+        form.mcpServers = []
+        #expect(form.error == "Add tracker to the loop's MCP servers to read it.", "the host calls only servers the loop names")
+        form.mcpMetric.arguments = "[1]"
+        form.useServer("tracker")
+        #expect(form.error == "The count_issues arguments must be a JSON object.")
+    }
+
+    /// A source polls once a minute at the most and names each item by a field; its page says so
+    /// before it saves, and the loop refuses one that slipped through.
+    @Test func aSourceRefusesAFastPollAndANamelessItem() throws {
+        var draft = LoopMCPSourceForm()
+        draft.call.server = "team-chat"
+        draft.call.tool = "search_messages"
+        #expect(draft.intervalSeconds == 300 && draft.id == "id" && draft.call.arguments == "{}")
+        #expect(draft.error == nil)
+        draft.intervalSeconds = 30
+        #expect(draft.error == "Poll team-chat at most once a minute.")
+        var form = LoopSpecForm(Self.everything)
+        #expect(throws: LoopFormError("Poll team-chat at most once a minute.")) { try form.saveSource(draft, at: nil) }
+        #expect(form.signals == Self.everything.signals, "a refused source changes nothing")
+        draft.intervalSeconds = 60
+        draft.id = " "
+        #expect(draft.error == "Name the field that identifies each search_messages item.")
+        draft.id = "ts"
+        draft.call.arguments = #"{"after": "{{since}}"#
+        #expect(draft.error == "The search_messages arguments must be a JSON object.")
+        // One saved elsewhere at 30 seconds can't be saved again as it is.
+        var spec = Self.everything
+        spec.signals[2] = .mcp(LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages"), intervalSeconds: 30))
+        #expect(LoopSpecForm(spec).error == "Poll team-chat at most once a minute.")
+    }
+
+    /// Writes come after Pick: Build and Reflect can be given them, Suggest and Solutions can't (one
+    /// written elsewhere can be taken away), and a write tool is named server/tool.
+    @Test func writesStayAfterPick() throws {
+        var form = LoopSpecForm(Self.everything)
+        form.setWrites(true, in: .suggest)
+        form.setWrites(true, in: .solutions)
+        #expect(form.writes.steps == [.build])
+        form.setWrites(true, in: .reflect)
+        #expect(form.writes.steps == [.build, .reflect])
+        #expect(!LoopSpecForm.canAllowWrites(.suggest) && !LoopSpecForm.canAllowWrites(.solutions))
+        var spec = Self.everything
+        spec.writes.steps = [.suggest, .build]
+        form = LoopSpecForm(spec)
+        #expect(form.writes(in: .suggest))
+        form.setWrites(false, in: .suggest)
+        #expect(try form.spec()?.writes.steps == [.build])
+        #expect(throws: LoopFormError("Name each write tool as server/tool (\"chat/post_reply\", \"tracker/update_*\").")) {
+            try form.addWriteTool("post_reply")
+        }
+        #expect(form.writes.tools == ["team-chat/post_*"])
+        #expect(form.writesRow == LoopEditorRow("Writes", detail: "In Build · team-chat/post_*"))
+        form.writes = LoopWritePolicy()
+        #expect(form.writesRow.detail == "In Build and Reflect · any tool not marked read-only")
+    }
+
+    /// The summary rows read as LoopEditorPhone draws them.
+    @Test func theSummaryRowsReadAsTheBoardDoes() {
+        var form = LoopSpecForm()
+        form.kind = .goal
+        form.apply(LoopTemplate.builtIns.first { $0.id == "performance" }!)
+        form.metricText = "scripts/bench-checkout.sh"
+        form.target = "300"
+        form.intervalSeconds = 3600
+        #expect(form.metricRow == LoopEditorRow("Metric", detail: "scripts/bench-checkout.sh", value: "Command"))
+        #expect(form.targetRow == LoopEditorRow("Target", detail: "Lower is better · read hourly", value: "300 ms"))
+        #expect(form.doneRow == LoopEditorRow("Done when", detail: "Then keep watching", value: "Meets target"))
+        let weekdays = AutomationTrigger.schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;BYHOUR=9;BYMINUTE=0"))
+        form.onSlip = true
+        form.onSignal = false
+        form.continues = false
+        #expect(form.triggersRow(weekdays) == LoopEditorRow("Triggers", detail: "Weekdays at 09:00, and on a slip", value: "2"))
+        #expect(form.pickRow == LoopEditorRow("Pick", detail: "Explore the top suggestion", value: "Ask me"))
+        #expect(form.limitsRow(maxConcurrent: 2).detail == "2 at once · 6 a day · 2 open PRs")
+        #expect(form.stepModelsRow == LoopEditorRow("Step models", detail: "Each step uses the loop's model"))
+        form.setStepModel(.suggest, model: "anthropic/claude-haiku-4-5", thinking: .low)
+        #expect(form.stepModelsRow == LoopEditorRow("Step models", detail: "Suggest: claude-haiku-4-5 · low", value: "1"))
+        #expect(form.serversRow.detail == "Steps use no MCP servers")
+    }
+
+    /// A source on the loop's page: when it polled and polls next, what it has seen, why it fails.
+    @Test func aSourcesStatusReadsInWords() {
+        let now = Self.now.timeIntervalSince1970
+        let fine = LoopSourceStatus(server: "team-chat", tool: "search_messages", lastPolledAt: now - 240, nextPollAt: now + 60, seen: 128)
+        #expect(LoopWords.sourceStatus(fine, now: Self.now) == ("team-chat search_messages", "Polled 4m ago · next in 1m · 128 seen", false))
+        let failing = LoopSourceStatus(server: "tracker", tool: "search_issues", nextPollAt: now + 300, failures: 2, problem: "tracker isn't signed in")
+        #expect(LoopWords.sourceStatus(failing, now: Self.now)
+                == ("tracker search_issues", "Not polled yet · next in 5m · 0 seen · 2 failed polls in a row · tracker isn't signed in", true))
     }
 
     @Test func aBuiltInFillsTheFormAndLeavesWhatItAsksFor() {
