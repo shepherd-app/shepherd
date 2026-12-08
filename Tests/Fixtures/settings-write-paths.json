@@ -273,6 +273,18 @@
         "followed": "yes",
         "hostProcess.afterNotice": "true",
         "hostProcess.before": "false",
+        "hostReply.loopsEnabled": "true",
+        "stored": "true",
+        "storedKeysChanged": "shepherd.experiments.loops",
+        "write": "true"
+      },
+      "step": "direct.shepherd.experiments.loops"
+    },
+    {
+      "fields": {
+        "followed": "yes",
+        "hostProcess.afterNotice": "true",
+        "hostProcess.before": "false",
         "hostReply.projectsEnabled": "true",
         "stored": "true",
         "storedKeysChanged": "shepherd.experiments.projects",
@@ -682,7 +694,7 @@
       "fields": {
         "followed": "yes",
         "hostProcess.afterNotice": "Menlo",
-        "hostProcess.before": "sentinel-58",
+        "hostProcess.before": "sentinel-59",
         "stored": "\"Menlo\"",
         "storedKeysChanged": "shepherd.terminal.fontFamily",
         "write": "Menlo"
@@ -1437,12 +1449,25 @@
     },
     {
       "fields": {
-        "capability": "hostSettings.v2",
+        "capability": "experiments.loops.v1",
         "reply.id": "52",
+        "reply.settings.loopsEnabled": "true",
+        "reply.type": "\"hostSettings\"",
+        "request.body": "{\"change\":{\"_0\":{\"loopsEnabled\":{\"_0\":true}}}}",
+        "request.id": "52",
+        "request.type": "\"hostSettings\"",
+        "stored.shepherd.experiments.loops": "true"
+      },
+      "step": "wire.loopsEnabled"
+    },
+    {
+      "fields": {
+        "capability": "hostSettings.v2",
+        "reply.id": "53",
         "reply.settings.subagentDefaults": "{\"concurrency\":8,\"context\":\"fork\",\"model\":\"acme/child\",\"thinking\":\"high\"}",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"subagentDefaults\":{\"_0\":{\"concurrency\":8,\"context\":\"fork\",\"model\":\"acme/child\",\"thinking\":\"high\"}}}}}",
-        "request.id": "52",
+        "request.id": "53",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.children.concurrency": "8",
         "stored.shepherd.pi.children.context": "\"fork\"",
@@ -1454,11 +1479,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "53",
+        "reply.id": "54",
         "reply.settings.subagentDefaults": "{\"concurrency\":16,\"context\":\"fresh\"}",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"subagentDefaults\":{\"_0\":{\"concurrency\":99,\"context\":\"fresh\"}}}}}",
-        "request.id": "53",
+        "request.id": "54",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.children.concurrency": "16",
         "stored.shepherd.pi.children.context": "\"fresh\"",
@@ -1470,11 +1495,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "54",
+        "reply.id": "55",
         "reply.settings.worktreeDeleteAction": "\"keepWorktree\"",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"worktreeDeleteAction\":{\"_0\":\"keepWorktree\"}}}}",
-        "request.id": "54",
+        "request.id": "55",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.worktree.deleteAction": "\"keepWorktree\""
       },
@@ -1483,11 +1508,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "55",
+        "reply.id": "56",
         "reply.settings.skillsInSlashMenu": "false",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"skillsInSlashMenu\":{\"_0\":false}}}}",
-        "request.id": "55",
+        "request.id": "56",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.skills.slashMenu": "false"
       },
@@ -1496,11 +1521,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "56",
+        "reply.id": "57",
         "reply.settings.mcpProjectConfig": "true",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"mcpProjectConfig\":{\"_0\":true}}}}",
-        "request.id": "56",
+        "request.id": "57",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.mcp.projectConfig": "true"
       },
@@ -1509,11 +1534,11 @@
     {
       "fields": {
         "capability": "hostSettings.v2",
-        "reply.id": "57",
+        "reply.id": "58",
         "reply.settings.hiddenSlashCommands": "[\"fix-tests\"]",
         "reply.type": "\"hostSettings\"",
         "request.body": "{\"change\":{\"_0\":{\"slashCommand\":{\"name\":\"fix-tests\",\"on\":false}}}}",
-        "request.id": "57",
+        "request.id": "58",
         "request.type": "\"hostSettings\"",
         "stored.shepherd.pi.slashCommands.hidden": "[\"fix-tests\"]"
       },
@@ -1523,11 +1548,11 @@
       "fields": {
         "capability": "hostSettings.v2",
         "reply.code": "\"settings_failed\"",
-        "reply.id": "58",
+        "reply.id": "59",
         "reply.message": "\"Not a slash command.\"",
         "reply.type": "\"error\"",
         "request.body": "{\"change\":{\"_0\":{\"slashCommand\":{\"name\":\"\",\"on\":false}}}}",
-        "request.id": "58",
+        "request.id": "59",
         "request.type": "\"hostSettings\""
       },
       "step": "wire.slashCommand.refused"
@@ -1791,6 +1816,7 @@
         "shepherd.experiments.computerUse": "{\"a\":\"followed\",\"aHostReplyFields\":[\"computerUseEnabled\"],\"b\":[\"computerUseEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"computerUseEnabled\"]}",
         "shepherd.experiments.designTool": "{\"a\":\"followed\",\"aHostReplyFields\":[\"designToolEnabled\"],\"b\":[\"designToolEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"designToolEnabled\"]}",
         "shepherd.experiments.goals": "{\"a\":\"followed\",\"aHostReplyFields\":[\"goalsEnabled\"],\"b\":[\"goalsEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"goalsEnabled\"]}",
+        "shepherd.experiments.loops": "{\"a\":\"followed\",\"aHostReplyFields\":[\"loopsEnabled\"],\"b\":[\"loopsEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"loopsEnabled\"]}",
         "shepherd.experiments.projects": "{\"a\":\"followed\",\"aHostReplyFields\":[\"projectsEnabled\"],\"b\":[\"projectsEnabled\"],\"c\":[],\"deviceOnly\":\"no\",\"hostSettingsFields\":[\"projectsEnabled\"]}",
         "shepherd.experiments.screenCapture": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
         "shepherd.files.editor": "{\"a\":\"followed\",\"aHostReplyFields\":[],\"b\":[],\"c\":[],\"deviceOnly\":\"yes\",\"hostSettingsFields\":[]}",
