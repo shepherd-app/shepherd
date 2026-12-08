@@ -62,7 +62,8 @@
         "{\"id\":42,\"result\":{\"boards\":[{\"count\":2,\"path\":\"B.dc.html\",\"report\":{\"bytes\":10,\"created\":false,\"missingImports\":[],\"offSystem\":[],\"roots\":1,\"snapped\":[]}}],\"checkpoint\":{\"boards\":4,\"bytes\":5,\"createdAt\":1,\"name\":\"before extract\",\"revision\":9},\"importTag\":\"<dc-import name=\\\"Card\\\" hint-size=\\\"320px,120px\\\" label=\\\"Pay now\\\"></dc-import>\",\"piece\":\"Card.dc.html\",\"pieceReport\":{\"bytes\":800,\"created\":true,\"missingImports\":[],\"offSystem\":[],\"roots\":1,\"snapped\":[]},\"pruned\":[\"old\"],\"result\":{\"boardCount\":5,\"changed\":true,\"revision\":10,\"title\":\"Checkout funnel\",\"warnings\":[]},\"skipped\":[{\"path\":\"flows/C.dc.html\",\"why\":\"it is in another folder\"}],\"sourceReport\":{\"bytes\":900,\"created\":false,\"delta\":-100,\"missingImports\":[],\"offSystem\":[],\"roots\":1,\"snapped\":[]},\"warnings\":[\"the piece still reads {{ step.name }}\"]},\"type\":\"designExtracted\"}\n"
       ],
       "designList": [
-        "{\"designs\":[{\"createdAt\":1,\"id\":\"d1\",\"lastActiveAt\":1,\"name\":\"Checkout\",\"spaceID\":\"standalone-design\"}],\"id\":80,\"type\":\"designList\"}\n"
+        "{\"designs\":[{\"createdAt\":1,\"id\":\"d1\",\"lastActiveAt\":1,\"name\":\"Checkout\",\"spaceID\":\"standalone-design\"}],\"id\":80,\"type\":\"designList\"}\n",
+        "{\"designs\":[],\"id\":81,\"notes\":[\"Mac mini runs an older Shepherd, so its designs aren't shared with this Mac. Update Shepherd on Mac mini.\"],\"type\":\"designList\"}\n"
       ],
       "designNote": [
         "{\"id\":33,\"note\":{\"agentID\":\"a1\",\"board\":\"A.dc.html\",\"createdAt\":1000,\"element\":\"A.dc.html#2:0/1\",\"id\":\"7C9E6679-7425-40DE-944B-E07FC1F90AE7\",\"label\":\"Pay now\",\"revision\":23,\"text\":\"Implemented in #142.\",\"thread\":\"Checkout page polish\"},\"type\":\"designNote\"}\n"

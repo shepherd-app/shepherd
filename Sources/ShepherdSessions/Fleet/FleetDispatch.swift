@@ -76,6 +76,11 @@ struct FleetDispatchHost: @unchecked Sendable {
     var createThread: @Sendable (RemoteCreateAgentRequest) async -> Result<AgentID, RemoteCreateAgentError> = { _ in
         .failure(RemoteCreateAgentError("host cannot create threads"))
     }
+    /// Sends a thread just started its first message with design pieces (`DesignReference.string`), resolved against this Mac's designs, once
+    /// its pi serves, as a person's send with them is. Throws why they didn't go.
+    var sendDesignReferences: @Sendable (AgentID, String, [String]) async throws -> Void = { _, _, _ in
+        throw RemoteCreateAgentError("This Mac can't send design pieces to its threads.")
+    }
     /// Stops a thread's turn, as Stop does (server queue).
     var stopThread: @Sendable (AgentID) -> Void = { _ in }
     var terminateThread: @Sendable (AgentID) -> Void = { _ in }
@@ -792,9 +797,12 @@ final class FleetDispatch: @unchecked Sendable {
             // A Mac that hasn't said what it holds isn't known to have the repo; one that says so with no keys
             // (an older build) has none this dispatch can name.
             let hasRepo: Bool? = readiness.map { $0.repoKeys.contains(record.repoKey) }
+            // Design pieces go only to a Mac that holds the fleet's designs (`fleet.designs.v2`): an older one isn't ready for them.
+            let designs = !record.designReferences.isEmpty && peer.connected
+                && capabilities(of: peer.hostID)?.contains(RemoteProtocol.fleetDesignsCapability) != true ? [FleetPlacement.Lack.sharedDesigns] : []
             macs.append(FleetPlacement.Mac(
                 hostID: peer.hostID, name: peer.name, isLocal: false, connected: peer.connected, hasRepo: hasRepo,
-                lacks: (readiness?.lacks ?? []) + (state?.check?.lacks ?? []), sample: state?.sample, sampleAge: state?.sampleAge,
+                lacks: (readiness?.lacks ?? []) + (state?.check?.lacks ?? []) + designs, sample: state?.sample, sampleAge: state?.sampleAge,
                 weight: weight(peer.hostID), inFlight: inFlight(peer.hostID)))
         }
         return macs
@@ -864,7 +872,7 @@ final class FleetDispatch: @unchecked Sendable {
             model: record.model, thinking: record.thinking,
             from: FleetDispatchSender(hostID: hostID, hostName: hostName(), agentID: record.parentAgentID, agentTitle: record.parentTitle, depth: record.parentDepth),
             snapshot: snapshots[id]?.header, repo: repo, start: record.start, move: record.kind == .move ? handoff(for: record) : nil,
-            comparisonBranch: record.comparisonBranch)
+            comparisonBranch: record.comparisonBranch, designReferences: record.designReferences)
         let finish: @Sendable (Result<FleetDispatchRecord, Error>) -> Void = { [weak self] result in
             self?.queue.async { self?.created(id, result, completion: completion) }
         }

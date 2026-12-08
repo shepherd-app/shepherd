@@ -107,8 +107,6 @@ public final class SessionServer: @unchecked Sendable {
     var activeDesignRequests: [Int: DesignID] = [:]
     private var nextDesignRequest = 0
     let referencePictureReader = ReferencePictureReader()
-    /// Which Mac of the fleet holds each design last listed for an agent here (`fleet.designs.v1`).
-    let fleetDesignDirectory = FleetDesignDirectory()
 
     // Server queue owns admission; a cancelled read keeps its slot until its syscall exits.
     private var activeDirectoryReads = 0
@@ -853,6 +851,8 @@ public final class SessionServer: @unchecked Sendable {
         let token: UUID
     }
     private var pendingDesignDeletions: [DesignID: PendingDesignDeletion] = [:]
+    /// Server queue: a design deleted here whose Undo is still open.
+    func isDeletingDesign(_ id: DesignID) -> Bool { pendingDesignDeletions[id] != nil }
     /// Git sharing (SessionServer+DesignGit): git runs here, never on the server's queue.
     let designGitQueue = DispatchQueue(label: "shepherd.designs.git", qos: .userInitiated)
     /// Each design's pull that needs a merge, while it is handled. Server queue; never persisted
@@ -1329,7 +1329,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Set before a client connects.
     var advertisedCapabilities = RemoteProtocol.capabilities
     /// The host's Design tool experiment is on: it serves `designs.v1`. Server queue.
-    private(set) var designsServed = false
+    private var designsServed = false
     /// Browser tunnels: the limits and the count across every client.
     private let tunnelHost = BrowserTunnelHost()
     /// The host carries Browser tunnels for remote clients now (`browser.tunnel.v1`). Server queue.
@@ -1843,11 +1843,6 @@ public final class SessionServer: @unchecked Sendable {
                 service.onHostUpdate = { [weak self] request, peer, alive, reply in
                     self?.serveHostUpdate(request, requester: .peer(peer), alive: alive, reply: reply)
                 }
-                // A Mac of the fleet reads this one's designs for its agent, over the connection this host opened to it.
-                service.onFleetDesign = { [weak self] id, request, peer, reply in
-                    guard let self else { return reply(.error(id: id, code: "unsupported", message: "This Mac is stopping.")) }
-                    self.serveFleetDesign(id: id, request, from: peer, reply: reply)
-                }
                 service.localHostUpdate = { [weak self] request in
                     guard let self else { return nil }
                     return await withCheckedContinuation { continuation in
@@ -1991,6 +1986,8 @@ public final class SessionServer: @unchecked Sendable {
         let spaces = FleetSpacesSource(host: host, directory: directory)
         fleetSpacesSource = spaces
         sync.add(spaces)
+        // Designs and design systems: the same on every Mac of the fleet (`fleet.designs.v2`), unless this host stands in for an older one.
+        if advertisedCapabilities.contains(RemoteProtocol.fleetDesignsCapability) { sync.add(fleetDesignsSource()) }
         sync.beforeScan = { [weak self] in self?.refreshRepoKeys() }
         refreshRepoKeys()
     }
@@ -2017,6 +2014,10 @@ public final class SessionServer: @unchecked Sendable {
                         self.hopToMain { handler(request) { continuation.resume(returning: $0) } }
                     } ?? continuation.resume(returning: .failure(RemoteCreateAgentError("host is shutting down")))
                 }
+            },
+            sendDesignReferences: { [weak self] agentID, text, references in
+                guard let self else { throw RemoteCreateAgentError("host is shutting down") }
+                try await self.sendFleetDesignReferences(references, text: text, to: agentID)
             },
             stopThread: { [weak self] agentID in self?.rpcThread(forAgent: agentID)?.stop { _ in } },
             terminateThread: { [weak self] agentID in self?.terminateFleetThread(agentID) },
@@ -4191,17 +4192,6 @@ public final class SessionServer: @unchecked Sendable {
             remoteAutomation(id: id, automationID: automationID, request: request, client: client)
         case .design(let id, let request):
             remoteDesign(id: id, request: request, client: client)
-        case .fleetDesign(let id, let request):
-            // Members only (`MessageSpec`): another Mac of the fleet reads this one's designs for its agent.
-            guard let peer = client.fleetPeerID else { return }
-            let connection = ChangesUnchecked(value: client)
-            serveFleetDesign(id: id, request, from: peer) { [weak self] reply in
-                self?.queue.async {
-                    let client = connection.value
-                    guard let self, self.clients[client.fd] === client else { return }
-                    self.send(reply, to: client)
-                }
-            }
         case .forge(let id, let request):
             remoteForge(id: id, request: request, client: client)
         case .logicalProjectRuntime(let id, let request):
@@ -5586,6 +5576,7 @@ public final class SessionServer: @unchecked Sendable {
     func designSystemsDidChange() {
         hopToMain { [weak self] in self?.onDesignSystemsChanged?() }
         queue.async { [weak self] in
+            self?.fleet?.syncEngine.localChanged()
             guard let self, self.offeredCapabilities.contains(RemoteProtocol.designSystemsCapability),
                   let payload = try? NDJSON.encode(RemoteReply.designSystemsChanged) else { return }
             for client in self.clients.values where client.isRemote && client.authenticated
@@ -6553,17 +6544,9 @@ public final class SessionServer: @unchecked Sendable {
                 reply(.error(id: id, code: "not_a_thread", message: "Design tools require an interactive thread."), to: client)
                 return
             }
-            let designs = store.state.designs.filter {
+            reply(.designList(id: id, designs: store.state.designs.filter {
                 !$0.buildsSystem && (agent.designID == $0.id || (agent.designID == nil && !store.state.isDesignAgent(agent)))
-            }
-            // A design's agent lists its own design; an ordinary thread also the designs of the fleet's other Macs.
-            guard agent.designID == nil, fleet != nil else {
-                reply(.designList(id: id, designs: designs, elsewhere: nil), to: client)
-                return
-            }
-            answerOffQueue(id: id, client: client) { server in
-                .designList(id: id, designs: designs, elsewhere: await server.fleetDesignListing())
-            }
+            }, notes: agent.designID == nil ? fleetDesignNotes() : []), to: client)
         case .designCreate(let id, let agentID, let name, let systemNamespace):
             guard ordinaryDesignToolUser(id: id, agentID: agentID, client: client) != nil else { return }
             answerOffQueue(id: id, client: client) { server in
@@ -6581,13 +6564,6 @@ public final class SessionServer: @unchecked Sendable {
                 .designSystemWritten(id: id, result: try await server.createThreadDesignSystem(system, spaceID: spaceID))
             }
         case .designRead(let id, let agentID, let designID, let path):
-            if readsFleetDesign(id: id, agentID: agentID, designID: designID, .read(designID: designID, path: path), client: client, { result in
-                switch result {
-                case .design(let snapshot): return .design(id: id, snapshot: snapshot)
-                case .board(let board): return .designBoard(id: id, board: board)
-                default: throw DesignReferenceError("design_failed", "The Mac that holds the design answered with no design.")
-                }
-            }) { return }
             designRequest(id: id, agentID: agentID, designID: designID, path: path, client: client) { server, path in
                 if let path { return .designBoard(id: id, board: try await server.designBoard(designID, path: path)) }
                 var snapshot = try await server.designSnapshot(designID)
@@ -6650,14 +6626,6 @@ public final class SessionServer: @unchecked Sendable {
                 return .designComment(id: id, comment: outcome.comment)
             }
         case .designSystemRead(let id, let agentID, let designID, let namespace):
-            if readsFleetDesign(id: id, agentID: agentID, designID: designID, namespace.map { .system(namespace: $0) } ?? .systems(designID: designID),
-                                client: client, { result in
-                switch result {
-                case .system(let system): return .designSystem(id: id, system: system)
-                case .systems(let listing): return .designSystems(id: id, listing: listing)
-                default: throw DesignReferenceError("design_failed", "The Mac that holds the design answered with no design systems.")
-                }
-            }) { return }
             designRequest(id: id, agentID: agentID, designID: designID, path: nil, client: client) { server, _ in
                 if let namespace { return .designSystem(id: id, system: try await server.designSystem(namespace)) }
                 return .designSystems(id: id, listing: try await server.designSystemListing(designID))
@@ -6702,12 +6670,11 @@ public final class SessionServer: @unchecked Sendable {
             return refuse(DesignReferenceError("invalid_what", "what must be one of "
                 + DesignReferenceAspect.allCases.map(\.rawValue).joined(separator: ", ") + "."))
         }
-        guard let grant = agent.designGrant(designID: reference.designID, board: reference.board?.rawValue,
-                                            element: reference.element?.description, revision: reference.revision, page: reference.page) else {
-            return refuse(reference.host == .local ? .notGranted : .remote)
+        guard reference.host == .local else { return refuse(.remote) }
+        guard agent.designGrant(designID: reference.designID, board: reference.board?.rawValue,
+                                element: reference.element?.description, revision: reference.revision, page: reference.page) != nil else {
+            return refuse(.notGranted)
         }
-        // Another Mac's design is read from the copy a send brought here from it (`fleetHost`), named by that Mac.
-        if case .remote(let mac) = reference.host, grant.fleetHost != mac { return refuse(.remote) }
         answerOffQueue(id: id, client: client) { server in
             .designReference(id: id, answer: try await DesignReferenceService(server: server).answer(reference, aspect: aspect, agent: agent))
         }
@@ -6733,9 +6700,6 @@ public final class SessionServer: @unchecked Sendable {
         guard let grant = agent.designGrant(designID: reference.designID, board: board.rawValue,
                                             element: reference.element?.description, revision: reference.revision, page: reference.page) else {
             return refuse(.notGranted)
-        }
-        guard grant.fleetHost == nil else {
-            return refuse(DesignReferenceError("remote_design", "A note goes on a design on this Mac; that design is on another Mac of the fleet."))
         }
         guard state.designs.contains(where: { $0.id == reference.designID }) else {
             return refuse(DesignReferenceError("no_such_design", "That design is no longer here."))
@@ -6824,9 +6788,7 @@ public final class SessionServer: @unchecked Sendable {
     /// a send of it would carry (the sheet's footer). Reads on the design store's queue; changes
     /// nothing in the workspace.
     public func pinDesignReference(_ reference: DesignReference) async throws -> PreparedDesignReference {
-        // A design another Mac of the fleet holds is pinned there.
-        if let mac = try await fleetDesignHolder(of: reference) { return try await pinFleetDesignReference(reference, on: mac) }
-        return try await DesignReferenceService(server: self).prepare(reference, state: state)
+        try await DesignReferenceService(server: self).prepare(reference, state: state)
     }
 
     /// Resolves each reference a send to `agentID` carries and keeps its copy (`DesignReferencePayload`);
@@ -6843,12 +6805,7 @@ public final class SessionServer: @unchecked Sendable {
         var kept: [SentDesignReference] = []
         do {
             for reference in references {
-                // A design another Mac of the fleet holds is copied there and kept here (`fleet.designs.v1`).
-                if let mac = try await fleetDesignHolder(of: reference) {
-                    kept.append(try await captureFleetDesignReference(reference, on: mac, for: agentID, at: Self.nowMilliseconds()))
-                } else {
-                    kept.append(try await service.capture(reference, for: agentID, state: state, at: Self.nowMilliseconds()))
-                }
+                kept.append(try await service.capture(reference, for: agentID, state: state, at: Self.nowMilliseconds()))
             }
         } catch {
             await designReferencePayloads.remove(agentID: agentID, payloads: kept.map(\.payload.id))
@@ -6870,7 +6827,7 @@ public final class SessionServer: @unchecked Sendable {
             let state = self.store.state
             guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
             guard !state.isDesignAgent(state.agents[index]), state.agents[index].designID == nil else { throw DesignReferenceError.notAThread }
-            for grant in grants where grant.fleetHost == nil && !state.designs.contains(where: { $0.id == grant.designID }) {
+            for grant in grants where !state.designs.contains(where: { $0.id == grant.designID }) {
                 throw DesignReferenceError("no_such_design", "That design is no longer here.")
             }
             if withholding { self.rpcThread(forAgent: agentID)?.sendingDesignPayloads.formUnion(grants.compactMap(\.payload)) }
@@ -6958,23 +6915,10 @@ public final class SessionServer: @unchecked Sendable {
     /// (`designNotesChanged`). Any thread.
     func designNotesChanged(_ designID: DesignID) {
         hopToMain { [weak self] in self?.onDesignThreadNotesChanged?(designID) }
-        queue.async { [self] in sendToLocalApps(.designNotesChanged(designID: designID)) }
-    }
-
-    /// Server queue: an ordinary thread's read of a design this Mac doesn't hold, asked of the Mac of the fleet that
-    /// holds it (`fleet.designs.v1`) and answered with `answer`'s reply. False when the design is this Mac's to answer
-    /// (or no one's), as before.
-    private func readsFleetDesign(id: Int, agentID: AgentID, designID: DesignID, _ request: FleetDesignRequest, client: ExtensionConnection,
-                                  _ answer: @escaping @Sendable (FleetDesignResult) throws -> ExtensionReply) -> Bool {
-        guard designsServed, fleet != nil, !store.state.designs.contains(where: { $0.id == designID }),
-              let agent = store.state.agents.first(where: { $0.id == agentID }), isOrdinaryDesignToolUser(agent) else { return false }
-        answerOffQueue(id: id, client: client) { server in
-            guard let mac = await server.fleetDesignHolder(designID) else {
-                throw DesignReferenceError("not_your_design", "No Mac of the fleet holds design \(designID). Use design_list to find its ID.")
-            }
-            return try answer(try await server.fleetDesignRead(request, on: mac))
+        queue.async { [self] in
+            sendToLocalApps(.designNotesChanged(designID: designID))
+            fleet?.syncEngine.localChanged()
         }
-        return true
     }
 
     private func isOrdinaryDesignToolUser(_ agent: Agent) -> Bool {
@@ -7013,10 +6957,7 @@ public final class SessionServer: @unchecked Sendable {
         let ownDesign = agent.designID == designID
         guard store.state.designs.contains(where: { $0.id == designID && (ownDesign || !$0.buildsSystem) }),
               ownDesign || (!ownerOnly && isOrdinaryDesignToolUser(agent)) else {
-            // A design another Mac of the fleet holds is read here (design_read, system_read), never changed.
-            let elsewhere = fleet != nil && !ownerOnly && !store.state.designs.contains(where: { $0.id == designID })
-            reply(.error(id: id, code: "not_your_design", message: "this agent cannot access design \(designID)"
-                + (elsewhere ? " here: a design on another Mac of the fleet is read only from this one (design_read, system_read)" : "")), to: client)
+            reply(.error(id: id, code: "not_your_design", message: "this agent cannot access design \(designID)"), to: client)
             return
         }
         guard ownDesign || designsServed else {
@@ -8167,6 +8108,10 @@ public final class SessionServer: @unchecked Sendable {
         let oldProjects = ProjectSettingsStore.directories(in: before)
         let newProjects = ProjectSettingsStore.directories(in: state)
         if before.spaces != state.spaces, fleet != nil { queue.async { [weak self] in self?.fleetSpacesChanged() } }
+        // A design made, renamed or deleted here is the fleet's at once (`FleetDesignsSource`), not at the next file event.
+        if fleet != nil, before.designs.map(FleetDesignsSource.Meta.keyed) != state.designs.map(FleetDesignsSource.Meta.keyed) {
+            queue.async { [weak self] in self?.fleet?.syncEngine.localChanged() }
+        }
         // A thread's worktree is a place a checkout of a repository may be found from (`FleetRepoFinder`).
         else if fleet != nil, Set(before.agents.compactMap(\.worktreePath)) != Set(state.agents.compactMap(\.worktreePath)) {
             queue.async { [weak self] in self?.refreshRepoCandidates() }
@@ -10267,6 +10212,8 @@ public final class SessionServer: @unchecked Sendable {
     private func commitDesignWrite(_ designID: DesignID, _ result: DesignWriteResult) throws {
         guard result.changed, let index = store.state.designs.firstIndex(where: { $0.id == designID }) else { return }
         designRevised(designID)
+        // The fleet's copy of the design follows at once (`FleetDesignsSource`), not at the next file event.
+        fleet?.syncEngine.localChanged()
         pushDesignChanged(designID, revision: result.revision, commentsRevision: nil)
         let now = Self.nowMilliseconds()
         let title = result.title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

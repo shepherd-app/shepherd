@@ -97,11 +97,14 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
     /// A thread that moves (`kind == .move`): what the receiver makes it from (`FleetMove.swift`). Only a Mac that offers
     /// `fleet.move.v1` is sent one.
     public var move: FleetMoveHandoff?
+    /// Design pieces the thread starts with (`FleetDispatchRecord.designReferences`). Only a Mac that offers `fleet.designs.v2` is sent any.
+    public var designReferences: [String]
 
     public init(dispatchID: UUID, kind: FleetDispatchRecord.Kind = .agentDispatch, task: String, title: String, repoKey: String,
                 commitSHA: String? = nil, subdir: String? = nil, branch: String? = nil, model: String? = nil, thinking: String? = nil,
                 from: FleetDispatchSender, snapshot: FleetSnapshotHeader? = nil, repo: FleetRepoSource? = nil, start: FleetThreadStart? = nil,
-                move: FleetMoveHandoff? = nil, comparisonBranch: String? = nil) {
+                move: FleetMoveHandoff? = nil, comparisonBranch: String? = nil, designReferences: [String] = []) {
+        self.designReferences = designReferences
         self.start = start
         self.move = move
         self.dispatchID = dispatchID
@@ -120,7 +123,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         self.repo = repo
     }
 
-    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch }
+    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -140,6 +143,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         repo = try c.decodeIfPresent(FleetRepoSource.self, forKey: .repo)
         start = try c.decodeIfPresent(FleetThreadStart.self, forKey: .start)
         move = try c.decodeIfPresent(FleetMoveHandoff.self, forKey: .move)
+        designReferences = try c.decodeIfPresent([String].self, forKey: .designReferences) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -160,6 +164,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         try c.encodeIfPresent(repo, forKey: .repo)
         try c.encodeIfPresent(start, forKey: .start)
         try c.encodeIfPresent(move, forKey: .move)
+        if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
     }
 }
 
@@ -182,10 +187,14 @@ public struct FleetUserThread: Codable, Hashable, Sendable {
     /// The Check items this thread is there to fix (their ids, `FleetCheckItem.id`): the Check tab shows them as being fixed while it runs, and
     /// the host looks at the Mac again when it ends. Empty for any other thread.
     public var fixes: [String]
+    /// Design pieces the thread starts with (`DesignReference.string`, `local`): sent with the task by the Mac that runs it, from its copy
+    /// of the fleet's designs (`fleet.designs.v2`).
+    public var designReferences: [String]
 
     public init(dispatchID: UUID = UUID(), spaceID: SpaceID, task: String, title: String? = nil, host: String? = nil,
-                model: String? = nil, thinking: String? = nil, start: FleetThreadStart? = nil, fixes: [String] = []) {
+                model: String? = nil, thinking: String? = nil, start: FleetThreadStart? = nil, fixes: [String] = [], designReferences: [String] = []) {
         self.fixes = fixes
+        self.designReferences = designReferences
         self.start = start
         self.dispatchID = dispatchID
         self.spaceID = spaceID
@@ -196,7 +205,7 @@ public struct FleetUserThread: Codable, Hashable, Sendable {
         self.thinking = thinking
     }
 
-    private enum CodingKeys: String, CodingKey { case dispatchID, spaceID, task, title, host, model, thinking, start, fixes }
+    private enum CodingKeys: String, CodingKey { case dispatchID, spaceID, task, title, host, model, thinking, start, fixes, designReferences }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -209,6 +218,7 @@ public struct FleetUserThread: Codable, Hashable, Sendable {
         thinking = try c.decodeIfPresent(String.self, forKey: .thinking)
         start = try c.decodeIfPresent(FleetThreadStart.self, forKey: .start)
         fixes = try c.decodeIfPresent([String].self, forKey: .fixes) ?? []
+        designReferences = try c.decodeIfPresent([String].self, forKey: .designReferences) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -222,6 +232,7 @@ public struct FleetUserThread: Codable, Hashable, Sendable {
         try c.encodeIfPresent(thinking, forKey: .thinking)
         try c.encodeIfPresent(start, forKey: .start)
         if !fixes.isEmpty { try c.encode(fixes, forKey: .fixes) }
+        if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
     }
 }
 

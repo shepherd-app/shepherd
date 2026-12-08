@@ -32,6 +32,9 @@ public enum FleetPlacement {
         case mcpCommand(String)
         /// A model provider (its id) that can't start or refuses its sign-in there (Fleet ▸ Check): a thread on one of its models isn't placed on that Mac.
         case provider(String)
+        /// A Mac on a Shepherd that doesn't hold the fleet's designs (`fleet.designs.v2`): a thread that starts with pieces of them isn't
+        /// placed there. The sender sets it from the link; no report carries it.
+        case sharedDesigns
 
         /// What a person or a thread is told it lacks.
         public var name: String {
@@ -40,6 +43,7 @@ public enum FleetPlacement {
             case .xcode: "Xcode"
             case .mcpCommand(let command): command
             case .provider(let id): "\(id) models"
+            case .sharedDesigns: "a Shepherd that shares designs"
             }
         }
     }
@@ -87,6 +91,7 @@ public enum FleetPlacement {
                 case .git: true
                 case .xcode: needsXcode
                 case .provider(let id): id == provider
+                case .sharedDesigns: true
                 case .mcpCommand: false
                 }
             }.map(\.name)

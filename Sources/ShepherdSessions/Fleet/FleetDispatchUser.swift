@@ -20,6 +20,12 @@ extension FleetDispatch {
         guard !task.isEmpty, task.utf8.count <= FleetDispatchProtocol.maxTaskBytes else {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "The task is empty or longer than \(FleetDispatchProtocol.maxTaskBytes / 1024) KiB.")))
         }
+        // Design pieces travel by name: the Mac that runs the thread sends them from its own copy of the design, as it is there then.
+        let references = thread.designReferences.compactMap(DesignReference.init(string:)).map(\.unpinned)
+        guard references.count == thread.designReferences.count, references.count <= DesignReferenceRecord.maxPerMessage,
+              references.allSatisfy({ $0.host == .local }) else {
+            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A thread starts with at most \(DesignReferenceRecord.maxPerMessage) pieces of this Mac's designs.")))
+        }
         let requested = FleetPlacement.isAuto(thread.host) ? nil : thread.host?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Named for this very Mac: nothing to send, unless the provider of its model is limited and the thread has to wait for that: a
         // dispatch to this Mac holds it as it would hold one to any other.
@@ -41,7 +47,8 @@ extension FleetDispatch {
         var record = FleetDispatchRecord(
             id: id, kind: .userThread, parentHostID: hostID, parentHostName: hostName(), requestedHost: requested, state: .placing,
             title: Self.title(thread.title, task: task), titleGiven: Self.titleGiven(thread.title), task: task, repoKey: space.repoKey ?? "", model: thread.model?.fleetNonEmpty,
-            thinking: thread.thinking?.fleetNonEmpty, spaceID: space.id, start: start, fixes: thread.fixes, createdAt: now)
+            thinking: thread.thinking?.fleetNonEmpty, spaceID: space.id, start: start, fixes: thread.fixes,
+            designReferences: references.map(\.string), createdAt: now)
         record.updatedAt = record.createdAt
         outbound[id] = record
         firstPlacements.insert(id)

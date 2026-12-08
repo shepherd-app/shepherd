@@ -505,10 +505,9 @@ final class NewThreadState {
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, references.isEmpty { return "Describe the task first." }
         if let imagesPending { return imagesPending }
         if let big = attachments.oversize { return ComposerAttachments.oversizeMessage(big.name) }
-        // A thread another Mac starts carries words only.
-        if place.host == nil, fleetPicker(vm).dispatches {
-            if !attachments.images.isEmpty { return "Images go with threads that start on This Mac. Remove them, or choose This Mac." }
-            if !references.isEmpty { return "Design references go with threads that start on This Mac. Remove them, or choose This Mac." }
+        // A thread another Mac starts carries words, and pieces of the fleet's designs (every Mac holds them), but no images.
+        if place.host == nil, fleetPicker(vm).dispatches, !attachments.images.isEmpty {
+            return "Images go with threads that start on This Mac. Remove them, or choose This Mac."
         }
         return referencesRefusal() ?? imagesRefusal(vm)
     }
@@ -560,10 +559,14 @@ final class NewThreadState {
                     let named: String? = if case .mac(let id)? = wherePick { id.uuidString } else { nil }
                     // Where the form would have started it here: a new worktree from a base, a new worktree on a branch, or the checkout.
                     let start = await fleetStart(vm, spaceID: spaceID, worktree: useWorktree, base: submittedBase, branch: submittedBranch)
+                    // Its design pieces go by name: the Mac that runs it sends them from its own copy of each design, as it is then.
                     let user = FleetUserThread(spaceID: spaceID, task: text, host: named, model: chosenModel.isEmpty ? nil : chosenModel,
-                                               thinking: level.rawValue, start: start)
+                                               thinking: level.rawValue, start: start,
+                                               designReferences: submittedReferences.map(\.reference.unpinned.string))
                     if try await vm.fleet.sendThread(user) != nil {
                         if prompt == submittedPrompt { prompt = "" }
+                        let sent = Set(submittedReferences.map(\.id))
+                        references.removeAll { sent.contains($0.id) }
                         return
                     }
                     // The host kept it on this Mac (it had the room, and no limit holds it): it starts here as it always did.

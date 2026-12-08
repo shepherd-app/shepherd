@@ -1,52 +1,39 @@
 import Foundation
-import Testing
 import ShepherdCore
 import ShepherdProtocol
+import Testing
 
-@Suite("Fleet designs wire")
+/// A thread started on another Mac with design pieces (`fleet.designs.v2`): the pieces ride the New thread request, the dispatch
+/// and the record, decode as none from an older build, and are written only when there are some.
 struct FleetDesignsWireTests {
-    @Test func everyRequestAndAnswerRoundTrips() throws {
-        let design = RemoteDesignSamples.design
-        let reference = try #require(DesignReference(designID: design, board: RemoteDesignSamples.board))
-        let requests: [FleetDesignRequest] = [
-            .list, .read(designID: design, path: nil), .read(designID: design, path: "A.dc.html"), .systems(designID: design),
-            .system(namespace: "acme-web"), .pin(reference), .referenceCopy(reference),
-            .referenceFile(copyID: UUID(), name: "A@2x.png", offset: 262_144), .referenceDone(copyID: UUID()),
-        ]
-        for request in requests {
-            #expect(try JSONDecoder().decode(FleetDesignRequest.self, from: JSONEncoder().encode(request)) == request)
-        }
-        let results: [FleetDesignResult] = [
-            .listing(designs: [Design(id: design, name: "Checkout funnel", createdAt: 1)], systems: []),
-            .design(RemoteDesignSamples.snapshot),
-            .board(DesignBoardSource(path: RemoteDesignSamples.board, source: "<x-dc></x-dc>", sha256: String(repeating: "a", count: 64), revision: 7)),
-            .chunk(RemoteDesignChunk(sha256: String(repeating: "b", count: 64), offset: 0, total: 3, data: Data([1, 2, 3]))),
-            .ok,
-        ]
-        for result in results {
-            #expect(try JSONDecoder().decode(FleetDesignResult.self, from: JSONEncoder().encode(result)) == result)
-        }
-        let listing = FleetDesignsListing(designs: [FleetDesignSummary(id: design, name: "Checkout funnel", boardCount: 2, mac: "MacBook Pro", macID: UUID())],
-                                          notes: ["Mac mini isn't connected now, so its designs aren't listed."])
-        #expect(try JSONDecoder().decode(FleetDesignsListing.self, from: JSONEncoder().encode(listing)) == listing)
+    static let piece = "shepherd-design-ref://local/c3645b52-14d1-4ff9-ae5e-5e750d9848c2/A"
+    static let mac = UUID(uuidString: "9b2f6c1e-4a7d-4e0b-8c3a-2d5f7a9b1c0e")!
+
+    @Test func designPiecesRoundTripAndDecodeAsNoneFromAnOlderBuild() throws {
+        let plain = FleetUserThread(spaceID: SpaceID(rawValue: "s"), task: "Build it")
+        #expect(!String(decoding: try JSONEncoder().encode(plain), as: UTF8.self).contains("designReferences"))
+        let thread = FleetUserThread(spaceID: SpaceID(rawValue: "s"), task: "Build it", designReferences: [Self.piece])
+        #expect(try JSONDecoder().decode(FleetUserThread.self, from: JSONEncoder().encode(thread)) == thread)
+
+        let sender = FleetDispatchSender(hostID: Self.mac, hostName: "MacBook Pro", agentID: nil, agentTitle: "", depth: nil)
+        let create = FleetDispatchCreate(dispatchID: UUID(), kind: .userThread, task: "Build it", title: "Build it", repoKey: "k",
+                                         from: sender, designReferences: [Self.piece])
+        #expect(try JSONDecoder().decode(FleetDispatchCreate.self, from: JSONEncoder().encode(create)) == create)
+        var older = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(create)) as? [String: Any])
+        older["designReferences"] = nil
+        #expect(try JSONDecoder().decode(FleetDispatchCreate.self, from: JSONSerialization.data(withJSONObject: older)).designReferences.isEmpty)
+
+        let record = FleetDispatchRecord(kind: .userThread, parentHostID: Self.mac, parentHostName: "x", title: "t", task: "t", repoKey: "k",
+                                         designReferences: [Self.piece], createdAt: 1)
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONEncoder().encode(record)).designReferences == [Self.piece])
+        var stored = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(record)) as? [String: Any])
+        stored["designReferences"] = nil
+        #expect(try JSONDecoder().decode(FleetDispatchRecord.self, from: JSONSerialization.data(withJSONObject: stored)).designReferences.isEmpty)
     }
 
-    /// A grant saved before copies came from other Macs is this Mac's own.
-    @Test func aSavedGrantDecodesAsThisMacsOwn() throws {
-        let saved = #"{"designID":"design-1","board":"A.dc.html","revision":4,"grantedAt":1,"payload":"\#(UUID().uuidString)"}"#
-        let grant = try JSONDecoder().decode(DesignGrant.self, from: Data(saved.utf8))
-        #expect(grant.fleetHost == nil && grant.revision == 4)
-        let mac = UUID()
-        var copied = grant
-        copied.fleetHost = mac
-        #expect(try JSONDecoder().decode(DesignGrant.self, from: JSONEncoder().encode(copied)).fleetHost == mac)
-    }
-
-    /// A Mac lists the capability in its link's hello and offers it to members only, never to a device.
-    @Test func membersOnly() {
-        #expect(RemoteProtocol.fleetLinkClientCapabilities.contains(RemoteProtocol.fleetDesignsCapability))
-        #expect(RemoteProtocol.fleetMemberCapabilities.contains(RemoteProtocol.fleetDesignsCapability))
-        #expect(!FleetAccess.device.isOffered(RemoteProtocol.fleetDesignsCapability))
-        #expect(RemoteProtocol.designCapabilities.contains(RemoteProtocol.designFleetReferencesCapability))
+    /// A Mac on an older Shepherd isn't chosen for a thread that starts with design pieces, and one named is refused with why.
+    @Test func aMacThatDoesntShareDesignsIsntReadyForAThreadWithPieces() {
+        let older = FleetPlacement.Mac(hostID: Self.mac, name: "Mac mini", isLocal: false, connected: true, hasRepo: true, lacks: [.sharedDesigns])
+        #expect(older.problems(needsXcode: false) == ["a Shepherd that shares designs"])
     }
 }

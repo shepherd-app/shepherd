@@ -228,11 +228,17 @@ struct RemoteDesignFlowTests {
         let store = vm.remoteThreadStores.store(for: target)
         let attached = try #require(store.attachedReferences.first)
         #expect(attached.reference.host == .local && attached.reference.revision != nil && attached.reference.board == board.reference.board)
-        // Another Mac's design never joins it.
-        await #expect(throws: DesignReferenceFailure.self) {
-            try await chips.io.attach(DesignReference(host: .remote(UUID()), designID: design.id)!)
-        }
+        // A design another Mac names goes as the host's own copy when the host holds it too (the fleet's designs are on every Mac
+        // of it), as it is there now; one the host doesn't hold never joins.
         store.detachReference(attached.id)
+        try await chips.io.attach(DesignReference(host: .remote(UUID()), designID: design.id, revision: 99)!)
+        let same = try #require(store.attachedReferences.first)
+        #expect(same.reference.host == .local && same.reference.designID == design.id && same.reference.board == nil)
+        #expect(same.reference.revision == (try await remote.host.server.designSnapshot(design.id)).revision, "pinned at the host's own revision")
+        store.detachReference(same.id)
+        await #expect(throws: DesignReferenceFailure.self) {
+            try await chips.io.attach(DesignReference(host: .remote(UUID()), designID: DesignID())!)
+        }
 
         // A sent chip reads what the host kept, its picture in pieces when it is too large for one reply.
         let payloadID = try #require(record.payloadID)

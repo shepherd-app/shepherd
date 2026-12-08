@@ -353,23 +353,63 @@ public final class DesignStore: @unchecked Sendable {
     /// so no board write lands half way through it. What changed is kept as each board's next
     /// version, and the revision moves once; the store reads the design again after.
     func replaceFromGit<T>(_ id: DesignID, _ body: @escaping () throws -> T) async throws -> T {
-        try await run {
-            let before = (try? self.load(id)).map { loaded -> [DesignPath: String] in
-                var design = loaded
-                return (try? self.files(of: id, &design)) ?? [:]
-            } ?? [:]
-            // Keep what each board held, so an unwanted pull can be undone board by board.
-            var kept: [DesignPath: Data] = [:]
-            for path in before.keys { if let data = try? Data(contentsOf: self.fileURL(id, path)) { kept[path] = data } }
-            let value = try body()
-            self.forget(id)
-            var design = try self.load(id)
-            let after = try self.files(of: id, &design)
-            for (path, hash) in before where after[path] != nil && after[path] != hash {
-                if let data = kept[path] { _ = try? self.keepVersionData(id, path, data) }
+        try await run { try self.replacing(id, body) }
+    }
+
+    /// Queue: `body` replaces the design's files from outside the store (git, or another Mac of the fleet). What each
+    /// board held is kept as its next version, and the revision moves once. Throws when the design can't be read after.
+    private func replacing<T>(_ id: DesignID, _ body: () throws -> T) throws -> T {
+        let before = (try? self.load(id)).map { loaded -> [DesignPath: String] in
+            var design = loaded
+            return (try? self.files(of: id, &design)) ?? [:]
+        } ?? [:]
+        // Keep what each board held, so an unwanted change can be undone board by board.
+        var kept: [DesignPath: Data] = [:]
+        for path in before.keys { if let data = try? Data(contentsOf: self.fileURL(id, path)) { kept[path] = data } }
+        let value = try body()
+        self.forget(id)
+        var design = try self.load(id)
+        let after = try self.files(of: id, &design)
+        for (path, hash) in before where after[path] != nil && after[path] != hash {
+            if let data = kept[path] { _ = try? self.keepVersionData(id, path, data) }
+        }
+        try self.commit(&design, id)
+        return value
+    }
+
+    /// What another Mac of the fleet wrote to a design's files (`FleetDesignsSource`): each relative path
+    /// (`project/…`, `assets/…`, `thread-notes.json`, `comments.json`) with its content, nil to remove it. One step of
+    /// the store's queue, in the order they were handed over, so no board write lands half way through and a later
+    /// change never lands before an earlier one. A design that isn't here yet gets its folder; one that can't be read
+    /// yet (its canvas hasn't arrived) is written and read once it can. `done` answers whether the design reads now.
+    func applyFleetFiles(_ id: DesignID, _ files: [String: Data?], done: @escaping @Sendable (Result<Bool, Error>) -> Void) {
+        queue.async {
+            do {
+                guard let folder = self.folder(for: id) else { throw DesignStoreError.invalidDesignID(id.rawValue) }
+                // Removals for a design that is gone (deleted, or set aside for Undo) change nothing.
+                let exists = FileManager.default.fileExists(atPath: folder.path)
+                guard exists || files.values.contains(where: { $0 != nil }) else { return done(.success(false)) }
+                let write = {
+                    for (relative, data) in files.sorted(by: { $0.key < $1.key }) {
+                        if let data { try FleetFileTree.write(data, to: relative, under: folder) }
+                        else { try FleetFileTree.remove(relative, under: folder) }
+                    }
+                }
+                if (try? self.load(id)) != nil {
+                    try self.replacing(id, write)
+                    return done(.success(true))
+                }
+                // Not readable yet: its first files, written as they come; the revision starts once it reads.
+                try FileManager.default.createDirectory(at: folder.appendingPathComponent("project", isDirectory: true),
+                                                        withIntermediateDirectories: true)
+                try write()
+                self.forget(id)
+                guard var design = try? self.load(id) else { return done(.success(false)) }
+                try self.commit(&design, id)
+                done(.success(true))
+            } catch {
+                done(.failure(error))
             }
-            try self.commit(&design, id)
-            return value
         }
     }
 

@@ -176,7 +176,7 @@ public struct DesignReference: Hashable, Sendable {
     }
 
     /// A design folder's name: `[A-Za-z0-9_-]{1,64}` (`DesignStore.folder(for:)`).
-    static func isDesignID(_ raw: String) -> Bool {
+    public static func isDesignID(_ raw: String) -> Bool {
         (1...64).contains(raw.utf8.count) && raw.utf8.allSatisfy {
             (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || $0 == 0x2D || $0 == 0x5F
         }
