@@ -33,13 +33,13 @@ struct PushTests {
         automationPush.destination = .automation(automationID)
         assert(PushRouter.route(automationPush) == .automations(.detail(host: hostID, automation: AutomationID(rawValue: automationID))))
         // A loop's Pick push opens the loop's pick sheet; the tap names it from the loop's group.
-        let delegate = PushAppDelegate()
+        let loopTaps = PushAppDelegate()
         var pickPush = PushPayload.from(["shepherd": ["hostID": hostID.uuidString, "agentID": automationID,
             "eventID": eventID.uuidString, "kind": "needsAnswer"]])!
-        await delegate.act(UNNotificationDefaultActionIdentifier, text: nil, payload: pickPush, thread: "automation:\(automationID)")
-        assert(delegate.pendingPayloads.last?.destination == .loopPick(automationID), "a loop's pick push opens its pick")
-        await delegate.act(UNNotificationDefaultActionIdentifier, text: nil, payload: automationPush, thread: "automation:\(automationID)")
-        assert(delegate.pendingPayloads.last?.destination == .automation(automationID), "any other loop push opens the loop")
+        await loopTaps.act(UNNotificationDefaultActionIdentifier, text: nil, payload: pickPush, thread: "automation:\(automationID)")
+        assert(loopTaps.pendingPayloads.last?.destination == .loopPick(automationID), "a loop's pick push opens its pick")
+        await loopTaps.act(UNNotificationDefaultActionIdentifier, text: nil, payload: automationPush, thread: "automation:\(automationID)")
+        assert(loopTaps.pendingPayloads.last?.destination == .automation(automationID), "any other loop push opens the loop")
         pickPush.destination = .loopPick(automationID)
         assert(PushRouter.route(pickPush) == .automations(.pick(host: hostID, automation: AutomationID(rawValue: automationID))))
         assert(PushButtons.actions(kind: "needsAnswer", options: []) == nil)

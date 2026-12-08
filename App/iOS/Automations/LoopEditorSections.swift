@@ -86,14 +86,19 @@ struct LoopMeasureSection: View {
     var body: some View {
         Section {
             Picker("Metric", selection: Binding(get: { loop.metricKind }, set: { loop.setMetricKind($0) })) {
-                ForEach(LoopSpecForm.MetricKind.allCases, id: \.self) { Text($0.title).tag($0) }
+                // An MCP tool's metric isn't offered yet; one a loop already reads shows as itself.
+                ForEach(LoopSpecForm.MetricKind.allCases + (loop.metricKind == .mcp ? [.mcp] : []), id: \.self) { Text($0.title).tag($0) }
             }
-            if loop.metricKind != .none {
+            if loop.metricKind == .mcp {
+                Text(loop.metricText).font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+            } else if loop.metricKind != .none {
                 TextField(sourcePrompt, text: $loop.metricText, prompt: Text(sourcePrompt))
                     .font(loop.metricKind == .command || loop.metricKind == .ci ? .sh(.mono) : .sh(.ui))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .accessibilityLabel(sourcePrompt)
+            }
+            if loop.metricKind != .none {
                 HStack(spacing: SH.Space.m) {
                     Text("Target").font(.sh(.ui))
                     Spacer(minLength: SH.Space.m)
@@ -145,7 +150,7 @@ struct LoopMeasureSection: View {
         case .ci: "ci.yml"
         case .githubCount: "is:issue is:open label:bug"
         case .agent: "What Reflect reads, and where"
-        case .none: ""
+        case .none, .mcp: ""
         }
     }
 }
