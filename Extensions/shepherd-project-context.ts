@@ -188,6 +188,37 @@ export default function projectContext(pi: ExtensionAPI) {
   // them one line, so it never ends silently; and a turn that already chose no reply makes no such change after it. Reset per run.
   const visibleChanges = new Set(["project_assign", "project_resolve", "project_outcome", "project_propose_space", "project_answer", "project_ask_decision", "project_close_decision"]);
   let changedThisRun = false, silentThisRun = false;
+  // The owner's own inputs (a worker event, a reminder, the person's answer on a decision card) reach pi behind one line: an
+  // invisible separator, "shepherd-input:", this launch's secret and the mark as base64 JSON (RPCThreadState.markProjectInput).
+  // The line comes off before anything else reads the text, so the coordinator reads it unchanged, and the mark is saved on the
+  // user message (`shepherdInput`), so every client tells it from the person's words however old the session. The owner gives a
+  // secret to its coordinators alone; without one the text is the person's, untouched.
+  const inputMark = process.env.SHEPHERD_PROJECT_INPUT_MARK ? "\u2063shepherd-input:" + process.env.SHEPHERD_PROJECT_INPUT_MARK + ":" : "";
+  let markedInput;
+  if (inputMark) {
+    pi.on("input", event => {
+      if (typeof event.text !== "string" || !event.text.startsWith(inputMark)) return { action: "continue" };
+      const end = event.text.indexOf("\n", inputMark.length);
+      if (end < 0) return { action: "continue" };
+      let input;
+      try { input = JSON.parse(Buffer.from(event.text.slice(inputMark.length, end), "base64").toString("utf8")); } catch {}
+      const text = event.text.slice(end + 1);
+      markedInput = input && typeof input === "object" && typeof input.kind === "string" ? { text, input } : undefined;
+      return { action: "transform", text, images: event.images };
+    });
+    // The next user message is that input (the owner sends one at a time, only while pi is idle), unless pi never started it: then
+    // its text differs and the mark is dropped, never put on the person's message.
+    pi.on("message_end", event => {
+      const message = event.message;
+      if (message?.role !== "user" || !markedInput) return;
+      const { text, input } = markedInput;
+      markedInput = undefined;
+      const said = typeof message.content === "string" ? message.content
+        : (Array.isArray(message.content) ? message.content : []).filter(block => block?.type === "text").map(block => block.text).join("");
+      if (!said.startsWith(text)) return;
+      return { message: { ...message, shepherdInput: input } };
+    });
+  }
   if (coordinator) {
     pi.on("agent_start", () => { changedThisRun = false; silentThisRun = false; });
     for (const [name, description, properties, action] of contextSpecs) pi.registerTool({

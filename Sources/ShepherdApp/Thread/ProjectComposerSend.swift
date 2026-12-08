@@ -82,15 +82,20 @@ extension EnvironmentValues {
 struct ProjectUserOrigins: Equatable {
     var assignment: Set<UUID> = []
     var runtime: Set<UUID> = []
+    /// A Project's conversation (the coordinator's transcript): its marked wake-ups go, and its card answers draw as a line, even
+    /// before the owner names any `runtime` delivery.
+    var coordinator = false
 
     enum Segment: Equatable {
         /// The coordinator's assignment: plain prose (ProjectLead-ThreadRunning).
         case assignment(String)
+        /// The person's answer on a decision card: one quiet line, "You chose …" (`ProjectWakeups.decisionAnswer`).
+        case decision(NativeProjectInput)
         /// The person's own messages: the ordinary bubbles, with their images and design references.
         case person(NativeTurn)
     }
 
-    var isEmpty: Bool { assignment.isEmpty && runtime.isEmpty }
+    var isEmpty: Bool { assignment.isEmpty && runtime.isEmpty && !coordinator }
 
     /// Nothing in the turn is the person's or the assignment's: the owner's wake-ups only.
     func hides(_ turn: NativeTurn) -> Bool {
@@ -114,7 +119,10 @@ struct ProjectUserOrigins: Equatable {
         }
         for message in turn.messages {
             if ProjectWakeups.contains(message, operations: runtime) { continue }
-            if message.operationID.map(assignment.contains) == true {
+            if let answer = ProjectWakeups.decisionAnswer(message) {
+                flush()
+                result.append(.decision(answer))
+            } else if message.operationID.map(assignment.contains) == true {
                 flush()
                 result.append(.assignment(message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n")))
             } else {
@@ -136,6 +144,11 @@ struct ProjectUserSegments: View, Equatable {
             ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
                 switch segment {
                 case .assignment(let text): Prose(text: text, maxWidth: SHLeadMetrics.columnWidth).equatable()
+                case .decision(let answer):
+                    // The card it answers left the dock with the answer: hovering names its question.
+                    SHLeadStatusLine(ProjectWakeups.decisionLead(answer), glyph: .resolved, emphasis: ProjectWakeups.decisionChoice(answer))
+                        .help(answer.question ?? "")
+                        .accessibilityHint(answer.question ?? "")
                 case .person(let turn): UserTurn(turn: turn).equatable()
                 }
             }

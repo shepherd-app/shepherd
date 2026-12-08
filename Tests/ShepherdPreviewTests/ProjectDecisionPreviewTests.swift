@@ -39,5 +39,23 @@ extension LogicalProjectPreviewTests {
             return project.decisionCards.map(\.phase) == [.open, .closed]
         }
         try await Preview.renderMatrix("lead-decision-cards", size: CGSize(width: 1600, height: 900), scales: [1], ready: ready) { window(vm, style: .projects) }
+
+        // The person picks SQLite on the open card. The coordinator reads the whole answer; the conversation draws one quiet line
+        // ("You chose SQLite"), never the text it read, and the coordinator's reply under it.
+        let decision = try #require(vm.state.projects.first { $0.id == ref.id }?.decisionCards.first { $0.phase == .open })
+        let answer = "Decision: \(decision.question)\nChosen option: SQLite\nDecision ID: \(decision.id.uuidString.lowercased())"
+        try JSONSerialization.data(withJSONObject: ["prompts": [ask: items, answer: [["text": "SQLite it is. I will start the storage thread next."]]],
+                                                    "socket": world.scratch.socketPath])
+            .write(to: folder.appendingPathComponent("project-script.json"))
+        let sqlite = try #require(decision.prompt.options.first { $0.title == "SQLite" })
+        let request = try #require(decision.request(.option(sqlite)))
+        #expect(await vm.logicalProjects.run(ref, request))
+        let coordinator = try #require(vm.state.projects.first { $0.id == ref.id }?.coordinatorAgentID)
+        let answered: @MainActor () -> Bool = {
+            let rows = vm.threadStores.existing(for: coordinator)?.rows ?? []
+            return rows.flatMap(\.turn.messages).contains { $0.projectInput?.option == "SQLite" }
+                && rows.flatMap(\.turn.messages).contains { $0.blocks.contains { $0.text.hasPrefix("SQLite it is") } }
+        }
+        try await Preview.renderMatrix("lead-decision-answered", size: CGSize(width: 1600, height: 900), scales: [1], ready: answered) { window(vm, style: .projects) }
     }
 }

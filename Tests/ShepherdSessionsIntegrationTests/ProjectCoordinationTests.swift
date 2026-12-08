@@ -106,6 +106,10 @@ struct ProjectCoordinationTests {
         #expect(rig.host.server.state.projects.first?.messages.filter { $0.source?.taskID == first.id && $0.source?.kind == .settled }.count == 1)
         let c = try #require(rig.agents.current[coordinator])
         #expect(c.stdin("prompt").contains { ($0["message"] as? String)?.contains("Worker event") == true })
+        // The event goes marked as the owner's (its line comes off in pi); the person's own message went as it was.
+        let prompts = c.stdin("prompt").compactMap { $0["message"] as? String }
+        #expect(prompts.filter { $0.contains("Worker event") }.allSatisfy { projectInputMark($0) == NativeProjectInput(kind: .event) })
+        #expect(prompts.first == text)
     }
 
     /// The coordinator resolves a task during the same turn its worker settled in: the settled event queued meanwhile is spent, not

@@ -45,6 +45,8 @@ struct ProjectReminderTests {
         try await Self.makeDue(restarted)
         await restarted.host.server.wakeProjectsInterruptedByRestart()
         try await eventually("the coordinator is woken with its note") { Self.prompted(restarted, coordinator, "Check the deploy") == 1 }
+        let due = restarted.agents.current[coordinator]?.stdin("prompt").compactMap { $0["message"] as? String }.first { $0.contains("Check the deploy") }
+        #expect(due.flatMap(projectInputMark) == NativeProjectInput(kind: .reminder), "marked as the owner's wake-up, not the person's words")
         try await eventually("delivered") { restarted.host.server.state.projects[0].messages.contains { $0.reminder != nil && $0.phase == .delivered } }
         let after = restarted.host.server.state.projects[0]
         #expect(after.reminders.isEmpty)

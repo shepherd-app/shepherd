@@ -10729,6 +10729,12 @@ public final class SessionServer: @unchecked Sendable {
                     throw LogicalProjectsError("no_such_project", "Coordinator was deleted before launch.")
                 }
             }
+            // A coordinator's project extension takes the owner's own inputs only under this launch's secret, so nothing the person
+            // types can pass for one (`RPCThreadState.markProjectInput`).
+            var launch = params
+            let coordinator = params.env?["SHEPHERD_AGENT_ID"].map { store.state.isProjectCoordinator(AgentID(rawValue: $0)) } ?? false
+            let inputMark = coordinator && params.env?["SHEPHERD_PROJECT_CONTEXT"] != nil ? UUID().uuidString : nil
+            if let inputMark { launch.env?["SHEPHERD_PROJECT_INPUT_MARK"] = inputMark }
             let sessionQueue = DispatchQueue(label: "shepherd.rpc", target: queue)
             let session: RPCSession
             writeServiceTierFile(forLaunch: params)
@@ -10740,7 +10746,7 @@ public final class SessionServer: @unchecked Sendable {
                     threadProcessMarkers[agent, default: []].insert(marker)
                     return marker
                 }
-                session = try RPCSession(params: params, queue: sessionQueue, processMarker: marker)
+                session = try RPCSession(params: launch, queue: sessionQueue, processMarker: marker)
             } catch {
                 throw PTYSession.SpawnError(message: String(describing: error))
             }
@@ -10748,6 +10754,7 @@ public final class SessionServer: @unchecked Sendable {
             session.beforeOffQueueDecode = beforeOffQueueDecode
             session.dropsSignal = dropsSignal
             let thread = RPCThreadState(session: session, queue: sessionQueue, originStore: originStore)
+            thread.projectInputMark = inputMark
             thread.stallBound = threadStallBound
             thread.workAdmission = { [weak self] in self?.hostUpdateReserved == false }
             if let id = session.launchAgentID {

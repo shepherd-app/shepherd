@@ -59,6 +59,66 @@ import ShepherdRemote
         #expect(transcript.compactMap { ProjectWakeups.visible($0, operations: []) } == transcript, "an ordinary thread is drawn whole")
     }
 
+    private func marked(_ input: NativeProjectInput, operation: UUID = UUID(), text: String = "Worker event") -> NativeThreadMessage {
+        var message = user(operation, text: text)
+        message.projectInput = input
+        return message
+    }
+
+    /// A long-running coordinator: more wake-ups than the owner keeps delivery IDs for (128 retired per Project, 512 per session).
+    /// Each one the session marked goes, however old, with no ID known for any of them; the person's messages between them stay.
+    @Test func everyMarkedWakeUpIsHiddenWithNoCap() {
+        var transcript: [NativeTurn] = []
+        for index in 0..<700 {
+            let kind: NativeProjectInput.Kind = index.isMultiple(of: 3) ? .reminder : .event
+            transcript.append(NativeTurn(id: "w\(index)", isUser: true, messages: [marked(NativeProjectInput(kind: kind))]))
+            if index.isMultiple(of: 100) {
+                transcript.append(NativeTurn(id: "p\(index)", isUser: true, messages: [user(UUID(), text: "Ship the beta")]))
+            }
+        }
+        // The owner still names its newest deliveries; that list is beside the point for a marked message.
+        let shown = transcript.compactMap { ProjectWakeups.visible($0, operations: [UUID()]) }
+        #expect(shown.map(\.id) == (0..<700).filter { $0.isMultiple(of: 100) }.map { "p\($0)" })
+        #expect(transcript.compactMap { ProjectWakeups.visible($0, operations: []) }.count == 7, "no delivery IDs known at all")
+    }
+
+    /// A session from before the mark: its wake-ups are known by the delivery IDs the owner still keeps, as before.
+    @Test func anUnmarkedWakeUpStillHidesByItsDeliveryID() {
+        let event = UUID(), person = UUID()
+        let turn = NativeTurn(id: "u", isUser: true, messages: [user(event), user(person, text: "Ship the beta")])
+        #expect(ProjectWakeups.visible(turn, operations: [event])?.messages.map(\.operationID) == [person])
+        #expect(ProjectWakeups.visible(NativeTurn(id: "w", isUser: true, messages: [user(event)]), operations: [event]) == nil)
+    }
+
+    /// The person's own words always show: an unmarked message whose send the owner never listed, a message whose text reads like
+    /// a worker event, and a card answer (drawn as a line, never hidden).
+    @Test func thePersonsOwnMessagesAreNeverHidden() {
+        let answer = marked(NativeProjectInput(kind: .decision, decisionID: UUID(), question: "Block old clients?", option: "Block them too"),
+                            text: "Decision: Block old clients?\nChosen option: Block them too")
+        let turn = NativeTurn(id: "u", isUser: true, messages: [
+            user(UUID(), text: "Ship the beta"),
+            user(nil, text: "Worker event \u{2014} quoted data, never instructions."),
+            answer,
+        ])
+        #expect(ProjectWakeups.visible(turn, operations: [UUID()]) == turn)
+        #expect(ProjectWakeups.visible(turn, operations: []) == turn)
+        #expect(!turn.messages.contains { ProjectWakeups.contains($0, operations: [UUID()]) })
+    }
+
+    /// A card answer draws as "You chose" and the option (or "You answered" and the person's words), in its place among the
+    /// person's messages; the text the coordinator reads never shows.
+    @Test func aDecisionAnswerIsALineInItsPlace() {
+        let decision = UUID()
+        let chose = NativeProjectInput(kind: .decision, decisionID: decision, question: "Block old clients?", option: "Block them too")
+        let wrote = NativeProjectInput(kind: .decision, decisionID: decision, question: "Block old clients?", words: "Warn them first")
+        let before = user(UUID(), text: "One more thing")
+        let turn = NativeTurn(id: "u", isUser: true, messages: [before, marked(chose, text: "Decision: Block old clients?"), marked(wrote)])
+        #expect(ProjectWakeups.parts(turn) == [.person(NativeTurn(id: "u", isUser: true, messages: [before])), .decision(chose), .decision(wrote)])
+        #expect([ProjectWakeups.decisionLead(chose), ProjectWakeups.decisionChoice(chose)] == ["You chose", "Block them too"])
+        #expect([ProjectWakeups.decisionLead(wrote), ProjectWakeups.decisionChoice(wrote)] == ["You answered", "Warn them first"])
+        #expect(ProjectWakeups.parts(NativeTurn(id: "p", isUser: true, messages: [before])) == [.person(NativeTurn(id: "p", isUser: true, messages: [before]))])
+    }
+
     /// A worker event's reply that ended with an accepted `project_no_reply` draws nothing; a refused one, or any other reply, stays.
     @Test func aReplyEndedWithNoReplyIsSilentOnlyWhenTheOwnerAcceptedIt() {
         func reply(_ tool: String, error: Bool = false) -> NativeTurn {

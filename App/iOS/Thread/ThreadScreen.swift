@@ -664,7 +664,7 @@ struct ThreadTranscript: View {
 
     /// A coordinator's rows as the shared rule draws them (`ProjectWakeups.visible`). Every other transcript is unchanged.
     private func visibleRows(_ rows: [NativeThreadRow]) -> [NativeThreadRow] {
-        guard !projectWakeups.isEmpty else { return rows }
+        guard projectTranscript else { return rows }
         return rows.compactMap { row in
             guard let turn = ProjectWakeups.visible(row.turn, operations: projectWakeups) else { return nil }
             var shown = row
@@ -678,6 +678,20 @@ struct ThreadTranscript: View {
             // A design's chat reads Pencil markup as the line the agent read it with (iPadDesign).
             if designChat, let counts = row.designMarkup {
                 PadMarkupReadLine(counts: counts).equatable()
+            } else if projectTranscript, row.turn.messages.contains(where: { ProjectWakeups.decisionAnswer($0) != nil }) {
+                // The person's answer on a decision card is one quiet line, not the text the coordinator reads (`ProjectWakeups`).
+                VStack(alignment: .leading, spacing: MobileLayout.turnItemSpacing) {
+                    ForEach(Array(ProjectWakeups.parts(row.turn).enumerated()), id: \.offset) { _, part in
+                        switch part {
+                        case .decision(let answer):
+                            SHLeadStatusLine(ProjectWakeups.decisionLead(answer), glyph: .resolved, emphasis: ProjectWakeups.decisionChoice(answer))
+                                .accessibilityHint(answer.question ?? "")
+                        case .person(let turn):
+                            UserTurnView(turn: turn, host: ref.host).equatable()
+                                .environment(\.threadImages, store.supportedActions.contains("images") ? store.images : nil)
+                        }
+                    }
+                }
             } else {
                 UserTurnView(turn: row.turn, host: ref.host).equatable()
                     .environment(\.threadImages, store.supportedActions.contains("images") ? store.images : nil)

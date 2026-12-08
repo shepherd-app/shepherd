@@ -43,6 +43,20 @@ struct NativeThreadWireTests {
         #expect(snapshot.dialogs == [dialog])
     }
 
+    /// A coordinator's marked input rides on its message; a kind this client doesn't know leaves the message readable and unmarked
+    /// (the delivery IDs still apply), and a message without one decodes as before.
+    @Test func aProjectInputMarkRoundTripsAndAnUnknownKindIsIgnored() throws {
+        func row(_ input: String) throws -> NativeThreadMessage {
+            try JSONDecoder().decode(NativeThreadMessage.self, from: Data(#"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"Decision"}],"truncated":false\#(input)}"#.utf8))
+        }
+        let marked = try row(#","projectInput":{"kind":"decision","decisionID":"\#(Self.op.uuidString)","question":"Which store?","option":"SQLite"}"#)
+        #expect(marked.projectInput == NativeProjectInput(kind: .decision, decisionID: Self.op, question: "Which store?", option: "SQLite"))
+        #expect(try JSONDecoder().decode(NativeThreadMessage.self, from: JSONEncoder().encode(marked)) == marked)
+        let future = try row(#","projectInput":{"kind":"handoff"}"#)
+        #expect(future.projectInput == nil && future.blocks.first?.text == "Decision")
+        #expect(try row("").projectInput == nil)
+    }
+
     @Test func aMalformedFleetResultIDDoesNotDropTheMessage() throws {
         let json = Data(#"{"entryID":"u","role":"user","blocks":[{"kind":"text","text":"Result"}],"truncated":false,"fleetResultID":"not-a-uuid"}"#.utf8)
         let row = try JSONDecoder().decode(NativeThreadMessage.self, from: json)

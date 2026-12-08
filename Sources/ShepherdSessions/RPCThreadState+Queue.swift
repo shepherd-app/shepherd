@@ -649,6 +649,7 @@ extension RPCThreadState {
             var row = NativeThreadMessage.pendingSend(operationID: id, text: text, images: images.count,
                                                       timestamp: Date().timeIntervalSince1970 * 1000)
             row.origin = parts.map { .queue(parts: $0) }
+            row.projectInput = projectInputs.first { $0.id == id }?.input
             live.append(LiveItem(kind: .pending(id), value: row, raw: nil, ended: false))
         }
         commit()
@@ -691,7 +692,7 @@ extension RPCThreadState {
                 return
             }
             let commandDone = self.beginCommandWindow(for: prompt)
-            self.requestInput(prompt: prompt, images: images, delivery: delivery,
+            self.requestInput(prompt: self.markedPrompt(prompt, id: id), images: images, delivery: delivery,
                               timeout: remaining.map { min(5, $0) } ?? Self.promptTimeout, expiresAt: expiresAt,
                               canSend: { !answered && authorization() && (expiresAt.map { $0 > Date().timeIntervalSince1970 * 1000 } ?? true) },
                               admitted: { [weak self] in
@@ -1272,6 +1273,9 @@ extension RPCThreadState {
         value.operationID = operationID
         value.typedCommand = typed
         value.fleetResultID = fleetResultID
+        if let operationID, let index = projectInputs.firstIndex(where: { $0.id == operationID }) {
+            value.projectInput = projectInputs.remove(at: index).input
+        }
         live.append(LiveItem(kind: .user, value: value, raw: message, ended: false))
         if let sentReferences { recordReferences(sentReferences, entryID: id) }
         if let typed { recordCommand(typed, entryID: id) }
@@ -1286,6 +1290,28 @@ extension RPCThreadState {
         onUserMessageConsumed?(operationID, id)
         unyieldGoalIfQueueEmpty()
     }
+
+    /// Server queue: send `id` is a Project owner's own input to its coordinator, not the person's words. It reaches pi behind a
+    /// one-line mark that the coordinator's project extension takes off before anything reads the text and saves on the message
+    /// (`shepherdInput`), so pi's session keeps it for good; until pi saves it, the thread names it from here. A thread launched
+    /// without a mark secret (anything but a coordinator) sends the text as it is.
+    func markProjectInput(_ id: UUID, _ input: NativeProjectInput) {
+        guard projectInputMark != nil else { return }
+        projectInputs.removeAll { $0.id == id }
+        projectInputs.append((id, input))
+        // The owner sends one at a time; a send pi refused leaves its mark, so keep a few.
+        if projectInputs.count > 8 { projectInputs.removeFirst(projectInputs.count - 8) }
+    }
+
+    /// `prompt` as pi gets it for send `id`: behind its mark when it is one of the owner's own inputs (`markProjectInput`).
+    func markedPrompt(_ prompt: String, id: UUID) -> String {
+        guard let secret = projectInputMark, let input = projectInputs.first(where: { $0.id == id })?.input,
+              let data = try? JSONEncoder().encode(input) else { return prompt }
+        return Self.projectInputMarkPrefix + secret + ":" + data.base64EncodedString() + "\n" + prompt
+    }
+
+    /// The mark's opening (shepherd-project-context.ts reads the same): an invisible separator no one types, then the secret.
+    static let projectInputMarkPrefix = "\u{2063}shepherd-input:"
 
     /// The prompt template command the user typed, when pi expanded it into `text`; nil for an
     /// ordinary message, a skill (pi's block names itself) or a command too long to keep.

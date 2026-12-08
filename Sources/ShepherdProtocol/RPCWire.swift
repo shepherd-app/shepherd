@@ -578,6 +578,9 @@ public struct RPCMessage: Codable, Hashable, Sendable {
     public var model: String?
     /// Assistant messages: what the provider reported for the call (decoded only for that role).
     public var usage: RPCUsage?
+    /// User messages a Project's owner delivered to its coordinator: the mark its extension saves on the message
+    /// (`NativeProjectInput`). Decoded only for that role.
+    public var shepherdInput: NativeProjectInput?
 
     public init(
         role: String, content: [RPCContentBlock], toolName: String? = nil, toolCallId: String? = nil,
@@ -612,7 +615,7 @@ public struct RPCMessage: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey {
         case role, content, toolName, toolCallId, isError, stopReason, errorMessage, timestamp, customType, display
-        case summary, tokensBefore, sections, toolsAdded, toolsRemoved, provider, model, usage, details, nestedCalls
+        case summary, tokensBefore, sections, toolsAdded, toolsRemoved, provider, model, usage, details, nestedCalls, shepherdInput
     }
 
     /// The custom message types whose `details` the thread shows; any other type's are left out.
@@ -665,6 +668,8 @@ public struct RPCMessage: Codable, Hashable, Sendable {
             // Two short ids: the error card's facts, and the response timing's header.
             provider = try? c.decodeIfPresent(String.self, forKey: .provider)
             model = try? c.decodeIfPresent(String.self, forKey: .model)
+        case "user":
+            shepherdInput = try? c.decodeIfPresent(NativeProjectInput.self, forKey: .shepherdInput)
         default:
             break
         }
