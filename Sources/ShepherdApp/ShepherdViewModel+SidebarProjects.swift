@@ -127,6 +127,8 @@ extension ShepherdViewModel {
     /// An automation's sidebar row: the Automations page with it selected, on This Mac or its host.
     func showAutomation(_ key: AutomationKey) {
         automationsPageSelection = key
+        // With Loops on, a Goal loop opens on its own page (its cycle); anything else on the list.
+        loopPage = isGoalLoop(key) ? key : nil
         openDestination(.automations)
     }
 

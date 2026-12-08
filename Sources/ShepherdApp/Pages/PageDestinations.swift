@@ -3,6 +3,7 @@ import SwiftUI
 import ShepherdUI
 import ShepherdCore
 import ShepherdRemote
+import ShepherdSidebar
 
 /// The Automations page in the main column: its model from the view model, every host's runs
 /// read again as runs start, settle or end, and the editor.
@@ -13,8 +14,24 @@ struct AutomationsDestination: View {
 
     var body: some View {
         let _ = SHRenderProbe.tick("page.automations")
-        AutomationsPage(model: vm.automationsPage, actions: actions, chrome: chrome)
+        Group {
+            // With Loops on, a Goal loop opens on its own page; the list stays mounted beneath nothing else.
+            if let key = vm.loopPage, vm.loopsEnabled, let page = loopPageModel(key) {
+                LoopPage(model: page, runs: loopRuns(key), tab: Binding(get: { vm.loopPageTab }, set: { vm.loopPageTab = $0 }),
+                         actions: loopActions(key), chrome: chrome)
+                    .id(key)
+                    .task(id: key) { await vm.loadLoop(key) }
+            } else {
+                AutomationsPage(model: vm.automationsPage, actions: actions, chrome: chrome)
+            }
+        }
             .task(id: vm.automationRunsSignature) { await vm.loadAutomationPageRuns() }
+            // Every Goal loop and the digest, now and whenever Loops is turned on.
+            .task(id: vm.loopsEnabled) { await vm.loadLoops() }
+            .sheet(item: Binding(get: { vm.loopPickRequest.map(LoopPickTarget.init) }, set: { vm.loopPickRequest = $0?.key })) { target in
+                LoopPickSheet(vm: vm, key: target.key) { vm.loopPickRequest = nil }
+                    .dialogSheetFrame()
+            }
             .onAppear {
                 vm.refreshAutomationTriggers()
                 takeEditRequest()
@@ -51,6 +68,46 @@ struct AutomationsDestination: View {
             runEvent: { vm.runPendingAutomationEvent($0, eventID: $1) },
             dismissEvent: { vm.dismissAutomationEvent($0, eventID: $1) },
             setAllPaused: { vm.setAllAutomationTriggersPaused(host: $0, $1) },
-            openURL: { NSWorkspace.shared.open($0) })
+            openURL: { NSWorkspace.shared.open($0) },
+            openLoop: { vm.openLoop($0) },
+            pick: { vm.loopPickRequest = $0 })
     }
+
+    // MARK: Loops
+
+    private func loopPageModel(_ key: AutomationKey) -> LoopPageModel? {
+        guard let automation = vm.savedAutomation(key) else { return nil }
+        let row = vm.automationsPage.rows.first { $0.key == key }
+        let hostName = key.host == PageHost.localID ? nil : vm.automationHosts.first { $0.id == key.host }?.name
+        let status = vm.automationTriggersByKey[key]
+        return LoopPageModel.make(key: key, automation: automation, record: vm.loopRecords[key],
+                                  runCount: vm.automationRunsByKey[key]?.count ?? 0, canEdit: row?.canEdit ?? false,
+                                  canRun: row?.canRun ?? false, paused: status.map { $0.state == .paused }, hostName: hostName)
+    }
+
+    /// The loop's runs as the Automations detail lists them: each step thread, newest first.
+    private func loopRuns(_ key: AutomationKey) -> AutomationsPageDetail? {
+        AutomationsPageModel.make(hosts: vm.automationHosts, runs: vm.automationRunsByKey, selection: key, filter: "",
+                                  triggers: vm.automationTriggersByKey, allPaused: vm.automationTriggersAllPaused,
+                                  runProblems: vm.automationRunProblems).detail
+    }
+
+    private func loopActions(_ key: AutomationKey) -> LoopPageActions {
+        LoopPageActions(
+            edit: { editor = .edit(key) },
+            run: { vm.runAutomation(key) },
+            pause: { vm.pauseAutomationTrigger(key) },
+            resume: { vm.resumeAutomationTrigger(key) },
+            openThread: { agent in vm.openThread(FleetRef(host: key.host, agent: agent)) },
+            openRun: { vm.openThread($0) },
+            openURL: { NSWorkspace.shared.open($0) },
+            pick: { vm.loopPickRequest = key },
+            send: { vm.performLoopControl(key, $0) })
+    }
+}
+
+/// The pick sheet's item.
+struct LoopPickTarget: Identifiable {
+    let key: AutomationKey
+    var id: AutomationKey { key }
 }

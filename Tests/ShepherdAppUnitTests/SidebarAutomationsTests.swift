@@ -176,4 +176,48 @@ struct SidebarAutomationsTests {
         #expect(Set(both.automationRows.map(\.name)) == ["nightly · build-01", "nightly"])
         #expect(online.automationRows.map(\.name) == ["nightly"], "one host's rows need no tag")
     }
+
+    // MARK: Loops (Settings ▸ Experiments ▸ Loops)
+
+    private func goalLoop(_ name: String) -> Automation {
+        Automation(name: name, prompt: "p", cwd: space.path, trigger: daily, loop: LoopSpec(goal: "Under 300 ms"))
+    }
+
+    @Test func aStepThreadNestsUnderItsLoop() {
+        let loop = goalLoop("Checkout latency")
+        var build = Fixture.agent("Checkout latency · Build · Cycle 4", in: space).agent
+        build.automationOrigin = AutomationOrigin(automationID: loop.id, loopStep: LoopStepRef(cycleID: UUID(), step: .build))
+        build.status = .working
+        let lists = SidebarDerivation.lists(SidebarSource(local: ShepherdState(spaces: [space], agents: [build], automations: [loop])))
+        #expect(lists.automationRows.map(\.name) == ["Checkout latency"])
+        #expect(lists.automations.map(\.title) == [build.name])
+        #expect(lists.automations.first?.foldedUnder == local(loop.id))
+        #expect(lists.working.isEmpty, "a step thread at work sits under its loop, not in Working")
+    }
+
+    @Test func aWaitingPickIsInNeedsYouAndTheLoopsRowSaysPick() {
+        let loop = goalLoop("Checkout latency"), quiet = goalLoop("Bug backlog")
+        var source = SidebarSource(local: ShepherdState(spaces: [space], automations: [loop, quiet]))
+        source.loopCycles = [local(loop.id): LoopCycle(number: 7, startedAt: 0, phase: .picking),
+                             local(quiet.id): LoopCycle(number: 4, startedAt: 0, phase: .building)]
+        let lists = SidebarDerivation.lists(source)
+        #expect(lists.automationRows.map(\.word) == ["pick", "building"])
+        let items = lists.items(collapsed: [])
+        let needsYou = try! #require(items.firstIndex(of: .header(.needsYou, count: 1, collapsed: false)))
+        guard case .automation(let pick, nil) = items[needsYou + 1] else { Issue.record("the pick follows Needs you's header"); return }
+        #expect(pick.pick && pick.key == local(loop.id))
+        #expect(Set(items.map(\.id)).count == items.count, "the pick's row and the loop's own row are told apart")
+        // Once picked, Needs you has nothing from it.
+        source.loopCycles[local(loop.id)]?.phase = .building
+        #expect(!SidebarDerivation.lists(source).items(collapsed: []).contains { if case .header(.needsYou, _, _) = $0 { true } else { false } })
+    }
+
+    @Test func theDestinationAndGroupAreLoopsWhileTheExperimentIsOn() {
+        let on = SidebarDerivation.destinations(shown: nil, newThreadChord: "", loops: true).map(\.title)
+        let off = SidebarDerivation.destinations(shown: nil, newThreadChord: "").map(\.title)
+        #expect(on.contains("Loops") && !on.contains("Automations"))
+        #expect(off.contains("Automations") && !off.contains("Loops"))
+        #expect(SidebarActivitySection.automations.title(loops: true) == "Loops")
+        #expect(SidebarActivitySection.automations.title(loops: false) == "Automations")
+    }
 }

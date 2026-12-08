@@ -199,6 +199,8 @@ final class RemoteHostStore {
         var supportsAutomationTriggers: Bool {
             supportsAutomations && client?.supports(.automationTriggers) == true
         }
+        /// The host serves Goal loops' cycles, journal and readings (`loops.v1`).
+        var supportsLoops: Bool { supportsAutomations && client?.supports(.loops) == true }
         /// The host serves its root instructions (Settings ▸ Instructions).
         var supportsInstructions: Bool { client?.supports(.instructions) == true }
         /// The host serves Settings ▸ Skills (`skills.v1`).
@@ -341,7 +343,8 @@ final class RemoteHostStore {
     /// Why one of the background host on this Mac's agents waits with its pi stopped; nil once it starts again.
     @ObservationIgnored var onLocalAgentStartProblem: ((AgentID, NativeStartProblem?) -> Void)?
     /// The background host on this Mac's automations changed, or one of them posts a banner.
-    @ObservationIgnored var onLocalAutomationsChanged: (() -> Void)?
+    /// The automation and cycle that changed, when the host named one (a loop's cycle).
+    @ObservationIgnored var onLocalAutomationsChanged: ((AutomationID?, UUID?) -> Void)?
     @ObservationIgnored var onLocalAutomationNotify: ((String, String) -> Void)?
     /// The background host on this Mac's threads' pull request links and kept-open notes.
     @ObservationIgnored var onLocalPullRequestLinks: (([AgentID: ThreadPullRequest], [AgentID: String]) -> Void)?
@@ -688,9 +691,9 @@ final class RemoteHostStore {
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }
             self?.onLocalAgentStartProblem?(agentID, problem)
         }
-        client.onAutomationsChanged = { [weak self, weak connection] in
+        client.onAutomationsChanged = { [weak self, weak connection] automationID, cycleID in
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }
-            self?.onLocalAutomationsChanged?()
+            self?.onLocalAutomationsChanged?(automationID, cycleID)
         }
         client.onAutomationNotify = { [weak self, weak connection] title, body in
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }

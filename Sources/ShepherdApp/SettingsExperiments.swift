@@ -9,7 +9,7 @@ import ShepherdRemote
 import ShepherdSpeech
 
 /// Settings ▸ Experiments (SettingsExperiments): features still being tried, each off until the
-/// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects and Computer use each
+/// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects, Loops and Computer use each
 /// keep their own switch. A wide page: the experiment and what waits for the user, beside a
 /// 320pt side column (how it works, what was added, and a note about experiments).
 struct ExperimentsSettings: View {
@@ -157,6 +157,9 @@ struct ExperimentsSettings: View {
                 }
                 SettingsRow(title: "Projects", subtitle: "One conversation that runs many threads") {
                     SettingsSwitch(label: "Projects", isOn: $bindable.projectsEnabled)
+                }
+                SettingsRow(title: "Loops", subtitle: "Automations become loops that work toward a goal: suggest, pick, build, reflect") {
+                    SettingsSwitch(label: "Loops", isOn: $bindable.loopsEnabled)
                 }
                 SettingsRow(title: "Computer use", subtitle: "Threads can click and type in your apps") {
                     SettingsSwitch(label: "Computer use", isOn: $bindable.computerUseEnabled)
