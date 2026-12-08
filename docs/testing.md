@@ -211,7 +211,8 @@ early with status 0 also passes. `ModelSettingsPopoverTests` is the worked examp
 ## CI
 
 PR CI runs only for pull requests targeting `master`, not `nightly`. Pushes to `master`,
-the daily schedule and manual dispatch keep their existing triggers. CI and Release run on
+the daily schedule and manual dispatch keep their existing triggers. GitHub schedules only the default
+branch's workflow, so the daily run tests `nightly`, the default branch; `master` stays the release branch. CI and Release run on
 GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's Swift lanes, on Xcode 27.2),
 with a fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
 on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unless the repository variable

@@ -7,7 +7,7 @@ suites of the areas its paths touch. A path no area claims runs its module's sui
 source runs `ShepherdSessionsIntegrationTests` too), never everything. Shared contracts
 (`ShepherdCore`, `ShepherdProtocol`, the test support, the package manifest, the engine pin, this
 script) run all. The pixel-scanning suites in DEEP (the completion matrix, tail flow, scroll and
-design performance: about twelve minutes) run on the daily `master` run, a `full-ci` label and the
+design performance: about twelve minutes) run on the daily run (of `nightly`, the default branch), a `full-ci` label and the
 manual UI diagnostics. Editing one of those tests still runs it on a pull request.
 
 ci_plan.py changed.txt [--full | --ui-diagnostics] prints swift, filters, lanes and flaky outputs.
