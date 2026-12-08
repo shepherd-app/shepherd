@@ -4,8 +4,8 @@ import Testing
 @testable import ShepherdProtocol
 
 /// A message decodes on whatever thread read it: a dispatch worker, a secondary `Thread` or a Swift Testing thread has 512 KiB
-/// of stack. In a debug build each `init(from:)` of a wire enum reserves a temporary of the whole enum per case, so while
-/// `RemoteRequest` and `RemoteReply` were kilobytes wide one request took over 200 KiB to decode, and a `fleetPeerAnswer` (a
+/// of stack. In a debug build an `init(from:)` that assigns `self = .case(...)` reserves a temporary of the whole enum for every
+/// arm, so while `RemoteRequest` and `RemoteReply` did, one request took over 200 KiB to decode, and a `fleetPeerAnswer` (a
 /// reply inside a request) about 450 KiB, which crashed the protocol tests on CI's compiler.
 @Suite("Wire stack")
 struct WireStackTests {

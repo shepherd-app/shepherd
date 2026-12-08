@@ -899,11 +899,7 @@ public struct RemoteBranchConflict: Codable, Hashable, Sendable {
 
 /// Client → host. The first message on a connection must be a successful
 /// `hello`; anything else closes the connection.
-///
-/// `indirect` keeps a value one pointer wide. Inline, the largest case made the enum kilobytes wide, and a debug build reserves a
-/// temporary of the whole enum for every case its `init(from:)` builds: one request decode took over 200 KiB of stack, and a
-/// `fleetPeerAnswer` (a reply inside a request) overflowed a 512 KiB thread (`WireStackTests`).
-public indirect enum RemoteRequest: Codable, Hashable, Sendable {
+public enum RemoteRequest: Codable, Hashable, Sendable {
     case pushRegistration(id: Int, registration: RemotePushRegistration)
     case pushUnregister(id: Int, registrationID: String)
     case nativeThread(id: Int, agentID: AgentID, request: NativeThreadRequest)
@@ -977,7 +973,7 @@ public indirect enum RemoteRequest: Codable, Hashable, Sendable {
     case fleetRoutes(id: Int, report: FleetRouteReport)
     /// After `hello` with a peer's token (`fleetLinkCapability`): the answer to a `RemoteReply.fleetPeerCall` the host sent over this
     /// connection, which this Mac opened to it. `id` is the call's.
-    case fleetPeerAnswer(id: Int, reply: RemoteReply)
+    indirect case fleetPeerAnswer(id: Int, reply: RemoteReply)
     /// Authenticate with a token a client or a Mac made for itself and the host holds the hash of (a device's or a
     /// Mac's, after pairing with a code); the local socket needs none. `capabilities` says what the client understands
     /// (`RemoteProtocol.clientCapabilities`); older clients send none.
@@ -1247,129 +1243,136 @@ public indirect enum RemoteRequest: Codable, Hashable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        self = try Self.decoded(from: decoder)
+    }
+
+    /// Every arm returns its case straight into the result. Assigned to `self`, each case was first built in a temporary of the
+    /// whole enum (kilobytes, sized by its largest case), and a debug build reserves every arm's temporary at once: one decode took
+    /// over 200 KiB of stack, and a `fleetPeerAnswer` (a reply inside a request) overflowed a 512 KiB thread (`WireStackTests`).
+    private static func decoded(from decoder: Decoder) throws -> Self {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
         case .pushRegistration:
-            self = .pushRegistration(id: try c.decode(Int.self, forKey: .id), registration: try c.decode(RemotePushRegistration.self, forKey: .registration))
+            return .pushRegistration(id: try c.decode(Int.self, forKey: .id), registration: try c.decode(RemotePushRegistration.self, forKey: .registration))
         case .pushUnregister:
-            self = .pushUnregister(id: try c.decode(Int.self, forKey: .id), registrationID: try c.decode(String.self, forKey: .registrationID))
+            return .pushUnregister(id: try c.decode(Int.self, forKey: .id), registrationID: try c.decode(String.self, forKey: .registrationID))
         case .nativeThread:
-            self = .nativeThread(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID), request: try c.decode(NativeThreadRequest.self, forKey: .request))
+            return .nativeThread(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID), request: try c.decode(NativeThreadRequest.self, forKey: .request))
         case .nativeThreadSubscribe:
-            self = .nativeThreadSubscribe(id: try c.decode(Int.self, forKey: .id), agentIDs: try c.decode([AgentID].self, forKey: .agentIDs))
+            return .nativeThreadSubscribe(id: try c.decode(Int.self, forKey: .id), agentIDs: try c.decode([AgentID].self, forKey: .agentIDs))
         case .fleetDigest:
-            self = .fleetDigest(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID), session: try c.decodeIfPresent(NativeThreadSession.self, forKey: .session), revision: try c.decodeIfPresent(UInt64.self, forKey: .revision))
+            return .fleetDigest(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID), session: try c.decodeIfPresent(NativeThreadSession.self, forKey: .session), revision: try c.decodeIfPresent(UInt64.self, forKey: .revision))
         case .fleetIdentify:
-            self = .fleetIdentify(id: try c.decode(Int.self, forKey: .id))
+            return .fleetIdentify(id: try c.decode(Int.self, forKey: .id))
         case .fleetPair:
-            self = .fleetPair(id: try c.decode(Int.self, forKey: .id), code: try c.decode(String.self, forKey: .code),
+            return .fleetPair(id: try c.decode(Int.self, forKey: .id), code: try c.decode(String.self, forKey: .code),
                               from: try c.decode(FleetIntroduction.self, forKey: .from))
         case .fleetIntroduce:
-            self = .fleetIntroduce(id: try c.decode(Int.self, forKey: .id), introduction: try c.decode(FleetIntroduce.self, forKey: .introduction))
+            return .fleetIntroduce(id: try c.decode(Int.self, forKey: .id), introduction: try c.decode(FleetIntroduce.self, forKey: .introduction))
         case .fleetRevoke:
-            self = .fleetRevoke(id: try c.decode(Int.self, forKey: .id), hostID: try c.decode(UUID.self, forKey: .hostID),
+            return .fleetRevoke(id: try c.decode(Int.self, forKey: .id), hostID: try c.decode(UUID.self, forKey: .hostID),
                                 at: try c.decode(Double.self, forKey: .at))
         case .fleetSync:
-            self = .fleetSync(id: try c.decode(Int.self, forKey: .id), request: try c.decode(FleetSyncRequest.self, forKey: .sync))
+            return .fleetSync(id: try c.decode(Int.self, forKey: .id), request: try c.decode(FleetSyncRequest.self, forKey: .sync))
         case .fleetPairDevice:
-            self = .fleetPairDevice(id: try c.decode(Int.self, forKey: .id), code: try c.decode(String.self, forKey: .code),
+            return .fleetPairDevice(id: try c.decode(Int.self, forKey: .id), code: try c.decode(String.self, forKey: .code),
                                     device: try c.decode(FleetDeviceIntroduction.self, forKey: .device))
         case .fleetSyncDevices:
-            self = .fleetSyncDevices(id: try c.decode(Int.self, forKey: .id), devices: try c.decode([FleetDeviceEntry].self, forKey: .devices))
+            return .fleetSyncDevices(id: try c.decode(Int.self, forKey: .id), devices: try c.decode([FleetDeviceEntry].self, forKey: .devices))
         case .fleetRead:
-            self = .fleetRead(id: try c.decode(Int.self, forKey: .id))
+            return .fleetRead(id: try c.decode(Int.self, forKey: .id))
         case .fleetAction:
-            self = .fleetAction(id: try c.decode(Int.self, forKey: .id), action: try c.decode(FleetAction.self, forKey: .action))
+            return .fleetAction(id: try c.decode(Int.self, forKey: .id), action: try c.decode(FleetAction.self, forKey: .action))
         case .fleetPressure:
-            self = .fleetPressure(id: try c.decode(Int.self, forKey: .id), sample: try c.decode(FleetPressureSample.self, forKey: .sample))
+            return .fleetPressure(id: try c.decode(Int.self, forKey: .id), sample: try c.decode(FleetPressureSample.self, forKey: .sample))
         case .fleetReadiness:
-            self = .fleetReadiness(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetReadinessReport.self, forKey: .report))
+            return .fleetReadiness(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetReadinessReport.self, forKey: .report))
         case .fleetPressureNow:
-            self = .fleetPressureNow(id: try c.decode(Int.self, forKey: .id))
+            return .fleetPressureNow(id: try c.decode(Int.self, forKey: .id))
         case .fleetCheck:
-            self = .fleetCheck(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetCheckReport.self, forKey: .report))
+            return .fleetCheck(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetCheckReport.self, forKey: .report))
         case .fleetCheckNow:
-            self = .fleetCheckNow(id: try c.decode(Int.self, forKey: .id))
+            return .fleetCheckNow(id: try c.decode(Int.self, forKey: .id))
         case .fleetDispatchCreate:
-            self = .fleetDispatchCreate(id: try c.decode(Int.self, forKey: .id), create: try c.decode(FleetDispatchCreate.self, forKey: .create))
+            return .fleetDispatchCreate(id: try c.decode(Int.self, forKey: .id), create: try c.decode(FleetDispatchCreate.self, forKey: .create))
         case .fleetDispatchControl:
-            self = .fleetDispatchControl(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
+            return .fleetDispatchControl(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
                                          control: try c.decode(FleetDispatchControl.self, forKey: .control))
         case .fleetDispatchChanged:
-            self = .fleetDispatchChanged(id: try c.decode(Int.self, forKey: .id), record: try c.decode(FleetDispatchRecord.self, forKey: .record))
+            return .fleetDispatchChanged(id: try c.decode(Int.self, forKey: .id), record: try c.decode(FleetDispatchRecord.self, forKey: .record))
         case .fleetDispatchResult:
-            self = .fleetDispatchResult(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
+            return .fleetDispatchResult(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
                                         text: try c.decode(String.self, forKey: .text),
                                         branchFacts: try c.decodeIfPresent(FleetBranchFacts.self, forKey: .branchFacts))
         case .fleetRepoManifest:
-            self = .fleetRepoManifest(id: try c.decode(Int.self, forKey: .id), update: try c.decode(FleetRepoManifestUpdate.self, forKey: .manifest))
+            return .fleetRepoManifest(id: try c.decode(Int.self, forKey: .id), update: try c.decode(FleetRepoManifestUpdate.self, forKey: .manifest))
         case .fleetSnapshotPart:
-            self = .fleetSnapshotPart(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
+            return .fleetSnapshotPart(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
                                       part: try c.decode(FleetSnapshotPart.self, forKey: .part))
         case .fleetBlobPush:
-            self = .fleetBlobPush(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
+            return .fleetBlobPush(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
                                   chunk: try c.decode(FleetBlobChunk.self, forKey: .chunk))
         case .fleetRoutes:
-            self = .fleetRoutes(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetRouteReport.self, forKey: .routes))
+            return .fleetRoutes(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetRouteReport.self, forKey: .routes))
         case .fleetPeerAnswer:
-            self = .fleetPeerAnswer(id: try c.decode(Int.self, forKey: .id), reply: try c.decode(RemoteReply.self, forKey: .reply))
+            return .fleetPeerAnswer(id: try c.decode(Int.self, forKey: .id), reply: try c.decode(RemoteReply.self, forKey: .reply))
         case .tunnel:
-            self = .tunnel(try c.decode(BrowserTunnelFrame.self, forKey: .frame))
+            return .tunnel(try c.decode(BrowserTunnelFrame.self, forKey: .frame))
         case .browserClaim:
-            self = .browserClaim(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
+            return .browserClaim(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID))
         case .browserRelease:
-            self = .browserRelease(agentID: try c.decode(AgentID.self, forKey: .agentID))
+            return .browserRelease(agentID: try c.decode(AgentID.self, forKey: .agentID))
         case .browserAnswer:
-            self = .browserAnswer(requestToken: try c.decode(Int.self, forKey: .requestToken), outcome: try c.decode(BrowserOutcome.self, forKey: .outcome))
+            return .browserAnswer(requestToken: try c.decode(Int.self, forKey: .requestToken), outcome: try c.decode(BrowserOutcome.self, forKey: .outcome))
         case .designRelayAnswer:
-            self = .designRelayAnswer(requestToken: try c.decode(Int.self, forKey: .requestToken), result: try c.decode(DesignRelayResult.self, forKey: .result))
+            return .designRelayAnswer(requestToken: try c.decode(Int.self, forKey: .requestToken), result: try c.decode(DesignRelayResult.self, forKey: .result))
         case .appRelayAnswer:
-            self = .appRelayAnswer(requestToken: try c.decode(Int.self, forKey: .requestToken), result: try c.decode(AppRelayResult.self, forKey: .result))
+            return .appRelayAnswer(requestToken: try c.decode(Int.self, forKey: .requestToken), result: try c.decode(AppRelayResult.self, forKey: .result))
         case .design:
-            self = .design(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteDesignRequest.self, forKey: .request))
+            return .design(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteDesignRequest.self, forKey: .request))
         case .automation:
-            self = .automation(id: try c.decode(Int.self, forKey: .id),
+            return .automation(id: try c.decode(Int.self, forKey: .id),
                                automationID: try c.decode(AutomationID.self, forKey: .automationID),
                                request: try c.decode(RemoteAutomationRequest.self, forKey: .request))
         case .forge:
-            self = .forge(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteForgeRequest.self, forKey: .request))
+            return .forge(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteForgeRequest.self, forKey: .request))
         case .instructions:
-            self = .instructions(id: try c.decode(Int.self, forKey: .id),
+            return .instructions(id: try c.decode(Int.self, forKey: .id),
                                  request: try c.decode(RemoteInstructionsRequest.self, forKey: .request))
         case .suggestions:
-            self = .suggestions(id: try c.decode(Int.self, forKey: .id),
+            return .suggestions(id: try c.decode(Int.self, forKey: .id),
                                 request: try c.decode(RemoteSuggestionsRequest.self, forKey: .request))
         case .dictation:
-            self = .dictation(id: try c.decode(Int.self, forKey: .id),
+            return .dictation(id: try c.decode(Int.self, forKey: .id),
                               request: try c.decode(RemoteDictationRequest.self, forKey: .request))
         case .hostUpdate:
-            self = .hostUpdate(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteHostUpdateRequest.self, forKey: .request))
+            return .hostUpdate(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteHostUpdateRequest.self, forKey: .request))
         case .hostSettings:
-            self = .hostSettings(id: try c.decode(Int.self, forKey: .id),
+            return .hostSettings(id: try c.decode(Int.self, forKey: .id),
                                  request: try c.decode(RemoteHostSettingsRequest.self, forKey: .request))
         case .hostInventory:
-            self = .hostInventory(id: try c.decode(Int.self, forKey: .id),
+            return .hostInventory(id: try c.decode(Int.self, forKey: .id),
                                   request: try c.decode(RemoteHostInventoryRequest.self, forKey: .request))
         case .hostConfig:
-            self = .hostConfig(id: try c.decode(Int.self, forKey: .id),
+            return .hostConfig(id: try c.decode(Int.self, forKey: .id),
                                request: try c.decode(RemoteHostConfigRequest.self, forKey: .request))
         case .logicalProjectRuntime:
-            self = .logicalProjectRuntime(id: try c.decode(Int.self, forKey: .id), request: try c.decode(ProjectRuntimeTransport.self, forKey: .request))
+            return .logicalProjectRuntime(id: try c.decode(Int.self, forKey: .id), request: try c.decode(ProjectRuntimeTransport.self, forKey: .request))
         case .projectExecution:
-            self = .projectExecution(id: try c.decode(Int.self, forKey: .id), request: try c.decode(ProjectExecutionRequest.self, forKey: .request))
+            return .projectExecution(id: try c.decode(Int.self, forKey: .id), request: try c.decode(ProjectExecutionRequest.self, forKey: .request))
         case .logicalProjects:
-            self = .logicalProjects(id: try c.decode(Int.self, forKey: .id), request: try c.decode(LogicalProjectsRequest.self, forKey: .request))
+            return .logicalProjects(id: try c.decode(Int.self, forKey: .id), request: try c.decode(LogicalProjectsRequest.self, forKey: .request))
         case .projects:
-            self = .projects(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteProjectsRequest.self, forKey: .request))
+            return .projects(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteProjectsRequest.self, forKey: .request))
         case .skills:
-            self = .skills(id: try c.decode(Int.self, forKey: .id),
+            return .skills(id: try c.decode(Int.self, forKey: .id),
                            request: try c.decode(RemoteSkillsRequest.self, forKey: .request))
         case .hooks:
-            self = .hooks(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteHooksRequest.self, forKey: .request))
+            return .hooks(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteHooksRequest.self, forKey: .request))
         case .apps:
-            self = .apps(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteAppsRequest.self, forKey: .request))
+            return .apps(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteAppsRequest.self, forKey: .request))
         case .hello:
-            self = .hello(
+            return .hello(
                 id: try c.decode(Int.self, forKey: .id),
                 token: try c.decode(String.self, forKey: .token),
                 clientName: try c.decode(String.self, forKey: .clientName),
@@ -1377,25 +1380,25 @@ public indirect enum RemoteRequest: Codable, Hashable, Sendable {
                 capabilities: try c.decodeIfPresent([String].self, forKey: .capabilities)
             )
         case .upload:
-            self = .upload(id: try c.decode(Int.self, forKey: .id), action: try c.decode(RemoteUploadAction.self, forKey: .action))
+            return .upload(id: try c.decode(Int.self, forKey: .id), action: try c.decode(RemoteUploadAction.self, forKey: .action))
         case .creationOptions:
-            self = .creationOptions(id: try c.decode(Int.self, forKey: .id), spaceID: try c.decode(SpaceID.self, forKey: .spaceID), cwd: try c.decodeIfPresent(String.self, forKey: .cwd), fetchFirst: try c.decodeIfPresent(Bool.self, forKey: .fetchFirst))
+            return .creationOptions(id: try c.decode(Int.self, forKey: .id), spaceID: try c.decode(SpaceID.self, forKey: .spaceID), cwd: try c.decodeIfPresent(String.self, forKey: .cwd), fetchFirst: try c.decodeIfPresent(Bool.self, forKey: .fetchFirst))
         case .creationBranches:
-            self = .creationBranches(id: try c.decode(Int.self, forKey: .id), spaceID: try c.decode(SpaceID.self, forKey: .spaceID))
+            return .creationBranches(id: try c.decode(Int.self, forKey: .id), spaceID: try c.decode(SpaceID.self, forKey: .spaceID))
         case .agentQuery:
-            self = .agentQuery(id: try c.decode(Int.self, forKey: .id),
+            return .agentQuery(id: try c.decode(Int.self, forKey: .id),
                                agentID: try c.decode(AgentID.self, forKey: .agentID),
                                query: try c.decode(RemoteAgentQuery.self, forKey: .query))
         case .agentAction:
-            self = .agentAction(
+            return .agentAction(
                 id: try c.decode(Int.self, forKey: .id),
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
                 action: try c.decode(RemoteAgentAction.self, forKey: .action)
             )
         case .stateFetch:
-            self = .stateFetch(id: try c.decode(Int.self, forKey: .id))
+            return .stateFetch(id: try c.decode(Int.self, forKey: .id))
         case .attach:
-            self = .attach(
+            return .attach(
                 id: try c.decode(Int.self, forKey: .id),
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
                 cols: try c.decode(Int.self, forKey: .cols),
@@ -1403,90 +1406,90 @@ public indirect enum RemoteRequest: Codable, Hashable, Sendable {
                 viewportGeneration: try c.decodeIfPresent(UInt64.self, forKey: .viewportGeneration) ?? 0
             )
         case .detach:
-            self = .detach(sessionID: try c.decode(SessionID.self, forKey: .sessionID))
+            return .detach(sessionID: try c.decode(SessionID.self, forKey: .sessionID))
         case .terminalFlow:
-            self = .terminalFlow(
+            return .terminalFlow(
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
                 paused: try c.decode(Bool.self, forKey: .paused)
             )
         case .input:
-            self = .input(
+            return .input(
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
                 data: try c.decode(Data.self, forKey: .data)
             )
         case .resize:
-            self = .resize(
+            return .resize(
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
                 cols: try c.decode(Int.self, forKey: .cols),
                 rows: try c.decode(Int.self, forKey: .rows),
                 viewportGeneration: try c.decodeIfPresent(UInt64.self, forKey: .viewportGeneration) ?? 0
             )
         case .paste:
-            self = .paste(
+            return .paste(
                 id: try c.decode(Int.self, forKey: .id),
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
                 text: try c.decode(String.self, forKey: .text),
                 submit: try c.decodeIfPresent(Bool.self, forKey: .submit) ?? true
             )
         case .openPane:
-            self = .openPane(
+            return .openPane(
                 id: try c.decode(Int.self, forKey: .id),
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
                 axis: try c.decode(SplitAxis.self, forKey: .axis),
                 relativeTo: try c.decode(PaneID.self, forKey: .relativeTo)
             )
         case .closePane:
-            self = .closePane(
+            return .closePane(
                 id: try c.decode(Int.self, forKey: .id),
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
                 paneID: try c.decode(PaneID.self, forKey: .paneID)
             )
         case .resizePaneSplit:
-            self = .resizePaneSplit(
+            return .resizePaneSplit(
                 id: try c.decode(Int.self, forKey: .id),
                 agentID: try c.decode(AgentID.self, forKey: .agentID),
                 split: try c.decode(PaneNode.self, forKey: .split),
                 ratio: try c.decode(Double.self, forKey: .ratio)
             )
         case .listDir:
-            self = .listDir(
+            return .listDir(
                 id: try c.decode(Int.self, forKey: .id),
                 path: try c.decode(String.self, forKey: .path)
             )
         case .listModels:
-            self = .listModels(id: try c.decode(Int.self, forKey: .id))
+            return .listModels(id: try c.decode(Int.self, forKey: .id))
         case .drain:
-            self = .drain(id: try c.decode(Int.self, forKey: .id))
+            return .drain(id: try c.decode(Int.self, forKey: .id))
         case .hostUpdateGate:
-            self = .hostUpdateGate(id: try c.decode(Int.self, forKey: .id), step: try c.decode(HostUpdateGateStep.self, forKey: .step))
+            return .hostUpdateGate(id: try c.decode(Int.self, forKey: .id), step: try c.decode(HostUpdateGateStep.self, forKey: .step))
         case .addSpace:
-            self = .addSpace(
+            return .addSpace(
                 id: try c.decode(Int.self, forKey: .id),
                 path: try c.decode(String.self, forKey: .path)
             )
         case .focusThread:
-            self = .focusThread(id: try c.decode(Int.self, forKey: .id), agentID: try c.decodeIfPresent(AgentID.self, forKey: .agentID),
+            return .focusThread(id: try c.decode(Int.self, forKey: .id), agentID: try c.decodeIfPresent(AgentID.self, forKey: .agentID),
                                 paneID: try c.decodeIfPresent(PaneID.self, forKey: .paneID))
         case .projectExecutors:
-            self = .projectExecutors(id: try c.decode(Int.self, forKey: .id), update: try c.decode(ProjectExecutorsUpdate.self, forKey: .update))
+            return .projectExecutors(id: try c.decode(Int.self, forKey: .id), update: try c.decode(ProjectExecutorsUpdate.self, forKey: .update))
         case .startThread:
-            self = .startThread(id: try c.decode(Int.self, forKey: .id), thread: try c.decode(RemoteThreadStart.self, forKey: .thread))
+            return .startThread(id: try c.decode(Int.self, forKey: .id), thread: try c.decode(RemoteThreadStart.self, forKey: .thread))
         case .projectRequest:
-            self = .projectRequest(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteProjectRequest.self, forKey: .request))
+            return .projectRequest(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteProjectRequest.self, forKey: .request))
         case .spaceAction:
-            self = .spaceAction(
+            return .spaceAction(
                 id: try c.decode(Int.self, forKey: .id),
                 spaceID: try c.decode(SpaceID.self, forKey: .spaceID),
                 action: try c.decode(RemoteSpaceAction.self, forKey: .action)
             )
         case .spaceLifecycle:
-            self = .spaceLifecycle(
+            return .spaceLifecycle(
                 id: try c.decode(Int.self, forKey: .id),
                 spaceID: try c.decode(SpaceID.self, forKey: .spaceID),
                 action: try c.decode(RemoteSpaceLifecycle.self, forKey: .action)
             )
         case .createAgent:
-            self = .createAgent(
+            return .createAgent(
                 id: try c.decode(Int.self, forKey: .id),
                 spaceID: try c.decode(SpaceID.self, forKey: .spaceID),
                 cwd: try c.decodeIfPresent(String.self, forKey: .cwd),
@@ -1878,8 +1881,8 @@ public enum RemoteSettingsPage: String, Codable, Hashable, Sendable, CaseIterabl
 }
 
 /// Host → client. Replies correlate by request `id`; `stateChanged` is an
-/// unsolicited push after every host-side mutation. Boxed like `RemoteRequest`, for the same reason.
-public indirect enum RemoteReply: Codable, Hashable, Sendable {
+/// unsolicited push after every host-side mutation.
+public enum RemoteReply: Codable, Hashable, Sendable {
     case nativeThread(id: Int, result: NativeThreadResult)
     case nativeThreadChanged(agentID: AgentID)
     case fleetDigest(id: Int, result: NativeFleetDigestResult)
@@ -1906,7 +1909,7 @@ public indirect enum RemoteReply: Codable, Hashable, Sendable {
     case fleetDispatchAccepted(id: Int, record: FleetDispatchRecord)
     /// A request of the Mac this host holds a link to, sent over the connection that Mac opened (`fleetLinkCapability`), which
     /// answers it with `RemoteRequest.fleetPeerAnswer` carrying the same `id`. Sent only to a Mac that listed the capability in `hello`.
-    case fleetPeerCall(id: Int, request: RemoteRequest)
+    indirect case fleetPeerCall(id: Int, request: RemoteRequest)
     /// The answer to `RemoteRequest.fleetDispatchControl`: the receiving Mac's record now.
     case fleetDispatchState(id: Int, record: FleetDispatchRecord)
     /// The answer to `RemoteRequest.fleetRepoManifest`.
@@ -2089,68 +2092,73 @@ public indirect enum RemoteReply: Codable, Hashable, Sendable {
     }
 
     public init(from decoder: Decoder) throws {
+        self = try Self.decoded(from: decoder)
+    }
+
+    /// Returns each case straight into the result, as `RemoteRequest.decoded(from:)` does, for the same reason.
+    private static func decoded(from decoder: Decoder) throws -> Self {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
         case .nativeThread:
-            self = .nativeThread(id: try c.decode(Int.self, forKey: .id), result: try c.decode(NativeThreadResult.self, forKey: .result))
+            return .nativeThread(id: try c.decode(Int.self, forKey: .id), result: try c.decode(NativeThreadResult.self, forKey: .result))
         case .nativeThreadChanged:
-            self = .nativeThreadChanged(agentID: try c.decode(AgentID.self, forKey: .agentID))
+            return .nativeThreadChanged(agentID: try c.decode(AgentID.self, forKey: .agentID))
         case .fleetDigest:
-            self = .fleetDigest(id: try c.decode(Int.self, forKey: .id), result: try c.decode(NativeFleetDigestResult.self, forKey: .result))
+            return .fleetDigest(id: try c.decode(Int.self, forKey: .id), result: try c.decode(NativeFleetDigestResult.self, forKey: .result))
         case .tunnel:
-            self = .tunnel(try c.decode(BrowserTunnelFrame.self, forKey: .frame))
+            return .tunnel(try c.decode(BrowserTunnelFrame.self, forKey: .frame))
         case .browserClaimed:
-            self = .browserClaimed(id: try c.decode(Int.self, forKey: .id), url: try c.decodeIfPresent(String.self, forKey: .url))
+            return .browserClaimed(id: try c.decode(Int.self, forKey: .id), url: try c.decodeIfPresent(String.self, forKey: .url))
         case .browserDrive:
-            self = .browserDrive(try c.decode(BrowserDrivePush.self, forKey: .push))
+            return .browserDrive(try c.decode(BrowserDrivePush.self, forKey: .push))
         case .designRelay:
-            self = .designRelay(token: try c.decode(Int.self, forKey: .token), jobFile: try c.decode(String.self, forKey: .jobFile))
+            return .designRelay(token: try c.decode(Int.self, forKey: .token), jobFile: try c.decode(String.self, forKey: .jobFile))
         case .appRelay:
-            self = .appRelay(token: try c.decode(Int.self, forKey: .token), job: try c.decode(AppRelayJob.self, forKey: .job))
+            return .appRelay(token: try c.decode(Int.self, forKey: .token), job: try c.decode(AppRelayJob.self, forKey: .job))
         case .agentNotify:
-            self = .agentNotify(agentID: try c.decode(AgentID.self, forKey: .agentID), title: try c.decode(String.self, forKey: .title),
+            return .agentNotify(agentID: try c.decode(AgentID.self, forKey: .agentID), title: try c.decode(String.self, forKey: .title),
                                 body: try c.decode(String.self, forKey: .body))
         case .settingsChanged:
-            self = .settingsChanged(page: try c.decode(RemoteSettingsPage.self, forKey: .page))
+            return .settingsChanged(page: try c.decode(RemoteSettingsPage.self, forKey: .page))
         case .designNotesChanged:
-            self = .designNotesChanged(designID: try c.decode(DesignID.self, forKey: .designID))
+            return .designNotesChanged(designID: try c.decode(DesignID.self, forKey: .designID))
         case .designGitChanged:
-            self = .designGitChanged(designID: try c.decode(DesignID.self, forKey: .designID))
+            return .designGitChanged(designID: try c.decode(DesignID.self, forKey: .designID))
         case .designImportProgress:
-            self = .designImportProgress(try c.decode(DesignImportProgress.self, forKey: .status))
+            return .designImportProgress(try c.decode(DesignImportProgress.self, forKey: .status))
         case .toolFinished:
-            self = .toolFinished(agentID: try c.decode(AgentID.self, forKey: .agentID), tool: try c.decode(String.self, forKey: .tool))
+            return .toolFinished(agentID: try c.decode(AgentID.self, forKey: .agentID), tool: try c.decode(String.self, forKey: .tool))
         case .threadNotice:
-            self = .threadNotice(agentID: try c.decode(AgentID.self, forKey: .agentID), message: try c.decode(String.self, forKey: .message))
+            return .threadNotice(agentID: try c.decode(AgentID.self, forKey: .agentID), message: try c.decode(String.self, forKey: .message))
         case .agentStartProblem:
-            self = .agentStartProblem(agentID: try c.decode(AgentID.self, forKey: .agentID),
+            return .agentStartProblem(agentID: try c.decode(AgentID.self, forKey: .agentID),
                                       problem: try c.decodeIfPresent(NativeStartProblem.self, forKey: .problem))
         case .automationsChanged:
-            self = .automationsChanged(automationID: try c.decodeIfPresent(AutomationID.self, forKey: .automationID),
+            return .automationsChanged(automationID: try c.decodeIfPresent(AutomationID.self, forKey: .automationID),
                                        cycleID: try c.decodeIfPresent(UUID.self, forKey: .cycleID))
         case .appsChanged:
-            self = .appsChanged(processes: try c.decode([RemoteAppProcess].self, forKey: .processes))
+            return .appsChanged(processes: try c.decode([RemoteAppProcess].self, forKey: .processes))
         case .automationNotify:
             // A kind a newer host sends reads as an ordinary banner.
-            self = .automationNotify(title: try c.decode(String.self, forKey: .title), body: try c.decode(String.self, forKey: .body),
+            return .automationNotify(title: try c.decode(String.self, forKey: .title), body: try c.decode(String.self, forKey: .body),
                                      kind: (try? c.decodeIfPresent(AutomationNotifyKind.self, forKey: .kind)) ?? nil)
         case .pullRequestLinks:
-            self = .pullRequestLinks(links: try c.decode([AgentID: ThreadPullRequest].self, forKey: .links),
+            return .pullRequestLinks(links: try c.decode([AgentID: ThreadPullRequest].self, forKey: .links),
                                      notes: try c.decode([AgentID: String].self, forKey: .notes))
         case .design:
-            self = .design(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteDesignResult.self, forKey: .result))
+            return .design(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteDesignResult.self, forKey: .result))
         case .designChanged:
-            self = .designChanged(designID: try c.decode(DesignID.self, forKey: .designID),
+            return .designChanged(designID: try c.decode(DesignID.self, forKey: .designID),
                                   revision: try c.decodeIfPresent(UInt64.self, forKey: .revision),
                                   commentsRevision: try c.decodeIfPresent(UInt64.self, forKey: .commentsRevision))
         case .designSystemsChanged:
-            self = .designSystemsChanged
+            return .designSystemsChanged
         case .fleetViewChanged:
-            self = .fleetViewChanged
+            return .fleetViewChanged
         case .capabilitiesChanged:
-            self = .capabilitiesChanged(capabilities: try c.decode([String].self, forKey: .capabilities))
+            return .capabilitiesChanged(capabilities: try c.decode([String].self, forKey: .capabilities))
         case .helloOk:
-            self = .helloOk(
+            return .helloOk(
                 id: try c.decode(Int.self, forKey: .id),
                 protocolVersion: try c.decode(Int.self, forKey: .protocolVersion),
                 capabilities: try c.decodeIfPresent([String].self, forKey: .capabilities) ?? [],
@@ -2158,107 +2166,107 @@ public indirect enum RemoteReply: Codable, Hashable, Sendable {
                 hostID: try c.decodeIfPresent(UUID.self, forKey: .hostID)
             )
         case .fleetIdentity:
-            self = .fleetIdentity(id: try c.decode(Int.self, forKey: .id), hostID: try c.decode(UUID.self, forKey: .hostID),
+            return .fleetIdentity(id: try c.decode(Int.self, forKey: .id), hostID: try c.decode(UUID.self, forKey: .hostID),
                                   name: try c.decode(String.self, forKey: .name), build: try c.decodeIfPresent(String.self, forKey: .build),
                                   fleetEnabled: try c.decodeIfPresent(Bool.self, forKey: .fleetEnabled) ?? false)
         case .fleetPaired:
-            self = .fleetPaired(id: try c.decode(Int.self, forKey: .id), hostID: try c.decode(UUID.self, forKey: .hostID),
+            return .fleetPaired(id: try c.decode(Int.self, forKey: .id), hostID: try c.decode(UUID.self, forKey: .hostID),
                                 name: try c.decode(String.self, forKey: .name), myTokenHash: try c.decode(String.self, forKey: .myTokenHash))
         case .fleetResult:
-            self = .fleetResult(id: try c.decode(Int.self, forKey: .id), result: try c.decode(FleetResult.self, forKey: .result))
+            return .fleetResult(id: try c.decode(Int.self, forKey: .id), result: try c.decode(FleetResult.self, forKey: .result))
         case .fleetPressureSample:
-            self = .fleetPressureSample(id: try c.decode(Int.self, forKey: .id), sample: try c.decode(FleetPressureSample.self, forKey: .sample),
+            return .fleetPressureSample(id: try c.decode(Int.self, forKey: .id), sample: try c.decode(FleetPressureSample.self, forKey: .sample),
                                         readiness: try c.decodeIfPresent(FleetReadinessReport.self, forKey: .readiness))
         case .fleetCheckReport:
-            self = .fleetCheckReport(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetCheckReport.self, forKey: .check))
+            return .fleetCheckReport(id: try c.decode(Int.self, forKey: .id), report: try c.decode(FleetCheckReport.self, forKey: .check))
         case .fleetSyncReply:
-            self = .fleetSyncReply(id: try c.decode(Int.self, forKey: .id), reply: try c.decode(FleetSyncReply.self, forKey: .sync))
+            return .fleetSyncReply(id: try c.decode(Int.self, forKey: .id), reply: try c.decode(FleetSyncReply.self, forKey: .sync))
         case .fleetDispatchAccepted:
-            self = .fleetDispatchAccepted(id: try c.decode(Int.self, forKey: .id), record: try c.decode(FleetDispatchRecord.self, forKey: .record))
+            return .fleetDispatchAccepted(id: try c.decode(Int.self, forKey: .id), record: try c.decode(FleetDispatchRecord.self, forKey: .record))
         case .fleetDispatchState:
-            self = .fleetDispatchState(id: try c.decode(Int.self, forKey: .id), record: try c.decode(FleetDispatchRecord.self, forKey: .record))
+            return .fleetDispatchState(id: try c.decode(Int.self, forKey: .id), record: try c.decode(FleetDispatchRecord.self, forKey: .record))
         case .fleetPeerCall:
-            self = .fleetPeerCall(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteRequest.self, forKey: .request))
+            return .fleetPeerCall(id: try c.decode(Int.self, forKey: .id), request: try c.decode(RemoteRequest.self, forKey: .request))
         case .fleetRepoManifestAck:
-            self = .fleetRepoManifestAck(id: try c.decode(Int.self, forKey: .id), ack: try c.decode(FleetRepoManifestAck.self, forKey: .manifest))
+            return .fleetRepoManifestAck(id: try c.decode(Int.self, forKey: .id), ack: try c.decode(FleetRepoManifestAck.self, forKey: .manifest))
         case .fleetSnapshotAck:
-            self = .fleetSnapshotAck(id: try c.decode(Int.self, forKey: .id), ack: try c.decode(FleetSnapshotAck.self, forKey: .manifest))
+            return .fleetSnapshotAck(id: try c.decode(Int.self, forKey: .id), ack: try c.decode(FleetSnapshotAck.self, forKey: .manifest))
         case .fleetDevices:
-            self = .fleetDevices(id: try c.decode(Int.self, forKey: .id), result: try c.decode(FleetDevicesResult.self, forKey: .result))
+            return .fleetDevices(id: try c.decode(Int.self, forKey: .id), result: try c.decode(FleetDevicesResult.self, forKey: .result))
         case .uploadResult:
-            self = .uploadResult(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteUploadResult.self, forKey: .result))
+            return .uploadResult(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteUploadResult.self, forKey: .result))
         case .creationOptions:
-            self = .creationOptions(id: try c.decode(Int.self, forKey: .id), options: try c.decode(RemoteCreationOptions.self, forKey: .options))
+            return .creationOptions(id: try c.decode(Int.self, forKey: .id), options: try c.decode(RemoteCreationOptions.self, forKey: .options))
         case .agentResult:
-            self = .agentResult(id: try c.decode(Int.self, forKey: .id),
+            return .agentResult(id: try c.decode(Int.self, forKey: .id),
                                 result: try c.decode(RemoteAgentResult.self, forKey: .result))
         case .automationResult:
-            self = .automationResult(id: try c.decode(Int.self, forKey: .id),
+            return .automationResult(id: try c.decode(Int.self, forKey: .id),
                                      result: try c.decode(RemoteAutomationResult.self, forKey: .result))
         case .forgeResult:
-            self = .forgeResult(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteForgeResult.self, forKey: .result))
+            return .forgeResult(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteForgeResult.self, forKey: .result))
         case .instructions:
-            self = .instructions(id: try c.decode(Int.self, forKey: .id),
+            return .instructions(id: try c.decode(Int.self, forKey: .id),
                                  snapshot: try c.decode(InstructionsSnapshot.self, forKey: .snapshot))
         case .suggestions:
-            self = .suggestions(id: try c.decode(Int.self, forKey: .id),
+            return .suggestions(id: try c.decode(Int.self, forKey: .id),
                                 snapshot: try c.decode(SuggestionsSnapshot.self, forKey: .snapshot))
         case .dictation:
-            self = .dictation(id: try c.decode(Int.self, forKey: .id),
+            return .dictation(id: try c.decode(Int.self, forKey: .id),
                               vocabulary: try c.decode(DictationVocabulary.self, forKey: .vocabulary))
         case .hostUpdate:
-            self = .hostUpdate(id: try c.decode(Int.self, forKey: .id), status: try c.decode(HostUpdateStatus.self, forKey: .status))
+            return .hostUpdate(id: try c.decode(Int.self, forKey: .id), status: try c.decode(HostUpdateStatus.self, forKey: .status))
         case .hostSettings:
-            self = .hostSettings(id: try c.decode(Int.self, forKey: .id),
+            return .hostSettings(id: try c.decode(Int.self, forKey: .id),
                                  settings: try c.decode(HostSettings.self, forKey: .settings))
         case .hostInventory:
-            self = .hostInventory(id: try c.decode(Int.self, forKey: .id),
+            return .hostInventory(id: try c.decode(Int.self, forKey: .id),
                                   result: try c.decode(RemoteHostInventoryResult.self, forKey: .result))
         case .hostConfig:
-            self = .hostConfig(id: try c.decode(Int.self, forKey: .id),
+            return .hostConfig(id: try c.decode(Int.self, forKey: .id),
                                result: try c.decode(RemoteHostConfigResult.self, forKey: .result))
         case .logicalProjectRuntime:
-            self = .logicalProjectRuntime(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectRuntimeResult.self, forKey: .result))
+            return .logicalProjectRuntime(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectRuntimeResult.self, forKey: .result))
         case .projectExecution:
-            self = .projectExecution(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectExecutionResult.self, forKey: .result))
+            return .projectExecution(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectExecutionResult.self, forKey: .result))
         case .projectExecutionChanged:
-            self = .projectExecutionChanged(key: try c.decode(ProjectExecutionKey.self, forKey: .executionKey), revision: try c.decode(UInt64.self, forKey: .executionRevision))
+            return .projectExecutionChanged(key: try c.decode(ProjectExecutionKey.self, forKey: .executionKey), revision: try c.decode(UInt64.self, forKey: .executionRevision))
         case .logicalProjects:
-            self = .logicalProjects(id: try c.decode(Int.self, forKey: .id), result: try c.decode(LogicalProjectsResult.self, forKey: .result))
+            return .logicalProjects(id: try c.decode(Int.self, forKey: .id), result: try c.decode(LogicalProjectsResult.self, forKey: .result))
         case .projects:
-            self = .projects(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteProjectsResult.self, forKey: .result))
+            return .projects(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteProjectsResult.self, forKey: .result))
         case .skills:
-            self = .skills(id: try c.decode(Int.self, forKey: .id),
+            return .skills(id: try c.decode(Int.self, forKey: .id),
                            result: try c.decode(RemoteSkillsResult.self, forKey: .result))
         case .hooks:
-            self = .hooks(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteHooksResult.self, forKey: .result))
+            return .hooks(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteHooksResult.self, forKey: .result))
         case .apps:
-            self = .apps(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteAppsResult.self, forKey: .result))
+            return .apps(id: try c.decode(Int.self, forKey: .id), result: try c.decode(RemoteAppsResult.self, forKey: .result))
         case .ok:
-            self = .ok(id: try c.decode(Int.self, forKey: .id))
+            return .ok(id: try c.decode(Int.self, forKey: .id))
         case .paneOpened:
-            self = .paneOpened(
+            return .paneOpened(
                 id: try c.decode(Int.self, forKey: .id),
                 paneID: try c.decode(PaneID.self, forKey: .paneID)
             )
         case .error:
-            self = .error(
+            return .error(
                 id: try c.decode(Int.self, forKey: .id),
                 code: try c.decode(String.self, forKey: .code),
                 message: try c.decode(String.self, forKey: .message)
             )
         case .state:
-            self = .state(
+            return .state(
                 id: try c.decode(Int.self, forKey: .id),
                 state: try c.decode(ShepherdState.self, forKey: .state)
             )
         case .stateChanged:
-            self = .stateChanged(state: try c.decode(ShepherdState.self, forKey: .state))
+            return .stateChanged(state: try c.decode(ShepherdState.self, forKey: .state))
         case .attached:
             if let attachment = try c.decodeIfPresent(RemoteAttachment.self, forKey: .attachment) {
-                self = .attached(id: try c.decode(Int.self, forKey: .id), attachment: attachment)
+                return .attached(id: try c.decode(Int.self, forKey: .id), attachment: attachment)
             } else {
-                self = .attached(
+                return .attached(
                     id: try c.decode(Int.self, forKey: .id),
                     attachment: RemoteAttachment(
                         sessionID: try c.decode(SessionID.self, forKey: .sessionID),
@@ -2269,24 +2277,24 @@ public indirect enum RemoteReply: Codable, Hashable, Sendable {
                 )
             }
         case .output:
-            self = .output(
+            return .output(
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
                 data: try c.decode(Data.self, forKey: .data)
             )
         case .sessionExited:
-            self = .sessionExited(
+            return .sessionExited(
                 sessionID: try c.decode(SessionID.self, forKey: .sessionID),
                 code: try c.decodeIfPresent(Int32.self, forKey: .exitCode)
             )
         case .dirListing:
-            self = .dirListing(
+            return .dirListing(
                 id: try c.decode(Int.self, forKey: .id),
                 path: try c.decode(String.self, forKey: .path),
                 parent: try c.decodeIfPresent(String.self, forKey: .parent),
                 dirs: try c.decode([String].self, forKey: .dirs)
             )
         case .models:
-            self = .models(
+            return .models(
                 id: try c.decode(Int.self, forKey: .id),
                 models: try c.decode([String].self, forKey: .models),
                 defaultModel: try c.decodeIfPresent(String.self, forKey: .defaultModel),
@@ -2297,12 +2305,12 @@ public indirect enum RemoteReply: Codable, Hashable, Sendable {
                 withoutImages: try c.decodeIfPresent([String].self, forKey: .withoutImages)
             )
         case .spaceAdded:
-            self = .spaceAdded(
+            return .spaceAdded(
                 id: try c.decode(Int.self, forKey: .id),
                 spaceID: try c.decode(SpaceID.self, forKey: .spaceID)
             )
         case .agentCreated:
-            self = .agentCreated(
+            return .agentCreated(
                 id: try c.decode(Int.self, forKey: .id),
                 agentID: try c.decode(AgentID.self, forKey: .agentID)
             )
