@@ -45,11 +45,15 @@ struct PhoneShell: View {
                     ProjectsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
-            // Settings ▸ Experiments ▸ Loops on a connected host: the tab is Loops.
-            Tab(loops ? "Loops" : "Automations", systemImage: loops ? SHGlyph.loops.symbolName : SHGlyph.automation.symbolName,
-                value: MobileNavigator.Tab.automations) {
-                NavigationStack(path: $navigator.automationsPath) {
-                    AutomationsScreen().modifier(DuoClosedColumn()).mobileDestinations()
+            // Settings ▸ Experiments ▸ Loops on a connected host: the tab is Loops. Two fixed tabs rather than one whose
+            // symbol follows the setting (DesignRules › symbol-rename-under-animation); both keep the same stack.
+            if loops {
+                Tab("Loops", systemImage: SHGlyph.loops.symbolName, value: MobileNavigator.Tab.automations) {
+                    automationsStack
+                }
+            } else {
+                Tab("Automations", systemImage: SHGlyph.automation.symbolName, value: MobileNavigator.Tab.automations) {
+                    automationsStack
                 }
             }
             Tab("Settings", systemImage: "gearshape", value: MobileNavigator.Tab.settings) {
@@ -57,6 +61,13 @@ struct PhoneShell: View {
                     SettingsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
+        }
+    }
+
+    private var automationsStack: some View {
+        @Bindable var navigator = navigator
+        return NavigationStack(path: $navigator.automationsPath) {
+            AutomationsScreen().modifier(DuoClosedColumn()).mobileDestinations()
         }
     }
 }
