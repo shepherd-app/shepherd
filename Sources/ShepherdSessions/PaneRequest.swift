@@ -24,8 +24,6 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var agentID: AgentID?
     public var worktreePath: String?
     public var standalone = false
-    /// This Mac's own app's side chat (`/btw`): the thread whose side pane shows it (`Agent.sideChatOf`).
-    public var sideChatOf: AgentID?
     /// A thread Fleet started for another Mac's work: where it came from, and the folder of the checkout it works in.
     public var dispatchedFrom: DispatchedFrom?
     public var subdirectory: String?

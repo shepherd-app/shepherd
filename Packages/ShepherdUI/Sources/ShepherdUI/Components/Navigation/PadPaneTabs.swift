@@ -54,8 +54,27 @@ public struct SHPadPaneHead<Options: View>: View {
     }
 
     public var body: some View {
-        let sh = Color.sh
         HStack(spacing: SH.Space.xs) {
+            // A pane too narrow for every tab and the open one's label (iPhone Duo's half, a sixth tab) draws the open one as its
+            // glyph too, as the Mac's strip drops labels in a narrow pane.
+            ViewThatFits(in: .horizontal) {
+                tabRow(labelled: true)
+                tabRow(labelled: false)
+            }
+            Spacer(minLength: SH.Space.s)
+            SHOptionsMenu("Pane options", size: SH.Height.touch, content: options)
+        }
+        .padding(.leading, SHPadPaneMetrics.leading)
+        .padding(.trailing, SHPadPaneMetrics.trailing)
+        .frame(minHeight: height)
+        .overlay(alignment: .bottom) { SHHairline() }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Side pane tabs")
+    }
+
+    private func tabRow(labelled: Bool) -> some View {
+        let sh = Color.sh
+        return HStack(spacing: SH.Space.xs) {
             ForEach(tabs) { tab in
                 let selected = tab.id == selection
                 Button { select(tab.id) } label: {
@@ -69,7 +88,7 @@ public struct SHPadPaneHead<Options: View>: View {
                                         .offset(x: SHPadPaneMetrics.dot / 2, y: -SHPadPaneMetrics.dot / 2)
                                 }
                             }
-                        if selected {
+                        if selected, labelled {
                             // The head is a fixed bar: its label stops growing at xxxLarge (`Font.shBar`), as a navigation bar's title does.
                             Text(tab.title).font(.shBarSans(SHPadPaneMetrics.tabFont, .medium)).lineLimit(1).fixedSize()
                             if let count = tab.count {
@@ -91,15 +110,7 @@ public struct SHPadPaneHead<Options: View>: View {
                 .accessibilityValue([tab.count.map { "\($0)" }, tab.status?.label].compactMap { $0 }.joined(separator: ", "))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
-            Spacer(minLength: SH.Space.s)
-            SHOptionsMenu("Pane options", size: SH.Height.touch, content: options)
         }
-        .padding(.leading, SHPadPaneMetrics.leading)
-        .padding(.trailing, SHPadPaneMetrics.trailing)
-        .frame(minHeight: height)
-        .overlay(alignment: .bottom) { SHHairline() }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Side pane tabs")
     }
 }
 

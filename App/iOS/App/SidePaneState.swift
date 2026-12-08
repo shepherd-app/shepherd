@@ -11,6 +11,8 @@ final class SidePaneState {
     var isOpen = false {
         didSet {
             if oldValue, !isOpen, tab == .changes { leftChanges?() }
+            // A side chat lives only while it is open: hiding the pane on it ends it.
+            if oldValue, !isOpen, tab == .sideChat { closedSideChat?() }
             if oldValue != isOpen { openChanged?() }
         }
     }
@@ -18,6 +20,8 @@ final class SidePaneState {
         didSet { if isOpen, oldValue == .changes, tab != .changes { leftChanges?() } }
     }
     @ObservationIgnored var leftChanges: (() -> Void)?
+    /// The pane was hidden on the thread's side chat (`SideChats`).
+    @ObservationIgnored var closedSideChat: (() -> Void)?
     /// The pane opened or closed: the window's sidebar makes room or comes back (`MobileNavigator.syncPadColumns`).
     @ObservationIgnored var openChanged: (() -> Void)?
     /// The thread in the laptop arrangement (DuoLaptop, DuoLaptopOpen): it takes the window, the
@@ -38,6 +42,7 @@ struct SidePaneDestination: View {
     var body: some View {
         switch route {
         case .files(let ref): ThreadFilesScreen(thread: ref).toolbar(.hidden, for: .tabBar)
+        case .sideChat(let ref): SideChatPane(thread: ref).navigationTitle("Side chat").navigationBarTitleDisplayMode(.inline)
         }
     }
 }

@@ -891,8 +891,8 @@ private struct NextThreadItem: View {
 }
 
 /// The thread's menu, in the bar's ••• (DuoClosedThreadMenu): the side pane's five tabs with what each says of its work (the
-/// totals, "1 running"), then Stop agent and More… (Refresh, Open in new window, the agent actions). On a phone each tab is pushed
-/// over the thread; on regular width it opens in the side pane.
+/// totals, "1 running"), and Side chat while the thread has one, then Stop agent and More… (Refresh, Open in new window, the agent
+/// actions). On a phone each tab is pushed over the thread (Side chat is a sheet); on regular width it opens in the side pane.
 private struct ThreadOptionsItems: View {
     let ref: AgentRef
     let store: NativeThreadStore
@@ -901,6 +901,7 @@ private struct ThreadOptionsItems: View {
     /// Opens the branch sheet (GitPhoneD's Branch).
     let openBranch: () -> Void
     @Environment(MobileNavigator.self) private var navigator
+    @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         NextThreadItem()
@@ -913,7 +914,8 @@ private struct ThreadOptionsItems: View {
             }
         }
         Section {
-            ForEach(PadSidePaneTab.allCases, id: \.self) { tab in
+            // Side chat while the thread has one (`/btw`).
+            ForEach(PadSidePaneTab.allCases.filter { $0 != .sideChat || SideChats.of(ref, hosts: hosts) != nil }, id: \.self) { tab in
                 Button { navigator.open(.paneScreen(tab, thread: ref)) } label: {
                     Label(tab.title, systemImage: SidePaneTabs.systemImage(tab))
                     if let detail = detail(tab) { Text(detail) }
@@ -947,7 +949,7 @@ private struct ThreadOptionsItems: View {
         case .subagents:
             let running = store.subagents.count { nativeRunPhase($0) == .running }
             return running > 0 ? "\(running) running" : nil
-        case .files, .browser:
+        case .files, .browser, .sideChat:
             return nil
         }
     }

@@ -237,14 +237,6 @@ extension SessionServer {
         config.initialName = request.name
         config.piSessionID = request.piSessionID
         config.reservedAgentID = request.agentID
-        if let parent = request.sideChatOf {
-            // A side chat hangs off an ordinary thread that is no side chat itself, and keeps the name it was given.
-            guard let owner = state.agents.first(where: { $0.id == parent }), owner.sideChatOf == nil, state.isOrdinaryThread(owner) else {
-                throw RemoteCreateAgentError("The thread this side chat belongs to no longer exists.")
-            }
-            config.sideChatOf = parent
-            config.nameIsFinal = true
-        }
         if let path = request.worktreePath, let branch = request.worktreeBranch {
             // An existing checkout (an imported worktree): it must be the space's repository's, on `branch`.
             let identity = try await Task.detached { try GitWorktree.identity(at: path) }.value
@@ -366,7 +358,41 @@ extension SessionServer {
             var request = request
             request.agentID = agentID
             try await moveThreadToMac(request)
+        case .startSideChat(let question): _ = try await startSideChat(of: agentID, question: question, hosting: hosting)
         }
+    }
+
+    /// `/btw <question>`, from this Mac's app, a phone or another Mac (`RemoteAgentAction.startSideChat`): the thread's conversation
+    /// so far, copied into a new pi session here as Fork Thread copies it, becomes its side chat, launched read-only in the thread's
+    /// folder with `question` its first message. The side chat it had goes once this one exists; a failure leaves that one as it
+    /// was. Nothing reaches the thread itself, which goes on with any turn it runs.
+    @MainActor
+    func startSideChat(of threadID: AgentID, question: String, hosting: ThreadHosting) async throws -> AgentID {
+        let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty else { throw RemoteCreateAgentError("Ask the side chat something after /btw.") }
+        guard let thread = state.agents.first(where: { $0.id == threadID }), thread.sideChatOf == nil, state.isOrdinaryThread(thread) else {
+            throw RemoteCreateAgentError("Only a thread of its own starts a side chat.")
+        }
+        let (_, pane) = try threadPane(of: threadID)
+        let (sessionID, cwd, root) = (thread.effectivePiSessionID, AgentLaunch.resolvedCwd(pane.cwd), pi.sessionsRoot)
+        // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own.
+        let forked = try await Task.detached(priority: .userInitiated) {
+            try PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
+                .map { try PiSessionFile.fork(sessionFile: $0.path, cwd: cwd, sessionsRoot: root) }
+        }.value
+        let earlier = state.agents.filter { $0.sideChatOf == threadID }.map(\.id)
+        let defaults = hosting.defaults()
+        var config = NewAgentConfig(spaceID: thread.spaceID, workingDirectory: cwd, model: thread.model ?? defaults.model,
+                                    thinking: thread.thinkingLevel ?? defaults.thinking, initialPrompt: question)
+        config.initialName = "Side chat"
+        config.nameIsFinal = true
+        config.piSessionID = forked
+        config.sideChatOf = threadID
+        let id = try await startNewAgent(config, launch: hosting.launch(), defaultServiceTier: defaults.serviceTier, mcp: hosting.mcp)
+        for old in earlier {
+            do { try await deleteAgent(old) } catch SessionServerError.noSuchAgent {}
+        }
+        return id
     }
 
     /// An agent's `terminal_*` tool, or a client's terminal request: only the agent's own

@@ -211,7 +211,8 @@ final class HomeFeed {
         var busyWaits = 0
         // A design's agent has no thread row to read for (its design is the row).
         let state = host.threadState
-        threads: for agent in state.agents where !state.isDesignAgent(agent) {
+        // Nor has a side chat (`/btw`): its thread's side pane reads it.
+        threads: for agent in state.agents where !state.isDesignAgent(agent) && agent.sideChatOf == nil {
             let ref = FleetRef(host: host.id, agent: agent.id)
             let digest = digests[ref]
             // A thread open on this device was read by its own store: Home takes that.

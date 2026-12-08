@@ -260,7 +260,7 @@ public struct NativeSlashMatches: Equatable, Sendable {
     /// A command's tag: its source for prompt templates and skills, none for extension commands.
     public static func tag(_ command: NativeCommand) -> String? {
         guard let source = command.source, source != "extension", !source.isEmpty else { return nil }
-        return source
+        return source == SlashBtw.source ? SlashBtw.tag : source
     }
 }
 

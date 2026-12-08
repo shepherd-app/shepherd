@@ -614,7 +614,7 @@ struct PaneLeafView: View, Equatable {
                         },
                         providerKnown: { [vm] id in vm.piAuth.providers?.contains { $0.id == id } ?? ThreadAuthNotice.known(id) }),
                     slashLogin: vm.slashLoginActions,
-                    slashBtw: { [vm] in vm.startSideChat(from: agentID, question: $0) }
+                    slashBtw: { [vm] in vm.startSideChat(from: .local(agentID), question: $0) }
                 )
                 // Design references reach an ordinary thread only.
                 .environment(\.designReferences, vm.designReferenceChips(for: agentID))
@@ -1182,7 +1182,8 @@ private struct RemotePaneLeafView: View {
                                       active: model.isVisible && shown, cwd: thread.cwd,
                                       inspectingRunID: model.inspectingRunID, supportsChanges: model.supportsChanges,
                                       designReferences: model.designReferences, fleet: thread.fleet,
-                                      branch: thread.branch, hostName: model.hostName)
+                                      branch: thread.branch, hostName: model.hostName,
+                                      slashBtw: { [vm, ref = model.ref] in vm.startSideChat(from: .remote(ref), question: $0) })
             } else if let target = reviewTarget {
                 if let review {
                     ReviewPane(session: review, actions: vm.reviewActions(for: review, remote: true), chrome: .header)
@@ -1246,6 +1247,8 @@ struct RemoteAgentThreadPane: View {
     /// The branch the thread works on and the Mac it runs on: the card at its right (GXRemote).
     var branch: AgentBranchLabel? = nil
     var hostName: String? = nil
+    /// `/btw` in the composer (`ThreadView.slashBtw`): the side chat runs on the thread's host. Never in a design's chat or a side chat.
+    var slashBtw: ((String) -> Void)? = nil
 
     var body: some View {
         ThreadView(
@@ -1277,6 +1280,7 @@ struct RemoteAgentThreadPane: View {
                 let allLevels = vm.remoteHosts.allConnections.first { $0.id == ref.hostID }?.supportsAllThinkingLevels ?? false
                 return await ModelCatalog.derive(listing, hostTakesAllLevels: allLevels)
             },
+            slashBtw: designChat ? nil : slashBtw,
             designChat: designChat, hookDirectory: cwd, retainedInput: vm.remoteThreadStores.input(for: ref)
         )
         // References to the host's own designs, where it takes them.

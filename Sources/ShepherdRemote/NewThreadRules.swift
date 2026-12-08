@@ -126,7 +126,7 @@ public enum NewThreadRows {
         case .offline: return host.phase.failure?.headline ?? "Unreachable"
         case .connected:
             let hidden = Set(host.state.spaces.filter { !$0.showsThreads }.map(\.id))
-            let visible = host.state.agents.filter { !hidden.contains($0.spaceID) && !host.state.isDesignAgent($0) }
+            let visible = host.state.agents.filter { !hidden.contains($0.spaceID) && !host.state.isDesignAgent($0) && $0.sideChatOf == nil }
             let running = visible.filter { $0.status == .working }.count
             if running > 0 { return "Connected · \(running) \(running == 1 ? "thread" : "threads") running" }
             if visible.isEmpty { return "Connected" }

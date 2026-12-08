@@ -405,17 +405,25 @@ public enum TerminalRoute: Hashable, Codable, Sendable {
 }
 
 /// Files pushed on a phone: the pane's Files tab on regular width. (Browser has its own route,
-/// `MobileRoute.browser`.)
+/// `MobileRoute.browser`.) A thread's side chat (`/btw`): its pane's Side chat tab on regular width, a sheet over the thread on a
+/// phone (`MobileNavigator.open`).
 public enum SidePaneRoute: Hashable, Codable, Sendable {
     case files(AgentRef)
+    /// The side chat of this thread.
+    case sideChat(AgentRef)
 
     public var thread: AgentRef {
         switch self {
-        case .files(let ref): ref
+        case .files(let ref), .sideChat(let ref): ref
         }
     }
 
-    public var tab: PadSidePaneTab { .files }
+    public var tab: PadSidePaneTab {
+        switch self {
+        case .files: .files
+        case .sideChat: .sideChat
+        }
+    }
 }
 
 /// The phone's tabs (DuoClosedHome board). Codable as their case names, so a window saved
@@ -501,6 +509,7 @@ extension MobileRoute {
         case .terminal: .terminal(.panes(thread))
         case .subagents: .subagents(.list(thread))
         case .browser: .browser(.page(thread))
+        case .sideChat: .sidePane(.sideChat(thread))
         }
     }
 }

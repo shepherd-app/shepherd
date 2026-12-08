@@ -227,7 +227,7 @@ struct ThreadComposer: View {
             focused = true
         }
         .onChange(of: store.queue, initial: true) { _, queue in state.update(queue: queue) }
-        .onChange(of: store.draft, initial: true) { _, draft in state.update(draft: draft, commands: store.commands) }
+        .onChange(of: store.draft, initial: true) { _, draft in state.update(draft: draft, commands: commands(store)) }
         // A pasted design reference to this host's own design becomes a chip (RefPasted), pinned by the host.
         .onChange(of: store.draft) { old, new in
             pasteReferences(store: store, state: state, from: old, to: new)
@@ -237,7 +237,7 @@ struct ThreadComposer: View {
         .onChange(of: MobileDesigns.of(hosts).library(ref.host)?.listing) { _, _ in updateMentions(store: store) }
         .onChange(of: MobileDesigns.of(hosts).library(ref.host)?.mentionsRevision) { _, _ in updateMentions(store: store) }
         .onChange(of: MobileDesigns.of(hosts).mentionPicturesVersion) { _, _ in if mentions.isOpen { updateMentions(store: store) } }
-        .onChange(of: store.commands) { _, commands in state.update(draft: store.draft, commands: commands) }
+        .onChange(of: store.commands) { _, _ in state.update(draft: store.draft, commands: commands(store)) }
         // What a live agent of this host offers is kept for the next launch's first frame (`ComposerAttachPlan`).
         .onChange(of: store.ready && store.supportedActions.contains("send") ? acceptsImages(store) : nil, initial: true) { _, takes in
             if let takes, project == nil { hosts.noteTakesImages(takes, host: ref.host) }
@@ -304,10 +304,10 @@ struct ThreadComposer: View {
         }
         let placeholder = project?.placeholder ?? (designChat ? MobileLayout.padDesignComposerPlaceholder
             : store.running ? "Queue a follow-up…"
-            : !wide || store.commands.isEmpty ? "Follow up…"
+            : !wide || commands(store).isEmpty ? "Follow up…"
             : store.commands.contains(where: { $0.source == "skill" }) ? "Follow up, / for commands, $ for skills…"
             : "Follow up, or / for commands…")
-        let offersCommands = !store.commands.isEmpty && !designChat
+        let offersCommands = !commands(store).isEmpty && !designChat
         // The + comes from what the host is known to offer until the thread's agent has said (`ComposerAttachPlan`), so it does not
         // change once drawn: a thread opened while its agent starts, or on a host that takes no images, shows what it will end with.
         let plus = ComposerAttachPlan.decide(settled: store.ready && store.snapshot != nil, agentTakesImages: acceptsImages(store),
@@ -412,7 +412,7 @@ struct ThreadComposer: View {
         let send = {
             if let conversation { sendToProject(conversation, store: store, state: state); return }
             guard store.acceptsSend, !store.busy else { return }
-            Self.send(NativeSendChoice.wait.delivery, store: store, state: state)
+            submit(NativeSendChoice.wait.delivery, store: store, state: state)
         }
         return DictationComposer(id: dictationKey, read: { store.draft }, write: { store.draft = $0 }, selection: { caret.range },
                                  focus: { focus.wrappedValue = true }, send: { send() }, host: ref.host.uuidString)
@@ -448,9 +448,9 @@ struct ThreadComposer: View {
             .accessibilityLabel("Send")
         } else {
             let enabled = live && store.acceptsSend && (store.hasDraft || !state.attachments.isEmpty) && !store.busy && state.pendingImports == 0
-            SHComposerActionButton(.send, enabled: enabled) { Self.send(NativeSendChoice.wait.delivery, store: store, state: state) }
+            SHComposerActionButton(.send, enabled: enabled) { submit(NativeSendChoice.wait.delivery, store: store, state: state) }
                 .background {
-                    Button("Steer now · ⌘↩") { Self.send(NativeSendChoice.now.delivery, store: store, state: state) }
+                    Button("Steer now · ⌘↩") { submit(NativeSendChoice.now.delivery, store: store, state: state) }
                         .keyboardShortcut(MobileShortcut.alternateSend.shortcut)
                         .disabled(!enabled)
                         .hidden()
@@ -459,7 +459,7 @@ struct ThreadComposer: View {
                 .contextMenu {
                     if running, enabled {
                         ForEach(NativeSendChoice.allCases) { choice in
-                            Button(choice.title, systemImage: Self.symbol(choice)) { Self.send(choice.delivery, store: store, state: state) }
+                            Button(choice.title, systemImage: Self.symbol(choice)) { submit(choice.delivery, store: store, state: state) }
                         }
                     }
                 }
@@ -468,7 +468,7 @@ struct ThreadComposer: View {
                 .accessibilityActions {
                     if running, enabled {
                         ForEach(NativeSendChoice.allCases.filter { $0 != .wait }) { choice in
-                            Button(choice.title) { Self.send(choice.delivery, store: store, state: state) }
+                            Button(choice.title) { submit(choice.delivery, store: store, state: state) }
                         }
                     }
                 }
@@ -479,6 +479,34 @@ struct ThreadComposer: View {
         switch choice {
         case .wait: "text.line.first.and.arrowtriangle.forward"
         case .now: "arrow.turn.down.right"
+        }
+    }
+
+    /// `/btw` is offered in an ordinary thread's composer: not a Project's, nor a design's chat, nor a side chat's own.
+    private var offersBtw: Bool { project == nil && !designChat && hosts.agent(ref).map { $0.sideChatOf == nil } == true }
+
+    /// pi's commands, and `/btw` where it is offered.
+    private func commands(_ store: NativeThreadStore) -> [NativeCommand] { offersBtw ? store.commands + [SlashBtw.command] : store.commands }
+
+    /// Send, unless the draft is `/btw <question>`: the question goes to a new side chat on the thread's host, never to this thread,
+    /// and the side chat shows (`SideChats`). `/btw` alone waits for its question. A refusal (an older host among them) is shown and
+    /// the draft comes back.
+    private func submit(_ delivery: NativeThreadDelivery, store: NativeThreadStore, state: ComposerState) {
+        guard offersBtw, let question = SlashBtw.parse(store.draft) else {
+            Self.send(delivery, store: store, state: state)
+            return
+        }
+        guard !question.isEmpty else { return }
+        let draft = store.draft
+        store.draft = ""
+        state.saveDraft(store)
+        focused = false
+        let (thread, hosts, navigator) = (ref, self.hosts, self.navigator)
+        Task { @MainActor in
+            do { try await SideChats.start(thread, question: question, hosts: hosts, navigator: navigator) } catch {
+                if store.draft.isEmpty { store.draft = draft }
+                navigator.present(.search(.problem(title: "Couldn’t start a side chat", message: String(describing: error))))
+            }
         }
     }
 

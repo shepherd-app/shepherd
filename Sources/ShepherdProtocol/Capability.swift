@@ -138,6 +138,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let pushMute = Capability("push.mute.v1")
     public static let pushNotifications = Capability("push.notifications.v1")
     public static let reviewCommit = Capability("review.commit.v1")
+    public static let sideChat = Capability("agent.sideChat.v1")
     public static let skills = Capability("skills.v1")
     public static let spaceLifecycle = Capability("spaces.lifecycle.v1")
     public static let suggestions = Capability("suggestions.v1")

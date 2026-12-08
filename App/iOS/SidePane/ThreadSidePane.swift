@@ -105,13 +105,16 @@ struct ThreadSidePane: View {
     var floating = false
     @Environment(MobileNavigator.self) private var navigator
     @Environment(ThreadStores.self) private var threads
+    @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         let pane = navigator.sidePane
         let store = threads.store(for: ref)
         let review = ReviewStores.shared.store(for: ref)
-        let shown = PadSidePaneTab.allCases
-        let tab = pane.tab
+        // Side chat while the thread has one (`/btw`); one ended elsewhere leaves the pane on Changes.
+        let sideChat = SideChats.of(ref, hosts: hosts) != nil
+        let shown = PadSidePaneTab.allCases.filter { $0 != .sideChat || sideChat }
+        let tab = shown.contains(pane.tab) ? pane.tab : .changes
         VStack(spacing: 0) {
             SHPadPaneHead(SidePaneTabs.items(shown, review: review, thread: store, terminals: runningTerminals(ref)),
                           selection: tab.rawValue, select: { id in PadSidePaneTab(rawValue: id).map(pane.show) },
@@ -125,6 +128,7 @@ struct ThreadSidePane: View {
                 case .terminal: TerminalScreen(ref: ref, embedded: true)
                 case .subagents: PadSubagentInspector(ref: ref)
                 case .browser: ThreadBrowserPane(thread: ref)
+                case .sideChat: SideChatPane(thread: ref)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -175,6 +179,7 @@ enum SidePaneTabs {
         case .terminal: "apple.terminal"
         case .subagents: SHGlyph.gitBranch.symbolName
         case .browser: "globe"
+        case .sideChat: "bubble.left.and.bubble.right"
         }
     }
 

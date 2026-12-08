@@ -31,8 +31,7 @@
   alone may send `spaceAction` (rename,
   base, hide, reorder or remove a space), `projectRequest` (register, edit or add a child space,
   answered `spaceAdded`) and `startThread` (a thread with a fork's session, an
-  existing checkout, a new worktree on an existing branch, its own folder, a name, an id, or the thread it is a
-  `/btw` side chat of (`sideChatOf`: launched read-only, listed nowhere, deleted with that thread); the
+  existing checkout, a new worktree on an existing branch, its own folder, a name or an id; the
   host adds a new worktree's thread before it makes the checkout); TCP clients are refused.
   A paired device (never a Mac in the fleet, which is refused `forbidden`) may send `spaceLifecycle`
   (`spaces.lifecycle.v1`): rename, hide, reorder or remove, and only those, one of its own host's
@@ -215,6 +214,12 @@
     persisted, never lowered). Every client's Done lists a finished thread only while the two
     differ, and reports the completion it showed when the person leaves it or presses Mark all
     seen. The Mac sends it to its host over `host.sock`. Clients of an older host (no `completedAt`) keep their own per-device Done.
+  - `agentAction.startSideChat(question:)`, behind `agent.sideChat.v1`: `/btw` from any client (this Mac's app, a phone, another
+    Mac). The thread's own host forks its pi session file and starts the fork as the thread's side chat (`Agent.sideChatOf`:
+    launched read-only, listed nowhere, deleted with that thread) with the question as its first message, then deletes the side
+    chat it had. It answers `ok` once the side chat runs; its state push carries it. A client ends one with
+    `deleteKeepingWorktree` on the side chat, which every close does (End, its tab or pane closed, its sheet dismissed). A client
+    refuses `/btw` itself, with "update", for a host that lacks the capability.
   - `agentAction.mutePushes(_:)`, behind `push.mute.v1`: the host keeps the thread's mute
     (`Agent.pushMuted`, persisted, written only when true) and sends no push for a muted thread to
     any phone. The Mac's thread options menu and the iPhone's row menu send it; an older host
