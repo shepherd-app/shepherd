@@ -14,13 +14,15 @@ runs:
       uses: actions/cache@v4
       with:
         path: ${{ runner.temp }}/pi-tests
-        key: pi-tests-${{ hashFiles('scripts/pi-engine-pin.json') }}
+        key: pi-tests-nested-${{ hashFiles('scripts/pi-engine-pin.json') }}
     - name: Install the pinned modular pi package
       if: steps.pi.outputs.cache-hit != 'true'
       shell: bash
       run: |
         package=$(python3 -c 'import json; p=json.load(open("scripts/pi-engine-pin.json"))["pi"]; print(p["name"]+"@"+p["version"])')
-        npm install --prefix "$RUNNER_TEMP/pi-tests" --ignore-scripts --no-audit --no-fund "$package"
+        # Nested, as the staged engine lays pi out: the shipping patches name pi's dependencies under pi's own
+        # node_modules, which npm's default hoisting leaves empty.
+        npm install --prefix "$RUNNER_TEMP/pi-tests" --install-strategy=nested --ignore-scripts --no-audit --no-fund "$package"
     - name: Apply and verify shipping engine patches
       shell: bash
       run: |
