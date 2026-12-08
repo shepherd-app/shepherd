@@ -223,7 +223,7 @@ public struct LoopWritePolicy: Codable, Hashable, Sendable {
         tools = (try? c.decodeIfPresent([String].self, forKey: .tools)) ?? []
     }
 
-    var validationError: String? {
+    public var validationError: String? {
         if steps.contains(where: { $0 == .pick || $0 == .run }) { return "Writes run in Suggest, Solutions, Build or Reflect." }
         for pattern in tools {
             let parts = pattern.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)

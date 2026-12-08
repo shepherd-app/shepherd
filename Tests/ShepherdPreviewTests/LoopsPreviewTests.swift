@@ -245,6 +245,85 @@ extension PreviewTests {
         }
     }
 
+    /// A loop that reads a fictional tracker and team chat through MCP: its metric is a tool's count,
+    /// a source polls the chat, steps see the two servers, Suggest runs on a cheaper model and
+    /// writes are held to Build.
+    static let mcpLoop = LoopSpec(
+        goal: "No open bugs older than a week",
+        metric: LoopMetricSpec(source: .mcp(LoopMCPCall(server: "tracker", tool: "count_issues", arguments: #"{"state":"open","olderThan":"7d"}"#),
+                                            path: "total"), unit: "bugs", target: 0),
+        signals: [.github(LoopGitHubSignals(issues: true, pullRequests: false, ciFailures: false, alerts: false, filter: "label:bug")),
+                  .mcp(LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages",
+                                                       arguments: #"{"channel":"bugs","after":"{{since}}"}"#),
+                                     items: "messages", id: "ts", intervalSeconds: 300))],
+        doneCheck: .metric, afterDone: .keepWatching, mcpServers: ["tracker", "team-chat"], onSlip: true, onSignal: true,
+        stepModels: LoopStepModels(suggest: LoopStepModel(model: "anthropic/claude-haiku-4-5", thinking: .low)),
+        writes: LoopWritePolicy(steps: [.build], tools: ["team-chat/post_reply"]))
+
+    /// The servers the host lists, with their tools.
+    static let mcpServers = [
+        HostMCPServer(name: "tracker", kind: .remote, endpoint: "https://tracker.example.com/mcp", status: .connected, tools: 3,
+                      toolNames: ["count_issues", "search_issues", "close_issue"]),
+        HostMCPServer(name: "team-chat", kind: .remote, endpoint: "https://chat.example.com/mcp", status: .connected, tools: 2,
+                      toolNames: ["search_messages", "post_reply"]),
+        HostMCPServer(name: "docs", kind: .local, endpoint: "npx docs-mcp", status: .idle),
+    ]
+
+    /// Edit Bug triage, a loop on MCP: the MCP tool metric, the chat source among the signals, the
+    /// servers steps see, writes, Start on a signal and step models, with the Mac board's rows.
+    @Test func loopEditorMCP() async throws {
+        let fixture = try await loopFixture()
+        defer { fixture.workspace.stop() }
+        let vm = fixture.workspace.vm
+        let space = try #require(vm.state.spaces.first)
+        let triage = Automation(name: "Bug triage", prompt: "Triage new bug reports; reply in the thread with what you found.", cwd: space.path,
+                                enabled: false, trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")), loop: Self.mcpLoop)
+        try await vm.saveAutomation(nil, host: PageHost.localID, draft: RemoteAutomationDraft(
+            name: triage.name, prompt: triage.prompt, cwd: triage.cwd, enabled: false,
+            settings: AutomationSettings(trigger: triage.trigger), loop: Self.mcpLoop))
+        let saved = try #require(vm.state.automations.first { $0.name == "Bug triage" })
+        #expect(saved.loop == Self.mcpLoop)
+        try await Preview.render("loop-editor-mcp", size: CGSize(width: LoopEditorMetrics.width + 80, height: LoopEditorMetrics.bodyMaxHeight + 260)) {
+            AutomationEditorSheet(vm: vm, target: .edit(AutomationKey(host: PageHost.localID, automation: saved.id))) {}
+                .dialogSheetFrame()
+        }
+    }
+
+    /// Each row's page as its popover draws it: an MCP source, the MCP metric, step models, writes.
+    @Test func loopEditorPages() async throws {
+        _ = NSApplication.shared
+        let form = LoopSpecForm(Self.mcpLoop)
+        let servers = Self.mcpServers
+        let models = ["anthropic/claude-haiku-4-5", "anthropic/claude-sonnet-4-5", "openai/gpt-5"]
+        func page<V: View>(_ name: String, height: CGFloat, @ViewBuilder _ content: @escaping (Binding<LoopSpecForm>) -> V) async throws {
+            try await Preview.render(name, size: CGSize(width: LoopEditorMetrics.pageWidth, height: height)) {
+                LoopPagePopover { content(.constant(form)) }
+            }
+        }
+        try await page("loop-page-source", height: 470) { LoopMCPSourcePage(loop: $0, index: 1, servers: servers) {} }
+        try await page("loop-page-source-new", height: 470) { LoopMCPSourcePage(loop: $0, index: nil, servers: []) {} }
+        try await page("loop-page-mcp-metric", height: 300) { LoopMCPMetricPage(loop: $0, servers: servers) }
+        try await page("loop-page-step-models", height: 280) { LoopStepModelsPage(loop: $0, models: models) }
+        try await page("loop-page-writes", height: 260) { LoopWritesPage(loop: $0) }
+    }
+
+    /// The loop's page with its MCP sources under Guardrails: one polling, one failing.
+    @Test func loopPageSources() async throws {
+        let fixture = try await loopFixture()
+        defer { fixture.workspace.stop() }
+        let automation = try #require(fixture.shown.automations.first { $0.id == fixture.latency.id })
+        let now = Date().timeIntervalSince1970
+        let sources = [LoopSourceStatus(server: "team-chat", tool: "search_messages", lastPolledAt: now - 240, nextPollAt: now + 60, seen: 128),
+                       LoopSourceStatus(server: "tracker", tool: "search_issues", lastPolledAt: now - 3600, nextPollAt: now + 300, seen: 42,
+                                        failures: 2, problem: "tracker isn't signed in on this Mac")]
+        let model = try #require(LoopPageModel.make(key: fixture.key, automation: automation, record: fixture.workspace.vm.loopRecords[fixture.key],
+                                                    runCount: 14, canEdit: true, canRun: true, paused: false, hostName: nil, sources: sources))
+        #expect(model.sources.map(\.failing) == [false, true])
+        try await Preview.render("loop-cycle-sources", size: Self.loopPageSize) {
+            LoopPage(model: model, runs: nil, tab: .constant(.cycle), actions: LoopPageActions())
+        }
+    }
+
     /// The sidebar with Loops on: Loops in the nav and as a group, Checkout latency's pick in Needs you,
     /// and Bug backlog's Build thread under it.
     @Test func loopsSidebar() async throws {

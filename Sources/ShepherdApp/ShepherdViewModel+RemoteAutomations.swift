@@ -176,6 +176,15 @@ extension ShepherdViewModel {
         return (try? await remoteHosts.listModels(hostID: host))?.models ?? []
     }
 
+    /// The MCP servers a loop on `host` can name, with their tools once the host has listed them
+    /// (Settings ▸ MCP there). Empty when the host can't say; the editor then takes names as text.
+    func automationEditorMCPServers(_ host: UUID) async -> [HostMCPServer] {
+        guard host == PageHost.localID else { return (try? await remoteHosts.mcpServers(hostID: host)) ?? [] }
+        mcp.refreshIfStale()
+        await mcp.settle()
+        return HostInventoryMapping.mcp(mcp).servers
+    }
+
     /// The zone a host's schedules run in: This Mac's, or what the host's trigger status said
     /// (nil until one is read).
     func automationHostTimeZone(_ host: UUID) -> TimeZone? {

@@ -64,6 +64,7 @@ struct LoopDetailContent: View {
                         Text("Reading the loop…").shText(.caption).shShimmer(active: true)
                     }
                     if !(pad && cycle?.phase == .picking) { journalBlock(record, unit: spec.metric?.unit ?? "") }
+                    if let sources = store.triggerStatuses[key]?.sources, !sources.isEmpty { LoopSourcesBlock(sources: sources) }
                     if let reason = row.abilities.readOnlyReason { SettingsFootnote(reason) }
                 }
                 .padding(MobileLayout.gutter)

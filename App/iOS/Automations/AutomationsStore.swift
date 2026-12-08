@@ -58,6 +58,8 @@ final class AutomationsStore {
     private(set) var loops: [AutomationKey: LoopRecord] = [:]
     /// Each host's daily digest of its loops.
     private(set) var digests: [UUID: LoopDigest] = [:]
+    /// A Goal loop page the open editor pushes, then clears (a fixture's page; nil otherwise).
+    var editorPage: LoopEditorPage?
     /// The automation the iPad shows beside the list; the first one when nil or gone.
     var chosen: AutomationKey? {
         didSet { if let chosen, forgotten.contains(chosen.host) { self.chosen = nil } }
