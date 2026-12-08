@@ -92,6 +92,49 @@ struct AutomationsPageTests {
         #expect(row?.canStop == (status != .done) && row?.canRun == (status == .done))
     }
 
+    /// An off loop's switch and muted row say it's off, so its Last column keeps how its last run
+    /// went: a run still asking you, one that ended asking you or stopped. "Off" stands only for no run.
+    @Test func anOffLoopsLastColumnKeepsItsLastRun() {
+        let space = Space(name: "Automations", path: "~", hidden: true)
+        let pane = LeafPane(cwd: "/tmp")
+        let agent = Agent(name: "Triage", spaceID: space.id, tabID: TabID(), paneID: pane.id, status: .blocked, nameIsFinal: true)
+        let asking = Automation(name: "Triage", prompt: "p", cwd: "/tmp", enabled: false, agentID: agent.id)
+        let asked = Automation(name: "Audit", prompt: "p", cwd: "/tmp", enabled: false)
+        let stopped = Automation(name: "Cleanup", prompt: "p", cwd: "/tmp", enabled: false)
+        let never = Automation(name: "Never", prompt: "p", cwd: "/tmp", enabled: false)
+        func key(_ automation: Automation) -> AutomationKey { AutomationKey(host: PageHost.localID, automation: automation.id) }
+        let hosts = [host(PageHost.localID, PageHost.localName, automations: [asking, asked, stopped, never], agents: [agent], spaces: [space])]
+        let runs = [key(asking): [AutomationRun(startedAt: night, result: .running, agentID: agent.id)],
+                    key(asked): [AutomationRun(startedAt: night, endedAt: night + 60, result: .needsYou)],
+                    key(stopped): [AutomationRun(startedAt: night, endedAt: night + 5, result: .stopped)],
+                    key(never): []]
+        let rows = make(hosts, runs: runs).rows
+        func last(_ automation: Automation) -> SHRunOutcome? { rows.first { $0.key == key(automation) }?.lastRun }
+        #expect(last(asking) == SHRunOutcome("Asked you", state: .attention))
+        #expect(last(asked) == SHRunOutcome("Asked you", state: .attention, clock: .ago(Date(timeIntervalSince1970: night + 60))))
+        #expect(last(stopped) == SHRunOutcome("Stopped", clock: .ago(Date(timeIntervalSince1970: night + 5))))
+        #expect(last(never) == SHRunOutcome("Off"))
+        #expect(make(hosts).rows.first { $0.key == key(never) }?.lastRun == SHRunOutcome("Off"), "before its runs are read, an off loop says Off")
+        #expect(rows.allSatisfy { !$0.enabled })
+    }
+
+    /// Which Mac a loop runs on shows under its name: its host's name, the Mac a Goal loop is
+    /// placed on, or Auto when a Goal loop goes wherever the Fleet has room.
+    @Test func eachLoopSaysWhichMacItRunsOn() {
+        let goal = { (name: String, placement: LoopPlacement) in
+            Automation(name: name, prompt: "p", cwd: "/tmp", loop: LoopSpec(goal: "Fewer bugs", placement: placement))
+        }
+        let local = [goal("Latency", .thisMac), goal("Backlog", .auto), goal("Security", .mac(hostID: remoteID)),
+                     goal("Docs", .mac(hostID: UUID()))]
+        let run = Automation(name: "Nightly", prompt: "p", cwd: "/srv")
+        let remoteGoal = goal("CI health", .thisMac)
+        let model = make([host(PageHost.localID, PageHost.localName, automations: local),
+                          host(remoteID, "build-01", automations: [run, remoteGoal])])
+        let places = Dictionary(uniqueKeysWithValues: model.rows.map { ($0.name, $0.loop?.runsOn) })
+        #expect(places == ["Latency": "This Mac", "Backlog": "Auto", "Security": "build-01", "Docs": "Another Mac",
+                           "Nightly": "build-01", "CI health": "build-01"])
+    }
+
     /// An offline host's automations and an older host's are read-only; a change on its way
     /// holds that one row's controls.
     @Test func whatCanBeChangedFollowsTheHost() {
