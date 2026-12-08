@@ -1004,6 +1004,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                                os.path.join(ROOT, "App", "Engine.entitlements")],
                               capture_output=True, text=True, env={**os.environ, "TMPDIR": work})
 
+    @unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(t) for t in ("codesign", "clang")),
+                         "compiles and signs a Mach-O node: needs a Mac")
     def test_node_is_signed_with_the_identifier_node(self):
         # A Developer ID seal on the app pins the identifier of nested code, so node signed under
         # a temporary file's name failed the app's verification.
@@ -1015,6 +1017,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(re.findall(r"^Identifier=(.+)$", shown, re.M), ["node"])
             subprocess.run(["codesign", "--verify", "--strict", node], check=True, capture_output=True)
 
+    @unittest.skipUnless(sys.platform == "darwin" and all(shutil.which(t) for t in ("codesign", "clang")),
+                         "compiles and signs a Mach-O node: needs a Mac")
     def test_a_node_with_an_x86_64_slice_is_refused_untouched(self):
         for archs in (("arm64", "x86_64"), ("x86_64",)):
             with self.subTest(archs=archs), tempfile.TemporaryDirectory() as work:
