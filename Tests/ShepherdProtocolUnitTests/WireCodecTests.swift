@@ -65,7 +65,7 @@ struct WireCodecTests {
             .deletingLastPathComponent()
         let url = root.appendingPathComponent("Sources/ShepherdProtocol/\(file).swift")
         let source = try String(contentsOf: url, encoding: .utf8)
-        guard let start = source.range(of: "public enum \(type):") ?? source.range(of: "public indirect enum \(type):"),
+        guard let start = source.range(of: "public enum \(type):"),
               let end = source[start.upperBound...].range(of: "\n}") else {
             throw ValidationGolden.Difference(expected: "c-wire finds \(type) in \(file).swift", actual: "Enum declaration not found")
         }
