@@ -212,8 +212,8 @@ early with status 0 also passes. `ModelSettingsPopoverTests` is the worked examp
 
 PR CI runs only for pull requests targeting `master`, not `nightly`. Pushes to `master`,
 the daily schedule and manual dispatch keep their existing triggers. CI and Release run on
-GitHub's standard runners (`ubuntu-24.04` and `macos-26`), with a
-fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
+GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's Swift lanes, on Xcode 27.2),
+with a fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
 on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unless the repository variable
 `SHEPHERD_RELEASE_RUNNER` is `hosted`; CI never uses it, and `Tests/Release/test_ci_runner.py` enforces that
 (see [releases](releases.md)).
