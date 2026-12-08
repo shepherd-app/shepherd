@@ -112,7 +112,7 @@ struct SidebarItem: View, Equatable {
         VStack(spacing: 0) {
             switch item {
             case .header(let section, let count, let collapsed):
-                SHSidebarSectionHeader(section.title, count: count, isExpanded: !collapsed,
+                SHSidebarSectionHeader(section.title(loops: AutomationsStore.of(hosts).loopsShown), count: count, isExpanded: !collapsed,
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { sidebar.toggle(section) },
                                        markAllSeen: section == .done ? { sidebar.markSeen(done) } : nil,
@@ -169,9 +169,10 @@ struct SidebarItem: View, Equatable {
     private func automationRow(_ automation: SidebarAutomation, expanded: Bool?) -> some View {
         let key = automation.key
         let toggle = { SidebarThreads.of(hosts).toggleFold(SidebarLists.runGroupKey(key)) }
-        return Button { AutomationsHooks.open(key, navigator: navigator) } label: {
+        // A loop's waiting Pick in Needs you opens the pick.
+        return Button { automation.pick ? AutomationsHooks.openPick(key, navigator: navigator) : AutomationsHooks.open(key, navigator: navigator) } label: {
             SHSidebarAutomationRow(automation.name, word: automation.word, tone: automation.tone, unread: automation.unread,
-                                   attention: automation.attention, selected: automation.selected, expanded: expanded, toggle: toggle)
+                                   attention: automation.attention, selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
                 .equatable()
         }
         .buttonStyle(.plain)

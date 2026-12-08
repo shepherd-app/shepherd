@@ -102,7 +102,8 @@ struct AutomationsDestination: View {
             openRun: { vm.openThread($0) },
             openURL: { NSWorkspace.shared.open($0) },
             pick: { vm.loopPickRequest = key },
-            send: { vm.performLoopControl(key, $0) })
+            send: { vm.performLoopControl(key, $0) },
+            olderEntries: { Task { await vm.loadOlderJournal(key) } })
     }
 }
 

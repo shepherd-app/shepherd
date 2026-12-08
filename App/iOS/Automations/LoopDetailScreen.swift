@@ -1,0 +1,358 @@
+import SwiftUI
+import ShepherdUI
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+
+/// A Goal loop's detail (LoopPhone pushed from the list; LoopsPad's right column): its name and what
+/// it waits on, its value now over the chart, the newest cycle's five steps, and the journal. The
+/// iPhone lists the steps as rows; the iPad draws the strip and, while a Pick waits, the options
+/// inline. Edit · Run now · Pick sit at the bottom (Edit · Journal · Build on iPad); Pause, Stop
+/// cycle, Read now and Delete are in the ••• menu.
+struct LoopDetailContent: View {
+    let key: AutomationKey
+    let pad: Bool
+    @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
+    /// The iPad's inline pick: the option chosen before Build.
+    @State private var chosenOption: String?
+    @State private var confirmingDelete = false
+
+    var body: some View {
+        let store = AutomationsStore.of(hosts)
+        if let row = store.model.row(key), let spec = store.saved(key)?.loop {
+            // On an iPhone Duo's side bars there is no title slot: the title heads the page (ForgeIssueScreen does the same).
+            VerticalBars { bars in content(row, spec: spec, record: store.loops[key], store: store, verticalBars: bars && !pad) }
+        } else {
+            SHEmptyState(Text("Loop gone"), message: "This loop is no longer on its host.") { EmptyView() }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func content(_ row: AutomationListRow, spec: LoopSpec, record: LoopRecord?, store: AutomationsStore,
+                         verticalBars: Bool) -> some View {
+        let line = LoopGoalLine.make(spec, record: record)
+        let cycle = record?.latest
+        return VStack(spacing: 0) {
+            if pad {
+                PadColumnBar(title: row.name, subtitle: line.last, subtitleColor: subtitleColor(line.lastTone), inset: MobileLayout.settingsPadPageInset) {
+                    menu(row, spec: spec, cycle: cycle, store: store).buttonStyle(.glass).tint(Color.sh.textPrimary)
+                }
+            } else if verticalBars {
+                title(row, line: line).frame(maxWidth: .infinity).padding(.vertical, SH.Space.s)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
+                    if let failure = store.failure, !pad {
+                        SHBanner(.failed, title: failure.message) {
+                            Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
+                        }
+                    }
+                    if let problem = record?.problem {
+                        SHBanner(.failed, title: "Part of this loop couldn’t be read", message: problem, stacked: true) { EmptyView() }
+                    }
+                    if let metric = spec.metric { metricBlock(metric, spec: spec, record: record) } else { goalBlock(spec) }
+                    if let cycle {
+                        if pad {
+                            padCycle(cycle, store: store)
+                        } else {
+                            phoneCycle(cycle, store: store)
+                        }
+                    } else if record != nil {
+                        SettingsFootnote("No cycles yet. Run now starts one; so do its triggers.")
+                    } else {
+                        Text("Reading the loop…").shText(.caption).shShimmer(active: true)
+                    }
+                    if !(pad && cycle?.phase == .picking) { journalBlock(record, unit: spec.metric?.unit ?? "") }
+                    if let reason = row.abilities.readOnlyReason { SettingsFootnote(reason) }
+                }
+                .padding(MobileLayout.gutter)
+                .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth : .infinity, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: pad ? .leading : .center)
+            }
+            .refreshable { await store.refresh() }
+        }
+        .safeAreaInset(edge: .bottom) { actions(row, cycle: cycle, store: store) }
+        .toolbar(removing: verticalBars ? .title : nil)
+        // LoopPhone: the loop's own bar (Edit, Run now, Pick) stands in for the tab bar.
+        .toolbar(pad ? .automatic : .hidden, for: .tabBar)
+        .toolbar {
+            if !pad, !verticalBars {
+                ToolbarItem(placement: .principal) { title(row, line: line) }
+            }
+            if !pad {
+                ToolbarItem(placement: .primaryAction) { menu(row, spec: spec, cycle: cycle, store: store) }
+            }
+        }
+        .task(id: key) { await store.loadLoop(key) }
+        .onChange(of: cycle?.id) { chosenOption = nil }
+    }
+
+    /// "Checkout latency" over "Pick waits on you, 1h" (LoopPhone's title).
+    private func title(_ row: AutomationListRow, line: LoopGoalLine) -> some View {
+        VStack(spacing: 0) {
+            Text(row.name).font(.sh(.ui, weight: .semibold)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
+            Text(line.last).font(.sh(.caption)).foregroundStyle(subtitleColor(line.lastTone)).lineLimit(1)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func subtitleColor(_ tone: LoopTone) -> Color {
+        switch tone {
+        case .attention: Color.sh.lanternText
+        case .failed: AgentState.failed.textColor
+        case .normal, .quiet: Color.sh.textSecondary
+        }
+    }
+
+    // MARK: The metric
+
+    /// "412 ms" large, the target beside it, the chart with merged PRs ringed, and the goal under it.
+    private func metricBlock(_ metric: LoopMetricSpec, spec: LoopSpec, record: LoopRecord?) -> some View {
+        let sh = Color.sh
+        let readings = record?.readings ?? []
+        let values = LoopWords.values(readings)
+        let trend = LoopWords.trend(readings, metric: metric)?.components(separatedBy: " · ").first
+        return VStack(alignment: .leading, spacing: SH.Space.m) {
+            HStack(alignment: .firstTextBaseline, spacing: SH.Space.s) {
+                Text(values.last.map { LoopWords.number($0.value) } ?? "—")
+                    .font(.shSans(MobileLayout.loopValueSize, .semibold))
+                    .foregroundStyle(sh.textPrimary)
+                    .monospacedDigit()
+                Text(metric.unit).font(.shSans(MobileLayout.loopUnitSize)).foregroundStyle(sh.textSecondary)
+                Spacer(minLength: SH.Space.m)
+                Text(pad ? ["target \(LoopWords.number(metric.target))", trend].compactMap { $0 }.joined(separator: " · ") : LoopWords.target(metric))
+                    .font(.sh(.caption)).foregroundStyle(sh.textTertiary).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
+            LoopMetricChart(points: values.map { LoopChartPoint(x: $0.at, y: $0.value) }, target: metric.target,
+                            marks: LoopWords.mergedPullRequests(record?.cycles ?? []).map { LoopChartMark(x: $0.at, label: "#\($0.number)") })
+                .equatable()
+                .frame(height: MobileLayout.loopChartHeight)
+                .accessibilityLabel("Readings of \(spec.goal)")
+            if !pad {
+                Text([spec.goal, trend].compactMap { $0 }.joined(separator: " · "))
+                    .font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// A loop with no metric: its goal in words.
+    private func goalBlock(_ spec: LoopSpec) -> some View {
+        Text(spec.goal).shText(.body).foregroundStyle(Color.sh.textPrimary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    // MARK: The cycle
+
+    /// LoopPhone: "Cycle 7" and when it started, over its five steps as rows.
+    private func phoneCycle(_ cycle: LoopCycle, store: AutomationsStore) -> some View {
+        VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+            SettingsCaption("Cycle \(cycle.number)", tone: .loud) {
+                Text(Self.startedClock(cycle)).font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(Color.sh.textSecondary)
+            }
+            SettingsCard {
+                ForEach(LoopStepLine.make(cycle)) { line in
+                    stepRow(line, cycle: cycle, store: store)
+                }
+            }
+        }
+    }
+
+    private func stepRow(_ line: LoopStepLine, cycle: LoopCycle, store: AutomationsStore) -> some View {
+        let cell = line.cell
+        let trailing: SettingsRow.Trailing = switch (line.word, cell.attention, cell.state) {
+        case (let word?, true, _): .reason(word)
+        case (let word?, _, .failed): .alert(word)
+        case (let word?, _, _): .value(word)
+        case (nil, _, _): .none
+        }
+        let row = SettingsRow(cell.title, subtitle: line.detail, trailing: trailing, chevron: cell.action != nil,
+                              dimmed: cell.state == .later)
+        return Group {
+            if let action = cell.action {
+                Button { act(action, cycle: cycle, store: store) } label: { row }
+                    .buttonStyle(.shRow(radius: 0))
+                    .accessibilityHint(cell.actionTitle ?? "")
+            } else {
+                row
+            }
+        }
+    }
+
+    /// LoopsPad: "Cycle 7 · started 09:00" over the strip, then the waiting Pick's options inline.
+    @ViewBuilder
+    private func padCycle(_ cycle: LoopCycle, store: AutomationsStore) -> some View {
+        let cells = LoopWords.steps(cycle)
+        VStack(alignment: .leading, spacing: SH.Space.l) {
+            Text("Cycle \(cycle.number) · \(Self.startedClock(cycle).lowercased())")
+                .font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary)
+            LoopCycleSteps(cells.map { cell in
+                LoopStripStep(cell.title, word: cell.step == .pick && cell.state == .current ? "Asks you" : cell.word,
+                              state: Self.stripState(cell.state), attention: cell.attention, action: nil)
+            }) { _ in }
+            .accessibilityElement(children: .contain)
+        }
+        if cycle.phase == .picking, let pick = LoopPickModel.make(cycle) {
+            VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                SettingsCaption("Pick how to \(pick.title.prefix(1).lowercased() + pick.title.dropFirst())")
+                SettingsCard {
+                    ForEach(pick.options) { option in
+                        LoopOptionRow(letter: option.letter, title: option.title, summary: "", facts: option.facts,
+                                      recommended: option.recommended, selected: (chosenOption ?? pick.preselected) == option.id) {
+                            chosenOption = option.id
+                        }
+                        .padding(.horizontal, MobileLayout.settingsRowInset)
+                    }
+                }
+            }
+        } else {
+            let steps = LoopStepLine.make(cycle).filter { $0.cell.action != nil }
+            if !steps.isEmpty {
+                SettingsCard {
+                    ForEach(steps) { line in stepRow(line, cycle: cycle, store: store) }
+                }
+            }
+        }
+    }
+
+    static func stripState(_ state: LoopStepCell.State) -> LoopStripStep.State {
+        switch state {
+        case .done: .done
+        case .current: .current
+        case .later: .later
+        case .failed: .failed
+        }
+    }
+
+    /// "Started 09:00", "Started yesterday 09:00".
+    static func startedClock(_ cycle: LoopCycle) -> String {
+        let words = LoopWords.started(cycle)
+        return words.components(separatedBy: " · ").first?.replacingOccurrences(of: "Started today ", with: "Started ") ?? words
+    }
+
+    private func act(_ action: LoopStepCell.Action, cycle: LoopCycle, store: AutomationsStore) {
+        switch action {
+        case .openThread(let agent): navigator.open(.thread(AgentRef(host: key.host, agent: agent)))
+        case .pick: navigator.present(.automations(.pick(host: key.host, automation: key.automation)))
+        case .retry:
+            guard let step = cycle.steps.last(where: { $0.state == .failed || $0.state == .interrupted })?.step else { return }
+            store.sendLoopControl(key, .retryStep(cycleID: cycle.id, revision: cycle.revision, step: step))
+        }
+    }
+
+    // MARK: The journal
+
+    /// The last cycle that ended and what it learned, else the newest entries; All opens every entry.
+    private func journalBlock(_ record: LoopRecord?, unit: String) -> some View {
+        let ended = LoopCycleLine.make(record?.cycles ?? [], unit: unit)
+        let entries = ended == nil ? (record?.journal ?? []).prefix(MobileLayout.loopDetailEntries).map { LoopEntryLine.make($0) } : []
+        return VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+            SettingsCaption("Journal", tone: .loud) {
+                Button("All") { openJournal() }
+                    .buttonStyle(.settingsLink(.dim))
+                    .accessibilityLabel("All journal entries")
+            }
+            if let ended {
+                SettingsCard {
+                    Button { openJournal() } label: { SettingsRow(ended.title, subtitle: ended.detail) }
+                        .buttonStyle(.shRow(radius: 0))
+                }
+            } else if entries.isEmpty {
+                SettingsFootnote("Nothing yet. Cycles, picks, readings and lessons land here.")
+            } else {
+                SettingsCard {
+                    ForEach(entries) { entry in
+                        Button { openJournal() } label: {
+                            SettingsRow(entry.title, subtitle: entry.detail, trailing: .value(entry.time ?? entry.day))
+                        }
+                        .buttonStyle(.shRow(radius: 0))
+                    }
+                }
+            }
+        }
+    }
+
+    private func openJournal() {
+        navigator.open(.automations(.journal(host: key.host, automation: key.automation)))
+    }
+
+    // MARK: Actions
+
+    /// Edit · Run now · Pick (LoopPhone); Edit · Journal · Build B on iPad while a Pick waits.
+    private func actions(_ row: AutomationListRow, cycle: LoopCycle?, store: AutomationsStore) -> some View {
+        let busy = store.busy.contains(key)
+        let picking = cycle?.phase == .picking
+        let pick = cycle.flatMap(LoopPickModel.make)
+        let chosen = (pick?.options.first { $0.id == (chosenOption ?? pick?.preselected) })
+        return AutomationActionBar {
+            Button("Edit") { navigator.present(.automations(.edit(host: key.host, automation: key.automation))) }
+                .disabled(!row.abilities.edit)
+            if pad {
+                Button("Journal") { openJournal() }
+            } else {
+                Button("Run now") { store.run(key) }.disabled(!row.abilities.run || busy)
+            }
+            if picking, pad, let cycle, let chosen {
+                primary("Build \(chosen.letter)") {
+                    Task {
+                        do { try await store.pick(key, cycle: cycle, optionID: chosen.id, text: nil) } catch {
+                            store.failure = .init(message: (error as? LoopControlFailure)?.message ?? String(describing: error))
+                        }
+                    }
+                }
+                .disabled(busy)
+            } else if picking {
+                primary("Pick") { navigator.present(.automations(.pick(host: key.host, automation: key.automation))) }
+            } else if pad {
+                primary("Run now") { store.run(key) }.disabled(!row.abilities.run || busy)
+            }
+        }
+        .frame(maxWidth: pad ? MobileLayout.automationDetailMaxWidth - 2 * MobileLayout.gutter : .infinity)
+        .frame(maxWidth: .infinity, alignment: .center)
+        .padding(.horizontal, MobileLayout.gutter)
+        .padding(.vertical, SH.Space.m)
+    }
+
+    private func primary(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(title).font(.sh(.ui, weight: .semibold)) }
+    }
+
+    /// •••: Pause or Resume, Stop cycle, Read now, Journal, Delete.
+    private func menu(_ row: AutomationListRow, spec: LoopSpec, cycle: LoopCycle?, store: AutomationsStore) -> some View {
+        let paused = store.triggerStatuses[key].map { $0.state == .paused }
+        let busy = store.busy.contains(key)
+        return Menu {
+            if let paused {
+                Button(paused ? "Resume" : "Pause", systemImage: paused ? "play" : "pause") { paused ? store.resume(key) : store.pause(key) }
+                    .disabled(!row.abilities.triggers || busy)
+            }
+            if let cycle, !cycle.phase.isEnded {
+                Button("Stop Cycle \(cycle.number)", systemImage: "stop") {
+                    store.sendLoopControl(key, .stopCycle(cycleID: cycle.id, revision: cycle.revision))
+                }
+                .disabled(!row.abilities.edit || busy)
+            }
+            if spec.metric != nil {
+                Button("Read Now", systemImage: SHGlyph.resync.symbolName) { store.sendLoopControl(key, .readNow) }
+                    .disabled(busy)
+            }
+            Button("Journal", systemImage: "book") { openJournal() }
+            Button("Delete Loop", systemImage: "trash", role: .destructive) { confirmingDelete = true }
+                .disabled(!row.abilities.edit)
+        } label: {
+            Image(systemName: "ellipsis")
+                .shTouchTarget(height: SH.Height.controlS, width: SH.Height.controlS)
+                .tint(Color.sh.textPrimary)
+        }
+        .accessibilityLabel("More for \(row.name)")
+        .confirmationDialog("Delete \(row.name)?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+            Button("Delete Loop", role: .destructive) {
+                let detail = MobileRoute.automations(.detail(host: key.host, automation: key.automation))
+                store.delete(key) { navigator.close(detail) }
+            }
+        } message: {
+            Text("It stops its cycle and is removed from \(row.hostName), with its journal.")
+        }
+    }
+}

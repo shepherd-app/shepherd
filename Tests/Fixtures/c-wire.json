@@ -560,7 +560,8 @@
       ],
       "automationNotify": [
         "{\"body\":\"The run couldn't start: acme-web is missing.\",\"title\":\"Watch CI\",\"type\":\"automationNotify\"}\n",
-        "{\"body\":\"Cycle 7 is waiting for your pick.\",\"kind\":\"pick\",\"title\":\"Checkout latency\",\"type\":\"automationNotify\"}\n"
+        "{\"body\":\"Cycle 7 is waiting for your pick.\",\"kind\":\"pick\",\"title\":\"Checkout latency\",\"type\":\"automationNotify\"}\n",
+        "{\"automationID\":\"automation\",\"body\":\"Cycle 7 is waiting for your pick.\",\"kind\":\"pick\",\"title\":\"Checkout latency\",\"type\":\"automationNotify\"}\n"
       ],
       "automationResult": [
         "{\"id\":22,\"result\":{\"runs\":{\"_0\":[{\"endedAt\":1700000100,\"id\":\"00000000-0000-0000-0000-00000000000A\",\"result\":\"finished\",\"settledAt\":1700000043,\"startedAt\":1700000000},{\"agentID\":\"agent\",\"id\":\"00000000-0000-0000-0000-00000000000A\",\"result\":\"needsYou\",\"startedAt\":1700000200},{\"endedAt\":1700000400,\"id\":\"00000000-0000-0000-0000-00000000000A\",\"result\":\"interrupted\",\"startedAt\":1700000300}]}},\"type\":\"automationResult\"}\n",
@@ -1074,6 +1075,7 @@
         "{\"automationID\":\"automation\",\"id\":1,\"request\":{\"stopCycle\":{\"cycleID\":\"00000000-0000-0000-0000-00000000000A\",\"revision\":7}},\"type\":\"automation\"}\n",
         "{\"automationID\":\"automation\",\"id\":1,\"request\":{\"journal\":{\"before\":1700000000,\"kind\":\"lesson\",\"limit\":50}},\"type\":\"automation\"}\n",
         "{\"automationID\":\"automation\",\"id\":1,\"request\":{\"journal\":{\"limit\":50}},\"type\":\"automation\"}\n",
+        "{\"automationID\":\"automation\",\"id\":1,\"request\":{\"journal\":{\"before\":1700000000,\"beforeID\":\"00000000-0000-0000-0000-00000000000A\",\"limit\":50}},\"type\":\"automation\"}\n",
         "{\"automationID\":\"automation\",\"id\":1,\"request\":{\"addNote\":{\"text\":\"Don't touch the payment SDK until Q1\"}},\"type\":\"automation\"}\n",
         "{\"automationID\":\"automation\",\"id\":1,\"request\":{\"pinEntry\":{\"id\":\"00000000-0000-0000-0000-00000000000A\",\"pinned\":true}},\"type\":\"automation\"}\n",
         "{\"automationID\":\"automation\",\"id\":1,\"request\":{\"deleteEntry\":{\"id\":\"00000000-0000-0000-0000-00000000000A\"}},\"type\":\"automation\"}\n",
@@ -1350,7 +1352,7 @@
       ],
       "hello": [
         "{\"clientName\":\"Alex's MacBook \\\"Pro\\\"\",\"id\":2,\"protocolVersion\":99,\"token\":\"\",\"type\":\"hello\"}\n",
-        "{\"capabilities\":[\"native.revisions.v1\",\"native.fleetDigest.v1\",\"files.v1\",\"push.notifications.v1\",\"native.checkpointRecovery.v1\",\"logicalProjects.result.v1\",\"browser.tabs.v1\",\"browser.show.v1\",\"logicalProjects.publications.v1\",\"logicalProjects.worker.v1\",\"logicalProjects.placement.v1\",\"logicalProjectRuntime.v1\",\"logicalProjects.execution.v1\",\"native.queue.v1\",\"native.startup-dialogs.v1\",\"thinking.levels.v1\",\"design.systems.v1\",\"designs.v1\",\"browser.tunnel.v1\",\"browser.drive.v1\",\"projects.v2\",\"designRelay.v2\",\"appRelay.v1\",\"apps.v2\",\"fleet.move.view.v1\",\"terminal.flow.v1\"],\"clientName\":\"Mac\",\"id\":9,\"protocolVersion\":1,\"token\":\"t\",\"type\":\"hello\"}\n"
+        "{\"capabilities\":[\"native.revisions.v1\",\"native.fleetDigest.v1\",\"files.v1\",\"push.notifications.v1\",\"native.checkpointRecovery.v1\",\"logicalProjects.result.v1\",\"browser.tabs.v1\",\"browser.show.v1\",\"logicalProjects.publications.v1\",\"logicalProjects.worker.v1\",\"logicalProjects.placement.v1\",\"logicalProjectRuntime.v1\",\"logicalProjects.execution.v1\",\"native.queue.v1\",\"native.startup-dialogs.v1\",\"thinking.levels.v1\",\"design.systems.v1\",\"designs.v1\",\"browser.tunnel.v1\",\"browser.drive.v1\",\"projects.v2\",\"designRelay.v2\",\"appRelay.v1\",\"apps.v2\",\"fleet.move.view.v1\",\"terminal.flow.v1\",\"loops.v1\"],\"clientName\":\"Mac\",\"id\":9,\"protocolVersion\":1,\"token\":\"t\",\"type\":\"hello\"}\n"
       ],
       "hooks": [
         "{\"id\":29,\"request\":{\"setOn\":{\"hash\":\"ab12\",\"on\":false}},\"type\":\"hooks\"}\n",

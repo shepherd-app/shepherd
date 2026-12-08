@@ -139,6 +139,7 @@ private struct OverviewColumns: View {
     let failures: [String: String]
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
+    @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         column("Needs you", count: model.needsYou.count) {
@@ -165,7 +166,7 @@ private struct OverviewColumns: View {
                 ForEach(model.running) { row in VStack(spacing: 0) { SHHairline(); runningButton(row) } }
             }
             if !model.automationsRunning.isEmpty {
-                head("Automations", count: model.automationsRunning.count)
+                head(AutomationsStore.of(hosts).loopsShown ? "Loops" : "Automations", count: model.automationsRunning.count)
                 ForEach(model.automationsRunning) { row in
                     VStack(spacing: 0) {
                         if let run = row.run {

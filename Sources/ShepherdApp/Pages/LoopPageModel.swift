@@ -89,6 +89,8 @@ struct LoopPageModel: Equatable {
     var guardrails: [Fact] = []
 
     var entries: [Entry] = []
+    /// Older entries wait on the host: Show older entries reads the next page.
+    var entriesHaveMore = false
     var lessons: [Lesson] = []
     var record: [Fact] = []
     var problem: String?
@@ -177,6 +179,7 @@ struct LoopPageModel: Equatable {
             let detail = entry.kind == .lesson ? entry.text : entry.detail
             return Entry(id: entry.id, at: entry.at, kind: entry.kind, day: day, time: time, title: title, detail: detail, pinned: entry.pinned)
         }
+        model.entriesHaveMore = record?.journalHasMore ?? false
         model.lessons = journal.filter { $0.pinned || $0.kind == .lesson }
             .sorted { ($0.pinned ? 0 : 1, -$0.at) < ($1.pinned ? 0 : 1, -$1.at) }
             .map { Lesson(id: $0.id, caption: LoopWords.lessonCaption($0), text: $0.text) }

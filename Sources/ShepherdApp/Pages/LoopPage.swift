@@ -26,6 +26,8 @@ struct LoopPageActions {
     var openURL: (URL) -> Void = { _ in }
     var pick: () -> Void = {}
     var send: (RemoteAutomationRequest) -> Void = { _ in }
+    /// Show older entries: the journal's next page.
+    var olderEntries: () -> Void = {}
 }
 
 /// A Goal loop's page (LoopCycle, LoopJournal): its name and the Cycle, Journal and Runs tabs,
@@ -320,6 +322,11 @@ struct LoopPage: View {
             LoopJournalRow(leading: entry.day, leadingDetail: entry.time, title: entry.title, detail: entry.detail, pinned: entry.pinned,
                            pin: model.canEdit ? { actions.send(.pinEntry(id: entry.id, pinned: !entry.pinned)) } : nil,
                            delete: model.canEdit ? { actions.send(.deleteEntry(id: entry.id)) } : nil)
+        }
+        if model.entriesHaveMore {
+            Button("Show older entries", action: actions.olderEntries)
+                .buttonStyle(.shLink(color: Color.sh.textSecondary, font: .sh(.ui, weight: .regular)))
+                .padding(.top, SH.Space.m)
         }
     }
 

@@ -55,7 +55,9 @@ public enum RemoteProtocol {
     /// And it answers what a background host's agent asks of Shepherd's window (`AppRelayJob`),
     /// which a host asks only of a local client that lists it.
     public static let appRelayCapability = Capability.appRelay.rawValue
-    public static let clientCapabilities = [nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability]
+    /// And it reads a loop's change pushed as `automationsChanged(automationID:)` (`loopsCapability`),
+    /// which a host sends a remote client only when it lists it.
+    public static let clientCapabilities = [nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability, loopsCapability]
     public static let version = 1
     /// A host's final reply to a `hello` whose token it refused; it closes the connection after.
     public static let unauthorizedCode = "unauthorized"
@@ -2047,8 +2049,9 @@ public enum RemoteReply: Codable, Hashable, Sendable {
     case automationsChanged(automationID: AutomationID? = nil, cycleID: UUID? = nil)
     /// An automation's banner on the background host (`AutomationHosting.notify`), pushed only to
     /// this Mac's app that shows its threads as its own, which posts it; the host doesn't. `kind`
-    /// says what a loop's banner is about; nil is an ordinary automation banner.
-    case automationNotify(title: String, body: String, kind: AutomationNotifyKind? = nil)
+    /// says what a loop's banner is about; nil is an ordinary automation banner. `automationID`
+    /// names the loop a loop's banner is about, so a click opens it (a Pick, its pick sheet).
+    case automationNotify(title: String, body: String, kind: AutomationNotifyKind? = nil, automationID: AutomationID? = nil)
     /// Each of the background host's threads' pull request links, and why a merged one was kept
     /// open (`PullRequestLinks`), pushed only to this Mac's app that shows its threads as its own,
     /// when they change and as it connects: the sidebar's badges.
@@ -2141,7 +2144,8 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case .automationNotify:
             // A kind a newer host sends reads as an ordinary banner.
             return .automationNotify(title: try c.decode(String.self, forKey: .title), body: try c.decode(String.self, forKey: .body),
-                                     kind: (try? c.decodeIfPresent(AutomationNotifyKind.self, forKey: .kind)) ?? nil)
+                                     kind: (try? c.decodeIfPresent(AutomationNotifyKind.self, forKey: .kind)) ?? nil,
+                                     automationID: try c.decodeIfPresent(AutomationID.self, forKey: .automationID))
         case .pullRequestLinks:
             return .pullRequestLinks(links: try c.decode([AgentID: ThreadPullRequest].self, forKey: .links),
                                      notes: try c.decode([AgentID: String].self, forKey: .notes))
@@ -2541,11 +2545,12 @@ public enum RemoteReply: Codable, Hashable, Sendable {
         case .appsChanged(let processes):
             try c.encode(Kind.appsChanged, forKey: .type)
             try c.encode(processes, forKey: .processes)
-        case .automationNotify(let title, let body, let kind):
+        case .automationNotify(let title, let body, let kind, let automationID):
             try c.encode(Kind.automationNotify, forKey: .type)
             try c.encode(title, forKey: .title)
             try c.encode(body, forKey: .body)
             try c.encodeIfPresent(kind, forKey: .kind)
+            try c.encodeIfPresent(automationID, forKey: .automationID)
         case .pullRequestLinks(let links, let notes):
             try c.encode(Kind.pullRequestLinks, forKey: .type)
             try c.encode(links, forKey: .links)

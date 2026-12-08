@@ -34,8 +34,9 @@ extension ShepherdViewModel {
         }
     }
 
-    func postAutomationBanner(title: String, body: String) {
-        notifications.post(AgentBanners.automation(title: title, body: body))
+    /// `loop` and `kind`: a loop's banner, which opens the loop (a Pick, its pick sheet).
+    func postAutomationBanner(title: String, body: String, loop: AutomationID? = nil, kind: AutomationNotifyKind? = nil) {
+        notifications.post(AgentBanners.automation(title: title, body: body, loop: loop, kind: kind))
     }
 
     /// Finished worktree runs: the PR their branch opened, read once per run through `gh`.

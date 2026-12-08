@@ -14,6 +14,9 @@ struct BannerResponse: Equatable {
     /// The question the banner asked (pi's dialog id, or a subagent run's id).
     let question: String?
     var recovery: NativeThreadRequest? = nil
+    /// A loop's banner: the loop, and what it is about (a Pick opens the pick sheet).
+    var loop: AutomationID? = nil
+    var loopKind: AutomationNotifyKind? = nil
 }
 
 /// Posts the Mac's system notifications (`AgentBanners` decides what they say) and hands back
@@ -133,6 +136,8 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
         case .host(let id): info["hostID"] = id.uuidString
         }
         if let question = banner.question { info["question"] = question }
+        if let loop = banner.loop { info["loopID"] = loop.rawValue }
+        if let kind = banner.loopKind { info["loopKind"] = kind.rawValue }
         if case .retry? = banner.recovery, let data = try? JSONEncoder().encode(banner.recovery),
            let value = String(data: data, encoding: .utf8) { info["recovery"] = value }
         return info
@@ -161,6 +166,8 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
         let question = info["question"] as? String
         let recovery = (info["recovery"] as? String)?.data(using: .utf8).flatMap { try? JSONDecoder().decode(NativeThreadRequest.self, from: $0) }
         let target = Self.target(info)
+        let loop = (info["loopID"] as? String).map { AutomationID(rawValue: $0) }
+        let loopKind = (info["loopKind"] as? String).flatMap(AutomationNotifyKind.init(rawValue:))
         Task { @MainActor in
             defer { completionHandler() }
             guard actionID != UNNotificationDismissActionIdentifier else { return }
@@ -169,7 +176,8 @@ final class AgentNotifications: NSObject, UNUserNotificationCenterDelegate {
             guard clicked || action != nil else { return }
             if action?.opensShepherd ?? true { self.activate() }
             guard let target else { return }
-            self.onResponse?(BannerResponse(target: target, action: action, text: text, question: question, recovery: recovery))
+            self.onResponse?(BannerResponse(target: target, action: action, text: text, question: question, recovery: recovery,
+                                            loop: loop, loopKind: loopKind))
         }
     }
 

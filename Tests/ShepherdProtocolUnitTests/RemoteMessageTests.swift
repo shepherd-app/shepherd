@@ -319,6 +319,8 @@ enum RemoteSamples {
         .dismiss(cycleID: op, revision: 5, suggestionID: "s3", reason: nil),
         .retryStep(cycleID: op, revision: 6, step: .solutions), .stopCycle(cycleID: op, revision: 7),
         .journal(before: 1_700_000_000, limit: 50, kind: .lesson), .journal(before: nil, limit: 50, kind: nil),
+        // The next page from the last entry shown: its time and its id.
+        .journal(before: 1_700_000_000, limit: 50, kind: nil, beforeID: op),
         .addNote(text: "Don't touch the payment SDK until Q1"), .pinEntry(id: op, pinned: true), .deleteEntry(id: op),
         .readings(since: 1_700_000_000), .readings(since: nil), .readNow, .digest(day: "2026-12-07"), .digest(day: nil),
         .addSignal(name: "sentry-export", text: "TypeError at checkout.ts:41 (312 events)"),
@@ -1242,6 +1244,7 @@ struct RemoteReplyTests {
             // Loops: one loop's cycle changed, and a loop's banner.
             .automationsChanged(automationID: S.automation, cycleID: S.op),
             .automationNotify(title: "Checkout latency", body: "Cycle 7 is waiting for your pick.", kind: .pick),
+            .automationNotify(title: "Checkout latency", body: "Cycle 7 is waiting for your pick.", kind: .pick, automationID: S.automation),
         ]
         return samples
     }()

@@ -413,4 +413,37 @@ struct RemoteAutomationTests {
         #expect(error?.code == "project_scope")
         #expect(automation.loop == nil)
     }
+
+    /// A loop's change reaches a remote client that reads it (it lists `loopsCapability`) as a
+    /// hint naming the loop, so a phone's Loops and sidebar show a waiting Pick without polling. A
+    /// client that doesn't list it is sent nothing.
+    @Test func aLoopsChangeReachesTheRemoteClientsThatReadIt() async throws {
+        let remote = try RemoteHost()
+        defer { remote.stop() }
+        await MainActor.run {
+            let hosting = remote.server.headlessAutomationHosting(launch: { AgentLaunchSettings() }, defaults: {
+                AutomationHosting.Defaults(model: "stub/model-a", thinking: .medium, serviceTier: .standard,
+                                           worktreeFetchBeforeCreate: false, projectsEnabled: false, loopsEnabled: true)
+            })
+            remote.server.serveAutomations(hosting)
+        }
+        let reader = try await remote.typed()
+        defer { reader.disconnect() }
+        let older = try await remote.typed(capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.loopsCapability })
+        defer { older.disconnect() }
+        let heard = Locked<[AutomationID?]>([]), olderHeard = Locked<[AutomationID?]>([])
+        await MainActor.run {
+            reader.onAutomationsChanged = { id, _ in heard.withValue { $0.append(id) } }
+            older.onAutomationsChanged = { id, _ in olderHeard.withValue { $0.append(id) } }
+        }
+        let id = AutomationID()
+        let spec = LoopSpec(goal: "p95 under 300 ms", metric: LoopMetricSpec(source: .command("scripts/bench.sh"), unit: "ms", target: 300))
+        try await reader.automation(id, request: .create(draft: RemoteAutomationDraft(
+            name: "Checkout latency", prompt: "Make checkout fast", cwd: remote.host.dir.path, enabled: true, loop: spec)))
+        try await reader.automation(id, request: .addNote(text: "Don't touch the payment SDK until Q1"))
+        try await eventually("the note's change reaches the reader") { @Sendable in heard.current.contains(id) }
+        // The older client's connection is still served (a read answers) but was sent no push.
+        #expect(try await older.automation(id, request: .cycles(limit: 1)) == .cycles([]))
+        #expect(olderHeard.current.isEmpty)
+    }
 }

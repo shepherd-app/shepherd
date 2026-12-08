@@ -248,6 +248,16 @@ public enum LoopWords {
         return parts.joined(separator: " · ")
     }
 
+    /// Each merged pull request and where the chart marks it: where it merged (older cycles: where
+    /// Reflect started, else where the cycle ended).
+    public static func mergedPullRequests(_ cycles: [LoopCycle]) -> [(at: Double, number: Int)] {
+        cycles.compactMap { cycle in
+            guard cycle.prState == .merged, let number = pullRequestNumber(cycle.pullRequestURL) else { return nil }
+            let at = cycle.prChangedAt ?? cycle.steps.first { $0.step == .reflect }?.startedAt ?? cycle.endedAt
+            return at.map { ($0, number) }
+        }
+    }
+
     /// The pull request's number from its page.
     public static func pullRequestNumber(_ url: String?) -> Int? {
         url.flatMap { URL(string: $0) }.flatMap { Int($0.lastPathComponent) }
