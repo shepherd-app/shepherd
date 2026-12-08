@@ -64,6 +64,8 @@ final class LoopStore: @unchecked Sendable {
     private struct Loop {
         var cycles: [LoopCycle] = []
         var cyclesDamage: AutomationFileDamage?
+        /// `cycles` came from the disk once; after that memory leads it.
+        var cyclesRead = false
         var journal: [LoopJournalEntry] = []
         var journalSkipped = 0
         var readings: [LoopReading] = []
@@ -174,6 +176,8 @@ final class LoopStore: @unchecked Sendable {
         let url = file(id, "cycles.json")
         switch PersistedFile<CyclesFile>.load(from: url) {
         case .loaded(let file):
+            // Healthy, memory is ahead of the disk (a write may not have landed): the read only checks for damage.
+            guard loop.cyclesDamage != nil || !loop.cyclesRead else { return true }
             if loop.cyclesDamage != nil { ShepherdLog.info("Loop cycles recovered: \(url.path)") }
             loop.cycles = file.cycles
             loop.cyclesDamage = nil
@@ -410,6 +414,7 @@ final class LoopStore: @unchecked Sendable {
         if let loop = loops[id] { return loop }
         var loop = Loop()
         _ = refreshCycles(id, &loop, reading: true)
+        loop.cyclesRead = true
         (loop.journal, loop.journalSkipped) = Self.lines(LoopJournalEntry.self, at: file(id, "journal.jsonl"))
         (loop.readings, loop.readingsSkipped) = Self.lines(LoopReading.self, at: file(id, "readings.jsonl"))
         loops[id] = loop
