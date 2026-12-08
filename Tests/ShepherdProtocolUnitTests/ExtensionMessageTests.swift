@@ -23,12 +23,13 @@ struct ExtensionMessageTests {
              .designList, .designRead, .designWriteBoard, .designEditBoard, .designUpdateIndex, .designComments, .designCommentReply,
              .designEditBoards, .designSearch, .designCheckpoint, .designRender, .designExport, .designExtract,
              .designSystemRead, .designSystemWrite, .designProposeComments, .designGet, .designNote, .designPropose,
+             .designCreate, .designSystemList, .designSystemCreate,
              .projectPublish, .projectContext, .projectRuntime, .helloBrowser, .browser, .registerProject, .refreshProjects, .addChildProject, .editProject, .deleteProject,
              .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename, .fleetListDispatches:
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 75
+    static let caseCount = 78
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -120,6 +121,11 @@ struct ExtensionMessageTests {
         .suggestInstruction(id: 20, agentID: agent, line: "- Run `go mod tidy` with any dependency bump.",
                             reason: "CI failed twice on a stale go.sum.", file: .appendSystem),
         .designList(id: 80, agentID: agent),
+        .designCreate(id: 81, agentID: agent, name: "Checkout “funnel”", systemNamespace: "acme-web"),
+        .designCreate(id: 82, agentID: agent, name: "Pricing", systemNamespace: nil),
+        .designSystemList(id: 83, agentID: agent),
+        .designSystemCreate(id: 84, agentID: agent, system: DesignSystemWrite(
+            namespace: "acme-web", title: "Acme web", tokens: .object(["colors": .array([])]), sources: ["web/static/tokens.css"])),
         .designRead(id: 21, agentID: agent, designID: design, path: "flows/A-phone.dc.html"),
         .designWriteBoard(id: 22, agentID: agent, designID: design, path: "A.dc.html",
                           source: "<!doctype html>\n<x-dc><div style=\"width: 390px\">“Hi” · 👋</div></x-dc>\n", baseRevision: 7),
@@ -316,6 +322,15 @@ struct ExtensionMessageTests {
          .suggestInstruction(id: 3, agentID: agent, line: "- Never force-push.", reason: "", file: .appendSystem)),
         (#"{"type":"designList","id":80,"agentID":"a1"}"#,
          .designList(id: 80, agentID: agent)),
+        // design_create, design_list and system_create from an ordinary thread: no designID.
+        (#"{"type":"designCreate","name":"Checkout funnel","namespace":"acme-web","id":81,"agentID":"a1"}"#,
+         .designCreate(id: 81, agentID: agent, name: "Checkout funnel", systemNamespace: "acme-web")),
+        (#"{"type":"designCreate","name":"Pricing","id":82,"agentID":"a1"}"#,
+         .designCreate(id: 82, agentID: agent, name: "Pricing", systemNamespace: nil)),
+        (#"{"type":"designSystemList","id":83,"agentID":"a1"}"#,
+         .designSystemList(id: 83, agentID: agent)),
+        (#"{"type":"designSystemCreate","system":{"namespace":"acme-web","sources":["web/static/tokens.css"]},"id":84,"agentID":"a1"}"#,
+         .designSystemCreate(id: 84, agentID: agent, system: DesignSystemWrite(namespace: "acme-web", sources: ["web/static/tokens.css"]))),
         // The design extension spreads its payload first, then id, agentID and designID.
         (#"{"type":"designRead","id":1,"agentID":"a1","designID":"d1"}"#,
          .designRead(id: 1, agentID: agent, designID: design, path: nil)),

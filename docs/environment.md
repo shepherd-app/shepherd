@@ -75,7 +75,8 @@
     agent that draws a design, `SHEPHERD_DESIGN_ID` and `SHEPHERD_DESIGN_SKILL_DIR` (the design
     skill the app writes to the support directory's `design-skill/`).
     Ordinary interactive threads get `SHEPHERD_DESIGN_TOOLS=1` and the skill directory while the
-    Design tool experiment is on. Their design tools require an explicit design ID on each call.
+    Design tool experiment is on. Their design tools require an explicit design ID on each call,
+    except `design_list`, `design_create` and `system_create`.
     `SHEPHERD_DESIGN_REFS` (`on`, or `granted` for a thread that already holds a design
     reference) loads design_get and design_note in a thread that draws no design, while Settings ▸
     Experiments ▸ Design tool and Settings ▸ Tools ▸ Design references are on.
