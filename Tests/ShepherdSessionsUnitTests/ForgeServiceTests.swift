@@ -166,7 +166,8 @@ struct ForgeServiceTests {
     }
 
     /// A section GitHub won't answer says so in its place; the others still show. When none
-    /// answers (gh signed out), the whole list fails with the reason.
+    /// answers (gh signed out), the whole list fails with the reason, across every repository too,
+    /// where agents' and automations' sections skip what gh can't read.
     @Test func aFailingSectionKeepsTheOthers() async throws {
         let service = try Self.service(answer: { arguments in
             arguments.contains("--author=@me") ? ("", 1, "gh: HTTP 502") : ForgeFixtures.answer(arguments)
@@ -183,6 +184,15 @@ struct ForgeServiceTests {
         let failed = await signedOut.answer(.list(kind: .pullRequest, repo: Self.repo, sections: nil), context: Self.context)
         guard case .failure(let error) = failed else { Issue.record("a list with no section read succeeded"); return }
         #expect(error.code == .signedOut)
+
+        let missing = try Self.service(answer: { arguments in
+            arguments.starts(with: ["gh"]) ? ("", 127, "gh: command not found") : ForgeFixtures.answer(arguments)
+        })
+        for kind in [ForgeKind.pullRequest, .issue] {
+            let everywhere = await missing.answer(.list(kind: kind, repo: ForgeList.allRepos, sections: nil), context: Self.context)
+            guard case .failure(let error) = everywhere else { Issue.record("\(kind) everywhere without gh succeeded"); continue }
+            #expect(error.code == .ghMissing)
+        }
     }
 
     @Test func teamReviewLeavesOutWhatWasAskedOfYou() async throws {

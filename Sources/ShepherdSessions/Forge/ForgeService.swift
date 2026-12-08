@@ -539,9 +539,12 @@ public final class ForgeService: @unchecked Sendable {
             for await (id, result) in group { results[id] = result }
             return results
         }
-        // Every section failing is gh or GitHub as a whole (missing, signed out, unreachable): the
-        // page says so. One failing (a wide search GitHub gave up on) keeps the others on screen.
+        // gh missing or signed out, or every section failing, is gh or GitHub as a whole: the page
+        // says so. One failing (a wide search GitHub gave up on) keeps the others on screen. Across
+        // every repository, agents' and automations' sections skip a repository gh can't read and
+        // still succeed, so gh missing or signed out can't wait for every section to fail.
         let failures = order.compactMap { id -> ForgeError? in if case .failure(let error)? = results[id] { error } else { nil } }
+        if let whole = failures.first(where: { $0.code == .ghMissing || $0.code == .signedOut }) { return .failure(whole) }
         if let first = failures.first, failures.count == results.count { return .failure(first) }
         var sections: [ForgeSection] = []
         var seen = Set<String>()
