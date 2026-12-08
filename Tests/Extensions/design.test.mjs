@@ -141,9 +141,15 @@ test("without design access, socket or agent the extension registers nothing", (
   }
 });
 
+const SYSTEMS = { type: "designSystems", listing: { installed: [], systems: [
+  { info: { namespace: "acme-web", title: "Acme web", revision: 2, updatedAt: 1, sources: [] }, builtIn: false,
+    counts: { colors: 2, type: 1, lengths: 1, components: 0 }, unreadable: false },
+] } };
+
 test("ordinary threads list designs and explicitly target concurrent calls without design-agent voice", async () => {
   await withDesign((frame) => frame.type === "designList"
-    ? { type: "designList", designs: [{ id: "d1", name: "Checkout", boardCount: 1 }] }
+    ? { type: "designList", designs: [{ id: "d1", name: "Checkout", boardCount: 1, systemNamespace: "acme-web" }] }
+    : frame.type === "designSystemList" ? SYSTEMS
     : { type: "design", snapshot: { ...SNAPSHOT, designID: frame.designID } }, async (pi, frames) => {
     assert.equal(pi.tools.has("comment_reply"), false);
     assert.equal(pi.tools.has("markup_propose"), false);
@@ -155,28 +161,65 @@ test("ordinary threads list designs and explicitly target concurrent calls witho
     assert.equal(options.appendSystemPrompt, undefined);
     assert.equal(frames.length, 0, "ordinary prompts fetch no design content");
     const listed = await pi.tools.get("design_list").execute("list", {});
-    assert.deepEqual(JSON.parse(listed.content[0].text), [{ id: "d1", name: "Checkout", boardCount: 1 }]);
-    assert.equal(frames[0].designID, undefined);
+    assert.deepEqual(JSON.parse(listed.content[0].text), {
+      designs: [{ id: "d1", name: "Checkout", boardCount: 1, system: "acme-web" }],
+      systems: [{ namespace: "acme-web", title: "Acme web", builtIn: false, revision: 2, counts: { colors: 2, type: 1, lengths: 1, components: 0 } }],
+    });
+    assert.deepEqual(frames.map((frame) => [frame.type, frame.designID]), [["designList", undefined], ["designSystemList", undefined]]);
     assert.throws(() => pi.tools.get("design_read").execute("missing", {}), /designID is required/);
     await Promise.all(["d1", "d2"].map((designID) => pi.tools.get("design_read").execute(designID, { designID })));
-    assert.deepEqual(frames.slice(1).map((frame) => frame.designID).sort(), ["d1", "d2"]);
+    assert.deepEqual(frames.slice(2).map((frame) => frame.designID).sort(), ["d1", "d2"]);
+  }, { ordinary: true, deferred: true });
+});
+
+test("ordinary threads create a design and a design system without a designID", async () => {
+  await withDesign((frame) => {
+    if (frame.type === "designCreate") return { type: "design", snapshot: { ...SNAPSHOT, designID: "d9", revision: 2, boards: {} } };
+    if (frame.type === "designSystemCreate") {
+      return { type: "designSystemWritten", result: { changed: true, notes: ["kept 1 source"], summary: SYSTEMS.listing.systems[0] } };
+    }
+    return { type: "error", code: "unexpected", message: frame.type };
+  }, async (pi, frames) => {
+    for (const name of ["design_create", "system_create"]) {
+      const tool = pi.tools.get(name);
+      assert.ok(tool, `${name} is registered`);
+      assert.ok(!tool.parameters.required.includes("designID"), `${name} takes no designID`);
+      assert.equal(tool.exposure, "deferred");
+    }
+    const created = await pi.tools.get("design_create").execute("c", { name: " Checkout funnel ", system: "acme-web" });
+    assert.deepEqual(frames[0], { type: "designCreate", name: "Checkout funnel", namespace: "acme-web", id: frames[0].id, agentID: "a1" });
+    assert.match(created.content[0].text, /^Created design "Checkout funnel" · designID d9 · revision 2 · drawn in acme-web/);
+    assert.deepEqual(created.details, { designID: "d9", name: "Checkout funnel", revision: 2, ref: "shepherd-design-ref://local/d9", system: "acme-web" });
+    await assert.rejects(pi.tools.get("design_create").execute("blank", { name: "  " }), /needs a name/);
+
+    const tokens = { colors: [{ name: "--accent", value: "#4f46e5", source: { file: "web/tokens.css", line: 8 } }] };
+    const system = await pi.tools.get("system_create").execute("s", {
+      namespace: "acme-web", title: "Acme web", tokens: JSON.stringify(tokens), sources: ["web/tokens.css"],
+    });
+    const frame = frames.at(-1);
+    assert.equal(frame.type, "designSystemCreate");
+    assert.equal(frame.designID, undefined);
+    assert.deepEqual(frame.system, { namespace: "acme-web", title: "Acme web", sources: ["web/tokens.css"], tokens });
+    assert.match(system.content[0].text, /^Wrote design system acme-web · revision 2 · 2 colors/);
+    assert.match(system.content[0].text, /\nNote: kept 1 source$/);
+    assert.deepEqual(system.details, { namespace: "acme-web", revision: 2 });
   }, { ordinary: true, deferred: true });
 });
 
 test("design_list names the designs other Macs of the fleet hold, and why a Mac's are missing", async () => {
-  await withDesign(() => ({
-    type: "designList", designs: [{ id: "d1", name: "Checkout", boardCount: 1 }],
+  await withDesign((frame) => frame.type === "designSystemList" ? SYSTEMS : {
+    type: "designList", designs: [{ id: "d1", name: "Checkout", boardCount: 1, systemNamespace: "acme-web" }],
     elsewhere: {
-      designs: [{ id: "d2", name: "Onboarding", boardCount: 3, mac: "MacBook Pro", macID: "9B2F6C1E-4A7D-4E0B-8C3A-2D5F7A9B1C0E" }],
+      designs: [{ id: "d2", name: "Onboarding", boardCount: 3, system: "acme-ios", mac: "MacBook Pro", macID: "9B2F6C1E-4A7D-4E0B-8C3A-2D5F7A9B1C0E" }],
       notes: ["Mac mini isn't connected now, so its designs aren't listed."],
     },
-  }), async (pi) => {
-    const listed = (await pi.tools.get("design_list").execute("list", {})).content[0].text.split("\n");
-    assert.deepEqual(JSON.parse(listed[0]), [
-      { id: "d1", name: "Checkout", boardCount: 1, mac: "this Mac" },
-      { id: "d2", name: "Onboarding", boardCount: 3, mac: "MacBook Pro" },
+  }, async (pi) => {
+    const listed = JSON.parse((await pi.tools.get("design_list").execute("list", {})).content[0].text);
+    assert.deepEqual(listed.designs, [
+      { id: "d1", name: "Checkout", boardCount: 1, system: "acme-web" },
+      { id: "d2", name: "Onboarding", boardCount: 3, system: "acme-ios", mac: "MacBook Pro" },
     ]);
-    assert.deepEqual(listed.slice(1), ["Mac mini isn't connected now, so its designs aren't listed."]);
+    assert.deepEqual(listed.notes, ["Mac mini isn't connected now, so its designs aren't listed."]);
   }, { ordinary: true });
 });
 

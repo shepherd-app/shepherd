@@ -5583,7 +5583,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// The design systems changed: the app lists them again, and so does each remote client
     /// that reads the push (`designSystemsCapability`). Any thread.
-    private func designSystemsDidChange() {
+    func designSystemsDidChange() {
         hopToMain { [weak self] in self?.onDesignSystemsChanged?() }
         queue.async { [weak self] in
             guard let self, self.offeredCapabilities.contains(RemoteProtocol.designSystemsCapability),
@@ -6564,6 +6564,22 @@ public final class SessionServer: @unchecked Sendable {
             answerOffQueue(id: id, client: client) { server in
                 .designList(id: id, designs: designs, elsewhere: await server.fleetDesignListing())
             }
+        case .designCreate(let id, let agentID, let name, let systemNamespace):
+            guard ordinaryDesignToolUser(id: id, agentID: agentID, client: client) != nil else { return }
+            answerOffQueue(id: id, client: client) { server in
+                .design(id: id, snapshot: try await server.createThreadDesign(name: name, systemNamespace: systemNamespace))
+            }
+        case .designSystemList(let id, let agentID):
+            guard ordinaryDesignToolUser(id: id, agentID: agentID, client: client) != nil else { return }
+            answerOffQueue(id: id, client: client) { server in
+                .designSystems(id: id, listing: DesignSystemListing(systems: await server.designSystems.list(), installed: [], primary: nil))
+            }
+        case .designSystemCreate(let id, let agentID, let system):
+            guard let agent = ordinaryDesignToolUser(id: id, agentID: agentID, client: client) else { return }
+            let spaceID = agent.spaceID
+            answerOffQueue(id: id, client: client) { server in
+                .designSystemWritten(id: id, result: try await server.createThreadDesignSystem(system, spaceID: spaceID))
+            }
         case .designRead(let id, let agentID, let designID, let path):
             if readsFleetDesign(id: id, agentID: agentID, designID: designID, .read(designID: designID, path: path), client: client, { result in
                 switch result {
@@ -6773,6 +6789,8 @@ public final class SessionServer: @unchecked Sendable {
                 answer = .error(id: id, code: error.code, message: error.message)
             } catch let error as DesignStoreError {
                 answer = .error(id: id, code: error.code, message: error.description)
+            } catch let error as DesignSystemError {
+                answer = .error(id: id, code: error.code, message: error.description)
             } catch {
                 answer = .error(id: id, code: "design_failed", message: String(describing: error))
             }
@@ -6962,6 +6980,25 @@ public final class SessionServer: @unchecked Sendable {
     private func isOrdinaryDesignToolUser(_ agent: Agent) -> Bool {
         agent.designID == nil && agent.coordinatorFor == nil && !store.state.isDesignAgent(agent)
             && !Self.unattendedAgentIDs(in: store.state).contains(agent.id)
+    }
+
+    /// Server queue: the ordinary thread behind a request that makes designs or design systems
+    /// (`design_create`, `system_create`) or lists systems, else nil once the refusal is answered:
+    /// while the Design tool is served, never for a design's agent, a coordinator or an automation.
+    private func ordinaryDesignToolUser(id: Int, agentID: AgentID, client: ExtensionConnection) -> Agent? {
+        guard designsServed else {
+            reply(.error(id: id, code: "design_disabled", message: "The Design tool experiment is off."), to: client)
+            return nil
+        }
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }) else {
+            reply(.error(id: id, code: "no_such_agent", message: "no such agent"), to: client)
+            return nil
+        }
+        guard isOrdinaryDesignToolUser(agent) else {
+            reply(.error(id: id, code: "not_a_thread", message: "Design tools require an interactive thread."), to: client)
+            return nil
+        }
+        return agent
     }
 
     /// Server queue: one explicitly targeted design request. Design agents stay scoped to their

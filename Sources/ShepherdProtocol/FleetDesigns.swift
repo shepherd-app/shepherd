@@ -44,14 +44,17 @@ public struct FleetDesignSummary: Codable, Hashable, Sendable {
     public var id: DesignID
     public var name: String
     public var boardCount: Int?
+    /// The design system it is drawn in (`Design.systemNamespace`), one of that Mac's.
+    public var system: String?
     /// The Mac that holds it: its name and fleet id.
     public var mac: String
     public var macID: UUID
 
-    public init(id: DesignID, name: String, boardCount: Int?, mac: String, macID: UUID) {
+    public init(id: DesignID, name: String, boardCount: Int?, system: String? = nil, mac: String, macID: UUID) {
         self.id = id
         self.name = name
         self.boardCount = boardCount
+        self.system = system
         self.mac = mac
         self.macID = macID
     }

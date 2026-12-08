@@ -144,7 +144,8 @@ extension SessionServer {
                             return (index, [], "\(mac.name) answered with no designs.")
                         }
                         return (index, designs.map {
-                            FleetDesignSummary(id: $0.id, name: $0.name, boardCount: $0.boardCount, mac: mac.name, macID: mac.id)
+                            FleetDesignSummary(id: $0.id, name: $0.name, boardCount: $0.boardCount, system: $0.systemNamespace,
+                                               mac: mac.name, macID: mac.id)
                         }, nil)
                     } catch {
                         return (index, [], "\(mac.name)'s designs aren't listed: \(Self.fleetDesignWords(error))")
