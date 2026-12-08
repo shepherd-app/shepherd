@@ -91,7 +91,7 @@ private extension MobileRoute {
     /// The palette sizes its own sheet.
     var sizesItself: Bool {
         switch self {
-        case .search(.palette): true
+        case .search(.palette), .search(.goTo): true
         default: false
         }
     }

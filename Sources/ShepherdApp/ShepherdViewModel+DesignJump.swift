@@ -59,12 +59,23 @@ extension ShepherdViewModel {
     }
 
     /// The command palette's chord (⌘K), over a design too. Pressed again, it closes it.
-    func toggleCommandPalette() {
+    func toggleCommandPalette() { togglePalette(.all) }
+
+    /// Go to's chord (⌘P): the palette in its Go to scope. Pressed again, it closes it.
+    func toggleQuickOpen() { togglePalette(.goTo) }
+
+    /// Opens the palette in `scope`, switches an open one to it, or closes it when it already shows it.
+    private func togglePalette(_ scope: PaletteItem.Scope) {
         if designJump != nil { designJump = nil }
-        showCommandPalette.toggle()
+        if showCommandPalette, commandPaletteScope == scope {
+            showCommandPalette = false
+        } else {
+            commandPaletteScope = scope
+            showCommandPalette = true
+        }
     }
 
-    /// Jump to a board's chord (⌘P): over a design, opens the card; pressed again, closes it.
+    /// Jump to a board's chord (⇧⌘P): over a design, opens the card; pressed again, closes it.
     /// Where no design shows it does nothing.
     func toggleDesignJump() {
         if designJump != nil { designJump = nil; return }

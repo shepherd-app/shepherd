@@ -270,6 +270,8 @@ struct ViewCommands: Commands {
             Group {
                 Button("Command Palette") { later { vm?.toggleCommandPalette() } }
                     .keyboardShortcut(keys.shortcut(.commandPalette))
+                Button("Go to…") { later { vm?.toggleQuickOpen() } }
+                    .keyboardShortcut(keys.shortcut(.quickOpen))
                 Button(ShortcutAction.focusComposer.title) { later { vm?.focusComposer() } }
                     .keyboardShortcut(keys.shortcut(.focusComposer))
                     .disabled(!menu.hasVisibleThread)

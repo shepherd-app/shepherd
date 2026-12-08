@@ -19,6 +19,10 @@ struct SearchEntry: Identifiable, Equatable {
         case openDesign(HostDesignRef)
         /// New design with the query as its brief (iPhone; MobileSearch).
         case newDesign(brief: String)
+        /// A Project's page (Go to).
+        case openProject(LogicalProjectRef)
+        /// A file of the thread on screen, in its Files tab (Go to); `path` is relative to the thread's folder.
+        case openFile(AgentRef, path: String)
     }
 
     let id: String
@@ -37,7 +41,7 @@ struct SearchEntry: Identifiable, Equatable {
 }
 
 struct SearchEntrySection: Identifiable, Equatable {
-    enum Kind: Hashable { case threads, designs, conversations, actions }
+    enum Kind: Hashable { case threads, designs, conversations, projects, files, actions }
 
     let kind: Kind
     let title: String
@@ -80,6 +84,13 @@ final class MobileSearchStore {
     /// The palette lists actions (for `thread`, the one on screen, and the app's own); the
     /// phone's search lists threads only.
     @ObservationIgnored let includesActions: Bool
+    /// Go to (⌘P): where to go, never what to do. Threads by title, the Projects and files the
+    /// palette hands in, and no conversations, designs or actions.
+    @ObservationIgnored let goTo: Bool
+    /// Go to's Projects, as the sidebar lists them.
+    @ObservationIgnored var goToProjects: [MobileProjectRow] = [] { didSet { if goToProjects != oldValue { derive() } } }
+    /// Go to's files: the on-screen thread's, read once the palette opens.
+    @ObservationIgnored var goToFiles: GoToFiles? { didSet { if goToFiles != oldValue { derive() } } }
     @ObservationIgnored private(set) var thread: AgentRef?
     @ObservationIgnored private weak var hosts: MobileHosts?
     @ObservationIgnored private var inputs = Inputs()
@@ -116,8 +127,9 @@ final class MobileSearchStore {
     }
     #endif
 
-    init(includesActions: Bool = false, pause: Duration = .milliseconds(250)) {
+    init(includesActions: Bool = false, goTo: Bool = false, pause: Duration = .milliseconds(250)) {
         self.includesActions = includesActions
+        self.goTo = goTo
         self.pause = pause
     }
 
@@ -203,7 +215,7 @@ final class MobileSearchStore {
         cancelSearch()
         prepare()
         derive()
-        guard CrossHostSearch.searchesConversations(query) else { return }
+        guard !goTo, CrossHostSearch.searchesConversations(query) else { return }
         let pause = pause
         pauseTask = Task { [weak self] in
             try? await Task.sleep(for: pause)
@@ -226,7 +238,7 @@ final class MobileSearchStore {
     /// Asks every agent not yet asked for the current query, a few at a time per host.
     private func searchConversations() {
         let pending = prepared.contentTargets.filter { !asked.contains($0.id) }
-        guard !pending.isEmpty, let hosts else { return }
+        guard !goTo, !pending.isEmpty, let hosts else { return }
         let query = prepared.query
         let generation = generation
         #if DEBUG
@@ -327,19 +339,25 @@ final class MobileSearchStore {
         #endif
         let results = prepared.results(outcomes: outcomes)
         progress = results.progress
-        notices = results.notices
+        // Go to searches no conversations, so it has nothing to say about them.
+        notices = goTo ? [] : results.notices
         hitRanks = prepared.contentTargets.indices.filter { if case .found = outcomes[prepared.contentTargets[$0].id] { true } else { false } }
         var next: [SearchEntrySection] = results.sections.map { section in
             SearchEntrySection(kind: section.kind == .threads ? .threads : .conversations, title: section.title,
                                entries: section.rows.map(Self.entry))
         }
-        let designs = Self.designEntries(inputs.designs, query: query)
+        let designs = goTo ? [] : Self.designEntries(inputs.designs, query: query)
         if !designs.isEmpty {
             // After the threads whose titles match, before the conversations (MobileSearch).
             let at = next.firstIndex { $0.kind != .threads } ?? next.count
             next.insert(SearchEntrySection(kind: .designs, title: "Designs", entries: designs), at: at)
         }
-        if includesActions {
+        if goTo {
+            let projects = Self.projectEntries(goToProjects, query: query)
+            if !projects.isEmpty { next.append(SearchEntrySection(kind: .projects, title: "Projects", entries: projects)) }
+            let files = goToFiles.map { Self.fileEntries($0, query: query) } ?? []
+            if !files.isEmpty { next.append(SearchEntrySection(kind: .files, title: "Files", entries: files)) }
+        } else if includesActions {
             let actions = Self.actions(inputs.actions, query: query)
             if !actions.isEmpty { next.append(SearchEntrySection(kind: .actions, title: "Actions", entries: actions)) }
         } else if inputs.designsServed, !isIdle {
@@ -355,7 +373,7 @@ final class MobileSearchStore {
     }
 
     private func deriveStatus() {
-        let searching: String? = progress.isSearching || pauseTask != nil && CrossHostSearch.searchesConversations(prepared.query)
+        let searching: String? = !goTo && (progress.isSearching || pauseTask != nil && CrossHostSearch.searchesConversations(prepared.query))
             ? "Searching conversations" + (progress.total > 0 ? " · \(progress.searched) of \(progress.total)" : "…")
             : nil
         let line = SearchStatusLine(searching: searching, notices: notices)
@@ -477,6 +495,40 @@ extension MobileSearchStore {
         return ranked.map(\.entry)
     }
 
+    /// Go to's Projects whose names match `query` (every one while it is empty), best first.
+    static func projectEntries(_ projects: [MobileProjectRow], query: String) -> [SearchEntry] {
+        let needle = CrossHostSearch.normalized(query)
+        return ranked(projects.enumerated().compactMap { index, project in
+            guard let rank = CrossHostSearch.rank(query: needle, in: project.name) else { return nil }
+            let detail = project.archived ? "archived · \(project.owner)" : project.owner
+            return (SearchEntry(id: "project:\(project.ref.home)/\(project.ref.id.rawValue)", action: .openProject(project.ref),
+                                leading: .symbol("square.stack.3d.up"),
+                                title: CrossHostSearch.segments(project.name, highlighting: needle).map(run),
+                                detail: [SHHighlightRun(detail)], host: nil, dimmed: !project.connected,
+                                spoken: "\(project.name), project, \(detail)", thread: nil, snippet: nil), rank, index)
+        })
+    }
+
+    /// Go to's files whose names (else folders) match `query`, best first, at most `GoToFiles.rowLimit`.
+    static func fileEntries(_ files: GoToFiles, query: String) -> [SearchEntry] {
+        let needle = CrossHostSearch.normalized(query)
+        return Array(ranked(files.paths.enumerated().compactMap { index, path in
+            let name = (path as NSString).lastPathComponent
+            let folder = (path as NSString).deletingLastPathComponent
+            guard let rank = CrossHostSearch.rank(query: needle, in: name)
+                ?? CrossHostSearch.rank(query: needle, in: path).map({ $0 + 4 }) else { return nil }
+            return (SearchEntry(id: "file:\(path)", action: .openFile(files.thread, path: path), leading: .symbol("doc"),
+                                title: CrossHostSearch.segments(name, highlighting: needle).map(run),
+                                detail: folder.isEmpty ? [] : CrossHostSearch.segments(folder, highlighting: needle).map(run),
+                                host: nil, dimmed: false, spoken: folder.isEmpty ? name : "\(name), in \(folder)",
+                                thread: nil, snippet: nil), rank, index)
+        }).prefix(GoToFiles.rowLimit))
+    }
+
+    private static func ranked(_ rows: [(entry: SearchEntry, rank: Int, index: Int)]) -> [SearchEntry] {
+        rows.sorted { $0.rank != $1.rank ? $0.rank < $1.rank : $0.index < $1.index }.map(\.entry)
+    }
+
     /// New design, "“funnel” as the brief".
     static func newDesign(_ query: String) -> SearchEntry {
         let brief = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -514,6 +566,39 @@ extension MobileSearchStore {
         }
         ranked.sort { $0.rank != $1.rank ? $0.rank < $1.rank : $0.index < $1.index }
         return ranked.map(\.entry)
+    }
+}
+
+/// The on-screen thread's files Go to lists, relative to its folder: a breadth-first walk over the
+/// host's `files.v1` listings, hidden entries and `node_modules` left out, that stops at
+/// `folderLimit` folders or `fileLimit` files so a large tree stays quick.
+struct GoToFiles: Equatable {
+    static let folderLimit = 60
+    static let fileLimit = 2_000
+    /// The most file rows one list shows (the Mac's cap too).
+    static let rowLimit = 50
+
+    var thread: AgentRef
+    var paths: [String]
+
+    static func walk(_ thread: AgentRef, list: ThreadFilesModel.List) async -> GoToFiles {
+        var paths: [String] = []
+        var folders = [""]
+        var listed = 0
+        while !folders.isEmpty, listed < folderLimit, paths.count < fileLimit, !Task.isCancelled {
+            let folder = folders.removeFirst()
+            listed += 1
+            guard let listing = try? await list(folder, false) else { continue }
+            for entry in listing.entries where !entry.name.hasPrefix(".") && entry.error == nil {
+                let path = folder.isEmpty ? entry.name : folder + "/" + entry.name
+                if entry.isDirectory {
+                    if entry.name != "node_modules" { folders.append(path) }
+                } else if paths.count < fileLimit {
+                    paths.append(path)
+                }
+            }
+        }
+        return GoToFiles(thread: thread, paths: paths)
     }
 }
 

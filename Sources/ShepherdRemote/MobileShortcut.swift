@@ -2,13 +2,15 @@ import SwiftUI
 
 /// The iOS client's shortcuts. macOS keeps its rebindable defaults in KeybindingsStore.
 public enum MobileShortcut: CaseIterable, Sendable {
-    case search, newThread, newWindow, stop, rename, previousThread, nextThread, previousNeedingYou, nextNeedingYou, focusComposer
+    case search, goTo, newThread, newWindow, stop, rename, previousThread, nextThread, previousNeedingYou, nextNeedingYou, focusComposer
     case toggleSidebar, toggleSidePane, chooseModel, chooseSpace, toggleTerminal
     case saveFile, alternateSend
 
     public var shortcut: KeyboardShortcut {
         switch self {
         case .search: KeyboardShortcut("k")
+        // The palette in its Go to scope, as the Mac's ⌘P. The app prints nothing, so no Print takes it.
+        case .goTo: KeyboardShortcut("p")
         case .newThread: KeyboardShortcut("n")
         case .newWindow: KeyboardShortcut("n", modifiers: [.command, .option])
         // iPadOS uses ⌘. to cancel and ⌘↑/↓ to move the insertion point.
@@ -23,7 +25,7 @@ public enum MobileShortcut: CaseIterable, Sendable {
         case .toggleSidebar: KeyboardShortcut("s", modifiers: [.command, .shift])
         case .toggleSidePane: KeyboardShortcut("b", modifiers: [.command, .shift])
         case .chooseModel: KeyboardShortcut("m", modifiers: [.command, .shift])
-        // New thread's repo, as the Mac's Choose Space… (⇧⌘P is Page Setup).
+        // New thread's repo, as the Mac's Choose Space… (⇧⌘P is the Mac's Jump to a Board…).
         case .chooseSpace: KeyboardShortcut("p", modifiers: [.command, .option])
         case .toggleTerminal: KeyboardShortcut("j")
         case .saveFile: KeyboardShortcut("s")

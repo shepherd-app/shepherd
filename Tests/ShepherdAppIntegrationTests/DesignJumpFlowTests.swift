@@ -10,7 +10,7 @@ import Testing
 @testable import ShepherdUI
 
 /// Jump to a board (JumpInContext) against a real server, a live stub design agent and real
-/// board views: ⌘P opens the card over a design (⌘K stays the palette), the toolbar's
+/// board views: ⇧⌘P opens the card over a design (⌘K stays the palette), the toolbar's
 /// field opens it too, and a row pressed through accessibility
 /// shows its board picked and in view, or opens another design.
 @Suite("Design jump flow", .mainActorExclusive)
@@ -59,16 +59,16 @@ struct DesignJumpFlowTests {
         return Opened(app: app, vm: vm, window: window, design: design, other: other, thread: thread)
     }
 
-    /// ⌘P reaches Jump (the View menu item's chord, as the toolbar's field draws it) over a design
+    /// ⇧⌘P reaches Jump (the View menu item's chord, as the toolbar's field draws it) over a design
     /// and does nothing elsewhere; ⌘K stays the command palette over a design and on a thread.
     @Test func jumpsChordOpensTheCardOverADesignAndThePalettesStaysThePalette() async throws {
         let opened = try await Self.open()
         defer { opened.app.stop(); opened.window.close() }
         let vm = opened.vm
         let keys = KeybindingsStore.shared
-        let press = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0,
+        let press = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: 0, windowNumber: 0,
                                                   context: nil, characters: "p", charactersIgnoringModifiers: "p", isARepeat: false, keyCode: 35))
-        #expect(keys.chord(for: .designJump).matches(press) && keys.display(.designJump) == "⌘P")
+        #expect(keys.chord(for: .designJump).matches(press) && keys.display(.designJump) == "⇧⌘P")
         #expect(keys.chord(for: .commandPalette).matches(press) == false)
         #expect(MenuState.Snapshot(vm).canJumpToBoard)
 
@@ -81,13 +81,13 @@ struct DesignJumpFlowTests {
         vm.toggleCommandPalette()
         #expect(vm.showCommandPalette && vm.designJump == nil, "over a design ⌘K is still the palette")
         vm.toggleDesignJump()
-        #expect(vm.designJump != nil && vm.showCommandPalette == false, "⌘P over the palette swaps it for the card")
+        #expect(vm.designJump != nil && vm.showCommandPalette == false, "⇧⌘P over the palette swaps it for the card")
         vm.toggleDesignJump()
 
         vm.selectAgent(opened.thread.agent.id)
         #expect(MenuState.Snapshot(vm).canJumpToBoard == false)
         vm.toggleDesignJump()
-        #expect(vm.designJump == nil, "on a thread ⌘P opens nothing")
+        #expect(vm.designJump == nil, "on a thread ⇧⌘P opens nothing")
         vm.toggleCommandPalette()
         #expect(vm.showCommandPalette)
         vm.toggleCommandPalette()

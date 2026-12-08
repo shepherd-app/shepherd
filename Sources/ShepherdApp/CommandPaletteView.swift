@@ -16,10 +16,13 @@ import ShepherdSessions
 /// those rows show a dim `…snippet…` line.
 struct CommandPaletteView: View {
     var vm: ShepherdViewModel
+    /// The on-screen thread's files, read once the palette opens (Go to lists them).
+    @State private var files: (root: PaletteFilesRoot, items: [PaletteItem])?
 
     var body: some View {
+        let root = vm.paletteFilesRoot
         PaletteCard(
-            items: vm.paletteItems,
+            items: vm.paletteItems + (files?.root == root ? files?.items ?? [] : []),
             run: { vm.runPaletteItem($0) },
             close: { vm.showCommandPalette = false },
             contentSearch: { query, existing in
@@ -29,8 +32,17 @@ struct CommandPaletteView: View {
                 guard !Task.isCancelled else { return [] }
                 let local = vm.paletteContentRows(matches: matches, excluding: existing)
                 return local + (await vm.remoteContentRows(query: query, excluding: existing))
-            }
+            },
+            initialScope: vm.commandPaletteScope
         )
+        // ⌘P over the open palette switches it to Go to, ⌘K back: a new card in that scope.
+        .id(vm.commandPaletteScope)
+        .task(id: root) {
+            guard let root, files?.root != root else { return }
+            let paths = await Task.detached(priority: .userInitiated) { PaletteFiles.list(root: root.path) }.value
+            guard !Task.isCancelled else { return }
+            files = (root, ShepherdViewModel.paletteFileItems(paths, in: root))
+        }
     }
 }
 
@@ -42,6 +54,8 @@ struct PaletteCard: View {
     /// Transcript search: rows for agents whose conversation matched (excluding ids already shown).
     var contentSearch: ((String, Set<String>) async -> [PaletteItem])?
     var initialQuery = ""
+    /// The scope it opens in: All for ⌘K, Go to for ⌘P.
+    var initialScope: PaletteItem.Scope = .all
     private let probe: PaletteDerivationProbe?
     @State private var query = ""
     @State private var scope: PaletteItem.Scope = .all
@@ -60,32 +74,34 @@ struct PaletteCard: View {
     /// `highlight` lets a test move the highlight as ↑↓ and hover do.
     init(items: [PaletteItem], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void,
          contentSearch: ((String, Set<String>) async -> [PaletteItem])? = nil, initialQuery: String = "",
-         highlight: PaletteHighlight? = nil) {
+         initialScope: PaletteItem.Scope = .all, highlight: PaletteHighlight? = nil) {
         self.init(items: items, run: run, close: close, contentSearch: contentSearch,
-                  initialQuery: initialQuery, highlight: highlight, probe: nil)
+                  initialQuery: initialQuery, initialScope: initialScope, highlight: highlight, probe: nil)
     }
 
     init(items: [PaletteItem], run: @escaping (PaletteItem) -> Void, close: @escaping () -> Void,
          contentSearch: ((String, Set<String>) async -> [PaletteItem])? = nil, initialQuery: String = "",
-         highlight: PaletteHighlight? = nil, probe: PaletteDerivationProbe?) {
+         initialScope: PaletteItem.Scope = .all, highlight: PaletteHighlight? = nil, probe: PaletteDerivationProbe?) {
         self.items = items
         self.run = run
         self.close = close
         self.contentSearch = contentSearch
         self.initialQuery = initialQuery
+        self.initialScope = initialScope
         self.probe = probe
         #if DEBUG
         probe?.cardInitializations += 1
         #endif
         _highlight = State(initialValue: highlight ?? PaletteHighlight())
+        _scope = State(initialValue: initialScope)
         // A cheap seed: only the instance SwiftUI retains derives results, synchronously on
         // first read. ImageRenderer/first paint stays populated, without waiting for onAppear.
-        _results = State(initialValue: PaletteResults(items: items, query: initialQuery, scope: .all, contentRows: [], probe: probe))
+        _results = State(initialValue: PaletteResults(items: items, query: initialQuery, scope: initialScope, contentRows: [], probe: probe))
     }
 
     var body: some View {
         SHPaletteCard {
-            SHPaletteSearchRow("Search commands, agents, subagents…", text: $query, focus: $fieldFocused, submit: runSelected) {
+            SHPaletteSearchRow(scope == .goTo ? "Go to a thread, project, space or file…" : "Search commands, agents, subagents…", text: $query, focus: $fieldFocused, submit: runSelected) {
                 SHPaletteScope("Scope", selection: $scope, options: PaletteItem.Scope.allCases.map { ($0, $0.title) })
                     .shHelp("Switch scope", shortcut: "⇥")
             }
@@ -122,6 +138,8 @@ struct PaletteCard: View {
         }
         .onChange(of: scope) {
             highlight.move(to: 0)
+            // Go to reads no transcripts; leaving it for a scope that shows them starts the search.
+            if scope.includes(.conversations), contentSearchTask == nil { scheduleContentSearch() }
             refreshResults()
         }
         .onChange(of: contentRows) { refreshResults() }
@@ -215,8 +233,9 @@ struct PaletteCard: View {
         contentSearchTask?.cancel()
         contentRows = []
         searching = false
+        contentSearchTask = nil
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard let contentSearch, trimmed.count >= PaletteContentSearch.minQueryLength else { return }
+        guard let contentSearch, scope.includes(.conversations), trimmed.count >= PaletteContentSearch.minQueryLength else { return }
         let existing = Set(PaletteSearch.filter(items, query: trimmed, probe: probe).filter { $0.section == .agents }.map(\.id))
         searching = true
         contentSearchTask = Task {
@@ -297,7 +316,7 @@ struct PaletteResults {
             #if DEBUG
             probe?.derivations += 1
             #endif
-            let rows = PaletteSearch.filter(items, query: query, scope: scope, probe: probe) + (scope == .commands ? [] : contentRows)
+            let rows = PaletteSearch.filter(items, query: query, scope: scope, probe: probe) + (scope.includes(.conversations) ? contentRows : [])
             return (rows, PaletteEntry.entries(rows, highlighting: query))
         }
     }
