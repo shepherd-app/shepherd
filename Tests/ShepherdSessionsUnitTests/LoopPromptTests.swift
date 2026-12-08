@@ -53,4 +53,36 @@ struct LoopPromptTests {
         #expect(digest.contains("pull/318"))
         #expect(digest.contains("p95 under 300 ms"))
     }
+
+    /// A chat-like loop: Suggest reads the new messages from the inbox, fenced, may only read through
+    /// the server, and puts the item's id in its evidence; Build answers the item through the server.
+    @Test func aLoopActsBackThroughItsServerOnlyInTheStepsItAllows() {
+        let source = LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages"), items: "messages", id: "ts")
+        let spec = LoopSpec(goal: "Bugs reported in #bugs get a fix", signals: [.mcp(source)], mcpServers: ["team-chat"], onSignal: true)
+        let automation = Automation(name: "Chat bugs", prompt: "Fix reported bugs.", cwd: "/tmp/acme", loop: spec)
+        let option = LoopOption(id: "s1-a", suggestionID: "s1", letter: "A", title: "Guard the empty cart", recommended: true)
+        var cycle = LoopCycle(number: 2, trigger: "1 new from team-chat search_messages", startedAt: 0, phase: .building,
+                              suggestions: [LoopSuggestion(id: "s1", title: "Checkout crashes on an empty cart", evidence: ["team-chat 1002.1"])],
+                              options: [option])
+        cycle.pick = LoopPick(optionID: "s1-a", by: .person, at: 1)
+        func prompt(_ step: LoopStep, signals: [LoopStore.Signal] = []) -> String {
+            LoopPrompt.step(LoopPrompt.Input(automation: automation, spec: spec, cycle: cycle, step: step, suggestionID: "s1",
+                                             journal: [], readings: [], signals: signals, now: Self.now))
+        }
+        let message = LoopStore.Signal(name: "team-chat · 1002.1", text: #"{"text":"Checkout crashes on Safari","ts":"1002.1"}"#, at: Self.now)
+        let suggest = prompt(.suggest, signals: [message])
+        #expect(suggest.contains("New items from team-chat's search_messages"))
+        #expect(suggest.contains("<loop-signal name=\"team-chat · 1002.1\">\n{\"text\":\"Checkout crashes on Safari\""))
+        #expect(suggest.contains("Only read through them in this step: their write tools run only in Build and Reflect."))
+        #expect(suggest.contains("put the server and the item's id in the evidence"))
+        let build = prompt(.build)
+        #expect(build.contains("In this step you may also reply, comment or update through them."))
+        #expect(build.contains("answer it there with that server's tools: reply in its thread or comment on it, and link the pull request."))
+
+        var silent = spec
+        silent.writes = LoopWritePolicy(steps: [])
+        let quiet = LoopPrompt.step(LoopPrompt.Input(automation: automation, spec: silent, cycle: cycle, step: .build, suggestionID: "s1",
+                                                     journal: [], readings: [], now: Self.now))
+        #expect(quiet.contains("this loop never writes through its MCP servers") && !quiet.contains("answer it there"))
+    }
 }

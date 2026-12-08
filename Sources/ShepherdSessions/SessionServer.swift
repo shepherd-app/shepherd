@@ -1570,8 +1570,11 @@ public final class SessionServer: @unchecked Sendable {
         self.agentRecovery = AgentRecoveryStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("agent-recovery", isDirectory: true))
         self.runLog = AutomationRunLog(url: stateURL.deletingLastPathComponent().appendingPathComponent("automation-runs.json"))
         self.loopStore = LoopStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("loops", isDirectory: true))
+        // A Goal loop's MCP metric and sources go through pi's MCP runtime in this server's home.
+        var triggers = triggerSource ?? .gh()
+        if triggerSource == nil { triggers.callMCP = LoopMCP.bridge(pi) }
         self.automationTriggers = AutomationTriggers(url: stateURL.deletingLastPathComponent().appendingPathComponent("automation-triggers.json"),
-                                                     source: triggerSource ?? .gh())
+                                                     source: triggers)
         let instructions = InstructionsStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("instructions", isDirectory: true))
         self.instructions = instructions
         self.dictationVocabulary = DictationVocabularyStore(url: stateURL.deletingLastPathComponent().appendingPathComponent("dictation-vocabulary.json"))

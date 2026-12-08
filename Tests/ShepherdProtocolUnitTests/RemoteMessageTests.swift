@@ -349,6 +349,10 @@ enum RemoteSamples {
                                                             text: "DB round-trips dominate p95.", pinned: true)], hasMore: true)),
         .journal(LoopJournalPage(entries: [], problem: "2 lines of the loop's journal couldn't be read and were skipped.")),
         .readings([LoopReading(at: 1_700_000_000, value: 412), LoopReading(at: 1_700_003_600, failure: "timed out after 120 s")]),
+        // A goal loop's MCP sources, for its page.
+        .status(AutomationTriggerStatus(state: .active, sources: [
+            LoopSourceStatus(server: "team-chat", tool: "search_messages", lastPolledAt: 1_700_000_000, nextPollAt: 1_700_000_300, seen: 42),
+            LoopSourceStatus(server: "tracker", tool: "list_issues", failures: 2, problem: "tracker didn't answer within 120 seconds.")])),
         .digest(LoopDigest(day: "2026-12-07", builtAt: 1_700_000_000, items: [
             LoopDigest.Item(automationID: automation, name: "Checkout latency", metric: 288, change: -124, unit: "ms", cycles: 1,
                             prsOpened: 1, prsMerged: 1, picksWaiting: 0, lessons: ["Caching per-region lookups paid off."], goalState: .met)])),

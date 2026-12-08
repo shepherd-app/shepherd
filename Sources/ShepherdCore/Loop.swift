@@ -46,19 +46,28 @@ public struct LoopSpec: Codable, Hashable, Sendable {
     public var explore: LoopExplore
     public var budget: LoopBudget
     public var placement: LoopPlacement
-    /// The MCP servers (by name) its step threads may load.
+    /// The MCP servers (by name) the loop reads and acts on: the only ones its step threads may use,
+    /// and the ones an MCP metric or source may call.
     public var mcpServers: [String]
     /// The metric trigger: a reading that misses the target or worsens starts a cycle. Needs a metric.
     public var onSlip: Bool
     /// Start the next cycle when one ends, until done or the daily cap.
     public var continues: Bool
+    /// The signal trigger: a signal (`loop_signal`, or new items from an MCP source) starts a cycle,
+    /// not just waits in the inbox for the next one.
+    public var onSignal: Bool
+    /// A model and thinking level per step, over the loop's own (a cheap model for Suggest, say).
+    public var stepModels: LoopStepModels
+    /// Which of its servers' tools change things, and in which steps they may run.
+    public var writes: LoopWritePolicy
 
     /// The defaults that depend on the metric follow it: a metric done check, keep watching and
     /// the metric trigger with one; the agent's judgment and stop without.
     public init(goal: String, metric: LoopMetricSpec? = nil, signals: [LoopSignalSource] = [.github(.all)],
                 steps: LoopStepNotes = LoopStepNotes(), doneCheck: LoopDoneCheck? = nil, afterDone: LoopAfterDone? = nil,
                 pick: LoopPickMode = .ask, explore: LoopExplore = .top, budget: LoopBudget = .default,
-                placement: LoopPlacement = .thisMac, mcpServers: [String] = [], onSlip: Bool? = nil, continues: Bool = false) {
+                placement: LoopPlacement = .thisMac, mcpServers: [String] = [], onSlip: Bool? = nil, continues: Bool = false,
+                onSignal: Bool = false, stepModels: LoopStepModels = LoopStepModels(), writes: LoopWritePolicy = LoopWritePolicy()) {
         self.goal = goal
         self.metric = metric
         self.signals = signals
@@ -72,10 +81,36 @@ public struct LoopSpec: Codable, Hashable, Sendable {
         self.mcpServers = mcpServers
         self.onSlip = onSlip ?? (metric != nil)
         self.continues = continues
+        self.onSignal = onSignal
+        self.stepModels = stepModels
+        self.writes = writes
     }
 
     private enum CodingKeys: String, CodingKey {
         case goal, metric, signals, steps, doneCheck, afterDone, pick, explore, budget, placement, mcpServers, onSlip, continues
+        case onSignal, stepModels, writes
+    }
+
+    /// The fields added with MCP sources are written only when set, so a loop saved without them
+    /// reads back byte for byte as it did before.
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(goal, forKey: .goal)
+        try c.encodeIfPresent(metric, forKey: .metric)
+        try c.encode(signals, forKey: .signals)
+        try c.encode(steps, forKey: .steps)
+        try c.encode(doneCheck, forKey: .doneCheck)
+        try c.encode(afterDone, forKey: .afterDone)
+        try c.encode(pick, forKey: .pick)
+        try c.encode(explore, forKey: .explore)
+        try c.encode(budget, forKey: .budget)
+        try c.encode(placement, forKey: .placement)
+        try c.encode(mcpServers, forKey: .mcpServers)
+        try c.encode(onSlip, forKey: .onSlip)
+        try c.encode(continues, forKey: .continues)
+        if onSignal { try c.encode(onSignal, forKey: .onSignal) }
+        if stepModels != LoopStepModels() { try c.encode(stepModels, forKey: .stepModels) }
+        if writes != LoopWritePolicy() { try c.encode(writes, forKey: .writes) }
     }
 
     public init(from decoder: Decoder) throws {
@@ -93,7 +128,10 @@ public struct LoopSpec: Codable, Hashable, Sendable {
                   placement: (try? c.decodeIfPresent(LoopPlacement.self, forKey: .placement)) ?? .thisMac,
                   mcpServers: (try? c.decodeIfPresent([String].self, forKey: .mcpServers)) ?? [],
                   onSlip: try? c.decodeIfPresent(Bool.self, forKey: .onSlip),
-                  continues: (try? c.decodeIfPresent(Bool.self, forKey: .continues)) ?? false)
+                  continues: (try? c.decodeIfPresent(Bool.self, forKey: .continues)) ?? false,
+                  onSignal: (try? c.decodeIfPresent(Bool.self, forKey: .onSignal)) ?? false,
+                  stepModels: (try? c.decodeIfPresent(LoopStepModels.self, forKey: .stepModels)) ?? LoopStepModels(),
+                  writes: (try? c.decodeIfPresent(LoopWritePolicy.self, forKey: .writes)) ?? LoopWritePolicy())
     }
 
     /// The most cycles a day a loop that continues on its own may run.
@@ -124,7 +162,31 @@ public struct LoopSpec: Codable, Hashable, Sendable {
         if mcpServers.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) {
             return "Name each MCP server the loop may use."
         }
+        // The host calls only servers the loop names, the same ones its steps may use.
+        for call in mcpCalls {
+            if let problem = call.validationError { return problem }
+            if !names(call.server) { return "Add \(call.server) to the loop's MCP servers to read it." }
+        }
+        for signal in signals {
+            if case .mcp(let source) = signal, let problem = source.validationError { return problem }
+        }
+        if let problem = stepModels.validationError { return problem }
+        if let problem = writes.validationError { return problem }
         return nil
+    }
+
+    /// The MCP tool calls the host makes for this loop: its metric's and its sources'.
+    public var mcpCalls: [LoopMCPCall] {
+        var calls: [LoopMCPCall] = []
+        if case .mcp(let call, _) = metric?.source { calls.append(call) }
+        for signal in signals { if case .mcp(let source) = signal { calls.append(source.call) } }
+        return calls
+    }
+
+    /// Whether the loop names `server` (pi treats `-` and `_` in a name alike).
+    public func names(_ server: String) -> Bool {
+        let key = LoopMCPCall.normalized(server)
+        return mcpServers.contains { LoopMCPCall.normalized($0) == key }
     }
 }
 
@@ -138,8 +200,8 @@ extension Automation {
         guard let loop else { return nil }
         if projectID != nil { return "Project loops are run loops for now: a goal loop can't belong to a Project." }
         if let problem = loop.validationError { return problem }
-        if trigger.isManual, !loop.onSlip {
-            return "A goal loop needs at least one trigger: a schedule, GitHub events or the metric."
+        if trigger.isManual, !loop.onSlip, !loop.onSignal {
+            return "A goal loop needs at least one trigger: a schedule, GitHub events, the metric or its signals."
         }
         if case .thread = destination { return "Only a run loop can send its runs to an existing thread." }
         return nil
@@ -160,9 +222,12 @@ public struct LoopMetricSpec: Codable, Hashable, Sendable {
         case githubCount(query: String)
         /// Read by the Reflect thread with its tools (`loop_metric`), for values with no command or API.
         case agent(description: String)
+        /// A tool of one of the loop's MCP servers, called by the host: the number at `path` (a dot
+        /// path into its JSON result, "total" or "data.count"), or without one the last number it answers.
+        case mcp(LoopMCPCall, path: String?)
 
-        private enum CodingKeys: String, CodingKey { case type, command, workflow, measure, runs, query, description }
-        private enum Kind: String, Codable { case command, ci, githubCount, agent }
+        private enum CodingKeys: String, CodingKey { case type, command, workflow, measure, runs, query, description, call, path }
+        private enum Kind: String, Codable { case command, ci, githubCount, agent, mcp }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -174,6 +239,7 @@ public struct LoopMetricSpec: Codable, Hashable, Sendable {
                            runs: try c.decodeIfPresent(Int.self, forKey: .runs) ?? 20)
             case .githubCount: self = .githubCount(query: try c.decode(String.self, forKey: .query))
             case .agent: self = .agent(description: try c.decode(String.self, forKey: .description))
+            case .mcp: self = .mcp(try c.decode(LoopMCPCall.self, forKey: .call), path: try c.decodeIfPresent(String.self, forKey: .path))
             }
         }
 
@@ -194,6 +260,10 @@ public struct LoopMetricSpec: Codable, Hashable, Sendable {
             case .agent(let description):
                 try c.encode(Kind.agent, forKey: .type)
                 try c.encode(description, forKey: .description)
+            case .mcp(let call, let path):
+                try c.encode(Kind.mcp, forKey: .type)
+                try c.encode(call, forKey: .call)
+                try c.encodeIfPresent(path, forKey: .path)
             }
         }
     }
@@ -271,16 +341,19 @@ public enum LoopSignalSource: Codable, Hashable, Sendable {
     case github(LoopGitHubSignals)
     /// A command whose output (64 KB at most) is attached as data.
     case command(String)
+    /// A tool of one of the loop's MCP servers the host polls: each new item lands in the inbox.
+    case mcp(LoopMCPSource)
     /// A kind a newer build wrote; dropped when read.
     case unknown
 
-    private enum CodingKeys: String, CodingKey { case type, github, command }
+    private enum CodingKeys: String, CodingKey { case type, github, command, mcp }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(String.self, forKey: .type) {
         case "github": self = .github(try c.decodeIfPresent(LoopGitHubSignals.self, forKey: .github) ?? .all)
         case "command": self = .command(try c.decode(String.self, forKey: .command))
+        case "mcp": self = (try? c.decode(LoopMCPSource.self, forKey: .mcp)).map(Self.mcp) ?? .unknown
         default: self = .unknown
         }
     }
@@ -294,6 +367,9 @@ public enum LoopSignalSource: Codable, Hashable, Sendable {
         case .command(let command):
             try c.encode("command", forKey: .type)
             try c.encode(command, forKey: .command)
+        case .mcp(let source):
+            try c.encode("mcp", forKey: .type)
+            try c.encode(source, forKey: .mcp)
         case .unknown:
             try c.encode("unknown", forKey: .type)
         }

@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 extension SessionServer {
     /// What the trigger clock needs to watch Goal loops: readings, journal entries and digests go
@@ -9,7 +10,7 @@ extension SessionServer {
     @MainActor
     func loopTriggerHost() -> AutomationTriggers.LoopHost {
         weak let server = self
-        return AutomationTriggers.LoopHost(
+        var host = AutomationTriggers.LoopHost(
             record: { id, reading, entries in
                 await server?.enqueueValue {
                     guard let loops = server?.loopStore else { return }
@@ -37,5 +38,20 @@ extension SessionServer {
                 }
                 await server?.enqueueValue { server?.pushNotifications.sendLoop(id, kind: kind, title: title, preview: body) }
             })
+        host.signal = { id, name, text in
+            await server?.enqueueValue {
+                do { _ = try server?.loopStore.addSignal(id, name: name, text: text) } catch {
+                    ShepherdLog.warning("loop source item not kept: \(error)")
+                }
+            }
+        }
+        // The same servers, folder configuration, Keychain values and space sign-ins an agent's pi gets.
+        host.mcpContext = { automation in
+            guard let server, let environment = await MainActor.run(body: { server.automationHosting?.mcpEnvironment() }) else { return nil }
+            let directory = (automation.cwd as NSString).expandingTildeInPath
+            let space = await server.projects.mcpSpace(of: directory, state: server.state)
+            return LoopMCP.Context(directory: directory, space: space, environment: environment)
+        }
+        return host
     }
 }

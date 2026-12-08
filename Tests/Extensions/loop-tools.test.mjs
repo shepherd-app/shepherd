@@ -98,10 +98,14 @@ test("with Loops off, automation_* are as they were and no loop tool registers",
   }
 });
 
-test("an automation's thread gets neither automation_* nor loop_*", async () => {
+test("a run loop's thread gets loop_signal alone, to wake a goal loop, and nothing that manages loops", async () => {
   const h = await harness({ SHEPHERD_LOOPS: "1", SHEPHERD_AUTOMATION: "1" });
   try {
-    for (const name of [...AUTOMATIONS, ...LOOPS, ...ALL_REPORTS]) assert.ok(!h.tools.has(name), `${name} is not registered`);
+    assert.ok(h.tools.has("loop_signal"));
+    for (const name of [...AUTOMATIONS, ...LOOPS.filter((name) => name !== "loop_signal"), ...ALL_REPORTS]) assert.ok(!h.tools.has(name), `${name} is not registered`);
+    await h.tools.get("loop_signal").execute("call-1", { loopID: "loop-1", name: "crash", text: "Checkout crashes on Safari" });
+    assert.deepEqual(h.frames.find((f) => f.type === "loopSignal"),
+      { type: "loopSignal", id: h.frames.find((f) => f.type === "loopSignal").id, agentID: "agent-1", automationID: "loop-1", name: "crash", text: "Checkout crashes on Safari" });
   } finally {
     await h.close();
   }
@@ -154,6 +158,28 @@ test("loop_create sends a goal section; without one it is a run loop like automa
     assert.deepEqual(goal.settings.loop, { goal: "Bugs in #support get a fix", mcpServers: ["slack"], onSlip: false });
     assert.deepEqual(goal.settings.trigger, { type: "schedule", rrule: "FREQ=HOURLY" });
     assert.equal(run.settings.loop, undefined);
+  } finally {
+    await h.close();
+  }
+});
+
+test("loop_create turns MCP sources, an MCP metric, step models and a write policy into the goal section, naming their servers", async () => {
+  const h = await harness({ SHEPHERD_LOOPS: "1" });
+  try {
+    await h.tools.get("loop_create").execute("call-1", { name: "Chat bugs", prompt: "Fix reported bugs.", cwd: "/tmp/acme",
+      goal: "Bugs reported in #bugs get a fix", onSignal: true,
+      sources: [{ server: "team-chat", tool: "search_messages", arguments: { channel: "bugs", since: "{{since}}" }, items: "messages", id: "ts", intervalMinutes: 2 }],
+      metric: { source: "mcp", server: "tracker", tool: "count_issues", arguments: { state: "open" }, path: "total", target: 0, unit: "bugs" },
+      stepModels: { suggest: { model: "anthropic/claude-haiku-4-5", thinking: "low" } },
+      writes: { tools: ["team-chat/post_*"] } });
+    const loop = h.frames.find((f) => f.type === "createLoop").settings.loop;
+    assert.deepEqual(loop.mcpServers, ["tracker", "team-chat"], "every server a source or metric calls is the loop's");
+    assert.deepEqual(loop.signals, [{ type: "github", github: {} }, { type: "mcp", mcp: {
+      call: { server: "team-chat", tool: "search_messages", arguments: '{"channel":"bugs","since":"{{since}}"}' }, items: "messages", id: "ts", intervalSeconds: 120 } }]);
+    assert.deepEqual(loop.metric.source, { type: "mcp", call: { server: "tracker", tool: "count_issues", arguments: '{"state":"open"}' }, path: "total" });
+    assert.equal(loop.onSignal, true);
+    assert.deepEqual(loop.stepModels, { suggest: { model: "anthropic/claude-haiku-4-5", thinking: "low" } });
+    assert.deepEqual(loop.writes, { steps: ["build", "reflect"], tools: ["team-chat/post_*"] });
   } finally {
     await h.close();
   }

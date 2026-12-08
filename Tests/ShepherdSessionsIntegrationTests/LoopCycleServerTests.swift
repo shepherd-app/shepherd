@@ -201,4 +201,79 @@ struct LoopCycleServerTests {
         }
         #expect(try await cycle(automation, on: h).pullRequestURL == "https://github.com/acme/checkout/pull/318")
     }
+
+    /// Threads at once holds for step threads: with one, a second Solutions waits for the first's report.
+    @Test func stepThreadsWaitForTheLoopsThreadsAtOnce() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
+        var automation = Automation(name: "Checkout", prompt: "Make checkout better.", cwd: repo.path,
+                                    trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9")),
+                                    loop: LoopSpec(goal: "Checkout converts", explore: .all))
+        automation.limits = AutomationLimits(maxConcurrent: 1, maxPerDay: 20)
+        try await h.server.addAutomation(automation)
+        serve(h)
+        func solutions() -> [Agent] {
+            h.server.state.agents.filter { $0.automationOrigin?.automationID == automation.id && $0.automationOrigin?.loopStep?.step == .solutions }
+        }
+
+        try await h.server.startAutomation(automation.id)
+        try await eventuallyOnMain("Suggest") { step(.suggest, of: automation, on: h) != nil }
+        let suggest = try #require(step(.suggest, of: automation, on: h))
+        _ = try await ask(.loopSuggest(id: 1, agentID: suggest.id, suggestions: [LoopSuggestion(id: "a", title: "Cache tax rates"),
+                                                                              LoopSuggestion(id: "b", title: "Batch inventory lookups")]), on: h)
+        try await eventuallyOnMain("the first Solutions") { !solutions().isEmpty }
+        let recorded = try await cycle(automation, on: h)
+        #expect(recorded.steps.filter { $0.step == .solutions && $0.state == .running }.count == 2, "both are the cycle's")
+        // Decided on the server queue when both were recorded: one started, one waits for room.
+        let waiting = await h.server.enqueueValue { @Sendable in h.server.loopRuntime.waitingSteps.map(\.suggestionID) }
+        #expect(waiting == ["s2"])
+        #expect(solutions().count == 1)
+
+        let first = try #require(solutions().first)
+        _ = try await ask(.loopOptions(id: 2, agentID: first.id, options: [LoopOption(id: "1", suggestionID: "", letter: "", title: "Redis"),
+                                                                          LoopOption(id: "2", suggestionID: "", letter: "", title: "LRU")]), on: h)
+        try await eventuallyOnMain("the second Solutions") { solutions().count == 2 }
+        #expect(solutions().contains { $0.automationOrigin?.loopStep?.suggestionID == "s2" })
+        let drained = await h.server.enqueueValue { @Sendable in h.server.loopRuntime.waitingSteps.isEmpty }
+        #expect(drained)
+    }
+
+    /// A Run loop's thread (a watcher that saw something) signals a goal loop that starts on signals:
+    /// the signal lands in its inbox and starts a cycle. The goal loop's own step can't signal.
+    @Test func aRunLoopsThreadWakesAGoalLoopWithASignal() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        try await h.server.addSpace(Space(name: "acme-checkout", path: repo.path))
+        let goal = Automation(name: "Crash fixer", prompt: "Fix crashes people report.", cwd: repo.path,
+                              loop: LoopSpec(goal: "Reported crashes get a fix", onSignal: true))
+        let watcher = Automation(name: "Crash watcher", prompt: "Watch the crash feed.", cwd: repo.path,
+                                 trigger: .schedule(AutomationSchedule(rrule: "FREQ=HOURLY")))
+        try await h.server.addAutomation(goal)
+        try await h.server.addAutomation(watcher)
+        serve(h)
+        try await h.server.startAutomation(watcher.id)
+        try await eventuallyOnMain("the watcher's run") { h.server.state.agents.contains { $0.automationOrigin?.automationID == watcher.id } }
+        let run = try #require(h.server.state.agents.first { $0.automationOrigin?.automationID == watcher.id })
+
+        guard case .loopResult(_, let said) = try await ask(.loopSignal(id: 1, agentID: run.id, automationID: goal.id, name: "crash",
+                                                                         text: "Checkout crashes on Safari when the cart is empty"), on: h) else {
+            Issue.record("the run loop's signal was refused"); return
+        }
+        #expect(said == "Saved the signal; it starts the loop's next cycle when its limits allow.")
+        try await eventuallyOnMain("the cycle it started") { step(.suggest, of: goal, on: h) != nil }
+        #expect(try await cycle(goal, on: h).trigger == "Signal: crash")
+        let inbox = await h.server.enqueueValue { @Sendable in h.server.loopStore.inbox(goal.id).map(\.text) }
+        #expect(inbox == ["Checkout crashes on Safari when the cart is empty"])
+
+        let suggest = try #require(step(.suggest, of: goal, on: h))
+        guard case .error(_, let code, _) = try await ask(.loopSignal(id: 2, agentID: suggest.id, automationID: goal.id, name: nil, text: "again"), on: h) else {
+            Issue.record("a goal loop's step signalled"); return
+        }
+        #expect(code == "loop_scope")
+    }
 }

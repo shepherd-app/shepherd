@@ -16,7 +16,10 @@ import ShepherdRemote
 /// Goal loops are watched on the same clock: their metric is read on its interval (and before
 /// Suggest and Reflect, `readNow`), a reading that slips starts a cycle (`onSlip`), an ended cycle
 /// starts the next (`continues`) up to the daily cap, three failed readings in a row pause the
-/// loop, and at 09:00 the day's digest is built and posted when something changed.
+/// loop, and at 09:00 the day's digest is built and posted when something changed. Their MCP
+/// sources are polled on their own intervals (`LoopMCPSource`): new items go to the loop's inbox and,
+/// with the signal trigger on, start a cycle; the ids seen and when each source last polled are
+/// kept per loop, so a restart signals nothing twice.
 public actor AutomationTriggers {
     public static let pollInterval: TimeInterval = 60
     public static let tickInterval: TimeInterval = 15
@@ -88,6 +91,13 @@ public actor AutomationTriggers {
         public var saveDigest: @Sendable (LoopDigest) async -> Void
         /// A loop's banner on this Mac and its phones; `kind` says what it is about.
         public var notify: @Sendable (AutomationID, _ title: String, _ body: String, AutomationNotifyKind) async -> Void
+        /// Drops a signal (an MCP source's new item) in the loop's inbox for its next Suggest.
+        public var signal: @Sendable (AutomationID, _ name: String, _ text: String) async -> Void = { _, _, _ in }
+        /// Where the loop's MCP calls run, with the MCP servers' Keychain values; nil while
+        /// Settings ▸ Pi ▸ MCP servers is off.
+        public var mcpContext: @Sendable (Automation) async -> LoopMCP.Context? = { automation in
+            LoopMCP.Context(directory: automation.cwd, space: automation.cwd)
+        }
 
         public init(record: @escaping @Sendable (AutomationID, LoopReading, [LoopJournalEntry]) async -> Void,
                     cycles: @escaping @Sendable (AutomationID) async -> [LoopCycle],
@@ -111,6 +121,10 @@ public actor AutomationTriggers {
         /// fails, so nothing reads a metric by default.
         public var readMetric: @Sendable (_ metric: LoopMetricSpec, _ directory: String) async throws(SourceError) -> Double = { _, _ in
             throw SourceError("This host can't read loop metrics yet.", permanent: true)
+        }
+        /// Calls a tool of one of a Goal loop's MCP servers (an MCP metric, an MCP source).
+        public var callMCP: LoopMCP.Caller = { _, _ throws(LoopMCP.Failure) in
+            throw LoopMCP.Failure("This host can't call MCP servers.", permanent: true)
         }
 
         public init(activity: @escaping @Sendable (String) async throws -> [GitHubItem],
@@ -171,7 +185,24 @@ public actor AutomationTriggers {
         var heldReason: String?
         /// A Goal loop's metric and continue state; nil for a Run loop, so its record reads as before.
         var watch: LoopWatch?
+        /// A Goal loop's MCP sources by `LoopMCPSource.fingerprint`; nil without any.
+        var sources: [String: SourceCursor]?
     }
+
+    /// Where one MCP source stands: the ids it has seen and when it last answered.
+    struct SourceCursor: Codable, Hashable {
+        /// Item id → when it was first seen. The newest `seenLimit` are kept.
+        var seen: [String: Double] = [:]
+        /// When the last poll that answered began; `{{since}}` reaches back from it.
+        var lastPolledAt: Double?
+        var nextPollAt: Double?
+        /// Failed polls in a row; `readingFailureLimit` of them pause the loop.
+        var failures = 0
+        var problem: String?
+    }
+
+    /// Ids a source remembers: a tool that lists more than this many items at once may signal an old one again.
+    static let seenLimit = 1000
 
     /// A Goal loop's metric and "Continue" state.
     struct LoopWatch: Codable, Hashable {
@@ -298,7 +329,37 @@ public actor AutomationTriggers {
             status.reason = record.retryReason
             status.retryAt = retryAt
         }
+        let sources = Self.mcpSources(automation)
+        if !sources.isEmpty {
+            status.sources = sources.map { source in
+                let cursor = record.sources?[source.fingerprint]
+                return LoopSourceStatus(server: source.call.server, tool: source.call.tool, lastPolledAt: cursor?.lastPolledAt,
+                                        nextPollAt: cursor?.nextPollAt, seen: cursor?.seen.count ?? 0,
+                                        failures: cursor?.failures ?? 0, problem: cursor?.problem)
+            }
+        }
         return status
+    }
+
+    static func mcpSources(_ automation: Automation) -> [LoopMCPSource] {
+        automation.loop?.signals.compactMap { if case .mcp(let source) = $0 { source } else { nil } } ?? []
+    }
+
+    /// A signal for a Goal loop that starts cycles on signals (`LoopSpec.onSignal`): it queues an
+    /// event like any trigger's, which starts a cycle when the loop's limits allow. Nothing for a
+    /// loop that is off, paused or doesn't start on signals; the signal still waits in its inbox.
+    /// Returns whether it queued one.
+    @discardableResult
+    public func signal(_ automation: Automation, title: String) throws -> Bool {
+        try checkStorage()
+        guard automation.enabled, !file.allPaused, automation.loop?.onSignal == true,
+              file.records[automation.id.rawValue]?.pausedReason == nil else { return false }
+        let now = clock().timeIntervalSince1970
+        try update(automation.id) { record in
+            record.pending.append(Pending(event: AutomationEvent(id: "signal:\(UUID().uuidString)", title: title, occurredAt: now), queuedAt: now))
+            if record.pending.count > Self.pendingLimit { record.pending.removeFirst(record.pending.count - Self.pendingLimit) }
+        }
+        return true
     }
 
     /// Whether Project-owned automations fire: set once the Project execution adapter is
@@ -337,6 +398,11 @@ public actor AutomationTriggers {
             // A loop paused by failed readings reads again on the next tick.
             $0.watch?.failures = 0
             $0.watch?.nextReadingAt = nil
+            // Its sources poll again on the next tick, and items from while it was paused still arrive.
+            for key in $0.sources?.keys.map({ $0 }) ?? [] {
+                $0.sources?[key]?.failures = 0
+                $0.sources?[key]?.nextPollAt = nil
+            }
         }
         reads = [:]
     }
@@ -752,6 +818,7 @@ public actor AutomationTriggers {
             record.watch = watch
             file.records[id] = record
         }
+        await poll(automation, loop: loop, now: now, loops: loops)
         guard loop.continues else { return }
         let cycles = await loops.cycles(automation.id)
         guard var current = file.records[id], current.pausedReason == nil, !file.allPaused, var watch = current.watch,
@@ -779,6 +846,91 @@ public actor AutomationTriggers {
         file.records[id] = current
     }
 
+    /// Polls the loop's MCP sources that are due. A source's first poll only learns what is there;
+    /// after it, each item it hasn't seen goes to the inbox, and with `onSignal` the batch queues one
+    /// event (a cycle). Failures in a row pause the loop, as failed readings do; a configuration
+    /// problem (no such server, a sign-in needed) pauses it at once.
+    private func poll(_ automation: Automation, loop: LoopSpec, now: Date, loops: LoopHost) async {
+        let id = automation.id.rawValue
+        let time = now.timeIntervalSince1970
+        let sources = Self.mcpSources(automation)
+        if var record = file.records[id] {
+            // A source removed or changed forgets its cursor.
+            let keys = Set(sources.map(\.fingerprint))
+            record.sources = record.sources?.filter { keys.contains($0.key) }
+            if record.sources?.isEmpty == true { record.sources = nil }
+            file.records[id] = record
+        }
+        for source in sources {
+            let key = source.fingerprint
+            guard var record = file.records[id], record.pausedReason == nil, !file.allPaused else { return }
+            var cursor = record.sources?[key] ?? SourceCursor()
+            guard cursor.nextPollAt.map({ time >= $0 }) ?? true else { continue }
+            cursor.nextPollAt = time + Double(max(source.intervalSeconds, LoopMCPSource.minimumInterval))
+            record.sources = (record.sources ?? [:]).merging([key: cursor]) { _, new in new }
+            file.records[id] = record
+            let since = Date(timeIntervalSince1970: (cursor.lastPolledAt ?? time) - LoopMCPSource.overlap)
+            let found: Result<[LoopMCP.Item], LoopMCP.Failure>
+            if let context = await loops.mcpContext(automation) {
+                if let request = LoopMCP.Request(source.call, since: since) {
+                    do throws(LoopMCP.Failure) {
+                        let result = try await self.source.callMCP(request, context)
+                        found = .success(try LoopMCP.items(in: result, path: source.items, id: source.id))
+                    } catch {
+                        found = .failure(error)
+                    }
+                } else {
+                    found = .failure(LoopMCP.Failure("The \(source.call.tool) arguments aren't a JSON object.", permanent: true))
+                }
+            } else {
+                found = .failure(LoopMCP.Failure("MCP servers are off in Settings ▸ Pi ▸ MCP servers.", permanent: true))
+            }
+            // Removed, paused or changed while the tool answered: build on what is there now.
+            guard var current = file.records[id], var latest = current.sources?[key] else { return }
+            switch found {
+            case .failure(let failure):
+                latest.failures += 1
+                latest.problem = failure.description
+                if (failure.permanent || latest.failures >= Self.readingFailureLimit), current.pausedReason == nil {
+                    let reason = "Its \(source.call.server) source failed: \(failure.description) Fix it, then resume."
+                    current.pausedReason = reason
+                    outbox.append(Note(title: "\(automation.name) paused", body: reason, loop: (automation.id, .guardrail)))
+                }
+            case .success(let items):
+                let first = latest.lastPolledAt == nil
+                var fresh: [LoopMCP.Item] = []
+                for item in items where latest.seen[item.id] == nil {
+                    latest.seen[item.id] = time
+                    fresh.append(item)
+                }
+                if latest.seen.count > Self.seenLimit {
+                    latest.seen = Dictionary(uniqueKeysWithValues: latest.seen.sorted { ($0.value, $0.key) > ($1.value, $1.key) }
+                        .prefix(Self.seenLimit).map { ($0.key, $0.value) })
+                }
+                latest.lastPolledAt = time
+                latest.failures = 0
+                latest.problem = nil
+                if !first, !fresh.isEmpty {
+                    for item in fresh.prefix(LoopMCP.itemLimit) {
+                        // The first line says where it came from, so a step can answer it there.
+                        await loops.signal(automation.id, "\(source.call.server) \(item.id)",
+                                           "\(source.call.server) \(source.call.tool) item \(item.id):\n\(item.text)")
+                    }
+                    current = file.records[id] ?? current
+                    if loop.onSignal, current.pausedReason == nil, !file.allPaused {
+                        let count = fresh.count
+                        current.pending.append(Pending(event: AutomationEvent(
+                            id: "mcp:\(LoopMCPCall.normalized(source.call.server)):\(Int(time * 1000))",
+                            title: "\(count) new from \(source.call.server) \(source.call.tool)", occurredAt: time), queuedAt: time))
+                        if current.pending.count > Self.pendingLimit { current.pending.removeFirst(current.pending.count - Self.pendingLimit) }
+                    }
+                }
+            }
+            current.sources?[key] = latest
+            file.records[id] = current
+        }
+    }
+
     /// The record's loop state, started over when the metric or folder changed.
     private func watched(_ record: Record, _ automation: Automation) -> LoopWatch {
         let fingerprint = Self.loopFingerprint(automation)
@@ -797,11 +949,23 @@ public actor AutomationTriggers {
 
     private func read(_ metric: LoopMetricSpec, automation: Automation) async -> LoopReading {
         do {
-            let value = try await source.readMetric(metric, automation.cwd)
+            let value: Double
+            if case .mcp(let call, let path) = metric.source {
+                value = try await readMCP(call, path: path, automation: automation)
+            } else {
+                value = try await source.readMetric(metric, automation.cwd)
+            }
             return LoopReading(at: clock().timeIntervalSince1970, value: value)
         } catch {
             return LoopReading(at: clock().timeIntervalSince1970, failure: "\(error)")
         }
+    }
+
+    /// An MCP metric: the tool's answer at `path`, or its last number.
+    private func readMCP(_ call: LoopMCPCall, path: String?, automation: Automation) async throws(LoopMCP.Failure) -> Double {
+        guard let context = await loopHost?.mcpContext(automation) else { throw LoopMCP.Failure("MCP servers are off in Settings ▸ Pi ▸ MCP servers.") }
+        guard let request = LoopMCP.Request(call, since: clock()) else { throw LoopMCP.Failure("The \(call.tool) arguments aren't a JSON object.") }
+        return try LoopMCP.number(in: try await source.callMCP(request, context), path: path)
     }
 
     /// Applies a reading to the loop's state: failures in a row (the limit pauses the loop), the
@@ -1051,6 +1215,18 @@ extension AutomationTriggers.Record {
         windows = try c.decodeWhenPresent([String: AutomationTriggers.Window].self, forKey: .windows) ?? [:]
         heldReason = try c.decodeWhenPresent(String.self, forKey: .heldReason)
         watch = try c.decodeWhenPresent(AutomationTriggers.LoopWatch.self, forKey: .watch)
+        sources = try c.decodeWhenPresent([String: AutomationTriggers.SourceCursor].self, forKey: .sources)
+    }
+}
+
+extension AutomationTriggers.SourceCursor {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        seen = try c.decodeWhenPresent([String: Double].self, forKey: .seen) ?? [:]
+        lastPolledAt = try c.decodeWhenPresent(Double.self, forKey: .lastPolledAt)
+        nextPollAt = try c.decodeWhenPresent(Double.self, forKey: .nextPollAt)
+        failures = try c.decodeWhenPresent(Int.self, forKey: .failures) ?? 0
+        problem = try c.decodeWhenPresent(String.self, forKey: .problem)
     }
 }
 
