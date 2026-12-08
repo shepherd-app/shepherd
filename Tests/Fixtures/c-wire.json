@@ -239,6 +239,10 @@
       "designComments": [
         "{\"agentID\":\"a1\",\"designID\":\"d1\",\"id\":24,\"type\":\"designComments\"}\n"
       ],
+      "designCreate": [
+        "{\"agentID\":\"a1\",\"id\":81,\"name\":\"Checkout “funnel”\",\"namespace\":\"acme-web\",\"type\":\"designCreate\"}\n",
+        "{\"agentID\":\"a1\",\"id\":82,\"name\":\"Pricing\",\"type\":\"designCreate\"}\n"
+      ],
       "designEditBoard": [
         "{\"agentID\":\"a1\",\"baseRevision\":7,\"designID\":\"d1\",\"edits\":[{\"find\":\"Pay now\",\"replace\":\"Pay “now” · 👋\"},{\"all\":true,\"find\":\"--accent: #4f46e5;\",\"replace\":\"--accent: #4338ca;\"}],\"id\":34,\"path\":\"A.dc.html\",\"tokens\":\"snap\",\"type\":\"designEditBoard\"}\n"
       ],
@@ -276,6 +280,12 @@
       ],
       "designSearch": [
         "{\"agentID\":\"a1\",\"designID\":\"d1\",\"id\":46,\"query\":{\"attribute\":\"aria-label\",\"class\":\"chip\",\"ignoreCase\":true,\"limit\":10,\"paths\":[\"A.dc.html\"],\"regex\":true,\"scope\":\"labels\",\"tag\":\"div\",\"text\":\"Pay now\",\"usages\":\"Card\",\"value\":\"Close\"},\"type\":\"designSearch\"}\n"
+      ],
+      "designSystemCreate": [
+        "{\"agentID\":\"a1\",\"id\":84,\"system\":{\"namespace\":\"acme-web\",\"sources\":[\"web/static/tokens.css\"],\"title\":\"Acme web\",\"tokens\":{\"colors\":[]}},\"type\":\"designSystemCreate\"}\n"
+      ],
+      "designSystemList": [
+        "{\"agentID\":\"a1\",\"id\":83,\"type\":\"designSystemList\"}\n"
       ],
       "designSystemRead": [
         "{\"agentID\":\"a1\",\"designID\":\"d1\",\"id\":26,\"namespace\":\"acme-web\",\"type\":\"designSystemRead\"}\n"
