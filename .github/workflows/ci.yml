@@ -125,8 +125,12 @@ jobs:
       max-parallel: 4
       matrix:
         lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
-    runs-on: macos-26
+    # Xcode 27.2 (Swift 6.4), the toolchain Shepherd is developed with. Swift 6.3 (macos-26's Xcode 26) needs
+    # 2.5x the stack for a debug build's synthesized == on the wire enums, which overflows a test thread.
+    runs-on: xcode-27
     timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
         with:
