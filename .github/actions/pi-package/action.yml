@@ -23,6 +23,11 @@ runs:
         # Nested, as the staged engine lays pi out: the shipping patches name pi's dependencies under pi's own
         # node_modules, which npm's default hoisting leaves empty.
         npm install --prefix "$RUNNER_TEMP/pi-tests" --install-strategy=nested --ignore-scripts --no-audit --no-fund "$package"
+    # The fixtures run pi offline (PI_OFFLINE=1), so its grep tool can't download ripgrep and needs it on PATH,
+    # as it is on a Mac. The Ubuntu image doesn't ship it.
+    - name: Install ripgrep for pi's grep tool
+      shell: bash
+      run: command -v rg || { sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep; }
     - name: Apply and verify shipping engine patches
       shell: bash
       run: |
