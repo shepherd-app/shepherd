@@ -253,8 +253,11 @@ enum LoopCycles {
                 finish(i, .done)
                 effects.append(.journal(.lesson, text: reflection.lesson, detail: reflection.outcome.rawValue))
                 if reflection.goalMet {
-                    effects.append(.journal(.goalMet, text: "Goal met", detail: spec.goal))
-                    effects.append(.notify(.goalMet, title: context.name, body: "Goal met: \(spec.goal)"))
+                    // A metric's goal state is the trigger clock's: it notes and announces a met goal from the reading.
+                    if spec.doneCheck != .metric {
+                        effects.append(.journal(.goalMet, text: "Goal met", detail: spec.goal))
+                        effects.append(.notify(.goalMet, title: context.name, body: "Goal met: \(spec.goal)"))
+                    }
                     if spec.afterDone == .stop { effects.append(.pauseLoop) }
                 }
                 end(.done)

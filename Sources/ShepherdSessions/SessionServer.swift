@@ -4858,8 +4858,12 @@ public final class SessionServer: @unchecked Sendable {
             return answer { try await triggers.runPending(automation, eventID: eventID); return .ok }
         case .setAllPaused(let paused):
             return answer { try await triggers.setAllPaused(paused); return .ok }
+        case .readNow:
+            // A Goal loop's metric, read now (a fresh reading is reused) and recorded like any other.
+            guard let automation, automation.loop != nil else { return fail("not_a_loop", "Only a goal loop has a metric.") }
+            return answer { .readings((try await triggers.readNow(automation)).map { [$0] } ?? []) }
         case .cycles, .cycle, .pick, .explore, .dismiss, .retryStep, .stopCycle, .journal, .addNote, .pinEntry, .deleteEntry,
-             .readings, .readNow, .digest, .addSignal:
+             .readings, .digest, .addSignal:
             return remoteLoop(id: id, automationID: automationID, request: request, client: client)
         case .setEnabled(let enabled):
             routed = .update(automationID: automationID, name: nil, prompt: nil, cwd: nil, enabled: enabled)
@@ -4949,8 +4953,6 @@ public final class SessionServer: @unchecked Sendable {
                     return fail(error.code, error.message)
                 }
                 return reply(.ok)
-            case .readNow:
-                return fail("unsupported", "This host can't read loop metrics yet.")
             case .addNote(let text):
                 let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty else { return fail("invalid_note", "A note needs some text.") }

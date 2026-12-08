@@ -148,6 +148,8 @@ extension SessionServer {
             guard let automation = state.automations.first(where: { $0.id == automationID }), let spec = automation.loop else {
                 throw AgentStartFailure(message: "The loop no longer exists")
             }
+            // Suggest and Reflect work from a fresh reading (a recent one is reused); one that fails leaves a gap.
+            if step == .suggest || step == .reflect { _ = try? await automationTriggers.readNow(automation, before: step) }
             let input = try await enqueue { () throws -> LoopPrompt.Input in
                 let cycles = try self.loopStore.cycles(automationID)
                 guard let cycle = cycles.first(where: { $0.id == cycleID }) else { throw AgentStartFailure(message: "The cycle no longer exists") }
@@ -435,11 +437,20 @@ extension SessionServer {
                     throw LoopCycles.Refusal("not_your_step", "Only a loop's Reflect thread reports a metric.")
                 }
                 guard value.isFinite else { throw LoopCycles.Refusal("invalid_report", "The metric must be a number.") }
+                guard let automation = store.state.automations.first(where: { $0.id == origin.automationID }), automation.loop?.metric != nil else {
+                    throw LoopCycles.Refusal("no_metric", "This loop has no metric to report.")
+                }
                 let live = (try? loopStore.cycle(origin.automationID, cycleID: step.cycleID))?.steps
                     .last { $0.agentID == agentID }.map { $0.state == .running || $0.state == .needsYou } ?? false
                 guard live else { throw LoopCycles.Refusal("step_over", "This Reflect step is over, so nothing was recorded.") }
-                loopStore.appendReading(origin.automationID, LoopReading(at: Date().timeIntervalSince1970, value: value))
-                return answer("Recorded the reading.")
+                // Recorded like a reading the host took: it can meet or miss the goal.
+                let triggers = automationTriggers
+                return answerOffQueue(id: id, client: client) { _ in
+                    do { try await triggers.recordReading(automation, value: value, before: .reflect) } catch {
+                        return .error(id: id, code: "failed", message: "\(error)")
+                    }
+                    return .loopResult(id: id, text: "Recorded the reading.")
+                }
             case .loopNote(_, _, let text):
                 guard let origin = sender?.automationOrigin, let step else { throw notAStep }
                 let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
