@@ -173,8 +173,10 @@ extension SessionServer {
             }
         )
         let triggers = automationTriggers
+        let loops = loopTriggerHost()
         Task {
             await triggers.install(host)
+            await triggers.installLoops(loops)
             await triggers.enableProjectExecution(true)
         }
     }
