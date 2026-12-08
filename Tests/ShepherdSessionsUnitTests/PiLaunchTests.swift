@@ -57,6 +57,12 @@ struct PiLaunchTests {
                                       coordinator: true),
             script: #"cd -- '/repo' && exec "# + launcher + #" --mode rpc --session-dir '\#(sessions)/--repo--' --session-id 's' --no-approve"#
                 + " --no-builtin-tools --no-extensions --no-context-files"),
+        Row(name: "a side chat (/btw) reads and searches, and nothing else: no other tool, and no MCP",
+            line: try! PiLaunch.agent(home: home, cwd: "/repo", sessionID: "s", model: nil, thinking: nil, extensions: [status],
+                                      readOnly: true),
+            script: #"cd -- '/repo' && exec "# + launcher + #" --mode rpc --session-dir '\#(sessions)/--repo--' --session-id 's' --approve"#
+                + " --tools read,grep,find,ls --no-mcp"
+                + #" -e '/Users/me/Library/Application Support/Shepherd/shepherd-status.ts'"#),
         Row(name: "a cwd with a colon and a backslash, named as pi names its folder",
             line: try! PiLaunch.agent(home: home, cwd: #"/w/a:b\c"#, sessionID: "s", model: nil, thinking: "low", extensions: []),
             script: #"cd -- '/w/a:b\c' && exec "# + launcher + #" --mode rpc --session-dir '\#(sessions)/--w-a-b-c--' --session-id 's' --approve --thinking 'low'"#),

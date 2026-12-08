@@ -24,6 +24,8 @@ enum SidePaneTab: String, CaseIterable, Hashable, Sendable {
     case files
     /// A board the agent showed in the thread, opened beside it (ThreadBoardPane), while one is.
     case design
+    /// The thread's side chat (`/btw`), while it has one: a read-only fork of its conversation.
+    case sideChat
 
     var title: String {
         switch self {
@@ -33,6 +35,7 @@ enum SidePaneTab: String, CaseIterable, Hashable, Sendable {
         case .subagents: "Subagents"
         case .files: "Files"
         case .design: "Design"
+        case .sideChat: "Side chat"
         }
     }
 
@@ -44,18 +47,20 @@ enum SidePaneTab: String, CaseIterable, Hashable, Sendable {
         case .subagents: "person.2"
         case .files: "folder"
         case .design: "pencil.tip"
+        case .sideChat: "bubble.left.and.bubble.right"
         }
     }
 
     /// The tabs a thread's pane shows: Changes, Pull request while the branch has one, Browser,
     /// Design while a board is open in it, Files (always, for local; the tab itself shows unavailable for remote), and
-    /// Subagents once it has a run.
+    /// Subagents once it has a run, and Side chat while the thread has one.
     /// `SidePaneTabs.items` and `ShepherdViewModel.sidePaneTabs(for:)` drop conditional ones while they have nothing.
-    static func tabs(browser: Bool, pullRequest: Bool = false, design: Bool = false) -> [SidePaneTab] {
+    static func tabs(browser: Bool, pullRequest: Bool = false, design: Bool = false, sideChat: Bool = false) -> [SidePaneTab] {
         [.changes] + (pullRequest ? [.pullRequest] : []) + (browser ? [.browser] : []) + (design ? [.design] : []) + [.files, .subagents]
+            + (sideChat ? [.sideChat] : [])
     }
 
-    /// Fixed chord digits: ⌃1 Changes, ⌃2 Browser, ⌃3 Pull request, ⌃4 Subagents, ⌃5 Files, ⌃6 Design.
+    /// Fixed chord digits: ⌃1 Changes, ⌃2 Browser, ⌃3 Pull request, ⌃4 Subagents, ⌃5 Files, ⌃6 Design, ⌃7 Side chat.
     /// A tab keeps its digit regardless of which tabs are visible.
     var digit: Int {
         switch self {
@@ -65,6 +70,7 @@ enum SidePaneTab: String, CaseIterable, Hashable, Sendable {
         case .subagents: 4
         case .files: 5
         case .design: 6
+        case .sideChat: 7
         }
     }
     var shortcutDisplay: String { "⌃\(digit)" }
@@ -82,6 +88,8 @@ enum SidePaneTab: String, CaseIterable, Hashable, Sendable {
         case .files: "Files changed in the workspace"
         // Only the user opens a board here, from its card.
         case .design: "A board is open in Design"
+        // Only `/btw` opens it, and opens the pane on it.
+        case .sideChat: "A side chat is open"
         }
     }
 }
@@ -169,7 +177,7 @@ extension ShepherdViewModel {
         switch shown {
         case .changes: ensureReview(owner)
         case .files: ensureFileTree(owner)
-        case .browser, .subagents, .pullRequest, .design: break
+        case .browser, .subagents, .pullRequest, .design, .sideChat: break
         }
     }
 
@@ -308,7 +316,8 @@ extension ShepherdViewModel {
             browser = remoteHosts.allConnections.first { $0.id == ref.hostID }?.supportsBrowser == true
         }
         let pullRequest = if case .local(let id) = owner { branchPullRequests[id] != nil } else { false }
-        return SidePaneTab.tabs(browser: browser, pullRequest: pullRequest, design: subagentInspector.boards[owner] != nil)
+        let sideChat = if case .local(let id) = owner { self.sideChat(of: id) != nil } else { false }
+        return SidePaneTab.tabs(browser: browser, pullRequest: pullRequest, design: subagentInspector.boards[owner] != nil, sideChat: sideChat)
             .filter { $0 != .subagents || hasRuns }
     }
 

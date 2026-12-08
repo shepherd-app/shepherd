@@ -169,7 +169,7 @@ public enum SkillsPresentation {
     /// The Settings list's value on the iPhone and the iPad: "8 · 2 updates", "8", "None".
     public static func settingsValue(_ rows: [SkillRow]) -> String {
         guard !rows.isEmpty else { return "None" }
-        let updates = rows.filter { $0.skill.update != nil }.count
+        let updates = rows.filter(\.hasUpdate).count
         return updates == 0 ? "\(rows.count)" : "\(rows.count) · \(updates) \(updates == 1 ? "update" : "updates")"
     }
 

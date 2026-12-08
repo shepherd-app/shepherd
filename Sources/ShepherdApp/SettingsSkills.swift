@@ -88,11 +88,17 @@ struct SkillsSettings: View {
                 // By repository, each under a header naming it (SettingsSkillsGroupedA), when they come from more than one.
                 ForEach(installed) { group in
                     if group.isTitled {
+                        // Update all only for a repository with several updates; one shows its own row's Update.
+                        let repoUpdates = group.repo.map { model.updates(in: hosts, from: $0) } ?? []
                         SkillSourceHeader(title: SkillsPresentation.groupTitle(group, recordsUnavailable: recordsUnavailable),
-                                          mono: group.repo != nil, count: SkillsPresentation.skillCount(group.rows.count))
+                                          mono: group.repo != nil, count: SkillsPresentation.skillCount(group.rows.count),
+                                          updateAll: repoUpdates.count > 1 ? {
+                                              Task { await model.updateAll(in: vm.skillsHosts, from: group.repo) }
+                                          } : nil, updating: repoUpdates.contains(where: \.isUpdating))
                     }
                     ForEach(group.rows) { row in
-                        SkillListRow(row: row, toggle: { model.setOn(row.name, $0, in: vm.skillsHosts) }, open: { vm.skillsOpenSkill = row.id })
+                        SkillListRow(row: row, toggle: { model.setOn(row.name, $0, in: vm.skillsHosts) }, open: { vm.skillsOpenSkill = row.id },
+                                     update: { Task { await model.update(row.name, in: vm.skillsHosts) } })
                             .equatable()
                     }
                 }
@@ -241,19 +247,27 @@ struct OutsideGroupTitle: Equatable {
 }
 
 
-/// One installed skill in the list. Compares by what it draws, so a switch redraws its own row and no other.
+/// One installed skill in the list: Update beside its switch while a newer commit waits (Updating
+/// while it goes). Compares by what it draws, so a switch redraws its own row and no other.
 private struct SkillListRow: View, Equatable {
     let row: SkillRow
     let toggle: (Bool) -> Void
     let open: () -> Void
+    let update: () -> Void
 
     nonisolated static func == (a: SkillListRow, b: SkillListRow) -> Bool { a.row == b.row }
 
     var body: some View {
         let _ = SHRenderProbe.tick("skills.row")
         SettingsDrillRow(title: row.skill.name, subtitle: row.skill.summary,
-                         value: row.isUpdating ? "Updating" : row.skill.update != nil ? "Update" : nil,
-                         valueTone: .note, action: open) {
+                         value: row.isUpdating ? "Updating" : nil, valueTone: .note, action: open) {
+            if let newer = row.skill.update, !row.isUpdating {
+                let line = SkillsPresentation.newer(newer)
+                Button("Update", action: update)
+                    .buttonStyle(.sh(.secondary, size: .s))
+                    .accessibilityLabel("Update \(row.skill.name)")
+                    .help("New \(line.commit) · \(line.detail)")
+            }
             Toggle(row.skill.name, isOn: Binding(get: { row.skill.isOn }, set: toggle))
                 .toggleStyle(.shSwitch).labelsHidden()
         }
@@ -261,11 +275,14 @@ private struct SkillListRow: View, Equatable {
 }
 
 /// A header inside the Installed card: where the skills under it came from (a repository in mono,
-/// or Local) and how many there are, on a faint band so it reads apart from the rows.
+/// or Local), how many there are, and Update all when several of them have a newer commit, on a
+/// faint band so it reads apart from the rows.
 private struct SkillSourceHeader: View {
     let title: String
     let mono: Bool
     let count: String
+    var updateAll: (() -> Void)?
+    var updating = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: SH.Space.l) {
@@ -275,13 +292,23 @@ private struct SkillSourceHeader: View {
                 .lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 0)
             Text(count).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+            if let updateAll {
+                // The filter row's Update N, for this repository.
+                Button(action: updateAll) {
+                    Text("Update all").font(.shSans(SHTextStyle.caption.size, .semibold)).foregroundStyle(Color.sh.textPrimary)
+                }
+                .buttonStyle(.plain)
+                .shFocusRing(radius: SHSettingsControlMetrics.radius)
+                .disabled(updating)
+                .accessibilityLabel("Update all from \(title)")
+            }
         }
         .padding(.horizontal, SHCardRowMetrics.settingsHorizontalPadding)
         .padding(.top, SH.Space.l)
         .padding(.bottom, SH.Space.s)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.sh.bgHover)
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: updateAll == nil ? .combine : .contain)
         .accessibilityAddTraits(.isHeader)
     }
 }

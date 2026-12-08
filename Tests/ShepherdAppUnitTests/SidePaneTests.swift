@@ -8,7 +8,7 @@ import Testing
 @Suite("Side pane")
 struct SidePaneTests {
     @Test func theStripShowsOnlyTheTabsShepherdHas() {
-        #expect(SidePaneTab.allCases == [.changes, .browser, .pullRequest, .subagents, .files, .design])
+        #expect(SidePaneTab.allCases == [.changes, .browser, .pullRequest, .subagents, .files, .design, .sideChat])
         #expect(SidePaneTabs.items(news: [], changedFiles: nil).map(\.title) == ["Changes", "Browser", "Files"],
                 "Subagents waits for a first run; Files is always shown")
         #expect(SidePaneTabs.items(news: [], changedFiles: nil, browser: false).map(\.title) == ["Changes", "Files"],
@@ -37,6 +37,16 @@ struct SidePaneTests {
         let tab = try #require(items.first { $0.id == "design" })
         #expect(tab.systemImage == "pencil.tip" && tab.shortcut == "⌃6" && tab.count == nil)
         #expect(!SidePaneTabs.items(news: [], changedFiles: 2).contains { $0.id == "design" })
+    }
+
+    /// `/btw`: Side chat comes last, on ⌃7, only while the thread has a side chat.
+    @Test func sideChatComesLastOnlyWhileTheThreadHasOne() throws {
+        #expect(SidePaneTab.tabs(browser: true, sideChat: true) == [.changes, .browser, .files, .subagents, .sideChat])
+        let items = SidePaneTabs.items(news: [], changedFiles: 2, subagents: (1, .running), sideChat: true)
+        #expect(items.map(\.title) == ["Changes", "Browser", "Files", "Subagents", "Side chat"])
+        let tab = try #require(items.last)
+        #expect(tab.id == "sideChat" && tab.shortcut == "⌃7" && tab.count == nil && tab.systemImage == "bubble.left.and.bubble.right")
+        #expect(!SidePaneTabs.items(news: [], changedFiles: 2).contains { $0.id == "sideChat" })
     }
 
     @Test func theBrowserTabCarriesPisDotAndTheFirstTabsNewsLeads() throws {

@@ -104,7 +104,7 @@ public enum AgentLaunch {
                 ? (try DesignExtension.installedPath(), try DesignExtension.installedSkillDirectory()) : nil,
             designReferences: wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool)
                 ? (try DesignReferencesExtension.installedPath(), !agent.designGrants.isEmpty) : nil,
-            mcp: agent.coordinatorFor == nil ? try mcp() : nil,
+            mcp: agent.coordinatorFor == nil && agent.sideChatOf == nil ? try mcp() : nil,
             worktreeOwningSpace: worktreeOwningSpace,
             browserExtensionPath: wantsBrowser(for: agent, enabled: settings.browser) ? try BrowserExtension.installedPath() : nil,
             computerUse: try computerUse(for: agent, enabled: settings.computerUse, isAutomation: isAutomation),
@@ -113,6 +113,7 @@ public enum AgentLaunch {
             deferTools: settings.deferTools,
             threadsStartThreads: settings.threadsStartThreads,
             userHome: pi.userHome,
+            readOnly: agent.sideChatOf != nil,
             // Use another model (an agent not signed in): its next start takes the model picked.
             // A child space's unset startup model and thinking follow its parent spaces (`inherited`).
             model: modelOverride ?? (sessionIsFresh ? agent.model ?? inherited?.model : nil),

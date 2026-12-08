@@ -74,6 +74,42 @@ struct SidePanePreviewTests {
         }
     }
 
+    /// `/btw why retry there?` while the thread works: the pane opens on Side chat, last in the strip, with its read-only head
+    /// and End over the side chat's own thread (the fork's turns, then the question and its answer) and composer.
+    @Test func sideChatTab() async throws {
+        let fixture = ThreadFixture(Threads.running)
+        var side = Threads.idle
+        side.messages += [
+            NativeThreadMessage(entryID: "q", role: "user", blocks: [NativeThreadBlock(kind: .text, text: "why retry there?")], truncated: false),
+            NativeThreadMessage(entryID: "r", role: "assistant", blocks: [NativeThreadBlock(kind: .text, text:
+                "Because the presentation reads `isNative(agent.id)` once per render. Retrying in the view would re-read it on every frame; "
+                + "the store keeps the answer, so the thread view stays a pure function of it.")], truncated: false),
+        ]
+        side.supportedActions = ["send", "abort", "setModel", "setThinking"]
+        // The fork's turns are the thread's, but their changes are recorded for the thread only.
+        side.turnChanges = nil
+        let sideChat = ThreadFixture(side)
+        defer { fixture.store.stop(); sideChat.store.stop() }
+        try await Preview.render("side-chat-tab", size: Self.column, ready: { fixture.store.ready && sideChat.store.ready }) {
+            PaneWindow(fixture: fixture) {
+                VStack(spacing: 0) {
+                    SHSidePaneTabs(SidePaneTabs.items(news: [], changedFiles: 3, sideChat: true),
+                                   selection: SidePaneTab.sideChat.rawValue, select: { _ in }, closeShortcut: "⇧⌘B", close: {}) {
+                        Button("Reset Width") {}
+                    }
+                    SideChatHead(end: {})
+                    SHHairline()
+                    ThreadView(store: sideChat.store, active: true, isFocused: false, request: sideChat.request, agentName: "Side chat",
+                               workingDirectory: "~/Developer/Shepherd", restartPi: { _ in })
+                        .environment(\.composerModelDefaults, sideChat.modelDefaults)
+                }
+                .background(Color.sh.bgRaised)
+            }
+            .task { await fixture.store.run(request: fixture.request) }
+            .task { await sideChat.store.run(request: sideChat.request) }
+        }
+    }
+
     /// Every tab the app has, restyled the same way: Browser and Design join the four of the board.
     func gxSidePaneTabs() async throws {
         try await Preview.render("gx-side-pane-tabs", size: CGSize(width: AppLayout.paneDefaultWidth, height: 200)) {

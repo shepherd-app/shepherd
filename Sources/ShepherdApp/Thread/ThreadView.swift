@@ -63,6 +63,8 @@ struct ThreadView: View {
     var authActions: ThreadAuthActions? = nil
     /// `/login` and `/logout` in the composer (this Mac's agents).
     var slashLogin: SlashLoginActions? = nil
+    /// `/btw <question>` in the composer: starts a side chat with it (this Mac's ordinary threads).
+    var slashBtw: ((String) -> Void)? = nil
     /// The composer's "Up next" state, when a test or preview drives it.
     var queueState: QueueStackState? = nil
     /// Previews: the composer opens with the context ring's details showing.
@@ -434,7 +436,7 @@ struct ThreadView: View {
                              inspectSubagent: inspectSubagent, steerSubagent: steerSubagent, inspectedRunID: inspectedRunID,
                              designChat: designChat, restartPi: restartPi,
                              hidesNotSignedIn: { if case .notSignedIn? = authNotice { true } else { false } }(),
-                             slashLogin: slashLogin, projectUpNext: projectSend.map { _ in ProjectHeldMessages.upNext(held) })
+                             slashLogin: slashLogin, slashBtw: slashBtw, projectUpNext: projectSend.map { _ in ProjectHeldMessages.upNext(held) })
                         .equatable()
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { [composerInset] in
                             if composerInset.height != $0 {
