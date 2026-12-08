@@ -1094,7 +1094,7 @@ final class ShepherdViewModel {
     private func handleNavigationKeyDown(_ event: NSEvent) -> Bool {
         guard !keybindings.isRecording else { return false }
         let chord = KeyChord(event: event)
-        let nextNeedingYou = chord == keybindings.chord(for: .nextNeedingYou)
+        let needingYou = chord == keybindings.chord(for: .nextNeedingYou) || chord == keybindings.chord(for: .previousNeedingYou)
         let action = Self.navigationKeyAction(
             digit: KeyChord.digit(keyCode: event.keyCode),
             chord: chord,
@@ -1103,8 +1103,8 @@ final class ShepherdViewModel {
             previous: keybindings.chord(for: .previousAgent)
         )
         // Vertical document chords belong to multi-line drafts, including the selection
-        // variant (⇧⌘↓). Handle them before the menu can claim the key equivalent.
-        if nextNeedingYou || action == .adjacentAgent(1) || action == .adjacentAgent(-1),
+        // variants (⇧⌘↓, ⇧⌘↑). Handle them before the menu can claim the key equivalent.
+        if needingYou || action == .adjacentAgent(1) || action == .adjacentAgent(-1),
            let text = NSApp.keyWindow?.firstResponder as? NSTextView,
            Self.draftTakesVerticalChord(chord, draft: text.string) {
             text.interpretKeyEvents([event])

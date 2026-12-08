@@ -27,7 +27,33 @@ extension ShepherdViewModel {
 
     func openNextNeedingYou() {
         guard let nextNeedingYouRow else { return }
-        selectSidebarRow(nextNeedingYouRow)
+        openNeedingYou(nextNeedingYouRow)
+    }
+
+    func openPreviousNeedingYou() {
+        guard let row = supervisionQueues.previousNeedingYou(before: selectedSidebarRow) else { return }
+        openNeedingYou(row)
+    }
+
+    /// ⇧⌘↓ and ⇧⌘↑ land in what the thread waits on: a thread waiting on the person gets the keyboard (not a terminal
+    /// it last had), and its question takes it with the first option picked, so ↩ answers (`ThreadInput.landsInQuestion`).
+    /// ⌘1–9, a click and the palette open a thread as before.
+    private func openNeedingYou(_ row: SidebarRowID) {
+        selectSidebarRow(row)
+        guard selectedSidebarRow == row else { return }
+        let waiting: (agent: Agent, input: ThreadInput, remote: Bool)?
+        switch row {
+        case .local(let id):
+            waiting = state.agents.first { $0.id == id }.map { ($0, threadStores.input(for: id), false) }
+        case .remote(let ref):
+            waiting = remoteHosts.allConnections.first { $0.id == ref.hostID }?.state.agents.first { $0.id == ref.agentID }
+                .map { ($0, remoteThreadStores.input(for: ref), true) }
+        default:
+            waiting = nil
+        }
+        guard let waiting, waiting.agent.status == .blocked, let pane = waiting.agent.paneID else { return }
+        if waiting.remote { remoteFocusedPaneID = pane } else { focusedPaneID = pane }
+        waiting.input.landsInQuestion = true
     }
 
     var reviewQueueCount: Int { supervisionQueues.review.count }

@@ -10,8 +10,11 @@ import ShepherdSpeech
 /// they are structural conventions, not preferences.
 enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     case newAgent, newSpace, renameAgent
-    case commandPalette, nextAgent, previousAgent, nextNeedingYou, reviewNext
+    case commandPalette, nextAgent, previousAgent, nextNeedingYou, previousNeedingYou, reviewNext
     case deleteAgent
+    /// View ▸ Focus Composer: the keyboard goes to the thread's composer from the sidebar, the
+    /// transcript, the side pane or a terminal.
+    case focusComposer
     /// The terminal's chords keep the names they were stored under (a saved chord survives):
     /// New Terminal was Split Vertically, Close Terminal was Close Pane, and Next and Previous
     /// Terminal were Focus Next and Previous Pane. Split Horizontally is gone with the splits.
@@ -71,6 +74,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .nextAgent: return "Next Agent"
         case .previousAgent: return "Previous Agent"
         case .nextNeedingYou: return "Next Needing You"
+        case .previousNeedingYou: return "Previous Needing You"
         case .reviewNext: return "Review Next"
         case .newTerminal: return "New Terminal"
         case .closeTerminal: return "Close Terminal"
@@ -102,6 +106,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .chooseSpace: return "Choose Space…"
         case .screenCapture: return "Start or Finish Screen Capture"
         case .dictate: return "Hold to Talk"
+        case .focusComposer: return "Focus Composer"
         }
     }
 
@@ -151,6 +156,7 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         case .nextAgent: return KeyChord(key: "down", command: true)
         case .previousAgent: return KeyChord(key: "up", command: true)
         case .nextNeedingYou: return KeyChord(key: "down", command: true, shift: true)
+        case .previousNeedingYou: return KeyChord(key: "up", command: true, shift: true)
         case .reviewNext: return KeyChord(key: "r", command: true, shift: true, option: true)
         case .newTerminal: return KeyChord(key: "d", command: true)
         case .closeTerminal: return KeyChord(key: "w", command: true)
@@ -193,6 +199,8 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
         // The user's choice over the boards' ⌥⇧C: both ⌘ keys together.
         case .screenCapture: return .bothCommand
         case .dictate: return KeyChord(holdKey: .rightCommand)
+        // VS Code's "focus this surface" shape; free in macOS and Ghostty.
+        case .focusComposer: return KeyChord(key: "/", command: true)
         }
     }
 }

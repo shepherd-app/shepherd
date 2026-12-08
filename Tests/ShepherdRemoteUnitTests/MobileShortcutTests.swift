@@ -34,6 +34,15 @@ struct MobileShortcutTests {
         }
     }
 
+    /// ⌃⌘↑/↓ walk every thread, so the needing-you walk adds ⇧ (the Mac's ⇧⌘↑/↓ select to a field's start or end on
+    /// iPadOS); ⌘/ focuses the composer as on the Mac.
+    @Test func needingYouAndFocusComposerChords() {
+        #expect(MobileShortcut.previousNeedingYou.shortcut == KeyboardShortcut(.upArrow, modifiers: [.command, .control, .shift]))
+        #expect(MobileShortcut.nextNeedingYou.shortcut == KeyboardShortcut(.downArrow, modifiers: [.command, .control, .shift]))
+        #expect(MobileShortcut.focusComposer.shortcut == KeyboardShortcut("/"))
+        #expect(MobileShortcut.focusComposer.display == "⌘/")
+    }
+
     @Test func newWindowUsesOptionCommandN() {
         #expect(MobileShortcut.newWindow.shortcut == KeyboardShortcut("n", modifiers: [.command, .option]))
     }

@@ -69,6 +69,29 @@ extension ShepherdViewModel {
         focusTerminal(tab.id, target: target)
     }
 
+    /// ⌘/ (View ▸ Focus Composer): the keyboard goes to the thread's composer from the sidebar, the transcript, the side
+    /// pane or a terminal, and a maximized terminal gives the thread back its room. A question in the composer's place
+    /// keeps it, with the thread's keyboard.
+    func focusComposer() {
+        let input: ThreadInput
+        if let remote = selectedRemoteAgent, visibleThread != nil {
+            input = remoteThreadStores.input(for: remote)
+        } else if let agent = selectedAgent, visibleThread != nil {
+            input = threadStores.input(for: agent.id)
+        } else {
+            NSSound.beep()
+            return
+        }
+        if let target = terminalTarget, let thread = target.thread {
+            if terminalPanels.panel(target.key).maximized { terminalPanels.update(target.key) { $0.maximized = false } }
+            focusTerminal(thread, target: target)
+        } else if selectedRemoteAgent == nil, let pane = selectedAgent?.paneID {
+            // A design's chat has no terminal panel.
+            focusedPaneID = pane
+        }
+        input.focus()
+    }
+
     /// ⇧⌘↩: the panel takes the layout and the thread folds away, or comes back. With no
     /// terminal there is nothing to maximize.
     func toggleTerminalMaximized() {
