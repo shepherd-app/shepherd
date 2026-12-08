@@ -37,7 +37,13 @@ def read_results(base: Path) -> tuple[set[str], set[str]]:
     """The IDs that ran, and the IDs that failed, as `swift test list` writes them: Module.Suite/name()."""
     ran, failed = set(), set()
     for path in result_files(base):
-        for case in ET.parse(path).getroot().iter("testcase"):
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError as error:
+            # A run that crashed leaves its file cut off: what it records is not what ran.
+            print(f"{path.name} ends early ({error}); the run stopped before it was written", file=sys.stderr)
+            continue
+        for case in root.iter("testcase"):
             test_id = f"{case.get('classname')}/{case.get('name')}"
             if case.find("skipped") is not None:
                 continue

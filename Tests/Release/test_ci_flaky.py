@@ -100,6 +100,11 @@ class CommandTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(ci_flaky.main(["retry-filter", str(self.dir / "missing.xml")]), 1)
 
+    def test_a_run_that_crashed_mid_file_has_nothing_to_retry(self):
+        (self.dir / "first-swift-testing.xml").write_text('<testsuites><testsuite><testcase classname="App.Suite" name="a()">')
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(ci_flaky.main(["retry-filter", str(self.dir / "first.xml")]), 1)
+
     def test_a_pull_request_reads_the_record_without_adding_to_it(self):
         history = self.dir / "history.json"
         history.write_text(json.dumps({"runs": [[A]]}))
