@@ -182,6 +182,15 @@ public struct AutomationListRow: Identifiable, Equatable, Sendable {
 
     /// Its run is working or waiting on you.
     public var live: Bool { tone == .running || tone == .attention }
+
+    /// What an off automation's status leads with once it has runs ("Off · asked you").
+    static let offPrefix = "Off · "
+
+    /// How its run or last run went, without an off automation's "Off · " ("Asked you", "Stopped"):
+    /// the Loops list shows off with its switch and keeps the last run in its Last column.
+    public var lastStatus: String {
+        status.hasPrefix(Self.offPrefix) ? String(status.dropFirst(Self.offPrefix.count)).capitalizedFirst : status
+    }
 }
 
 /// An automation opened on its own (the detail): its row, the runs the host kept, newest first,
@@ -276,7 +285,7 @@ public struct AutomationsModel: Equatable, Sendable {
             (status, tone) = automation.enabled ? ("On", .stopped) : ("Off", .off)
         }
         if !automation.enabled, agent == nil, runs?.isEmpty == false {
-            status = "Off · " + status.lowercasedFirst
+            status = AutomationListRow.offPrefix + status.lowercasedFirst
         }
         if !host.connected {
             (status, tone, clock) = ("Host offline", .off, nil)

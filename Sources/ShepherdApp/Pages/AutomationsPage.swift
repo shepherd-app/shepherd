@@ -412,17 +412,28 @@ struct LoopTableRowView: View, Equatable {
             Button { actions.select(key) } label: { Color.clear.contentShape(Rectangle()) }
                 .buttonStyle(.shRow(selected: row.selected, radius: M.rowRadius))
                 .simultaneousGesture(TapGesture(count: 2).onEnded { if loop?.isGoal == true { actions.openLoop(key) } })
-                .accessibilityLabel([row.name, row.enabled ? "on" : "off", loop?.goal, loop?.now.map { "now \($0) \(loop?.nowUnit ?? "")" },
+                .accessibilityLabel([row.name, row.enabled ? "on" : "off", loop.map { "runs on \($0.runsOn)" }, loop?.goal,
+                                     loop?.now.map { "now \($0) \(loop?.nowUnit ?? "")" },
                                      loop?.trigger, loop?.last ?? row.lastRun?.text].compactMap { $0 }.joined(separator: ", "))
                 .accessibilityAddTraits(row.selected ? .isSelected : [])
             SHTableColumns(LoopsListMetrics.columns, spacing: M.columnGap) {
                 Color.clear.frame(height: 1)
-                HStack(spacing: SH.Space.s) {
-                    Text(row.name)
-                        .font(.sh(.ui, weight: .medium))
-                        .foregroundStyle(row.enabled ? sh.textPrimary : sh.textTertiary)
-                        .lineLimit(1)
-                    if row.unread > 0 { SHCountBadge(row.unread) }
+                // Where it runs sits under the name, as the Automations table's Host column did: a Fleet runs as one unit.
+                VStack(alignment: .leading, spacing: SH.Space.xxs) {
+                    HStack(spacing: SH.Space.s) {
+                        Text(row.name)
+                            .font(.sh(.ui, weight: .medium))
+                            .foregroundStyle(row.enabled ? sh.textPrimary : sh.textTertiary)
+                            .lineLimit(1)
+                        if row.unread > 0 { SHCountBadge(row.unread) }
+                    }
+                    if let runsOn = loop?.runsOn, !runsOn.isEmpty {
+                        Text(runsOn)
+                            .font(.sh(.caption))
+                            .foregroundStyle(sh.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 cell(loop?.goal ?? "", color: row.enabled ? sh.textSecondary : sh.textTertiary)
@@ -447,10 +458,11 @@ struct LoopTableRowView: View, Equatable {
                 .foregroundStyle(row.enabled ? sh.textSecondary : sh.textTertiary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 Group {
+                    // An off loop's switch and muted row say it's off; Last still says how it last went, and
+                    // what waits on you keeps its color.
                     if let last = loop?.last {
-                        cell(last, color: !row.enabled ? sh.textTertiary : last.isEmpty ? sh.textTertiary : color(loop?.lastTone ?? .normal))
-                    } else if !row.enabled {
-                        cell("Off", color: sh.textTertiary)
+                        let tone = loop?.lastTone ?? .normal
+                        cell(last, color: last.isEmpty || (!row.enabled && tone != .attention) ? sh.textTertiary : color(tone))
                     } else if let outcome = row.lastRun {
                         SHRunOutcomeLabel(outcome)
                     } else {

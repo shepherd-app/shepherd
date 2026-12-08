@@ -171,7 +171,8 @@ extension PreviewTests {
         ]))
     }
 
-    private func loopsPage(_ fixture: LoopFixture) -> AutomationsPageModel {
+    /// `offRun`: the off Stale branch cleanup's last run, when it has one.
+    private func loopsPage(_ fixture: LoopFixture, offRun: AutomationRun? = nil) -> AutomationsPageModel {
         let vm = fixture.workspace.vm
         let local = AutomationHost(id: PageHost.localID, name: PageHost.localName, connected: true, manageable: true, state: fixture.shown,
                                    triggers: true)
@@ -181,7 +182,8 @@ extension PreviewTests {
         }
         // How the Run loops' last runs went, and each loop's trigger watching.
         let runs = [key("Nightly migrations dry run"): [AutomationRun(startedAt: now - 6 * 3600, settledAt: now - 6 * 3600 + 300, result: .finished)],
-                    key("Merge PR #24 after CI"): [AutomationRun(startedAt: now - 5 * 3600, settledAt: now - 5 * 3600 + 60, result: .finished)]]
+                    key("Merge PR #24 after CI"): [AutomationRun(startedAt: now - 5 * 3600, settledAt: now - 5 * 3600 + 60, result: .finished)],
+                    key("Stale branch cleanup"): offRun.map { [$0] } ?? []]
         let triggers = Dictionary(uniqueKeysWithValues: fixture.shown.automations.map { (key($0.name), AutomationTriggerStatus(state: .active)) })
         return AutomationsPageModel.make(hosts: [local], runs: runs, selection: fixture.key, filter: "", triggers: triggers,
                                          loops: vm.loopsPageInput)
@@ -201,6 +203,35 @@ extension PreviewTests {
         #expect(model.loopCard?.canPick == true)
         try await Preview.render("loops-list", size: Self.loopPageSize) {
             AutomationsPage(model: model, actions: Self.noAutomationActions)
+        }
+    }
+
+    /// An off loop whose last run ended asking you: its switch and muted row say off, Last still says it asked.
+    @Test func loopsListOffLoopKeepsItsLastRun() async throws {
+        let fixture = try await loopFixture()
+        defer { fixture.workspace.stop() }
+        let now = Date().timeIntervalSince1970
+        let model = loopsPage(fixture, offRun: AutomationRun(startedAt: now - 26 * 3600, endedAt: now - 25 * 3600, result: .needsYou))
+        #expect(model.runRows.last?.lastRun?.text == "Asked you")
+        try await Preview.render("loops-list-off-asked", size: Self.loopPageSize) {
+            AutomationsPage(model: model, actions: Self.noAutomationActions)
+        }
+    }
+
+    /// New loop's Start from chips keep each name whole and flow onto the next line in a narrow sheet.
+    func loopEditorNew() async throws {
+        let fixture = try await loopFixture()
+        defer { fixture.workspace.stop() }
+        let vm = fixture.workspace.vm
+        try await Preview.render("loop-editor-new", size: CGSize(width: LoopEditorMetrics.width + 80, height: 520)) {
+            AutomationEditorSheet(vm: vm, target: .new) {}
+                .dialogSheetFrame()
+        }
+        try await Preview.render("loop-editor-new-chips-narrow", size: CGSize(width: 300, height: 140)) {
+            LoopStartFromChips(chosen: "performance") { _ in }
+                .padding(SH.Space.l)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .background(Color.sh.bgRaised)
         }
     }
 

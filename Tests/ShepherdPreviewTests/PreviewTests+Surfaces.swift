@@ -60,6 +60,7 @@ extension PreviewTests {
         case loopCycle
         case loopJournal
         case loopEditor
+        case loopEditorNew
         case commandPaletteTerminalCommands
         case threadToolbar
         case threadIdle
@@ -138,6 +139,7 @@ extension PreviewTests {
         case .loopCycle: try await loopCycle()
         case .loopJournal: try await loopJournal()
         case .loopEditor: try await loopEditor()
+        case .loopEditorNew: try await loopEditorNew()
         case .commandPaletteTerminalCommands: try await commandPaletteTerminalCommands()
         case .threadToolbar: try await threadToolbar()
         case .threadIdle: try await threadIdle()
