@@ -94,6 +94,8 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let logicalProjectFiles = Capability("logicalProjects.files.v1")
     public static let logicalProjectRuntime = Capability("logicalProjectRuntime.v1")
     public static let logicalProjects = Capability("logicalProjects.v1")
+    public static let loops = Capability("loops.v1")
+    public static let loopsExperiment = Capability("experiments.loops.v1")
     public static let moveThread = Capability("agent.move.v1")
     public static let nativeContext = Capability("native.context.v1")
     public static let nativeFleetDigest = Capability("native.fleetDigest.v1")

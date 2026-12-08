@@ -486,6 +486,8 @@ public struct Automation: Codable, Hashable, Sendable, Identifiable {
     public var model: String?
     public var thinking: ThinkingLevel?
     public var serviceTier: ServiceTier?
+    /// What makes it a Goal loop; nil is a Run loop, which is every automation saved before Loops.
+    public var loop: LoopSpec?
 
     public init(
         id: AutomationID = AutomationID(),
@@ -503,7 +505,8 @@ public struct Automation: Codable, Hashable, Sendable, Identifiable {
         limits: AutomationLimits = .default,
         model: String? = nil,
         thinking: ThinkingLevel? = nil,
-        serviceTier: ServiceTier? = nil
+        serviceTier: ServiceTier? = nil,
+        loop: LoopSpec? = nil
     ) {
         self.id = id
         self.projectID = projectID
@@ -521,14 +524,16 @@ public struct Automation: Codable, Hashable, Sendable, Identifiable {
         self.model = model
         self.thinking = thinking
         self.serviceTier = serviceTier
+        self.loop = loop
     }
 
-    /// A trigger other than manual: runs start on their own, under `limits`.
-    public var isTriggered: Bool { !trigger.isManual }
+    /// Runs start on their own, under `limits`: a trigger other than manual, or a Goal loop (whose
+    /// cycles start from its triggers or Run now, never at launch like a manual watcher).
+    public var isTriggered: Bool { !trigger.isManual || loop != nil }
 
     private enum CodingKeys: String, CodingKey {
         case id, projectID, name, prompt, cwd, enabled, agentID, deleteAfterRun
-        case trigger, destination, workspace, authorGate, limits, model, thinking, serviceTier
+        case trigger, destination, workspace, authorGate, limits, model, thinking, serviceTier, loop
     }
 
     public init(from decoder: Decoder) throws {
@@ -549,6 +554,9 @@ public struct Automation: Codable, Hashable, Sendable, Identifiable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         thinking = try? c.decodeIfPresent(ThinkingLevel.self, forKey: .thinking)
         serviceTier = try? c.decodeIfPresent(ServiceTier.self, forKey: .serviceTier)
+        // Absent before Loops. A section this build can't read leaves a Run loop rather than
+        // failing the whole workspace.
+        loop = try? c.decodeIfPresent(LoopSpec.self, forKey: .loop)
     }
 
     /// Encodes the legacy fields as before and the trigger fields only when they differ from a
@@ -571,6 +579,8 @@ public struct Automation: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(model, forKey: .model)
         try c.encodeIfPresent(thinking, forKey: .thinking)
         try c.encodeIfPresent(serviceTier, forKey: .serviceTier)
+        // Only a Goal loop writes it, so a Run loop's JSON is byte-identical to before Loops.
+        try c.encodeIfPresent(loop, forKey: .loop)
     }
 
     /// The reason these trigger settings can't be saved, nil when they can.

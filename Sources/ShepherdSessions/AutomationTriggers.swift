@@ -42,6 +42,8 @@ public actor AutomationTriggers {
         public var changed: @Sendable () -> Void
         /// Why runs must wait (a Project paused), nil when they may start. Events keep queueing.
         public var holdReason: @Sendable (Automation) async -> String?
+        /// A Goal loop's metric was read (a value or a failure). The cycle runtime listens; nothing does by default.
+        public var loopReading: @Sendable (AutomationID, LoopReading) async -> Void = { _, _ in }
 
         public init(automations: @escaping @Sendable () async -> [Automation],
                     liveRuns: @escaping @Sendable (AutomationID) async -> [String?],
@@ -69,6 +71,11 @@ public actor AutomationTriggers {
         public var activity: @Sendable (_ repo: String) async throws -> [GitHubItem]
         /// "owner/name" of a directory's `origin`, nil when it has none on GitHub.
         public var originRepo: @Sendable (_ directory: String) async -> String?
+        /// Reads a Goal loop's metric in its directory. Until a reader is installed every reading
+        /// fails, so nothing reads a metric by default.
+        public var readMetric: @Sendable (_ metric: LoopMetricSpec, _ directory: String) async throws(SourceError) -> Double = { _, _ in
+            throw SourceError("This host can't read loop metrics yet.", permanent: true)
+        }
 
         public init(activity: @escaping @Sendable (String) async throws -> [GitHubItem],
                     originRepo: @escaping @Sendable (String) async -> String?) {

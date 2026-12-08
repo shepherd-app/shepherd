@@ -129,6 +129,7 @@ final class AppSettings {
         static let projectsEnabled = "shepherd.experiments.projects"
         static let designToolEnabled = "shepherd.experiments.designTool"
         static let computerUseEnabled = "shepherd.experiments.computerUse"
+        static let loopsEnabled = "shepherd.experiments.loops"
         static let screenCaptureEnabled = "shepherd.experiments.screenCapture"
         static let captureSendTo = "shepherd.capture.sendTo"
         static let captureKeepVideo = "shepherd.capture.keepVideo"
@@ -156,7 +157,7 @@ final class AppSettings {
             worktreeBaseMode, worktreeFetchBeforeCreate,
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
-            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
+            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, loopsEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
             filesWordWrap, filesMarkdownPreview,
         ]
 
@@ -743,6 +744,15 @@ final class AppSettings {
         }
     }
 
+    /// Settings ▸ Experiments ▸ Loops: Goal loops (and the Loops words) while they come to every
+    /// platform. Off by default; the host saves a loop definition only while it is on.
+    var loopsEnabled: Bool {
+        didSet {
+            store.set(loopsEnabled, forKey: Key.loopsEnabled)
+            hostPreferences?.update { $0.experiments.loops = loopsEnabled }
+        }
+    }
+
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
     /// records, so the host never reads it.
@@ -834,6 +844,7 @@ final class AppSettings {
         experiments.projects = projectsEnabled
         experiments.designTool = designToolEnabled
         experiments.computerUse = computerUseEnabled
+        experiments.loops = loopsEnabled
         return experiments
     }
 
@@ -960,6 +971,7 @@ final class AppSettings {
             .filter { known.contains($0.key) }
         designToolEnabled = store.bool(forKey: Key.designToolEnabled)
         computerUseEnabled = store.bool(forKey: Key.computerUseEnabled)
+        loopsEnabled = store.bool(forKey: Key.loopsEnabled)
         screenCaptureEnabled = store.bool(forKey: Key.screenCaptureEnabled)
         captureSendTo = store.string(forKey: Key.captureSendTo).flatMap(CaptureSendTo.init(rawValue:)) ?? .current
         captureKeepVideo = store.string(forKey: Key.captureKeepVideo).flatMap(CaptureKeep.init(rawValue:)) ?? .week
@@ -1071,6 +1083,7 @@ final class AppSettings {
         skippedConfirmations = [:]
         designToolEnabled = false
         computerUseEnabled = false
+        loopsEnabled = false
         screenCaptureEnabled = false
         captureSendTo = .current
         captureKeepVideo = .week
@@ -1207,7 +1220,7 @@ final class AppSettings {
         take(\.childConcurrency), take(\.childModel), take(\.childThinking), take(\.childContext), take(\.shellPath),
         take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
-        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled),
+        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.loopsEnabled),
         take(\.screenCaptureEnabled), take(\.captureSendTo), take(\.captureKeepVideo), take(\.captureMicrophone), take(\.captureLanguage),
         take(\.implementOpensThread), take(\.remoteListenerEnabled),
         // Settings ▸ Fleet: the host's dispatch and thread starts read these, so a change in the app must reach it.

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import Testing
 import ShepherdCore
 import ShepherdProtocol
@@ -92,6 +93,38 @@ struct RemoteHostClientTests {
     func automationsNeedAHostThatAdvertisesThem(_ request: RemoteAutomationRequest) async {
         let client = RemoteHostClient()
         #expect(await code { try await client.automation(AutomationID(), request: request) } == "update_required")
+    }
+
+    /// A Goal loop's requests, and a draft that carries a loop, go only to a host that lists
+    /// `loops.v1`: an older host would answer an unknown case with an error, or save the draft and
+    /// drop the loop. A host that lists it gets the request.
+    @Test(arguments: [
+        RemoteAutomationRequest.cycles(limit: 20), .cycle(id: UUID()), .pick(cycleID: UUID(), revision: 1, optionID: "o", text: nil),
+        .explore(cycleID: UUID(), revision: 1, suggestionID: "s"), .dismiss(cycleID: UUID(), revision: 1, suggestionID: "s", reason: nil),
+        .retryStep(cycleID: UUID(), revision: 1, step: .build), .stopCycle(cycleID: UUID(), revision: 1),
+        .journal(before: nil, limit: 20, kind: nil), .addNote(text: "n"), .pinEntry(id: UUID(), pinned: true), .deleteEntry(id: UUID()),
+        .readings(since: nil), .readNow, .digest(day: nil), .addSignal(name: "s", text: "t"),
+        .create(draft: RemoteAutomationDraft(name: "n", prompt: "p", cwd: "/", enabled: true, loop: LoopSpec(goal: "g"))),
+        .update(draft: RemoteAutomationDraft(name: "n", prompt: "p", cwd: "/", enabled: true, settings: AutomationSettings(loop: LoopSpec(goal: "g")))),
+    ])
+    func loopRequestsGoOnlyToAHostThatListsLoops(_ request: RemoteAutomationRequest) async {
+        let before = [RemoteProtocol.automationsCapability, RemoteProtocol.automationTriggersCapability]
+        let old = RecordingChannel()
+        let oldHost = RemoteHostClient(peerChannel: old, hostID: UUID(), capabilities: Set(before))
+        #expect(await code { try await oldHost.automation(AutomationID(), request: request) } == "update_required")
+        #expect(old.sent.withLock { $0 }.isEmpty, "nothing reaches a host without loops.v1")
+        let new = RecordingChannel()
+        let newHost = RemoteHostClient(peerChannel: new, hostID: UUID(), capabilities: Set(before + [RemoteProtocol.loopsCapability]))
+        _ = await code { try await newHost.automation(AutomationID(), request: request) }
+        #expect(new.sent.withLock { $0 }.count == 1)
+    }
+
+    /// The requests every host with automations takes are never held back for Loops.
+    @Test func automationRequestsWithoutALoopDontNeedLoops() {
+        let plain = RemoteAutomationDraft(name: "n", prompt: "p", cwd: "/", enabled: true, settings: AutomationSettings(limits: .default))
+        for request in [RemoteAutomationRequest.run, .stop, .runs, .status, .create(draft: plain), .update(draft: plain), .delete] {
+            #expect(!request.needsLoops, "\(request)")
+        }
     }
 
     @Test(arguments: [
@@ -361,4 +394,14 @@ private extension NativeThreadResult {
         if case .snapshot(let value) = self { return value.supportedActions }
         return nil
     }
+}
+
+/// A Fleet peer channel that records what the client sends and delivers nothing.
+private final class RecordingChannel: RemoteHostClientPeerChannel, @unchecked Sendable {
+    let sent = Mutex<[RemoteRequest]>([])
+    func send(callID: Int, request: RemoteRequest) -> Bool {
+        sent.withLock { $0.append(request) }
+        return false
+    }
+    func close(reason: String) {}
 }
