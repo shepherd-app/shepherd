@@ -2,7 +2,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
-import ShepherdSessions
+@testable import ShepherdSessions
 import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
@@ -115,5 +115,87 @@ struct AutomationsPageActionTests {
         vm.openThread(thread)
         #expect(vm.selectedAgentID == run)
         #expect(vm.destination == nil && vm.shownDestination == nil, "a run's thread takes the column off the page")
+    }
+
+    // MARK: Loops (Settings ▸ Experiments ▸ Loops)
+
+    private func goalLoop(_ app: AppHarness) -> Automation {
+        Automation(name: "Checkout latency", prompt: "Measure before and after.", cwd: app.dir.path, enabled: false,
+                   trigger: .schedule(AutomationSchedule(rrule: "FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=0")),
+                   loop: LoopSpec(goal: "p95 under 300 ms", metric: LoopMetricSpec(source: .command("scripts/bench.sh"), unit: "ms", target: 300)))
+    }
+
+    private func picking(revision: UInt64, id: UUID = UUID()) -> LoopCycle {
+        LoopCycle(id: id, number: 7, revision: revision, startedAt: Date().timeIntervalSince1970 - 900, phase: .picking,
+                  suggestions: [LoopSuggestion(id: "tax", title: "Cache tax rates per region", state: .solved)],
+                  options: [LoopOption(id: "a", suggestionID: "tax", letter: "A", title: "Precompute at deploy"),
+                            LoopOption(id: "b", suggestionID: "tax", letter: "B", title: "In-memory cache", recommended: true)])
+    }
+
+    /// Off, the page is today's Automations: no loop is read and a Goal loop is a row like any other. On,
+    /// it is Loops: Goals over Runs, the Goal loop's card in place of the detail, its cycle read from the host.
+    @Test func theListIsLoopsOnlyWhileTheExperimentIsOn() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let loop = goalLoop(app)
+        let run = Automation(name: "Nightly migrations dry run", prompt: "migrate", cwd: app.dir.path, enabled: false,
+                             trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=2;BYMINUTE=0")))
+        let vm = try await app.start(with: ShepherdState(automations: [loop, run]))
+        let key = AutomationKey(host: PageHost.localID, automation: loop.id)
+        try app.server.queue.sync { try app.server.loopStore.saveCycle(loop.id, picking(revision: 3)) }
+        vm.automationsPageSelection = key
+
+        await vm.loadLoops()
+        var model = vm.automationsPageModel()
+        #expect(vm.loopRecords.isEmpty, "off, no loop is read")
+        #expect(!model.loops && model.rows.allSatisfy { $0.loop == nil } && model.loopCard == nil)
+        #expect(model.rows.map(\.name) == ["Checkout latency", "Nightly migrations dry run"])
+        #expect(model.detail?.name == "Checkout latency", "off, a Goal loop's detail is an automation's")
+
+        app.settings.loopsEnabled = true
+        await vm.loadLoops()
+        model = vm.automationsPageModel()
+        #expect(model.loops)
+        #expect(model.goalRows.map(\.name) == ["Checkout latency"] && model.runRows.map(\.name) == ["Nightly migrations dry run"])
+        #expect(model.goalRows.first?.loop?.last?.hasPrefix("Pick waits on you") == true)
+        #expect(model.runRows.first?.loop?.goal == "One thread per event")
+        #expect(model.loopCard?.canPick == true, "a pick that waits can be answered")
+        #expect(model.detail == nil, "the card stands in for the detail")
+
+        app.settings.loopsEnabled = false
+        #expect(!vm.automationsPageModel().loops, "turned off again, the page is Automations")
+    }
+
+    /// Pick sends the cycle's revision: a cycle that moved on since it was read is refused and read again
+    /// (the host's push names the loop and cycle that changed), and a pick on what was read again passes the fence.
+    @Test func pickCarriesTheCyclesRevision() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        var loop = goalLoop(app)
+        loop.enabled = true
+        let vm = try await app.start(with: ShepherdState(automations: [loop]))
+        app.settings.loopsEnabled = true
+        let key = AutomationKey(host: PageHost.localID, automation: loop.id)
+        let id = UUID()
+        try app.server.queue.sync { try app.server.loopStore.saveCycle(loop.id, picking(revision: 3, id: id)) }
+        try await eventuallyOnMain("the host's push to bring the cycle") { vm.loopRecords[key]?.latest?.revision == 3 }
+        let read = try #require(vm.loopRecords[key]?.latest)
+        #expect(vm.automationsPageModel().loopCard?.canPick == true)
+
+        // The host moves on (another client picked, or the cycle changed) before this pick lands.
+        try app.server.queue.sync { try app.server.loopStore.saveCycle(loop.id, picking(revision: 4, id: id)) }
+        let stale = await #expect(throws: AgentStartFailure.self) {
+            try await vm.pickLoopOption(key, cycle: read, optionID: "b", text: nil)
+        }
+        #expect(stale?.message.contains("moved on") == true)
+        try await eventuallyOnMain("the loop to be read again") { vm.loopRecords[key]?.latest?.revision == 4 }
+
+        let current = try #require(vm.loopRecords[key]?.latest)
+        do {
+            try await vm.pickLoopOption(key, cycle: current, optionID: "b", text: nil)
+        } catch {
+            // Until the cycle runtime is on the host, a pick that passes the fence is refused as unsupported.
+            #expect(!String(describing: error).contains("moved on"), "the current revision passes the fence")
+        }
     }
 }

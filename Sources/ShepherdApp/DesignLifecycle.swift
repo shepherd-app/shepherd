@@ -2,6 +2,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdUI
 
 // Deleting, duplicating and importing designs and design systems (DesignLifecycleStates) as
 // plain values: which items each menu holds, what each dialog and toast says. Pure, so the
@@ -96,7 +97,7 @@ struct DesignMenu: Hashable {
         }
         if building { return DesignMenu(sections: [[open], [delete]]) }
         var main = [open]
-        if let repo { main.append(DesignMenuItem(action: .resync, title: "Re-sync from \(repo)", symbol: "arrow.triangle.2.circlepath")) }
+        if let repo { main.append(DesignMenuItem(action: .resync, title: "Re-sync from \(repo)", symbol: SHGlyph.resync.symbolName)) }
         main.append(DesignMenuItem(action: .rename, title: "Rename…", symbol: "pencil"))
         main.append(DesignMenuItem(action: .duplicateSystem, title: "Duplicate", symbol: "plus.square.on.square"))
         return DesignMenu(sections: [main, [delete]])

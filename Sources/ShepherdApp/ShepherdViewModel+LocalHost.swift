@@ -63,7 +63,10 @@ extension ShepherdViewModel {
             self?.threadStores.store(for: agentID).reportActionNotice(message)
         }
         // The host's automation triggers and banners.
-        remoteHosts.onLocalAutomationsChanged = { [weak self] in self?.refreshAutomationTriggers() }
+        // A named loop's cycle reads just that loop again; anything else reads every automation's status and runs.
+        remoteHosts.onLocalAutomationsChanged = { [weak self] automationID, cycleID in
+            self?.localAutomationsChanged(automationID, cycleID: cycleID)
+        }
         remoteHosts.onLocalAutomationNotify = { [weak self] title, body in self?.postAutomationBanner(title: title, body: body) }
         // The sidebar's pull request badges: the host looks them up.
         remoteHosts.onLocalPullRequestLinks = { [weak self] links, notes in self?.applyPullRequestLinks(links, notes: notes) }

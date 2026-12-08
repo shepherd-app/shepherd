@@ -174,7 +174,7 @@ struct DesignSystemScreen: View {
                     Menu("More", systemImage: "ellipsis") {
                         if !summary.builtIn {
                             if summary.info.spaceID != nil, !summary.info.sources.isEmpty {
-                                Button("Re-sync", systemImage: "arrow.triangle.2.circlepath") { change(.resyncSystem(namespace: namespace)) }
+                                Button("Re-sync", systemImage: SHGlyph.resync.symbolName) { change(.resyncSystem(namespace: namespace)) }
                             }
                             Button("Rename…", systemImage: "pencil") {
                                 title = summary.info.title

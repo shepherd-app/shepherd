@@ -67,7 +67,7 @@ private struct SidebarDestinations: View {
                                                   automations: SidebarDerivation.automationsTrailing(
                                                     runs: vm.localAutomationRuns, statuses: vm.automationTriggerStatuses,
                                                     allPaused: vm.automationTriggersAllPaused),
-                                                  forge: vm.forgeStore.sidebar?.needsYou ?? 0)
+                                                  forge: vm.forgeStore.sidebar?.needsYou ?? 0, loops: vm.loopsEnabled)
         VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
             ForEach(rows) { row in
                 SHSidebarDestination(row.title, icon: row.icon, selected: row.selected, child: row.child, trailing: row.trailing) {
@@ -151,7 +151,7 @@ private struct SidebarItemView: View, Equatable {
         VStack(spacing: 0) {
             switch item {
             case .header(let section, let count, let collapsed):
-                SHSidebarSectionHeader(section.title, count: count, isExpanded: !collapsed,
+                SHSidebarSectionHeader(section.title(loops: vm.loopsEnabled), count: count, isExpanded: !collapsed,
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { vm.toggleActivitySection(section) },
                                        markAllSeen: section == .done ? { vm.markAllSidebarDoneSeen() } : nil,
@@ -213,16 +213,21 @@ struct SidebarAutomationRow: View {
         let key = automation.key
         let toggle = { vm.toggleRunGroup(SidebarLists.runGroupKey(key)) }
         SHSidebarAutomationRow(automation.name, word: automation.word, tone: automation.tone, unread: automation.unread,
-                               attention: automation.attention, selected: automation.selected, expanded: expanded, toggle: toggle)
+                               attention: automation.attention, selected: automation.selected && !automation.pick, expanded: expanded, toggle: toggle)
             .equatable()
             .help(automation.help)
-            .sidebarTapRow { vm.showAutomation(key) }
+            // A loop's waiting Pick in Needs you opens the pick.
+            .sidebarTapRow { if automation.pick { vm.openLoopPick(key) } else { vm.showAutomation(key) } }
             .accessibilityLabel(automation.accessibilityLabel)
             .accessibilityValue(expanded.map { $0 ? "runs shown" : "runs hidden" } ?? "")
             .accessibilityAddTraits(automation.selected ? .isSelected : [])
             .accessibilityAction(named: expanded == true ? "Hide runs" : "Show runs") { if expanded != nil { toggle() } }
             .contextMenu {
-                Button("Show in Automations", systemImage: SHGlyph.automation.symbolName) { vm.showAutomation(key) }
+                if vm.loopsEnabled {
+                    Button("Show in Loops", systemImage: SHGlyph.loops.symbolName) { vm.showAutomation(key) }
+                } else {
+                    Button("Show in Automations", systemImage: SHGlyph.automation.symbolName) { vm.showAutomation(key) }
+                }
                 if automation.project {
                     // A Project's automation changes only through its Project (a revisioned owner action).
                     if vm.projectsEnabled, key.host == PageHost.localID, let ref = vm.projectOwning(key.automation) {

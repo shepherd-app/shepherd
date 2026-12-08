@@ -112,7 +112,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// Why one of the background host on this Mac's agents waits, or nil once it starts again (`agentStartProblem`). Main queue.
     public var onAgentStartProblem: ((AgentID, NativeStartProblem?) -> Void)?
     /// The background host on this Mac's automations changed (`automationsChanged`). Main queue.
-    public var onAutomationsChanged: (() -> Void)?
+    /// It names the automation and cycle that changed when one did (a loop's cycle); nil reads everything again.
+    public var onAutomationsChanged: ((AutomationID?, UUID?) -> Void)?
     /// An automation's banner from the background host on this Mac (`automationNotify`). Main queue.
     public var onAutomationNotify: ((String, String) -> Void)?
     /// The background host on this Mac's threads' pull request links and kept-open notes (`pullRequestLinks`). Main queue.
@@ -217,7 +218,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case threadNotice(AgentID, String)
         case appsChanged([RemoteAppProcess])
         case agentStartProblem(AgentID, NativeStartProblem?)
-        case automationsChanged
+        case automationsChanged(AutomationID?, UUID?)
         case automationNotify(String, String)
         case pullRequestLinks([AgentID: ThreadPullRequest], [AgentID: String])
     }
@@ -1983,8 +1984,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             self.push(.appsChanged(processes), bytes: line.count)
         case .agentStartProblem(let agentID, let problem):
             self.push(.agentStartProblem(agentID, problem), bytes: line.count)
-        case .automationsChanged:
-            self.push(.automationsChanged, bytes: line.count)
+        case .automationsChanged(let automationID, let cycleID):
+            self.push(.automationsChanged(automationID, cycleID), bytes: line.count)
         case .automationNotify(let title, let body, _):
             self.push(.automationNotify(title, body), bytes: line.count)
         case .pullRequestLinks(let links, let notes):
@@ -2146,7 +2147,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 case .threadNotice(let agentID, let message): self.onThreadNotice?(agentID, message)
                 case .appsChanged(let processes): self.onAppsChanged?(processes)
                 case .agentStartProblem(let agentID, let problem): self.onAgentStartProblem?(agentID, problem)
-                case .automationsChanged: self.onAutomationsChanged?()
+                case .automationsChanged(let automationID, let cycleID): self.onAutomationsChanged?(automationID, cycleID)
                 case .automationNotify(let title, let body): self.onAutomationNotify?(title, body)
                 case .pullRequestLinks(let links, let notes): self.onPullRequestLinks?(links, notes)
                 }

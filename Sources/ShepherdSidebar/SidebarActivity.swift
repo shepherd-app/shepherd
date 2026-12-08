@@ -24,10 +24,18 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
         case .projects: "Projects"
         }
     }
+
+    /// The title with Settings ▸ Experiments ▸ Loops on: Automations are Loops.
+    public func title(loops: Bool) -> String {
+        loops && self == .automations ? "Loops" : title
+    }
 }
 
 /// The identity of a sent thread's row under its sender: the thread's row in Needs you has the same thread id.
 public struct SentRowID: Hashable { let row: SidebarRowID }
+
+/// The identity of a loop's waiting Pick in Needs you: the loop's own row in Loops has its key.
+public struct LoopPickRowID: Hashable { let key: AutomationKey }
 
 /// A flat, stable-id lazy list. Folding removes rows, never the section's count.
 public enum SidebarActivityItem: Identifiable, Equatable {
@@ -47,7 +55,8 @@ public enum SidebarActivityItem: Identifiable, Equatable {
         switch self {
         case .header(let section, _, _): AnyHashable("header.\(section.rawValue)")
         case .row(let row): row.fleetNested ? AnyHashable(SentRowID(row: row.id)) : AnyHashable(row.id)
-        case .automation(let automation, _): AnyHashable(automation.key)
+        // A loop's waiting Pick in Needs you is a second row for the same automation.
+        case .automation(let automation, _): automation.pick ? AnyHashable(LoopPickRowID(key: automation.key)) : AnyHashable(automation.key)
         case .project(let project): AnyHashable(project.ref)
         case .archivedProjects: AnyHashable("archivedProjects")
         case .forgePin(let pin): AnyHashable(pin.ref)
@@ -104,6 +113,10 @@ extension SidebarLists {
                 }
                 continue
             }
+            if section == .needsYou {
+                items += needsYouBlock(rows, collapsed: collapsed)
+                continue
+            }
             items += block(section, rows)
             // Projects follow Designs and sit above every thread group, whether or not there are any: the header and its
             // New project chip are the way to make the first one.
@@ -127,6 +140,19 @@ extension SidebarLists {
             if open { items += (runs[automation.key] ?? []).map(SidebarActivityItem.row) }
         }
         return items
+    }
+
+    /// Needs you: each loop's waiting Pick (as a row for its loop), then the threads waiting on you.
+    private func needsYouBlock(_ rows: [SidebarListRow], collapsed: Set<SidebarActivitySection>) -> [SidebarActivityItem] {
+        let picks = automationRows.filter(\.waitsOnPick).map { automation in
+            var pick = automation
+            pick.pick = true
+            return pick
+        }
+        guard !rows.isEmpty || !picks.isEmpty else { return [] }
+        let folded = collapsed.contains(.needsYou)
+        let header = SidebarActivityItem.header(.needsYou, count: picks.count + rows.count { !$0.fleetNested }, collapsed: folded)
+        return [header] + (folded ? [] : picks.map { .automation($0, expanded: nil) } + rows.map(SidebarActivityItem.row))
     }
 
     private func projectBlock(_ projects: [SidebarLogicalProject], collapsed: Set<SidebarActivitySection>, archivedShown: Bool?) -> [SidebarActivityItem] {
