@@ -107,8 +107,13 @@ def validated_filter(test_ids: list[str], filters: list[str]) -> str:
 def validated_lane(test_ids: list[str], lane: str, filters: list[str] | None = None) -> str:
     if lane not in FULL_LANES:
         raise ValueError(f"unknown full-test lane {lane!r}")
-    if not test_ids or len(set(test_ids)) != len(test_ids) or any("/" not in name for name in test_ids):
-        raise ValueError("native test inventory is empty, duplicated or malformed")
+    if not test_ids:
+        raise ValueError("native test inventory is empty")
+    if duplicates := sorted({name for name in test_ids if test_ids.count(name) > 1}):
+        raise ValueError(f"native test inventory has duplicate IDs: {duplicates}")
+    if unscoped := [name for name in test_ids if "/" not in name]:
+        # A free-function @Test lists without a "Suite/" prefix; wrap it in a @Suite type.
+        raise ValueError(f"native tests need a Suite/test ID (wrap free-function @Test in a @Suite): {unscoped}")
     counts = dict.fromkeys(FULL_LANES, 0)
     for test_id in test_ids:
         matches = [name for name, pattern in FULL_LANES.items() if re.search(pattern, test_id)]

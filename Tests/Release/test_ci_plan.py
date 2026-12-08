@@ -137,6 +137,9 @@ class FullLaneTests(unittest.TestCase):
                                 (ids[:-1], "other"), (ids, "typo")):
             with self.subTest(inventory=inventory, lane=lane), self.assertRaises(ValueError):
                 ci_plan.validated_lane(inventory, lane)
+        free = "ShepherdAppUnitTests.scrollValidationCounts()"
+        with self.assertRaisesRegex(ValueError, re.escape(free)):
+            ci_plan.validated_lane(ids + [free], "other")
         with patch.dict(ci_plan.FULL_LANES, {"other": ".*"}):
             with self.assertRaisesRegex(ValueError, "exactly one lane"):
                 ci_plan.validated_lane(ids, "other")
