@@ -11,7 +11,7 @@ breaking changes), one logical change per commit, with no AI or attribution line
 back through a PR, merged with `gh pr merge --squash`.
 Every push to `nightly` ships a Shepherd Nightly build. Nightly pushes build and publish without running tests, including the release
 test preflight. Signing, notarization and artifact verification still run. CI runs its fast tier on pull requests into `nightly`, everything on pull requests targeting `master`
-and on pushes to `master`; its daily run also tests `master` (docs/testing.md).
+and on pushes to `master`; its daily run tests `nightly`, the repository's default branch (docs/testing.md).
 
 ## Releases
 

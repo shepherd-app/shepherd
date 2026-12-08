@@ -192,8 +192,9 @@ struct DesignPreviewTests {
     /// Zoom never changes what a board draws: A, selected, drawn by its own live view at the
     /// canvas's fitted zoom (about 17%), at 100% and at 250%. A capture can't draw a live web view,
     /// so each render shows the snapshot the live view takes of itself once it has drawn at that
-    /// zoom; the pictures of A match. The pointer on A's first step asks the live view what is
-    /// there, and the ring it draws is the same element at the same rect at every zoom.
+    /// zoom; the pictures of A match (the zoomed-out one smaller, as wide as it is shown). The
+    /// pointer on A's first step asks the live view what is there, and the ring it draws is the
+    /// same element at the same rect at every zoom.
     @Test func designScreenZoomKeepsTheBoardsLayout() async throws {
         var drawn: [CGImage] = []
         var hovered: [DesignElementPick] = []
@@ -242,7 +243,10 @@ struct DesignPreviewTests {
         }
         for (index, percent) in [100, 250].enumerated() {
             let image = drawn[index + 1]
-            #expect(drawn[0].width == image.width && drawn[0].height == image.height)
+            // Zoomed out, A's snapshot is only as wide as it is shown (`BoardPictureTier`); nearer,
+            // it is the board at its own size. Same proportions, the same picture scaled.
+            #expect(drawn[0].width * image.height == image.width * drawn[0].height,
+                    "A at 17% is \(drawn[0].width)×\(drawn[0].height), at \(percent)% \(image.width)×\(image.height)")
             let difference = try #require(Self.meanDifference(drawn[0], image))
             #expect(difference < 2, "A drawn at 17% differs from A at \(percent)% by \(difference) per channel")
             #expect(hovered[index + 1] == hovered[0], "the element under the pointer at \(percent)%: \(hovered[index + 1].rect) vs \(hovered[0].rect)")

@@ -7,7 +7,7 @@ Tiers (docs/testing.md#ci):
   full    everything else (pull requests into `master`, `master` pushes, the daily run, the `full-ci`
           label): the fast tier plus the Swift integration suites and previews on four lanes and the
           Node tests that launch a real pi.
-  daily   the scheduled run: the full tier, with the previews' larger-text pass as well.
+  daily   the scheduled run (of `nightly`, the default branch): the full tier, with the previews' larger-text pass as well.
   canary  the upstream-pi behaviour tests; only when the engine pin or its patches change.
 
 Previews render light and dark at text scale 1 in the full tier; only the daily run adds text scale 1.3.
