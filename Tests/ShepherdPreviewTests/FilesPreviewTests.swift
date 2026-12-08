@@ -54,7 +54,7 @@ struct FilesPreviewTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let originalScale = ThemeStore.shared.textScale
         defer { ThemeStore.shared.textScale = originalScale }
-        for scale in [CGFloat(1), CGFloat(1.3)] {
+        for scale in Preview.textScales([1, 1.3]) {
             ThemeStore.shared.textScale = scale
             let suffix = scale == 1 ? "" : "-x1.3"
             try await Preview.render("files-open-split\(suffix)", size: CGSize(width: 820, height: 700),

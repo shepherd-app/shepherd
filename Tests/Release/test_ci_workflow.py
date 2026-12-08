@@ -99,7 +99,7 @@ class WorkflowShapeTests(unittest.TestCase):
         for event, base, labels, tier in (("pull_request", "nightly", [], "fast"),
                                           ("pull_request", "nightly", ["full-ci"], "full"),
                                           ("pull_request", "master", [], "full"),
-                                          ("push", "", [], "full"), ("schedule", "", [], "full")):
+                                          ("push", "", [], "full"), ("schedule", "", [], "daily")):
             expression = (tiers.replace("github.event_name", repr(event))
                           .replace("github.event.pull_request.base.ref", repr(base))
                           .replace("contains(github.event.pull_request.labels.*.name, 'full-ci')", repr("full-ci" in labels)))

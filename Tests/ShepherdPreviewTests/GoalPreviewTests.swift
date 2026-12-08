@@ -164,7 +164,8 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test(arguments: [SHGoalSize.desktop, .touch])
+    @Test(.enabled(if: Preview.largerText, "the larger-text pass: set SHEPHERD_PREVIEW_LARGER_TEXT=1"),
+          arguments: [SHGoalSize.desktop, .touch])
     func aLongConditionHasPaddingAndGrowsAtTextScaleOnePointFive(_ size: SHGoalSize) async throws {
         let goal = try #require(Self.runtime().goals.first)
         let saved = ThemeStore.shared.textScale

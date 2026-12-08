@@ -4,7 +4,8 @@ name: CI
 # the Python tests, the Node tests that do not launch pi, and the deterministic iOS checks. Everything
 # else (pull requests into `master`, pushes to `master`, the daily run, a `full-ci` label) runs the
 # full tier: the fast tier plus the Swift integration suites and previews on four hosted lanes and
-# the Node tests that launch a real pi. The pin-canary tier (pi's own upstream behaviour) runs only
+# the Node tests that launch a real pi. Previews render light and dark; only the daily run adds the
+# larger-text pass (text scale 1.3). The pin-canary tier (pi's own upstream behaviour) runs only
 # when the engine pin or its patches change, or on request.
 # Diagnostics report `UI diagnostics`, never `CI`. Other checks run on Ubuntu.
 #
@@ -61,6 +62,7 @@ jobs:
       canary: ${{ steps.plan.outputs.canary }}
       filters: ${{ steps.plan.outputs.filters }}
       lanes: ${{ steps.plan.outputs.lanes }}
+      previews: ${{ steps.plan.outputs.previews }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,7 +74,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DIAGNOSTICS: ${{ github.event.inputs.diagnostics }}
           CANARY: ${{ github.event.inputs.canary }}
-          TIER: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'nightly' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'fast' || 'full' }}
+          TIER: ${{ github.event_name == 'schedule' && 'daily' || github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'nightly' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'fast' || 'full' }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             # The merge checkout's first parent is the base.
@@ -196,10 +198,17 @@ jobs:
           CI: "true"
           SWIFT_FILTERS: ${{ needs.plan.outputs.filters }}
           SWIFT_LANE: ${{ matrix.lane }}
+          PREVIEWS: ${{ needs.plan.outputs.previews }}
           # Only the scheduled run and pushes add to the record; a pull request only reads it.
           RECORD_FLAKY: ${{ github.event_name == 'schedule' || github.event_name == 'push' }}
         run: |
           set -o pipefail
+          # Previews render only with a directory to write to; the larger-text pass is the daily run's.
+          if [ "$PREVIEWS" = light-dark ] || [ "$PREVIEWS" = larger-text ]; then
+            export SHEPHERD_PREVIEW_DIR="$RUNNER_TEMP/previews"
+            mkdir -p "$SHEPHERD_PREVIEW_DIR"
+          fi
+          if [ "$PREVIEWS" = larger-text ]; then export SHEPHERD_PREVIEW_LARGER_TEXT=1; fi
           swift test list --skip-build $SWIFTPM_FLAGS > "$RUNNER_TEMP/swift-tests.txt"
           printf 'Native test IDs listed (before filtering): %s\n' "$(wc -l < "$RUNNER_TEMP/swift-tests.txt")"
           if [ "$SWIFT_LANE" != selected ]; then

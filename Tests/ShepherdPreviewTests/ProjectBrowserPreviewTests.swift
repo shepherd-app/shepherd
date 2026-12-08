@@ -43,7 +43,7 @@ struct ProjectBrowserPreviewTests {
         if state == "unsupported" { vm.state.spaces.removeAll { $0.id == space.id } }
         let originalScale = ThemeStore.shared.textScale
         defer { ThemeStore.shared.textScale = originalScale }
-        for scale in [CGFloat(1), 1.3] {
+        for scale in Preview.textScales([1, 1.3]) {
             ThemeStore.shared.textScale = scale
             await vm.projectCookies.load(nil, force: true)
             let name = "project-browser-\(state)" + (scale == 1 ? "" : "-x1.3")

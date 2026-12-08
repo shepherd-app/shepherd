@@ -90,7 +90,7 @@ struct ThreadControlsPreviewTests {
         let store = ThemeStore.shared
         let original = store.textScale
         defer { store.textScale = original }
-        for scale in [CGFloat(1), 1.3] {
+        for scale in Preview.textScales([1, 1.3]) {
             store.textScale = scale
             try await Preview.render(scale == 1 ? surface : "\(surface)-x1.3", size: CGSize(width: 380, height: 460),
                                      untilGone: "Reading branches", showing: settled) {

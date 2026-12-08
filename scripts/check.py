@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build one Swift test target and run it without taking over the Mac.
 
-    scripts/check.py <TestTarget> [filter] [--build-only] [--verbose] [-- <testing-helper args>]
-    scripts/check.py --tier fast|slow [--build-only] [--verbose]
+    scripts/check.py <TestTarget> [filter] [--build-only] [--verbose] [--larger-text] [-- <testing-helper args>]
+    scripts/check.py --tier fast|slow [--build-only] [--verbose] [--larger-text]
 
 `swift test --filter` still builds every test target; this builds only <TestTarget> and its
 dependencies. Builds from every worktree take one lock, so a second agent waits instead of
@@ -15,6 +15,9 @@ The tiers are CI's (docs/testing.md#ci). `fast` is every `*UnitTests` target; `s
 `*IntegrationTests` and `*PreviewTests` target. `--tier` runs a tier's targets one after another and exits
 non-zero if any failed; it takes no filter. The Python tests (`Tests/Release`), the Node tests
 (`scripts/node_tests.py`) and the iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) are the rest of the fast tier.
+
+Previews (with `SHEPHERD_PREVIEW_DIR` set) render light and dark at text scale 1. `--larger-text` adds the
+larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only in the daily run.
 """
 
 import argparse
@@ -100,7 +103,10 @@ def main():
     parser.add_argument("filter", nargs="?", help="Swift Testing filter, e.g. PaneNodeTests")
     parser.add_argument("--build-only", action="store_true")
     parser.add_argument("--verbose", action="store_true", help="print every build and test line")
+    parser.add_argument("--larger-text", action="store_true", help="previews also render at text scale 1.3")
     args, extra = parser.parse_known_args()
+    if args.larger_text:
+        os.environ["SHEPHERD_PREVIEW_LARGER_TEXT"] = "1"
     extra = [arg for arg in extra if arg != "--"]
     if args.tier:
         if args.target or args.filter or extra:

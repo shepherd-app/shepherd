@@ -16,7 +16,7 @@ affected suite or test, or a target for broader coverage.
 | --- | --- | --- |
 | Unit | `*UnitTests` | Pure logic: models, parsers, projections, presentation, keybindings. No `Process`, sockets, `SessionServer.start()`, `NSWindow`, git, timers, `Task.sleep` or polling. Well under 50 ms each. |
 | Integration | `ShepherdSessionsIntegrationTests`, `ShepherdAppIntegrationTests`, `DesignSurfaceKitIntegrationTests` | A real `SessionServer`, the stub pi, git, off-screen windows, web views. |
-| Previews | `ShepherdPreviewTests` | Off-screen renders of every surface, light and dark, as PNGs. Skipped unless `SHEPHERD_PREVIEW_DIR` is set. |
+| Previews | `ShepherdPreviewTests` | Off-screen renders of every surface, light and dark, as PNGs. Skipped unless `SHEPHERD_PREVIEW_DIR` is set. The larger-text pass (text scale 1.3) renders only with `SHEPHERD_PREVIEW_LARGER_TEXT=1` (`check.py --larger-text`, and CI's daily run). |
 | Extensions | `Tests/Extensions/*.test.mjs` | The bundled pi extensions. The tier is in the file name: `*.test.mjs` is fast (loads the extensions in the test's own process against stand-ins, needs the pi package in `PI_PACKAGE_DIR`), `*.pi.test.mjs` is slow (launches a real pi, or the real engine, against a fake provider), `*.canary.test.mjs` is the pin canary. |
 | Release | `Tests/Release` (Python `unittest`) | `scripts/release.py`, `pi_engine.py`, `ci_plan.py`, `ci_flaky.py`, packaging checks and the doc-link guard. |
 
@@ -45,6 +45,7 @@ not a checklist; replace the suite, test or file with the one relevant to the ch
 scripts/check.py ShepherdCoreUnitTests PaneNodeTests
 scripts/check.py --tier fast        # every *UnitTests target; --tier slow for the integration targets and previews
 SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews SHEPHERD_PREVIEW_ONLY=threadActivityIdle scripts/check.py ShepherdPreviewTests ThreadPreviewTests
+SHEPHERD_PREVIEW_DIR=/tmp/shepherd-previews scripts/check.py ShepherdPreviewTests LogicalProjectPreviewTests --larger-text   # also text scale 1.3
 python3 scripts/pi_engine.py stage   # for Node; check.py stages it itself before an integration or preview target
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" NODE="$PWD/.build/pi-engine/Helpers/node" python3 scripts/node_tests.py fast   # or pi, canary, all
 PI_PACKAGE_DIR="$PWD/.build/pi-engine/Resources/pi-engine" .build/pi-engine/Helpers/node --test Tests/Extensions/instructions.test.mjs
@@ -153,7 +154,8 @@ Previews: each domain has a suite in `Tests/ShepherdPreviewTests` (`ThreadPrevie
 `DesignPreviewTests`, `PreviewTests` for the rest). A suite's render-only surfaces are one parameterized
 `everySurfaceRenders` test; `SHEPHERD_PREVIEW_ONLY=<words>` renders only the surfaces whose test name has one of
 them. `Preview.render` draws light and dark;
-`Preview.renderMatrix` adds text scale 1.3. `PreviewWorkspace` serves its workspace as a host and
+`Preview.renderMatrix` adds text scale 1.3 in the larger-text pass only (`Preview.largerText`; loop over
+`Preview.textScales` when a test sets the scale itself). `PreviewWorkspace` serves its workspace as a host and
 draws the view model as its client; the `localHost*` previews assert what the host holds (threads, notices,
 Projects) is what the app shows. Drive a preview from the real producer (a store, an
 extension's output, a formatter), not strings copied from a design.
@@ -244,7 +246,8 @@ on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unl
 - **full** for everything else, and for a `nightly` pull request labelled `full-ci`: the fast tier plus every
   Swift integration suite and preview on four hosted lanes, each on its own macOS runner, and the Node tests that
   launch a real pi. The pixel-scanning suites in `ci_plan.DEEP` run here, and alone on the manual UI
-  diagnostics dispatch.
+  diagnostics dispatch. Previews render light and dark at text scale 1.
+- **daily** for the scheduled run: the full tier, with the previews' larger-text pass (text scale 1.3) as well.
 - **pin canary** when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or when a manual
   dispatch asks for it: the `*.canary.test.mjs` files against the pinned pi.
 

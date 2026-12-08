@@ -59,6 +59,15 @@ class PlanTests(unittest.TestCase):
         self.assertEqual((result["tier"], result["filters"], result["lanes"]),
                          ("full", [], ["thread", "features", "app", "other"]))
 
+    def test_previews_render_light_and_dark_in_the_full_tier_and_only_the_daily_run_adds_larger_text(self):
+        change = ["Sources/ShepherdApp/Thread/ThreadView.swift"]
+        self.assertEqual(plan(change, "--tier", "fast")["previews"], "none")
+        self.assertEqual(plan(change)["previews"], "light-dark")
+        daily = plan(change, "--tier", "daily")
+        self.assertEqual((daily["tier"], daily["previews"], daily["lanes"]), ("full", "larger-text", ["thread", "features", "app", "other"]))
+        self.assertEqual(plan(change, "--ui-diagnostics")["previews"], "none")
+        self.assertEqual(plan(["docs/testing.md"], "--tier", "daily")["previews"], "none")
+
     def test_a_change_no_swift_reads_runs_no_swift_in_either_tier(self):
         for options in ([], ["--tier", "fast"]):
             result = plan(["docs/testing.md", "Tests/Release/test_ci_plan.py"], *options)
