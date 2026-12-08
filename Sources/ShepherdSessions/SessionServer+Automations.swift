@@ -14,14 +14,17 @@ public struct AutomationHosting {
         public var serviceTier: ServiceTier
         public var worktreeFetchBeforeCreate: Bool
         public var projectsEnabled: Bool
+        /// Settings ▸ Experiments ▸ Loops: a loop definition is saved only while it is on.
+        public var loopsEnabled: Bool
 
         public init(model: String?, thinking: ThinkingLevel, serviceTier: ServiceTier,
-                    worktreeFetchBeforeCreate: Bool, projectsEnabled: Bool) {
+                    worktreeFetchBeforeCreate: Bool, projectsEnabled: Bool, loopsEnabled: Bool = false) {
             self.model = model
             self.thinking = thinking
             self.serviceTier = serviceTier
             self.worktreeFetchBeforeCreate = worktreeFetchBeforeCreate
             self.projectsEnabled = projectsEnabled
+            self.loopsEnabled = loopsEnabled
         }
     }
 
@@ -203,6 +206,17 @@ extension SessionServer {
             }
             if let target, state.automations.contains(where: { $0.id == target && $0.projectID != nil }) {
                 return .failed(code: "project_scope", message: "Use the Project's revision-checked automation controls.")
+            }
+            // A new or changed loop definition needs the Loops experiment; an edit that carries the
+            // saved one unchanged (or none) doesn't.
+            let loop: LoopSpec? = switch request {
+            case .create(let automation, _): automation.loop
+            case .update(let id, _, _, _, _, let settings):
+                settings?.loop == state.automations.first(where: { $0.id == id })?.loop ? nil : settings?.loop
+            default: nil
+            }
+            if loop != nil, automationHosting?.defaults().loopsEnabled != true {
+                return .failed(code: RemoteAutomationRequest.loopsOffCode, message: "Goal loops are off in Settings ▸ Experiments ▸ Loops.")
             }
             switch request {
             case .create(let automation, let start):
