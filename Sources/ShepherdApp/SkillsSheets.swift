@@ -230,8 +230,18 @@ struct SkillsDirectorySheet: View {
             case .installed:
                 Text("Installed").skillsWord(sh.done)
             case .update:
-                Button("Update") { Task { await model.update(skill.slug, in: vm.skillsHosts) } }
-                    .buttonStyle(.sh(.primary))
+                // The installed skill this entry is, which may be named apart from its slug.
+                Button("Update") {
+                    guard let row = model.row(for: skill, in: hosts) else { return }
+                    Task { await model.update(row.name, in: vm.skillsHosts) }
+                }
+                .buttonStyle(.sh(.primary))
+            case .nameTaken:
+                if let taken = model.row(skill.slug, in: hosts) {
+                    Text(SkillsPresentation.nameTaken(taken.skill))
+                        .font(.shSans(AppLayout.skillsSheetTextSize)).foregroundStyle(sh.textSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             case .install:
                 Button("Install") { install(skill) }
                     .buttonStyle(.sh(.primary))
@@ -257,7 +267,7 @@ struct SkillsDirectorySheet: View {
                     Button { selected = other.id } label: {
                         HStack(spacing: SH.Space.xs) {
                             Text(other.name)
-                            if model.row(other.slug, in: hosts) != nil {
+                            if model.row(for: other, in: hosts) != nil {
                                 Text("✓").foregroundStyle(Color.sh.done)
                             }
                         }
@@ -413,6 +423,8 @@ private struct SkillResultRow: View, Equatable {
             Text("Installed").font(.shSans(AppLayout.skillsNoteSize)).foregroundStyle(sh.textTertiary)
         case .update:
             Text("Update").skillsWord(sh.lanternText, size: AppLayout.skillsNoteSize)
+        case .nameTaken:
+            Text("Name taken").font(.shSans(AppLayout.skillsNoteSize)).foregroundStyle(sh.textTertiary)
         }
     }
 }

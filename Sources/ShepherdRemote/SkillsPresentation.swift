@@ -188,6 +188,13 @@ public enum SkillsPresentation {
         "\(skill.source) · \(DirectoryPresentation.meta(skill))"
     }
 
+    /// Why a skill on skills.sh can't be installed beside the one already using its name: "pdf from
+    /// acme/skills is installed. Remove it to install this one."
+    public static func nameTaken(_ installed: InstalledSkill) -> String {
+        let which = installed.source.map { "\(installed.name) from \($0.repo)" } ?? "Local \(installed.name)"
+        return "\(which) is installed. Remove it to install this one."
+    }
+
     /// An install's headline: "Installing", "Installed", or why it failed.
     public static func installLine(_ install: SkillInstall) -> String {
         switch install.state {

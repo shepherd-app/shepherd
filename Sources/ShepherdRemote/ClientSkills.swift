@@ -146,19 +146,23 @@ public struct SkillInstall: Equatable, Sendable {
 }
 
 /// Where a skill on skills.sh stands: Install, installing, installed, or installed with a newer
-/// commit waiting.
+/// commit waiting; or its name is taken by a skill from somewhere else, which installing it would
+/// replace (a host keeps one skill per name).
 public enum SkillResultState: Equatable, Sendable {
     case install
     case installing
     case installed
     case update
+    case nameTaken
 
     @MainActor
     public init(_ skill: DirectorySkill, model: ClientSkills, hosts: [SkillsHost]) {
         if let install = model.installs[skill.id], install.isRunning {
             self = .installing
-        } else if let row = model.row(skill.slug, in: hosts) {
+        } else if let row = model.row(for: skill, in: hosts) {
             self = row.hasUpdate ? .update : .installed
+        } else if model.row(skill.slug, in: hosts) != nil {
+            self = .nameTaken
         } else {
             self = .install
         }
@@ -291,6 +295,20 @@ public final class ClientSkills {
 
     public func row(_ name: String, in hosts: [SkillsHost]) -> SkillRow? {
         rows(in: hosts).first { $0.name == name }
+    }
+
+    /// The installed skill a skills.sh entry is: one from the same repository whose name or folder
+    /// is the entry's slug (the name first), as an install from skills.sh picks it. A skill of the
+    /// same name from another repository, or a Local one, isn't it.
+    public func row(for skill: DirectorySkill, in hosts: [SkillsHost]) -> SkillRow? {
+        let fromRepo = rows(in: hosts).filter { $0.skill.source.map { Self.sameRepo($0.repo, skill.source) } ?? false }
+        return fromRepo.first { $0.name == skill.slug }
+            ?? fromRepo.first { $0.skill.source?.path.split(separator: "/").last.map(String.init) == skill.slug }
+    }
+
+    /// GitHub's owner/repo names ignore case.
+    private static func sameRepo(_ a: String, _ b: String) -> Bool {
+        a.caseInsensitiveCompare(b) == .orderedSame
     }
 
     /// Why the edited host can't change its skills' records (the file that says where each came from), when it can't.
@@ -475,6 +493,11 @@ public final class ClientSkills {
             guard let match = found.skills.first(where: { $0.name == skill })
                 ?? found.skills.first(where: { $0.path.split(separator: "/").last.map(String.init) == skill }) else {
                 throw RemoteHostClientError.rejected(code: "no_such_skill", message: "\(source) has no skill named \(skill).")
+            }
+            // A host keeps one skill per name and an install replaces it: never put this one over a
+            // skill of the same name from somewhere else.
+            if let taken = row(match.name, in: hosts), !(taken.skill.source.map { Self.sameRepo($0.repo, found.repo) } ?? false) {
+                throw RemoteHostClientError.rejected(code: "conflict", message: SkillsPresentation.nameTaken(taken.skill))
             }
             await install(key, repo: found.repo, paths: [match.path], commit: found.commit, invocation: invocation, in: hosts)
         } catch {

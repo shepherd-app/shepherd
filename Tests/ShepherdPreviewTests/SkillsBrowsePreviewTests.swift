@@ -28,6 +28,27 @@ struct SkillsBrowsePreviewTests {
         }
     }
 
+    /// Browse skills.sh with the first result's name taken by a Local skill: its row and its
+    /// detail say so, and neither offers Install.
+    @Test func nameTaken() async throws {
+        let workspace = try PreviewWorkspace()
+        defer { workspace.stop() }
+        let name = "wizard-of-multi-step-onboarding-flows"
+        try workspace.server.skills.installFiles(name: name, files: [SkillFile(path: "SKILL.md", contents: Data("---\nname: \(name)\ndescription: x\n---\n".utf8))],
+                                                 invocation: .automatic)
+        try await workspace.seed(ShepherdState())
+        let vm = workspace.vm
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [FixtureDirectory.self]
+        let directory = SkillsDirectory(base: URL(string: "https://fixtures.test")!, session: URLSession(configuration: config))
+        let size = CGSize(width: AppLayout.skillsSheetWidth, height: AppLayout.skillsSheetHeight)
+        try await Preview.render("skills-browse-name-taken", size: size, ready: { vm.skills.row(name, in: vm.skillsHosts) != nil },
+                                 untilGone: "Loading skills.sh", showing: "Name taken") {
+            SkillsDirectorySheet(vm: vm, model: vm.skills, directory: directory, openRepo: { _ in }, close: {})
+                .frame(width: size.width, height: size.height)
+        }
+    }
+
     /// Browse skills.sh with the directory out of reach (SettingsSkillsBrowseOffline).
     @Test func offline() async throws {
         let workspace = try PreviewWorkspace()
