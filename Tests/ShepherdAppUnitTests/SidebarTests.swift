@@ -319,12 +319,12 @@ struct SidebarNeedsYouTests {
 struct SidebarDestinationTests {
     @Test func theBoardsDrawNewThreadAndAutomationsAndDesignsWhileTheToolIsOn() {
         let off = SidebarDerivation.destinations(shown: nil, newThreadChord: "⌘N")
-        #expect(off.map(\.title) == ["New thread", "Automations", "Issues & PRs"])
+        #expect(off.map(\.title) == ["New thread", "Loops", "Issues & PRs"])
         #expect(off[0].trailing == .keycaps("⌘N"))
         #expect(off[0].icon == .newThread)
         #expect(off.allSatisfy { !$0.selected })
         let on = SidebarDerivation.destinations(shown: .designs, newThreadChord: "⇧⌘N", designs: true)
-        #expect(on.map(\.title) == ["New thread", "Designs", "Automations", "Issues & PRs"])
+        #expect(on.map(\.title) == ["New thread", "Designs", "Loops", "Issues & PRs"])
         #expect(on.map(\.selected) == [false, true, false, false])
         #expect(on[0].trailing == .keycaps("⇧⌘N"))
     }

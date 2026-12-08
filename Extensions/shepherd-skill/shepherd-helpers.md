@@ -59,12 +59,17 @@ input, allow, ask or deny a tool, or stop a turn. `hook_propose` tests a sample 
 then asks the user whether to save it for this space or this Mac. Not available to automations, project workers or
 design agents.
 
-## Automations
+## Loops
 
-Saved watch tasks and scheduled or GitHub-triggered runs, on the Automations page: `automation_create`, `automation_list`,
-`automation_update`, `automation_delete`, `automation_start`, `automation_stop`. Create one only when the user asks to
-watch, monitor or be told about something; the `shepherd-automation` skill has the details. Schedules run at least five
-minutes apart and keep firing while the host runs, with the app closed too.
+The Loops page (what Automations were). A Run loop is a saved watch task or a scheduled or GitHub-triggered run; a Goal
+loop works toward a measurable goal in cycles (Suggest, Solutions, the user's pick, Build, Reflect), each step its own
+thread. `loop_list`, `loop_read`, `loop_create`, `loop_update`, `loop_pause` manage them, and a loop's step thread gets
+its own reporting tool. The `automation_*` tools are the same calls under their old names. Create one only when the user
+asks to watch, monitor, be told about something, or keep working toward a goal; the `shepherd-automation` skill has the
+details. A Goal loop's steps run on This Mac, a named Mac, or Auto (the Fleet's least busy Mac that runs loop steps); a
+Mac on an older Shepherd is never sent one. Schedules run at least five minutes apart and keep firing while the host
+runs, with the app closed too. Outside Shepherd, `shepherd-cli loop list|context <loop>|signal <loop> <file|->` reads a
+loop (the same text as `loop_read`) or drops a signal in a goal loop's inbox.
 
 ## Anything that runs without a person watching
 

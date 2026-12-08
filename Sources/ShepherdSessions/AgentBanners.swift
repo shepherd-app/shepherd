@@ -92,7 +92,7 @@ public struct AgentBanner: Equatable, Sendable {
     /// Continue's immutable checkpoint, captured when this banner was posted.
     public var recovery: NativeThreadRequest? = nil
     /// The loop a loop's banner is about, and what about it: a click opens the loop, a Pick its
-    /// pick sheet (Settings ▸ Experiments ▸ Loops).
+    /// pick sheet.
     public var loop: AutomationID? = nil
     public var loopKind: AutomationNotifyKind? = nil
 

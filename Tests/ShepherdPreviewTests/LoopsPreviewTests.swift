@@ -11,7 +11,7 @@ import Testing
 @testable import ShepherdSessions
 @testable import ShepherdSidebar
 
-/// Loops on the Mac (Settings ▸ Experiments ▸ Loops; the LoopsList, LoopCycle, LoopPick,
+/// Loops on the Mac (the LoopsList, LoopCycle, LoopPick,
 /// LoopJournal and LoopEditor boards), drawn from a host's real loop files: the fixture writes
 /// cycles, readings and a journal through the host's `LoopStore`, and the view model reads them
 /// over `loops.v1` as the app does.
@@ -61,10 +61,9 @@ extension PreviewTests {
         let automations = [latency, security, ci, bugs, nightly, merge, stale]
         try await workspace.seed(ShepherdState(spaces: [space], automations: automations))
 
-        // The store is the server queue's; Loops stays off while it is written, so each change's push reads nothing.
+        // The store is the server queue's; the app reads every loop once it is written.
         try workspace.server.queue.sync { try seedLoops(workspace.server.loopStore, latency: latency, security: security, ci: ci, bugs: bugs) }
         workspace.server.loopStore.flush()
-        workspace.settings.loopsEnabled = true
         let vm = workspace.vm
         await vm.loadLoops()
         #expect(vm.loopRecords[AutomationKey(host: PageHost.localID, automation: latency.id)]?.latest?.phase == .picking,

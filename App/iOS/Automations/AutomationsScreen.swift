@@ -18,15 +18,12 @@ struct AutomationsScreen: View {
     var body: some View {
         let store = AutomationsStore.of(hosts)
         let model = store.model
-        let loops = store.loopsShown
         Group {
             if model.rows.isEmpty {
-                SHEmptyState(Text(loops ? "No loops" : "No automations"),
-                             message: loops
-                                ? "A loop starts a thread on its triggers, or works toward a goal in cycles: suggest, pick, build, reflect. Make one here, or ask an agent on the Mac to."
-                                : "An automation is a saved prompt a host runs as a new thread. Save one here, or ask an agent on the Mac to.") {
+                SHEmptyState(Text("No loops"),
+                             message: "A loop starts a thread on its triggers, or works toward a goal in cycles: suggest, pick, build, reflect. Make one here, or ask an agent on the Mac to.") {
                     if !store.editableHosts.isEmpty {
-                        Button(loops ? "New loop" : "New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
+                        Button("New loop", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
                             .buttonStyle(.settingsPill(.dark))
                     }
                 }
@@ -40,7 +37,7 @@ struct AutomationsScreen: View {
         }
         .background(Color.sh.bgWindow)
         .task { await store.watch() }
-        .navigationTitle(loops ? "Loops" : "Automations")
+        .navigationTitle("Loops")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
     }
@@ -55,12 +52,8 @@ private struct AutomationsPhoneList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-                SettingsHeading(store.loopsShown ? "Loops" : "Automations")
-                if store.loopsShown {
-                    LoopsList(store: store, model: model, chosen: nil) { key in AutomationsHooks.open(key, navigator: navigator) }
-                } else {
-                    AutomationsList(store: store, model: model, chosen: nil) { key in AutomationsHooks.open(key, navigator: navigator) }
-                }
+                SettingsHeading("Loops")
+                LoopsList(store: store, model: model, chosen: nil) { key in AutomationsHooks.open(key, navigator: navigator) }
             }
             .padding(.horizontal, MobileLayout.gutter)
             .padding(.bottom, MobileLayout.sectionSpacing)
@@ -83,7 +76,7 @@ private struct AutomationsPhoneBar: ViewModifier {
             }
             if !store.editableHosts.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button(store.loopsShown ? "New loop" : "New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
+                    Button("New loop", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glassProminent)
                         .tint(Color.sh.primary)
@@ -111,71 +104,6 @@ struct AutomationsMenu: View {
     }
 }
 
-/// The list: a failure's banner, Running now and All (each its own list on iPad), and why a host's
-/// automations are read-only.
-private struct AutomationsList: View {
-    let store: AutomationsStore
-    let model: AutomationsModel
-    /// The row the iPad shows beside the list.
-    let chosen: AutomationKey?
-    let open: (AutomationKey) -> Void
-
-    var body: some View {
-        let pad = chosen != nil
-        LazyVStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-            if let failure = store.failure {
-                SHBanner(.failed, title: failure.message) {
-                    Button("OK") { store.failure = nil }.buttonStyle(.settingsPill)
-                }
-            }
-            if !model.live.isEmpty {
-                VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                    SettingsCaption("Running now", tone: pad ? .quiet : .loud, count: model.live.count)
-                    if pad {
-                        LazyVStack(spacing: SH.Space.xxs) {
-                            ForEach(model.live) { row in
-                                AutomationLiveRow(row: row, selected: row.key == chosen, chevron: false) { open(row.key) }
-                                    .equatable()
-                                    .clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
-                            }
-                        }
-                    } else {
-                        SettingsLazyCard(model.live) { row in
-                            AutomationLiveRow(row: row, selected: false, chevron: true) { open(row.key) }.equatable()
-                        }
-                    }
-                }
-            }
-            if !model.quiet.isEmpty {
-                VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                    SettingsCaption("All", tone: pad ? .quiet : .loud, count: model.rows.count)
-                    if pad {
-                        LazyVStack(spacing: SH.Space.xxs) {
-                            ForEach(model.quiet) { row in allRow(row, selected: row.key == chosen)
-                                .clipShape(RoundedRectangle(cornerRadius: SH.Radius.l))
-                            }
-                        }
-                    } else {
-                        SettingsLazyCard(model.quiet) { row in allRow(row, selected: false) }
-                    }
-                }
-            }
-            if !store.pauseAllHosts.isEmpty {
-                SettingsFootnote("Pause all triggers on a host from ···. Schedules and GitHub start no runs while it’s on.")
-            }
-            ForEach(store.readOnlyNotes, id: \.self) { note in
-                SettingsFootnote(note)
-            }
-        }
-    }
-
-    private func allRow(_ row: AutomationListRow, selected: Bool) -> some View {
-        AutomationAllRow(row: row, isOn: store.isOn(row), busy: store.busy.contains(row.key), selected: selected,
-                         toggle: { store.setEnabled(row.key, $0) }, open: { open(row.key) })
-            .equatable()
-    }
-}
-
 /// iPad: the list beside the chosen automation's detail, each under its own bar (iPadAutomations).
 private struct AutomationsSplit: View {
     let store: AutomationsStore
@@ -184,27 +112,19 @@ private struct AutomationsSplit: View {
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
-        let loops = store.loopsShown
         PadListDetail(listWidth: MobileLayout.automationsListWidth) {
             VStack(spacing: 0) {
-                PadColumnBar(title: loops ? "Loops" : "Automations", subtitle: loops ? Self.loopsSubtitle(store, model: model)
-                             : "\(model.live.count) running · \(model.rows.count) in all") {
+                PadColumnBar(title: "Loops", subtitle: Self.loopsSubtitle(store, model: model)) {
                     HStack(spacing: SH.Space.m) {
                         if !store.pauseAllHosts.isEmpty { AutomationsMenu(store: store).buttonStyle(.glass) }
                         if !store.editableHosts.isEmpty {
-                            PadBarPrimary(title: loops ? "New loop" : "New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
+                            PadBarPrimary(title: "New loop", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
                         }
                     }
                 }
                 ScrollView {
-                    Group {
-                        if loops {
-                            LoopsList(store: store, model: model, chosen: current) { store.chosen = $0 }
-                        } else {
-                            AutomationsList(store: store, model: model, chosen: current) { store.chosen = $0 }
-                        }
-                    }
-                    .padding(SH.Space.m)
+                    LoopsList(store: store, model: model, chosen: current) { store.chosen = $0 }
+                        .padding(SH.Space.m)
                 }
                 .refreshable { await store.refresh() }
             }
@@ -218,12 +138,9 @@ private struct AutomationsSplit: View {
             // Too narrow for both (iPhone Duo): the phone's list, each row pushing its detail.
             ScrollView {
                 VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-                    SettingsHeading(loops ? "Loops" : "Automations")
-                    let push = { (key: AutomationKey) in navigator.open(.automations(.detail(host: key.host, automation: key.automation))) }
-                    if loops {
-                        LoopsList(store: store, model: model, chosen: nil, open: push)
-                    } else {
-                        AutomationsList(store: store, model: model, chosen: nil, open: push)
+                    SettingsHeading("Loops")
+                    LoopsList(store: store, model: model, chosen: nil) { key in
+                        navigator.open(.automations(.detail(host: key.host, automation: key.automation)))
                     }
                 }
                 .padding(.horizontal, MobileLayout.gutter)

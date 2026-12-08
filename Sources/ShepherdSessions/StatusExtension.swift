@@ -134,7 +134,6 @@ public enum StatusExtension {
         visionExtensionPath: String? = nil,
         visionModel: String = "",
         isAutomation: Bool = false,
-        loops: Bool = false,
         loopStep: String? = nil,
         instructions: (extensionPath: String, directory: String)? = nil,
         suggestFiles: [String] = [],
@@ -215,9 +214,7 @@ public enum StatusExtension {
             if !visionModel.isEmpty { env["SHEPHERD_VISION_MODELS"] = visionModel }
         }
         if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
-        // Settings ▸ Experiments ▸ Loops: the loop_* tools. A loop's step thread gets its own step's tools
-        // (`<automation>:<cycle>:<step>`), which only that step may use.
-        if loops { env["SHEPHERD_LOOPS"] = "1" }
+        // A loop's step thread gets its own step's tools (`<automation>:<cycle>:<step>`), which only that step may use.
         if let loopStep { env["SHEPHERD_LOOP_STEP"] = loopStep }
         if askExtensionPath != nil { env[AskExtension.environmentKey] = "1" }
         // A design's agent: its design tools, and the skill they hand pi.

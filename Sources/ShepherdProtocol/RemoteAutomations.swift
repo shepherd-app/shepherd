@@ -248,7 +248,8 @@ extension RemoteAutomationRequest {
     /// The error `.runs` answers with while the host can't read its run history file. Its message
     /// names the file and the fix; a client shows it where the runs would be.
     public static let runHistoryDamagedCode = "run_history_damaged"
-    /// Saving a loop definition while Settings ▸ Experiments ▸ Loops is off on the host.
+    /// Legacy: a host of the Loops experiment's releases refused a loop definition while it was off.
+    /// Hosts no longer send it.
     public static let loopsOffCode = "loops_off"
     /// A cycle control named a revision the cycle has moved past: read the cycle again.
     public static let staleRevisionCode = "stale_revision"

@@ -567,10 +567,10 @@ struct DesignToolTests {
 
     @Test func theDesignsDestinationSitsBetweenNewThreadAndAutomationsWhileTheToolIsOn() {
         let off = SidebarDerivation.destinations(shown: nil, newThreadChord: "⌘N")
-        #expect(off.map(\.title) == ["New thread", "Automations", "Issues & PRs"])
+        #expect(off.map(\.title) == ["New thread", "Loops", "Issues & PRs"])
         for shown in [MainDestination.designs, .newDesign] {
             let on = SidebarDerivation.destinations(shown: shown, newThreadChord: "⌘N", designs: true)
-            #expect(on.map(\.title) == ["New thread", "Designs", "Automations", "Issues & PRs"])
+            #expect(on.map(\.title) == ["New thread", "Designs", "Loops", "Issues & PRs"])
             #expect(on[1].icon == .symbol("pencil.tip"))
             #expect(on.map(\.selected) == [false, true, false, false])
         }

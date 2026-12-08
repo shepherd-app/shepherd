@@ -35,6 +35,9 @@ public enum FleetPlacement {
         /// A Mac on a Shepherd that doesn't hold the fleet's designs (`fleet.designs.v2`): a thread that starts with pieces of them isn't
         /// placed there. The sender sets it from the link; no report carries it.
         case sharedDesigns
+        /// A Mac on a Shepherd that can't run a Goal loop's step for another Mac (`fleet.dispatch.loop.v1`): a loop step isn't placed there.
+        /// The sender sets it from the link; no report carries it.
+        case loopSteps
 
         /// What a person or a thread is told it lacks.
         public var name: String {
@@ -44,6 +47,7 @@ public enum FleetPlacement {
             case .mcpCommand(let command): command
             case .provider(let id): "\(id) models"
             case .sharedDesigns: "a Shepherd that shares designs"
+            case .loopSteps: "a Shepherd that runs loop steps"
             }
         }
     }
@@ -91,7 +95,7 @@ public enum FleetPlacement {
                 case .git: true
                 case .xcode: needsXcode
                 case .provider(let id): id == provider
-                case .sharedDesigns: true
+                case .sharedDesigns, .loopSteps: true
                 case .mcpCommand: false
                 }
             }.map(\.name)

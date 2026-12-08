@@ -158,9 +158,6 @@ struct ExperimentsSettings: View {
                 SettingsRow(title: "Projects", subtitle: "One conversation that runs many threads") {
                     SettingsSwitch(label: "Projects", isOn: $bindable.projectsEnabled)
                 }
-                SettingsRow(title: "Loops", subtitle: "Automations become loops that work toward a goal: suggest, pick, build, reflect") {
-                    SettingsSwitch(label: "Loops", isOn: $bindable.loopsEnabled)
-                }
                 SettingsRow(title: "Computer use", subtitle: "Threads can click and type in your apps") {
                     SettingsSwitch(label: "Computer use", isOn: $bindable.computerUseEnabled)
                 }

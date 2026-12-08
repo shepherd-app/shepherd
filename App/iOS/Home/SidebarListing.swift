@@ -22,7 +22,7 @@ extension SidebarThreads {
         var unreadRuns: Set<FleetRef>
         var unreadRunCounts: [AutomationKey: Int]
         var triggerStatuses: [AutomationKey: AutomationTriggerStatus]
-        /// Each Goal loop's newest cycle (Settings ▸ Experiments ▸ Loops on its host): its step word, a waiting Pick.
+        /// Each Goal loop's newest cycle: its step word, a waiting Pick.
         var loopCycles: [AutomationKey: LoopCycle] = [:]
     }
 

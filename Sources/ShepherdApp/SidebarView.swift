@@ -67,7 +67,7 @@ private struct SidebarDestinations: View {
                                                   automations: SidebarDerivation.automationsTrailing(
                                                     runs: vm.localAutomationRuns, statuses: vm.automationTriggerStatuses,
                                                     allPaused: vm.automationTriggersAllPaused),
-                                                  forge: vm.forgeStore.sidebar?.needsYou ?? 0, loops: vm.loopsEnabled)
+                                                  forge: vm.forgeStore.sidebar?.needsYou ?? 0)
         VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
             ForEach(rows) { row in
                 SHSidebarDestination(row.title, icon: row.icon, selected: row.selected, child: row.child, trailing: row.trailing) {
@@ -151,7 +151,7 @@ private struct SidebarItemView: View, Equatable {
         VStack(spacing: 0) {
             switch item {
             case .header(let section, let count, let collapsed):
-                SHSidebarSectionHeader(section.title(loops: vm.loopsEnabled), count: count, isExpanded: !collapsed,
+                SHSidebarSectionHeader(section.title, count: count, isExpanded: !collapsed,
                                        attention: section == .needsYou, pulse: section == .working,
                                        toggle: { vm.toggleActivitySection(section) },
                                        markAllSeen: section == .done ? { vm.markAllSidebarDoneSeen() } : nil,
@@ -223,11 +223,7 @@ struct SidebarAutomationRow: View {
             .accessibilityAddTraits(automation.selected ? .isSelected : [])
             .accessibilityAction(named: expanded == true ? "Hide runs" : "Show runs") { if expanded != nil { toggle() } }
             .contextMenu {
-                if vm.loopsEnabled {
-                    Button("Show in Loops", systemImage: SHGlyph.loops.symbolName) { vm.showAutomation(key) }
-                } else {
-                    Button("Show in Automations", systemImage: SHGlyph.automation.symbolName) { vm.showAutomation(key) }
-                }
+                Button("Show in Loops", systemImage: SHGlyph.loops.symbolName) { vm.showAutomation(key) }
                 if automation.project {
                     // A Project's automation changes only through its Project (a revisioned owner action).
                     if vm.projectsEnabled, key.host == PageHost.localID, let ref = vm.projectOwning(key.automation) {
@@ -291,7 +287,7 @@ struct SidebarRowMenu: View {
                     Button("Run Now") { vm.runAutomationNow(automation) }
                 }
                 Divider()
-                Button("Delete Automation…", role: .destructive) { vm.automationDeleteTarget = automation }
+                Button("Delete Loop…", role: .destructive) { vm.automationDeleteTarget = automation }
             } else {
                 // SHComposer's agent menu: Rename… with its keys, Fork and Copy with their glyphs.
                 Button("Rename…") { vm.agentRenameTarget = id }

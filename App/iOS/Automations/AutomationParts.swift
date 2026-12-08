@@ -35,48 +35,6 @@ struct AutomationStatusText: View {
     }
 }
 
-/// A run going now, one row of Running now's card (MobileAutomations): the name over when and where, how the
-/// run is going trailing (in lantern while it asks you), and a chevron. A tap opens the automation.
-struct AutomationLiveRow: View, Equatable {
-    let row: AutomationListRow
-    let selected: Bool
-    let chevron: Bool
-    let open: () -> Void
-
-    static func == (a: Self, b: Self) -> Bool { a.row == b.row && a.selected == b.selected && a.chevron == b.chevron }
-
-    var body: some View {
-        let _ = SHRenderProbe.tick("ios.automation.runRow")
-        let sh = Color.sh
-        let asking = row.tone == .attention
-        Button(action: open) {
-            HStack(spacing: SH.Space.l) {
-                VStack(alignment: .leading, spacing: SH.Space.xxs) {
-                    Text(row.name).font(.sh(.ui, weight: selected ? .semibold : .medium)).foregroundStyle(sh.textPrimary).lineLimit(1)
-                    Text(AutomationLines.when(row))
-                        .font(.shSans(MobileLayout.settingsCaptionSize)).foregroundStyle(sh.textSecondary).lineLimit(1)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                AutomationStatusText(status: row.status, clock: row.clock, inline: true)
-                    .font(.shSans(MobileLayout.settingsCaptionSize, asking ? .medium : .regular))
-                    .foregroundStyle(asking ? sh.lanternText : sh.textTertiary)
-                    .shShimmer(active: !asking)
-                    .lineLimit(1)
-                    .fixedSize()
-                if chevron { SettingsChevron() }
-            }
-            .padding(.horizontal, MobileLayout.settingsRowInset)
-            .padding(.vertical, MobileLayout.settingsRowPadding)
-            .frame(maxWidth: .infinity, minHeight: MobileLayout.settingsRowHeight, alignment: .leading)
-            .background(selected ? sh.bgSelected : .clear)
-            .contentShape(Rectangle())
-            .accessibilityElement(children: .combine)
-            .accessibilityAddTraits(selected ? .isSelected : [])
-        }
-        .buttonStyle(.shRow(radius: 0))
-    }
-}
-
 /// One automation of All (MobileAutomations): its name over when and where, and its last run; its switch flips it
 /// without opening it. Off or offline, the words dim, never the switch.
 struct AutomationAllRow: View, Equatable {

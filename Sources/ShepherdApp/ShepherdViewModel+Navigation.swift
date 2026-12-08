@@ -97,8 +97,7 @@ extension ShepherdViewModel {
             hostRuns: remoteAutomationRuns.compactMapValues(\.last),
             hosts: presentedSidebarHosts, designs: designToolEnabled, missingSpaces: missingSpaces, pullRequests: sidebarPullRequests,
             fleet: sidebarFleet)
-        // Off, a Goal loop's row reads as an automation's and no Pick waits in Needs you.
-        if loopsEnabled { source.loopCycles = loopRecords.compactMapValues(\.latest) }
+        source.loopCycles = loopRecords.compactMapValues(\.latest)
         return source
     }
 

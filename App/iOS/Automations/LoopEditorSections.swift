@@ -4,8 +4,8 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-// The loop editor's own sections on iPhone and iPad (LoopEditorPhone; Settings ▸ Experiments ▸ Loops
-// on a host that serves `loops.v1`): Start from a built-in, and Run or Goal. A Run loop keeps the
+// The loop editor's own sections on iPhone and iPad (LoopEditorPhone; on a host that serves
+// `loops.v1`): Start from a built-in, and Run or Goal. A Run loop keeps the
 // automation editor's sections; a Goal loop's are summary rows, each pushing its page
 // (`LoopEditorPages`).
 

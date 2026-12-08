@@ -478,8 +478,7 @@ public enum ShepherdHost {
                     AutomationHosting.Defaults(model: settings.defaultModel(piHome: server.pi.home), thinking: settings.defaultThinking,
                                                serviceTier: settings.defaultServiceTier,
                                                worktreeFetchBeforeCreate: settings.worktreeFetchBeforeCreate,
-                                               projectsEnabled: settings.projectsEnabled,
-                                               loopsEnabled: settings.loopsEnabled)
+                                               projectsEnabled: settings.projectsEnabled)
                 })
                 hosting.notify = { notifications.post(AgentBanners.automation(title: $0, body: $1)) }
                 // A Goal loop's MCP metric and sources: the servers' Keychain values, while MCP is on.

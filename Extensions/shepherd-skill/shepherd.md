@@ -14,7 +14,7 @@ Read the file for the area you need. Paths here are relative to this file's fold
 | Area | File |
 | --- | --- |
 | What the thread renders (diagrams, HTML, images, file links), terminals, ask_user, notify, tool_search, codemode, the Browser page, review_diff, vision, context trimming | [shepherd-thread.md](shepherd-thread.md) |
-| Helpers (`shepherd_child_*`), scripted workflows, other threads (`agent_*`), goals, hooks, automations, unattended work | [shepherd-helpers.md](shepherd-helpers.md) |
+| Helpers (`shepherd_child_*`), scripted workflows, other threads (`agent_*`), goals, hooks, loops (automations), unattended work | [shepherd-helpers.md](shepherd-helpers.md) |
 | Spaces and Projects, worktrees, repository rules, dev servers (`app_*`), the Changes tab, MCP, skills, instructions | [shepherd-projects.md](shepherd-projects.md) |
 | The host, Fleet: paired Macs, iPhone and iPad devices, `fleet_*` dispatch, moving threads, the remote listener | [shepherd-fleet.md](shepherd-fleet.md) |
 

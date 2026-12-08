@@ -677,9 +677,12 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
     public var tokens: Int
     /// Why a failed step failed ("budget", "no report").
     public var failure: String?
+    /// The Mac its thread runs on when that isn't the loop's own (placed across the Fleet): "Solutions on Mac mini".
+    public var host: String?
 
     public init(step: LoopStep, agentID: AgentID? = nil, suggestionID: String? = nil, state: State = .running,
-                startedAt: Double, endedAt: Double? = nil, tokens: Int = 0, failure: String? = nil) {
+                startedAt: Double, endedAt: Double? = nil, tokens: Int = 0, failure: String? = nil, host: String? = nil) {
+        self.host = host
         self.step = step
         self.agentID = agentID
         self.suggestionID = suggestionID
@@ -690,7 +693,7 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
         self.failure = failure
     }
 
-    private enum CodingKeys: String, CodingKey { case step, agentID, suggestionID, state, startedAt, endedAt, tokens, failure }
+    private enum CodingKeys: String, CodingKey { case step, agentID, suggestionID, state, startedAt, endedAt, tokens, failure, host }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -702,7 +705,74 @@ public struct LoopStepRecord: Codable, Hashable, Sendable {
         endedAt = try c.decodeIfPresent(Double.self, forKey: .endedAt)
         tokens = try c.decodeIfPresent(Int.self, forKey: .tokens) ?? 0
         failure = try c.decodeIfPresent(String.self, forKey: .failure)
+        host = try c.decodeIfPresent(String.self, forKey: .host)
     }
+}
+
+/// What a step thread on another Mac reported (`fleet.dispatch.loop.v1`): the Mac that ran it checked it against the step's tool,
+/// and the loop's own Mac applies it to the cycle as if its own thread had sent it. Only the step's own report is set.
+public struct LoopStepReport: Codable, Hashable, Sendable {
+    /// `loop_suggest` (Suggest).
+    public var suggestions: [LoopSuggestion]?
+    /// `loop_options` (Solutions).
+    public var options: [LoopOption]?
+    /// `loop_reflect` (Reflect), and the reading its `loop_metric` gave.
+    public var reflection: LoopReflection?
+    public var metric: Double?
+    /// `loop_note`: lines for the loop's journal.
+    public var notes: [String]
+
+    public init(suggestions: [LoopSuggestion]? = nil, options: [LoopOption]? = nil, reflection: LoopReflection? = nil,
+                metric: Double? = nil, notes: [String] = []) {
+        self.suggestions = suggestions
+        self.options = options
+        self.reflection = reflection
+        self.metric = metric
+        self.notes = notes
+    }
+
+    private enum CodingKeys: String, CodingKey { case suggestions, options, reflection, metric, notes }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        suggestions = try c.decodeIfPresent([LoopSuggestion].self, forKey: .suggestions)
+        options = try c.decodeIfPresent([LoopOption].self, forKey: .options)
+        reflection = try c.decodeIfPresent(LoopReflection.self, forKey: .reflection)
+        metric = try c.decodeIfPresent(Double.self, forKey: .metric)
+        notes = try c.decodeIfPresent([String].self, forKey: .notes) ?? []
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(suggestions, forKey: .suggestions)
+        try c.encodeIfPresent(options, forKey: .options)
+        try c.encodeIfPresent(reflection, forKey: .reflection)
+        try c.encodeIfPresent(metric, forKey: .metric)
+        if !notes.isEmpty { try c.encode(notes, forKey: .notes) }
+    }
+}
+
+/// A loop step sent to another Mac (`FleetDispatchRecord.loopStep`): which loop, cycle and step it works on. The receiving Mac starts the
+/// step thread with it (`SHEPHERD_LOOP_STEP`), so the thread gets its step's tool and nothing that starts other loops.
+public struct FleetLoopStep: Codable, Hashable, Sendable {
+    /// The loop on the sending Mac.
+    public var automationID: AutomationID
+    public var cycleID: UUID
+    public var step: LoopStep
+    public var suggestionID: String?
+    /// The step's thread id on the loop's Mac, reserved for this try of the step: the cycle knows the step by it, and the dispatch's
+    /// id is made from it (a retried step is a new dispatch, the same try sent again is not).
+    public var agentID: AgentID
+
+    public init(automationID: AutomationID, cycleID: UUID, step: LoopStep, suggestionID: String? = nil, agentID: AgentID) {
+        self.automationID = automationID
+        self.cycleID = cycleID
+        self.step = step
+        self.suggestionID = suggestionID
+        self.agentID = agentID
+    }
+
+    public var ref: LoopStepRef { LoopStepRef(cycleID: cycleID, step: step, suggestionID: suggestionID) }
 }
 
 /// An opportunity Suggest found (`loop_suggest`).
