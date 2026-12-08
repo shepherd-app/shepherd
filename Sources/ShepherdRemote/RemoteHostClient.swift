@@ -111,11 +111,13 @@ public final class RemoteHostClient: @unchecked Sendable {
     public var onAppsChanged: (([RemoteAppProcess]) -> Void)?
     /// Why one of the background host on this Mac's agents waits, or nil once it starts again (`agentStartProblem`). Main queue.
     public var onAgentStartProblem: ((AgentID, NativeStartProblem?) -> Void)?
-    /// The background host on this Mac's automations changed (`automationsChanged`). Main queue.
+    /// The host's automations changed (`automationsChanged`): the background host on this Mac's, or
+    /// a loop's on any host, for a client that lists `loopsCapability`. Main queue.
     /// It names the automation and cycle that changed when one did (a loop's cycle); nil reads everything again.
     public var onAutomationsChanged: ((AutomationID?, UUID?) -> Void)?
-    /// An automation's banner from the background host on this Mac (`automationNotify`). Main queue.
-    public var onAutomationNotify: ((String, String) -> Void)?
+    /// An automation's banner from the background host on this Mac (`automationNotify`): its title,
+    /// body, what a loop's banner is about and which loop. Main queue.
+    public var onAutomationNotify: ((String, String, AutomationNotifyKind?, AutomationID?) -> Void)?
     /// The background host on this Mac's threads' pull request links and kept-open notes (`pullRequestLinks`). Main queue.
     public var onPullRequestLinks: (([AgentID: ThreadPullRequest], [AgentID: String]) -> Void)?
     /// What the host offers. Written on the client's queue (at hello, and when the host pushes a
@@ -219,7 +221,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case appsChanged([RemoteAppProcess])
         case agentStartProblem(AgentID, NativeStartProblem?)
         case automationsChanged(AutomationID?, UUID?)
-        case automationNotify(String, String)
+        case automationNotify(String, String, AutomationNotifyKind?, AutomationID?)
         case pullRequestLinks([AgentID: ThreadPullRequest], [AgentID: String])
     }
     private struct QueuedEvent {
@@ -1986,8 +1988,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             self.push(.agentStartProblem(agentID, problem), bytes: line.count)
         case .automationsChanged(let automationID, let cycleID):
             self.push(.automationsChanged(automationID, cycleID), bytes: line.count)
-        case .automationNotify(let title, let body, _):
-            self.push(.automationNotify(title, body), bytes: line.count)
+        case .automationNotify(let title, let body, let kind, let automationID):
+            self.push(.automationNotify(title, body, kind, automationID), bytes: line.count)
         case .pullRequestLinks(let links, let notes):
             self.push(.pullRequestLinks(links, notes), bytes: line.count)
         case .capabilitiesChanged(let list):
@@ -2148,7 +2150,7 @@ public final class RemoteHostClient: @unchecked Sendable {
                 case .appsChanged(let processes): self.onAppsChanged?(processes)
                 case .agentStartProblem(let agentID, let problem): self.onAgentStartProblem?(agentID, problem)
                 case .automationsChanged(let automationID, let cycleID): self.onAutomationsChanged?(automationID, cycleID)
-                case .automationNotify(let title, let body): self.onAutomationNotify?(title, body)
+                case .automationNotify(let title, let body, let kind, let automationID): self.onAutomationNotify?(title, body, kind, automationID)
                 case .pullRequestLinks(let links, let notes): self.onPullRequestLinks?(links, notes)
                 }
             }

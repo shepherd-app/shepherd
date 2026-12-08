@@ -175,6 +175,96 @@ struct AutomationsStoreCheck {
         await eventually("last automation removed") { store.model.rows.isEmpty }
         check(store.selection == nil && store.liveFirst.isEmpty, "no selection or ordered rows remain when the host list is empty")
         print("PASS: AutomationsStore selection fallback, live-first order, observation, detail reuse and date invalidation")
+        await loops(t0: t0, space: space)
+    }
+
+    /// Loops (Settings ▸ Experiments ▸ Loops on a host): nothing is read while it is off; on, a host's Goal loops are read,
+    /// a pick carries the cycle's revision, a stale answer reads the loop again, a host's push reads its loop again, and a
+    /// host without loops.v1 keeps Run loops only.
+    @MainActor
+    static func loops(t0: Double, space: Space) async {
+        let spec = LoopSpec(goal: "p95 under 300 ms", metric: LoopMetricSpec(source: .command("scripts/bench.sh"), unit: "ms", target: 300))
+        let goal = Automation(name: "Checkout latency", prompt: "p", cwd: space.path,
+                              trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")), loop: spec)
+        let oldGoal = Automation(name: "Old host's loop", prompt: "p", cwd: space.path,
+                                 trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")), loop: spec)
+        let loopsHost = MobileHost(state: ShepherdState(spaces: [space], automations: [goal]))
+        loopsHost.capabilities.formUnion([RemoteProtocol.loopsCapability, RemoteProtocol.loopsExperimentCapability])
+        let olderHost = MobileHost(state: ShepherdState(spaces: [space], automations: [oldGoal]))
+        let hosts = MobileHosts([loopsHost, olderHost])
+        let key = AutomationKey(host: loopsHost.id, automation: goal.id)
+        let oldKey = AutomationKey(host: olderHost.id, automation: oldGoal.id)
+        let cycleID = UUID()
+        var revision: UInt64 = 4
+        var on = false
+        var sent: [(AutomationID, RemoteAutomationRequest)] = []
+        var cycleReads = 0
+        func cycle() -> LoopCycle {
+            LoopCycle(id: cycleID, number: 7, revision: revision, startedAt: t0, phase: .picking,
+                      suggestions: [LoopSuggestion(id: "tax", title: "Cache tax rates", state: .solved)],
+                      options: [LoopOption(id: "a", suggestionID: "tax", letter: "A", title: "Precompute at deploy"),
+                                LoopOption(id: "b", suggestionID: "tax", letter: "B", title: "In-memory cache", recommended: true)])
+        }
+        let store = AutomationsStore(hosts: hosts, readRuns: { _, _ in [] }, readStatus: { _, _ in AutomationTriggerStatus(state: .active) },
+                                     dates: { (Date(timeIntervalSince1970: t0), Locale(identifier: "en_US_POSIX"), TimeZone(identifier: "UTC")!) },
+                                     readLoopsOn: { _ in on },
+                                     loopRequest: { _, id, request in
+            sent.append((id, request))
+            switch request {
+            case .cycles:
+                cycleReads += 1
+                return .cycles([cycle()])
+            case .readings: return .readings([LoopReading(at: t0, value: 412)])
+            case .journal: return .journal(LoopJournalPage(entries: []))
+            case .digest: return .digest(LoopDigest(day: "2026-09-24", builtAt: t0))
+            case .pick(_, let asked, _, _):
+                guard asked == revision else {
+                    throw RemoteHostClientError.rejected(code: RemoteAutomationRequest.staleRevisionCode, message: "Cycle 7 moved on.")
+                }
+                return .ok
+            default: return .ok
+            }
+        })
+
+        await store.refreshLoopsOn()
+        await store.loadLoops()
+        check(!store.loopsShown && sent.isEmpty, "with Loops off nothing is read")
+        check(!store.isGoalLoop(key) && store.loopCycles.isEmpty, "with Loops off a Goal loop is an automation like any other")
+
+        on = true
+        await store.refreshLoopsOn()
+        check(store.loopsShown && store.isGoalLoop(key), "a host with Loops on shows them")
+        await eventually("the loop is read") { store.loops[key]?.readings.count == 1 }
+        check(store.loopCycles[key]?.phase == .picking, "the sidebar reads the loop's newest cycle")
+        check(!store.servesLoops(olderHost.id) && !store.isGoalLoop(oldKey), "a host without loops.v1 offers no Goal or built-ins")
+        check(!sent.contains { $0.0 == oldGoal.id }, "nothing loop is asked of a host without loops.v1")
+
+        let read = cycle()
+        do { try await store.pick(key, cycle: read, optionID: "b", text: nil) } catch { check(false, "the current revision's pick is taken") }
+        check(sent.contains { if case .pick(cycleID, 4, "b", nil) = $0.1 { true } else { false } }, "pick carries the cycle's revision")
+
+        revision = 5
+        let readsBefore = cycleReads
+        do {
+            try await store.pick(key, cycle: read, optionID: "b", text: nil)
+            check(false, "a stale pick is refused")
+        } catch let failure as LoopControlFailure {
+            check(failure.moved && failure.message.contains("moved on"), "a stale pick says the cycle moved on")
+        } catch {
+            check(false, "a stale pick throws its words")
+        }
+        await eventually("a stale answer reads the loop again") { cycleReads > readsBefore && store.loops[key]?.latest?.revision == 5 }
+
+        // The host's push names the loop that changed: it is read again.
+        let pushed = cycleReads
+        revision = 6
+        loopsHost.connectedClient?.onAutomationsChanged?(goal.id, cycleID)
+        await eventually("a host's push reads its loop again") { cycleReads > pushed && store.loops[key]?.latest?.revision == 6 }
+
+        on = false
+        await store.refreshLoopsOn()
+        check(!store.loopsShown && store.loopCycles.isEmpty, "turned off on the host, Loops goes")
+        print("PASS: AutomationsStore loops: off reads nothing, pick fence, stale refetch, push refetch, older host")
     }
 
     static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -201,9 +291,8 @@ final class MobileHost {
     var phase: RemoteHostPhase = .connected
     var session: UUID? = UUID()
     let connectedClient: RemoteHostClient? = RemoteHostClient()
-    func supports(_ capability: String) -> Bool {
-        [RemoteProtocol.automationsCapability, RemoteProtocol.automationTriggersCapability].contains(capability)
-    }
+    var capabilities: Set<String> = [RemoteProtocol.automationsCapability, RemoteProtocol.automationTriggersCapability]
+    func supports(_ capability: String) -> Bool { capabilities.contains(capability) }
     init(state: ShepherdState) { self.state = state }
 }
 
@@ -211,6 +300,7 @@ final class MobileHost {
 final class MobileHosts {
     var hosts: [MobileHost]
     init(_ host: MobileHost) { hosts = [host] }
+    init(_ hosts: [MobileHost]) { self.hosts = hosts }
     func host(_ id: UUID) -> MobileHost? { hosts.first { $0.id == id } }
 }
 

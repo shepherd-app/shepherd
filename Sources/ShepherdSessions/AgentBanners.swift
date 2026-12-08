@@ -91,6 +91,10 @@ public struct AgentBanner: Equatable, Sendable {
     public var question: String? = nil
     /// Continue's immutable checkpoint, captured when this banner was posted.
     public var recovery: NativeThreadRequest? = nil
+    /// The loop a loop's banner is about, and what about it: a click opens the loop, a Pick its
+    /// pick sheet (Settings ▸ Experiments ▸ Loops).
+    public var loop: AutomationID? = nil
+    public var loopKind: AutomationNotifyKind? = nil
 
     public var sound: Bool { level == .active }
 
@@ -181,10 +185,16 @@ public enum AgentBanners {
     /// Closed-thread banners name no thread either.
     public static let pullRequestHost = UUID(uuidString: "00000000-0000-0000-0000-0000000000c1")!
 
-    /// An automation could not run, or a trigger needs you.
-    public static func automation(title: String, body: String) -> AgentBanner {
-        AgentBanner(identifier: "automation-\(title)", target: .host(automationsHost), title: title,
-                    subtitle: "Automation", body: body, level: .active, actions: [], group: "automations")
+    /// An automation could not run, or a trigger needs you; or a loop's news (`loop`, `kind`):
+    /// a Pick waits, the goal was met or slipped, a PR opened, a guardrail stopped it.
+    public static func automation(title: String, body: String, loop: AutomationID? = nil,
+                                  kind: AutomationNotifyKind? = nil) -> AgentBanner {
+        let identifier = loop.map { "loop-\($0.rawValue)-\(kind?.rawValue ?? "news")" } ?? "automation-\(title)"
+        var banner = AgentBanner(identifier: identifier, target: .host(automationsHost), title: title,
+                                 subtitle: loop == nil ? "Automation" : "Loop", body: body, level: .active, actions: [], group: "automations")
+        banner.loop = loop
+        banner.loopKind = kind
+        return banner
     }
 
     /// A merged pull request's thread was closed (Settings ▸ Worktrees).

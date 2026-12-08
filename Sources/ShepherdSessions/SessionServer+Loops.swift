@@ -121,7 +121,7 @@ extension SessionServer {
                                                       text: AutomationRunText.bounded(text, bytes: 4 * 1024),
                                                       detail: detail.map { AutomationRunText.bounded($0, bytes: 1024) }))
             case .notify(let kind, let title, let body):
-                Task { @MainActor [weak self] in self?.notifyLoop(title: title, body: body, kind: kind) }
+                Task { @MainActor [weak self] in self?.notifyLoop(id, title: title, body: body, kind: kind) }
                 // Paired phones too (a pick waits on you wherever you are), as the trigger clock's loop banners do.
                 pushNotifications.sendLoop(id, kind: kind, title: title, preview: body)
             case .stopThread(let agentID):
@@ -196,8 +196,8 @@ extension SessionServer {
 
     /// A loop's banner, with what it is about for this Mac's app; else the host's own.
     @MainActor
-    func notifyLoop(title: String, body: String, kind: AutomationNotifyKind) {
-        if relayAutomationNotifyToLocalApp(title: title, body: body, kind: kind) { return }
+    func notifyLoop(_ automationID: AutomationID, title: String, body: String, kind: AutomationNotifyKind) {
+        if relayAutomationNotifyToLocalApp(title: title, body: body, kind: kind, automationID: automationID) { return }
         automationHosting?.notify(title, body)
     }
 

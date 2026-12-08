@@ -11,10 +11,17 @@ struct AutomationDetailScreen: View {
 
     var body: some View {
         let store = AutomationsStore.of(hosts)
-        AutomationDetailContent(key: key, pad: false)
+        Group {
+            // Settings ▸ Experiments ▸ Loops on its host: a Goal loop's detail (LoopPhone).
+            if store.isGoalLoop(key) {
+                LoopDetailContent(key: key, pad: false)
+            } else {
+                AutomationDetailContent(key: key, pad: false)
+            }
+        }
             .background(Color.sh.bgWindow)
             .task { await store.watch() }
-            .navigationTitle(store.details[key]?.row.name ?? "Automation")
+            .navigationTitle(store.details[key]?.row.name ?? (store.loopsShown ? "Loop" : "Automation"))
             .navigationBarTitleDisplayMode(.inline)
     }
 }

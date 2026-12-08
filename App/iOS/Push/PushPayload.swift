@@ -13,7 +13,8 @@ struct PushPayload: Codable, Hashable, Sendable {
     /// Where a tap or an action goes; not part of the push.
     var destination = Destination.thread
     /// `automation`: the automation a run that never started names (`automation:<id>`).
-    enum Destination: Hashable, Sendable { case thread, changes, automation(String) }
+    /// `loopPick`: a loop whose Pick waits on you (its push asks, in the loop's group): its pick sheet.
+    enum Destination: Hashable, Sendable { case thread, changes, automation(String), loopPick(String) }
     private enum CodingKeys: String, CodingKey { case hostID, agentID, eventID, kind }
 
     /// Parses from the raw userInfo dictionary APNs delivers.

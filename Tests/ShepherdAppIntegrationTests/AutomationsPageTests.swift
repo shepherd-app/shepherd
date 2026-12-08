@@ -200,6 +200,47 @@ struct AutomationsPageActionTests {
         #expect(vm.automationsPageModel().loopCard?.canPick == false, "nothing waits on a pick any more")
     }
 
+    /// A loop's banner names its loop: clicking a Pick's opens the loop with its pick sheet, and any other
+    /// loop banner opens the loop. Before, every automation banner opened Fleet.
+    @Test func aPickBannerOpensThePickSheet() async throws {
+        let app = try AppHarness()
+        defer { app.stop() }
+        let loop = goalLoop(app)
+        let vm = try await app.start(with: ShepherdState(automations: [loop]))
+        app.settings.loopsEnabled = true
+        let key = AutomationKey(host: PageHost.localID, automation: loop.id)
+        let target = BannerTarget.host(AgentBanners.automationsHost)
+        vm.respond(to: BannerResponse(target: target, action: nil, text: nil, question: nil, loop: loop.id, loopKind: .pick))
+        #expect(vm.loopPage == key && vm.loopPickRequest == key && vm.automationsPageSelection == key)
+        vm.loopPickRequest = nil
+        vm.loopPage = nil
+        vm.respond(to: BannerResponse(target: target, action: .open, text: nil, question: nil, loop: loop.id, loopKind: .goalMet))
+        #expect(vm.loopPage == key && vm.loopPickRequest == nil, "a loop's other news opens the loop, not the pick")
+    }
+
+    /// Another host's loop pushes its change (to a client that lists loops.v1): the Mac reads that loop at once, so its
+    /// Pick shows in the sidebar's Needs you without waiting for the minute's poll.
+    @Test func aHostsLoopChangeIsReadAtOnce() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let vm = try await local.start()
+        local.settings.loopsEnabled = true
+        remote.host.settings.loopsEnabled = true
+        var loop = goalLoop(remote.host)
+        loop.enabled = true
+        try await remote.host.start(with: ShepherdState(automations: [loop]))
+        let connection = try await remote.connect(local.remoteHosts, name: "build-01")
+        let key = AutomationKey(host: connection.id, automation: loop.id)
+        try await eventuallyOnMain("the host to serve loops") { vm.loopHostKey(key) != nil }
+        await vm.loadLoops(host: connection.id)
+        #expect(vm.loopRecords[key]?.latest == nil, "no cycle yet")
+
+        let server = remote.host.server
+        try server.queue.sync { try server.loopStore.saveCycle(loop.id, picking(revision: 3)) }
+        try await eventuallyOnMain("the host's push to bring the cycle") { vm.loopRecords[key]?.latest?.phase == .picking }
+        #expect(vm.sidebarLists.automationRows.first { $0.key == key }?.waitsOnPick == true)
+    }
+
     /// New loop from the Performance built-in, then Run now: the host saves the Goal loop, its first
     /// cycle's Suggest thread starts, and the page and the sidebar show the cycle on its step.
     @Test func aLoopMadeFromABuiltInRunsItsFirstCycle() async throws {
