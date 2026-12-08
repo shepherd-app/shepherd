@@ -39,6 +39,9 @@ extension FleetDispatch {
         if let sha = create.commitSHA, !FleetDispatchGit.isCommit(sha) {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "That isn't a commit id.")))
         }
+        if create.kind == .loopStep, create.loopStep == nil {
+            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A loop step names its loop, cycle and step.")))
+        }
         if create.kind == .agentDispatch, create.commitSHA == nil {
             return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A dispatch from a thread names the commit it starts from.")))
         }
@@ -92,6 +95,7 @@ extension FleetDispatch {
         record.parentDepth = create.from.depth
         record.comparisonBranch = create.comparisonBranch
         record.designReferences = create.designReferences
+        record.loopStep = create.loopStep
         // A name the person gave the branch, or the branch they chose, is the name here; a thread's own dispatch gets `fleet/<title>`.
         let exact = create.start?.branch != nil || create.kind == .move
         // No checkout yet: the Mac gets one first, and says where that stands (the card "Cloning acme-web on Mac mini").
@@ -259,11 +263,19 @@ extension FleetDispatch {
         request.dispatchedFrom = DispatchedFrom(hostID: record.parentHostID, hostName: record.parentHostName, agentID: record.parentAgentID,
                                                 agentTitle: record.parentTitle, dispatchID: record.id, at: record.createdAt,
                                                 depth: record.parentAgentID == nil ? 0 : (record.parentDepth ?? 0) + 1)
+        // A loop's step runs as that loop's automation agent: its step's tool, and nothing that starts other loops or sends work on.
+        if record.kind == .loopStep, let step = record.loopStep {
+            request.automationOrigin = AutomationOrigin(automationID: step.automationID, trigger: record.title, loopStep: step.ref)
+        }
         return request
     }
 
     /// What the thread is asked and where it starts.
     static func prompt(for record: FleetDispatchRecord, branch: String) -> String {
+        if record.kind == .loopStep {
+            return record.task + FleetDispatchProtocol.promptSeparator + "the loop \(record.parentTitle) on \(record.parentHostName) to do the step above. "
+                + "You start on \(branch). Report with your step's tool: the report goes back to \(record.parentHostName)."
+        }
         let sender = record.kind == .userThread || record.parentTitle.isEmpty ? "the person" : record.parentTitle
         let tail = record.kind == .userThread ? "" : " Your last message goes back to whoever sent you."
         return record.task + FleetDispatchProtocol.promptSeparator + "\(sender) on \(record.parentHostName) to do the task above. "
@@ -641,7 +653,7 @@ extension FleetDispatch {
                 Task {
                     do {
                         if record.state == .delivering, let text = record.resultText {
-                            try await link.fleetDispatchResult(id, text: text, branchFacts: record.resultBranchFacts)
+                            try await link.fleetDispatchResult(id, text: text, branchFacts: record.resultBranchFacts, loopReport: record.loopReport)
                         } else {
                             try await link.fleetDispatchChanged(record)
                         }
@@ -658,7 +670,7 @@ extension FleetDispatch {
     /// A push to this very Mac (a dispatch that stayed here): the sender side takes it as a peer's.
     private func receivePush(_ record: FleetDispatchRecord, from peer: UUID) -> Bool {
         if record.state == .delivering, let text = record.resultText {
-            return result(record.id, text: text, facts: record.resultBranchFacts, from: peer)
+            return result(record.id, text: text, facts: record.resultBranchFacts, loopReport: record.loopReport, from: peer)
         }
         return changed(record, from: peer)
     }

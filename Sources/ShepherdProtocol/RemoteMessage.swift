@@ -299,6 +299,10 @@ public enum RemoteProtocol {
     public static let fleetDispatchCapability = Capability.fleetDispatch.rawValue
     public static let fleetDispatchCloseCapability = Capability.fleetDispatchClose.rawValue
     public static let fleetDispatchRenameCapability = Capability.fleetDispatchRename.rawValue
+    /// The Mac runs a Goal loop's step for another Mac of its fleet: a dispatch of `kind: .loopStep` (`FleetDispatchCreate.loopStep`)
+    /// whose thread gets its step's tool, and whose report comes back in `fleetDispatchResult.loopReport`. Listed in a link's `hello`
+    /// and offered to members; a Mac that doesn't list it is never placed a loop step (`FleetPlacement.Lack.loopSteps`).
+    public static let fleetDispatchLoopCapability = Capability.fleetDispatchLoop.rawValue
     /// Macs in a fleet push what they hold of each repository to each other as manifests (`fleetRepoManifest`,
     /// `FleetSnapshotWire.swift`). Offered with `fleet.v1`, so to members only.
     public static let fleetSnapshotCapability = Capability.fleetSnapshot.rawValue
@@ -327,7 +331,7 @@ public enum RemoteProtocol {
     /// Offered with `fleet.v1`; a peer lists it in `hello` to say its own connection may carry such calls.
     public static let fleetLinkCapability = Capability.fleetLink.rawValue
     /// What a Mac that dials a peer lists in `hello`: it takes the peer's requests back over that connection.
-    public static let fleetLinkClientCapabilities = [fleetLinkCapability, fleetSyncCapability, fleetPressureCapability, fleetCheckCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetUpdateCapability, fleetDesignsCapability]
+    public static let fleetLinkClientCapabilities = [fleetLinkCapability, fleetSyncCapability, fleetPressureCapability, fleetCheckCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetUpdateCapability, fleetDesignsCapability, fleetDispatchLoopCapability]
     /// The host finds Macs through the person's own iCloud: it keeps a Join record while its code is shown and looks one up
     /// for `FleetAction.findAndPair`, and a presence record lets paired Macs find each other after an address change. Nothing
     /// new crosses between Macs, so a Mac without it pairs and links as before. Offered with `fleet.v1`, so to members only.
@@ -350,7 +354,7 @@ public enum RemoteProtocol {
     /// Capabilities a client device is never offered (`FleetAccess`): the ones for taking part in the
     /// fleet's store (`fleet.v1`, sync), and the one for enrolling (a device already has its token). Later fleet
     /// units (credentials, dispatch) add theirs here.
-    public static let fleetMemberCapabilities: Set<String> = [fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetDesignsCapability]
+    public static let fleetMemberCapabilities: Set<String> = [fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetDesignsCapability, fleetDispatchLoopCapability]
     /// Every capability of the fleet service: offered by a host whose service runs, which is every host that started.
     public static let fleetServiceCapabilities: Set<String> = fleetMemberCapabilities.union([fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetUpdateViewCapability])
     /// Settings ▸ Experiments ▸ Design tool switched from a client (`HostSettingChange.designToolEnabled`).
@@ -362,7 +366,9 @@ public enum RemoteProtocol {
     /// `RemoteAutomationRequest` cases, and takes `RemoteAutomationDraft.loop`. A client sends
     /// those only to a host that lists it (`RemoteAutomationRequest.needsLoops`).
     public static let loopsCapability = Capability.loops.rawValue
-    /// Settings ▸ Experiments ▸ Loops switched from a client (`HostSettingChange.loopsEnabled`).
+    /// Legacy: Settings ▸ Experiments ▸ Loops switched from a client (`HostSettingChange.loopsEnabled`).
+    /// Loops are on everywhere now, so no host offers it; a client of the experiment's releases then
+    /// hides the switch.
     public static let loopsExperimentCapability = Capability.loopsExperiment.rawValue
     /// The creation page may choose a tier before the opening prompt reaches pi.
     public static let createAgentServiceTierCapability = Capability.createAgentServiceTier.rawValue
@@ -389,7 +395,7 @@ public enum RemoteProtocol {
     /// The host creates a new file in a thread's folder (`RemoteAgentQuery.fileCreate`) and lists each entry's
     /// modification time (`ThreadFileEntry.modified`). Served only to a client offered `filesCapability`.
     public static let filesCreateCapability = Capability.filesCreate.rawValue
-    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, loopsExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability]
+    public static let capabilities = [nativeThreadRevisionsCapability, worktreeRecordCapability, worktreeMoveCapability, nativeFleetDigestCapability, filesCapability, filesWriteCapability, filesCreateCapability, pushNotificationsCapability, hostUpdateCapability, projectResultCapability, projectConversationThinkingCapability, moveThreadCapability, nativeQueueSubagentCapability, browserTabsCapability, projectPublicationsCapability, projectWorkerCapability, projectMessageImagesCapability, projectUsageCapability, logicalProjectFilesCapability, projectPlacementCapability, projectExecutionCapability, projectWorktreesCapability, logicalProjectRuntimeCapability, logicalProjectAutomationsCapability, logicalProjectArchiveCapability, logicalProjectsCapability, nativeThreadCapability, nativeThreadV2Capability, nativeThreadStartingCapability, nativeQueueCapability, nativeStartupDialogsCapability, nativeThreadPreviewCapability, nativeThreadTranscriptCapability, pasteCapability, paneControlCapability, agentActionsCapability, agentInspectionCapability, worktreeActionsCapability, uploadCapability, creationOptionsCapability, creationBranchesCapability, reviewCommitCapability, automationsCapability, automationTriggersCapability, loopsCapability, forgeCapability, forgeBrowseCapability, terminalActivityCapability, thinkingLevelsCapability, changesCapability, nativeContextCapability, instructionsCapability, suggestionsCapability, dictationVocabularyCapability, hostSettingsCapability, hostSettingsAgentDefaultsCapability, hostSettingsTextGenerationModelCapability, hostSettingsVisionModelCapability, hostInventoryCapability, changesRevertCapability, changesCwdCapability, projectsV2Capability, projectDetailsCapability, projectMCPCapability, projectResourcesCapability, projectInheritanceCapability, skillsCapability, piSkillsCapability, hooksCapability, createAgentImagesCapability, createAgentNoSpaceCapability, terminalControlCapability, terminalStartCapability, designContextCapability, designsCapability, designMarkupCapability, designAgentCapability, designLifecycleCapability, designSystemsCapability, designReferencesCapability, designImportCapability, designBoardsCapability, designThreadNotesCapability, designGitCapability, designDeleteCapability, nativeRetryCapability, checkpointRecoveryCapability, nativeInterruptCapability, browserTunnelCapability, browserDriveCapability, nativeServiceTierCapability, nativeImagesCapability, createAgentServiceTierCapability, nativeGoalCapability, goalExperimentCapability, projectsExperimentCapability, designToolExperimentCapability, computerUseExperimentCapability, hostSettingsV2Capability, hostSettingsCloseOnMergeCapability, hostSettingsBackgroundServiceCapability, hostConfigCapability, hostExtensionsCapability, appsCapability, appsV2Capability, agentRestartCapability, completionSeenCapability, projectInheritedResourcesCapability, projectParentCapability, spaceLifecycleCapability, pushMuteCapability, sideChatCapability, checkoutReadCapability, pullRequestLinkCapability, branchStatusCapability, hostSettingsSubThreadsCapability, fleetCapability, fleetSyncCapability, fleetDevicesCapability, fleetPressureCapability, fleetCheckCapability, fleetViewCapability, fleetFollowCapability, fleetMoveViewCapability, fleetSnapshotCapability, fleetDispatchCapability, fleetDispatchCloseCapability, fleetDispatchRenameCapability, fleetMoveCapability, fleetRendezvousCapability, fleetLinkCapability, fleetPairLinkCapability, fleetUpdateCapability, fleetUpdateViewCapability, fleetDesignsCapability, fleetDispatchLoopCapability]
 
     public static func composedInput(text: String, submit: Bool) -> Data {
         var payload = Data("\u{1B}[200~".utf8)
@@ -960,8 +966,9 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
     case fleetDispatchChanged(id: Int, record: FleetDispatchRecord)
     /// After `hello` with a peer's token: the thread finished a run. `text` is its last message
     /// (at most `FleetDispatchProtocol.maxResultBytes`), `branchFacts` what the host found on the
-    /// branch. Sent only to the Mac that sent the dispatch. Answered `ok`.
-    case fleetDispatchResult(id: Int, dispatchID: UUID, text: String, branchFacts: FleetBranchFacts?)
+    /// branch. Sent only to the Mac that sent the dispatch. Answered `ok`. A loop step's (`fleet.dispatch.loop.v1`) carries
+    /// `loopReport`, what its thread reported as this Mac checked it; nil for any other dispatch.
+    case fleetDispatchResult(id: Int, dispatchID: UUID, text: String, branchFacts: FleetBranchFacts?, loopReport: LoopStepReport? = nil)
     /// After `hello` with a peer's token (`fleetSnapshotCapability`): one step of what this Mac holds of a repository.
     /// Answered `fleetRepoManifestAck`.
     case fleetRepoManifest(id: Int, update: FleetRepoManifestUpdate)
@@ -1133,7 +1140,7 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case thread, step, update
         case code, from, introduction, hostID, at, sync, device, devices
         case sample, report, manifest, part, chunk
-        case create, control, record, dispatchID, branchFacts
+        case create, control, record, dispatchID, branchFacts, loopReport
         case routes, reply
     }
 
@@ -1305,7 +1312,8 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
         case .fleetDispatchResult:
             return .fleetDispatchResult(id: try c.decode(Int.self, forKey: .id), dispatchID: try c.decode(UUID.self, forKey: .dispatchID),
                                         text: try c.decode(String.self, forKey: .text),
-                                        branchFacts: try c.decodeIfPresent(FleetBranchFacts.self, forKey: .branchFacts))
+                                        branchFacts: try c.decodeIfPresent(FleetBranchFacts.self, forKey: .branchFacts),
+                                        loopReport: try c.decodeIfPresent(LoopStepReport.self, forKey: .loopReport))
         case .fleetRepoManifest:
             return .fleetRepoManifest(id: try c.decode(Int.self, forKey: .id), update: try c.decode(FleetRepoManifestUpdate.self, forKey: .manifest))
         case .fleetSnapshotPart:
@@ -1579,12 +1587,13 @@ public enum RemoteRequest: Codable, Hashable, Sendable {
             try c.encode(Kind.fleetDispatchChanged, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(record, forKey: .record)
-        case .fleetDispatchResult(let id, let dispatchID, let text, let branchFacts):
+        case .fleetDispatchResult(let id, let dispatchID, let text, let branchFacts, let loopReport):
             try c.encode(Kind.fleetDispatchResult, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(dispatchID, forKey: .dispatchID)
             try c.encode(text, forKey: .text)
             try c.encodeIfPresent(branchFacts, forKey: .branchFacts)
+            try c.encodeIfPresent(loopReport, forKey: .loopReport)
         case .fleetRepoManifest(let id, let update):
             try c.encode(Kind.fleetRepoManifest, forKey: .type)
             try c.encode(id, forKey: .id)

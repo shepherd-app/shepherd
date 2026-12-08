@@ -29,6 +29,9 @@ public struct RemoteCreateAgentRequest: Sendable {
     public var subdirectory: String?
     /// A thread another thread on this Mac started (`agent_spawn`).
     public var startedBy: StartedBy?
+    /// A Goal loop's step another Mac of the fleet placed here (`FleetDispatchRecord.loopStep`): the thread is that loop's
+    /// automation agent, with its step's tool (`SHEPHERD_LOOP_STEP`) and nothing that starts other loops. Never from a client.
+    public var automationOrigin: AutomationOrigin?
     /// A thread another Mac moved here (`FleetMove.swift`): with `agentID`, `piSessionID` and `worktreePath` it is the same thread, its
     /// conversation installed and its pi resumed, never a new one.
     public var moved: Moved?

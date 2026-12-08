@@ -20,14 +20,9 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
         case .done: "Done"
         case .recents: "Recents"
         case .designs: "Designs"
-        case .automations: "Automations"
+        case .automations: "Loops"
         case .projects: "Projects"
         }
-    }
-
-    /// The title with Settings ▸ Experiments ▸ Loops on: Automations are Loops.
-    public func title(loops: Bool) -> String {
-        loops && self == .automations ? "Loops" : title
     }
 }
 

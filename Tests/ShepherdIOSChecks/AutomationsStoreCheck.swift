@@ -178,9 +178,8 @@ struct AutomationsStoreCheck {
         await loops(t0: t0, space: space)
     }
 
-    /// Loops (Settings ▸ Experiments ▸ Loops on a host): nothing is read while it is off; on, a host's Goal loops are read,
-    /// a pick carries the cycle's revision, a stale answer reads the loop again, a host's push reads its loop again, and a
-    /// host without loops.v1 keeps Run loops only.
+    /// Loops, with no switch: a host's Goal loops are read, a pick carries the cycle's revision, a stale answer reads the loop
+    /// again, a host's push reads its loop again, and a host without loops.v1 keeps Run loops only.
     @MainActor
     static func loops(t0: Double, space: Space) async {
         let spec = LoopSpec(goal: "p95 under 300 ms", metric: LoopMetricSpec(source: .command("scripts/bench.sh"), unit: "ms", target: 300))
@@ -189,14 +188,13 @@ struct AutomationsStoreCheck {
         let oldGoal = Automation(name: "Old host's loop", prompt: "p", cwd: space.path,
                                  trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")), loop: spec)
         let loopsHost = MobileHost(state: ShepherdState(spaces: [space], automations: [goal]))
-        loopsHost.capabilities.formUnion([RemoteProtocol.loopsCapability, RemoteProtocol.loopsExperimentCapability])
+        loopsHost.capabilities.formUnion([RemoteProtocol.loopsCapability])
         let olderHost = MobileHost(state: ShepherdState(spaces: [space], automations: [oldGoal]))
         let hosts = MobileHosts([loopsHost, olderHost])
         let key = AutomationKey(host: loopsHost.id, automation: goal.id)
         let oldKey = AutomationKey(host: olderHost.id, automation: oldGoal.id)
         let cycleID = UUID()
         var revision: UInt64 = 4
-        var on = false
         var sent: [(AutomationID, RemoteAutomationRequest)] = []
         var cycleReads = 0
         func cycle() -> LoopCycle {
@@ -207,7 +205,6 @@ struct AutomationsStoreCheck {
         }
         let store = AutomationsStore(hosts: hosts, readRuns: { _, _ in [] }, readStatus: { _, _ in AutomationTriggerStatus(state: .active) },
                                      dates: { (Date(timeIntervalSince1970: t0), Locale(identifier: "en_US_POSIX"), TimeZone(identifier: "UTC")!) },
-                                     readLoopsOn: { _ in on },
                                      loopRequest: { _, id, request in
             sent.append((id, request))
             switch request {
@@ -226,14 +223,8 @@ struct AutomationsStoreCheck {
             }
         })
 
-        await store.refreshLoopsOn()
         await store.loadLoops()
-        check(!store.loopsShown && sent.isEmpty, "with Loops off nothing is read")
-        check(!store.isGoalLoop(key) && store.loopCycles.isEmpty, "with Loops off a Goal loop is an automation like any other")
-
-        on = true
-        await store.refreshLoopsOn()
-        check(store.loopsShown && store.isGoalLoop(key), "a host with Loops on shows them")
+        check(store.isGoalLoop(key), "a host that serves loops shows its Goal loop, with no setting to turn on")
         await eventually("the loop is read") { store.loops[key]?.readings.count == 1 }
         check(store.loopCycles[key]?.phase == .picking, "the sidebar reads the loop's newest cycle")
         check(!store.servesLoops(olderHost.id) && !store.isGoalLoop(oldKey), "a host without loops.v1 offers no Goal or built-ins")
@@ -260,11 +251,7 @@ struct AutomationsStoreCheck {
         revision = 6
         loopsHost.connectedClient?.onAutomationsChanged?(goal.id, cycleID)
         await eventually("a host's push reads its loop again") { cycleReads > pushed && store.loops[key]?.latest?.revision == 6 }
-
-        on = false
-        await store.refreshLoopsOn()
-        check(!store.loopsShown && store.loopCycles.isEmpty, "turned off on the host, Loops goes")
-        print("PASS: AutomationsStore loops: off reads nothing, pick fence, stale refetch, push refetch, older host")
+        print("PASS: AutomationsStore loops: read with no switch, pick fence, stale refetch, push refetch, older host")
     }
 
     static func check(_ condition: @autoclosure () -> Bool, _ message: String) {

@@ -26,7 +26,7 @@ struct AutomationEditorScreen: View {
     @State private var check = AutomationTriggerForm.Check()
     @State private var scheduleNote: String?
     @State private var models: [String] = []
-    /// A Goal loop's definition (Settings ▸ Experiments ▸ Loops on the host), and the built-in it started from.
+    /// A Goal loop's definition and the built-in it started from.
     @State private var loop = LoopSpecForm()
     @State private var template = "blank"
     /// The host's MCP servers and their tools, for a Goal loop's MCP metric, sources and servers.
@@ -65,7 +65,7 @@ struct AutomationEditorScreen: View {
                         .focused($focused, equals: .name)
                         .submitLabel(.next)
                         .onSubmit { focused = .prompt }
-                        .accessibilityLabel(store.loopsShown ? "Loop name" : "Automation name")
+                        .accessibilityLabel("Loop name")
                 } header: {
                     Text("Name")
                 }
@@ -136,7 +136,7 @@ struct AutomationEditorScreen: View {
         }
         .scrollContentBackground(.hidden)
         .background(Color.sh.bgWindow)
-        .navigationTitle(store.loopsShown ? (automation == nil ? "New loop" : "Edit loop") : automation == nil ? "New automation" : "Edit automation")
+        .navigationTitle(automation == nil ? "New loop" : "Edit loop")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {
@@ -146,7 +146,7 @@ struct AutomationEditorScreen: View {
                 if saving {
                     SHBusyLabel("Saving…")
                 } else {
-                    Button(store.loopsShown && automation == nil ? "Create" : "Save") { save(host: target?.id, store: store, goal: goal) }
+                    Button(automation == nil ? "Create" : "Save") { save(host: target?.id, store: store, goal: goal) }
                         .disabled(!canSave)
                 }
             }

@@ -35,11 +35,10 @@ struct AutomationsPageActions {
     var pick: (AutomationKey) -> Void = { _ in }
 }
 
-/// The Automations page (NavAutomations): the header with Pause all triggers, the filter and New
-/// automation, the table of every host's automations (Automation · Trigger · Host · Last run),
-/// and the selected one's detail beside it: its trigger's state, what waits, its prompt, facts,
-/// runs (each opening its thread), and Run now, Pause or Resume (Stop for a manual one's live
-/// run) with Edit.
+/// The Loops page (LoopsList): the header with Pause all triggers, the filter and New loop, every
+/// host's loops (Goals over Runs), and the selected one beside it: a Goal loop's card, or a Run
+/// loop's detail with its trigger's state, what waits, its prompt, facts, runs (each opening its
+/// thread), and Run now, Pause or Resume (Stop for a manual one's live run) with Edit.
 struct AutomationsPage: View {
     let model: AutomationsPageModel
     let actions: AutomationsPageActions
@@ -47,17 +46,17 @@ struct AutomationsPage: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            SHDesignsBar(model.loops ? "Loops" : "Automations", leadingInset: chrome.leadingInset, sidebar: chrome.showSidebar,
+            SHDesignsBar("Loops", leadingInset: chrome.leadingInset, sidebar: chrome.showSidebar,
                          sidebarShortcut: KeybindingsStore.shared.display(.toggleSidebar)) {
-                SHDesignsFilterField(model.loops ? "Filter loops" : "Filter automations", text: Binding(get: { model.filter }, set: actions.setFilter))
+                SHDesignsFilterField("Filter loops", text: Binding(get: { model.filter }, set: actions.setFilter))
                 SHToolbarCapsule {
                     pause
-                    Button(model.loops ? "New loop" : "New automation", systemImage: "plus", action: actions.create)
+                    Button("New loop", systemImage: "plus", action: actions.create)
                         .buttonStyle(.shBar)
                 }
             }
             HStack(alignment: .top, spacing: AppLayout.automationPageGap) {
-                if model.loops { LoopsTable(model: model, actions: actions) } else { table }
+                LoopsTable(model: model, actions: actions)
                 if let card = model.loopCard {
                     LoopListCard(card: card, actions: actions)
                         .equatable()
@@ -118,66 +117,6 @@ struct AutomationsPage: View {
             .help("Stops every schedule and GitHub trigger on this Mac from starting runs. Run now still works.")
             SHBarDivider()
         }
-    }
-
-    @ViewBuilder private var table: some View {
-        VStack(spacing: 0) {
-            SHAutomationHead(["", "Automation", "Trigger", "Host", "Last run"], columns: SHAutomationTableMetrics.columns)
-            if let empty = model.emptyText {
-                Text(empty)
-                    .shText(.caption)
-                    .foregroundStyle(Color.sh.textTertiary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: AppLayout.automationEmptyMaxWidth)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(model.rows) { row in
-                            AutomationTableRowView(row: row, actions: actions)
-                                .equatable()
-                        }
-                    }
-                }
-                .scrollIndicators(.automatic)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-    }
-}
-
-/// One table row with its context menu: the automation's actions, as the sidebar offered them.
-struct AutomationTableRowView: View, Equatable {
-    let row: AutomationsPageRow
-    let actions: AutomationsPageActions
-
-    nonisolated static func == (a: AutomationTableRowView, b: AutomationTableRowView) -> Bool { a.row == b.row }
-
-    var body: some View {
-        let _ = SHRenderProbe.tick("automations.row")
-        let key = row.key
-        SHAutomationTableRow(row.name, isOn: row.enabled, switchEnabled: row.canToggle, starts: row.trigger,
-                             startsGlyph: row.triggerGlyph, note: row.note, noteState: row.noteState, unread: row.unread,
-                             host: row.host, outcome: row.lastRun,
-                             selected: row.selected,
-                             toggle: { actions.setEnabled(key, $0) }, select: { actions.select(key) })
-            .contextMenu {
-                if let run = row.run {
-                    Button("Open Run") { actions.openThread(run) }
-                    Divider()
-                }
-                // A settled run reads done and runs again, replacing it; only a live one stops.
-                if row.live {
-                    Button("Stop") { actions.stop(key) }.disabled(!row.canStop)
-                } else {
-                    Button("Run Now") { actions.run(key) }.disabled(!row.canRun)
-                }
-                Button("Edit…") { actions.edit(key) }.disabled(!row.canEdit)
-                Divider()
-                Button("Delete Automation", role: .destructive) { actions.delete(key) }.disabled(!row.canEdit)
-                // Greyed-out items say why, as the design menus do.
-                if !row.canEdit, let reason = row.disabledReason { Text(reason) }
-            }
     }
 }
 
@@ -399,7 +338,7 @@ enum LoopsListMetrics {
     static let sectionTop: CGFloat = SH.Space.l
 }
 
-/// The Loops list (Settings ▸ Experiments ▸ Loops, LoopsList): the day's digest, then Goals and
+/// The Loops list (LoopsList): the day's digest, then Goals and
 /// Runs under one head (Loop · Goal · Now · Trigger · Last).
 struct LoopsTable: View {
     let model: AutomationsPageModel

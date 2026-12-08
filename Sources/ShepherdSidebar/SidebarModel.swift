@@ -200,7 +200,7 @@ public struct SidebarAutomation: Identifiable, Equatable {
     public var selected = false
     /// A Goal loop whose cycle waits on your Pick: it has a second row in Needs you.
     public var waitsOnPick = false
-    /// That second row, in Needs you: a tap opens the pick (Settings ▸ Experiments ▸ Loops).
+    /// That second row, in Needs you: a tap opens the pick.
     public var pick = false
 
     public var id: AutomationKey { key }
@@ -350,7 +350,7 @@ public struct SidebarSource: Equatable {
     public var pausedAutomations: Set<AutomationID> = []
     /// Every host's trigger status as last read (This Mac's under `PageHost.localID`).
     public var triggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:]
-    /// Each Goal loop's newest cycle as last read, while Settings ▸ Experiments ▸ Loops is on: its row says
+    /// Each Goal loop's newest cycle as last read: its row says
     /// what the cycle is on ("pick", "building"), and a waiting Pick is in Needs you.
     public var loopCycles: [AutomationKey: LoopCycle] = [:]
     /// Pause all triggers on This Mac.
@@ -950,15 +950,14 @@ public enum SidebarDerivation {
         }
     }
 
-    /// New thread (with its chord), Designs while the Design tool is on (selected on its page and on New design), Automations
+    /// New thread (with its chord), Designs while the Design tool is on (selected on its page and on New design), Loops
     /// and Issues & PRs (with its Needs you count),
     /// as every ProjectLead board draws them. Hosts, Design systems and Extensions have no sidebar row: the command palette
     /// opens them ("Open Hosts", "Open Design systems", "Open Extensions"), Settings ▸ Remote and Settings ▸ Extensions hold the
     /// same settings, and a notification still opens Hosts. Archive is not built, so it is not shown. The Mac and the touch sidebars
-    /// (iPhone, iPhone Duo, iPad) both draw these rows: Designs, Projects and Automations are the sections under them.
-    /// `loops`: Settings ▸ Experiments ▸ Loops is on, so Automations is Loops, with the loop glyph.
+    /// (iPhone, iPhone Duo, iPad) both draw these rows: Designs, Projects and Loops are the sections under them.
     public static func destinations(shown: MainDestination?, newThreadChord: String, designs: Bool = false,
-                             automations: SHSidebarDestination.Trailing = .none, forge: Int = 0, loops: Bool = false) -> [Destination] {
+                             automations: SHSidebarDestination.Trailing = .none, forge: Int = 0) -> [Destination] {
         var rows = [
             Destination(target: .page(.newThread), title: "New thread", icon: .newThread, selected: shown == .newThread,
                         child: false, trailing: newThreadChord.isEmpty ? .none : .keycaps(newThreadChord)),
@@ -967,8 +966,7 @@ public enum SidebarDerivation {
             rows.append(Destination(target: .page(.designs), title: "Designs", icon: .symbol("pencil.tip"),
                                     selected: shown == .designs || shown == .newDesign, child: false, trailing: .none))
         }
-        rows.append(Destination(target: .page(.automations), title: loops ? "Loops" : "Automations",
-                                icon: .symbol(loops ? SHGlyph.loops.symbolName : "bolt"),
+        rows.append(Destination(target: .page(.automations), title: "Loops", icon: .symbol(SHGlyph.loops.symbolName),
                                 selected: shown == .automations, child: false, trailing: automations))
         // PRSidebarPinned: what needs you across the repositories this host knows.
         rows.append(Destination(target: .page(.forge), title: "Issues & PRs", icon: .symbol(ForgeSymbol.pullRequest),

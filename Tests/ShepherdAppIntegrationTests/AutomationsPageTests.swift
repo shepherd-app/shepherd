@@ -46,7 +46,7 @@ struct AutomationsPageActionTests {
         vm.deleteAutomation(key)
         try await eventuallyOnMain("the automation to go") { app.server.state.automations.isEmpty }
         #expect(vm.automationsPageSelection == nil)
-        #expect(vm.automationsPageModel().emptyText?.hasPrefix("No automations yet") == true)
+        #expect(vm.automationsPageModel().emptyText?.hasPrefix("No loops yet") == true)
     }
 
     @Test func aHostsAutomationIsCreatedEditedSwitchedAndDeletedOnTheHost() async throws {
@@ -117,7 +117,7 @@ struct AutomationsPageActionTests {
         #expect(vm.destination == nil && vm.shownDestination == nil, "a run's thread takes the column off the page")
     }
 
-    // MARK: Loops (Settings ▸ Experiments ▸ Loops)
+    // MARK: Loops
 
     private func goalLoop(_ app: AppHarness) -> Automation {
         Automation(name: "Checkout latency", prompt: "Measure before and after.", cwd: app.dir.path, enabled: false,
@@ -132,9 +132,9 @@ struct AutomationsPageActionTests {
                             LoopOption(id: "b", suggestionID: "tax", letter: "B", title: "In-memory cache", recommended: true)])
     }
 
-    /// Off, the page is today's Automations: no loop is read and a Goal loop is a row like any other. On,
-    /// it is Loops: Goals over Runs, the Goal loop's card in place of the detail, its cycle read from the host.
-    @Test func theListIsLoopsOnlyWhileTheExperimentIsOn() async throws {
+    /// Loops are on with no switch: the page is Loops, Goals over Runs, the Goal loop's card in place of the detail and its
+    /// cycle read from the host. An automation saved before Loops is a Run loop that reads and opens as it always did.
+    @Test func theListIsLoopsAndAnAutomationFromBeforeIsARunLoop() async throws {
         let app = try AppHarness()
         defer { app.stop() }
         let loop = goalLoop(app)
@@ -146,24 +146,19 @@ struct AutomationsPageActionTests {
         vm.automationsPageSelection = key
 
         await vm.loadLoops()
-        var model = vm.automationsPageModel()
-        #expect(vm.loopRecords.isEmpty, "off, no loop is read")
-        #expect(!model.loops && model.rows.allSatisfy { $0.loop == nil } && model.loopCard == nil)
-        #expect(model.rows.map(\.name) == ["Checkout latency", "Nightly migrations dry run"])
-        #expect(model.detail?.name == "Checkout latency", "off, a Goal loop's detail is an automation's")
-
-        app.settings.loopsEnabled = true
-        await vm.loadLoops()
-        model = vm.automationsPageModel()
-        #expect(model.loops)
+        let model = vm.automationsPageModel()
+        #expect(vm.loopRecords[key]?.latest?.revision == 3, "the Goal loop's cycle is read with no setting")
         #expect(model.goalRows.map(\.name) == ["Checkout latency"] && model.runRows.map(\.name) == ["Nightly migrations dry run"])
         #expect(model.goalRows.first?.loop?.last?.hasPrefix("Pick waits on you") == true)
         #expect(model.runRows.first?.loop?.goal == "One thread per event")
         #expect(model.loopCard?.canPick == true, "a pick that waits can be answered")
         #expect(model.detail == nil, "the card stands in for the detail")
 
-        app.settings.loopsEnabled = false
-        #expect(!vm.automationsPageModel().loops, "turned off again, the page is Automations")
+        // The automation from before: unchanged on the host, and its detail is the one it always had.
+        vm.automationsPageSelection = AutomationKey(host: PageHost.localID, automation: run.id)
+        let runs = vm.automationsPageModel()
+        #expect(app.server.state.automations.first { $0.id == run.id } == run)
+        #expect(runs.loopCard == nil && runs.detail?.name == "Nightly migrations dry run" && runs.detail?.prompt == "migrate")
     }
 
     /// Pick sends the cycle's revision: a cycle that moved on since it was read is refused and read again
@@ -176,7 +171,6 @@ struct AutomationsPageActionTests {
         var loop = goalLoop(app)
         loop.enabled = true
         let vm = try await app.start(with: ShepherdState(automations: [loop]))
-        app.settings.loopsEnabled = true
         let key = AutomationKey(host: PageHost.localID, automation: loop.id)
         let id = UUID()
         try app.server.queue.sync { try app.server.loopStore.saveCycle(loop.id, picking(revision: 3, id: id)) }
@@ -207,7 +201,6 @@ struct AutomationsPageActionTests {
         defer { app.stop() }
         let loop = goalLoop(app)
         let vm = try await app.start(with: ShepherdState(automations: [loop]))
-        app.settings.loopsEnabled = true
         let key = AutomationKey(host: PageHost.localID, automation: loop.id)
         let target = BannerTarget.host(AgentBanners.automationsHost)
         vm.respond(to: BannerResponse(target: target, action: nil, text: nil, question: nil, loop: loop.id, loopKind: .pick))
@@ -224,8 +217,6 @@ struct AutomationsPageActionTests {
         let local = try AppHarness(), remote = try RemoteHostHarness()
         defer { local.stop(); remote.stop() }
         let vm = try await local.start()
-        local.settings.loopsEnabled = true
-        remote.host.settings.loopsEnabled = true
         var loop = goalLoop(remote.host)
         loop.enabled = true
         try await remote.host.start(with: ShepherdState(automations: [loop]))
@@ -248,7 +239,6 @@ struct AutomationsPageActionTests {
         let app = try AppHarness()
         defer { app.stop() }
         let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)]))
-        app.settings.loopsEnabled = true
         var form = LoopSpecForm()
         let performance = try #require(LoopTemplate.builtIns.first { $0.id == "performance" })
         form.apply(performance)

@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-// The Loops list (LoopsPhone, LoopsPad; Settings ▸ Experiments ▸ Loops on a host): a Pick waiting on
+// The Loops list (LoopsPhone, LoopsPad): a Pick waiting on
 // you, the day's digest, then Goals over Runs. A Goal loop's row says its goal, its value now and
 // what it waits on; a Run loop's row is an automation's. A host without Loops (or without
 // `loops.v1`) lists its automations under Runs.

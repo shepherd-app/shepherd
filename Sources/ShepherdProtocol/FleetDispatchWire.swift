@@ -99,12 +99,16 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
     public var move: FleetMoveHandoff?
     /// Design pieces the thread starts with (`FleetDispatchRecord.designReferences`). Only a Mac that offers `fleet.designs.v2` is sent any.
     public var designReferences: [String]
+    /// A Goal loop's step (`kind == .loopStep`): which loop, cycle and step its thread works on. Only a Mac that offers
+    /// `fleet.dispatch.loop.v1` is sent one.
+    public var loopStep: FleetLoopStep?
 
     public init(dispatchID: UUID, kind: FleetDispatchRecord.Kind = .agentDispatch, task: String, title: String, repoKey: String,
                 commitSHA: String? = nil, subdir: String? = nil, branch: String? = nil, model: String? = nil, thinking: String? = nil,
                 from: FleetDispatchSender, snapshot: FleetSnapshotHeader? = nil, repo: FleetRepoSource? = nil, start: FleetThreadStart? = nil,
-                move: FleetMoveHandoff? = nil, comparisonBranch: String? = nil, designReferences: [String] = []) {
+                move: FleetMoveHandoff? = nil, comparisonBranch: String? = nil, designReferences: [String] = [], loopStep: FleetLoopStep? = nil) {
         self.designReferences = designReferences
+        self.loopStep = loopStep
         self.start = start
         self.move = move
         self.dispatchID = dispatchID
@@ -123,7 +127,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         self.repo = repo
     }
 
-    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences }
+    private enum CodingKeys: String, CodingKey { case dispatchID, kind, task, title, repoKey, commitSHA, subdir, branch, model, thinking, from, snapshot, repo, start, move, comparisonBranch, designReferences, loopStep }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -144,6 +148,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         start = try c.decodeIfPresent(FleetThreadStart.self, forKey: .start)
         move = try c.decodeIfPresent(FleetMoveHandoff.self, forKey: .move)
         designReferences = try c.decodeIfPresent([String].self, forKey: .designReferences) ?? []
+        loopStep = try c.decodeIfPresent(FleetLoopStep.self, forKey: .loopStep)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -165,6 +170,7 @@ public struct FleetDispatchCreate: Codable, Hashable, Sendable {
         try c.encodeIfPresent(start, forKey: .start)
         try c.encodeIfPresent(move, forKey: .move)
         if !designReferences.isEmpty { try c.encode(designReferences, forKey: .designReferences) }
+        try c.encodeIfPresent(loopStep, forKey: .loopStep)
     }
 }
 

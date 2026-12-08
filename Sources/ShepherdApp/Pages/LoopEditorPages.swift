@@ -4,7 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 
-// The loop editor's pages on the Mac (Settings ▸ Experiments ▸ Loops): what the LoopEditor board's
+// The loop editor's pages on the Mac: what the LoopEditor board's
 // rows don't hold inline opens in a popover from its row. An MCP metric's call, an MCP source,
 // each step's model and the write policy. The iPhone and iPad push the same pages
 // (`LoopEditorPages` there); both read and write `LoopSpecForm`.

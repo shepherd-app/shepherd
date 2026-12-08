@@ -40,7 +40,7 @@ tails the user should see; use `bash` for one-off commands. Close the ones you o
 ## Deferred tools and codemode
 
 With Settings ▸ Agents ▸ Context ▸ Defer rarely used tools on (the default), these families are listed by name only:
-browser, other threads (`agent_*`), Fleet, automations, `review_diff`, spaces (`project_*`), apps (`app_*`), design,
+browser, other threads (`agent_*`), Fleet, loops, `review_diff`, spaces (`project_*`), apps (`app_*`), design,
 MCP servers on Search, and the rarer helper tools.
 
 `codemode` is always loaded and is how you reach them: a script calls any of them without loading it

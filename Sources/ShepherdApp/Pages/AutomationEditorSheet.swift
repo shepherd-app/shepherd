@@ -47,7 +47,7 @@ struct AutomationEditorSheet: View {
     @State private var threads: [(id: AgentID, name: String)] = []
     @State private var models: [String] = []
     @FocusState private var promptFocused: Bool
-    /// The Goal sections (Settings ▸ Experiments ▸ Loops), and what they say is wrong.
+    /// The Goal sections, and what they say is wrong.
     @State private var loop = LoopSpecForm()
     @State private var loopError: String?
     /// The built-in the sheet started from ("blank" until one is picked).
@@ -78,8 +78,8 @@ struct AutomationEditorSheet: View {
     /// sent. An older host's automation keeps what it has and is never sent settings.
     private var triggers: Bool { vm.automationTriggersServed(host) }
 
-    /// Loops is on and the host serves them: the sheet offers Run or Goal and the built-ins.
-    private var loopsOn: Bool { vm.loopsEnabled && vm.loopsServed(host) }
+    /// The host serves Goal loops: the sheet offers Run or Goal and the built-ins.
+    private var loopsOn: Bool { vm.loopsServed(host) }
     private var goal: Bool { loopsOn && loop.kind == .goal }
     /// A saved Goal loop stays one: no request turns it back into a Run loop.
     private var savedGoal: Bool { editing.flatMap { vm.savedAutomation($0)?.loop } != nil }
@@ -107,10 +107,8 @@ struct AutomationEditorSheet: View {
     }
 
     var body: some View {
-        DialogSheet(title: vm.loopsEnabled ? (editing == nil ? "New loop" : "Edit loop") : editing == nil ? "New automation" : "Edit automation",
-                    subtitle: vm.loopsEnabled
-                        ? "A loop runs on its triggers. Each step of each cycle is a new thread that follows what you write here."
-                        : "Starts a thread on its host with this prompt: by hand, on a schedule, or when something happens on GitHub.",
+        DialogSheet(title: editing == nil ? "New loop" : "Edit loop",
+                    subtitle: "A loop runs on its triggers. Each step of each cycle is a new thread that follows what you write here.",
                     width: goal ? LoopEditorMetrics.width : AppLayout.automationSheetWidth,
                     status: saving ? "Saving…" : errorText ?? (goal ? loopError ?? formError : triggers ? formError : nil),
                     actions: [

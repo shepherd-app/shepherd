@@ -85,10 +85,15 @@ func importHerdr() {
 let usage = """
 Usage: shepherd --import herdr
        shepherd fleet-where
+       shepherd loop list [--json]
+       shepherd loop context <loop> [--json]
+       shepherd loop signal <loop> <file|->
 
 Options:
   --import herdr   Import herdr workspaces and pi agent sessions into Shepherd
   fleet-where      Print where this Mac's Shepherd listens, as JSON (read only)
+  loop             This Mac's loops: list them, print one's context (what an agent's loop_read gets),
+                   or drop a file (or stdin) in a goal loop's inbox
   --help           Show this help
 """
 
@@ -98,6 +103,8 @@ case "--import" where args.count == 2 && args[1] == "herdr":
     importHerdr()
 case "fleet-where" where args.count == 1:
     FleetWhereCLI.run()
+case "loop" where args.count > 1:
+    LoopCLI.run(Array(args.dropFirst()))
 case "--help", "-h", nil:
     print(usage)
 default:
