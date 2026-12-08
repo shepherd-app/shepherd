@@ -11,11 +11,9 @@ struct ChildrenExtensionTests {
         "shepherd-lines.mjs": "export const lines = 'old';",
         "shepherd-children-config.ts": "export const config = 'old';",
         "shepherd-workflow.ts": "export const workflow = 'old';",
-        "shepherd-children-ui.ts": "export const ui = 'old';",
         "shepherd-cli.ts": "export const cli = 'old';",
         "shepherd-cli-client.mjs": "export const client = 'old';",
         "shepherd-bash.mjs": "export const bash = 'old';",
-        "shepherd-inspect.mjs": "export const inspect = 'old';",
     ].mapValues { Data($0.utf8) }
 
     @Test func theInstallerKeepsTheRunningBuildsBytesAfterAnUpdateAddsAnImport() throws {
@@ -53,7 +51,7 @@ struct ChildrenExtensionTests {
         let running = try EmbeddedExtensions.Snapshot(directory: bundle)
 
         let support = scratch.appendingPathComponent("support")
-        let blockedHelper = support.appendingPathComponent("shepherd-inspect.mjs")
+        let blockedHelper = support.appendingPathComponent("shepherd-bash.mjs")
         try fm.createDirectory(at: blockedHelper, withIntermediateDirectories: true)
         try Data().write(to: blockedHelper.appendingPathComponent("keep"))
         let entry = support.appendingPathComponent(Self.entry)

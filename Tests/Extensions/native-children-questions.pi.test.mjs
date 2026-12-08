@@ -72,7 +72,7 @@ async function harness(dir) {
     modelRegistry: { getAll: () => [{ provider: "fixture", id: "fixture" }] },
     sessionManager: { getSessionId: () => "parent-fixture", getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined } };
   ctx.isProjectTrusted = () => true;
-  mod.default(pi, { setInterval, clearInterval }, { SHEPHERD_AGENT_ID: "" });
+  mod.default(pi, { setInterval, clearInterval });
   await events.get("session_start")({}, ctx);
   const card = (id) => projections.at(-1).children.find((c) => c.runID === id);
   return { tools, events, messages, projections, entries, ctx, card, activeTools,

@@ -165,9 +165,7 @@ function intervalSpy() {
   } };
 }
 
-// `commandEnv`: which commands register. Shepherd's own env leaves out the two its thread covers.
-const outsideShepherd = { SHEPHERD_AGENT_ID: "" };
-async function harness(dir, entries = [], timers, commandEnv) {
+async function harness(dir, entries = [], timers) {
   const tools = new Map(), commands = new Map(), events = new Map(), messages = [], projections = [];
   const bus = new Map();
   const activeTools = ["read", "grep", "find", "ls", "bash", "edit", "write"];
@@ -183,7 +181,7 @@ async function harness(dir, entries = [], timers, commandEnv) {
     modelRegistry: { getAll: () => [{ provider: "fixture", id: "fixture" }] },
     sessionManager: { getSessionId: () => "parent-fixture", getEntries: () => entries, getBranch: () => [], getSessionFile: () => undefined } };
   ctx.isProjectTrusted = () => true;
-  mod.default(pi, timers, commandEnv); await events.get("session_start")({}, ctx);
+  mod.default(pi, timers); await events.get("session_start")({}, ctx);
   return { tools, commands, events, messages, projections, entries, ctx, activeTools,
     call: async (name, p, signal) => (await tools.get(`shepherd_child_${name}`).execute("call", p, signal, undefined, ctx)).details,
     // Observe settlement in the fixture, then read the completed result once.
@@ -357,7 +355,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
     assert.equal(control.frames[0].agentID, "fixture");
     let broken; // the first stage that failed: the rest are skipped, not run into the wreckage
     const stage = (name, body) => t.test(name, { skip: broken ? `after "${broken}" failed` : false }, async () => { try { await body(); } catch (error) { broken = name; throw error; } });
-    let alternate, migrated, migratedRun, pair, doneCard, stateOf, consumed, boundary, background, yieldedWorkflow, firstFile, resumed, limited, partial, ask, asked, queued, fleet, askDir, askStatus, shell, shellCard, receipt, cancelled, busy, rpc, workflow, siblings, siblingStatus;
+    let alternate, migrated, migratedRun, pair, doneCard, stateOf, consumed, boundary, background, yieldedWorkflow, firstFile, resumed, limited, partial, ask, asked, queued, askDir, askStatus, shell, shellCard, cancelled, busy, rpc, workflow, siblings, siblingStatus;
     await stage("an alternate target reads live pi config directly and is never copied", async () => {
       // Alternate targets read live Pi config directly; the compatibility host never copies it.
       alternate = path.join(dir, "alternate");
@@ -575,7 +573,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(ticks.active.size, 0);
       assert(watches.every((watch) => watch.closed), "parent shutdown closes all control watches");
       ticks = intervalSpy();
-      h = await harness(dir, h.entries, ticks.timers, outsideShepherd);
+      h = await harness(dir, h.entries, ticks.timers);
       assert.equal(ticks.active.size, 0, "restored runs are settled");
       const restoredQuestion = await h.call("result", { id: ask.id });
       assert.equal(restoredQuestion.needsReply, true); assert.equal(restoredQuestion.stopReason, "stop");
@@ -634,14 +632,9 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(stoppedAtLimit.state, "stopped");
       assert.match(stoppedAtLimit.error, /30-minute limit/);
 
-      const fleetContext = { ...h.ctx, mode: "tui", hasUI: true, ui: { custom: async (factory) => {
-        fleet = factory({ terminal: { rows: 36 }, requestRender() {} }, { fg: (_c, text) => text }, { matches: () => false, getKeys: () => ["esc"] }, () => {});
-      } } };
-      await h.commands.get("subagents-fleet").handler(ask.id, fleetContext);
-      const uiReply = await fleet.runtime.send(pair[0].id, "fleet answer", "steer");
-      assert.equal(uiReply.mode, "reply");
+      assert.equal((await childCommand({ runID: pair[0].id, action: "message", text: "card reply", mode: "steer" })).error, undefined);
       await h.settled(pair[0].id);
-      assert(fs.readFileSync(firstFile, "utf8").includes("fleet answer"));
+      assert(fs.readFileSync(firstFile, "utf8").includes("card reply"));
       askDir = path.dirname(asked.sessionFile), askStatus = () => JSON.parse(fs.readFileSync(path.join(askDir, "status.json")));
       fs.writeFileSync(path.join(askDir, "control", "steer-requests", "answer.json"), JSON.stringify({ message: "inspector answer" }));
       try {
@@ -673,15 +666,14 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert(fs.readFileSync(asked.sessionFile, "utf8").includes("second inspector answer"));
     });
     await stage("what the user sent is recorded beside the session, what the parent's tools sent is not", async () => {
-      // What the user sent (a card, the inspector, the fleet view) is recorded beside the session;
+      // What the user sent (a card or the inspector) is recorded beside the session;
       // what the parent sent through its tools is not.
       const userSent = (file) => fs.readFileSync(path.join(path.dirname(file), "user-messages.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
       assert.deepEqual(userSent(asked.sessionFile).map((r) => r.text), ["card answer", "inspector answer", "SLOW second inspector answer"]);
       assert(userSent(asked.sessionFile).every((r) => Number.isFinite(r.at)));
-      assert.deepEqual(userSent(firstFile).map((r) => r.text), ["fleet answer"], "the parent's resume is not the user's");
+      assert.deepEqual(userSent(firstFile).map((r) => r.text), ["card reply"], "the parent's resume is not the user's");
       const leaseDir = path.join(askDir, "writer"); fs.mkdirSync(leaseDir);
       fs.writeFileSync(path.join(leaseDir, "owner.json"), JSON.stringify({pid:process.pid,token:"fixture"}));
-      await assert.rejects(fleet.runtime.send(ask.id, "lease must reject", "steer"), /Child session already has a live writer/);
       assert.deepEqual(JSON.parse(fs.readFileSync(path.join(leaseDir, "owner.json"))), { pid: process.pid, token: "fixture" });
       fs.writeFileSync(path.join(askDir, "control", "steer-requests", "lease.json"), JSON.stringify({ message: "lease must reject" }));
       await until(() => askStatus().controlRequestID === "lease" && askStatus().controlNotice === "control failed: Child session already has a live writer");
@@ -711,7 +703,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       assert.equal(ticks.active.size, 1);
       const published = h.projections.length;
       await until(() => h.projections.length >= published + 2, 5000);
-      receipt = await fleet.runtime.send(shell.id, "queued message", "followUp"); assert.equal(receipt.mode, "followUp"); assert.match(receipt.delivery, /accepted/);
+      assert.equal((await childCommand({ runID: shell.id, action: "message", text: "queued message", mode: "followUp" })).error, undefined);
       assert.equal((await h.call("result", { id: shell.id })).state, "running");
       const runDir = path.dirname(shell.sessionFile);
       fs.writeFileSync(path.join(runDir, "control", "steer-requests", "fixture.json"), JSON.stringify({ message: "inspector message" }));
@@ -763,7 +755,6 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       // Each child writes its own pid file; they start in parallel, so wait for all four, not just the last.
       await until(() => [0, 1, 2, 3].every((i) => fs.existsSync(path.join(dir, `busy-${i}`))));
       await assert.rejects(h.call("start", { task: "over capacity" }), /Four helpers are already running\. Wait for one to finish or cancel one \(shepherd_child_cancel\), then try again\./);
-      await assert.rejects(fleet.runtime.send(ask.id, "cap must reject", "steer"), /Four helpers are already running\./);
       fs.writeFileSync(path.join(askDir, "control", "steer-requests", "cap.json"), JSON.stringify({ message: "cap must reject" }));
       await until(() => askStatus().controlRequestID === "cap" && askStatus().controlNotice === "control failed: Four helpers are already running. Wait for one to finish or cancel one (shepherd_child_cancel), then try again.");
     });
@@ -917,7 +908,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       await h.shutdown();
       process.env.SHEPHERD_CHILD_CONCURRENCY = "2"; process.env.SHEPHERD_CHILD_THINKING = "high";
       process.env.SHEPHERD_CHILD_MODEL = "fixture/fixture"; process.env.SHEPHERD_CHILD_CONTEXT = "fork";
-      h = await harness(dir, h.entries, undefined, outsideShepherd);
+      h = await harness(dir, h.entries);
       const defaultsRun = await h.call("start", { task: "configured defaults", role: "scout" });
       assert.equal(defaultsRun.thinking, "high"); assert.equal(defaultsRun.context, "fork"); assert.equal(defaultsRun.model, "fixture/fixture");
       await h.settled(defaultsRun.id);
@@ -984,9 +975,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
         return siblingStatus.children.length === 2;
       });
       const victim = siblingStatus.children[0].id;
-      let confirmation;
-      await h.commands.get("subagents-stop").handler(victim, { ...h.ctx, mode:"rpc",hasUI:true,ui:{notify(){},confirm:async(_title,text)=>{confirmation=text;return true;}} });
-      assert(confirmation.includes(siblings.id)); assert(confirmation.includes("may cancel workflow siblings"));
+      await h.call("cancel", { id: victim });
       let endedSiblings = await h.tool("shepherd_workflow", {action:"wait",id:siblings.id,timeoutSeconds:30});
       const cleanupDeadline = Date.now()+15000;
       while (endedSiblings.children.some((c)=>c.state!=="stopped")) {

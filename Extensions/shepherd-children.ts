@@ -8,11 +8,11 @@ import { textLines } from "./shepherd-lines.mjs";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { StringDecoder } from "node:string_decoder";
+import { stripVTControlCharacters } from "node:util";
 import { SessionManager, createBashTool, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, getAgentDir, getPackageDir, resolveCliModel } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { bundledAgents as ROLES, childDefaults, discoverChildAgents, childSkills, childTargetContext, defaultChildTools, childUserExtensions, thinkingLevels, parentAllows, designRelayedTools as DESIGN_RELAYED, designTools as DESIGN_TOOLS } from "./shepherd-children-config.ts";
 import { executeWorkflow, lifecycleWaiters } from "./shepherd-workflow.ts";
-import { registerNativeCommands } from "./shepherd-children-ui.ts";
 import { registerCliBash, expandCliPrompt, cliRelayAllowed, withoutCliDispatch } from "./shepherd-cli.ts";
 import { StringEnum, validateToolArguments } from "@earendil-works/pi-ai";
 
@@ -652,9 +652,97 @@ function abortRelays(run) {
   run.relays?.clear();
 }
 
-// `timers` lets tests observe the control tick (and shorten a helper's stall bound), and `commandEnv` decides which commands register
-// (shepherd-children-ui.ts); pi passes only `pi`.
-export default function shepherdChildren(pi, timers = { setInterval, clearInterval }, commandEnv = process.env) {
+// The slash commands a Shepherd thread lists. The tray, the inspector and Stop cover the rest, and
+// Shepherd's pi runs in RPC mode, so each reports as a displayed message that starts no turn
+// (a notify there reaches the host as a toast the thread never draws).
+export const commandNames = ["subagents", "run", "subagents-models", "subagents-doctor", "workflows"];
+const cleanText = (value) => stripVTControlCharacters(String(value ?? "")).replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "").replace(/\t/g, "  ");
+export function nativeCommandNames(commands) {
+  const occupied = new Set(commands.map((c) => c.name.split(":")[0]));
+  const collisions = commandNames.some((name) => occupied.has(name));
+  return Object.fromEntries(commandNames.map((name) => {
+    let chosen = collisions ? `shepherd-${name}` : name;
+    while (occupied.has(chosen)) chosen = `shepherd-${chosen}`;
+    return [name, chosen];
+  }));
+}
+export function parseRunCommand(args) {
+  let text = args.trim(), background = false, fork = false;
+  for (;;) {
+    const flag = text.match(/(?:^|\s)(--bg|--fork)$/);
+    if (!flag) break;
+    if (flag[1] === "--bg") background = true; else fork = true;
+    text = text.slice(0, flag.index).trimEnd();
+  }
+  const match = text.match(/^(\S+)(?:\s+([\s\S]*))?$/);
+  if (match?.[1].includes("[") || match?.[1].includes("]") || /^\s*\[[^\]]*=/.test(match?.[2] ?? "")) throw Error("Inline [config] is unsupported by native /run. Put supported settings in an agent file.");
+  if (!match?.[2]?.trim()) throw Error("Usage: /run <agent> <task...> [--bg] [--fork]");
+  if (match[1].startsWith("--")) throw Error("Specify an agent before the task; flags belong at the end.");
+  if (match[1].length > 80 || match[2].length > 16384) throw Error("Agent or task exceeds the native input limit");
+  const params = { agent: match[1], task: match[2].trim(), ...(fork ? { context: "fork" } : {}) };
+  return { task: params.task, async: background, workflowScript: `return await runs.run("run", ${JSON.stringify(params)});` };
+}
+const oneArgument = (args) => {
+  const words = args.trim().split(/\s+/).filter(Boolean);
+  if (words.length > 1) throw Error("Expected one optional name or id");
+  return words[0];
+};
+const profileNamed = (agents, name) => {
+  const exact = agents.filter((a) => a.name === name);
+  const matches = exact.length ? exact : agents.filter((a) => a.aliases?.includes(name));
+  if (matches.length !== 1) throw Error(`Unknown or ambiguous agent: ${name}`);
+  return matches[0];
+};
+const diagnosticLines = (catalog) => catalog.diagnostics.map((d) => `${d.name ?? d.source}: ${d.error ?? d.warning}${d.filePath ? ` · ${d.filePath}` : ""}`);
+function profileLines(profile, defaults) {
+  return [profile.name, profile.description ?? "", `source · ${profile.source}${profile.filePath ? ` · ${profile.filePath}` : ""}`,
+    `model · ${profile.model ?? defaults.model ?? "inherit parent"}`, `thinking · ${profile.thinking ?? defaults.thinking ?? "inherit parent"}`,
+    `context · ${profile.context ?? defaults.context}`, `tools · ${Array.isArray(profile.tools) ? profile.tools.join(", ") || "none" : profile.tools ?? "Pi builtin defaults"}`,
+    ...(profile.disabled ? ["disabled"] : []), ...(profile.error ? [`error · ${profile.error}`] : []), "", profile.prompt ?? ""].map(cleanText);
+}
+export function registerNativeCommands(pi, runtime) {
+  const names = nativeCommandNames(pi.getCommands());
+  const aliasNote = names.run !== "run" ? `command collision detected · native commands use /${names.run} and /${names.workflows}; existing commands are unchanged` : "native command names available without aliases";
+  const report = (text) => pi.sendMessage({ customType: "shepherd-native-report", content: cleanText(text), display: true }, { triggerTurn: false });
+  const register = (name, handler) => pi.registerCommand(names[name], {
+    description: `Native ${name} · ${name === "run" ? "launch child workflow" : "inspect owned runtime"}`,
+    handler: async (args, ctx) => { try { await handler(args, ctx); } catch (error) { report(`error · ${error.message}`); } },
+  });
+  register("subagents", async (args, ctx) => {
+    const catalog = runtime.catalog(ctx), name = oneArgument(args);
+    if (!name && !catalog.agents.length) { report(["no native agents", ...diagnosticLines(catalog)].join("\n")); return; }
+    if (name) report([...profileLines(profileNamed(catalog.agents, name), runtime.defaults), ...diagnosticLines(catalog)].join("\n"));
+    else report([...catalog.agents.map((a) => `${a.name} · ${a.source} · ${a.error ?? a.description ?? ""}`), ...diagnosticLines(catalog)].join("\n") || "no native agents");
+  });
+  register("run", async (args, ctx) => {
+    const params = parseRunCommand(args);
+    const value = await runtime.workflow(params, ctx, (value) => { try { report(`workflow ${value.id} · ${value.state}\n${value.error ?? JSON.stringify(value.output) ?? ""}`); } catch { /* Workflow status remains retrievable. */ } });
+    report(`workflow ${value.id} · ${value.state}${params.async ? ` · /${names.workflows} ${value.id}` : `\n${value.error ?? JSON.stringify(value.output) ?? ""}`}`);
+  });
+  register("subagents-models", (args, ctx) => {
+    const name = oneArgument(args), catalog = runtime.catalog(ctx);
+    const profiles = name ? [profileNamed(catalog.agents, name)] : catalog.agents;
+    report(["native models · local catalog only · isolated child verifies availability at launch", ...profiles.map((p) => {
+      try { const model = runtime.resolveModel(p, ctx); return `${p.name} · ${model.model.provider}/${model.model.id} · ${p.model ?? runtime.defaults.model ?? "inherit parent"}${p.error ? ` · error: ${p.error}` : ""}`; }
+      catch (error) { return `${p.name} · error: ${error.message}`; }
+    })].join("\n"));
+  });
+  register("subagents-doctor", (args, ctx) => {
+    if (args.trim()) throw Error("Doctor takes no arguments");
+    let diagnostics;
+    try { diagnostics = diagnosticLines(runtime.catalog(ctx)); }
+    catch (error) { diagnostics = [`discovery error · ${error.message}`]; }
+    report(["NATIVE SUBAGENTS", ...runtime.doctor(ctx), aliasNote, ...commandNames.map((n) => `/${names[n]}`), ...diagnostics].join("\n"));
+  });
+  register("workflows", (args) => {
+    const id = oneArgument(args), records = runtime.workflows(id);
+    report(id ? JSON.stringify(records, null, 2) : records.map((w) => `${w.id} · ${w.state} · ${w.children.length} children${w.error ? ` · ${w.error}` : ""}`).join("\n") || "no retained workflows · previous workflows are not replayed");
+  });
+  return names;
+}
+
+// `timers` lets tests observe the control tick (and shorten a helper's stall bound); pi passes only `pi`.
+export default function shepherdChildren(pi, timers = { setInterval, clearInterval }) {
   // Registration is also the codemode boundary: hidden tools can still be called directly.
   // A Project coordinator delegates through Project threads, never helpers. A Project worker
   // starts helpers like any thread; the host scopes them to its activation (authorizeScope).
@@ -1744,7 +1832,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     try { run.starting = launch(run, message, signal, { parentTool: !!signal }); return await run.starting; }
     catch (error) { if (!run.proc) { run.state = "failed"; run.endedAt = Date.now(); run.error = clip(error.message); save(run); } throw error; }
   }
-  // Every caller is the user (the app's cards and inspector, shepherd-inspect, the fleet view),
+  // Every caller is the user (the app's cards and inspector),
   // never the parent's tools. Recorded beside the session before it is sent, so Shepherd's
   // inspector captions only the parent's messages "from parent".
   async function messageChild(run, message, mode, ctx) {
@@ -1909,9 +1997,6 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   // produce command collisions with other extension factories.
   const registerCommands = () => registerNativeCommands(pi, {
     defaults, catalog: (ctx) => discoverChildAgents(ctx, defaults.scope), resolveModel,
-    list: () => [...runs.values()].map(summary), get: (id) => summary(get(id)),
-    send: (id, message, mode) => messageChild(get(id), checked(Type.Object({ message: textSchema }), { message }).message, mode, sessionContext),
-    stop: async (id) => { const run = get(id); await cancel(run); dismissQuestion(run); return summary(run); },
     workflow: (params, ctx, onComplete) => runWorkflow(params, undefined, ctx, onComplete).then((r) => r.details),
     workflows: (id) => {
       if (!id) return [...workflows.values()].map(workflowSummary);
@@ -1923,5 +2008,5 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       `scope · ${defaults.scope} · context · ${defaults.context} · concurrency · ${defaults.concurrency}`,
       `${runs.size} retained children · ${[...runs.values()].filter((r) => ["running", "queued"].includes(r.state)).length} active · ${workflows.size} workflows`,
       "no provider probes · no configuration changes · children stop with this parent"],
-  }, commandEnv);
+  });
 }
