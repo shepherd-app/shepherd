@@ -434,7 +434,7 @@ extension SessionServer {
 
     /// After git replaced the design's files: the canvas reloads (one revision), the board count
     /// and title follow, and the comments are read again.
-    private func designFilesReplaced(_ designID: DesignID) async {
+    func designFilesReplaced(_ designID: DesignID) async {
         guard let snapshot = try? await designs.snapshot(designID) else { return }
         let result = DesignWriteResult(revision: snapshot.revision, changed: true, title: snapshot.index.title,
                                        boardCount: snapshot.index.boards.count)

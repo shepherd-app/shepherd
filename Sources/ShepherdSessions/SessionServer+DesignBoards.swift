@@ -18,11 +18,7 @@ extension SessionServer {
         guard !state.isDesignAgent(agent), agent.designID == nil else { throw DesignReferenceError.notAThread }
         guard let reference = DesignReference(string: raw) else { throw DesignReferenceError.invalid(raw) }
         guard reference.host == .local else { throw DesignReferenceError.remote }
-        guard let grant = agent.designGrants.first(where: { $0.designID == reference.designID }) else { throw DesignReferenceError.notGranted }
-        // A drawn board is added to the design on this Mac; one another Mac holds is read here, never changed.
-        guard grant.fleetHost == nil else {
-            throw DesignReferenceError("remote_design", "That design is on another Mac of the fleet: a board you draw goes to a design on this Mac.")
-        }
+        guard agent.designGrants.contains(where: { $0.designID == reference.designID }) else { throw DesignReferenceError.notGranted }
         let title = rawTitle.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         if let title, title.isEmpty || title.utf8.count > 120 {
             throw DesignReferenceError("invalid_title", "A drafted board's title is 1 to 120 characters, like \"B · Pay on phone\".")

@@ -3,8 +3,8 @@ import ShepherdCore
 
 /// The host settings that sync across a fleet, each as one unit `setting:host.<key>` whose value
 /// is the setting as JSON. Hardware and per Mac facts stay out: Fleet itself (the kill switch),
-/// the listener, versions, the slash command catalog. Experiments stay per Mac, but for the Design tool: a design made on
-/// one Mac is read by the agents on every other (`fleet.designs.v1`), which needs the tool on there too. The settings of
+/// the listener, versions, the slash command catalog. Experiments stay per Mac, but for the Design tool: the designs are the
+/// same on every Mac (`fleet.designs.v2`), and so is the tool that shows them. The settings of
 /// skills, extensions, MCP, hooks and subagents move with their units.
 public enum FleetHostSetting: String, CaseIterable, Sendable {
     case defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, visionModel, compactAtPercent, queueDelivery

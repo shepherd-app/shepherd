@@ -528,18 +528,25 @@ final class MobileDesigns {
 
     /// A pasted or picked reference for a thread on `host`, named as that host sees it: one this
     /// device copied names the host (`remote(host)`), one from the host's own thread `local`; one
-    /// naming any other Mac is refused (that host can't read it).
-    static func onHost(_ reference: DesignReference, host: UUID) throws -> DesignReference {
+    /// naming another Mac is the host's own copy of that design when the host holds it too (`held`: the
+    /// fleet's designs are on every Mac of it), as it is there now, and is refused otherwise.
+    static func onHost(_ reference: DesignReference, host: UUID, held: Set<DesignID> = []) throws -> DesignReference {
         switch reference.host {
         case .local: return reference
         case .remote(let id) where id == host: return reference.onHost(host) ?? reference
+        case .remote where held.contains(reference.designID):
+            var same = reference
+            same.host = .local
+            same.revision = nil
+            return same
         case .remote: throw RemoteHostClientError.rejected(code: "remote_design", message: RemoteHostClient.designReferencesRefusal)
         }
     }
 
     /// Pins a reference and puts it beside the draft of a thread on that host.
     func attachReference(_ reference: DesignReference, to store: NativeThreadStore, host: UUID) async throws {
-        let pin = try await pinReference(host: host, try Self.onHost(reference, host: host))
+        let held = Set(library(host)?.listing?.designs.map(\.id) ?? [])
+        let pin = try await pinReference(host: host, try Self.onHost(reference, host: host, held: held))
         let attached = NativeAttachedReference(reference: pin.reference, label: pin.label ?? DesignReferencePresentation.crumbs(
             DesignReferenceRecord(ref: pin.reference.string, design: pin.design, boardTitle: pin.boardTitle)).joined(separator: " › "),
                                                outline: pin.outline)

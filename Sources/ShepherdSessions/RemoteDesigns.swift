@@ -48,8 +48,7 @@ struct RemoteDesignService: Sendable {
             return .ok
         }
         if let id = request.designID, !server.state.designs.contains(where: { $0.id == id }) {
-            // A piece of a design another Mac of the fleet holds is pinned there (`pinDesignReference`).
-            if case .pinReference = request {} else { throw SessionServerError.noSuchDesign(id) }
+            throw SessionServerError.noSuchDesign(id)
         }
         let designs = server.designs
         switch request {

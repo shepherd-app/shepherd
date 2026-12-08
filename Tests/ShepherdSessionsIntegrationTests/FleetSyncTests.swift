@@ -34,8 +34,9 @@ struct FleetSyncTests {
         var server: SessionServer { host.server }
         var piSettings: URL { server.pi.files.settings }
 
-        /// `enable: false` leaves the fleet not started yet so a test can set this Mac's files first; `enable()` starts it.
-        init(_ name: String, dir: URL? = nil, port: UInt16 = 0, enable: Bool = true) async throws {
+        /// `enable: false` leaves the fleet not started yet so a test can set this Mac's files first; `enable()` starts it. `prepare`
+        /// runs before anything starts (what the host offers, for one standing in for an older Mac).
+        init(_ name: String, dir: URL? = nil, port: UInt16 = 0, enable: Bool = true, prepare: ((SessionServer) -> Void)? = nil) async throws {
             self.name = name
             let scratch = try dir ?? makeScratchDirectory("sync")
             let pi = PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path)
@@ -43,6 +44,7 @@ struct FleetSyncTests {
             try FileManager.default.createDirectory(at: pi.home, withIntermediateDirectories: true)
             let host = try ScratchServer(dir: scratch, pi: pi)
             let server = host.server
+            prepare?(server)
             server.configureFleet(name: name, advertises: false)
             let tokenURL = host.dir.appendingPathComponent("remote-token")
             let socket = host.dir.appendingPathComponent("h.sock").path

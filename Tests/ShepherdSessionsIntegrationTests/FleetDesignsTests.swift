@@ -7,51 +7,65 @@ import ShepherdRemote
 import ShepherdTestKit
 import ShepherdTestSupport
 
-/// A design made on one Mac, seen by an agent on another Mac of the same fleet (`fleet.designs.v1`), between two
-/// real scratch hosts paired over loopback: the agent lists it, reads its canvas, boards and design system, and a
-/// piece of it sent to a thread there is copied from the Mac that holds it. Every request goes over the fleet's
-/// link, in whichever direction the two Macs opened it.
-@Suite("Fleet: another Mac's designs", .mainActorExclusive)
-@MainActor
+/// The fleet's designs and design systems, the same on every Mac of it (`fleet.designs.v2`), between real scratch hosts paired
+/// over loopback: each Mac has its own support folder, and nothing is shared but the wire. A design made, changed or deleted on
+/// either Mac is on the other, read there with the Mac that made it stopped, and an agent there changes it as its own.
+@Suite("Fleet: the same designs on every Mac", .integrationTimeLimit)
 struct FleetDesignsTests {
-    typealias D = FleetDispatchTests
+    typealias Mac = FleetSyncTests.Mac
 
     static let board = DesignPath("A.dc.html")!
-    static let card = #"<div data-el="Checkout funnel" style="width: 390px; height: 844px; padding: var(--space-4)"><h2>Checkout funnel</h2><button style="background: var(--accent); border-radius: 8px">Pay now</button></div>"#
-    static let tokens: JSONValue = .object([
-        "format": .string("shepherd-tokens/1"), "name": .string("acme-web"), "namespace": .string("acme-web"),
-        "colors": .array([.object(["name": .string("--accent"), "value": .string("#4f46e5")])]),
-        "spacing": .array([.object(["name": .string("--space-4"), "px": .number(16)])]),
-    ])
+    static let card = #"<div data-el="Checkout funnel" style="width: 390px; height: 844px; padding: var(--space-4)"><h2>Checkout funnel</h2><button style="background: var(--accent)">Pay now</button></div>"#
+    static func tokens(_ namespace: String, accent: String = "#4f46e5") -> JSONValue {
+        .object([
+            "format": .string("shepherd-tokens/1"), "name": .string(namespace), "namespace": .string(namespace),
+            "colors": .array([.object(["name": .string("--accent"), "value": .string(accent)])]),
+            "spacing": .array([.object(["name": .string("--space-4"), "px": .number(16)])]),
+        ])
+    }
 
-    /// A design with board A on its canvas, drawn in its own acme-web system, on `mac`.
-    static func design(on mac: D.Mac, name: String = "Checkout funnel") async throws -> DesignID {
+    /// A Mac in the fleet with the Design tool on and a space for its threads.
+    static func mac(_ name: String, dir: URL? = nil, port: UInt16 = 0, enable: Bool = true,
+                    prepare: ((SessionServer) -> Void)? = nil) async throws -> Mac {
+        let mac = try await Mac(name, dir: dir, port: port, enable: false, prepare: prepare)
+        mac.server.setDesignsServed(true)
+        if mac.server.state.spaces.isEmpty {
+            try await mac.server.addSpace(Space(name: "acme-web", path: try makeScratchDirectory("space").path))
+        }
+        if enable { mac.enable() }
+        return mac
+    }
+
+    static func pair(_ a: Mac, _ b: Mac) async throws {
+        try await a.pair(with: b)
+        try await a.waitForLink(to: b)
+        try await b.waitForLink(to: a)
+    }
+
+    /// A design with board A on its canvas, drawn in its own design system, on `mac`.
+    static func design(on mac: Mac, name: String = "Checkout funnel", system: String = "acme-web") async throws -> DesignID {
         let id = DesignID()
         _ = try await mac.server.createDesign(Design(id: id, name: name, createdAt: 1_000))
         _ = try await mac.server.writeDesignBoard(id, path: board, source: DesignTests.board(root: card))
         _ = try await mac.server.updateDesignIndex(id, patch: .object(["boards": .object([board.rawValue: .object([
             "x": .number(0), "y": .number(0), "w": .number(390), "h": .number(844), "title": .string("A · Funnel first"),
         ])])]))
-        _ = try await mac.server.writeDesignSystem(DesignSystemWrite(namespace: "acme-web", tokens: tokens, install: true), for: id)
+        _ = try await mac.server.writeDesignSystem(DesignSystemWrite(namespace: system, tokens: tokens(system), install: true), for: id)
         return id
     }
 
-    /// Two paired Macs with the Design tool on, and an ordinary thread on the second.
-    static func macs(owner prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws -> (owner: D.Mac, other: D.Mac) {
-        try StubPi.installAsEngine()
-        let origin = try D.makeOrigin()
-        let owner = try await D.Mac("MacBook Pro", origin: origin, prepare: prepare)
-        let other = try await D.Mac("Mac mini", origin: origin)
-        try await owner.pair(with: other)
-        try await D.waitForReports(owner, other)
-        owner.server.setDesignsServed(true)
-        other.server.setDesignsServed(true)
-        return (owner, other)
+    static func source(_ mac: Mac, _ id: DesignID, _ path: DesignPath = board) async -> String? {
+        try? await mac.server.designBoard(id, path: path).source
+    }
+
+    static func waitFor(_ mac: Mac, _ id: DesignID, holding text: String, _ path: DesignPath = board) async throws {
+        try await eventually("\(mac.name) to hold \(path.rawValue) of the design", timeout: .seconds(30)) { await source(mac, id, path) == text }
     }
 
     /// An ordinary thread on `mac` and its extension connection, as the design tools speak over it.
-    static func thread(on mac: D.Mac) async throws -> (agent: Agent, client: ExtensionClient) {
-        let (agent, tab) = Fixture.agent(in: mac.space, name: "Implement checkout")
+    static func thread(on mac: Mac) async throws -> (agent: Agent, client: ExtensionClient) {
+        let space = try #require(mac.server.state.spaces.first)
+        let (agent, tab) = Fixture.agent(in: space, name: "Implement checkout")
         try await mac.server.addAgent(agent, withTab: tab)
         return (agent, try ExtensionClient(path: mac.host.socketPath))
     }
@@ -62,113 +76,171 @@ struct FleetDesignsTests {
         return try await blocking { try reader.value.readReply(timeout: timeout) }
     }
 
-    // MARK: The design tools
+    // MARK: Made, changed and deleted on either Mac
 
-    /// Each Mac reads the other's: one of the two reads goes over the connection the asking Mac opened, the other back
-    /// over the connection the other Mac opened (`fleetPeerCall`).
-    @Test func anAgentListsAndReadsAnotherMacsDesignAndItsSystemEitherWay() async throws {
-        let (owner, other) = try await Self.macs()
-        defer { owner.stop(); other.stop() }
-        let ownerID = try await owner.hostID()
-        for (holder, reader, holderID) in [(owner, other, ownerID), (other, owner, try await other.hostID())] {
-            let designID = try await Self.design(on: holder, name: "Checkout on \(holder.name)")
-            let (agent, client) = try await Self.thread(on: reader)
+    @Test func aDesignMadeOnOneMacIsOnTheOtherAndChangesAndDeletionsGoBothWays() async throws {
+        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
+        defer { a.stop(); b.stop() }
+        try await Self.pair(a, b)
+        let id = try await Self.design(on: a)
 
-            guard case .designList(_, let here, let elsewhere?) = try await Self.call(client, .designList(id: 1, agentID: agent.id)) else {
-                Issue.record("\(reader.name) listed no other Mac's designs"); return
-            }
-            #expect(!here.contains { $0.id == designID }, "the design stays on \(holder.name)")
-            #expect(elsewhere.designs.map(\.id) == [designID])
-            #expect(elsewhere.designs.first?.mac == holder.name && elsewhere.designs.first?.macID == holderID)
-            #expect(elsewhere.designs.first?.name == "Checkout on \(holder.name)" && elsewhere.notes.isEmpty)
+        // The Mac mini holds it whole: its record, its board on its canvas, and its design system.
+        try await Self.waitFor(b, id, holding: DesignTests.board(root: Self.card))
+        try await eventually("the mini's canvas to list the board") { (try? await b.server.designSnapshot(id))?.index.boards[Self.board]?.title == "A · Funnel first" }
+        #expect(b.server.state.designs.first { $0.id == id }?.name == "Checkout funnel")
+        try await eventually("the mini to hold acme-web") { (try? await b.server.designSystem("acme-web"))?.tokens?.colors.map(\.name) == ["--accent"] }
 
-            guard case .design(2, let snapshot) = try await Self.call(client, .designRead(id: 2, agentID: agent.id, designID: designID, path: nil)) else {
-                Issue.record("\(reader.name) read no canvas"); return
-            }
-            #expect(snapshot.index.boards[Self.board]?.title == "A · Funnel first")
-            #expect(snapshot.revision == (try await holder.server.designSnapshot(designID)).revision)
-            guard case .designBoard(3, let board) = try await Self.call(client, .designRead(id: 3, agentID: agent.id, designID: designID, path: "A.dc.html")) else {
-                Issue.record("\(reader.name) read no board"); return
-            }
-            #expect(board.source == DesignTests.board(root: Self.card))
+        // An agent there lists it and changes it as its own: a board it draws is on the MacBook Pro.
+        let (agent, client) = try await Self.thread(on: b)
+        guard case .designList(_, let listed, let notes) = try await Self.call(client, .designList(id: 1, agentID: agent.id)) else {
+            Issue.record("the mini listed no designs"); return
+        }
+        #expect(listed.map(\.id) == [id] && notes.isEmpty)
+        let revision = try await b.server.designSnapshot(id).revision
+        let second = DesignPath("B.dc.html")!
+        guard case .designWritten(2, _) = try await Self.call(client, .designWriteBoard(id: 2, agentID: agent.id, designID: id, path: second.rawValue,
+                                                                                       source: DesignTests.board(root: "<p>Pay on phone</p>"), baseRevision: revision)) else {
+            Issue.record("the mini's agent couldn't draw on the design"); return
+        }
+        try await Self.waitFor(a, id, holding: DesignTests.board(root: "<p>Pay on phone</p>"), second)
+        // And a design system it makes.
+        guard case .designSystemWritten(3, _) = try await Self.call(client, .designSystemCreate(id: 3, agentID: agent.id,
+                                                                    system: DesignSystemWrite(namespace: "acme-ios", tokens: Self.tokens("acme-ios", accent: "#0a84ff")))) else {
+            Issue.record("the mini's agent couldn't make a system"); return
+        }
+        try await eventually("the MacBook Pro to hold acme-ios", timeout: .seconds(30)) {
+            (try? await a.server.designSystem("acme-ios"))?.tokens?.colors.first?.value == "#0a84ff"
+        }
 
-            guard case .designSystems(4, let listing) = try await Self.call(client, .designSystemRead(id: 4, agentID: agent.id, designID: designID, namespace: nil)) else {
-                Issue.record("\(reader.name) read no systems"); return
-            }
-            #expect(listing.installed.map(\.namespace) == ["acme-web"])
-            guard case .designSystem(5, let system) = try await Self.call(client, .designSystemRead(id: 5, agentID: agent.id, designID: designID, namespace: "acme-web")) else {
-                Issue.record("\(reader.name) read no system"); return
-            }
-            #expect(system.tokens?.colors.map(\.name) == ["--accent"])
+        // A rename on the MacBook Pro is the mini's too, and so is its deletion.
+        try await a.server.renameDesign(id, to: "Checkout, second pass")
+        try await eventually("the mini to read the new name", timeout: .seconds(30)) {
+            b.server.state.designs.first { $0.id == id }?.name == "Checkout, second pass"
+        }
+        _ = try await a.server.deleteDesign(id)
+        try await eventually("the design to go from the mini", timeout: .seconds(30)) {
+            !b.server.state.designs.contains { $0.id == id } && b.server.designs.folder(for: id).map { !FileManager.default.fileExists(atPath: $0.path) } == true
+        }
+        // The board the mini drew didn't bring it back.
+        try await Task.sleep(for: .seconds(1))
+        #expect(!a.server.state.designs.contains { $0.id == id } && !b.server.state.designs.contains { $0.id == id })
+    }
 
-            // Read only from here: the design on the other Mac is never changed.
-            let write = try await Self.call(client, .designWriteBoard(id: 6, agentID: agent.id, designID: designID, path: "B.dc.html",
-                                                                      source: DesignTests.board(), baseRevision: snapshot.revision))
-            guard case .error(6, "not_your_design", let message) = write else { Issue.record("a write reached another Mac: \(write)"); return }
-            #expect(message.contains("read only"))
-            #expect(try await holder.server.designSnapshot(designID).index.boards.count == 1)
+    /// The Mac that made a design is asleep: the other reads it, its boards and its system from its own copy.
+    @Test func aDesignIsReadWhileTheMacThatMadeItIsStopped() async throws {
+        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
+        defer { b.stop() }
+        try await Self.pair(a, b)
+        let id = try await Self.design(on: a)
+        try await Self.waitFor(b, id, holding: DesignTests.board(root: Self.card))
+        try await eventually("the mini to hold acme-web") { (try? await b.server.designSystem("acme-web")) != nil }
+        a.stop()
+        try await eventually("the mini to see the MacBook Pro go") { try await b.read().peers.first?.link != .connected }
+
+        let (agent, client) = try await Self.thread(on: b)
+        guard case .designBoard(1, let read) = try await Self.call(client, .designRead(id: 1, agentID: agent.id, designID: id, path: Self.board.rawValue),
+                                                                     timeout: .seconds(5)) else {
+            Issue.record("the mini read no board with the MacBook Pro stopped"); return
+        }
+        #expect(read.source == DesignTests.board(root: Self.card))
+        guard case .designSystem(2, let system) = try await Self.call(client, .designSystemRead(id: 2, agentID: agent.id, designID: id, namespace: "acme-web"),
+                                                                       timeout: .seconds(5)) else {
+            Issue.record("the mini read no system"); return
+        }
+        #expect(system.tokens?.colors.map(\.name) == ["--accent"])
+    }
+
+    // MARK: Two writes to one board
+
+    /// Both Macs change the same board while apart: the later write wins on both, and the earlier one is kept (the board's version on
+    /// the Mac it was replaced on, and the fleet's history).
+    @Test func concurrentEditsOfOneBoardEndTheSameOnBothMacs() async throws {
+        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
+        defer { a.stop() }
+        try await Self.pair(a, b)
+        let id = try await Self.design(on: a)
+        try await Self.waitFor(b, id, holding: DesignTests.board(root: Self.card))
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await eventually("the MacBook Pro to see the mini go") { try await a.read().peers.first?.link != .connected }
+
+        // The MacBook Pro's agent edits it first; then the mini's file is changed by hand while it is off.
+        let mine = DesignTests.board(root: "<p>MacBook Pro's edit</p>")
+        _ = try await a.server.writeDesignBoard(id, path: Self.board, source: mine)
+        try await Task.sleep(for: .milliseconds(20))
+        let theirs = DesignTests.board(root: "<p>Mac mini's edit</p>")
+        try Data(theirs.utf8).write(to: dir.appendingPathComponent("designs/\(id.rawValue)/project/A.dc.html"))
+        let back = try await Self.mac("Mac mini", dir: dir, port: port)
+        defer { back.stop() }
+        try await a.waitForLink(to: back)
+
+        try await Self.waitFor(a, id, holding: theirs)
+        try await Self.waitFor(back, id, holding: theirs)
+        let unit = FleetDesignsSource.fileUnit(id, "project/A.dc.html")
+        #expect(a.server.fleetSyncWinner(unit) == back.server.fleetSyncWinner(unit), "both Macs agree on what decides the board")
+        #expect(a.server.fleetSyncWinner(unit)?.macName == "Mac mini")
+        // The MacBook Pro's edit isn't lost: it is that board's last version there.
+        let versions = try await a.server.designs.versions(id, path: Self.board)
+        #expect(versions.last?.sha256 == DesignStore.sha256(Data(mine.utf8)))
+    }
+
+    // MARK: A Mac paired later
+
+    @Test func aMacPairedLaterGetsEveryDesignAndGivesItsOwn() async throws {
+        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("Mac mini")
+        defer { a.stop(); b.stop() }
+        let older = try await Self.design(on: a, name: "Checkout funnel", system: "acme-web")
+        let theirs = try await Self.design(on: b, name: "Onboarding", system: "acme-ios")
+        try await Self.pair(a, b)
+        try await Self.waitFor(b, older, holding: DesignTests.board(root: Self.card))
+        try await Self.waitFor(a, theirs, holding: DesignTests.board(root: Self.card))
+        #expect(Set(a.server.state.designs.map(\.name)) == ["Checkout funnel", "Onboarding"])
+        #expect(Set(b.server.state.designs.map(\.name)) == ["Checkout funnel", "Onboarding"])
+        try await eventually("each Mac to hold both systems") {
+            for mac in [a, b] { for system in ["acme-web", "acme-ios"] where (try? await mac.server.designSystem(system)) == nil { return false } }
+            return true
         }
     }
 
-    /// What a thread on one Mac makes with design_create and system_create, an agent on the other Mac lists with its
-    /// system and reads.
-    @Test func aDesignAndSystemAThreadMadeOnOneMacAreReadOnTheOther() async throws {
-        let (owner, other) = try await Self.macs()
-        defer { owner.stop(); other.stop() }
-        let (maker, making) = try await Self.thread(on: owner)
-        let tokens: JSONValue = .object([
-            "format": .string("shepherd-tokens/1"), "name": .string("Acme iOS"), "namespace": .string("acme-ios"),
-            "colors": .array([.object(["name": .string("--tint"), "value": .string("#0a84ff")])]),
-        ])
-        guard case .designSystemWritten(1, _) = try await Self.call(making, .designSystemCreate(id: 1, agentID: maker.id,
-                                                                    system: DesignSystemWrite(namespace: "acme-ios", tokens: tokens))) else {
-            Issue.record("no system made"); return
-        }
-        guard case .design(2, let made) = try await Self.call(making, .designCreate(id: 2, agentID: maker.id, name: "Onboarding", systemNamespace: "acme-ios")) else {
-            Issue.record("no design made"); return
-        }
+    // MARK: An older Mac
 
-        let (agent, client) = try await Self.thread(on: other)
-        guard case .designList(_, _, let elsewhere?) = try await Self.call(client, .designList(id: 3, agentID: agent.id)) else {
-            Issue.record("no listing"); return
-        }
-        let listed = try #require(elsewhere.designs.first { $0.id == made.designID })
-        #expect(listed.name == "Onboarding" && listed.system == "acme-ios" && listed.mac == "MacBook Pro")
-        guard case .designSystem(4, let system) = try await Self.call(client, .designSystemRead(id: 4, agentID: agent.id, designID: made.designID, namespace: "acme-ios")) else {
-            Issue.record("no system read"); return
-        }
-        #expect(system.tokens?.colors.map(\.name) == ["--tint"])
-    }
-
-    /// A Mac on a Shepherd from before this is named in the listing at once, and a read of its design says to update it;
-    /// nothing waits for an answer that will never come.
-    @Test func anOlderMacIsNamedRatherThanWaitedOn() async throws {
-        let (owner, other) = try await Self.macs(owner: { server in
+    /// A Mac on a Shepherd from before this keeps its designs to itself: the other names it at once and never waits on it.
+    @Test func aMacOnAnOlderShepherdIsNamedNeverWaitedOn() async throws {
+        let a = try await Self.mac("MacBook Pro") { server in
             server.advertisedCapabilities = RemoteProtocol.capabilities.filter { $0 != RemoteProtocol.fleetDesignsCapability }
-        })
-        defer { owner.stop(); other.stop() }
-        let designID = try await Self.design(on: owner)
-        let (agent, client) = try await Self.thread(on: other)
+        }
+        let b = try await Self.mac("Mac mini")
+        defer { a.stop(); b.stop() }
+        try await Self.pair(a, b)
+        let aID = try #require(try await a.read().hostID)
+        b.server.queue.sync {
+            b.server.fleet?.dispatch.capabilityOverride = { $0 == aID ? Set(RemoteProtocol.fleetLinkClientCapabilities).subtracting([RemoteProtocol.fleetDesignsCapability]) : nil }
+        }
+        let id = try await Self.design(on: a)
+        let (agent, client) = try await Self.thread(on: b)
         let started = ContinuousClock.now
-        guard case .designList(_, _, let elsewhere?) = try await Self.call(client, .designList(id: 1, agentID: agent.id)) else {
+        guard case .designList(_, let listed, let notes) = try await Self.call(client, .designList(id: 1, agentID: agent.id)) else {
             Issue.record("no listing"); return
         }
-        #expect(ContinuousClock.now - started < .seconds(5), "never the request's timeout")
-        #expect(elsewhere.designs.isEmpty)
-        #expect(elsewhere.notes == ["MacBook Pro's designs aren't listed: Update Shepherd on that Mac to read its designs from here."])
-        let read = try await Self.call(client, .designRead(id: 2, agentID: agent.id, designID: designID, path: nil))
-        guard case .error(2, "not_your_design", _) = read else { Issue.record("read an older Mac's design: \(read)"); return }
+        #expect(ContinuousClock.now - started < .seconds(5), "never a timeout")
+        #expect(!listed.contains { $0.id == id })
+        #expect(notes == ["MacBook Pro runs an older Shepherd, so its designs aren't shared with this Mac. Update Shepherd on MacBook Pro."])
     }
+}
 
-    // MARK: A piece sent with a message
+/// A thread the person starts in New thread with design pieces, which Fleet runs on another Mac: that Mac sends them with the task
+/// from its own copy of the design (`FleetDispatchCreate.designReferences`).
+@Suite("Fleet: a thread started elsewhere with design pieces", .serialized)
+struct FleetDesignDispatchTests {
+    typealias D = FleetDispatchTests
 
-    /// Stands in for the holder's app, which draws a copy: each board's picture and page name its source.
+    /// Stands in for the app, which draws a piece's copy: each board's picture and page name its source.
     static func drawing(_ server: SessionServer) {
         server.onDesignReferenceCapture = { request, respond in
             var captured = DesignReferenceCaptured(boards: [])
             do {
                 for board in request.boards {
-                    let picture = Data("PNG \(board.path.rawValue) \(board.source.utf8.count)".utf8)
+                    let picture = Data("PNG \(board.path.rawValue)".utf8)
                     let page = Data("<html>\(board.path.rawValue)</html>".utf8)
                     try picture.write(to: request.folder.appendingPathComponent(board.picture))
                     try page.write(to: request.folder.appendingPathComponent(board.html))
@@ -182,72 +254,33 @@ struct FleetDesignsTests {
         }
     }
 
-    /// A client sends a thread on one Mac a board of a design on the other (named by that Mac's fleet id, or as `local`
-    /// on a Mac that doesn't hold it): the thread's host copies it from the Mac that holds it, keeps it as its own copy,
-    /// and the agent reads it with design_get.
-    @Test func aPieceOfAnotherMacsDesignSentToAThreadIsCopiedFromThatMac() async throws {
-        let (owner, other) = try await Self.macs()
-        defer { owner.stop(); other.stop() }
-        Self.drawing(owner.server)
-        let ownerID = try await owner.hostID()
-        let designID = try await Self.design(on: owner)
-        let revision = try await owner.server.designSnapshot(designID).revision
-        let pi = try await PiAgent.launch(on: other.host)
-        let ready = try await pi.ready()
+    @Test func aThreadStartedOnAnotherMacWithABoardReadsItFromThatMacsCopy() async throws {
+        let (a, b, _) = try await D.pair(busyA: 90, busyB: 10)
+        defer { a.stop(); b.stop() }
+        a.server.setDesignsServed(true)
+        b.server.setDesignsServed(true)
+        Self.drawing(b.server)
+        // The disk floor isn't what this is about (a shared test Mac may be under it).
+        b.server.queue.sync { b.server.fleet?.dispatch.freeWorktreeBytes = { _ in .max } }
+        let id = DesignID()
+        _ = try await a.server.createDesign(Design(id: id, name: "Checkout funnel", createdAt: 1_000))
+        let board = FleetDesignsTests.board
+        _ = try await a.server.writeDesignBoard(id, path: board, source: DesignTests.board(root: FleetDesignsTests.card))
+        _ = try await a.server.updateDesignIndex(id, patch: .object(["boards": .object([board.rawValue: .object([
+            "x": .number(0), "y": .number(0), "w": .number(390), "h": .number(844), "title": .string("A · Funnel first"),
+        ])])]))
+        // Pinned on this Mac at its own revision, as the composer's chip is: the other Mac takes it as it is there.
+        let pinned = try await a.server.pinDesignReference(try #require(DesignReference(designID: id, board: board)))
+        #expect(pinned.reference.revision != nil)
 
-        for (index, named) in [DesignReferenceHost.remote(ownerID), .local].enumerated() {
-            var reference = try #require(DesignReference(designID: designID, board: Self.board))
-            reference.host = named
-            // Pinned where it is, as a composer chip is before it goes: a pasted `local` reference as the app pins it in a
-            // host's thread, over the host's socket.
-            let pinned: PreparedDesignReference
-            if named == .local {
-                guard case .referencePinned(let pin) = try await other.local.design(.pinReference(reference)) else {
-                    Issue.record("no pin"); return
-                }
-                pinned = PreparedDesignReference(pin: pin, host: nil)
-            } else {
-                pinned = try await other.server.pinDesignReference(reference)
-            }
-            #expect(pinned.design == "Checkout funnel" && pinned.boardTitle == "A · Funnel first" && pinned.reference.revision == revision)
-            #expect(pinned.reference.host == named)
-            let snapshot = try await pi.snapshot()
-            let result = try await other.local.nativeThread(agentID: pi.agent.id, request: .send(
-                expectedSessionID: ready.piSessionID, generation: snapshot.generation, operationID: UUID(),
-                text: "Build the funnel.", delivery: .followUp, designReferences: [DesignReferenceRecord(pinned.reference)]))
-            guard case .accepted = result else { Issue.record("the send was refused: \(result)"); return }
-
-            try await D.wait("pi to read the message with its reference") {
-                pi.stdin("prompt").compactMap { $0["message"] as? String }.compactMap(DesignReferenceFence.parse).count == index + 1
-            }
-            let prompt = try #require(pi.stdin("prompt").compactMap { $0["message"] as? String }.last)
-            let record = try #require(DesignReferenceFence.parse(prompt)?.records.first)
-            let sent = try #require(DesignReference(string: record.ref))
-            #expect(sent.host == .remote(ownerID) && sent.designID == designID && sent.revision == revision, "named as the Mac that holds it")
-            #expect(record.design == "Checkout funnel" && record.boardTitle == "A · Funnel first" && record.revision == revision)
-            let grant = try #require(other.server.state.agents.first { $0.id == pi.agent.id }?.designGrants.last)
-            #expect(grant.fleetHost == ownerID && grant.designID == designID)
-
-            // The copy is this Mac's: its files are here, under this thread.
-            let folder = other.host.dir.appendingPathComponent("design-refs/\(pi.agent.id.rawValue)/\(try #require(grant.payload).uuidString.lowercased())")
-            let source = try String(contentsOf: folder.appendingPathComponent("A.source.dc.html"), encoding: .utf8)
-            #expect(source == DesignTests.board(root: Self.card))
-            let client = try ExtensionClient(path: other.host.socketPath)
-            guard case .designReference(7, let answer) = try await Self.call(client, .designGet(id: 7, agentID: pi.agent.id, reference: record.ref, what: "image")) else {
-                Issue.record("design_get read no copy"); return
-            }
-            let picture = try #require(answer.image)
-            #expect(picture.hasPrefix(folder.path))
-            #expect(try String(contentsOfFile: picture, encoding: .utf8) == "PNG A.dc.html \(DesignTests.board(root: Self.card).utf8.count)")
-            guard case .designReference(8, let summary) = try await Self.call(client, .designGet(id: 8, agentID: pi.agent.id, reference: record.ref, what: "summary")) else {
-                Issue.record("design_get read no summary"); return
-            }
-            #expect(summary.text.contains("Checkout funnel"))
-        }
-        // The Mac that made each copy lets it go once this one holds it.
-        let kept = owner.host.dir.appendingPathComponent("design-refs/\(SessionServer.fleetCopyHolder(try await other.hostID()).rawValue)")
-        try await D.wait("the holder to let its copies go") {
-            ((try? FileManager.default.contentsOfDirectory(atPath: kept.path)) ?? []).isEmpty
-        }
+        let thread = FleetUserThread(spaceID: a.space.id, task: "Build the funnel.", host: "Mac mini", designReferences: [pinned.reference.string])
+        let record = try #require(try await a.local.fleetAction(.sendThread(thread)).dispatch)
+        #expect(record.targetHostName == "Mac mini")
+        let running = try await b.runningThread(dispatch: thread.dispatchID, timeout: .seconds(90))
+        let grant = try #require(b.server.state.agents.first { $0.id == running.id }?.designGrants.first)
+        #expect(grant.designID == id && grant.board == board.rawValue)
+        let folder = b.host.dir.appendingPathComponent("design-refs/\(running.id.rawValue)/\(try #require(grant.payload).uuidString.lowercased())")
+        #expect(try String(contentsOf: folder.appendingPathComponent("A.source.dc.html"), encoding: .utf8) == DesignTests.board(root: FleetDesignsTests.card))
+        #expect(a.sent().first?.state != .failed)
     }
 }

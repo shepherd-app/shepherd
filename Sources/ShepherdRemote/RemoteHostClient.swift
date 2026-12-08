@@ -818,14 +818,8 @@ public final class RemoteHostClient: @unchecked Sendable {
     /// Whether a host takes `references` in its threads: it serves references to its own designs
     /// (`design.references.v1`) and each names one of them, as the host sees it (`local`).
     static func hostTakes(_ references: [DesignReferenceRecord], capabilities: Set<String>) -> Bool {
-        capabilities.contains(RemoteProtocol.designReferencesCapability) && references.allSatisfy {
-            switch DesignReference(string: $0.ref)?.host {
-            case .local: true
-            // Another Mac of the host's fleet: the host copies the piece from it (`designFleetReferencesCapability`).
-            case .remote: capabilities.contains(RemoteProtocol.designFleetReferencesCapability)
-            case nil: false
-            }
-        }
+        capabilities.contains(RemoteProtocol.designReferencesCapability)
+            && references.allSatisfy { DesignReference(string: $0.ref)?.host == .local }
     }
 
 
@@ -1569,20 +1563,6 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
-    /// Reads another Mac's designs for an agent on this one, over the fleet's link to it (`fleetDesignsCapability`). A Mac
-    /// without it (an older Shepherd) throws `update_required` before anything is sent, never waits.
-    public func fleetDesign(_ request: FleetDesignRequest, timeout: TimeInterval = 20) async throws -> FleetDesignResult {
-        guard capabilities.contains(RemoteProtocol.fleetDesignsCapability) else {
-            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on that Mac to read its designs from here.")
-        }
-        // A slow answer (the other Mac drawing a copy) never ends the link the fleet runs on.
-        switch try await self.request(timeout: timeout, cancellable: true, keepConnectionOnTimeout: true) { .fleetDesign(id: $0, request: request) } {
-        case .fleetDesign(_, let result): return result
-        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
-        default: throw RemoteHostClientError.rejected(code: "protocol", message: "unexpected design reply")
-        }
-    }
-
     /// Why a host without `designsCapability` shows no designs.
     public static let designsRefusal = "Turn on Settings ▸ Experiments ▸ Design tool on the host, or update Shepherd there, to see its designs."
 
@@ -1937,7 +1917,7 @@ public final class RemoteHostClient: @unchecked Sendable {
              .state(let id, _), .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
-             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _), .fleetDesign(let id, _),
+             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),
              .hostConfig(let id, _), .apps(let id, _):
             resumePending(id: id, with: reply)
