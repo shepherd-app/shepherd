@@ -29,7 +29,9 @@ let watches;
 const realWatch = fs.watch;
 const watchSpy = mock.method(require("node:fs"), "watch", (...args) => {
   const watcher = realWatch(...args);
-  if (watches) {
+  // Only the extension's own watches, which are recursive. On Linux, Node implements a recursive watch with one
+  // plain fs.watch per folder, the control folder included, and those land in this spy too.
+  if (watches && args[1]?.recursive) {
     const record = { path: args[0], closed: false };
     watches.push(record);
     const close = watcher.close.bind(watcher);
