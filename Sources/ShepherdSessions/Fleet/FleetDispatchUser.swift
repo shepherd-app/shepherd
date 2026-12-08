@@ -24,7 +24,7 @@ extension FleetDispatch {
         let references = thread.designReferences.compactMap(DesignReference.init(string:)).map(\.unpinned)
         guard references.count == thread.designReferences.count, references.count <= DesignReferenceRecord.maxPerMessage,
               references.allSatisfy({ $0.host == .local }) else {
-            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A thread starts with at most \(DesignReferenceRecord.maxPerMessage) pieces of this Mac's designs.")))
+            return reply(.failure(.init(code: FleetDispatchCode.invalid, message: "A thread another Mac runs starts with at most \(DesignReferenceRecord.maxPerMessage) pieces of this Mac's own designs.")))
         }
         let requested = FleetPlacement.isAuto(thread.host) ? nil : thread.host?.trimmingCharacters(in: .whitespacesAndNewlines)
         // Named for this very Mac: nothing to send, unless the provider of its model is limited and the thread has to wait for that: a
