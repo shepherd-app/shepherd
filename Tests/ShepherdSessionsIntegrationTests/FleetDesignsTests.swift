@@ -110,6 +110,36 @@ struct FleetDesignsTests {
         }
     }
 
+    /// What a thread on one Mac makes with design_create and system_create, an agent on the other Mac lists with its
+    /// system and reads.
+    @Test func aDesignAndSystemAThreadMadeOnOneMacAreReadOnTheOther() async throws {
+        let (owner, other) = try await Self.macs()
+        defer { owner.stop(); other.stop() }
+        let (maker, making) = try await Self.thread(on: owner)
+        let tokens: JSONValue = .object([
+            "format": .string("shepherd-tokens/1"), "name": .string("Acme iOS"), "namespace": .string("acme-ios"),
+            "colors": .array([.object(["name": .string("--tint"), "value": .string("#0a84ff")])]),
+        ])
+        guard case .designSystemWritten(1, _) = try await Self.call(making, .designSystemCreate(id: 1, agentID: maker.id,
+                                                                    system: DesignSystemWrite(namespace: "acme-ios", tokens: tokens))) else {
+            Issue.record("no system made"); return
+        }
+        guard case .design(2, let made) = try await Self.call(making, .designCreate(id: 2, agentID: maker.id, name: "Onboarding", systemNamespace: "acme-ios")) else {
+            Issue.record("no design made"); return
+        }
+
+        let (agent, client) = try await Self.thread(on: other)
+        guard case .designList(_, _, let elsewhere?) = try await Self.call(client, .designList(id: 3, agentID: agent.id)) else {
+            Issue.record("no listing"); return
+        }
+        let listed = try #require(elsewhere.designs.first { $0.id == made.designID })
+        #expect(listed.name == "Onboarding" && listed.system == "acme-ios" && listed.mac == "MacBook Pro")
+        guard case .designSystem(4, let system) = try await Self.call(client, .designSystemRead(id: 4, agentID: agent.id, designID: made.designID, namespace: "acme-ios")) else {
+            Issue.record("no system read"); return
+        }
+        #expect(system.tokens?.colors.map(\.name) == ["--tint"])
+    }
+
     /// A Mac on a Shepherd from before this is named in the listing at once, and a read of its design says to update it;
     /// nothing waits for an answer that will never come.
     @Test func anOlderMacIsNamedRatherThanWaitedOn() async throws {
@@ -168,9 +198,19 @@ struct FleetDesignsTests {
         for (index, named) in [DesignReferenceHost.remote(ownerID), .local].enumerated() {
             var reference = try #require(DesignReference(designID: designID, board: Self.board))
             reference.host = named
-            // Pinned where it is, as a composer chip is before it goes.
-            let pinned = try await other.server.pinDesignReference(reference)
+            // Pinned where it is, as a composer chip is before it goes: a pasted `local` reference as the app pins it in a
+            // host's thread, over the host's socket.
+            let pinned: PreparedDesignReference
+            if named == .local {
+                guard case .referencePinned(let pin) = try await other.local.design(.pinReference(reference)) else {
+                    Issue.record("no pin"); return
+                }
+                pinned = PreparedDesignReference(pin: pin, host: nil)
+            } else {
+                pinned = try await other.server.pinDesignReference(reference)
+            }
             #expect(pinned.design == "Checkout funnel" && pinned.boardTitle == "A · Funnel first" && pinned.reference.revision == revision)
+            #expect(pinned.reference.host == named)
             let snapshot = try await pi.snapshot()
             let result = try await other.local.nativeThread(agentID: pi.agent.id, request: .send(
                 expectedSessionID: ready.piSessionID, generation: snapshot.generation, operationID: UUID(),

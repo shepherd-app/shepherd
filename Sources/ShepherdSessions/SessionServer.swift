@@ -6972,7 +6972,7 @@ public final class SessionServer: @unchecked Sendable {
             guard let mac = await server.fleetDesignHolder(designID) else {
                 throw DesignReferenceError("not_your_design", "No Mac of the fleet holds design \(designID). Use design_list to find its ID.")
             }
-            return try answer(try await server.fleetDesignRead(designID, request, on: mac))
+            return try answer(try await server.fleetDesignRead(request, on: mac))
         }
         return true
     }

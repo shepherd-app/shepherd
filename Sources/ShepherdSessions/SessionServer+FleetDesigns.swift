@@ -93,14 +93,17 @@ extension SessionServer {
         case .system(let namespace):
             return .system(try await designSystem(namespace))
         case .pin(let reference):
+            // Only this Mac's own design: a Mac never passes another's question on.
             guard reference.host == .local else { throw DesignReferenceError.remote }
-            let pinned = try await pinDesignReference(reference)
+            try design(reference.designID)
+            let pinned = try await DesignReferenceService(server: self).prepare(reference, state: state)
             return .pinned(RemoteDesignReferencePin(
                 reference: pinned.reference, label: pinned.reference.label, design: pinned.design, boardTitle: pinned.boardTitle,
                 pageTitle: pinned.pageTitle, elementLabel: pinned.elementLabel, elementName: pinned.elementName,
                 width: pinned.width, height: pinned.height, outline: pinned.outline))
         case .referenceCopy(let reference):
             guard reference.host == .local else { throw DesignReferenceError.remote }
+            try design(reference.designID)
             let holder = Self.fleetCopyHolder(peer)
             let kept = try await DesignReferenceService(server: self).capture(reference, for: holder, state: state, at: Self.nowMilliseconds())
             guard let folder = designReferencePayloads.folder(for: holder, payload: kept.payload.id) else { throw DesignReferenceError.noCopy }
@@ -170,7 +173,7 @@ extension SessionServer {
     }
 
     /// A read of a design this Mac doesn't hold, asked of `mac`, which does. Throws why it can't.
-    func fleetDesignRead(_ designID: DesignID, _ request: FleetDesignRequest, on mac: FleetDesignMac) async throws -> FleetDesignResult {
+    func fleetDesignRead(_ request: FleetDesignRequest, on mac: FleetDesignMac) async throws -> FleetDesignResult {
         try await ask(mac, request, timeout: Self.fleetDesignReadTimeout)
     }
 
@@ -262,11 +265,17 @@ extension SessionServer {
             payload.agentID = agentID
             payload.reference = payload.reference.fromHost(mac.id)
             payload.capturedAt = now
+            // Every file the manifest names is one this Mac read into the copy's folder.
+            let named = payload.files + [payload.source, payload.tokensNote].compactMap { $0 } + (payload.boards ?? []).compactMap(\.source)
+            guard named.allSatisfy({ files.contains($0.name) }) else {
+                throw DesignReferenceError("design_failed", "\(mac.name)'s copy names a file it didn't send.")
+            }
+            let record = payload.record(folder: folder)
             try await payloads.save(payload)
             let grant = DesignGrant(designID: payload.reference.designID, board: payload.reference.board?.rawValue,
                                     element: payload.reference.element?.description, label: payload.elementLabel, revision: payload.revision,
                                     boardSHA: payload.boardSHA, grantedAt: now, payload: id, page: payload.reference.page, fleetHost: mac.id)
-            return SentDesignReference(payload: payload, record: payload.record(folder: folder), grant: grant)
+            return SentDesignReference(payload: payload, record: record, grant: grant)
         } catch {
             await payloads.remove(agentID: agentID, payloads: [id])
             throw error

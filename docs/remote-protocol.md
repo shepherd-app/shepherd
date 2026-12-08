@@ -511,8 +511,11 @@
     written. An ordinary thread's `design_list` names every other Mac's designs and why a Mac's
     are missing (`ExtensionReply.designList`'s `elsewhere`), and `design_read` and
     `system_read` of a design this Mac doesn't hold ask the Mac that does; writes to it are
-    refused. A Mac without the capability (an older Shepherd) is never sent the request: the
-    agent reads "Update Shepherd on that Mac", at once.
+    refused. A Composer's pasted `local` reference to a design this host doesn't hold is pinned
+    by the Mac that does (`pin`), and its send copies it from there. A Mac without the capability
+    (an older Shepherd) is never sent the request: the agent reads "Update Shepherd on that Mac",
+    at once. The Design tool switch syncs across the fleet (`setting:host.designToolEnabled`), so
+    every Mac's threads have the design tools.
     Answered by the server itself; boards render on the client
   - `tunnel` (`browser.tunnel.v1`, offered while the host can serve it, and only to a client that
     lists it in `hello`): a thread's Browser page on a viewing Mac reaches the host's dev server.
