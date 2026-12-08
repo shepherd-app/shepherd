@@ -106,6 +106,8 @@ extension SessionServer {
                                                       detail: detail.map { AutomationRunText.bounded($0, bytes: 1024) }))
             case .notify(let kind, let title, let body):
                 Task { @MainActor [weak self] in self?.notifyLoop(title: title, body: body, kind: kind) }
+                // Paired phones too (a pick waits on you wherever you are), as the trigger clock's loop banners do.
+                pushNotifications.sendLoop(id, kind: kind, title: title, preview: body)
             case .stopThread(let agentID):
                 // Its turn stops (and a goal pauses); the thread stays to read, steer or retry.
                 guard let thread = rpcThread(forAgent: agentID), let session = thread.piSessionID else { continue }
