@@ -67,7 +67,14 @@ extension ShepherdViewModel {
         remoteHosts.onLocalAutomationsChanged = { [weak self] automationID, cycleID in
             self?.localAutomationsChanged(automationID, cycleID: cycleID)
         }
-        remoteHosts.onLocalAutomationNotify = { [weak self] title, body in self?.postAutomationBanner(title: title, body: body) }
+        remoteHosts.onLocalAutomationNotify = { [weak self] title, body, kind, loop in
+            self?.postAutomationBanner(title: title, body: body, loop: loop, kind: kind)
+        }
+        // Another host's loop changed: read that loop again, so its row and a waiting Pick show at once.
+        remoteHosts.onRemoteLoopChanged = { [weak self] host, automationID in
+            guard let self, self.loopsEnabled else { return }
+            Task { await self.loadLoop(AutomationKey(host: host, automation: automationID)) }
+        }
         // The sidebar's pull request badges: the host looks them up.
         remoteHosts.onLocalPullRequestLinks = { [weak self] links, notes in self?.applyPullRequestLinks(links, notes: notes) }
         // Settings pages that read the host's stores follow its changes, and catch up on each connect.

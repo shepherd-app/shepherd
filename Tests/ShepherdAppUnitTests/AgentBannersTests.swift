@@ -225,6 +225,18 @@ struct AgentBannersTests {
         #expect(AgentNotifications.target([:]) == nil)
     }
 
+    /// A loop's banner carries its loop and what it is about, so a click opens the pick; each kind is its own banner.
+    @Test @MainActor func aLoopsBannerCarriesItsLoopAndKind() {
+        let loop = AutomationID()
+        let pick = AgentBanners.automation(title: "Checkout latency", body: "Cycle 7 is waiting for your pick.", loop: loop, kind: .pick)
+        let info = AgentNotifications.userInfo(pick)
+        #expect(info["loopID"] == loop.rawValue && info["loopKind"] == "pick" && pick.subtitle == "Loop")
+        let met = AgentBanners.automation(title: "Checkout latency", body: "Goal met.", loop: loop, kind: .goalMet)
+        #expect(met.identifier != pick.identifier, "a goal met doesn't replace the pick waiting")
+        let plain = AgentBanners.automation(title: "Watch CI", body: "The run couldn't start.")
+        #expect(AgentNotifications.userInfo(plain)["loopID"] == nil && plain.subtitle == "Automation")
+    }
+
     // MARK: Once per question
 
     @Test func eachThreadQuestionPostsOnceAndComesDownWhenAnswered() {

@@ -15,4 +15,17 @@ extension MobileLayout {
     /// The detail's action pill, and the rule between its words.
     static let automationActionHeight: CGFloat = 52
     static let automationActionDivider: CGFloat = 20
+
+    /// A Goal loop's value now, large over its chart (LoopPhone's "412"), and its unit beside it.
+    static let loopValueSize: CGFloat = 40
+    static let loopUnitSize: CGFloat = 17
+    /// The chart under it.
+    static let loopChartHeight: CGFloat = 96
+    /// A journal entry's day column ("Yesterday", "Today" over "09:15").
+    static let loopJournalDayWidth: CGFloat = 76
+    /// The loop editor's target and unit fields.
+    static let loopTargetWidth: CGFloat = 96
+    static let loopUnitWidth: CGFloat = 64
+    /// How many journal entries the loop's detail shows before All.
+    static let loopDetailEntries = 2
 }

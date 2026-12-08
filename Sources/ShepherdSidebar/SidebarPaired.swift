@@ -8,14 +8,18 @@ import ShepherdRemote
 // keeps them in its own view model. The same `SidebarDerivation.lists` then groups them.
 
 public enum SidebarPaired {
-    /// A source whose threads are all on `hosts`.
+    /// A source whose threads are all on `hosts`. `loopCycles`: each Goal loop's newest cycle, read
+    /// while its host has Settings ▸ Experiments ▸ Loops on.
     public static func source(hosts: [SidebarSource.Host], state: FleetSidebarState, designs: Bool = false,
                               triggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:],
                               unreadRunCounts: [AutomationKey: Int] = [:], unreadRuns: Set<AgentID> = [],
-                              hostRuns: [AutomationKey: AutomationRun] = [:]) -> SidebarSource {
+                              hostRuns: [AutomationKey: AutomationRun] = [:],
+                              loopCycles: [AutomationKey: LoopCycle] = [:]) -> SidebarSource {
         var source = SidebarSource(local: ShepherdState(), completions: completions(state), triggerStatuses: triggerStatuses,
                                    unreadRunCounts: unreadRunCounts, hostRuns: hostRuns, hosts: hosts, designs: designs)
         source.unreadRuns = unreadRuns
+        // Each Goal loop's newest cycle on a host with Loops on: its row's step word, and a waiting Pick in Needs you.
+        source.loopCycles = loopCycles
         // The phone and iPad sidebar never names a row's Mac: the tag crowds the row and tells nothing the person needs there.
         source.namesHosts = false
         return source

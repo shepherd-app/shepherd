@@ -213,12 +213,20 @@ final class LoopStore: @unchecked Sendable {
 
     // MARK: Journal
 
-    /// A page of the journal, newest first: entries before `before`, of `kind` when one is named.
-    func journal(_ id: AutomationID, before: Double? = nil, limit: Int, kind: LoopJournalEntry.Kind? = nil) -> LoopJournalPage {
+    /// A page of the journal, newest first, of `kind` when one is named: the entries after the
+    /// cursor, the last one a page already gave (`beforeID`), so entries written in the same
+    /// instant are never skipped. A cursor whose entry is gone (deleted, or retention dropped it),
+    /// or a time without an id (an older client), pages by the time: entries before `before`.
+    func journal(_ id: AutomationID, before: Double? = nil, beforeID: UUID? = nil, limit: Int,
+                 kind: LoopJournalEntry.Kind? = nil) -> LoopJournalPage {
         let loop = load(id)
-        let matching = loop.journal.reversed().filter { entry in
-            (before.map { entry.at < $0 } ?? true) && (kind.map { entry.kind == $0 } ?? true)
+        let newestFirst = Array(loop.journal.reversed())
+        let older: [LoopJournalEntry] = if let beforeID, let index = newestFirst.firstIndex(where: { $0.id == beforeID }) {
+            Array(newestFirst[(index + 1)...])
+        } else {
+            newestFirst.filter { entry in before.map { entry.at < $0 } ?? true }
         }
+        let matching = older.filter { entry in kind.map { entry.kind == $0 } ?? true }
         let limit = max(1, min(limit, 200))
         return LoopJournalPage(entries: Array(matching.prefix(limit)), hasMore: matching.count > limit,
                                problem: loop.journalSkipped > 0 ? problem(id) : nil)

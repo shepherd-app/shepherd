@@ -345,7 +345,9 @@ final class RemoteHostStore {
     /// The background host on this Mac's automations changed, or one of them posts a banner.
     /// The automation and cycle that changed, when the host named one (a loop's cycle).
     @ObservationIgnored var onLocalAutomationsChanged: ((AutomationID?, UUID?) -> Void)?
-    @ObservationIgnored var onLocalAutomationNotify: ((String, String) -> Void)?
+    @ObservationIgnored var onLocalAutomationNotify: ((String, String, AutomationNotifyKind?, AutomationID?) -> Void)?
+    /// A loop on another host changed (its cycle or journal): the host and the loop.
+    @ObservationIgnored var onRemoteLoopChanged: ((UUID, AutomationID) -> Void)?
     /// The background host on this Mac's threads' pull request links and kept-open notes.
     @ObservationIgnored var onLocalPullRequestLinks: (([AgentID: ThreadPullRequest], [AgentID: String]) -> Void)?
     /// A design's thread notes changed on the background host on this Mac.
@@ -692,12 +694,17 @@ final class RemoteHostStore {
             self?.onLocalAgentStartProblem?(agentID, problem)
         }
         client.onAutomationsChanged = { [weak self, weak connection] automationID, cycleID in
-            guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }
-            self?.onLocalAutomationsChanged?(automationID, cycleID)
+            guard let connection, connection.client.map(ObjectIdentifier.init) == clientID else { return }
+            if connection.isLocalHost {
+                self?.onLocalAutomationsChanged?(automationID, cycleID)
+            } else if let automationID {
+                // Another host's loop (it pushes to a client that lists loops.v1): read that loop again.
+                self?.onRemoteLoopChanged?(connection.id, automationID)
+            }
         }
-        client.onAutomationNotify = { [weak self, weak connection] title, body in
+        client.onAutomationNotify = { [weak self, weak connection] title, body, kind, automationID in
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }
-            self?.onLocalAutomationNotify?(title, body)
+            self?.onLocalAutomationNotify?(title, body, kind, automationID)
         }
         client.onPullRequestLinks = { [weak self, weak connection] links, notes in
             guard let connection, connection.isLocalHost, connection.client.map(ObjectIdentifier.init) == clientID else { return }

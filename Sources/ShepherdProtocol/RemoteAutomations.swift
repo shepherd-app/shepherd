@@ -309,8 +309,11 @@ public enum RemoteAutomationRequest: Codable, Hashable, Sendable {
     case retryStep(cycleID: UUID, revision: UInt64, step: LoopStep)
     /// End the cycle, stopping its step threads.
     case stopCycle(cycleID: UUID, revision: UInt64)
-    /// A page of its journal, newest first: entries before `before` (all when nil), of `kind` (all when nil).
-    case journal(before: Double?, limit: Int, kind: LoopJournalEntry.Kind?)
+    /// A page of its journal, newest first: entries after the cursor (all when `before` is nil), of
+    /// `kind` (all when nil). The cursor is the last entry already shown: its time, and its id
+    /// (`beforeID`), so entries written in the same instant are never skipped. A host from before
+    /// `beforeID` pages by the time alone.
+    case journal(before: Double?, limit: Int, kind: LoopJournalEntry.Kind?, beforeID: UUID? = nil)
     /// Add a note of your own to its journal.
     case addNote(text: String)
     /// Keep an entry in every step's digest, or stop keeping it.

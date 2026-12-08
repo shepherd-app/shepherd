@@ -224,19 +224,23 @@ public struct LoopOptionCard: View {
 }
 
 /// An option as a compact row (a narrow pick list): its radio, "B · In-memory cache", the summary
-/// on a line under it, and "Recommended".
+/// on a line under it, its facts in quiet type ("3 files · low risk · −70 to −90 ms"), and
+/// "Recommended".
 public struct LoopOptionRow: View {
     let letter: String
     let title: String
     let summary: String
+    let facts: String?
     let recommended: Bool
     let selected: Bool
     let select: () -> Void
 
-    public init(letter: String, title: String, summary: String, recommended: Bool = false, selected: Bool, select: @escaping () -> Void) {
+    public init(letter: String, title: String, summary: String, facts: String? = nil, recommended: Bool = false, selected: Bool,
+                select: @escaping () -> Void) {
         self.letter = letter
         self.title = title
         self.summary = summary
+        self.facts = facts
         self.recommended = recommended
         self.selected = selected
         self.select = select
@@ -250,6 +254,9 @@ public struct LoopOptionRow: View {
                     Text("\(letter) · \(title)").font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary)
                     if !summary.isEmpty {
                         Text(summary).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(2)
+                    }
+                    if let facts, !facts.isEmpty {
+                        Text(facts).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

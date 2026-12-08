@@ -18,12 +18,15 @@ struct AutomationsScreen: View {
     var body: some View {
         let store = AutomationsStore.of(hosts)
         let model = store.model
+        let loops = store.loopsShown
         Group {
             if model.rows.isEmpty {
-                SHEmptyState(Text("No automations"),
-                             message: "An automation is a saved prompt a host runs as a new thread. Save one here, or ask an agent on the Mac to.") {
+                SHEmptyState(Text(loops ? "No loops" : "No automations"),
+                             message: loops
+                                ? "A loop starts a thread on its triggers, or works toward a goal in cycles: suggest, pick, build, reflect. Make one here, or ask an agent on the Mac to."
+                                : "An automation is a saved prompt a host runs as a new thread. Save one here, or ask an agent on the Mac to.") {
                     if !store.editableHosts.isEmpty {
-                        Button("New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
+                        Button(loops ? "New loop" : "New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
                             .buttonStyle(.settingsPill(.dark))
                     }
                 }
@@ -37,7 +40,7 @@ struct AutomationsScreen: View {
         }
         .background(Color.sh.bgWindow)
         .task { await store.watch() }
-        .navigationTitle("Automations")
+        .navigationTitle(loops ? "Loops" : "Automations")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(removing: .title)
     }
@@ -52,8 +55,12 @@ private struct AutomationsPhoneList: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-                SettingsHeading("Automations")
-                AutomationsList(store: store, model: model, chosen: nil) { key in AutomationsHooks.open(key, navigator: navigator) }
+                SettingsHeading(store.loopsShown ? "Loops" : "Automations")
+                if store.loopsShown {
+                    LoopsList(store: store, model: model, chosen: nil) { key in AutomationsHooks.open(key, navigator: navigator) }
+                } else {
+                    AutomationsList(store: store, model: model, chosen: nil) { key in AutomationsHooks.open(key, navigator: navigator) }
+                }
             }
             .padding(.horizontal, MobileLayout.gutter)
             .padding(.bottom, MobileLayout.sectionSpacing)
@@ -76,7 +83,7 @@ private struct AutomationsPhoneBar: ViewModifier {
             }
             if !store.editableHosts.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
+                    Button(store.loopsShown ? "New loop" : "New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
                         .labelStyle(.iconOnly)
                         .buttonStyle(.glassProminent)
                         .tint(Color.sh.primary)
@@ -177,31 +184,46 @@ private struct AutomationsSplit: View {
     @Environment(MobileNavigator.self) private var navigator
 
     var body: some View {
+        let loops = store.loopsShown
         PadListDetail(listWidth: MobileLayout.automationsListWidth) {
             VStack(spacing: 0) {
-                PadColumnBar(title: "Automations", subtitle: "\(model.live.count) running · \(model.rows.count) in all") {
+                PadColumnBar(title: loops ? "Loops" : "Automations", subtitle: loops ? Self.loopsSubtitle(store, model: model)
+                             : "\(model.live.count) running · \(model.rows.count) in all") {
                     HStack(spacing: SH.Space.m) {
                         if !store.pauseAllHosts.isEmpty { AutomationsMenu(store: store).buttonStyle(.glass) }
                         if !store.editableHosts.isEmpty {
-                            PadBarPrimary(title: "New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
+                            PadBarPrimary(title: loops ? "New loop" : "New automation", systemImage: "plus") { AutomationsHooks.create(navigator: navigator) }
                         }
                     }
                 }
                 ScrollView {
-                    AutomationsList(store: store, model: model, chosen: current) { store.chosen = $0 }
-                        .padding(SH.Space.m)
+                    Group {
+                        if loops {
+                            LoopsList(store: store, model: model, chosen: current) { store.chosen = $0 }
+                        } else {
+                            AutomationsList(store: store, model: model, chosen: current) { store.chosen = $0 }
+                        }
+                    }
+                    .padding(SH.Space.m)
                 }
                 .refreshable { await store.refresh() }
             }
         } detail: {
-            AutomationDetailContent(key: current, pad: true)
+            if store.isGoalLoop(current) {
+                LoopDetailContent(key: current, pad: true)
+            } else {
+                AutomationDetailContent(key: current, pad: true)
+            }
         } single: {
             // Too narrow for both (iPhone Duo): the phone's list, each row pushing its detail.
             ScrollView {
                 VStack(alignment: .leading, spacing: MobileLayout.settingsSectionSpacing) {
-                    SettingsHeading("Automations")
-                    AutomationsList(store: store, model: model, chosen: nil) { key in
-                        navigator.open(.automations(.detail(host: key.host, automation: key.automation)))
+                    SettingsHeading(loops ? "Loops" : "Automations")
+                    let push = { (key: AutomationKey) in navigator.open(.automations(.detail(host: key.host, automation: key.automation))) }
+                    if loops {
+                        LoopsList(store: store, model: model, chosen: nil, open: push)
+                    } else {
+                        AutomationsList(store: store, model: model, chosen: nil, open: push)
                     }
                 }
                 .padding(.horizontal, MobileLayout.gutter)
@@ -210,6 +232,14 @@ private struct AutomationsSplit: View {
             .refreshable { await store.refresh() }
             .modifier(AutomationsPhoneBar(store: store))
         }
+    }
+}
+
+extension AutomationsSplit {
+    /// LoopsPad's "1 asks you · 7 in all".
+    static func loopsSubtitle(_ store: AutomationsStore, model: AutomationsModel) -> String {
+        let asks = store.loopCycles.values.count { $0.phase == .picking }
+        return (asks > 0 ? "\(asks) asks you · " : "") + "\(model.rows.count) in all"
     }
 }
 

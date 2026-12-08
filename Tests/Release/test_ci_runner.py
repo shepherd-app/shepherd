@@ -72,7 +72,8 @@ def label_of(job):
 class CIRunnerTests(unittest.TestCase):
     def test_ci_and_every_job_but_the_release_macs_run_on_github_hosted_runners(self):
         job = JOBS["tests"]
-        self.assertIn("    runs-on: macos-26\n", job)
+        self.assertIn("    runs-on: xcode-27\n", job)
+        self.assertIn("DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer", job)
         self.assertIn("timeout-minutes: 60", job)
         for name, job in JOBS.items():
             if name != "tests":

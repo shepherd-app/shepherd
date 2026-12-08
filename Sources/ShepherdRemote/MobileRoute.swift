@@ -100,11 +100,17 @@ public enum AutomationsRoute: Hashable, Codable, Sendable {
     /// The form: a new automation (`automation` nil, on `host` or the first host that takes
     /// one), or an existing one's name, prompt, folder and switch. Presented.
     case edit(host: UUID?, automation: AutomationID?)
+    /// A Goal loop's waiting Pick: its options, Build, or your own words (Settings ▸ Experiments ▸
+    /// Loops). Presented.
+    case pick(host: UUID, automation: AutomationID)
+    /// A Goal loop's journal, every entry newest first. Pushed.
+    case journal(host: UUID, automation: AutomationID)
 
     public var host: UUID? {
         switch self {
         case .detail(let host, _): host
         case .edit(let host, _): host
+        case .pick(let host, _), .journal(let host, _): host
         }
     }
 }

@@ -210,4 +210,21 @@ struct SidebarAutomationsTests {
         #expect(SidebarActivitySection.automations.title(loops: true) == "Loops")
         #expect(SidebarActivitySection.automations.title(loops: false) == "Automations")
     }
+
+    /// A phone or iPad has no thread host of its own: its sidebar is the paired source, and a host's loop cycles it read
+    /// reach it there. Without them a waiting Pick never showed in Needs you and the loop's row never named its step.
+    @Test func aPairedDevicesSidebarShowsAHostsWaitingPickAndStep() throws {
+        let hostID = UUID()
+        let loop = goalLoop("Checkout latency"), quiet = goalLoop("Bug backlog")
+        let host = SidebarSource.Host(id: hostID, name: "build-01", state: ShepherdState(spaces: [space], automations: [loop, quiet]))
+        let key = AutomationKey(host: hostID, automation: loop.id), quietKey = AutomationKey(host: hostID, automation: quiet.id)
+        let source = SidebarPaired.source(hosts: [host], state: FleetSidebarState(), loopCycles: [
+            key: LoopCycle(number: 7, startedAt: 0, phase: .picking), quietKey: LoopCycle(number: 4, startedAt: 0, phase: .building)])
+        let lists = SidebarDerivation.lists(source, pins: SidebarPaired.pins(FleetSidebarState()), seen: [:])
+        #expect(lists.automationRows.map(\.word) == ["pick", "building"])
+        let items = lists.items(collapsed: [])
+        let needsYou = try #require(items.firstIndex(of: .header(.needsYou, count: 1, collapsed: false)))
+        guard case .automation(let pick, nil) = items[needsYou + 1] else { Issue.record("the pick follows Needs you's header"); return }
+        #expect(pick.pick && pick.key == key)
+    }
 }

@@ -285,9 +285,12 @@
     `pinEntry`, `deleteEntry` and `addSignal`, and the cycle controls `pick`, `explore`, `dismiss`,
     `retryStep` and `stopCycle`, each control fenced by the cycle's `revision` (`stale_revision`,
     `not_picking`), and a Goal loop's `status` carries its MCP sources' `sources` (last poll, next
-    poll, ids seen, failures in a row, the last problem). A client sends none of them to a host without it. `automationsChanged` may
-    name the automation and cycle that changed, and `automationNotify` a `kind` (pick, goal met or
-    slipped, PR opened, guardrail, digest; one a client doesn't know reads as none)
+    poll, ids seen, failures in a row, the last problem). A client sends none of them to a host without it. `journal` pages
+    from `before` and `beforeID` (the last entry a page gave, so entries written in the same instant
+    are never skipped; a time alone pages by time). `automationsChanged` may name the automation and
+    cycle that changed; a host also sends a loop's change to each remote client that lists `loops.v1`
+    in its hello. `automationNotify` carries a `kind` (pick, goal met or slipped, PR opened,
+    guardrail, digest; one a client doesn't know reads as none) and the loop's `automationID`
   - `forge` (`issuesAndPRs.v1`, `RemoteForgeRequest`, answered `forgeResult` or an error whose
     code is a `ForgeError.Code`): Issues & PRs through the host's own gh, the same answers the Mac
     gets from its host (`SessionServer.forge`). Reads: the repositories the host knows (its spaces' and

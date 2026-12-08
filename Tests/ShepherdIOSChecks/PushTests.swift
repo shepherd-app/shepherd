@@ -32,6 +32,16 @@ struct PushTests {
             "eventID": eventID.uuidString, "kind": "error"]])!
         automationPush.destination = .automation(automationID)
         assert(PushRouter.route(automationPush) == .automations(.detail(host: hostID, automation: AutomationID(rawValue: automationID))))
+        // A loop's Pick push opens the loop's pick sheet; the tap names it from the loop's group.
+        let loopTaps = PushAppDelegate()
+        var pickPush = PushPayload.from(["shepherd": ["hostID": hostID.uuidString, "agentID": automationID,
+            "eventID": eventID.uuidString, "kind": "needsAnswer"]])!
+        await loopTaps.act(UNNotificationDefaultActionIdentifier, text: nil, payload: pickPush, thread: "automation:\(automationID)")
+        assert(loopTaps.pendingPayloads.last?.destination == .loopPick(automationID), "a loop's pick push opens its pick")
+        await loopTaps.act(UNNotificationDefaultActionIdentifier, text: nil, payload: automationPush, thread: "automation:\(automationID)")
+        assert(loopTaps.pendingPayloads.last?.destination == .automation(automationID), "any other loop push opens the loop")
+        pickPush.destination = .loopPick(automationID)
+        assert(PushRouter.route(pickPush) == .automations(.pick(host: hostID, automation: AutomationID(rawValue: automationID))))
         assert(PushButtons.actions(kind: "needsAnswer", options: []) == nil)
         let asked: [AnyHashable: Any] = ["shepherd": ["detail": ["options": ["order_id", "payment_id"]]]]
         assert(PushButtons.optionText("option:1", userInfo: asked) == "payment_id")
