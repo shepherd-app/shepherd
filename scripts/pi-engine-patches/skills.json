@@ -648,7 +648,7 @@
     {
       "path": "dist/bundle/chunks/chunk-4KSTFUIK.js",
       "before": "474ef4df04023a4b1cd177f1f7a9722a9c78929bbdd8fb98aa26d2ccc286d697",
-      "after": "0058b1569efb67dd6cae6361c4e014c5ee66daa6a0e3544a86774adb6066a87a",
+      "after": "bebbdb0c94bf560ba8da5af90f36eb859961b6cc544aa814c51e0281e683e2f1",
       "edits": [
         {
           "old": "import{execSync,spawnSync}from\"child_process\";var commandResultCache=new Map,",
@@ -673,6 +673,14 @@
         {
           "old": "for(let timer of timers)clearTimeout(timer);killProcessTree(child,\"SIGTERM\"),resolve()",
           "new": "for(let timer of timers)clearTimeout(timer);killProcessTree(child,\"SIGKILL\"),resolve()"
+        },
+        {
+          "old": "var StreamableHttpTransport=class extends TransportEvents{",
+          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url){let host=url.hostname;if(url.protocol===\"https:\"||host===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(host)||host===\"[::1]\"||host===\"::1\")return;throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or sign out of it.`)}var StreamableHttpTransport=class extends TransportEvents{"
+        },
+        {
+          "old": "token&&headers.set(\"Authorization\",`Bearer ${token}`),headers}",
+          "new": "token&&(shepherdRefuseInsecureCredentials(this.url),headers.set(\"Authorization\",`Bearer ${token}`)),headers}"
         }
       ]
     },
@@ -850,6 +858,21 @@
         {
           "old": "        super(`Refusing to send OAuth credentials to non-HTTPS endpoint ${endpoint}`);",
           "new": "        // Shepherd: name the address and what sign-in needs, in words a person can act on.\n        const url = new URL(endpoint);\n        super(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://.`);"
+        }
+      ]
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-mcp/dist/transports/streamable-http.js",
+      "before": "496db066a46069dc133a085d3d0dadaf948d7557d82d50d115c00926ab50d0a8",
+      "after": "9485b26d491424d6f8d857f49d4076ff1d84a1d57d96228ec51814dc8ac2f3e9",
+      "edits": [
+        {
+          "old": "export class StreamableHttpTransport extends TransportEvents {",
+          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other\n// than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url) {\n    const host = url.hostname;\n    if (url.protocol === \"https:\" || host === \"localhost\" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(host) || host === \"[::1]\" || host === \"::1\")\n        return;\n    throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or sign out of it.`);\n}\nexport class StreamableHttpTransport extends TransportEvents {"
+        },
+        {
+          "old": "        if (token)\n            headers.set(\"Authorization\", `Bearer ${token}`);",
+          "new": "        if (token) {\n            shepherdRefuseInsecureCredentials(this.url);\n            headers.set(\"Authorization\", `Bearer ${token}`);\n        }"
         }
       ]
     }
