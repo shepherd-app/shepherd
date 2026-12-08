@@ -3,14 +3,17 @@ import ShepherdCore
 
 /// The host settings that sync across a fleet, each as one unit `setting:host.<key>` whose value
 /// is the setting as JSON. Hardware and per Mac facts stay out: Fleet itself (the kill switch),
-/// the listener, versions, the slash command catalog. Experiments stay per Mac in this slice, and
-/// so do the settings of skills, extensions, MCP, hooks and subagents, which move with their units.
+/// the listener, versions, the slash command catalog. Experiments stay per Mac, but for the Design tool: a design made on
+/// one Mac is read by the agents on every other (`fleet.designs.v1`), which needs the tool on there too. The settings of
+/// skills, extensions, MCP, hooks and subagents move with their units.
 public enum FleetHostSetting: String, CaseIterable, Sendable {
     case defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, visionModel, compactAtPercent, queueDelivery
     case worktreeBase, fetchBeforeCreating, generatePRDescriptions, closeOnMerge, worktreeDeleteAction
     /// Fleet policy: the same on every Mac (`HostSettings.fleetThreadsCanSend`, `fleetThreadCap`, `fleetAutoDispatch`,
     /// `fleetBatteryCountsHalf`).
     case fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted
+    /// Settings ▸ Experiments ▸ Design tool (`HostSettings.designToolEnabled`).
+    case designToolEnabled
 
     /// The unit's key: "host.defaultModel".
     public var key: String { "host." + rawValue }
@@ -42,6 +45,7 @@ public enum FleetHostSetting: String, CaseIterable, Sendable {
         case .fleetUncommitted: Self.encode(settings.fleetUncommitted)
         case .fleetAutoDispatch: Self.encode(settings.fleetAutoDispatch)
         case .fleetBatteryCountsHalf: Self.encode(settings.fleetBatteryCountsHalf)
+        case .designToolEnabled: Self.encode(settings.designToolEnabled)
         }
     }
 
@@ -69,6 +73,7 @@ public enum FleetHostSetting: String, CaseIterable, Sendable {
         case .fleetUncommitted: return decode(FleetUncommittedChanges.self).map { .fleetUncommitted($0) }
         case .fleetAutoDispatch: return decode(Bool.self).map { .fleetAutoDispatch($0) }
         case .fleetBatteryCountsHalf: return decode(Bool.self).map { .fleetBatteryCountsHalf($0) }
+        case .designToolEnabled: return decode(Bool.self).map { .designToolEnabled($0) }
         }
     }
 

@@ -96,7 +96,7 @@ struct ThreadDesignCreationTests {
         #expect(listed.designs.contains { $0.design.id == design.id && $0.design.systemNamespace == "acme-web" })
         #expect(listed.systems.contains { $0.info.namespace == "acme-web" && $0.info.revision == written.summary.info.revision })
         try client.send(.designList(id: 5, agentID: w.thread))
-        guard case .designList(5, let designs) = try await client.reply() else { Issue.record("no designs"); return }
+        guard case .designList(5, let designs, _) = try await client.reply() else { Issue.record("no designs"); return }
         #expect(designs.contains { $0.id == design.id })
 
         // A thread in the same space updates it; Re-sync reads that space again.

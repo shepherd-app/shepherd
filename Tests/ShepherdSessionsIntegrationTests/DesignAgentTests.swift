@@ -102,7 +102,7 @@ struct DesignAgentTests {
         _ = try await h.server.createDesign(Design(id: design, name: "Checkout funnel", createdAt: 1_000))
         let client = try ExtensionClient(path: h.socketPath)
         try client.send(.designList(id: 1, agentID: worker.agent.id))
-        guard case .designList(1, let listed) = try await client.reply() else { Issue.record("no designs"); return }
+        guard case .designList(1, let listed, _) = try await client.reply() else { Issue.record("no designs"); return }
         #expect(listed.map(\.id) == [design])
         try client.send(.designRead(id: 2, agentID: worker.agent.id, designID: design, path: nil))
         guard case .design(2, let snapshot) = try await client.reply() else { Issue.record("no canvas"); return }
@@ -124,7 +124,7 @@ struct DesignAgentTests {
         let build = DesignID()
         _ = try await h.server.createDesign(Design(id: build, name: "System build", createdAt: 1_000, buildsSystem: true, sourceSpaceID: space.id))
         try client.send(.designList(id: 11, agentID: worker.agent.id))
-        guard case .designList(11, let canvases) = try await client.reply() else { Issue.record("no canvases"); return }
+        guard case .designList(11, let canvases, _) = try await client.reply() else { Issue.record("no canvases"); return }
         #expect(canvases.map(\.id) == [design])
         try client.send(.designRead(id: 12, agentID: worker.agent.id, designID: build, path: nil))
         guard case .error(12, "not_your_design", _) = try await client.reply() else { Issue.record("thread read system build"); return }

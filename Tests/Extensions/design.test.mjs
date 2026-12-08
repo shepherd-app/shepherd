@@ -206,6 +206,23 @@ test("ordinary threads create a design and a design system without a designID", 
   }, { ordinary: true, deferred: true });
 });
 
+test("design_list names the designs other Macs of the fleet hold, and why a Mac's are missing", async () => {
+  await withDesign((frame) => frame.type === "designSystemList" ? SYSTEMS : {
+    type: "designList", designs: [{ id: "d1", name: "Checkout", boardCount: 1, systemNamespace: "acme-web" }],
+    elsewhere: {
+      designs: [{ id: "d2", name: "Onboarding", boardCount: 3, system: "acme-ios", mac: "MacBook Pro", macID: "9B2F6C1E-4A7D-4E0B-8C3A-2D5F7A9B1C0E" }],
+      notes: ["Mac mini isn't connected now, so its designs aren't listed."],
+    },
+  }, async (pi) => {
+    const listed = JSON.parse((await pi.tools.get("design_list").execute("list", {})).content[0].text);
+    assert.deepEqual(listed.designs, [
+      { id: "d1", name: "Checkout", boardCount: 1, system: "acme-web" },
+      { id: "d2", name: "Onboarding", boardCount: 3, system: "acme-ios", mac: "MacBook Pro" },
+    ]);
+    assert.deepEqual(listed.notes, ["Mac mini isn't connected now, so its designs aren't listed."]);
+  }, { ordinary: true });
+});
+
 test("concurrent multi-request tools keep their explicit design targets", async () => {
   await withDesign((frame) => frame.type === "designSystemRead"
     ? { type: "designSystems", listing: { systems: [], installed: [] } }
