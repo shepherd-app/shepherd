@@ -578,6 +578,7 @@
         "{\"id\":1,\"result\":{\"journal\":{\"_0\":{\"entries\":[{\"at\":1700000000,\"cycle\":7,\"id\":\"00000000-0000-0000-0000-00000000000A\",\"kind\":\"lesson\",\"pinned\":true,\"text\":\"DB round-trips dominate p95.\"}],\"hasMore\":true}}},\"type\":\"automationResult\"}\n",
         "{\"id\":1,\"result\":{\"journal\":{\"_0\":{\"entries\":[],\"hasMore\":false,\"problem\":\"2 lines of the loop's journal couldn't be read and were skipped.\"}}},\"type\":\"automationResult\"}\n",
         "{\"id\":1,\"result\":{\"readings\":{\"_0\":[{\"at\":1700000000,\"value\":412},{\"at\":1700003600,\"failure\":\"timed out after 120 s\"}]}},\"type\":\"automationResult\"}\n",
+        "{\"id\":1,\"result\":{\"status\":{\"_0\":{\"allPaused\":false,\"pending\":[],\"runsToday\":0,\"sources\":[{\"failures\":0,\"lastPolledAt\":1700000000,\"nextPollAt\":1700000300,\"seen\":42,\"server\":\"team-chat\",\"tool\":\"search_messages\"},{\"failures\":2,\"problem\":\"tracker didn't answer within 120 seconds.\",\"seen\":0,\"server\":\"tracker\",\"tool\":\"list_issues\"}],\"state\":\"active\"}}},\"type\":\"automationResult\"}\n",
         "{\"id\":1,\"result\":{\"digest\":{\"_0\":{\"builtAt\":1700000000,\"day\":\"2026-12-07\",\"items\":[{\"automationID\":\"automation\",\"change\":-124,\"cycles\":1,\"goalState\":\"met\",\"lessons\":[\"Caching per-region lookups paid off.\"],\"metric\":288,\"name\":\"Checkout latency\",\"picksWaiting\":0,\"prsMerged\":1,\"prsOpened\":1,\"unit\":\"ms\"}]}}},\"type\":\"automationResult\"}\n"
       ],
       "automationsChanged": [
