@@ -169,6 +169,8 @@ struct AutomationsPageActionTests {
     /// Pick sends the cycle's revision: a cycle that moved on since it was read is refused and read again
     /// (the host's push names the loop and cycle that changed), and a pick on what was read again passes the fence.
     @Test func pickCarriesTheCyclesRevision() async throws {
+        // The pick starts a Build thread: on the stub pi, never a model.
+        try StubPi.installAsEngine()
         let app = try AppHarness()
         defer { app.stop() }
         var loop = goalLoop(app)
@@ -191,11 +193,43 @@ struct AutomationsPageActionTests {
         try await eventuallyOnMain("the loop to be read again") { vm.loopRecords[key]?.latest?.revision == 4 }
 
         let current = try #require(vm.loopRecords[key]?.latest)
-        do {
-            try await vm.pickLoopOption(key, cycle: current, optionID: "b", text: nil)
-        } catch {
-            // Until the cycle runtime is on the host, a pick that passes the fence is refused as unsupported.
-            #expect(!String(describing: error).contains("moved on"), "the current revision passes the fence")
+        try await vm.pickLoopOption(key, cycle: current, optionID: "b", text: nil)
+        try await eventuallyOnMain("the host to take the pick and the page to read it") {
+            vm.loopRecords[key]?.latest?.pick?.optionID == "b" && vm.loopRecords[key]?.latest?.phase != .picking
+        }
+        #expect(vm.automationsPageModel().loopCard?.canPick == false, "nothing waits on a pick any more")
+    }
+
+    /// New loop from the Performance built-in, then Run now: the host saves the Goal loop, its first
+    /// cycle's Suggest thread starts, and the page and the sidebar show the cycle on its step.
+    @Test func aLoopMadeFromABuiltInRunsItsFirstCycle() async throws {
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let vm = try await app.start(with: ShepherdState(spaces: [Fixture.space(path: app.dir.path)]))
+        app.settings.loopsEnabled = true
+        var form = LoopSpecForm()
+        let performance = try #require(LoopTemplate.builtIns.first { $0.id == "performance" })
+        form.apply(performance)
+        form.metricText = "scripts/bench-checkout.sh --p95"
+        form.target = "300"
+        let spec = try #require(try form.spec())
+        let draft = RemoteAutomationDraft(name: "Checkout latency", prompt: performance.prompt, cwd: app.dir.path, enabled: true,
+                                          settings: AutomationSettings(trigger: performance.trigger), loop: spec)
+        try await vm.saveAutomation(nil, host: PageHost.localID, draft: draft)
+        let saved = try #require(app.server.state.automations.first)
+        #expect(saved.loop?.metric?.target == 300 && saved.loop?.goal == spec.goal)
+        let key = AutomationKey(host: PageHost.localID, automation: saved.id)
+        try await eventuallyOnMain("the page to list it under Goals") { vm.automationsPageModel().goalRows.map(\.key) == [key] }
+
+        vm.runAutomation(key)
+        try await eventuallyOnMain("the first cycle to reach the page", timeout: .seconds(30)) {
+            vm.loopRecords[key]?.latest?.number == 1
+        }
+        let cycle = try #require(vm.loopRecords[key]?.latest)
+        #expect(cycle.steps.first?.step == .suggest)
+        try await eventuallyOnMain("the Suggest thread to sit under its loop") {
+            vm.sidebarLists.automations.contains { $0.foldedUnder == key && $0.title == "Suggest · Cycle 1" }
         }
     }
 }

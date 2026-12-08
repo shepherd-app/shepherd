@@ -335,11 +335,11 @@ struct AutomationsPageModel: Equatable {
                                last: record == nil ? nil : last, lastTone: tone)
     }
 
-    /// The chart's marks: each merged pull request where its cycle went to Reflect.
+    /// The chart's marks: each merged pull request where it merged (older cycles: where Reflect started).
     static func marks(_ cycles: [LoopCycle]) -> [LoopChartMark] {
         cycles.compactMap { cycle in
             guard cycle.prState == .merged, let number = LoopWords.pullRequestNumber(cycle.pullRequestURL) else { return nil }
-            let at = cycle.steps.first { $0.step == .reflect }?.startedAt ?? cycle.steps.first { $0.step == .build }?.endedAt ?? cycle.endedAt
+            let at = cycle.prChangedAt ?? cycle.steps.first { $0.step == .reflect }?.startedAt ?? cycle.endedAt
             return at.map { LoopChartMark(x: $0, label: "#\(number)") }
         }
     }
