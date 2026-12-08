@@ -662,19 +662,14 @@ struct ThreadTranscript: View {
                           insetBottom: geometry.contentInsets.bottom)
     }
 
-    /// A coordinator's rows without the owner's wake-ups: a user turn of only those is dropped, and one that also holds the person's
-    /// words keeps just theirs (`ProjectWakeups`), and a reply it ended with `project_no_reply` is dropped. Every other transcript is
-    /// unchanged.
+    /// A coordinator's rows as the shared rule draws them (`ProjectWakeups.visible`). Every other transcript is unchanged.
     private func visibleRows(_ rows: [NativeThreadRow]) -> [NativeThreadRow] {
         guard !projectWakeups.isEmpty else { return rows }
         return rows.compactMap { row in
-            if ProjectWakeups.isSilent(row.turn) { return nil }
-            guard row.isUser, row.turn.messages.contains(where: { ProjectWakeups.contains($0, operations: projectWakeups) }) else { return row }
-            let kept = row.turn.messages.filter { !ProjectWakeups.contains($0, operations: projectWakeups) }
-            guard !kept.isEmpty else { return nil }
-            var trimmed = row
-            trimmed.turn.messages = kept
-            return trimmed
+            guard let turn = ProjectWakeups.visible(row.turn, operations: projectWakeups) else { return nil }
+            var shown = row
+            shown.turn = turn
+            return shown
         }
     }
 
