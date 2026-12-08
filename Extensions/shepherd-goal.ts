@@ -213,10 +213,14 @@ export default function shepherdGoal(pi: ExtensionAPI) {
     stopClock(); pendingKickoff = false;
     goal = null; yielding = false; workOwner = undefined; assistantTokens = 0; idleRuns = 0;
     sessionContext = ctx; childrenActive = false; childTokens.clear(); questions.clear();
+    // v2 records name their text by goal id. Look it up by id, not from the previous record: a clear
+    // ({ version: 2, goal: null }) may sit between a goal's set and its later records.
+    const texts = new Map<string, string>();
     for (const entry of ctx.sessionManager.getBranch()) {
       if (entry.type !== "custom" || entry.customType !== KEY) continue;
       const data = entry.data;
-      const text = data?.version === 2 && data.goal?.text === undefined && goal && data.goal.id === goal.id ? goal.text : data?.goal?.text;
+      if (typeof data?.goal?.text === "string") texts.set(data.goal.id, data.goal.text);
+      const text = data?.version === 2 && data.goal && data.goal.text === undefined ? texts.get(data.goal.id) : data?.goal?.text;
       if (data?.goal && validGoal({ ...data.goal, text })) {
         // Keep only current fields: legacy caps and checker metadata are never revived.
         const g = data.goal;
