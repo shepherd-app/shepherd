@@ -81,9 +81,13 @@ public final class AppProcesses: @unchecked Sendable {
         var revision = 0
         var exitSource: DispatchSourceProcess?
         var readSource: DispatchSourceRead?
+        /// What the command started outside its group: an interactive bash (a login shell of bash)
+        /// gives each job its own group, so `kill(-pid)` alone misses them (as RPCSession).
+        let tree: OwnedProcessTree
 
         init(pid: pid_t, directory: String, command: String, port: Int?) {
             self.pid = pid
+            tree = OwnedProcessTree(root: pid)
             self.directory = directory
             self.command = command
             self.port = port
@@ -140,11 +144,15 @@ public final class AppProcesses: @unchecked Sendable {
             defer { completion?() }
             guard let process = self.processes[key], process.status.isLive, !process.stopping else { return }
             process.stopping = true
+            process.tree.signalDescendants(SIGTERM)
             kill(-process.pid, SIGTERM)
             self.scheduleNotify()
             self.queue.asyncAfter(deadline: .now() + self.grace) { [weak process] in
+                guard let process else { return }
+                // A job that ignored SIGTERM can outlive the shell that started it.
+                process.tree.signalDescendants(SIGKILL)
                 // The leader is unreaped until its exit is handled, so its group id is still ours.
-                guard let process, process.status.isLive else { return }
+                guard process.status.isLive else { return }
                 kill(-process.pid, SIGKILL)
             }
         }
@@ -153,14 +161,15 @@ public final class AppProcesses: @unchecked Sendable {
     /// Quitting: every app's group gets SIGTERM, then SIGKILL after a short grace, and no app
     /// starts again in this process. Blocks the caller (the app's termination) until done.
     public func stopAll(grace: TimeInterval = 1) {
-        let pids: [pid_t] = queue.sync {
+        let live: [(pid: pid_t, tree: OwnedProcessTree)] = queue.sync {
             closed = true
-            return processes.values.filter(\.status.isLive).map(\.pid)
+            return processes.values.filter(\.status.isLive).map { ($0.pid, $0.tree) }
         }
-        for pid in pids { kill(-pid, SIGTERM) }
+        let pids = live.map(\.pid)
+        for app in live { app.tree.signalDescendants(SIGTERM); kill(-app.pid, SIGTERM) }
         let deadline = Date().addingTimeInterval(grace)
         while Date() < deadline, pids.contains(where: { Self.alive($0) }) { usleep(20_000) }
-        for pid in pids { kill(-pid, SIGKILL) }
+        for app in live { app.tree.signalDescendants(SIGKILL); kill(-app.pid, SIGKILL) }
     }
 
     /// Forgets an app that has ended (Settings' removed app, a dismissed exit).
@@ -307,6 +316,7 @@ public final class AppProcesses: @unchecked Sendable {
         // Helpers the command left behind must not outlive it (BoundedCommand does the same),
         // and the unreaped leader still pins the group id while they are killed.
         kill(-process.pid, SIGKILL)
+        process.tree.signalDescendants(SIGKILL)
         var status: Int32 = 0
         while waitpid(process.pid, &status, 0) < 0 && errno == EINTR {}
         let signal = status & 0x7f
