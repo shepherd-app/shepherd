@@ -203,8 +203,9 @@ struct SettingsPreviewTests {
         }
     }
 
-    /// Skills with a sourced skill waiting on an update, two used only through /skill (one off),
-    /// and the page's rail: installed from a scratch repository on this Mac, no network.
+    /// Skills with two sourced skills waiting on an update (their rows' Update, their source's
+    /// Update all), two used only through /skill (one off), and the page's rail: installed from a
+    /// scratch repository on this Mac, no network.
     @Test func settingsSkillsInstalled() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
@@ -221,6 +222,8 @@ struct SettingsPreviewTests {
                           invocation: nil)
         try "---\nname: pdf\ndescription: Read, fill, merge and split PDFs.\n---\n# PDF\n\nFill forms first.\n"
             .write(to: repo.appendingPathComponent("skills/pdf/SKILL.md"), atomically: true, encoding: .utf8)
+        try "---\nname: frontend-design\ndescription: Production-grade UI that doesn’t look generic.\n---\n\nPick a direction first.\n"
+            .write(to: repo.appendingPathComponent("skills/frontend-design/SKILL.md"), atomically: true, encoding: .utf8)
         try git(["commit", "-qam", "Fill forms first"], in: repo)
         try store.checkUpdates()
         for (name, description) in [("go-table-tests", "House style for table-driven Go tests."),

@@ -74,6 +74,9 @@ public struct SkillRow: Identifiable, Equatable, Sendable {
 
     public var id: String { skill.name }
     public var name: String { skill.name }
+    /// A check found a newer commit of its folder: the one fact the Updates filter, its count,
+    /// Update N, a source's Update all and the row's own Update button all read.
+    public var hasUpdate: Bool { skill.update != nil }
 }
 
 /// Installed skills from one repository (`repo`), or the ones from none (nil: Local).
@@ -91,6 +94,8 @@ public struct SkillGroup: Identifiable, Equatable, Sendable {
     }
 
     public var id: String { repo ?? "" }
+    /// The group's rows with a newer commit (its header offers Update all when there are several).
+    public var updates: [SkillRow] { rows.filter(\.hasUpdate) }
 }
 
 /// A skill pi loads from outside Shepherd's folder, as the list draws it: read-only.
@@ -153,7 +158,7 @@ public enum SkillResultState: Equatable, Sendable {
         if let install = model.installs[skill.id], install.isRunning {
             self = .installing
         } else if let row = model.row(skill.slug, in: hosts) {
-            self = row.skill.update == nil ? .installed : .update
+            self = row.hasUpdate ? .update : .installed
         } else {
             self = .install
         }
@@ -253,7 +258,7 @@ public final class ClientSkills {
             switch filter {
             case .all: break
             case .on: guard row.skill.isOn else { return false }
-            case .updates: guard row.skill.update != nil else { return false }
+            case .updates: guard row.hasUpdate else { return false }
             }
             return words.isEmpty || row.name.lowercased().contains(words) || row.skill.summary.lowercased().contains(words)
                 || (row.skill.source?.repo ?? "").lowercased().contains(words)
@@ -276,6 +281,12 @@ public final class ClientSkills {
     /// How many rows each filter keeps ("All 8", "On 7", "Updates 2"), pi's own skills included.
     public func count(_ filter: Filter, in hosts: [SkillsHost]) -> Int {
         rows(in: hosts, filter: filter).count + piGroups(in: hosts, filter: filter).reduce(0) { $0 + $1.rows.count }
+    }
+
+    /// The skills with a newer commit, by name; only those from `repo` when one is named. What
+    /// Update N and a source's Update all install.
+    public func updates(in hosts: [SkillsHost], from repo: String? = nil) -> [SkillRow] {
+        rows(in: hosts).filter { $0.hasUpdate && (repo == nil || $0.skill.source?.repo == repo) }
     }
 
     public func row(_ name: String, in hosts: [SkillsHost]) -> SkillRow? {
@@ -393,9 +404,9 @@ public final class ClientSkills {
         await send(.install(repo: source.repo, paths: [source.path], commit: update.commit, invocation: nil), in: hosts)
     }
 
-    /// Update N: every skill with a newer commit.
-    public func updateAll(in hosts: [SkillsHost]) async {
-        for row in rows(in: hosts) where row.skill.update != nil {
+    /// Update N: every skill with a newer commit; a source's Update all: only that repository's.
+    public func updateAll(in hosts: [SkillsHost], from repo: String? = nil) async {
+        for row in updates(in: hosts, from: repo) {
             await update(row.name, in: hosts)
         }
     }

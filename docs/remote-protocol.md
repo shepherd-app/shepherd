@@ -31,7 +31,8 @@
   alone may send `spaceAction` (rename,
   base, hide, reorder or remove a space), `projectRequest` (register, edit or add a child space,
   answered `spaceAdded`) and `startThread` (a thread with a fork's session, an
-  existing checkout, a new worktree on an existing branch, its own folder, a name or an id; the
+  existing checkout, a new worktree on an existing branch, its own folder, a name, an id, or the thread it is a
+  `/btw` side chat of (`sideChatOf`: launched read-only, listed nowhere, deleted with that thread); the
   host adds a new worktree's thread before it makes the checkout); TCP clients are refused.
   A paired device (never a Mac in the fleet, which is refused `forbidden`) may send `spaceLifecycle`
   (`spaces.lifecycle.v1`): rename, hide, reorder or remove, and only those, one of its own host's

@@ -320,13 +320,13 @@ extension ShepherdViewModel {
     }
 
     /// Threads' current sessions for content search, resolved off the state. A design's chat is
-    /// no thread, so its agent's session is never searched.
+    /// no thread, so its agent's session is never searched; nor is a side chat's (`/btw`), a fork of its thread's.
     var paletteSearchTargets: [(id: AgentID, piSessionID: String, cwd: String)] {
         Self.paletteSearchTargets(in: state)
     }
 
     static func paletteSearchTargets(in state: ShepherdState) -> [(id: AgentID, piSessionID: String, cwd: String)] {
-        state.agents.filter { state.isOrdinaryThread($0) }.map { agent in
+        state.agents.filter { state.isOrdinaryThread($0) && $0.sideChatOf == nil }.map { agent in
             let cwd = state.tabs.first { $0.id == agent.tabID }?.layout.firstLeaf.cwd
                 ?? state.spaces.first { $0.id == agent.spaceID }?.path
                 ?? NSHomeDirectory()

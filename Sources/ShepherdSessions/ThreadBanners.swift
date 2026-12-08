@@ -60,10 +60,11 @@ public final class ThreadBanners {
     }
 
     /// Whether an agent's turns and questions post as a thread's. A design's agent never does:
-    /// its chat is the design's, and every banner here words and acts on a thread.
+    /// its chat is the design's, and every banner here words and acts on a thread. Nor does a side chat (`/btw`): it
+    /// answers in the side pane of the thread you asked from, and no thread list holds it to open.
     public static func notifiesAsThread(_ agentID: AgentID, in state: ShepherdState) -> Bool {
         guard let agent = state.agents.first(where: { $0.id == agentID }) else { return !state.isDesignAgent(agentID) }
-        return state.isOrdinaryThread(agent)
+        return state.isOrdinaryThread(agent) && agent.sideChatOf == nil
     }
 
     /// A status report: a turn that finished (with its closing line) or failed, and an asking

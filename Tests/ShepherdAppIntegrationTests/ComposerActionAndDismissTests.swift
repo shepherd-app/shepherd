@@ -26,6 +26,12 @@ struct ComposerActionAndDismissTests {
         }
     }
 
+    @Test func whileWorkingSendingBtwAsksASideChatAndNothingReachesTheThread() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.askingAside() }
+        }
+    }
+
     @Test func whileIdleTheCornerIsSend() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.idle() }
@@ -71,6 +77,34 @@ struct ComposerActionAndDismissTests {
     @MainActor
     static func labels(_ thread: ComposerThread) -> [String] {
         thread.window.controls().compactMap(\.label)
+    }
+
+    /// `/btw <question>` sent while the thread works (SlashBtw): the question goes to the side chat, the field empties, and the
+    /// thread's host is sent nothing (no steer, no follow-up), so its conversation, queue and running turn stay as they were.
+    @MainActor
+    static func askingAside() async throws {
+        AccessibilityNode.enable()
+        var asked: [String] = []
+        let thread = ComposerThread(running: true, slashBtw: { asked.append($0) })
+        defer { thread.close() }
+        try await thread.waitUntilReady()
+        try await eventuallyOnMain("the thread to be working") { thread.store.running }
+
+        thread.store.draft = "/btw why retry there?"
+        try await eventuallyOnMain("Send to take the corner") { thread.window.layout(); return Self.labels(thread).contains("Send") }
+        _ = try thread.window.press("Send")
+        try await eventuallyOnMain("the question to go to the side chat") { asked == ["why retry there?"] }
+        #expect(thread.store.draft.isEmpty && thread.store.running)
+        #expect(!thread.requests.contains { if case .send = $0 { true } else { false } }, "the thread is sent nothing")
+        #expect(thread.store.queue.isEmpty)
+
+        // `/btw` alone waits for its question: nothing is asked or sent, and the draft stays.
+        thread.store.draft = "/btw"
+        try await eventuallyOnMain("Send to take the corner") { thread.window.layout(); return Self.labels(thread).contains("Send") }
+        _ = try thread.window.press("Send")
+        try await thread.settle()
+        #expect(asked.count == 1 && thread.store.draft == "/btw")
+        #expect(!thread.requests.contains { if case .send = $0 { true } else { false } })
     }
 
     @MainActor

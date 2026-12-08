@@ -94,4 +94,21 @@ struct FleetDispatchRecordTests {
         agent.startedBy = started
         #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(agent)).startedBy == started)
     }
+
+    /// A side chat (`/btw`) keeps whose it is across a relaunch, and no thread list holds it.
+    @Test func sideChatOfIsWrittenOnlyWhenSetAndKeepsTheSideChatOutOfTheThreadLists() throws {
+        let space = Space(name: "payments", path: "/repo")
+        let thread = Agent(name: "Fix refund retries", spaceID: space.id, tabID: TabID())
+        var sideChat = Agent(name: "Side chat", spaceID: space.id, tabID: TabID())
+        let plain = String(decoding: try JSONEncoder().encode(sideChat), as: UTF8.self)
+        #expect(!plain.contains("sideChatOf"))
+        #expect(try JSONDecoder().decode(Agent.self, from: Data(plain.utf8)).sideChatOf == nil)
+        sideChat.sideChatOf = thread.id
+        #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(sideChat)).sideChatOf == thread.id)
+
+        let state = ShepherdState(spaces: [space], agents: [thread, sideChat])
+        #expect(state.isSidebarThread(thread) && state.isSidebarThread(thread, workers: []))
+        #expect(!state.isSidebarThread(sideChat) && !state.isSidebarThread(sideChat, workers: []))
+        #expect(state.isOrdinaryThread(sideChat), "it still runs, retries and recovers as a thread does")
+    }
 }
