@@ -772,11 +772,27 @@
     {
       "path": "dist/bundle/chunks/chunk-FMPAMX2W.js",
       "before": "4378273f622a17f18ed6db86b71204186109b39afeaee00e34bfa5684bdb21c0",
-      "after": "15f52c169028200d5ffa105ca78aec2f36fe3ce0a328f7b23ed201b96daa8593",
+      "after": "519ea3ebeded9ac44b92c500354a11143efaccc92853bb183e012d8d1654b54b",
       "edits": [
         {
           "old": "function storeKeys(name,serverUrl){let legacyKey=String(new URL(serverUrl));return{key:`${mcpNamespace(name)}|${legacyKey}`,legacyKey}}",
           "new": "// Shepherd: a space's MCP server signs in for that space alone (SHEPHERD_MCP_SPACE), so two spaces can name the same server and URL with different accounts. Servers in the agent directory's mcp.json stay shared, and a space takes over the unscoped sign-in it used before.\nfunction shepherdMcpSpace(name) {\n    const space = process.env.SHEPHERD_MCP_SPACE;\n    if (!space) return undefined;\n    try {\n        const file = process.getBuiltinModule(\"node:path\").join(getAgentDir(), \"mcp.json\");\n        const servers = JSON.parse(process.getBuiltinModule(\"node:fs\").readFileSync(file, \"utf8\"))?.mcpServers;\n        if (servers && Object.hasOwn(servers, name)) return undefined;\n    } catch { /* No global mcp.json: the server is the space's. */ }\n    return space;\n}\nfunction storeKeys(name,serverUrl){let legacyKey=String(new URL(serverUrl));let space=shepherdMcpSpace(name);if(space)return{key:`${mcpNamespace(name)}@${space}|${legacyKey}`,legacyKey:`${mcpNamespace(name)}|${legacyKey}`};return{key:`${mcpNamespace(name)}|${legacyKey}`,legacyKey}}"
+        },
+        {
+          "old": "function loopback(hostname){return hostname===\"localhost\"||hostname===\"127.0.0.1\"||hostname===\"[::1]\"||hostname===\"::1\"}",
+          "new": "// Shepherd: all of 127.0.0.0/8 is this machine, as `localhost` and ::1 are.\nfunction loopback(hostname){return hostname===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(hostname)||hostname===\"[::1]\"||hostname===\"::1\"}"
+        },
+        {
+          "old": "async function runFlow(provider,options,use={}){let metadataUrl=",
+          "new": "// Shepherd: a server on plain http (not this machine's loopback) would get its access token in the clear; refuse before any request.\nasync function runFlow(provider,options,use={}){secureEndpoint(options.serverUrl);let metadataUrl="
+        },
+        {
+          "old": "metadataUrl||await provider.saveDiscoveryState",
+          "new": "{let advertised=discovered.authorizationServerMetadata;for(let endpoint of[discovered.authorizationServerUrl,advertised?.authorization_endpoint,advertised?.token_endpoint,advertised?.registration_endpoint])endpoint&&secureEndpoint(endpoint)}metadataUrl||await provider.saveDiscoveryState"
+        },
+        {
+          "old": "constructor(endpoint){super(`Refusing to send OAuth credentials to non-HTTPS endpoint ${endpoint}`)",
+          "new": "constructor(endpoint){let url=new URL(endpoint);super(`${url.host||url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://.`)"
         }
       ]
     },
@@ -806,6 +822,36 @@
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "after": "af9d2916f8ebdc4b66450d53c8a8c9d9f5877861bba6ba6b9fd526b67705f2aa",
       "source": "stream-idle.js"
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-mcp/dist/oauth/flow.js",
+      "before": "484b99bac2b691594aec817981672a9094eac2f939778e164eb432b1ed75e655",
+      "after": "2022b76fc2a800bae76eaa5ef1c8d47a73bd07e006c676e01620090a08c8e643",
+      "edits": [
+        {
+          "old": "function loopback(hostname) {\n    return hostname === \"localhost\" || hostname === \"127.0.0.1\" || hostname === \"[::1]\" || hostname === \"::1\";\n}",
+          "new": "// Shepherd: all of 127.0.0.0/8 is this machine, as `localhost` and ::1 are.\nfunction loopback(hostname) {\n    return hostname === \"localhost\" || /^127\\.\\d+\\.\\d+\\.\\d+$/.test(hostname) || hostname === \"[::1]\" || hostname === \"::1\";\n}"
+        },
+        {
+          "old": "async function runFlow(provider, options, use = {}) {\n    const metadataUrl =",
+          "new": "async function runFlow(provider, options, use = {}) {\n    // Shepherd: every sign-in, code exchange and refresh runs through here. A server on plain http (not this\n    // machine's loopback) would get its access token in the clear, so refuse before any request is sent.\n    secureEndpoint(options.serverUrl);\n    const metadataUrl ="
+        },
+        {
+          "old": "    if (!metadataUrl) {\n        await provider.saveDiscoveryState?.({",
+          "new": "    // Shepherd: nor sign in with an authorization server that advertises a plain http endpoint. Registration, the\n    // browser page and the token exchange would cross it, so this is checked before any of them is sent.\n    const advertised = discovered.authorizationServerMetadata;\n    for (const endpoint of [discovered.authorizationServerUrl, advertised?.authorization_endpoint, advertised?.token_endpoint, advertised?.registration_endpoint])\n        if (endpoint)\n            secureEndpoint(endpoint);\n    if (!metadataUrl) {\n        await provider.saveDiscoveryState?.({"
+        }
+      ]
+    },
+    {
+      "path": "node_modules/@earendil-works/pi-mcp/dist/oauth/errors.js",
+      "before": "b3e925e063ce39ea917271449b0b46f399a2571708f5911b00c0e8028e844283",
+      "after": "cc93c43bec521aab0876abafad3bae85666b5d8e89eea6ca82a7e646526c8def",
+      "edits": [
+        {
+          "old": "        super(`Refusing to send OAuth credentials to non-HTTPS endpoint ${endpoint}`);",
+          "new": "        // Shepherd: name the address and what sign-in needs, in words a person can act on.\n        const url = new URL(endpoint);\n        super(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://.`);"
+        }
+      ]
     }
   ]
 }
