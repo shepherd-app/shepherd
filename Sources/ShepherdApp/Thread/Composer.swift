@@ -194,7 +194,7 @@ struct Composer: View, Equatable {
     @Environment(\.presentImages) private var presentImages
     private var running: Bool { store.running }
     private var dialogs: [NativeThreadDialog] { errored ? [] : store.dialogs }
-    /// While pi starts, a send waits for it ("Sending…" stands in for Send).
+    /// While pi starts, a send waits for it ("Starting…", then "Sending…", stands in for Send).
     private var canSend: Bool {
         active && store.acceptsSend && projectSend?.sendDisabled != true && (store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && input.attachments.oversize == nil
             && input.preparingImages == 0
@@ -1478,6 +1478,12 @@ struct ComposerControlsModel: Equatable {
     var speedEnabled: Bool
     var startingShown: Bool
     var busy: Bool
+    /// The row says one status at a time. While a send waits for an agent that is still
+    /// starting, the action's slot says "Starting…" (the label beside the chips steps aside),
+    /// then "Sending…" once pi is up and has yet to accept it.
+    var startingLabelShown: Bool { startingShown && !busy }
+    /// What the action's slot says while a send waits (`busy`).
+    var waitLabel: String { startingShown ? "Starting…" : "Sending…" }
     /// The one action is Stop: pi works and the composer has no input.
     var stops: Bool
     /// Send opens its menu on a right-click or a hold: pi works and there is input to send.
@@ -1618,10 +1624,10 @@ struct ComposerControls: View, Equatable {
             // Narrow, "Starting…" has no room for its words: the model chip's own shimmer says it.
             modelChip(compact: compact, shimmers: model.startingShown && !startingLabel && !model.busy)
             if part == .all { Spacer(minLength: SH.Space.m) }
-            if model.startingShown { startingIndicator(label: startingLabel).shTransition(.content) }
+            if model.startingLabelShown { startingIndicator(label: startingLabel).shTransition(.content) }
             if let hooks = model.hooks { HookComposerGlyph(indicator: hooks, open: actions.hooks) }
         }
-        .shAnimation(.content, value: model.startingShown)
+        .shAnimation(.content, value: model.startingLabelShown)
     }
 
     @ViewBuilder private func modelChip(compact: Bool, shimmers: Bool = false) -> some View {
@@ -1643,20 +1649,20 @@ struct ComposerControls: View, Equatable {
         }
     }
 
-    /// "Starting…" beside the action, quiet and in the row it never resizes. Its words stop
-    /// shimmering while a message waits for the agent ("Sending…" shimmers instead). Without
-    /// room for the words the model chip shimmers (`modelChip`).
+    /// "Starting…" beside the action, quiet and in the row it never resizes. While a message
+    /// waits for the agent it steps aside: the action's slot says it instead (`waitLabel`).
+    /// Without room for the words the model chip shimmers (`modelChip`).
     @ViewBuilder private func startingIndicator(label: Bool) -> some View {
         if label {
-            Text("Starting…").font(Font.sh(.caption)).shShimmer(active: !model.busy).foregroundStyle(Color.sh.textTertiary)
+            Text("Starting…").font(Font.sh(.caption)).shShimmer(active: true).foregroundStyle(Color.sh.textTertiary)
                 .padding(.trailing, SH.Space.s)
                 .help("The agent is starting. A message sent now goes once it is ready.")
                 .accessibilityLabel("Starting the agent")
         }
     }
 
-    /// Send and Stop are one button that morphs; "Sending…" cross-fades over it while pi
-    /// accepts a message. While pi works it is Stop with nothing to send and Send with input
+    /// Send and Stop are one button that morphs; "Starting…" or "Sending…" (`waitLabel`)
+    /// cross-fades over it while a message waits for pi. While pi works it is Stop with nothing to send and Send with input
     /// (words, files, images, references, elements); then right-clicking or holding Send opens
     /// the Send menu. There is no second Stop.
     private var primary: some View {
@@ -1664,9 +1670,9 @@ struct ComposerControls: View, Equatable {
         return HStack(spacing: SH.Space.s) {
             ZStack {
                 if model.busy {
-                    SHBusyLabel("Sending…")
+                    SHBusyLabel(model.waitLabel)
                         .frame(height: SHComposerMetrics.actionSize)
-                        .accessibilityLabel("Waiting for the agent")
+                        .accessibilityLabel(model.startingShown ? "Starting the agent" : "Waiting for the agent")
                         .shTransition(.content)
                 } else {
                     SHComposerActionButton(model.stops ? .stop : .send, ringed: model.sendRinged, enabled: model.actionEnabled,
