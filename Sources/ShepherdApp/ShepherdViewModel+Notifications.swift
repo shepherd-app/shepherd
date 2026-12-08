@@ -3,6 +3,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
+import ShepherdSidebar
 
 // The Mac's notifications (NotifCatalog, NotifMac): when each is posted and taken down, and what its actions do. `AgentBanners`
 // words them; `AgentNotifications` posts them.
@@ -125,6 +126,12 @@ extension ShepherdViewModel {
 
     /// A click or an action on a banner.
     func respond(to response: BannerResponse) {
+        // A loop's banner opens the loop on This Mac: a waiting Pick its pick sheet.
+        if let loop = response.loop, response.action == nil || response.action == .open {
+            let key = AutomationKey(host: PageHost.localID, automation: loop)
+            if response.loopKind == .pick { openLoopPick(key) } else { openLoop(key) }
+            return
+        }
         switch response.action {
         case nil, .open?:
             show(response.target)

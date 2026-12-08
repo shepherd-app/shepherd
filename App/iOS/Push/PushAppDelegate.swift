@@ -18,7 +18,7 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
     weak var mobileWindows: MobileWindows?
 
     /// Payloads from taps that arrived before the router was wired.
-    private var pendingPayloads: [PushPayload] = []
+    private(set) var pendingPayloads: [PushPayload] = []
     /// Whether `configure` has been called.
     private var configured = false
     private var earlyToken: Data?
@@ -134,9 +134,11 @@ final class PushAppDelegate: NSObject, UIApplicationDelegate, UNUserNotification
                     UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
             }
         case PushButtons.review: receive(payload, to: .changes)
-        // An automation run that never started has no thread: its push names the automation, and opens it.
+        // An automation run that never started has no thread: its push names the automation, and opens it. A loop's
+        // push that asks (`needsAnswer` in its group) is its Pick: it opens the pick sheet.
         case _ where thread.hasPrefix("automation:") && payload.agentID.lowercased() == thread.dropFirst("automation:".count):
-            receive(payload, to: .automation(String(thread.dropFirst("automation:".count))))
+            let id = String(thread.dropFirst("automation:".count))
+            receive(payload, to: payload.kind == "needsAnswer" ? .loopPick(id) : .automation(id))
         default: receive(payload)
         }
     }

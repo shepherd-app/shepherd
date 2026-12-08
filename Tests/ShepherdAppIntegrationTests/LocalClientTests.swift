@@ -620,7 +620,7 @@ struct LocalClientTests {
         // The automation's banner posts here, not on the host, while the app is connected.
         var heard: [String] = []
         let posts = hosts.onLocalAutomationNotify
-        hosts.onLocalAutomationNotify = { title, body in heard.append(title); posts?(title, body) }
+        hosts.onLocalAutomationNotify = { title, body, kind, loop in heard.append(title); posts?(title, body, kind, loop) }
         try await eventuallyOnMain("the host to know its app is connected") { host.server.localAppConnected }
         host.server.automationHosting?.notify("Watch CI", "The run needs you.")
         try await eventuallyOnMain("the app to hear the banner") { heard == ["Watch CI"] }

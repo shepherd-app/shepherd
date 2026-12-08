@@ -117,10 +117,38 @@ struct LoopStoreTests {
         var page = store.journal(loop, limit: 200)
         entries += page.entries
         while page.hasMore, let last = page.entries.last {
-            page = store.journal(loop, before: last.at, limit: 200)
+            page = store.journal(loop, before: last.at, beforeID: last.id, limit: 200)
             entries += page.entries
         }
         return entries
+    }
+
+    /// Entries written in the same instant (a cycle's suggestions, its pick and journal note) sit
+    /// across a page boundary: paging from the last entry shown, by its id, skips none and repeats
+    /// none. Paging by the time alone dropped every entry sharing the boundary's time.
+    @Test func pagingFromTheLastEntryKeepsEntriesWrittenInTheSameInstant() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = Self.store(dir)
+        var written: [UUID] = []
+        for index in 0..<7 {
+            // 0 and 1 at t=1; 2…5 at t=2 (the boundary of a 3-entry page); 6 at t=3.
+            let at: Double = index < 2 ? 1 : index < 6 ? 2 : 3
+            let entry = LoopJournalEntry(at: at, kind: .suggestion, text: "suggestion \(index)")
+            written.append(entry.id)
+            store.append(Self.loop, entry)
+        }
+        var pages: [[UUID]] = []
+        var page = store.journal(Self.loop, limit: 3)
+        pages.append(page.entries.map(\.id))
+        while page.hasMore, let last = page.entries.last {
+            page = store.journal(Self.loop, before: last.at, beforeID: last.id, limit: 3)
+            pages.append(page.entries.map(\.id))
+        }
+        #expect(pages.flatMap { $0 } == Array(written.reversed()), "every entry once, newest first")
+        #expect(pages.count == 3)
+        // A cursor whose entry was deleted still pages, by its time.
+        #expect(store.journal(Self.loop, before: 2, beforeID: UUID(), limit: 10).entries.map(\.id) == [written[1], written[0]])
     }
 
     @Test func notesCanBePinnedAndDeleted() throws {

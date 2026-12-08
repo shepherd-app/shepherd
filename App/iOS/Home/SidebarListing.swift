@@ -22,6 +22,8 @@ extension SidebarThreads {
         var unreadRuns: Set<FleetRef>
         var unreadRunCounts: [AutomationKey: Int]
         var triggerStatuses: [AutomationKey: AutomationTriggerStatus]
+        /// Each Goal loop's newest cycle (Settings ▸ Experiments ▸ Loops on its host): its step word, a waiting Pick.
+        var loopCycles: [AutomationKey: LoopCycle] = [:]
     }
 
     struct Listing: Equatable {
@@ -49,7 +51,7 @@ extension SidebarThreads {
         }
         let source = SidebarPaired.source(hosts: hostInputs, state: state, designs: inputs.designs,
                                           triggerStatuses: inputs.triggerStatuses, unreadRunCounts: inputs.unreadRunCounts,
-                                          unreadRuns: Set(inputs.unreadRuns.map(\.agent)))
+                                          unreadRuns: Set(inputs.unreadRuns.map(\.agent)), loopCycles: inputs.loopCycles)
         if let cached = listingCache as? Cache, cached.source == source, cached.state == state, cached.inputs == inputs,
            cached.collapsed == collapsedSections, cached.folds == openFolds {
             return cached.listing

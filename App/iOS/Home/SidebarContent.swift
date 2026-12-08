@@ -44,7 +44,7 @@ struct SidebarContent: View {
             selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
             unreadRuns: automations.unreadRuns, unreadRunCounts: automations.unreadRunCounts,
-            triggerStatuses: automations.triggerStatuses))
+            triggerStatuses: automations.triggerStatuses, loopCycles: automations.loopCycles))
         let shown: MainDestination? = pushed?.isPadDesign == true ? .designs : pushed == .home(.automations) ? .automations
             : pushed?.isForge == true ? .forge : nil
         // The chord shows while a hardware keyboard is attached, as the Mac's does.
@@ -52,7 +52,7 @@ struct SidebarContent: View {
             shown: shown, newThreadChord: HardwareKeyboard.shared.attached ? MobileShortcut.newThread.display : "", designs: designs.available,
             automations: SidebarDerivation.automationsTrailing(unread: automations.unreadRuns.count, statuses: automations.triggerStatuses.values,
                                                                allPaused: !automations.allPaused.isEmpty && automations.allPaused.values.allSatisfy { $0 }),
-            forge: forgeShown ? forge.needsYou : 0)
+            forge: forgeShown ? forge.needsYou : 0, loops: automations.loopsShown)
         let review = phone ? HomeFeed.of(hosts).supervisionQueues.review.count : 0
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: SHSidebarMetrics.rowSpacing) {
@@ -82,7 +82,8 @@ struct SidebarContent: View {
             .padding(.horizontal, inset)
             .padding(.bottom, SH.Space.m)
         }
-        // Automations' unread dots and paused triggers, read while their rows show.
+        // Automations' unread dots and paused triggers, read while their rows show; a loop's cycle too, so its step and a
+        // waiting Pick show here.
         .task(id: listing.items.contains { if case .automation = $0 { true } else { false } }) { await automations.watch() }
         .task(id: forge.sessionsKey) { if forgeShown { await forge.loadRepos() } }
     }

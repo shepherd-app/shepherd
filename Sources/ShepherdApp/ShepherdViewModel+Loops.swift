@@ -16,8 +16,10 @@ struct LoopRecord: Equatable {
     var cycles: [LoopCycle] = []
     /// Its metric's readings, oldest first.
     var readings: [LoopReading] = []
-    /// Its journal's newest entries, newest first.
+    /// Its journal's newest entries, newest first: a page, and the older pages read since.
     var journal: [LoopJournalEntry] = []
+    /// Older entries are on the host than `journal` holds (Show older entries).
+    var journalHasMore = false
     /// Why part of it couldn't be read: the host's damaged-file message, or skipped journal lines.
     var problem: String?
 
@@ -91,10 +93,38 @@ extension ShepherdViewModel {
                 record.cycles = cycles.sorted { $0.number < $1.number }
             }
             if case .readings(let readings) = try await loopRequest(key, .readings(since: nil)) { record.readings = readings }
-            if case .journal(let page) = try await loopRequest(key, .journal(before: nil, limit: Self.loopJournalLimit, kind: nil)) {
-                record.journal = page.entries
-                record.problem = page.problem
+            // As many entries as were shown, newest first: older pages read before are read again,
+            // so an entry deleted or pinned there changes too.
+            let shown = max(Self.loopJournalLimit, record.journal.count)
+            var entries: [LoopJournalEntry] = []
+            var page = LoopJournalPage(entries: [], hasMore: true)
+            while page.hasMore, entries.count < shown {
+                let last = entries.last
+                guard case .journal(let next) = try await loopRequest(key, .journal(before: last?.at, limit: Self.loopJournalLimit,
+                                                                                    kind: nil, beforeID: last?.id)) else { break }
+                page = next
+                entries += next.entries
+                if next.entries.isEmpty { break }
             }
+            record.journal = entries
+            record.journalHasMore = page.hasMore
+            record.problem = page.problem
+        } catch {
+            record.problem = Self.loopProblem(error)
+        }
+        if loopRecords[key] != record { loopRecords[key] = record }
+    }
+
+    /// Show older entries: the journal's next page, from the last entry shown (its time and id, so
+    /// entries written in the same instant are never skipped).
+    func loadOlderJournal(_ key: AutomationKey) async {
+        guard loopsEnabled, var record = loopRecords[key], record.journalHasMore, let last = record.journal.last else { return }
+        do {
+            guard case .journal(let page) = try await loopRequest(key, .journal(before: last.at, limit: Self.loopJournalLimit,
+                                                                                kind: nil, beforeID: last.id)) else { return }
+            let known = Set(record.journal.map(\.id))
+            record.journal += page.entries.filter { !known.contains($0.id) }
+            record.journalHasMore = page.hasMore && !page.entries.isEmpty
         } catch {
             record.problem = Self.loopProblem(error)
         }

@@ -158,11 +158,12 @@ struct SuggestionsWaitingScreen: View {
 }
 
 /// One host's switchable experiments in one card (MobileExperiments), each shown only where the host takes
-/// its switch: Goals, Projects, the Design tool and Computer use.
+/// its switch: Goals, Projects, the Design tool, Computer use and Loops.
 private struct HostExperiments: View {
     let host: SettingsHost
     let settings: HostSettings
     let hostSettings: ClientHostSettings
+    @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         let post: (HostSettingChange) -> Void = { hostSettings.post($0, on: host) }
@@ -182,6 +183,14 @@ private struct HostExperiments: View {
             if host.serves(RemoteProtocol.computerUseExperimentCapability) {
                 ExperimentRow(title: "Computer use", isOn: settings.computerUseEnabled, label: "Computer use on \(host.name)",
                               text: "Lets an agent see and use apps on the host’s screen while you watch. Allow Accessibility and Screen Recording for Shepherd on the Mac.") { post(.computerUseEnabled($0)) }
+            }
+            if host.serves(RemoteProtocol.loopsExperimentCapability) {
+                ExperimentRow(title: "Loops", isOn: settings.loopsEnabled, label: "Loops on \(host.name)",
+                              text: "Automations become Loops. A Goal loop works toward a goal in cycles: it suggests, you pick, it builds a pull request and learns from the result.") { on in
+                    post(.loopsEnabled(on))
+                    // Loops shows here at once (the tab, the list and the sidebar), before the host is read again.
+                    AutomationsStore.of(hosts).setLoopsOn(host.id, on)
+                }
             }
         }
         SettingsFootnote("Changes apply on \(host.name) at once.")

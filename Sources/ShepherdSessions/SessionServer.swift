@@ -2374,6 +2374,8 @@ public final class SessionServer: @unchecked Sendable {
             let (repair, recovered) = try queue.sync {
                 try acquireOwnershipOnQueue()
                 try bindOnQueue()
+                // A loop's change reaches this Mac's app and the remote clients that read it.
+                loopStore.changed = { [weak self] id, cycleID in self?.pushLoopChanged(id, cycleID: cycleID) }
                 store.load()
                 let repair = store.recoveryError != nil, recovered = store.didRecover
                 if !repair && !recovered {
@@ -3524,7 +3526,6 @@ public final class SessionServer: @unchecked Sendable {
         guard localAcceptSource == nil else { throw SessionServerError.conflict("local listener already running") }
         // This Mac's app reads the run log again after each change (`automationsChanged`).
         runLog.changed = { [weak self] in self?.sendToLocalApps(.automationsChanged()) }
-        loopStore.changed = { [weak self] id, cycleID in self?.sendToLocalApps(.automationsChanged(automationID: id, cycleID: cycleID)) }
         var addr = try Self.socketAddress(for: path)
         // Only the workspace's owner binds here, and this server holds the ownership lock: any
         // socket file left is a dead host's.
@@ -4925,8 +4926,8 @@ public final class SessionServer: @unchecked Sendable {
             case .cycle(let cycleID):
                 guard let cycle = try loops.cycle(automationID, cycleID: cycleID) else { return fail("no_such_cycle", "The cycle no longer exists on the host.") }
                 return reply(.cycle(cycle))
-            case .journal(let before, let limit, let kind):
-                return reply(.journal(loops.journal(automationID, before: before, limit: limit, kind: kind)))
+            case .journal(let before, let limit, let kind, let beforeID):
+                return reply(.journal(loops.journal(automationID, before: before, beforeID: beforeID, limit: limit, kind: kind)))
             case .readings(let since):
                 return reply(.readings(loops.readings(automationID, since: since)))
             case .digest(let day):
@@ -6096,6 +6097,19 @@ public final class SessionServer: @unchecked Sendable {
     /// changed (`AutomationHosting.triggersChanged`). Any thread.
     func pushAutomationsChanged() {
         queue.async { [self] in sendToLocalApps(.automationsChanged()) }
+    }
+
+    /// Server queue: a loop's cycles or journal changed. This Mac's app reads it again, and so does
+    /// each remote client that reads the push (it lists `loopsCapability`): a phone's Loops and
+    /// sidebar, another Mac's. It is a hint naming the loop; the client asks for what it shows.
+    func pushLoopChanged(_ id: AutomationID, cycleID: UUID?) {
+        let reply = RemoteReply.automationsChanged(automationID: id, cycleID: cycleID)
+        sendToLocalApps(reply)
+        guard offeredCapabilities.contains(RemoteProtocol.loopsCapability), let payload = try? NDJSON.encode(reply) else { return }
+        for client in clients.values where client.isRemote && !client.isLocal && client.authenticated && client.fleetPeerID == nil
+            && client.clientCapabilities.contains(RemoteProtocol.loopsCapability) {
+            enqueuePayload(payload, to: client)
+        }
     }
 
     /// Server queue: tells this Mac's app showing the host's threads as its own that a Settings
@@ -9797,11 +9811,13 @@ public final class SessionServer: @unchecked Sendable {
 
     /// Hands an automation's banner to this Mac's app showing the host's threads as its own;
     /// false (nothing sent) when no such app is connected. Main actor.
-    /// `kind` says what a loop's banner is about (nil: an ordinary automation banner).
+    /// `kind` says what a loop's banner is about (nil: an ordinary automation banner), and
+    /// `automationID` which loop.
     @MainActor
-    public func relayAutomationNotifyToLocalApp(title: String, body: String, kind: AutomationNotifyKind? = nil) -> Bool {
+    public func relayAutomationNotifyToLocalApp(title: String, body: String, kind: AutomationNotifyKind? = nil,
+                                                automationID: AutomationID? = nil) -> Bool {
         guard localAppConnected else { return false }
-        queue.async { [self] in sendToLocalApps(.automationNotify(title: title, body: body, kind: kind)) }
+        queue.async { [self] in sendToLocalApps(.automationNotify(title: title, body: body, kind: kind, automationID: automationID)) }
         return true
     }
 

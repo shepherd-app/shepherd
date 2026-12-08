@@ -11,6 +11,10 @@ struct AutomationsDestination: View {
             AutomationDetailScreen(key: AutomationKey(host: host, automation: automation))
         case .edit(let host, let automation):
             AutomationEditorScreen(host: host, automation: automation)
+        case .pick(let host, let automation):
+            LoopPickScreen(key: AutomationKey(host: host, automation: automation))
+        case .journal(let host, let automation):
+            LoopJournalScreen(key: AutomationKey(host: host, automation: automation))
         }
     }
 }
@@ -32,6 +36,13 @@ enum AutomationsHooks {
     /// The form for a new automation.
     static func create(host: UUID? = nil, navigator: MobileNavigator) {
         navigator.present(.automations(.edit(host: host, automation: nil)))
+    }
+
+    /// A Goal loop's waiting Pick (a pick notification, the sidebar's Needs you): the loop opens,
+    /// and its pick sheet over it.
+    static func openPick(_ key: AutomationKey, navigator: MobileNavigator) {
+        open(key, navigator: navigator)
+        navigator.present(.automations(.pick(host: key.host, automation: key.automation)))
     }
 }
 

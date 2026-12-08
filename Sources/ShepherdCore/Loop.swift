@@ -902,7 +902,7 @@ public struct LoopJournalEntry: Codable, Hashable, Sendable, Identifiable {
 /// A page of the journal, newest first.
 public struct LoopJournalPage: Codable, Hashable, Sendable {
     public var entries: [LoopJournalEntry]
-    /// Older entries exist: ask again with `before` = the last entry's time.
+    /// Older entries exist: ask again from the last entry (`before` its time, `beforeID` its id).
     public var hasMore: Bool
     /// Why part of the journal couldn't be read (bad lines are skipped, never rewritten).
     public var problem: String?

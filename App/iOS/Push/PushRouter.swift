@@ -47,6 +47,12 @@ final class PushRouter {
     @discardableResult
     private func navigate(to payload: PushPayload, windows: MobileWindows) -> Bool {
         guard let window = windows.notificationWindow, let ref = payload.agentRef else { return false }
+        // A waiting Pick opens its loop with the pick sheet over it.
+        if case .loopPick(let id) = payload.destination {
+            if window.navigator.layout == .phone { window.navigator.tab = .automations }
+            AutomationsHooks.openPick(AutomationKey(host: ref.host, automation: AutomationID(rawValue: id)), navigator: window.navigator)
+            return true
+        }
         window.navigator.reveal(Self.route(payload) ?? .thread(ref))
         return true
     }
@@ -58,6 +64,7 @@ final class PushRouter {
         case .thread: return .thread(ref)
         case .changes: return .review(.changes(ref, file: nil))
         case .automation(let id): return .automations(.detail(host: ref.host, automation: AutomationID(rawValue: id)))
+        case .loopPick(let id): return .automations(.pick(host: ref.host, automation: AutomationID(rawValue: id)))
         }
     }
 }
