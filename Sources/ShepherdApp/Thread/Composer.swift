@@ -485,7 +485,8 @@ struct Composer: View, Equatable {
                 } else if let dialog = dialogs.first, let session = store.session, let questionKey {
                     QuestionDock(prompt: NativeQuestionPrompt(dialog: dialog), count: dialogs.count,
                                  enabled: active && store.supports("answer") && workerStyle?.answerHeld != true, hidden: questionHiding.isHidden(questionKey),
-                                 focused: active && isFocused) { answer in
+                                 focused: active && isFocused, landing: input.landsInQuestion,
+                                 landed: { [input] in input.landsInQuestion = false }) { answer in
                         guard let reply = NativeQuestionPrompt(dialog: dialog).dialogAnswer(answer) else { return }
                         Task {
                             await store.answer(dialogID: dialog.id, sessionID: session.piSessionID,
@@ -564,6 +565,11 @@ struct Composer: View, Equatable {
         .onChange(of: input.focusRequest) { _, _ in
             guard active, questionKey == nil else { return }
             composing = true
+        }
+        // A landing (Next or Previous Needing You) is for the question the thread shows once loaded; with none, or
+        // once the thread is left, it lapses.
+        .onChange(of: input.landsInQuestion && (!active || (store.session != nil && questionKey == nil)), initial: true) { _, lapsed in
+            if lapsed { input.landsInQuestion = false }
         }
         .onDisappear {
             if let inputOwner { input.setAvailable(false, for: inputOwner) }

@@ -22,6 +22,10 @@ struct QuestionDock: View {
     let hidden: Bool
     /// The thread has the keyboard: the dock takes its keys, and an open question its field.
     let focused: Bool
+    /// Arrived by Next or Previous Needing You (`ThreadInput.landsInQuestion`): once focused, the dock shows with its first
+    /// option picked, so ↩ answers it; `landed` then clears the request.
+    var landing = false
+    var landed: () -> Void = {}
     let answer: (NativeQuestionAnswer) -> Void
     let setHidden: (Bool) -> Void
     @State private var selection: SHQuestionDockSelection
@@ -37,7 +41,8 @@ struct QuestionDock: View {
     /// `picks`: what is already picked and typed (previews); else nothing, and an open
     /// question's prefill.
     /// `looking`: the option looked at closer (previews); `pictures`: pictures already held (previews).
-    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, hidden: Bool, focused: Bool, picks: NativeQuestionPicks? = nil,
+    init(prompt: NativeQuestionPrompt, count: Int = 1, enabled: Bool, hidden: Bool, focused: Bool, landing: Bool = false,
+         landed: @escaping () -> Void = {}, picks: NativeQuestionPicks? = nil,
          looking: Int? = nil, pictures: NativeQuestionPictures? = nil,
          answer: @escaping (NativeQuestionAnswer) -> Void, setHidden: @escaping (Bool) -> Void) {
         self.prompt = prompt
@@ -45,6 +50,8 @@ struct QuestionDock: View {
         self.enabled = enabled
         self.hidden = hidden
         self.focused = focused
+        self.landing = landing
+        self.landed = landed
         self.answer = answer
         self.setHidden = setHidden
         let picks = picks ?? NativeQuestionPicks(prompt)
@@ -106,6 +113,14 @@ struct QuestionDock: View {
                 if field == .text { return }
                 field = .text
             }
+        }
+        .onChange(of: focused && landing, initial: true) { _, land in
+            guard land else { return }
+            landed()
+            if hidden { setHidden(false) }
+            // An open question's field claims the keyboard itself (`FieldClaim`).
+            guard prompt.kind != .open else { return }
+            if selection.picked == nil { selection.picked = prompt.options.first?.number }
         }
         .onDisappear {
             keys.watch(false)

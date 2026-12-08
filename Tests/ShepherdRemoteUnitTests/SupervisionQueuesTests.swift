@@ -14,6 +14,10 @@ struct SupervisionQueuesTests {
         #expect(queues.nextNeedingYou(after: "elsewhere") == "old question")
         #expect(queues.nextNeedingYou(after: "unknown age") == "old done")
         #expect(queues.nextNeedingYou(after: "new done") == "old question")
+        #expect(queues.previousNeedingYou(before: nil) == "new done")
+        #expect(queues.previousNeedingYou(before: "elsewhere") == "new done")
+        #expect(queues.previousNeedingYou(before: "old done") == "unknown age")
+        #expect(queues.previousNeedingYou(before: "old question") == "new done", "wraps")
     }
 
     @Test func reviewOnlyQueuesUnseenDoneWithChangedFilesOldestFirst() {
@@ -32,6 +36,8 @@ struct SupervisionQueuesTests {
         let queues = SupervisionQueues(blocked: [], unseenDone: [.init("done", since: nil)])
         #expect(queues.nextNeedingYou(after: "done") == nil)
         #expect(queues.nextNeedingYou(after: nil) == "done")
+        #expect(queues.previousNeedingYou(before: "done") == nil)
+        #expect(queues.previousNeedingYou(before: nil) == "done")
         #expect(queues.needingYouCount(excluding: "done") == 0)
         #expect(queues.needingYouCount(excluding: nil) == 1)
         #expect(queues.nextReview() == nil)

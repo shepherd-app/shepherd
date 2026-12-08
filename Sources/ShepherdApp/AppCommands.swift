@@ -270,6 +270,9 @@ struct ViewCommands: Commands {
             Group {
                 Button("Command Palette") { later { vm?.toggleCommandPalette() } }
                     .keyboardShortcut(keys.shortcut(.commandPalette))
+                Button(ShortcutAction.focusComposer.title) { later { vm?.focusComposer() } }
+                    .keyboardShortcut(keys.shortcut(.focusComposer))
+                    .disabled(!menu.hasVisibleThread)
                 // Over a design (JumpInContext); the toolbar's field opens it too.
                 Button("Jump to a Board…") { later { vm?.toggleDesignJump() } }
                     .keyboardShortcut(keys.shortcut(.designJump))
@@ -410,6 +413,10 @@ struct AgentCommands: Commands {
                 Divider()
                 Button(ShortcutAction.nextNeedingYou.title) { later { vm?.openNextNeedingYou() } }
                     .keyboardShortcut(keys.shortcut(.nextNeedingYou))
+                    .disabled(!menu.hasNextNeedingYou)
+                // The queue walks both ways, so there is a previous exactly when there is a next.
+                Button(ShortcutAction.previousNeedingYou.title) { later { vm?.openPreviousNeedingYou() } }
+                    .keyboardShortcut(keys.shortcut(.previousNeedingYou))
                     .disabled(!menu.hasNextNeedingYou)
                 Button(MenuState.reviewNextTitle(count: menu.reviewQueueCount)) {
                     later { vm?.openReviewNext() }

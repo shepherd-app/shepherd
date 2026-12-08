@@ -61,6 +61,33 @@ extension FixtureCatalog {
                 else { app.navigator.present(.review(.commit(ref))) }
                 await CommitFixture.drafted(app)
             }),
+            // iPad's hardware-keyboard commands (Thread menu): ⇧⌃⌘↑/↓ walk the threads that need you in the sidebar's order,
+            // wrapping, and ⌘/ gives a thread's composer the keyboard. The phone has no such menu.
+            FixtureScreen(name: "supervision-keyboard", hosts: supervisionHosts(), prepare: { app in
+                guard app.navigator.layout == .pad else { return }
+                await HomeFeed.of(app.hosts).refresh()
+                let target = MobileCommandTarget(app: app, navigator: app.navigator)
+                let rows = target.needingYouRows.map(\.agentRef)
+                guard target.canWalkNeedingYou, rows.count > 1,
+                      Set(rows) == Set(HomeFeed.of(app.hosts).supervisionQueues.needingYou.map(\.agentRef)) else {
+                    FixtureCheck.fail("The walk does not hold every thread that needs you: \(rows)")
+                }
+                if app.navigator.selectedThread.map(rows.contains) == true { FixtureCheck.fail("A thread that needs you is already open") }
+                target.walkNeedingYou(forward: false)
+                if app.navigator.selectedThread != rows.last { FixtureCheck.fail("Previous did not start at the last thread that needs you") }
+                target.walkNeedingYou(forward: true)
+                if app.navigator.selectedThread != rows.first { FixtureCheck.fail("Next from the last did not wrap to the first") }
+                target.walkNeedingYou(forward: false)
+                if app.navigator.selectedThread != rows.last { FixtureCheck.fail("Previous from the first did not wrap to the last") }
+                app.navigator.open(.thread(ref))
+                let store = app.threads.store(for: ref)
+                await FixtureWindows.wait("the thread's composer", seconds: 20) { !store.rows.isEmpty && FollowFixture.composerField() != nil }
+                FollowFixture.composerField()?.resignFirstResponder()
+                target.focusComposer()
+                await FixtureWindows.wait("Focus Composer to give the field the keyboard", seconds: 10) {
+                    FollowFixture.composerField()?.isFirstResponder == true && app.navigator.focusedComposer == ref
+                }
+            }),
         ]
     }
 

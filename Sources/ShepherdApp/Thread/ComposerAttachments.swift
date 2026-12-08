@@ -90,6 +90,9 @@ final class ThreadInput {
     private(set) var preparingImages = 0
     var dropTargeted = false
     private(set) var focusRequest = 0
+    /// Next or Previous Needing You (⇧⌘↓, ⇧⌘↑) arrived here: the question the thread waits on takes the keyboard with its
+    /// first option picked. The composer clears it once the thread shows no question, or is left.
+    var landsInQuestion = false
     private(set) var available = false
     @ObservationIgnored private var availableComposers: Set<UUID> = []
     @ObservationIgnored private var generation = 0

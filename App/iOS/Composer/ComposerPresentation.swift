@@ -39,6 +39,10 @@ final class ComposerPresentation {
     var editing: NativeQueuedMessage?
     var editText = ""
     private(set) var findRequest: ThreadFindRequest?
+    /// ⌘/ (Thread ▸ Focus Composer): the field takes the keyboard.
+    private(set) var focusRequest = 0
+
+    func focusComposer() { focusRequest += 1 }
 
     func find(_ entryID: String) { findRequest = ThreadFindRequest(entryID: entryID) }
 

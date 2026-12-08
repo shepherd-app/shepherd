@@ -59,6 +59,8 @@ struct TerminalSurfaceConfigTests {
         "shift+cmd+m", "cmd+period", "alt+cmd+up", "alt+cmd+down", "cmd+i", "cmd+j", "shift+cmd+enter",
         // New Terminal (⌘D), Close Terminal (⌘W) above; Next and Previous Terminal here.
         "shift+cmd+right_bracket", "shift+cmd+left_bracket",
+        // Next and Previous Needing You, Focus Composer.
+        "shift+cmd+down", "shift+cmd+up", "cmd+slash",
     ]
 
     /// Terminals are tabs only, so the split chords have no app action any more. Ghostty's own
