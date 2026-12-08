@@ -90,6 +90,26 @@ struct LoopPresentationTests {
         #expect(try form.spec() == nil, "a Run loop has no definition")
     }
 
+    /// What the editor doesn't edit yet (an MCP metric and source, starting on signals, step models,
+    /// the write policy) survives an edit of the rest, and reads in words.
+    @Test func theFormKeepsAnMCPLoopsSettingsItDoesntEdit() throws {
+        let call = LoopMCPCall(server: "tracker", tool: "count_issues", arguments: #"{"state":"open"}"#)
+        let spec = LoopSpec(goal: "No open bugs", metric: LoopMetricSpec(source: .mcp(call, path: "total"), unit: "bugs", better: .lower, target: 0),
+                            signals: [.mcp(LoopMCPSource(call: LoopMCPCall(server: "team-chat", tool: "search_messages"), items: "messages", id: "ts"))],
+                            mcpServers: ["tracker", "team-chat"], onSignal: true,
+                            stepModels: LoopStepModels(suggest: LoopStepModel(model: "anthropic/claude-haiku-4-5", thinking: .low)),
+                            writes: LoopWritePolicy(tools: ["team-chat/post_*"]))
+        var form = LoopSpecForm(spec)
+        #expect(form.metricKind == .mcp && form.metricText == "tracker count_issues · total")
+        #expect(!LoopSpecForm.MetricKind.allCases.contains(.mcp), "not offered until the editor can fill one in")
+        #expect(form.signalWords.first == "MCP: team-chat search_messages")
+        #expect(LoopWords.source(try #require(spec.metric).source) == "tracker count_issues")
+        form.goal = "No open bugs, ever"
+        var edited = spec
+        edited.goal = "No open bugs, ever"
+        #expect(try form.spec() == edited)
+    }
+
     @Test func aBuiltInFillsTheFormAndLeavesWhatItAsksFor() {
         var form = LoopSpecForm()
         form.kind = .goal
