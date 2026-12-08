@@ -253,8 +253,7 @@ struct ConversationThread: View {
                 return ProjectHeldMessages.held(messages: project.messages, paused: paused, blocked: store.running || project.paused,
                                                 consumed: consumed)
             },
-            runtimeOperations: Set(project.messages.filter(\.isWakeup).flatMap { [$0.id] + [$0.nativeDeliveryID].compactMap { $0 } }
-                                   + project.retiredWakeups),
+            runtimeOperations: ProjectWakeups.operations(project),
             model: ProjectConversationModel(
                 current: project.settings.conversationModel ?? (ref.home == .local ? vm.settings.defaultModel(piHome: vm.pi.home) : nil),
                 // Before a coordinator exists, the level a new one starts with: the owner's default (a local owner's is known here).

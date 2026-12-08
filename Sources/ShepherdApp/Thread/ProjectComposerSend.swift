@@ -94,12 +94,13 @@ struct ProjectUserOrigins: Equatable {
 
     /// Nothing in the turn is the person's or the assignment's: the owner's wake-ups only.
     func hides(_ turn: NativeTurn) -> Bool {
-        !runtime.isEmpty && turn.messages.allSatisfy { $0.operationID.map(runtime.contains) == true }
+        turn.isUser && ProjectWakeups.visible(turn, operations: runtime) == nil
     }
 
-    /// A row the coordinator's conversation never draws: a turn of wake-ups only, or a reply it ended with no reply.
+    /// A row the coordinator's conversation never draws: a turn of wake-ups only, or a reply it ended with no reply
+    /// (`ProjectWakeups.visible`, the rule iOS draws by too).
     func drops(_ row: NativeThreadRow) -> Bool {
-        !runtime.isEmpty && (row.isUser ? hides(row.turn) : ProjectWakeups.isSilent(row.turn))
+        ProjectWakeups.visible(row.turn, operations: runtime) == nil
     }
 
     /// The turn in order, one segment per run of one origin; wake-ups drop out.
@@ -112,9 +113,8 @@ struct ProjectUserOrigins: Equatable {
             person = []
         }
         for message in turn.messages {
-            let operation = message.operationID
-            if operation.map(runtime.contains) == true { continue }
-            if operation.map(assignment.contains) == true {
+            if ProjectWakeups.contains(message, operations: runtime) { continue }
+            if message.operationID.map(assignment.contains) == true {
                 flush()
                 result.append(.assignment(message.blocks.filter { $0.kind == .text }.map(\.text).joined(separator: "\n\n")))
             } else {

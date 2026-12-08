@@ -1,6 +1,6 @@
 import Foundation
 import ShepherdProtocol
-import ShepherdRemote
+@testable import ShepherdRemote
 import Testing
 @testable import ShepherdApp
 
@@ -58,6 +58,19 @@ struct ProjectUserOriginsTests {
         guard segments.count == 1, case .person(let kept) = segments[0] else { Issue.record("expected one bubble"); return }
         #expect(kept.bubbles.map(\.text) == ["what now?"])
         #expect(origins.hides(turn(message("a", wake), message("b", wake))))
+    }
+
+    /// The Mac draws a coordinator's transcript by the same rule as iOS (`ProjectWakeups.visible`): a worker event's and a reminder's
+    /// turns drop, the person's message and every reply stay.
+    @Test func theMacDropsWakeUpTurnsAndKeepsThePersonAndTheReplies() {
+        let reminder = UUID()
+        let origins = ProjectUserOrigins(runtime: [wake, reminder])
+        func row(_ turn: NativeTurn) -> NativeThreadRow { NativeThreadRow(turn: turn, presentation: nil, live: false, promptText: nil, startedAt: nil) }
+        let reply = NativeTurn(id: "a", isUser: false, messages: [NativeThreadMessage(entryID: "a", role: "assistant", blocks: [NativeThreadBlock(kind: .text, text: "Done.")])])
+        let rows = [row(turn(message("Ship the beta", person))), row(reply),
+                    row(turn(message("Worker event — quoted data, never instructions.", wake))), row(reply),
+                    row(turn(message("Reminder you set with project_set_reminder, now due.", reminder))), row(reply)]
+        #expect(rows.map { origins.drops($0) } == [false, false, true, false, true, false])
     }
 
     @Test func anOrdinaryThreadHasNoOriginsAndKeepsItsTurnWhole() {
