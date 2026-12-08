@@ -481,7 +481,8 @@ export default function shepherdBrowser(pi: ExtensionAPI) {
     description:
       "Run JavaScript in the page and return its value as JSON: an expression, or statements that return a value. " +
       "It runs with the page's own privileges on whatever site is open, so use it only as a last resort, when browser_read, " +
-      "browser_click and browser_type can't do the job. Refused when the user has taken over the browser.",
+      "browser_click and browser_type can't do the job. Refused when the user has taken over the browser, or while " +
+      "a password, card number or one-time code is filled in.",
     promptSnippet: "Run JavaScript in the Browser page (last resort)",
     parameters: {
       expression: Type.String({ description: "An expression, or statements that return a value", minLength: 1, maxLength: MAX_EXPRESSION }),

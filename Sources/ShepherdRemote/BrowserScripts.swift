@@ -15,6 +15,22 @@ public enum BrowserScripts {
     /// Shepherd's world's handler for picks, moves, cancels and the network count.
     public static let pickerHandler = "shepherdBrowser"
 
+    /// `isSecretField(el)`, for the scripts in Shepherd's world: a field whose value is a secret, which
+    /// nothing Shepherd tells an agent may carry. Passwords, card numbers, one-time codes, and anything
+    /// the page masks itself.
+    public static let secretField = #"""
+    const isSecretField = (el) => {
+      if (!el || (el.localName !== 'input' && el.localName !== 'textarea')) return false;
+      if (el.localName === 'input' && String(el.type || '').toLowerCase() === 'password') return true;
+      const auto = (el.getAttribute('autocomplete') || '').toLowerCase();
+      if (/(^|\s)(cc-|one-time-code|current-password|new-password)/.test(auto)) return true;
+      try {
+        const view = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+        return /disc|circle|square/.test(view.getComputedStyle(el).webkitTextSecurity || '');
+      } catch (e) { return false; }
+    };
+    """#
+
     /// In the page's world, at document start.
     public static let pageShim = #"""
     (() => {
@@ -86,6 +102,7 @@ public enum BrowserScripts {
     public static let picker = #"""
     (() => {
       if (window.__shepherdBrowser) return;
+      \#(secretField)
       const post = (message) => { try { window.webkit.messageHandlers.shepherdBrowser.postMessage(message); } catch (e) {} };
       let colors = { accent: '#7aa7ff', tint: 'rgba(122,167,255,0.13)', text: '#17120a' };
       let selecting = false;
@@ -177,13 +194,27 @@ public enum BrowserScripts {
         const r = element.getBoundingClientRect();
         return { x: r.left, y: r.top, width: r.width, height: r.height };
       };
+      // The picked markup without a secret field's value: a page (React, for one) may mirror what
+      // was typed or filled into the `value` attribute.
+      const markup = (element) => {
+        const fields = [element, ...element.querySelectorAll('input, textarea')];
+        if (!fields.some(isSecretField)) return element.outerHTML;
+        const copy = element.cloneNode(true);
+        const copies = [copy, ...copy.querySelectorAll('input, textarea')];
+        fields.forEach((field, index) => {
+          if (!isSecretField(field) || !copies[index]) return;
+          if (copies[index].hasAttribute('value')) copies[index].setAttribute('value', '[hidden]');
+          if (field.localName === 'textarea') copies[index].textContent = '';
+        });
+        return copy.outerHTML;
+      };
       const pick = (element) => {
         picked = element;
         selecting = false;
         show(element);
         const r = rect(element);
         post({ kind: 'pick', selector: selector(element), label: label(element), source: source(element),
-               html: element.outerHTML.slice(0, 4000), rect: r });
+               html: markup(element).slice(0, 4000), rect: r });
       };
 
       const target = (event) => {

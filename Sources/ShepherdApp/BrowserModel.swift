@@ -86,9 +86,15 @@ enum BrowserScriptMessage: Equatable {
     case cancel
     /// The user's own click or key reached the page while the agent was using it.
     case userInput
+    /// The page asked for a passkey or security key (`BrowserScripts.credentialWatch`).
+    case credentialRequest
 
     /// Nil for anything malformed; `page` is the page's URL for a pick.
     init?(console body: Any) {
+        if (body as? [String: Any])?["kind"] as? String == "credential" {
+            self = .credentialRequest
+            return
+        }
         if let batch = (body as? [String: Any])?["lines"] as? [Any] {
             let lines = batch.compactMap(BrowserConsoleInput.init(body:))
             guard !lines.isEmpty else { return nil }
