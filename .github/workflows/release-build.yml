@@ -158,7 +158,7 @@ jobs:
           key: ${{ steps.spm.outputs.cache-primary-key }}
 
       # Reuse compiler results, not the build graph or the assembled app. Tagged releases
-      # remain cold because Actions caches from nightly aren't visible to tag runs.
+      # stay cold: they build without the compilation cache.
       - name: Cache Nightly compiler results
         if: runner.environment == 'github-hosted' && env.CHANNEL == 'nightly'
         uses: actions/cache@v4
