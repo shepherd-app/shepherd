@@ -1848,6 +1848,7 @@
             "projects.parent.v1",
             "spaces.lifecycle.v1",
             "push.mute.v1",
+            "agent.sideChat.v1",
             "checkout.read.v1",
             "pullrequest.link.v1",
             "branch.status.v1",
