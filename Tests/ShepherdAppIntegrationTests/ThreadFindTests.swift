@@ -162,7 +162,7 @@ struct ThreadFindScrollTests {
         }
     }
 
-    @Test func returnScrollsToAMatchFarUpTheThreadInAPageNotYetLoaded() async throws {
+    @Test(.needsTextRecognition) func returnScrollsToAMatchFarUpTheThreadInAPageNotYetLoaded() async throws {
         var newest = NativeThreadSnapshot(piSessionID: "s", generation: "g", revision: 1, running: false,
                                           supportedActions: ["send", "abort"], dialogsSupported: true, dialogs: [],
                                           messages: Self.messages(40, prefix: "m"), provisional: [], clipped: false)

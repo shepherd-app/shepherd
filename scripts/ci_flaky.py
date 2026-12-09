@@ -10,7 +10,7 @@ stopped telling anyone anything.
     ci_flaky.py modules LIST SELECTION          the test modules with a test ID in LIST that SELECTION matches
     ci_flaky.py retry-filter RESULTS SELECTION   a --filter regex naming the tests RESULTS records as failed,
                                                  and the SELECTION of each module that crashed
-    ci_flaky.py settle --first RESULTS --retry RESULTS --lane NAME [--history FILE] [--record] [--out DIR]
+    ci_flaky.py settle --first RESULTS --retry RESULTS --lane NAME [--history FILE] [--record] [--out DIR] [--log FILE]
     ci_flaky.py digest DIR                       the flaky tests of every lane's flaky-<lane>.json in DIR, as Markdown
 
 A lane runs `swift test` once per test module (`modules`), because SwiftPM writes no results at all when
@@ -19,6 +19,10 @@ those runs: `<Module>.xml` from `--xunit-output`, Swift Testing's `<Module>-swif
 and `failed-modules`, one line per module whose run exited non-zero. A module listed there with no
 failure recorded crashed: its whole selection is retried, and the crash is reported as `<Module> (crashed)`.
 Exits 1 when `settle` finds anything that must fail the run.
+
+`settle` also lists the tests skipped because Vision could not read text on the runner (`OCR_SKIP`), so the coverage
+a hosted runner loses stays in the summary: a test skipped by its trait is in RESULTS, and one cancelled partway
+(which RESULTS records as passed) is in the first run's `--log`.
 """
 from __future__ import annotations
 
@@ -32,6 +36,8 @@ import xml.etree.ElementTree as ET
 
 REPEAT_WINDOW = 5  # runs of one lane, this one included
 REPEAT_LIMIT = 2   # flaky in this many of them fails the run
+# How `TextRecognition.skipReason` (Tests/ShepherdTestSupport/TextRecognition.swift) starts.
+OCR_SKIP = "Vision text recognition unavailable"
 
 
 def result_files(folder: Path, module: str | None = None) -> list[Path]:
@@ -78,6 +84,24 @@ def retry_filter(failed: set[str], crashes: set[str] = frozenset(), selection: s
     return "|".join(parts)
 
 
+def ocr_skips(folder: Path, log: Path | None = None) -> list[str]:
+    """The tests skipped, or cancelled partway, because Vision could not read text on this runner."""
+    names = set()
+    for path in result_files(folder):
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError:
+            continue
+        for case in root.iter("testcase"):
+            skipped = case.find("skipped")
+            if skipped is not None and OCR_SKIP in (skipped.text or "") + skipped.get("message", ""):
+                names.add(f"{case.get('classname')}/{case.get('name')}")
+    if log is not None and log.is_file():
+        cancelled = r'Test (\S+) was cancelled after [^:\n]*: "' + re.escape(OCR_SKIP)
+        names |= set(re.findall(cancelled, log.read_text(errors="replace")))
+    return sorted(names)
+
+
 def crash_name(module: str) -> str:
     return f"{module} (crashed)"
 
@@ -100,13 +124,16 @@ def settle(first: Path, retry: Path, history: list[list[str]]) -> dict:
     return {"failed": still_failing, "flaky": flaky, "repeated": repeated}
 
 
-def report(verdict: dict, lane: str) -> str:
+def report(verdict: dict, lane: str, ocr_skipped: list[str] = ()) -> str:
     lines = [f"### Swift tests, lane `{lane}`"]
     lines += [f"- FAILED (again on retry): `{name}`" for name in verdict["failed"]]
     lines += [f"- FLAKY (passed on retry): `{name}`" + ("; flaky in an earlier run too, so this run fails"
                                                        if name in verdict["repeated"] else "") for name in verdict["flaky"]]
     if len(lines) == 1:
         lines.append("- no failures")
+    if ocr_skipped:
+        lines.append(f"- SKIPPED, no Vision text recognition on this runner: {len(ocr_skipped)} tests")
+        lines += [f"  - `{name}`" for name in ocr_skipped]
     return "\n".join(lines) + "\n"
 
 
@@ -136,6 +163,7 @@ def main(argv: list[str]) -> int:
     run.add_argument("--history", type=Path, help="the lane's record of earlier runs (JSON)")
     run.add_argument("--record", action="store_true", help="add this run to --history")
     run.add_argument("--out", type=Path, help="a folder to write flaky-<lane>.json into")
+    run.add_argument("--log", type=Path, help="the first run's output, for the tests cancelled without text recognition")
     args = parser.parse_args(argv)
 
     if args.command == "digest":
@@ -164,7 +192,7 @@ def main(argv: list[str]) -> int:
         except (ValueError, KeyError, TypeError):
             earlier = []
     verdict = settle(args.first, args.retry, earlier)
-    text = report(verdict, args.lane)
+    text = report(verdict, args.lane, ocr_skips(args.first, args.log))
     print(text, end="")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:

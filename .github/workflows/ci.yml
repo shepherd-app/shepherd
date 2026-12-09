@@ -249,7 +249,8 @@ jobs:
           record=()
           if [ "${RECORD_FLAKY:-}" = true ]; then record=(--record); fi
           python3 scripts/ci_flaky.py settle --first "$first" --retry "$retried" --lane "$SWIFT_LANE" \
-            --history "$RUNNER_TEMP/flaky-history/$SWIFT_LANE.json" "${record[@]}" --out "$RUNNER_TEMP/flaky" || exit 1
+            --history "$RUNNER_TEMP/flaky-history/$SWIFT_LANE.json" "${record[@]}" --out "$RUNNER_TEMP/flaky" \
+            --log "$RUNNER_TEMP/swift-test.log" || exit 1
       - name: Save the flaky-test record
         if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
         uses: actions/cache/save@v4

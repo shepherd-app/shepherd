@@ -1,3 +1,4 @@
+import ShepherdTestSupport
 import Testing
 
 /// Every BranchCardPreviewTests surface with no check of its own beyond rendering: each is built, waits for its `ready` condition, and is drawn in light
@@ -9,9 +10,12 @@ extension BranchCardPreviewTests {
         case theSwitchBranchPickerMovesToAnotherCheckout
         case theNewThreadBranchPicker
         case theNameSheets
+
+        /// The surfaces that wait until Vision no longer reads their loading text (`Preview.render(untilGone:)`).
+        static let readingText: [Surface] = [.theSwitchBranchPicker, .theCardWithItsPicker, .theSwitchBranchPickerMovesToAnotherCheckout, .theNewThreadBranchPicker]
     }
 
-    @Test(arguments: Surface.allCases)
+    @Test(arguments: Surface.allCases.filter { !Surface.readingText.contains($0) })
     func everySurfaceRenders(_ surface: Surface) async throws {
         guard Preview.selects(surface.rawValue) else { return }
         switch surface {
@@ -21,5 +25,10 @@ extension BranchCardPreviewTests {
         case .theNewThreadBranchPicker: try await theNewThreadBranchPicker()
         case .theNameSheets: try await theNameSheets()
         }
+    }
+
+    @Test(.needsTextRecognition, arguments: Surface.readingText)
+    func everySurfaceReadingTextRenders(_ surface: Surface) async throws {
+        try await everySurfaceRenders(surface)
     }
 }

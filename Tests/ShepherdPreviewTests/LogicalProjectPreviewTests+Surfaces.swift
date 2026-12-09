@@ -1,3 +1,4 @@
+import ShepherdTestSupport
 import Testing
 
 /// Every LogicalProjectPreviewTests surface with no check of its own beyond rendering: each is built, waits for its `ready` condition, and is drawn in light
@@ -20,9 +21,12 @@ extension LogicalProjectPreviewTests {
         case deleteConfirmationSaysTheFilesStay
         case projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff
         case decisionCardsOpenAndClosed
+
+        /// The surfaces that wait until Vision no longer reads their loading text (`Preview.render(untilGone:)`).
+        static let readingText: [Surface] = [.usagePaneFromTheThreadsSessionFiles]
     }
 
-    @Test(arguments: Surface.allCases)
+    @Test(arguments: Surface.allCases.filter { !Surface.readingText.contains($0) })
     func everySurfaceRenders(_ surface: Surface) async throws {
         guard Preview.selects(surface.rawValue) else { return }
         switch surface {
@@ -43,5 +47,10 @@ extension LogicalProjectPreviewTests {
         case .projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff: try await projectComposerModelAndReasoningWhileItsCoordinatorIsHeldOff()
         case .decisionCardsOpenAndClosed: try await decisionCardsOpenAndClosed()
         }
+    }
+
+    @Test(.needsTextRecognition, arguments: Surface.readingText)
+    func everySurfaceReadingTextRenders(_ surface: Surface) async throws {
+        try await everySurfaceRenders(surface)
     }
 }

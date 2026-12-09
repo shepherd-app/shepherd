@@ -1,20 +1,6 @@
 import AppKit
-import CoreML
-import Vision
 import Darwin
 import Testing
-
-// macOS 27's Vision GPU backend can fail to register its compute graph under test.
-extension VNRecognizeTextRequest {
-    func useCPUForTests() throws {
-        revision = VNRecognizeTextRequestRevision2
-        for (stage, devices) in try supportedComputeStageDevices {
-            if let cpu = devices.first(where: { if case .cpu = $0 { true } else { false } }) {
-                setComputeDevice(cpu, for: stage)
-            }
-        }
-    }
-}
 
 /// WindowServer pixels without forcing a redraw. Capture only windows owned by this process.
 /// The public CoreGraphics function is deprecated but remains available at runtime.

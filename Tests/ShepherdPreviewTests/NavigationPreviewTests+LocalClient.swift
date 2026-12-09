@@ -66,6 +66,7 @@ extension PreviewTests {
             NewThreadPage(vm: vm, chrome: PageHeaderChrome(), placeOpen: true)
         }
 
+        try TextRecognition.require()
         let dialog = WorktreeDeleteDialog(vm: vm, agent: agent)
         try await Preview.render("this-mac-delete-worktree", size: CGSize(width: AppLayout.confirmSheetWideWidth, height: 420),
                                  untilGone: "Checking", showing: "Unreconciled work") {

@@ -1,3 +1,4 @@
+import ShepherdTestSupport
 import Testing
 
 /// Every SettingsPreviewTests surface with no check of its own beyond rendering: each is built, waits for its `ready` condition, and is drawn in light
@@ -54,9 +55,12 @@ extension SettingsPreviewTests {
         case settingsAdvancedBackgroundServiceOff
         case resetSettingsDialog
         case settingsExperimentsWaiting
+
+        /// The surfaces that wait until Vision no longer reads their loading text (`Preview.render(untilGone:)`).
+        static let readingText: [Surface] = [.newWorktreeSheet, .directoryPicker, .deleteWorktreeAgentDialog]
     }
 
-    @Test(arguments: Surface.allCases)
+    @Test(arguments: Surface.allCases.filter { !Surface.readingText.contains($0) })
     func everySurfaceRenders(_ surface: Surface) async throws {
         guard Preview.selects(surface.rawValue) else { return }
         switch surface {
@@ -111,5 +115,10 @@ extension SettingsPreviewTests {
         case .resetSettingsDialog: try await resetSettingsDialog()
         case .settingsExperimentsWaiting: try await settingsExperimentsWaiting()
         }
+    }
+
+    @Test(.needsTextRecognition, arguments: Surface.readingText)
+    func everySurfaceReadingTextRenders(_ surface: Surface) async throws {
+        try await everySurfaceRenders(surface)
     }
 }

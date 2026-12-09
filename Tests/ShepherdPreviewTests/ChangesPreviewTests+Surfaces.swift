@@ -1,3 +1,4 @@
+import ShepherdTestSupport
 import Testing
 
 /// Every ChangesPreviewTests surface with no check of its own beyond rendering: each is built, waits for its `ready` condition, and is drawn in light
@@ -19,9 +20,12 @@ extension ChangesPreviewTests {
         case changesWithUnreadableTurnHistory
         case changesComponents
         case changesLargeLineNumbers
+
+        /// The surfaces that wait until Vision no longer reads their loading text (`Preview.render(untilGone:)`).
+        static let readingText: [Surface] = [.changesBaseFailed]
     }
 
-    @Test(arguments: Surface.allCases)
+    @Test(arguments: Surface.allCases.filter { !Surface.readingText.contains($0) })
     func everySurfaceRenders(_ surface: Surface) async throws {
         guard Preview.selects(surface.rawValue) else { return }
         switch surface {
@@ -41,5 +45,10 @@ extension ChangesPreviewTests {
         case .changesComponents: try await changesComponents()
         case .changesLargeLineNumbers: try await changesLargeLineNumbers()
         }
+    }
+
+    @Test(.needsTextRecognition, arguments: Surface.readingText)
+    func everySurfaceReadingTextRenders(_ surface: Surface) async throws {
+        try await everySurfaceRenders(surface)
     }
 }

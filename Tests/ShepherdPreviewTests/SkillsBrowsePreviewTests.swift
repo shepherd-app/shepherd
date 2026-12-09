@@ -5,6 +5,7 @@ import ShepherdRemote
 import ShepherdSessions
 import ShepherdUI
 import SwiftUI
+import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
 
@@ -14,7 +15,7 @@ import Testing
        .enabled(if: Preview.enabled && !Preview.liveModel, "set SHEPHERD_PREVIEW_DIR (without SHEPHERD_LIVE_MODEL) to render previews"))
 @MainActor
 struct SkillsBrowsePreviewTests {
-    @Test(arguments: [("min", CGSize(width: AppLayout.skillsSheetMinWidth, height: AppLayout.skillsSheetMinHeight)),
+    @Test(.needsTextRecognition, arguments: [("min", CGSize(width: AppLayout.skillsSheetMinWidth, height: AppLayout.skillsSheetMinHeight)),
                       ("ideal", CGSize(width: AppLayout.skillsSheetWidth, height: AppLayout.skillsSheetHeight))])
     func browse(_ name: String, _ size: CGSize) async throws {
         let workspace = try PreviewWorkspace()
@@ -64,7 +65,7 @@ struct SkillsBrowsePreviewTests {
     }
 
     /// Add skills from a repo (SettingsSkillsAddRepo): a folder of skills on this Mac, three of them already installed.
-    @Test func addRepo() async throws {
+    @Test(.needsTextRecognition) func addRepo() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
         let names: [(String, String)] = [

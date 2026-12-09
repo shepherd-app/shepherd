@@ -18,7 +18,7 @@ struct ThreadCompletionReproductionTests {
     typealias Flow = ThreadTailFlowTests
     typealias Fx = ThreadBlankScreenTests
 
-    @Test(arguments: [false, true])
+    @Test(.needsTextRecognition, arguments: [false, true])
     func completionPaintsTheFinalAnswerWithoutForcedStreamingLayouts(native: Bool) async throws {
         let host = Flow.FlowHost(turns: 80, mix: .moderate)
         let deck = Flow.Deck(host: host, size: CGSize(width: 2000, height: 870), native: native)
@@ -97,7 +97,7 @@ struct ThreadCompletionReproductionTests {
         }
     }
 
-    @Test(arguments: [CGSize(width: 900, height: 600), CGSize(width: 2000, height: 870), CGSize(width: 3200, height: 1400)])
+    @Test(.needsTextRecognition, arguments: [CGSize(width: 900, height: 600), CGSize(width: 2000, height: 870), CGSize(width: 3200, height: 1400)])
     func realWorkspaceCompletionKeepsPainting(size: CGSize) async throws {
         let app = try AppHarness(pi: PiSetup(
             engine: PiEngine(command: [TestProcess.piEngine.path], packageDirectory: nil, version: nil, node: .onPath("node")),
