@@ -245,6 +245,24 @@ class SharedWorkspaceTests(unittest.TestCase):
                 self.assertTrue((work / path).exists(), path)
             self.assertFalse((work / ".build/out").exists())
 
+    def test_reduce_motion_is_written_only_when_it_is_on(self):
+        # The mini's runner can't write com.apple.universalaccess (macOS privacy protection); its Mac has it off.
+        turn_off = run_script(JOBS["tests"].split("- name: Turn off Reduce Motion", 1)[1])
+        for current, writes in ((None, False), ("0", False), ("1", True)):
+            with self.subTest(current=current), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                read = f"echo {current}" if current else "exit 1"
+                (root / "defaults").write_text("#!/bin/sh\n" f'case "$1" in read) {read} ;; '
+                                               'write) echo "$*" >> "$RUNNER_TEMP/writes"; exit 1 ;; esac\n')
+                (root / "defaults").chmod(0o755)
+                env = {**os.environ, "PATH": f"{root}:/usr/bin:/bin", "RUNNER_TEMP": directory}
+                result = subprocess.run(["bash", "-e", "-c", turn_off], env=env, capture_output=True, text=True,
+                                        timeout=30)
+                self.assertEqual((root / "reduce-motion-before").read_text().strip(), current or "unset")
+                self.assertEqual((root / "writes").exists(), writes)
+                # A write fails like the mini's, so only a Mac that has it on would fail the step.
+                self.assertEqual(result.returncode != 0, writes, result.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
