@@ -60,3 +60,16 @@ Task {
     semaphore.signal()
 }
 semaphore.wait()
+
+do {
+    let request = VNRecognizeTextRequest()
+    request.revision = VNRecognizeTextRequestRevision2
+    for (stage, list) in try request.supportedComputeStageDevices {
+        if let c = list.first(where: { if case .cpu = $0 { true } else { false } }) { request.setComputeDevice(c, for: stage) }
+    }
+    request.recognitionLevel = .fast
+    request.usesLanguageCorrection = false
+    request.recognitionLanguages = ["en-US"]
+    try VNImageRequestHandler(cgImage: cg).perform([request])
+    print("rev2+cpu+fast", "OK:", (request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+} catch { print("rev2+cpu+fast", "ERROR:", String(reflecting: error)) }
