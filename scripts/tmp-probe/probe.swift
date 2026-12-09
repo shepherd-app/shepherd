@@ -34,3 +34,29 @@ for (name, revision, cpu) in [("default", 0, false), ("rev2", VNRecognizeTextReq
         print(name, "ERROR:", String(reflecting: error), ns.domain, ns.code, ns.userInfo)
     }
 }
+
+for (name, revision, level) in [("rev1-fast", VNRecognizeTextRequestRevision1, VNRequestTextRecognitionLevel.fast), ("rev1-acc", VNRecognizeTextRequestRevision1, .accurate),
+                                ("rev2-fast", VNRecognizeTextRequestRevision2, .fast), ("rev3-fast", VNRecognizeTextRequestRevision3, .fast)] {
+    let request = VNRecognizeTextRequest()
+    request.revision = revision
+    request.recognitionLevel = level
+    do {
+        try VNImageRequestHandler(cgImage: cg).perform([request])
+        print(name, "OK:", (request.results ?? []).compactMap { $0.topCandidates(1).first?.string })
+    } catch { print(name, "ERROR:", String(reflecting: error)) }
+}
+
+let semaphore = DispatchSemaphore(value: 0)
+Task {
+    for level in [RecognizeTextRequest.RecognitionLevel.accurate, .fast] {
+        var request = RecognizeTextRequest()
+        request.recognitionLevel = level
+        request.usesLanguageCorrection = false
+        do {
+            let observations = try await request.perform(on: cg)
+            print("swift-api \(level)", "OK:", observations.compactMap { $0.topCandidates(1).first?.string })
+        } catch { print("swift-api \(level)", "ERROR:", String(reflecting: error)) }
+    }
+    semaphore.signal()
+}
+semaphore.wait()
