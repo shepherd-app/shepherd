@@ -144,9 +144,20 @@ struct PaneResizePerformanceTests {
         // Each drag starts from the defaults, not from the width an earlier run saved.
         shell.vm.subagentInspector.width = 0
         shell.vm.openReview(agentID: shell.agents[0].agent.id, path: nil)
-        try await eventuallyOnMain("the pane's divider") { ListPerf.settle(shell.window); return shell.element("Pane width") != nil }
-        try await Task.sleep(for: .milliseconds(300))
-        ListPerf.settle(shell.window)
+        // The pane slides in: the drag starts once its divider has come to rest inside the window, the same frame drawn several
+        // frames running (a slow runner can still have it at the window's edge, sliding, after a fixed wait).
+        var trail: [CGRect?] = [], still = 0
+        do {
+            try await eventuallyOnMain("the pane's divider to come to rest", poll: .milliseconds(20)) {
+                ListPerf.settle(shell.window)
+                let now = shell.element("Pane width")
+                still = now != nil && now == trail.last ? still + 1 : 0
+                trail.append(now)
+                return still >= 4 && now.map { CGRect(origin: .zero, size: shell.window.window.frame.size).contains($0) } == true
+            }
+        } catch {
+            throw TimedOut(what: "the pane's divider to come to rest inside the window: last frames \(trail.suffix(6))")
+        }
         let handle = try #require(shell.element("Pane width"))
         let start = CGPoint(x: handle.midX, y: handle.midY)
         // Right 6pt at a time (the pane narrows, away from the widest the column allows), then left again.
