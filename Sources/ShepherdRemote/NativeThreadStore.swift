@@ -2113,6 +2113,20 @@ public final class NativeThreadStore {
         return taken
     }
 
+    /// How tall the last `count` rows of the list the view draws are, by the low estimate of `NativeRowHeight`; `hidden` names
+    /// the rows the view leaves out, which do not count, as in `eagerTailRows`.
+    public func estimatedHeight(lastRows count: Int, skipping hidden: (NativeThreadRow) -> Bool = { _ in false }) -> Int {
+        let list = listRows
+        var covered = 0, taken = 0, index = min(list.count, rowHeights.count)
+        while taken < count, index > 0 {
+            index -= 1
+            if hidden(list[index]) { continue }
+            covered += rowHeights[index]
+            taken += 1
+        }
+        return covered
+    }
+
     /// Whether a reply among the last `count` rows of the list the view draws has a parse out that has not landed: a large reply is parsed
     /// off the main thread (`offMainProseBytes`), and its row draws as nothing, a few points tall, until it does. A reply that has no
     /// blocks and no parse out (its text is whitespace or a comment) is not awaited: nothing is coming.
