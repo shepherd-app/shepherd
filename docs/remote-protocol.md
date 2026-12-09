@@ -773,7 +773,7 @@
 - **Fleet pressure and readiness** (`fleet.pressure.v1`, offered with `fleet.v1`): each Mac pushes `fleetPressure` (a
   `FleetPressureSample`: CPU share, core count, total and available memory, thermal state, power, threads working,
   reserved places) every 5 s to the Macs it holds a link to, `fleetReadiness` (a `FleetReadinessReport`: model, chip, the
-  programs it lacks, whether Xcode is installed at all (`noXcode`, absent from an older Mac), the projects it has folders for) when that changes, daily, and every 60 s while it lists a missing tool (an install changes nothing it is keyed by), and again before it answers `fleetPressureNow` if it lists one, and answers `fleetPressureNow` with
+  programs it lacks, whether Xcode is installed at all (`noXcode`, absent from an older Mac), the projects it has folders for, and `models`: the `provider/model` ids its pi's catalog lists, absent from an older Mac or while pi can't be asked; a thread on a model that isn't listed is never placed there: Auto passes the Mac by, and naming it, or moving a thread there, is refused `model_missing`) when that changes (pi's catalog files included), daily, and every 60 s while it lists a missing tool or no models (an install changes nothing it is keyed by), and again before it answers `fleetPressureNow` if it lists one, and answers `fleetPressureNow` with
   `fleetPressureSample` when a peer needs a fresh reading. Only a connection that authenticated with a peer's token (`FleetAccess.member`; never a device) may
   send them, and a sample is filed under that peer, never one it names; the receiver clamps what it keeps and stamps the
   arrival with its own clock, so a sample carries no time and a sender's clock never matters. A host samples (no

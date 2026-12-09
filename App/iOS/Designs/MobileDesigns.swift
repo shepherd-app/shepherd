@@ -179,7 +179,8 @@ final class MobileDesigns {
     private func derive() {
         let serving = hosts.hosts.filter { self.serving.contains($0.id) && $0.phase.isConnected }
         let next = RemoteDesignsModel(hosts: serving.map { host in
-            RemoteDesignsModel.Host(id: host.id, name: host.name, listing: library(host.id)?.listing, state: host.state)
+            RemoteDesignsModel.Host(id: host.id, name: host.name, listing: library(host.id)?.listing, state: host.state,
+                                    sharesFleetDesigns: host.supports(RemoteProtocol.fleetDesignsCapability))
         }, now: Date())
         if next != model { model = next }
         DesignRendering.shared.prune(keeping: Set(next.tiles.map(\.ref)))

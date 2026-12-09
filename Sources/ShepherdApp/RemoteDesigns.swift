@@ -280,12 +280,21 @@ extension ShepherdViewModel {
     /// Each host that serves designs, as the Designs page lists it under its name.
     var remoteDesignSections: [DesignsPageModel.HostSection] {
         let now = Date()
+        // Every Mac of a fleet holds the same designs under the same IDs, and the same design systems (`fleet.designs.v2`):
+        // another Mac's copy of one This Mac (or a host before it) lists is not listed again.
+        var heldDesigns = Set(state.designs.map(\.id))
+        var heldSystems = Set(designSystems.summaries.map(\.namespace))
         return remoteHosts.connections.filter(\.supportsDesigns).compactMap { connection in
             guard let listing = connection.designs.listing, !listing.designs.isEmpty || !listing.systems.isEmpty else { return nil }
+            let shared = connection.supportsDesignCapability(RemoteProtocol.fleetDesignsCapability)
+            let held = (designs: heldDesigns, systems: shared ? heldSystems : [])
+            heldDesigns.formUnion(listing.designs.map(\.id))
+            if shared { heldSystems.formUnion(listing.systems.map(\.namespace)) }
             let thumbnails = remoteDesignRenderings[connection.id]?.thumbnails
             let query = designsPageFilter.trimmingCharacters(in: .whitespacesAndNewlines)
             let cards = listing.designs.compactMap { summary -> DesignsPageModel.Card? in
                 let design = summary.design
+                guard !held.designs.contains(design.id) else { return nil }
                 // A design belongs to no project: its card names its system alone.
                 let system = design.systemNamespace
                 guard query.isEmpty || design.name.localizedCaseInsensitiveContains(query)
@@ -301,7 +310,8 @@ extension ShepherdViewModel {
                                             hostLifecycle: connection.supportsDesignCapability(RemoteProtocol.designLifecycleCapability)))
             }
             let systems = listing.systems.compactMap { summary -> DesignsPageModel.System? in
-                guard query.isEmpty || summary.info.title.localizedCaseInsensitiveContains(query) else { return nil }
+                guard !held.systems.contains(summary.namespace),
+                      query.isEmpty || summary.info.title.localizedCaseInsensitiveContains(query) else { return nil }
                 let used = connection.state.designs.filter { !$0.buildsSystem && $0.systemNamespace == summary.namespace }.count
                 let target = DesignSystemTarget.remote(RemoteSystemRef(hostID: connection.id, namespace: summary.namespace))
                 return DesignsPageModel.System(id: target, name: summary.info.title, source: summary.info.sources.first,

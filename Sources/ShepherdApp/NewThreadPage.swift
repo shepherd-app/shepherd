@@ -529,7 +529,7 @@ struct NewThreadPage: View {
             onImportWorktree: repo.map { space in { menu = nil; vm.importExistingWorktreeFromPanel(in: space.id) } },
             runs: fleet.options.map(Self.row), runsNote: fleet.footnote,
             onRun: { row in
-                draft.wherePick = fleet.options.first { $0.id == row.id }?.pick
+                draft.choose(where: fleet.options.first { $0.id == row.id }?.pick, vm: vm)
                 menu = nil
                 composing = true
             },

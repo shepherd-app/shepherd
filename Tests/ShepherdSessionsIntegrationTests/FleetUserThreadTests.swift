@@ -87,6 +87,37 @@ struct FleetUserThreadTests {
         #expect(a.sent().isEmpty && b.taken().isEmpty && b.dispatched.isEmpty)
     }
 
+    /// A model one Mac's pi has and another's doesn't (an extension's provider signed in on one Mac only): each Mac says what its pi has,
+    /// so the thread never reaches the Mac that would fail it with pi's `Model "x" not found`. Auto keeps it on the Mac that has the model,
+    /// and naming the other is refused at send, saying which Mac lacks which model, before anything starts there.
+    @Test func aThreadOnAModelOnlyOneMacHasNeverGoesToTheMacWithoutIt() async throws {
+        let muse = "muse/muse-ember-1.1"
+        let (a, b, _) = try await D.pair(busyA: 60, busyB: 10, modelsA: ["stub/model-a", muse], modelsB: ["stub/model-a", "stub/model-b"])
+        defer { a.stop(); b.stop() }
+        let bID = try await b.hostID()
+        try await D.wait("A to hold what B's pi has") {
+            try await a.local.fleetRead().snapshot.macs.first { $0.hostID == bID }?.readiness?.models == ["stub/model-a", "stub/model-b"]
+        }
+
+        // Mac mini has more room, but not the model: the thread starts on This Mac, as a thread that stays here does.
+        let auto = try await a.local.fleetAction(.sendThread(FleetUserThread(spaceID: a.space.id, task: "Summarize the release notes.", model: muse)))
+        #expect(auto.dispatch == nil, "it stays on the Mac whose pi has the model")
+
+        var refusal: (code: String, message: String)?
+        do {
+            _ = try await a.local.fleetAction(.sendThread(FleetUserThread(spaceID: a.space.id, task: "Summarize the release notes.", host: "Mac mini", model: muse)))
+        } catch RemoteHostClientError.rejected(let code, let message) {
+            refusal = (code, message)
+        }
+        #expect(refusal?.code == FleetDispatchCode.modelMissing)
+        #expect(refusal?.message.hasPrefix("Mac mini has no model \(muse): its provider isn't installed or signed in there.") == true)
+        #expect(b.taken().isEmpty && b.dispatched.isEmpty, "nothing started on the Mac without the model")
+
+        // A model both Macs have still goes where the room is.
+        let shared = try #require(try await a.local.fleetAction(.sendThread(FleetUserThread(spaceID: a.space.id, task: "Profile the import.", model: "stub/model-a"))).dispatch)
+        #expect(shared.targetHostName == "Mac mini")
+    }
+
     @Test func aNamedMacThatIsAsleepHoldsTheThreadAndStartsItWhenItWakes() async throws {
         let (a, b, origin) = try await D.pair(loopbackOnly: true)
         defer { a.stop() }

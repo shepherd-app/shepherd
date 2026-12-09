@@ -718,6 +718,8 @@ final class ShepherdViewModel {
     /// selected agent goes away (⌘⇧W, process exit) selection returns to the
     /// agent you were on before it — not the space's blank shell.
     var selectionHistory: [SidebarRowID] = []
+    /// A thread the person started on another Mac from New thread (its dispatch): opened once it shows here (`openWhenShown`).
+    @ObservationIgnored var pendingSentThread: UUID?
     /// Presentation only. Keep the host's agent, tab, draft and pins until retirement is confirmed.
     var closingThreads: Set<SidebarRowID> = []
     /// Presentation only: renames the person submitted that the host has not shown yet (`renameThread`).

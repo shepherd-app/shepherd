@@ -91,6 +91,37 @@ extension ShepherdViewModel {
         return remoteHosts.allConnections.first { $0.fleetID == target }.map { .remote(RemoteAgentRef(hostID: $0.id, agentID: agent)) }
     }
 
+    /// A thread started on another Mac from New thread opens as it shows here, selected with its composer taking the keyboard, as one
+    /// started on This Mac does (`startAgent`). Placing it, sending the work and starting its pi there take a moment, so it is followed until
+    /// then: the person who has left the page or begun another draft by then is left where they are, and one that fails is not followed.
+    func openWhenShown(sent id: UUID) {
+        pendingSentThread = id
+        followSentThread(id)
+    }
+
+    private func followSentThread(_ id: UUID) {
+        guard pendingSentThread == id else { return }
+        let (row, follows) = withObservationTracking {
+            (sentThreadRow(id), shownDestination == .newThread && newThread.prompt.isEmpty
+                && fleetPage.sidebarFleet.records.first { $0.id == id }?.state.isLive != false)
+        } onChange: {
+            Task { @MainActor [weak self] in self?.followSentThread(id) }
+        }
+        guard follows || row != nil else { return pendingSentThread = nil }
+        guard let row else { return }
+        pendingSentThread = nil
+        if follows { selectSidebarRow(row) }
+    }
+
+    /// The row of the thread a dispatch this Mac sent runs as, once the Mac running it lists it.
+    private func sentThreadRow(_ id: UUID) -> SidebarRowID? {
+        guard let record = fleetPage.sidebarFleet.records.first(where: { $0.id == id }), let target = record.targetHostID,
+              let agent = record.remoteAgentID,
+              let connection = remoteHosts.allConnections.first(where: { $0.fleetID == target }),
+              connection.state.agents.contains(where: { $0.id == agent }) else { return nil }
+        return .remote(RemoteAgentRef(hostID: connection.id, agentID: agent))
+    }
+
     func openDispatchedThread(_ card: FleetDispatchCard) {
         if let row = dispatchedRow(of: card) { selectSidebarRow(row) }
     }

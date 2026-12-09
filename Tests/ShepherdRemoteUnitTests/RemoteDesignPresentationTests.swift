@@ -115,6 +115,27 @@ struct RemoteDesignPresentationTests {
         #expect(model.systemsSummary?.hasPrefix("2") == true && model.systemsSummary?.contains("acme-web") == true && model.systemsSummary?.contains("Shepherd Design") == true)
     }
 
+    /// Two Macs of one fleet hold the same designs under the same IDs, and the same systems (`fleet.designs.v2`): each is one tile
+    /// and one row. A Mac outside that sharing keeps its own, even a system of the same name.
+    @Test func aFleetsDesignsAndSystemsAreListedOnceAcrossItsMacs() {
+        let funnel = Self.design("d1", "Checkout funnel dashboard", edited: Self.ms(120))
+        let fleetSystems = [Self.system("shepherd-design", title: "Shepherd Design", builtIn: true), Self.system("acme-web", title: "acme-web")]
+        func mac(_ id: UUID, _ name: String, _ designs: [Design], sharing: Bool = true) -> RemoteDesignsModel.Host {
+            RemoteDesignsModel.Host(id: id, name: name, listing: RemoteDesignListing(designs: designs.map { Self.summary($0) },
+                                                                                     systems: fleetSystems),
+                                    state: ShepherdState(designs: designs), sharesFleetDesigns: sharing)
+        }
+        let studio = mac(Self.studio, "Studio", [funnel]), horizon = mac(Self.build, "horizon", [funnel])
+        let model = RemoteDesignsModel(hosts: [studio, horizon], now: Self.now)
+        #expect(model.tiles.map(\.ref) == [HostDesignRef(host: Self.studio, design: funnel.id)])
+        #expect(model.systems.map(\.host) == [Self.studio, Self.studio])
+
+        let older = mac(Self.build, "build-01", [Self.design("d2", "Settings redesign", edited: Self.ms(60))], sharing: false)
+        let mixed = RemoteDesignsModel(hosts: [studio, older], now: Self.now)
+        #expect(mixed.tiles.map(\.name) == ["Settings redesign", "Checkout funnel dashboard"])
+        #expect(mixed.systems.map(\.host) == [Self.studio, Self.studio, Self.build, Self.build])
+    }
+
     @Test func aDesignWhoseAgentWorksIsDrawingAndASystemBuildIsNoTile() {
         let working = Agent(id: Self.agent, name: "Onboarding flow", spaceID: Self.space.id, tabID: TabID(rawValue: "t"), status: .working,
                             nameIsFinal: true, designID: DesignID(rawValue: "d1"))

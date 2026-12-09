@@ -714,7 +714,7 @@ final class FleetDispatch: @unchecked Sendable {
         let macs = placementMacs(for: record)
         let batteryHalf = host.settings()?.fleetBatteryCountsHalf ?? true
         let outcome = FleetPlacement.place(host: record.requestedHost, macs: macs, needsXcode: needsXcode(record),
-                                           provider: FleetPlacement.provider(ofModel: record.model), batteryCountsHalf: batteryHalf)
+                                           provider: FleetPlacement.provider(ofModel: record.model), model: record.model, batteryCountsHalf: batteryHalf)
         // A move waits for nothing: the thread is stopped, and a Mac that can't take it now leaves it where it is.
         if record.kind == .move {
             switch outcome {
@@ -773,7 +773,9 @@ final class FleetDispatch: @unchecked Sendable {
             record.updatedAt = now
             outbound[id] = record
             save()
-            completion?(.failure(Self.refusal(code, detail)))
+            // A named Mac is named in the refusal: the person picked it.
+            let named = FleetPlacement.isAuto(record.requestedHost) ? nil : FleetPlacement.named(record.requestedHost ?? "", in: macs)?.name
+            completion?(.failure(Self.refusal(code, detail, host: named)))
         }
     }
 
@@ -797,7 +799,8 @@ final class FleetDispatch: @unchecked Sendable {
         macs.append(FleetPlacement.Mac(
             hostID: hostID, name: hostName(), isLocal: true, connected: true, hasRepo: true,
             lacks: ((local?.readiness ?? pressure.localReadiness)?.lacks ?? []) + ((local?.check ?? pressure.localCheck?.report)?.lacks ?? []),
-            sample: local?.sample, sampleAge: local?.sampleAge, weight: weight(hostID), inFlight: inFlight(hostID)))
+            sample: local?.sample, sampleAge: local?.sampleAge, weight: weight(hostID), inFlight: inFlight(hostID),
+            models: (local?.readiness ?? pressure.localReadiness)?.models))
         for peer in peers() {
             let state = states.first { $0.hostID == peer.hostID }
             let readiness = state?.readiness
@@ -812,13 +815,17 @@ final class FleetDispatch: @unchecked Sendable {
             macs.append(FleetPlacement.Mac(
                 hostID: peer.hostID, name: peer.name, isLocal: false, connected: peer.connected, hasRepo: hasRepo,
                 lacks: (readiness?.lacks ?? []) + (state?.check?.lacks ?? []) + designs + loops, sample: state?.sample, sampleAge: state?.sampleAge,
-                weight: weight(peer.hostID), inFlight: inFlight(peer.hostID)))
+                weight: weight(peer.hostID), inFlight: inFlight(peer.hostID), models: readiness?.models))
         }
         return macs
     }
 
-    static func refusal(_ code: String, _ detail: String?) -> FleetDispatchRefusal {
+    /// `host`: the Mac the sender named, when it did.
+    static func refusal(_ code: String, _ detail: String?, host: String? = nil) -> FleetDispatchRefusal {
         let message: String = switch code {
+        case FleetDispatchCode.modelMissing:
+            host.map { "\($0) has no model \(detail ?? "by that name"): its provider isn't installed or signed in there. Choose another model, or another Mac." }
+                ?? "No Mac that could take it has the model \(detail ?? "it names"): its provider isn't installed or signed in there. Choose another model."
         case FleetDispatchCode.noSuchHost: "No Mac named \(detail ?? "that") is in the fleet. fleet_hosts lists them."
         case FleetDispatchCode.repoMissing: detail.map { "\($0) doesn't have this repository." } ?? "No Mac that can take work has this repository."
         case FleetDispatchCode.cloneFailed: "That Mac couldn't clone this repository\(detail.map { ": \($0)" } ?? "")."

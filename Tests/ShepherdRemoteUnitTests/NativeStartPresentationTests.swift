@@ -54,6 +54,25 @@ struct NativeStartPresentationTests {
         #expect(signedOut.advice() == "Sign in to a provider for Shepherd's pi (Settings ▸ Pi), then Retry.")
     }
 
+    /// pi's `Model "x" not found` (a provider an extension adds, missing or not signed in on that Mac) says which model and which Mac,
+    /// not that pi can't reach any model.
+    @Test func aModelPiDoesNotHaveIsNamedWithTheMacThatLacksIt() {
+        let problem = NativeStartProblem(kind: .notSignedIn, exitCode: 1,
+                                         lines: ["Error: Model \"muse/muse-ember-1.1\" not found. Use --list-models to see available models."])
+        #expect(problem.missingModel == "muse/muse-ember-1.1")
+        #expect(problem.title == "pi has no model muse/muse-ember-1.1.")
+        #expect(problem.advice(host: "horizon") == "horizon has no muse models: that provider isn't installed or signed in there. "
+                + "Sign in to it on horizon (Settings ▸ Pi), then Retry on horizon. Or start a new thread on another model.")
+        #expect(problem.advice() == "Shepherd's pi has no muse models: that provider isn't installed or signed in. "
+                + "Sign in to it (Settings ▸ Pi), then Retry. Or start a new thread on another model.")
+        let banner = NativeStartBanner(problem: problem, restart: nil, offered: true, live: true, host: "horizon")
+        #expect(banner?.title == "pi has no model muse/muse-ember-1.1.")
+        #expect(banner?.message.hasPrefix("horizon has no muse models") == true)
+        // No model at all is still a sign-in.
+        let none = NativeStartProblem(kind: .notSignedIn, lines: ["No models available."])
+        #expect(none.missingModel == nil && none.title == "pi can't reach a model.")
+    }
+
     @Test func aConversationItCouldNotFindOffersStartNewConversationBesideRetry() {
         let problem = NativeStartProblem(kind: .resumedAsNew)
         #expect(problem.actions(canRestart: true, canLocateFolder: true) == [.startNewConversation, .retry])

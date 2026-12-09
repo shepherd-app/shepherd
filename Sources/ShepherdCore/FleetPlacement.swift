@@ -64,6 +64,8 @@ public enum FleetPlacement {
         public var hasRepo: Bool?
         /// What it lacks (`FleetReadinessReport.lacks`).
         public var lacks: [Lack]
+        /// The models its pi can start (`FleetReadinessReport.models`); nil when it hasn't said, which refuses no model.
+        public var models: [String]?
         public var sample: FleetPressureSample?
         /// Seconds since the sample arrived, by the sender's clock.
         public var sampleAge: TimeInterval?
@@ -74,7 +76,8 @@ public enum FleetPlacement {
 
         public init(hostID: UUID, name: String, isLocal: Bool = false, connected: Bool = true, hasRepo: Bool? = nil,
                     lacks: [Lack] = [], sample: FleetPressureSample? = nil, sampleAge: TimeInterval? = nil,
-                    weight: FleetSendWeight = .normal, inFlight: Int = 0) {
+                    weight: FleetSendWeight = .normal, inFlight: Int = 0, models: [String]? = nil) {
+            self.models = models
             self.hostID = hostID
             self.name = name
             self.isLocal = isLocal
@@ -99,6 +102,12 @@ public enum FleetPlacement {
                 case .mcpCommand: false
                 }
             }.map(\.name)
+        }
+
+        /// It said which models its pi can start, and `model` isn't one: its pi would refuse the thread (`Model "x" not found`).
+        public func lacks(model: String?) -> Bool {
+            guard let model, let models else { return false }
+            return !models.contains(model)
         }
 
         /// The MCP commands it lacks: the thread starts without those servers.
@@ -132,10 +141,12 @@ public enum FleetPlacement {
     }
 
     /// `needsXcode`: the dispatch's repository has an Xcode project at its top level. `provider`: the provider of the thread's model
-    /// (the part of "anthropic/claude-x" before the slash), nil when the thread takes the default.
-    public static func place(host: String?, macs: [Mac], needsXcode: Bool = false, provider: String? = nil, batteryCountsHalf: Bool = true) -> Outcome {
-        isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, batteryCountsHalf: batteryCountsHalf)
-            : named(host ?? "", macs, needsXcode: needsXcode, provider: provider)
+    /// (the part of "anthropic/claude-x" before the slash), nil when the thread takes the default. `model`: the thread's model, which a Mac
+    /// whose pi can't start it never takes (Auto passes it by; a named one refuses it with `modelMissing`).
+    public static func place(host: String?, macs: [Mac], needsXcode: Bool = false, provider: String? = nil, model: String? = nil,
+                             batteryCountsHalf: Bool = true) -> Outcome {
+        isAuto(host) ? auto(macs, needsXcode: needsXcode, provider: provider, model: model, batteryCountsHalf: batteryCountsHalf)
+            : named(host ?? "", macs, needsXcode: needsXcode, provider: provider, model: model)
     }
 
     /// The provider of a model id: "anthropic" for "anthropic/claude-x"; nil for a bare name.
@@ -146,12 +157,13 @@ public enum FleetPlacement {
 
     // MARK: Named
 
-    private static func named(_ host: String, _ macs: [Mac], needsXcode: Bool, provider: String?) -> Outcome {
+    private static func named(_ host: String, _ macs: [Mac], needsXcode: Bool, provider: String?, model: String?) -> Outcome {
         guard let mac = named(host, in: macs) else { return .refuse(code: FleetDispatchCode.noSuchHost, detail: host) }
         let reasons = [FleetPlacementReason(.named)]
         // A Mac that can't be reached is waited for; what it holds is checked when it answers.
         guard mac.connected else { return .waitForWake(hostID: mac.hostID, reasons: reasons) }
         if let problem = mac.problems(needsXcode: needsXcode, provider: provider).first { return .refuse(code: FleetDispatchCode.hostNotReady, detail: problem) }
+        if mac.lacks(model: model), let model { return .refuse(code: FleetDispatchCode.modelMissing, detail: model) }
         // Connected but not yet heard from: there is nothing to check the repo against.
         if mac.hasRepo == nil { return .refuse(code: FleetDispatchCode.hostNotReady, detail: "unknown") }
         // A Mac without the repo clones it, then runs the work.
@@ -160,15 +172,19 @@ public enum FleetPlacement {
 
     // MARK: Auto
 
-    private static func auto(_ macs: [Mac], needsXcode: Bool, provider: String?, batteryCountsHalf: Bool) -> Outcome {
+    private static func auto(_ macs: [Mac], needsXcode: Bool, provider: String?, model: String?, batteryCountsHalf: Bool) -> Outcome {
         // A Mac that hasn't said whether it has the repo isn't known to take work; one that says it lacks it clones it.
         let withRepo = macs.filter { $0.hasRepo != nil }
         guard !withRepo.isEmpty else { return .refuse(code: FleetDispatchCode.repoMissing, detail: nil) }
-        let usable = withRepo.filter { $0.connected && $0.problems(needsXcode: needsXcode, provider: provider).isEmpty }
+        let usable = withRepo.filter { $0.connected && $0.problems(needsXcode: needsXcode, provider: provider).isEmpty && !$0.lacks(model: model) }
         guard !usable.isEmpty else {
             // Every Mac that could take it is up and missing a tool: waiting won't fix that.
             if withRepo.allSatisfy({ $0.connected && !$0.problems(needsXcode: needsXcode, provider: provider).isEmpty }), let problem = withRepo.first?.problems(needsXcode: needsXcode, provider: provider).first {
                 return .refuse(code: FleetDispatchCode.hostNotReady, detail: problem)
+            }
+            // Nor will it give a Mac a model its pi doesn't have.
+            if let model, withRepo.allSatisfy({ $0.connected && ($0.lacks(model: model) || !$0.problems(needsXcode: needsXcode, provider: provider).isEmpty) }) {
+                return .refuse(code: FleetDispatchCode.modelMissing, detail: model)
             }
             return .waitForRoom
         }
@@ -188,7 +204,8 @@ public enum FleetPlacement {
             counted.append((mac, FleetRoom.score(sample, weight: mac.weight, batteryCountsHalf: batteryCountsHalf)))
         }
         // A local Mac that isn't usable at all (a tool missing here) is left out for that.
-        if let local = withRepo.first(where: \.isLocal), !usable.contains(where: \.isLocal), !local.problems(needsXcode: needsXcode, provider: provider).isEmpty { localSkip = "notReady" }
+        if let local = withRepo.first(where: \.isLocal), !usable.contains(where: \.isLocal),
+           !local.problems(needsXcode: needsXcode, provider: provider).isEmpty || local.lacks(model: model) { localSkip = "notReady" }
 
         let local = usable.first(where: \.isLocal)
         // The clone is a cost: a Mac without the repo counts for its score over `cloneMargin`.

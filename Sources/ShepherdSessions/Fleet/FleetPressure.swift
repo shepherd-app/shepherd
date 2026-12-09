@@ -37,7 +37,7 @@ final class FleetPressure: @unchecked Sendable {
     /// A burst of changes reaches the app as one.
     static let notifyDelay: TimeInterval = 0.3
     /// What a peer's report is cut to.
-    static let reportLimits = (repos: 200, missing: 50, text: 100, limits: 16)
+    static let reportLimits = (repos: 200, missing: 50, text: 100, limits: 16, models: 2_000)
 
     private let queue: DispatchQueue
     private let clock: @Sendable () -> Date
@@ -45,6 +45,8 @@ final class FleetPressure: @unchecked Sendable {
     private let localFacts: @Sendable () -> FleetLocalFacts
     private let probe: FleetReadiness.Probe
     private let hardware: FleetReadiness.Hardware
+    /// The models this Mac's pi can start, asked when a report is made (blocking: pi may be run); nil makes reports that don't say.
+    private let models: (@Sendable () -> [String]?)?
     private let interval: TimeInterval
     /// Where Check reads its facts; nil is a host that makes no Check report (tests that don't look at it).
     private let checkSources: FleetCheck.Sources?
@@ -83,7 +85,8 @@ final class FleetPressure: @unchecked Sendable {
          localFacts: @escaping @Sendable () -> FleetLocalFacts = { FleetLocalFacts() },
          probe: @escaping FleetReadiness.Probe = FleetReadiness.systemProbe,
          hardware: @escaping FleetReadiness.Hardware = FleetReadiness.systemHardware,
-         interval: TimeInterval = FleetPressure.defaultInterval, check: FleetCheck.Sources? = nil) {
+         interval: TimeInterval = FleetPressure.defaultInterval, check: FleetCheck.Sources? = nil, models: (@Sendable () -> [String]?)? = nil) {
+        self.models = models
         self.checkSources = check
         self.queue = queue
         self.clock = clock
@@ -182,7 +185,9 @@ final class FleetPressure: @unchecked Sendable {
         guard !makingReport else { return }
         makingReport = true
         let now = clock()
-        let recheck = (localReadiness?.missing.isEmpty == false) && readinessAt.map { now.timeIntervalSince($0) >= Self.missingRecheckInterval } == true
+        // A catalog pi couldn't give is asked for again as often: until it is, no model is refused here.
+        let unsure = localReadiness?.missing.isEmpty == false || (models != nil && localReadiness?.models == nil)
+        let recheck = unsure && readinessAt.map { now.timeIntervalSince($0) >= Self.missingRecheckInterval } == true
         let known = (key: readinessKey, at: readinessAt)
         Task { [weak self] in
             let made = await self?.makeReadiness(facts, known: known, now: now, force: recheck)
@@ -194,10 +199,12 @@ final class FleetPressure: @unchecked Sendable {
     private func makeReadiness(_ facts: FleetLocalFacts, known: (key: String?, at: Date?), now: Date, force: Bool) async -> (report: FleetReadinessReport?, key: String) {
         let commands = facts.mcpConfig.flatMap { try? Data(contentsOf: $0) }.map(FleetReadiness.mcpCommands(in:)) ?? []
         let repos = Set(facts.spaces.map(\.name)).sorted()
-        let key = FleetReadiness.key(commands: commands, repos: repos, repoKeys: facts.repoKeys)
+        let key = FleetReadiness.key(commands: commands, repos: repos, repoKeys: facts.repoKeys, modelsKey: facts.modelsKey)
         guard force || key != known.key || known.at.map({ now.timeIntervalSince($0) > Self.readinessLifetime }) != false else { return (nil, key) }
+        let listed: [String]? = if let models { await Task.detached(priority: .utility) { models() }.value } else { nil }
         return (await FleetReadiness.report(commands: commands, needsXcode: FleetReadiness.needsXcode(spaces: facts.spaces),
-                                            spaces: facts.spaces, repoKeys: facts.repoKeys, probe: probe, hardware: hardware), key)
+                                            spaces: facts.spaces, repoKeys: facts.repoKeys, models: listed.flatMap { $0.isEmpty ? nil : $0 },
+                                            probe: probe, hardware: hardware), key)
     }
 
     private func remade(_ report: FleetReadinessReport?, key: String) {
@@ -382,7 +389,9 @@ final class FleetPressure: @unchecked Sendable {
             model: line(report.model), chip: line(report.chip),
             missing: report.missing.prefix(reportLimits.missing).map { FleetMissingTool(kind: $0.kind, name: line($0.name)) },
             repos: report.repos.prefix(reportLimits.repos).map(line), repoKeys: report.repoKeys.prefix(reportLimits.repos).map(line),
-            noXcode: report.noXcode)
+            noXcode: report.noXcode,
+            // A model id is matched whole, so it is cut only far beyond any real one.
+            models: report.models.map { $0.prefix(reportLimits.models).map { String($0.filter { !$0.isNewline }.prefix(400)) } })
     }
 
     // MARK: Provider limits
