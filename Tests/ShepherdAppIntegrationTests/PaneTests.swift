@@ -97,8 +97,11 @@ struct PaneControlTests {
         #expect(!terminals.contains { $0.id == agent.piPane.id || $0.isAgentPane })
         #expect(Set(terminals.map(\.id)) == Set(agent.auxiliary.map(\.id)))
         #expect(terminals.map(\.id) == TerminalPanel.tabs(in: agent.tab.layout, thread: agent.piPane.id).map(\.id), "oldest first, as the tabs are")
-        // The host owns the list and has no keyboard: no terminal is focused there.
-        #expect(!terminals.contains { $0.isFocused })
+        // The host learns which terminal the app focused (its keyboard is the app's).
+        try await eventuallyAsync("the host to list the app's focused terminal as focused") {
+            guard case .panes(_, let panes) = try? await app.extensionRequest(.listPanes(id: 5, agentID: agent.agent.id)) else { return false }
+            return panes.filter(\.isFocused).map(\.id) == [agent.auxiliary[0].id]
+        }
     }
 
     @Test func aLayoutsOnlyTerminalCannotBeClosed() async throws {
