@@ -14,7 +14,8 @@ struct ProjectTaskLifecycleTests {
     @Test(arguments: ["hot", "retired", "reloaded"])
     func resolvedFollowUpsRefuseAcrossOwnerToolAndRemoteRoutesWithoutLosingHistory(storage: String) async throws {
         let initial = try Rig(); defer { initial.stop() }
-        let project = try await initial.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        let source = try makeScratchDirectory()
+        let project = try await initial.create(source: source), space = try #require(project.linkedSpaces.first?.spaceID)
         _ = try await initial.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Original assignment", prompt: "hello"))
         try await eventually("original turn settled, assignment unresolved") { initial.host.server.state.projects.first?.tasks.first?.phase == .settled }
         let original = try #require(initial.host.server.state.projects.first?.tasks.first)
@@ -26,11 +27,11 @@ struct ProjectTaskLifecycleTests {
             try await initial.host.server.enqueue { (try? initial.host.server.publicationAuthority(original.workerAgentID)) != nil }
         }
         let bytes = Data("retained assignment artifact".utf8)
-        try bytes.write(to: initial.host.dir.appendingPathComponent("source.txt"))
+        try bytes.write(to: source.appendingPathComponent("source.txt"))
         let published = try await initial.host.server.projectPublish(original.workerAgentID,
             request: .publish(publicationID: UUID(), sourcePath: "source.txt", artifactName: "result.txt"))
         let artifact = try #require(published.artifact)
-        try Data().write(to: initial.host.dir.appendingPathComponent("tool-1"))
+        try Data().write(to: source.appendingPathComponent("tool-1"))
         try await eventually("follow-up settled without resolving assignment") { initial.host.server.state.projects.first?.tasks.first?.phase == .settled }
         let iterated = try #require(initial.host.server.state.projects.first?.tasks.first)
         #expect(iterated.workerAgentID == original.workerAgentID && iterated.workerSessionID == original.workerSessionID)

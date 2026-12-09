@@ -51,8 +51,10 @@ struct ProjectRuntimeTests {
             }
         }
         func stop() { host.server.onProjectRuntimeLaunch = nil; host.stop() }
-        func create() async throws -> Project {
-            let space = Space(name: "Source", path: host.dir.path)
+        /// `source`: the Space's folder, the server's own folder unless given. A worker can't publish from the server's
+        /// folder (its state lives there), so a test that publishes passes a scratch directory of its own.
+        func create(source: URL? = nil) async throws -> Project {
+            let space = Space(name: "Source", path: (source ?? host.dir).path)
             try await host.server.addSpace(space)
             guard case .project(let project) = try await host.server.logicalProjects(.create(projectID: .init(), name: "Project", goal: "Assigned work", linkedSpaceIDs: [space.id])) else { throw WireError("Project missing") }
             return project
