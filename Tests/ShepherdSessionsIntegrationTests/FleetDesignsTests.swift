@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 @testable import ShepherdSessions
+import ShepherdSidebar
 import ShepherdTestKit
 import ShepherdTestSupport
 
@@ -199,6 +200,41 @@ struct FleetDesignsTests {
         try await eventually("each Mac to hold both systems") {
             for mac in [a, b] { for system in ["acme-web", "acme-ios"] where (try? await mac.server.designSystem(system)) == nil { return false } }
             return true
+        }
+    }
+
+    /// Both Macs had designs before they shared them, and each Mac's app lists the other as a connected host. Once the backfill
+    /// gives each Mac every design, under the one ID, each app's sidebar lists every design once, from its own copy with its
+    /// boards, not again under the other Mac's name.
+    @Test func designsBothMacsHadAreListedOnceOnEachAfterTheyShareThem() async throws {
+        let a = try await Self.mac("MacBook Pro"), b = try await Self.mac("horizon")
+        defer { a.stop(); b.stop() }
+        let ours = try await Self.design(on: a, name: "Rain admin panel", system: "rain-admin")
+        let theirs = try await Self.design(on: b, name: "Homebase", system: "homeshelf")
+        let second = DesignPath("B.dc.html")!, library = DesignTests.board(root: "<p>Library</p>")
+        _ = try await b.server.writeDesignBoard(theirs, path: second, source: library)
+        _ = try await b.server.updateDesignIndex(theirs, patch: .object(["boards": .object([second.rawValue: .object([
+            "x": .number(500), "y": .number(0), "w": .number(390), "h": .number(844), "title": .string("B · Library"),
+        ])])]))
+
+        try await Self.pair(a, b)
+        for mac in [a, b] {
+            try await Self.waitFor(mac, ours, holding: DesignTests.board(root: Self.card))
+            try await Self.waitFor(mac, theirs, holding: DesignTests.board(root: Self.card))
+            try await Self.waitFor(mac, theirs, holding: library, second)
+        }
+
+        // Each Mac's sidebar, as its app derives it: its own state, and the other Mac as a connected host.
+        for (mac, other) in [(a, b), (b, a)] {
+            try await eventually("\(mac.name) to count each design's boards", timeout: .seconds(30)) {
+                Dictionary(uniqueKeysWithValues: mac.server.state.designs.map { ($0.id, $0.boardCount) }) == [ours: 1, theirs: 2]
+            }
+            let source = SidebarSource(local: mac.server.state, hosts: [.init(id: UUID(), name: other.name, state: other.server.state)],
+                                       designs: true)
+            let rows = await MainActor.run { SidebarDerivation.lists(source).designs.map { ($0.id, $0.accessibilityLabel) } }
+            #expect(rows.map(\.1).sorted() == ["Homebase, design, 2 boards", "Rain admin panel, design, 1 board"],
+                    "\(mac.name) lists each design once")
+            #expect(Set(rows.map(\.0)) == [.design(ours), .design(theirs)], "\(mac.name) lists its own copy of each")
         }
     }
 

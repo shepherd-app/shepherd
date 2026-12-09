@@ -510,6 +510,9 @@ public enum SidebarDerivation {
         }, uniquingKeysWith: { first, _ in first })
         let localAutomations = Dictionary(source.local.automations.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let designs = Set(source.local.designs.map(\.id))
+        // The designs a row stands for already. Every Mac of a fleet holds the same designs under the same IDs
+        // (`fleet.designs.v2`), so another Mac's copy of one This Mac (or an earlier host) holds is not listed again.
+        var listedDesigns = designs
         // Active automations, each with what its runs add up to: the Automations group's rows.
         var tallies: [AutomationKey: AutomationTally] = [:]
         /// A run of an active automation: it folds under the automation's row unless it waits on you.
@@ -616,7 +619,8 @@ public enum SidebarDerivation {
             // A host's design (while it serves designs) is a design row that opens its agent's
             // layout, the design's screen; one whose agent is gone there has the host start one.
             if source.designs {
-                for (index, design) in host.state.designs.enumerated() where design.inRecents && !design.buildsSystem {
+                for (index, design) in host.state.designs.enumerated()
+                where design.inRecents && !design.buildsSystem && !listedDesigns.contains(design.id) {
                     let agent = host.state.agents.first(where: { $0.id == design.agentID })
                         ?? host.state.agents.first(where: { $0.designID == design.id })
                     let id: SidebarRowID = agent.map { .remote(RemoteAgentRef(hostID: host.id, agentID: $0.id)) }
@@ -629,6 +633,7 @@ public enum SidebarDerivation {
                     row.offline = host.offline
                     entries.append(entry(row, nil, needsYou: false, key: design.lastActiveAt, host: hostIndex + 1, index: index))
                 }
+                listedDesigns.formUnion(host.state.designs.map(\.id))
             }
         }
         // Work this Mac sent that has no thread yet: a row of its own, nested under its sender or standing alone.
