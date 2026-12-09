@@ -10,7 +10,12 @@ import WebKit
 @MainActor
 @Suite("Project Browser previews", .mainActorExclusive, .enabled(if: Preview.enabled))
 struct ProjectBrowserPreviewTests {
-    @Test(arguments: ["populated", "empty", "filtered", "long", "confirm-one", "confirm-all", "cleared", "unsupported", "narrow"])
+    @Test(.needsTextRecognition) func browserSettingsCleared() async throws {
+        try await browserSettings(state: "cleared")
+    }
+
+    /// Every state but "cleared", which `browserSettingsCleared` renders once Vision no longer reads "Clearing…".
+    @Test(arguments: ["populated", "empty", "filtered", "long", "confirm-one", "confirm-all", "unsupported", "narrow"])
     func browserSettings(state: String) async throws {
         let world = try await ProjectsPreviewWorld(detail: true)
         defer { world.stop() }

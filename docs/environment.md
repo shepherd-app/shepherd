@@ -106,6 +106,7 @@
 - **`SHEPHERD_PREVIEW_DIR`**, **`SHEPHERD_LIVE_MODEL`**, and **`SHEPHERD_PERF_REPORT`** switch on
   the preview renders, the live-model run, and the long-list timing report (see Testing).
   **`SHEPHERD_PREVIEW_ONLY`** (comma-separated words) limits a suite's `everySurfaceRenders` to the surfaces whose name has one.
+  **`SHEPHERD_REQUIRE_OCR=1`** fails the tests that read the screen with Vision, rather than skipping them, on a Mac where Vision can't read text.
   **`SHEPHERD_ENGINE_SMOKE`** names a built app (or `.build/pi-engine`) for the engine smoke.
   **`SHEPHERD_BENCHMARK`** switches on the benchmarks that print timings: `ComposerMenuBenchmarkTests`
   (the composer's menus over a full model catalog), `DataPathBenchmarks` (the server's data path),

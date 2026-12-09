@@ -353,7 +353,7 @@ struct ThreadScrollingTests {
         #expect(thread.distanceFromBottom >= -1 && thread.distanceFromBottom < 2, "scrolled past the end: \(thread.distanceFromBottom)")
     }
 
-    @Test func streamingGrowthKeepsThePinnedTailInViewWithoutThePill() async throws {
+    @Test(.needsTextRecognition) func streamingGrowthKeepsThePinnedTailInViewWithoutThePill() async throws {
         let thread = ThreadHarness(messages: 2, running: true)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -367,7 +367,7 @@ struct ThreadScrollingTests {
     }
 
     /// A turn ending swaps provisional rows for history: content shrinks, then grows.
-    @Test func finishingATurnKeepsTheTailAndHidesThePill() async throws {
+    @Test(.needsTextRecognition) func finishingATurnKeepsTheTailAndHidesThePill() async throws {
         let thread = ThreadHarness(messages: 20, running: true)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -390,7 +390,7 @@ struct ThreadScrollingTests {
     }
 
     /// The composer changing height moves the scroll view's inset; that is not the reader.
-    @Test func theComposerGrowingOrShrinkingKeepsTheTail() async throws {
+    @Test(.needsTextRecognition) func theComposerGrowingOrShrinkingKeepsTheTail() async throws {
         let thread = ThreadHarness(messages: 24)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -404,7 +404,7 @@ struct ThreadScrollingTests {
 
     /// A live send: the echo appears, pi starts running, and a tool row streams in below the
     /// echo. The tail stays pinned throughout and the echo never drops below the reply.
-    @Test func sendingKeepsTheTailAndTheEchoAboveTheReply() async throws {
+    @Test(.needsTextRecognition) func sendingKeepsTheTailAndTheEchoAboveTheReply() async throws {
         let thread = ThreadHarness(messages: 12)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -452,10 +452,11 @@ struct ThreadScrollingTests {
         }
         try await thread.settle()
         #expect(thread.isPinned, "send landed past the transcript: \(thread.distanceFromBottom)")
+        try TextRecognition.require()
         #expect(try thread.position(of: "Draft line 8") != nil, "the sent message must remain on screen")
     }
 
-    @Test func sendingWithTheSubagentTrayOpenKeepsTheNewReplyVisible() async throws {
+    @Test(.needsTextRecognition) func sendingWithTheSubagentTrayOpenKeepsTheNewReplyVisible() async throws {
         let runs = (0..<4).map { ListFixtures.run($0, state: "complete") }
         let thread = ThreadHarness(messages: 24, subagents: runs)
         defer { thread.close() }
@@ -503,7 +504,7 @@ struct ThreadScrollingTests {
         try await eventuallyOnMain("the view to land on the shorter tail") { thread.store.messages.count == 8 && thread.isPinned }
     }
 
-    @Test func sendingWhileTheHistoryWindowSlidesStaysOnTheNewestContent() async throws {
+    @Test(.needsTextRecognition) func sendingWhileTheHistoryWindowSlidesStaysOnTheNewestContent() async throws {
         let thread = ThreadHarness(messages: 40)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -589,7 +590,7 @@ struct ThreadScrollingTests {
 
     /// ⌥⌘↑ jumps to an earlier turn and detaches: growth no longer pulls the reader down, and
     /// the pill offers the way back while pi runs.
-    @Test func jumpingToAnEarlierTurnDetachesFromTheTail() async throws {
+    @Test(.needsTextRecognition) func jumpingToAnEarlierTurnDetachesFromTheTail() async throws {
         let thread = ThreadHarness(messages: 24, running: true, paragraphs: 20)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -607,7 +608,7 @@ struct ThreadScrollingTests {
     /// ⌥⌘↑ from the tail to a turn just over the follower's threshold above it: the jump's
     /// animation starts inside the threshold, and those first frames once re-stuck the follower,
     /// so the next streamed chunk yanked the reader back to the bottom (no pill).
-    @Test func aJumpFromTheTailToANearbyTurnStaysDetachedWhileStreaming() async throws {
+    @Test(.needsTextRecognition) func aJumpFromTheTailToANearbyTurnStaysDetachedWhileStreaming() async throws {
         // The room the thread has above the composer is what the turn's height was tuned against (`composerRoomGained`).
         let thread = ThreadHarness(messages: 24, running: true, paragraphs: 16, height: 600 - ThreadTailFlowTests.composerRoomGained)
         defer { thread.close() }
@@ -629,7 +630,7 @@ struct ThreadScrollingTests {
 
     /// Returning to the bottom — by the next-turn command past the last turn, or by scrolling
     /// there — re-attaches: growth is followed again and the pill goes away.
-    @Test(arguments: ["command", "scroll"])
+    @Test(.needsTextRecognition, arguments: ["command", "scroll"])
     func returningToTheBottomReattachesToTheTail(how: String) async throws {
         let thread = ThreadHarness(messages: 24, running: true, paragraphs: 20)
         defer { thread.close() }
@@ -663,7 +664,7 @@ struct ThreadScrollingTests {
     /// A follow-up sent while pi works waits in Up next. When it goes, after the reader left the
     /// tail, it is new output like any other: the reader keeps their place and the pill offers
     /// the way down. It once armed a scroll at the send that fired on its delivery.
-    @Test func aQueuedFollowUpGoingInWhileDetachedKeepsTheReadersPlace() async throws {
+    @Test(.needsTextRecognition) func aQueuedFollowUpGoingInWhileDetachedKeepsTheReadersPlace() async throws {
         let thread = ThreadHarness(messages: 24, running: true, paragraphs: 20)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -694,7 +695,7 @@ struct ThreadScrollingTests {
 
     /// ⌥⌘↑ with pi idle: the rows the jump reveals are measured on the way, which grows the
     /// content, but nothing new arrived, so there is no pill until something does.
-    @Test func aTurnJumpWithPiIdleShowsThePillOnlyForNewOutput() async throws {
+    @Test(.needsTextRecognition) func aTurnJumpWithPiIdleShowsThePillOnlyForNewOutput() async throws {
         let thread = ThreadHarness(messages: 30, paragraphs: 20)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -730,7 +731,7 @@ struct ThreadScrollingTests {
         try await eventuallyOnMain("steer to land before the host delivers its user turn") { thread.distanceFromBottom < 2 }
     }
 
-    @Test(arguments: [false, true])
+    @Test(.needsTextRecognition, arguments: [false, true])
     func reachingTheTopLoadsOnePageWithoutMovingOrRetrying(fails: Bool) async throws {
         let thread = ThreadHarness(messages: 24, paragraphs: 4, olderCursor: "m0")
         defer { thread.close() }
@@ -782,7 +783,7 @@ struct ThreadScrollingTests {
         #expect(counts["thread.historyMove", default: 0] <= 1, "idle scrolling moved the history anchor: \(counts)")
     }
 
-    @Test func whileAPageLoadsScrollReadingsStillMoveTheAnchor() async throws {
+    @Test(.needsTextRecognition) func whileAPageLoadsScrollReadingsStillMoveTheAnchor() async throws {
         let thread = ThreadHarness(messages: 24, paragraphs: 4)
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -838,7 +839,7 @@ struct ThreadScrollingTests {
         }
     }
 
-    @Test func largePrependsKeepTheRenderedHistoryBoundaryAfterDrawing() async throws {
+    @Test(.needsTextRecognition) func largePrependsKeepTheRenderedHistoryBoundaryAfterDrawing() async throws {
         let thread = ThreadHarness(messages: 50, paragraphs: 9, olderCursor: "m0")
         thread.snapshot.messages[0].blocks = [.init(kind: .text, text: "Retained boundary prompt")]
         defer { thread.close() }
@@ -1062,7 +1063,7 @@ struct ThreadScrollingTests {
         }
     }
 
-    @Test func navigatingToTheTailWhileHistoryWaitsCancelsItsOldAnchor() async throws {
+    @Test(.needsTextRecognition) func navigatingToTheTailWhileHistoryWaitsCancelsItsOldAnchor() async throws {
         let thread = ThreadHarness(messages: 24, paragraphs: 2, olderCursor: "m0")
         defer { thread.close() }
         try await thread.waitUntilReady()
@@ -1120,7 +1121,7 @@ struct ThreadScrollingTests {
     /// The first version of this fix drew every reply of more than two chunks a chunk at a time, and its lazy stack
     /// moved the headings of an 80-cycle reply (up to 534 pt, and a blank band of 457 pt at the top) and of a reply of
     /// 5 chunks (46 pt); that is why only a giant reply is lazy now.
-    @Test(arguments: ScrolledReply.allCases)
+    @Test(.needsTextRecognition, arguments: ScrolledReply.allCases)
     func aReaderScrollingUpThroughALongReplySeesItMoveOnlyAsFarAsTheyScroll(reply: ScrolledReply) async throws {
         let thread = ThreadHarness(messages: 2, height: 900)
         defer { thread.close() }
@@ -1175,7 +1176,7 @@ struct ThreadScrollingTests {
     /// stays), in most runs and not in all. That exact hold is a known issue, accepted for replies of 128 KB or more.
     /// Outside it, for either reply, at most one step moves the heading more than 2 pt from the step before, that
     /// move is at most 100 pt, and the heading holds within 2 pt of where it landed.
-    @Test(arguments: ScrolledReply.allCases)
+    @Test(.needsTextRecognition, arguments: ScrolledReply.allCases)
     func aDetachedReaderInALongReplyStaysPutWhileItStreams(reply: ScrolledReply) async throws {
         let thread = ThreadHarness(messages: 2)
         defer { thread.close() }

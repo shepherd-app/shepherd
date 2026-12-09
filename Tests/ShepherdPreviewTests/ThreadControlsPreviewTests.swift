@@ -61,7 +61,7 @@ struct ThreadControlsPreviewTests {
     /// long names, a worktree-tagged one, many rows), then a search nothing matches, then a folder
     /// that is no repository (the engine's own refusal). `-default` picks the project's default base,
     /// so its last row is on.
-    @Test(arguments: [("worktree-base-picker", "", true), ("worktree-base-picker-empty", "zzz", true), ("worktree-base-picker-failed", "", false),
+    @Test(.needsTextRecognition, arguments: [("worktree-base-picker", "", true), ("worktree-base-picker-empty", "zzz", true), ("worktree-base-picker-failed", "", false),
                       ("worktree-base-picker-default", "", true)])
     func theRealBasePicker(surface: String, query: String, repo: Bool) async throws {
         let workspace = try PreviewWorkspace()

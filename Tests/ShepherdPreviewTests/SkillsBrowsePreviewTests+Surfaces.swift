@@ -1,3 +1,4 @@
+import ShepherdTestSupport
 import Testing
 
 /// Every SkillsBrowsePreviewTests surface with no check of its own beyond rendering: each is built, waits for its `ready` condition, and is drawn in light
@@ -8,7 +9,8 @@ extension SkillsBrowsePreviewTests {
         case offline
     }
 
-    @Test(arguments: Surface.allCases)
+    /// Both wait until Vision no longer reads "Loading skills.sh".
+    @Test(.needsTextRecognition, arguments: Surface.allCases)
     func everySurfaceRenders(_ surface: Surface) async throws {
         guard Preview.selects(surface.rawValue) else { return }
         switch surface {

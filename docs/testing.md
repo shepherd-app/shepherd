@@ -264,6 +264,12 @@ run" issue. Fix a flaky test or delete it; do not tolerate it. A lane runs `swif
 because SwiftPM writes no results at all when one module's process crashes. A module that crashes is retried
 whole and reported as `<Module> (crashed)`; its crash report is in the lane's log artifact.
 
+**Tests that read the screen.** Vision text recognition (OCR) does not work on GitHub's hosted macOS VMs. A test that
+reads the screen with Vision carries `.needsTextRecognition` (`Tests/ShepherdTestSupport/TextRecognition.swift`),
+or calls `TextRecognition.require()` just before its last checks that read it. Where a once-per-process probe can't
+read a known string, those tests are skipped with the reason, and the job summary lists them with their count. Any
+Mac that can read runs them; `SHEPHERD_REQUIRE_OCR=1` fails them instead of skipping where the probe fails.
+
 The `other` lane and the fast tier also run `Tests/ShepherdIOSChecks/run.sh --fast`, with exact completion
 sentinels. Failed compiler outputs and the client-check log are retained in the CI artifact; failed Swift runs keep the log and the
 completion captures as a seven-day artifact.

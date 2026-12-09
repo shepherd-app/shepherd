@@ -144,6 +144,22 @@ class CommandTests(unittest.TestCase):
         self.settle("--history", str(history))
         self.assertEqual(json.loads(history.read_text()), {"runs": [[A]]})
 
+    def test_the_summary_counts_the_tests_skipped_or_cancelled_without_text_recognition(self):
+        first = self.dir / "first"
+        results(first, passed=[A], skipped=[C])
+        reason = "Vision text recognition unavailable on this Mac (hosted CI); runs on dev Macs"
+        (first / "Ocr-swift-testing.xml").write_text(
+            f'<testsuites><testsuite><testcase classname="Ocr.Reads" name="d(_:)"><skipped>{reason}</skipped></testcase>'
+            '</testsuite></testsuites>')
+        log = self.dir / "swift-test.log"
+        log.write_text(f'\u279c Test e() was cancelled after 1.2 seconds: "{reason}"\n'
+                       '\u279c Test f() was cancelled after 0.1 seconds: "something else"\n')
+        status, text = self.settle("--log", str(log))
+        self.assertEqual(status, 0)
+        self.assertIn("SKIPPED, no Vision text recognition on this runner: 2 tests\n  - `Ocr.Reads/d(_:)`\n  - `e()`\n", text)
+        # A test skipped for another reason is not counted.
+        self.assertNotIn(C, text)
+
     def test_the_nightly_digest_lists_every_lanes_flaky_tests_and_is_empty_when_none_flaked(self):
         out = self.dir / "flaky"
         (out / "flaky-app").mkdir(parents=True)

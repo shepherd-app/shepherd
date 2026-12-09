@@ -290,7 +290,7 @@ struct FleetCornerPreviewTests {
 
     /// In Activity a sent thread's title starts 18pt right of its sender's (the boards' `.row.nest`: x34 against x16); the Spaces tree nests
     /// nothing, so there it lines up with its sender. Read from the rendered pixels of the board's own sidebar, not from the metrics.
-    @Test func aSentThreadSitsUnderItsSenderOnlyInActivity() async throws {
+    @Test(.needsTextRecognition) func aSentThreadSitsUnderItsSenderOnlyInActivity() async throws {
         let space = Space(name: "payments-api", path: "/tmp/p")
         let speed = Self.thread("Speed up checkout CI", .working, in: space, at: 1)
         let flaky = UUID()

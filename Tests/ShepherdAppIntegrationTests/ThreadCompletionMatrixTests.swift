@@ -20,7 +20,8 @@ struct ThreadCompletionMatrixTests {
         case spawnRowsCollapse, manyToolsFinish, largeFinalTable, scrolledReplyCollapses
     }
 
-    @Test(arguments: Boundary.allCases, [false, true])
+    /// Every boundary but the one whose check reads the reply with Vision, which `aScrolledReplyCollapsingKeepsItsTextVisible` runs.
+    @Test(arguments: Boundary.allCases.filter { $0 != .scrolledReplyCollapses }, [false, true])
     func aCompletionBoundaryKeepsRealContentVisible(boundary: Boundary, native: Bool) async throws {
         let size = switch boundary {
         case .smallWindow: CGSize(width: 620, height: 420)
@@ -204,6 +205,11 @@ struct ThreadCompletionMatrixTests {
         }
     }
 
+    @Test(.needsTextRecognition, arguments: [Boundary.scrolledReplyCollapses], [false, true])
+    func aScrolledReplyCollapsingKeepsItsTextVisible(boundary: Boundary, native: Bool) async throws {
+        try await aCompletionBoundaryKeepsRealContentVisible(boundary: boundary, native: native)
+    }
+
     @Test func workerTrayChangesWhileTailRecoveryIsRepairing() async throws {
         let deck = Flow.Deck(host: Flow.FlowHost(turns: 85, mix: .giant), size: CGSize(width: 2000, height: 870), native: false)
         defer { deck.close() }
@@ -226,6 +232,7 @@ struct ThreadCompletionMatrixTests {
         deck.tailGuard.land = land
         try await eventuallyOnMain("completion loaded") { !deck.store.running && deck.store.subagents.first?.state == "complete" }
         try await deck.expectTail("completion during recovery")
+        try TextRecognition.require()
         let request = VNRecognizeTextRequest()
         try request.useCPUForTests()
         request.recognitionLanguages = ["en-US"]
@@ -234,7 +241,7 @@ struct ThreadCompletionMatrixTests {
         #expect(text.contains { $0.contains("worker finished") })
     }
 
-    @Test func aReaderAboveTheTranscriptSurvivesItsHistoryBeingReplaced() async throws {
+    @Test(.needsTextRecognition) func aReaderAboveTheTranscriptSurvivesItsHistoryBeingReplaced() async throws {
         try StubPi.installAsEngine()
         let deck = Flow.Deck(host: Flow.FlowHost(turns: 85, mix: .giant), size: CGSize(width: 2000, height: 870), native: false)
         defer { deck.close() }
