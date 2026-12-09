@@ -24,6 +24,9 @@ final class FakeHost {
     /// Sees each request as it arrives, before it is answered.
     var onRequest: ((NativeThreadRequest) -> Void)?
 
+    /// While `starting`, the host says the start is stuck (`native_stalled`).
+    var stalled = false
+
     init(_ snapshot: NativeThreadSnapshot) { self.snapshot = snapshot }
 
     func handle(_ request: NativeThreadRequest) throws -> NativeThreadResult {
@@ -33,7 +36,7 @@ final class FakeHost {
         if starting, refusesSendsWhileStarting, case .send = request { return .failure(code: NativeThreadCode.starting, message: "pi is starting.") }
         guard case .snapshot(let session, _, let after) = request else { return try action(request) }
         defer { onServed?(); onServed = nil }
-        if starting { return .failure(code: NativeThreadCode.starting, message: "pi is starting.") }
+        if starting { return .failure(code: stalled ? NativeThreadCode.stalled : NativeThreadCode.starting, message: "pi is starting.") }
         if answersUnchanged, after == snapshot.revision, session == snapshot.piSessionID {
             return .unchanged(piSessionID: snapshot.piSessionID, generation: snapshot.generation, revision: snapshot.revision)
         }
@@ -435,6 +438,26 @@ struct NativeThreadStoreTests {
         host.starting = true
         let task = await start(store, host)
         return (store, host, task)
+    }
+
+    /// A host that says the start is stuck: still a start (polled, sends offered, no error), now marked stuck until the host
+    /// says otherwise or pi serves.
+    @Test func aStuckStartIsStillAStartAndIsMarkedUntilTheHostSaysOtherwise() async {
+        let (store, host, task) = await startedWhileStarting()
+        defer { task.cancel() }
+        #expect(store.starting && !store.stalled)
+        host.stalled = true
+        await store.refresh()
+        #expect(store.starting && store.stalled && store.loadError == nil && store.acceptsSend)
+        #expect(store.pollInterval == .milliseconds(200))
+        host.stalled = false
+        await store.refresh()
+        #expect(store.starting && !store.stalled, "working again")
+        host.stalled = true
+        await store.refresh()
+        host.starting = false
+        await store.refresh()
+        #expect(store.ready && !store.starting && !store.stalled)
     }
 
     @Test func aPiThatIsStillStartingIsNotAnErrorAndIsPolledQuickly() async {

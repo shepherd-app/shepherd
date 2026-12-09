@@ -508,6 +508,13 @@ public enum NativeThreadCode {
     /// Clients wait and poll; it is never an error. Hosts advertise it with
     /// `RemoteProtocol.nativeThreadStartingCapability`.
     public static let starting = "native_starting"
+    /// Still starting, but stuck: pi has made no progress (no answer, no history) and used next to no CPU for a while. Sent
+    /// in place of `starting` only to a client that lists `RemoteProtocol.nativeThreadStalledCapability`. Like `starting`, never
+    /// an error: the thread waits and polls, and says pi is starting.
+    public static let stalled = "native_stalled"
+
+    /// `starting` or `stalled`: pi is not serving yet, and will.
+    public static func isStarting(_ code: String) -> Bool { code == starting || code == stalled }
     /// The agent's pi is gone: it exited, the agent was removed, or its pane runs no pi.
     public static let unavailable = "native_unavailable"
 }

@@ -21,7 +21,7 @@ public enum NativeReferenceSend {
                     delivery: .followUp, images: images.isEmpty ? nil : images, designReferences: references.map(\.record)))
                 if case .failure(_, let why) = reply { throw Failure(why) }
                 return
-            case .failure(let code, let why) where code != NativeThreadCode.starting:
+            case .failure(let code, let why) where !NativeThreadCode.isStarting(code):
                 throw Failure(why)
             default:
                 guard ContinuousClock.now < deadline else { throw Failure("The thread's pi didn't start in time. Nothing was sent.") }

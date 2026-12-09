@@ -183,6 +183,8 @@ final class RemoteHostStore {
             supportsDesigns && client?.capabilities.contains(capability) == true
         }
         var supportsReviewCommit: Bool { client?.supports(.reviewCommit) == true }
+        /// The host tells a pi stuck starting from a slow one (`native.thread.stalled.v1`): its threads say "Starting…" only then.
+        var reportsStalls: Bool { client?.supports(.nativeThreadStalled) == true }
         /// The host carries Browser tunnels, lists its threads' dev servers and starts them
         /// (`browser.tunnel.v1`): its threads get a Browser tab here.
         var supportsBrowser: Bool { client?.supports(.browserTunnel) == true }

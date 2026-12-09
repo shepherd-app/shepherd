@@ -111,6 +111,12 @@
   - `native.startup-dialogs.v1` is advertised by both peers. Opted-in clients can answer
     startup questions without replacing history or releasing sends; older clients get an
     update-required error rather than a partial snapshot they would mistake for empty history.
+  - `native.thread.stalled.v1` is advertised by both peers. To a client that lists it, the host
+    answers `native_stalled` in place of `native_starting` when a start is stuck rather than slow:
+    pi has used next to no CPU over the last 2 s, past a 3 s grace (a pi reading a huge history
+    works the whole time and is never called stuck), or no pi has come for the thread within 5 s.
+    It is still a start (poll on; a send is held as before). Clients say "Starting…" only then;
+    for a host without it they time the start themselves.
   - `native.preview.v1`, listed by a client: a `snapshot` for an agent whose pi is not running
     is answered from pi's saved session file (`NativeThreadSnapshot.preview == true`, no
     `supportedActions`, a `generation` no request can name) without starting pi; a client that

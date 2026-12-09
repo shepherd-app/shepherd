@@ -143,6 +143,12 @@ public final class NativeThreadStore {
     /// composer (`awaitingPi`). A pi that has not started within `startingLimit` becomes a
     /// `loadError`.
     public private(set) var starting = false { didSet { bothVersions() } }
+    /// The host says the start is stuck rather than slow (`native_stalled`): only then does the composer say "Starting…"
+    /// at once, for a host that says so (`hostReportsStalls`). Cleared by any other answer.
+    public private(set) var stalled = false
+    /// The thread's host tells a stuck start from a slow one (`RemoteProtocol.nativeThreadStalledCapability`); read whenever
+    /// asked, as it is known only once the host has connected. One that doesn't leaves the composer to time the start itself.
+    @ObservationIgnored public var hostReportsStalls: () -> Bool = { false }
     /// The host keeps this thread's pi off on purpose (a Project's coordinator with nothing to deliver, as a relaunch leaves it): a
     /// `native_starting` answer is then the expected state, not a start in progress. The thread shows its history, takes no part in
     /// the starting watchdog (no "Starting…", no "has not started after a minute" error), and keeps polling. Turning it off (a
@@ -2333,8 +2339,8 @@ public final class NativeThreadStore {
                     caughtUp()
                     if inFlight.isEmpty { resumeStartWaiters(true) }
                 }
-            case .failure(let code, _) where code == NativeThreadCode.starting:
-                noteStarting()
+            case .failure(let code, _) where NativeThreadCode.isStarting(code):
+                noteStarting(stalled: code == NativeThreadCode.stalled)
             case .failure(let code, let message):
                 ready = false
                 setLoadError(message, kind: .host(code: code))
@@ -2343,9 +2349,9 @@ public final class NativeThreadStore {
                 ready = false
                 setLoadError("Unexpected thread response. Refresh to try again.", kind: .host(code: "unexpected"))
             }
-        } catch RemoteHostClientError.rejected(let code, _) where code == NativeThreadCode.starting {
+        } catch RemoteHostClientError.rejected(let code, _) where NativeThreadCode.isStarting(code) {
             guard !Task.isCancelled, epoch == run, recentRequest == ticket else { return }
-            noteStarting()
+            noteStarting(stalled: code == NativeThreadCode.stalled)
         } catch {
             guard !Task.isCancelled, epoch == run, recentRequest == ticket else { return }
             ready = false
@@ -2371,10 +2377,10 @@ public final class NativeThreadStore {
             var starting = false
             do {
                 if case .failure(let code, _) = try await request(.subagentTranscript(expectedSessionID: value.piSessionID, runID: Self.wakeRunID)) {
-                    starting = code == NativeThreadCode.starting
+                    starting = NativeThreadCode.isStarting(code)
                 }
             } catch RemoteHostClientError.rejected(let code, _) {
-                starting = code == NativeThreadCode.starting
+                starting = NativeThreadCode.isStarting(code)
             } catch {
                 return
             }
@@ -2411,8 +2417,9 @@ public final class NativeThreadStore {
 
     /// pi has not answered yet (the host is still binding or booting it): quiet, with no
     /// error, until it has taken longer than `startingLimit`.
-    private func noteStarting() {
+    private func noteStarting(stalled: Bool = false) {
         if ready { ready = false }
+        if self.stalled != stalled { self.stalled = stalled }
         // The host cannot serve pi, so cached work is no longer running, even when pi stays off on purpose.
         if settledRunning {
             settleTask?.cancel()
@@ -2516,6 +2523,7 @@ public final class NativeThreadStore {
     }
 
     private func endStarting() {
+        if stalled { stalled = false }
         if starting {
             starting = false
             deriveChrome()
@@ -3290,7 +3298,7 @@ public final class NativeThreadStore {
                 }
                 // Success is visible in the thread itself; only failures earn a notice.
                 notice = nil
-            case .failure(let code, _) where whileStarting && code == NativeThreadCode.starting:
+            case .failure(let code, _) where whileStarting && NativeThreadCode.isStarting(code):
                 refusedWhileStarting = operation
             case .failure(let code, let message):
                 // No new operation after uncertain delivery. Only an observed pre-acceptance
@@ -3313,7 +3321,7 @@ public final class NativeThreadStore {
             guard epoch == run else { return false }
             if case .retry = action,
                snapshot?.generation != current.generation || snapshot?.piSessionID != current.piSessionID { return false }
-            if whileStarting, case RemoteHostClientError.rejected(let code, _) = error, code == NativeThreadCode.starting {
+            if whileStarting, case RemoteHostClientError.rejected(let code, _) = error, NativeThreadCode.isStarting(code) {
                 refusedWhileStarting = operation
             } else if case RemoteHostClientError.outcomeUnknown = error {
                 notice = Self.outcomeUnknown

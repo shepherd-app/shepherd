@@ -1,5 +1,6 @@
 import Network
 import SwiftUI
+import ShepherdProtocol
 import ShepherdUI
 
 /// The app's long-lived state, made once per launch and handed to the view tree through the
@@ -34,6 +35,7 @@ final class MobileApp {
         navigator = MobileNavigator()
         threads = ThreadStores()
         threads.hostName = { [weak hosts] ref in hosts?.host(ref.host)?.record.name }
+        threads.hostReportsStalls = { [weak hosts] ref in hosts?.host(ref.host)?.supports(RemoteProtocol.nativeThreadStalledCapability) == true }
         threads.track(hosts)
         ThreadFilesStores.shared.track(hosts)
         self.appearance = appearance

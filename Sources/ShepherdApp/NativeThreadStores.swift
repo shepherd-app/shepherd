@@ -137,6 +137,8 @@ final class NativeThreadStores<Key: Hashable> {
     var onLiveChange: ((Set<Key>) -> Void)?
     /// Names the machine a thread's agent runs on, for its errors' Details.
     var hostName: ((Key) -> String?)?
+    /// Whether a thread's host tells a stuck start from a slow one (`NativeThreadStore.hostReportsStalls`), read when asked.
+    var hostReportsStalls: ((Key) -> Bool)?
     /// Sets what the owner's state says about a store when it is made (a coordinator held off on purpose starts held off).
     var configure: ((Key, NativeThreadStore) -> Void)?
     /// Unsent drafts kept across launches, for keys with a string raw value (an `AgentID`); nil keeps none.
@@ -146,6 +148,7 @@ final class NativeThreadStores<Key: Hashable> {
         if let store = stores[key] { return store }
         let store = NativeThreadStore()
         store.hostName = hostName?(key)
+        if let hostReportsStalls { store.hostReportsStalls = { hostReportsStalls(key) } }
         configure?(key, store)
         install(store, for: key)
         if let drafts, let id = Self.draftID(key) {
