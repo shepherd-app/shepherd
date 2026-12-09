@@ -263,6 +263,27 @@ class SharedWorkspaceTests(unittest.TestCase):
                 # A write fails like the mini's, so only a Mac that has it on would fail the step.
                 self.assertEqual(result.returncode != 0, writes, result.stderr)
 
+    def test_only_the_tests_crash_reports_leave_the_mini(self):
+        # On the mini the runner is the owner's user: its reports folder holds the owner's crashes, and artifacts are public.
+        collect = run_script(JOBS["tests"].split("- name: Collect crash reports", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            reports, temp = root / "Library/Logs/DiagnosticReports", root / "temp"
+            reports.mkdir(parents=True)
+            temp.mkdir()
+            (temp / "swift-tests.txt").write_text("")
+            os.utime(temp / "swift-tests.txt", (1, 1))
+            ours = ("swiftpm-testing-helper-2026-12-09-170244.ips", "xctest-2026-12-09-170244.ips",
+                    "ShepherdSessionsIntegrationTests-2026-12-09-170244.ips", "shepherd-cli-2026-12-09-170244.ips")
+            theirs = ("assistantd-2026-12-09-172100.ips", "Shepherd Nightly-2026-12-09-172100.ips")
+            for name in ours + theirs:
+                (reports / name).write_text("{}")
+            env = {**os.environ, "HOME": directory, "RUNNER_TEMP": str(temp)}
+            result = subprocess.run(["bash", "-e", "-c", collect], env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(sorted(p.name for p in (temp / "crash-reports").iterdir()), sorted(ours))
+            self.assertEqual(sorted(p.name for p in reports.iterdir()), sorted(theirs))
+
 
 if __name__ == "__main__":
     unittest.main()
