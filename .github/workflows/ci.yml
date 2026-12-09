@@ -171,6 +171,10 @@ jobs:
         with:
           clean: ${{ inputs.clean == true }}
           save-cache: ${{ matrix.lane == 'selected' || matrix.lane == 'other' }}
+      # The hosted image turns Reduce Motion on. The motion tests are written for macOS's default (off) and set
+      # it per view where they test Reduce Motion; with it on system-wide, slides render as fades.
+      - name: Turn off Reduce Motion
+        run: defaults write com.apple.universalaccess reduceMotion -bool false
       - name: Stage bundled pi and expose its pinned Node to test fixtures
         run: |
           python3 scripts/pi_engine.py stage
