@@ -514,9 +514,11 @@ enum ClientStateChecks {
             nav.present(route)
             let gate = ClientStateGate<AgentID>()
             var received: (NewThreadCreation, [NativeImage])?
+            var chosen: AgentID?
             let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
-                                       context: original, create: { _, request, images, _ in
+                                       context: original, create: { _, request, images, id in
                 received = (request, images)
+                chosen = id
                 return try await gate.wait()
             })
             model.begin()
@@ -533,6 +535,8 @@ enum ClientStateChecks {
             guard gate.isWaiting else { check(false, "creation reached the gate"); return }
             check(received?.0.initialPrompt == "Inspect this image" && received?.1 == [attachment.image],
                   "prompt and images are captured by one creation request")
+            let namesIt = app.hosts.host(original.host)?.supports(RemoteProtocol.createAgentIDCapability) == true
+            check((chosen != nil) == namesIt, "the phone names the new thread exactly when its host takes the name")
             if let replacement { nav.dismissPresented(); nav.present(replacement) }
             let owner = nav.presented?.id
             let created = AgentID(rawValue: "fixture-created")
