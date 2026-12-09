@@ -144,6 +144,7 @@ struct ThreadBlankScreenTests {
             } while frames < 2 || ContinuousClock.now - start < duration
                 || isBlank(last.ink, last.band, frame: frames - 1) && frames - (blank.first?.frame ?? frames) <= ThreadBlankScreenTests.blankFrameLimit
             let lines = blank.map(\.text)
+            print("DIAG \(size) \(what): \(frames) frames in \((ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds]))); blank \(lines)")
             guard !isBlank(last.ink, last.band, frame: frames - 1) else {
                 throw TimedOut(what: "\(what): the thread to end drawn, with no blank band (limit \(ThreadBlankScreenTests.blankBandLimit) pt of background in a row): band \(last.band) ink \(last.ink); blank frames \(lines); \(reading.map(String.init(describing:)) ?? "no scroll view")")
             }
@@ -463,6 +464,8 @@ struct ThreadBlankScreenTests {
     /// stretch of it goes blank in any frame, at every step.
     @Test(arguments: longReplySizes, GiantReply.allCases)
     func aVeryLongReplyStreamingAndFinishingNeverLeavesTheThreadBlank(size: CGSize, reply: GiantReply) async throws {
+        let t0 = ContinuousClock.now
+        defer { print("DIAGS \(size) \(reply) case took \((ContinuousClock.now - t0).formatted(.units(allowed: [.milliseconds])))") }
         try await Self.withRig(size: size) { rig in
             let promptAt = Self.base + 41 * 60_000
             await rig.publish { $0.append(Self.user("u40", "Write the whole report.", at: promptAt)) }

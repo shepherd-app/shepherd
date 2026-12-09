@@ -794,7 +794,11 @@ struct LogicalProjectConversationTests {
         // "Not now" is consumed as a denial: nothing is linked and nothing stays actionable.
         let linked = r.app.server.state.projects.first?.linkedSpaces.count
         try window.press("Not now")
-        try await eventuallyOnMain("denied on the owner") { r.app.server.state.projects.first?.spaceProposals.filter { $0.phase == .pending }.isEmpty == true }
+        do {
+            try await eventuallyOnMain("denied on the owner") { r.app.server.state.projects.first?.spaceProposals.filter { $0.phase == .pending }.isEmpty == true }
+        } catch {
+            throw TimedOut(what: "denied on the owner: the page says \(r.vm.logicalProjects.failure.map { "\($0.message) (stale \($0.stale))" } ?? "nothing"); owner at revision \(r.app.server.state.projects.first?.revision ?? 0), the app's copy at \(r.vm.state.projects.first?.revision ?? 0)")
+        }
         #expect(r.app.server.state.projects.first?.spaceProposals.contains { $0.phase == .denied } == true)
         #expect(r.app.server.state.projects.first?.linkedSpaces.count == linked, "denying links nothing")
         try await eventuallyOnMain("no offer is drawn") { window.layout(); return !window.controls().contains { $0.label == "Add to project" } }

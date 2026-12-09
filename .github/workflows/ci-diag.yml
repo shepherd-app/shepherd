@@ -1,0 +1,31 @@
+name: CI diagnostics (temporary)
+on:
+  pull_request:
+    paths: ['.github/workflows/ci-diag.yml']
+jobs:
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [app, blank]
+    runs-on: xcode-27
+    timeout-minutes: 80
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/swift-build
+        with:
+          save-cache: 'false'
+      - run: defaults write com.apple.universalaccess reduceMotion -bool false
+      - run: |
+          python3 scripts/pi_engine.py stage
+          echo "$PWD/.build/pi-engine/Helpers" >> "$GITHUB_PATH"
+      - if: matrix.part == 'app'
+        run: |
+          for i in 1 2 3 4 5; do
+            CI=true swift test --no-parallel --skip-build $SWIFTPM_FLAGS --filter 'ShepherdAppIntegrationTests\.(LogicalProjectConversationTests/theRemainingOfferTakesItsPressOnlyOnce|PaneResizePerformanceTests/draggingTheSidePaneDivider)' 2>&1 | grep -aE "✘|✔|Test run with|timed out|DIAG" | head -30 || true
+          done
+      - if: matrix.part == 'blank'
+        run: |
+          CI=true swift test --no-parallel --skip-build $SWIFTPM_FLAGS --filter 'ShepherdAppIntegrationTests\.(ThreadBlankScreenTests/(aVeryLongReply|aFinishedLongReply)|ThreadEagerTailTests/aTailBoundByCost)' 2>&1 | grep -aE "✘|✔|━|Test run with|timed out|DIAG|Time limit|blank frames" | head -300 || true
