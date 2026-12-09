@@ -10,5 +10,10 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
-      - run: sw_vers; sysctl -n machdep.cpu.brand_string hw.model; system_profiler SPDisplaysDataType | head -30
-      - run: swiftc -O scripts/tmp-probe/probe.swift -o probe && ./probe
+      - run: |
+          echo "SHELL=$SHELL HOME=$HOME"; dscl . -read /Users/$USER UserShell || true
+          defaults read com.apple.universalaccess 2>&1 | head -40 || true
+          defaults read -g AppleReduceMotion 2>&1 || true
+          system_profiler SPDisplaysDataType | grep -iE "resolution|retina|scale|UI Looks" || true
+          ls -la ~ | head -40
+          swift -e 'import AppKit; print("reduceMotion", NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "scale", NSScreen.main?.backingScaleFactor as Any, NSScreen.screens.map { $0.frame })' || true
