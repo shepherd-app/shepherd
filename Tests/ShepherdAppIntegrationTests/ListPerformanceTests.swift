@@ -2354,13 +2354,25 @@ struct ListPerformanceTests {
         }
         for _ in 0..<3 { ListPerf.settle(window) }
 
-        SHRenderProbe.start()
-        served.tokens = 41_000
-        served.contextPercent = 52
-        served.toolCalls = 12
-        try await eventuallyOnMain("the poll to land") { store.subagents.first?.tokens == 41_000 }
-        ListPerf.settle(window)
-        let counts = SHRenderProbe.stop()
+        func poll(_ step: Int) async throws -> [String: Int] {
+            SHRenderProbe.start()
+            served.tokens = 41_000 + step
+            served.contextPercent = 52
+            served.toolCalls = 12 + step
+            try await eventuallyOnMain("the poll to land") { store.subagents.first?.tokens == 41_000 + step }
+            ListPerf.settle(window)
+            return SHRenderProbe.stop()
+        }
+        // AttributeGraph works out how to compare a view type's values off the main thread the first time it meets the
+        // type (AG_ASYNC_LAYOUTS), and until it has, every new value counts as changed. So the first polls after the
+        // inspector opens can rerun the transcript once: always on a slow Mac, and on any Mac after a test that built many
+        // other views. Polls until one reruns nothing; a transcript that reruns for every poll never gets there.
+        var step = 0
+        while try await poll(step)["inspector.transcript", default: 0] > 0 {
+            step += 1
+            try #require(step < 20, "every poll reran the transcript list")
+        }
+        let counts = try await poll(step + 1)
         #expect(counts["inspector.body", default: 0] > 0, "the header follows the poll: \(counts)")
         #expect(counts["inspector.transcript", default: 0] == 0, "the transcript list reran for a counter: \(counts)")
     }
