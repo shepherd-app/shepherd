@@ -11,7 +11,6 @@ stopped telling anyone anything.
     ci_flaky.py retry-filter RESULTS SELECTION   a --filter regex naming the tests RESULTS records as failed,
                                                  and the SELECTION of each module that crashed
     ci_flaky.py settle --first RESULTS --retry RESULTS --lane NAME [--history FILE] [--record] [--out DIR] [--log FILE]
-    ci_flaky.py digest DIR                       the flaky tests of every lane's flaky-<lane>.json in DIR, as Markdown
 
 A lane runs `swift test` once per test module (`modules`), because SwiftPM writes no results at all when
 one module's process crashes, which would hide every other module's failures. RESULTS is the folder of
@@ -137,15 +136,6 @@ def report(verdict: dict, lane: str, ocr_skipped: list[str] = ()) -> str:
     return "\n".join(lines) + "\n"
 
 
-def digest(folder: Path) -> str:
-    """The tests that flaked in any lane, for the nightly run to post. Empty when none did."""
-    lines = []
-    for path in sorted(folder.rglob("flaky-*.json")):
-        found = json.loads(path.read_text())
-        lines += [f"- `{name}` (lane `{found['lane']}`)" for name in found["flaky"]]
-    return "\n".join(lines) + "\n" if lines else ""
-
-
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -155,7 +145,6 @@ def main(argv: list[str]) -> int:
     retrying = commands.add_parser("retry-filter")
     retrying.add_argument("results", type=Path)
     retrying.add_argument("selection")
-    commands.add_parser("digest").add_argument("folder", type=Path)
     run = commands.add_parser("settle")
     run.add_argument("--first", type=Path, required=True)
     run.add_argument("--retry", type=Path, required=True)
@@ -166,9 +155,6 @@ def main(argv: list[str]) -> int:
     run.add_argument("--log", type=Path, help="the first run's output, for the tests cancelled without text recognition")
     args = parser.parse_args(argv)
 
-    if args.command == "digest":
-        print(digest(args.folder), end="")
-        return 0
     if args.command == "modules":
         found = modules(args.tests.read_text().splitlines(), args.selection)
         if not found:

@@ -17,7 +17,7 @@ non-zero if any failed; it takes no filter. The Python tests (`Tests/Release`), 
 (`scripts/node_tests.py`) and the iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) are the rest of the fast tier.
 
 Previews (with `SHEPHERD_PREVIEW_DIR` set) render light and dark at text scale 1. `--larger-text` adds the
-larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only in the daily run.
+larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only on a manual run with `larger_text`.
 """
 
 import argparse

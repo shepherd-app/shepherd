@@ -84,10 +84,10 @@ class WorkflowShapeTests(unittest.TestCase):
                                   capture_output=True, text=True, timeout=10)
             self.assertEqual(done.returncode == 0, passes, results)
 
-    def test_no_job_but_the_flaky_report_may_write_and_none_may_write_contents(self):
+    def test_no_job_may_write_and_nothing_runs_on_a_schedule(self):
         self.assertNotIn("contents: write", WORKFLOW)
-        self.assertNotIn("issues: write", "".join(job for name, job in JOBS.items() if name != "flaky-report"))
-        self.assertNotIn("issues: write", WORKFLOW.split("\njobs:\n", 1)[0])
+        self.assertNotIn("issues: write", WORKFLOW)
+        self.assertNotIn("schedule", WORKFLOW)
 
     def test_every_script_the_workflow_runs_exists(self):
         for script in set(re.findall(r"scripts/(\w+\.py)", WORKFLOW)):
@@ -97,10 +97,13 @@ class WorkflowShapeTests(unittest.TestCase):
         script = run_script(JOBS["plan"])
         tiers = re.search(r"TIER: \$\{\{ (.*) \}\}", JOBS["plan"]).group(1)
         self.assertNotIn("nightly", re.search(r"pull_request:\n    branches: \[(.*)\]", WORKFLOW).group(1))
-        for event, base, labels, tier in (("pull_request", "master", [], "full"),
-                                          ("pull_request", "master", ["full-ci"], "full"),
-                                          ("push", "", [], "full"), ("schedule", "", [], "daily")):
-            expression = (tiers.replace("github.event_name", repr(event))
+        for event, base, labels, tier, larger in (("pull_request", "master", [], "full", ""),
+                                                  ("pull_request", "master", ["full-ci"], "full", ""),
+                                                  ("push", "", [], "full", ""),
+                                                  ("workflow_dispatch", "", [], "full", "false"),
+                                                  ("workflow_dispatch", "", [], "larger-text", "true")):
+            expression = (tiers.replace("github.event.inputs.larger_text", repr(larger))
+                          .replace("github.event_name", repr(event))
                           .replace("github.event.pull_request.base.ref", repr(base))
                           .replace("contains(github.event.pull_request.labels.*.name, 'full-ci')", repr("full-ci" in labels)))
             actual = eval(expression.replace("&&", " and ").replace("||", " or ").replace("!", " not "), {"__builtins__": {}})
@@ -229,7 +232,7 @@ class SwiftRunTests(unittest.TestCase):
         self.assertIn("FAILED (again on retry): `Other.Suite/c()`", result.stdout)
         self.assertIn("FLAKY (passed on retry): `Other (crashed)`", result.stdout)
 
-    def test_a_flake_the_lanes_record_already_holds_fails_the_run_and_only_a_scheduled_run_adds_to_it(self):
+    def test_a_flake_the_lanes_record_already_holds_fails_the_run_and_only_a_push_adds_to_it(self):
         with tempfile.TemporaryDirectory() as directory:
             history = Path(directory) / "flaky-history"
             history.mkdir()

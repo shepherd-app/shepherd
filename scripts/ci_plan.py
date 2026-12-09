@@ -6,12 +6,12 @@ Tiers (docs/testing.md#ci):
           launch pi, and the deterministic iOS checks.
   full    pull requests into `master`, `master` pushes, manual runs and the `full-ci` label: the fast tier plus the Swift integration suites and previews on four lanes and the
           Node tests that launch a real pi.
-  daily   the scheduled run (of `nightly`, the default branch): the full tier, with the previews' larger-text pass as well.
+  larger-text  a manual run with `larger_text`: the full tier, with the previews' larger-text pass as well.
   canary  the upstream-pi behaviour tests; only when the engine pin or its patches change.
 
-Previews render light and dark at text scale 1 in the full tier; only the daily run adds text scale 1.3.
+Previews render light and dark at text scale 1 in the full tier; only a manual `larger_text` run adds text scale 1.3.
 
-ci_plan.py changed.txt [--tier fast|full|daily | --ui-diagnostics] prints swift, tier, filters, lanes, previews
+ci_plan.py changed.txt [--tier fast|full|larger-text | --ui-diagnostics] prints swift, tier, filters, lanes, previews
 and canary.
 ci_plan.py --validate test-list.txt '<filters JSON>' checks native matches and prints a regex.
 ci_plan.py --lane test-list.txt <lane> ['<filters JSON>'] prints the lane's optional selection.
@@ -140,7 +140,7 @@ def main(argv: list[str]) -> int:
             print(pattern)
             return 0
         options, tier = argv[2:], "full"
-        if len(options) == 2 and options[0] == "--tier" and options[1] in ("fast", "full", "daily"):
+        if len(options) == 2 and options[0] == "--tier" and options[1] in ("fast", "full", "larger-text"):
             tier, options = options[1], []
         if len(argv) < 2 or options not in ([], ["--ui-diagnostics"]):
             sys.stderr.write(__doc__)
@@ -149,11 +149,11 @@ def main(argv: list[str]) -> int:
         swift = affects_swift(paths)
         # Diagnostics and the fast tier name their suites; the full tier runs the whole inventory.
         filters = UI_DIAGNOSTICS if options else [UNIT_TESTS] if tier == "fast" else []
-        # The fast tier and the diagnostics run no preview target. The daily run is the full tier plus
+        # The fast tier and the diagnostics run no preview target. The larger-text run is the full tier plus
         # the larger-text pass (SHEPHERD_PREVIEW_LARGER_TEXT), which no other run renders.
-        previews = "none" if options or tier == "fast" or not swift else "larger-text" if tier == "daily" else "light-dark"
+        previews = "none" if options or tier == "fast" or not swift else "larger-text" if tier == "larger-text" else "light-dark"
         print("swift=" + str(swift).lower())
-        print("tier=" + ("full" if tier == "daily" else tier))
+        print("tier=" + ("full" if tier == "larger-text" else tier))
         print("previews=" + previews)
         print("canary=" + str(runs_canary(paths)).lower())
         print("filters=" + json.dumps(filters if swift else [], separators=(",", ":")))

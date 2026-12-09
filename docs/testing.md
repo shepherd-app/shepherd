@@ -9,14 +9,14 @@ affected suite or test, or a target for broader coverage.
 | Tier | What runs | Where |
 | --- | --- | --- |
 | **fast** | Every `*UnitTests` target, `Tests/Release` (Python), the Node tests that do not launch pi (`Tests/Extensions/*.test.mjs`), the deterministic iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) | inside the full tier; locally with `ci_plan.py --tier fast`; minutes |
-| **slow** | The integration targets and previews, the Node tests that launch a real pi (`*.pi.test.mjs`), the context-budget report | pull requests into `master`, pushes to `master`, the daily run, a `full-ci` label |
+| **slow** | The integration targets and previews, the Node tests that launch a real pi (`*.pi.test.mjs`), the context-budget report | pull requests into `master`, pushes to `master`, manual runs, a `full-ci` label |
 | **pin canary** | pi's own upstream behaviour at the pinned version (`*.canary.test.mjs`) | only when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or by manual dispatch |
 
 | Kind | Targets | What belongs there |
 | --- | --- | --- |
 | Unit | `*UnitTests` | Pure logic: models, parsers, projections, presentation, keybindings. No `Process`, sockets, `SessionServer.start()`, `NSWindow`, git, timers, `Task.sleep` or polling. Well under 50 ms each. |
 | Integration | `ShepherdSessionsIntegrationTests`, `ShepherdAppIntegrationTests`, `DesignSurfaceKitIntegrationTests` | A real `SessionServer`, the stub pi, git, off-screen windows, web views. |
-| Previews | `ShepherdPreviewTests` | Off-screen renders of every surface, light and dark, as PNGs. Skipped unless `SHEPHERD_PREVIEW_DIR` is set. The larger-text pass (text scale 1.3) renders only with `SHEPHERD_PREVIEW_LARGER_TEXT=1` (`check.py --larger-text`, and CI's daily run). |
+| Previews | `ShepherdPreviewTests` | Off-screen renders of every surface, light and dark, as PNGs. Skipped unless `SHEPHERD_PREVIEW_DIR` is set. The larger-text pass (text scale 1.3) renders only with `SHEPHERD_PREVIEW_LARGER_TEXT=1` (`check.py --larger-text`, and a manual CI run with `larger_text`). |
 | Extensions | `Tests/Extensions/*.test.mjs` | The bundled pi extensions. The tier is in the file name: `*.test.mjs` is fast (loads the extensions in the test's own process against stand-ins, needs the pi package in `PI_PACKAGE_DIR`), `*.pi.test.mjs` is slow (launches a real pi, or the real engine, against a fake provider), `*.canary.test.mjs` is the pin canary. |
 | Release | `Tests/Release` (Python `unittest`) | `scripts/release.py`, `pi_engine.py`, `ci_plan.py`, `ci_flaky.py`, packaging checks and the doc-link guard. |
 
@@ -229,9 +229,8 @@ early with status 0 also passes. `ModelSettingsPopoverTests` is the worked examp
 
 ## CI
 
-Pull requests into `master`, pushes to `master`, the daily schedule and manual dispatch
-run CI. GitHub schedules only the default branch's workflow, so the daily run tests `nightly`, the default
-branch; `master` stays the release branch. Pull requests into `nightly` run no CI: nightly is meant to
+Pull requests into `master`, pushes to `master` and manual dispatch run CI; nothing runs on a
+schedule. `master` is the default and release branch. Pull requests into `nightly` run no CI: nightly is meant to
 change fast, so run the affected checks locally before merging. CI and Release run on GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's
 Swift lanes, on Xcode 27.2), with a
 fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
@@ -249,7 +248,8 @@ on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unl
   Swift integration suite and preview on four hosted lanes, each on its own macOS runner, and the Node tests that
   launch a real pi. The pixel-scanning suites in `ci_plan.DEEP` run here, and alone on the manual UI
   diagnostics dispatch. Previews render light and dark at text scale 1.
-- **daily** for the scheduled run: the full tier, with the previews' larger-text pass (text scale 1.3) as well.
+- **larger-text** for a manual run with `larger_text` (`gh workflow run ci.yml --ref <branch> -f larger_text=true`): the full
+  tier, with the previews' larger-text pass (text scale 1.3) as well.
 - **pin canary** when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or when a manual
   dispatch asks for it: the `*.canary.test.mjs` files against the pinned pi.
 
@@ -259,9 +259,8 @@ reports and never fails the run.
 **Flaky tests.** A failed Swift test is retried once by itself (`scripts/ci_flaky.py`, reading
 `swift test --xunit-output`). One that fails again is a failure. One that passes is listed as `FLAKY (passed on
 retry)` in the job summary and in a `flaky-<lane>` artifact. A test that flaked in this run and in an earlier
-run of the same lane (two of the last five) fails the run; the scheduled run and `master` pushes keep that
-record in the Actions cache. The daily run posts the list of flaky tests to the open "Flaky tests in the daily
-run" issue. Fix a flaky test or delete it; do not tolerate it. A lane runs `swift test` once per test module,
+run of the same lane (two of the last five) fails the run; `master` pushes keep that
+record in the Actions cache. Fix a flaky test or delete it; do not tolerate it. A lane runs `swift test` once per test module,
 because SwiftPM writes no results at all when one module's process crashes. A module that crashes is retried
 whole and reported as `<Module> (crashed)`; its crash report is in the lane's log artifact.
 
