@@ -58,18 +58,18 @@ struct SidebarAutomationsControlTests {
         #expect(vm.selectedAgentID == run.agent.id)
 
         // The header folds the group: its count stays, its row goes.
-        let collapse = try window.press("Automations, 1, expanded")
+        let collapse = try window.press("Loops, 1, expanded")
         #expect(ControlPress.undersized([collapse], minimum: .desktop).isEmpty)
         #expect(vm.collapsedActivitySections.contains(.automations))
         try await eventuallyOnMain("the folded automation row to leave the accessibility tree") {
             !window.controls().contains { $0.label?.hasPrefix("nightly-deps") == true }
-                && window.controls().contains { $0.label == "Automations, 1, collapsed" }
+                && window.controls().contains { $0.label == "Loops, 1, collapsed" }
         }
-        let expand = try window.press("Automations, 1, collapsed")
+        let expand = try window.press("Loops, 1, collapsed")
         #expect(ControlPress.undersized([expand], minimum: .desktop).isEmpty)
         #expect(!vm.collapsedActivitySections.contains(.automations))
         try await eventuallyOnMain("the expanded automation row to return to the accessibility tree") {
-            window.controls().contains { $0.label == rowLabel } && window.controls().contains { $0.label == "Automations, 1, expanded" }
+            window.controls().contains { $0.label == rowLabel } && window.controls().contains { $0.label == "Loops, 1, expanded" }
         }
     }
 }
