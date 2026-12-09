@@ -377,8 +377,8 @@ extension PreviewTests {
         }
     }
 
-    /// This Mac's automation runs in Recents: a run whose pi is still starting (it reads running,
-    /// never done), a settled run, and one asking (in Needs you, its bolt in lantern).
+    /// This Mac's loop runs in the sidebar's Loops section: a run whose pi is still starting (it reads
+    /// running, never done), a settled run, and one asking (also in Needs you).
     @Test func sidebarAutomations() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
@@ -399,6 +399,10 @@ extension PreviewTests {
         }
         try await workspace.seed(ShepherdState(spaces: [space, runs], tabs: tabs, agents: agents, automations: automations))
         let vm = workspace.vm
+        // The app reads the runs from the host's run log after it adopts the state, not with it.
+        try await eventuallyOnMain("the starting run to be read") {
+            vm.automationRun(automations[0], agent: vm.automationAgent(automations[0])) != nil
+        }
         let starting = try #require(vm.automationRun(automations[0], agent: vm.automationAgent(automations[0])))
         #expect(AutomationRow.isLive(vm.automationAgent(automations[0]), run: starting))
 
