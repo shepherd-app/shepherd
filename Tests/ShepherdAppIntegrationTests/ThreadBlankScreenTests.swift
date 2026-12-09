@@ -289,9 +289,11 @@ struct ThreadBlankScreenTests {
     // MARK: Sequences
 
     /// A thread of a long history in a window of `size`, open and drawing its tail, for `body`.
-    static func withRig(size: CGSize, messages: [NativeThreadMessage]? = nil, _ body: (Rig) async throws -> Void) async throws {
-        // A card or turn fading in (`shArrival`) draws less than it will for a few frames: an entrance, not a blank.
-        SHRenderProbe.entrancesOff = true
+    /// `entrances` keeps the views' entrances on; off, a card or turn fading in (`shArrival`), which draws less than it will for a
+    /// few frames, is not taken for a blank.
+    static func withRig(size: CGSize, messages: [NativeThreadMessage]? = nil, entrances: Bool = false,
+                        _ body: (Rig) async throws -> Void) async throws {
+        SHRenderProbe.entrancesOff = !entrances
         defer { SHRenderProbe.entrancesOff = false }
         let rig = Rig(turns: 40, size: size, messages: messages)
         defer { rig.close() }

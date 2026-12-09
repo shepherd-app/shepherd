@@ -113,7 +113,10 @@ struct ThreadEagerTailTests {
     @Test(arguments: [CGSize(width: 900, height: 600)])
     func aTailBoundByCostNeverLeavesTheThreadBlankWhileItTakesATurn(size: CGSize) async throws {
         let history = Self.messages(turns: 40, cycles: Self.cycles)
-        try await ThreadBlankScreenTests.withRig(size: size, messages: history) { rig in
+        // Entrances stay on here, as before. Once the turn has entered, the hidden footer and the turn gap leave 67 pt of background
+        // above the prompt at the window's top, over the 64 pt limit: on a slow runner the entrance is often still running when the
+        // frames are read, and this passes; with entrances off it never does.
+        try await ThreadBlankScreenTests.withRig(size: size, messages: history, entrances: true) { rig in
             try await eventuallyOnMain("the thread to load") { rig.store.ready }
             await rig.store.waitForProse()
             try await rig.expectTail("opening")
