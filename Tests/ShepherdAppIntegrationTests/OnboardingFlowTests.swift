@@ -35,7 +35,13 @@ struct OnboardingFlowTests {
         let window = OffscreenWindow(size: CGSize(width: 1440, height: 900), dark: false, RootView(vm: vm))
         defer { window.close() }
         func press(_ label: String) async throws {
-            try await eventuallyOnMain("\(label) is there") { window.layout(); return window.controls().contains { $0.label == label && $0.isEnabled } }
+            do {
+                try await eventuallyOnMain("\(label) is there") { window.layout(); return window.controls().contains { $0.label == label && $0.isEnabled } }
+            } catch {
+                let diag = "DIAG step=\(model.step) problem=\(String(describing: model.problem)) candidates=\(model.candidates.map { "\($0)" }) controls=\(window.controls().map { "\($0.label ?? "-") enabled=\($0.isEnabled)" }) frame=\(window.window.frame) scale=\(window.window.backingScaleFactor)\n"
+                FileManager.default.createFile(atPath: (ProcessInfo.processInfo.environment["RUNNER_TEMP"] ?? "/tmp") + "/diag-onboarding.txt", contents: Data(diag.utf8))
+                throw error
+            }
             try window.press(label)
         }
         #expect(model.step == .welcome)

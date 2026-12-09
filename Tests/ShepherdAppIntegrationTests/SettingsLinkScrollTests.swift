@@ -29,10 +29,16 @@ struct SettingsLinkScrollTests {
 
         try window.press("Add a provider")
 
+        do {
         try await eventuallyOnMain("Tools scrolls to Extensions") {
             ListPerf.settle(window)
             let offset = scrollViews(window.host).map(\.contentView.bounds.origin.y).max() ?? 0
             return vm.settingsSection == .tools && vm.settingsScrollTarget == nil && offset > 0
+        }
+        } catch {
+            let diag = "DIAG section=\(vm.settingsSection) target=\(String(describing: vm.settingsScrollTarget)) scrolls=\(scrollViews(window.host).map { "\($0.contentView.bounds) doc=\(String(describing: $0.documentView?.frame))" }) frame=\(window.window.frame) scale=\(window.window.backingScaleFactor)\n"
+            FileManager.default.createFile(atPath: (ProcessInfo.processInfo.environment["RUNNER_TEMP"] ?? "/tmp") + "/diag-settings.txt", contents: Data(diag.utf8))
+            throw error
         }
     }
 

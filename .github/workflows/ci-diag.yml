@@ -1,0 +1,22 @@
+name: CI diagnostics (temporary)
+on:
+  pull_request:
+    paths: ['.github/workflows/ci-diag.yml']
+jobs:
+  diag:
+    runs-on: xcode-27
+    timeout-minutes: 75
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/swift-build
+        with:
+          save-cache: 'false'
+      - run: defaults write com.apple.universalaccess reduceMotion -bool false
+      - run: |
+          python3 scripts/pi_engine.py stage
+          echo "$PWD/.build/pi-engine/Helpers" >> "$GITHUB_PATH"
+      - run: |
+          CI=true swift test --no-parallel --skip-build $SWIFTPM_FLAGS --filter 'OnboardingFlowTests|SettingsLinkScrollTests|ListPerformanceTests/aRunPoll' 2>&1 | grep -E "✘|✔ Test run|Test run" | head -40 || true
+          cat "$RUNNER_TEMP"/diag-*.txt || true
