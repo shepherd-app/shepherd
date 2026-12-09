@@ -442,6 +442,44 @@ target.write_text('<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespac
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("nightly-1", self.git("--git-dir", str(self.remote), "tag", "--list"))
 
+    def test_a_refused_nightly_tag_stands_down_only_when_nightly_moved_on(self):
+        directory = self.root / "package"
+        directory.mkdir()
+        (directory / "Shepherd-Nightly.dmg").write_bytes(b"fixture archive")
+        (directory / "shepherd-appcast.json").write_text(json.dumps({"version": 1, "tag": "nightly-1", "eligible": True}))
+        # GitHub refuses the workflow token a tag on a commit whose workflow files no branch still holds.
+        hook = self.remote / "hooks/pre-receive"
+        hook.write_text("#!/bin/sh\ngrep -q refs/tags/ && { echo 'refusing to allow a GitHub App to create or update workflow' >&2; exit 1; }\nexit 0\n")
+        hook.chmod(0o700)
+        checkout = self.root / "checkout"
+        self.git("clone", str(self.remote), str(checkout))
+        for config in (("user.email", "fixture@example.invalid"), ("user.name", "fixture")):
+            self.git("config", *config, cwd=checkout)
+        self.git("commit", "--allow-empty", "-m", "built", cwd=checkout)
+        built = self.git("rev-parse", "HEAD", cwd=checkout).strip()
+        self.git("push", "origin", "HEAD:refs/heads/nightly", cwd=checkout)
+        env = {**self.env, "TAG": "nightly-1", "TITLE": "Fixture", "NOTES": "fixture", "PRERELEASE": "true",
+               "CHANNEL": "nightly", "DMG": "Shepherd-Nightly.dmg", "DSYMS": "absent.zip",
+               "PACKAGE_DIR": str(directory), "SOURCE_SHA": built}
+
+        def run():
+            self.state.write_text("[]")
+            return subprocess.run(["bash", "-c", shell_step("Publish release")], cwd=checkout, env=env,
+                                  capture_output=True, text=True, timeout=10)
+
+        # Refused while this run's commit is still nightly's tip: a real failure.
+        result = run()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(self.log.exists(), "a refused tag never creates a release")
+        # A newer push to nightly superseded the build: stand down, leaving it to the newer run.
+        self.git("commit", "--allow-empty", "-m", "newer", cwd=checkout)
+        self.git("push", "origin", "HEAD:refs/heads/nightly", cwd=checkout)
+        self.git("reset", "--hard", built, cwd=checkout)
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("::notice::nightly moved on", result.stdout)
+        self.assertFalse(self.log.exists(), "a superseded run creates no release")
+
     def test_a_missing_required_archive_never_publishes_a_release(self):
         self.state.write_text("[]")
         (self.root / "shepherd-appcast.json").write_text(json.dumps(
