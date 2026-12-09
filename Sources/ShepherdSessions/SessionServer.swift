@@ -897,6 +897,8 @@ public final class SessionServer: @unchecked Sendable {
     var logicalProjectCreates: Set<ProjectID> = []
     var logicalProjectEpoch: UInt64 = 0
     var projectsEnabled = false
+    /// Settings ▸ Experiments ▸ Thread groups: `agent_group` is refused while it is off (`setThreadGroupsEnabled`).
+    var threadGroupsEnabled = false
     var projectsGeneration: UInt64 = 0
     var projectReadAuthority: [ProjectID: UUID] = [:]
     // Current visible executor routes only. Removal/replacement rotates that Space's grant, not its peers'.
@@ -1398,6 +1400,7 @@ public final class SessionServer: @unchecked Sendable {
                 && (designsServed && designs || !RemoteProtocol.designCapabilities.contains($0))
                 && (tunnelsServed || ($0 != RemoteProtocol.browserTunnelCapability && $0 != RemoteProtocol.browserDriveCapability))
                 && (!RemoteProtocol.fleetServiceCapabilities.contains($0) || fleet != nil)
+                && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
         }
     }
 
@@ -2335,6 +2338,19 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Settings ▸ Experiments ▸ Goals applies to live controllers without restarting pi.
+    /// Settings ▸ Experiments ▸ Thread groups, from the app: `threadGroups.v1` is offered while it is on, and connected clients are told as it
+    /// switches; off, `agent_group` is refused. The threads keep their groups either way.
+    public func setThreadGroupsEnabled(_ enabled: Bool) {
+        queue.async {
+            guard self.threadGroupsEnabled != enabled else { return }
+            self.threadGroupsEnabled = enabled
+            for client in self.clients.values where client.isRemote && client.authenticated && client.knowsDesigns {
+                guard let payload = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: self.offeredCapabilities(to: client))) else { continue }
+                self.enqueuePayload(payload, to: client)
+            }
+        }
+    }
+
     public func setGoalsEnabled(_ enabled: Bool) {
         queue.async {
             guard self.goalsEnabled != enabled else { return }
@@ -6347,7 +6363,7 @@ public final class SessionServer: @unchecked Sendable {
         }
         if assignedWorker {
             switch message {
-            case .spawnAgent, .moveAgent, .renameAgent, .sendToAgent, .coordinateAgent, .createAutomation, .updateAutomation, .startAutomation,
+            case .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .sendToAgent, .coordinateAgent, .createAutomation, .updateAutomation, .startAutomation,
                  .createLoop, .updateLoop, .loopPick, .loopSignal,
                  .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename:
                 if let id = message.replyID { reply(.error(id: id, code: "project_scope", message: "Peer threads, automations and Fleet are unavailable in Projects; report extra work to the coordinator, which assigns Project threads."), to: client) }
@@ -6631,6 +6647,42 @@ public final class SessionServer: @unchecked Sendable {
                 switch result {
                 case .success(let names): self.reply(.agentRenamed(id: id, oldName: names.oldName, newName: names.newName), to: client)
                 case .failure(let error): self.reply(.error(id: id, code: error.code, message: error.description), to: client)
+                }
+            }
+        case .groupAgents(let id, let agentID, let targetAgentIDs, let name):
+            guard threadGroupsEnabled else {
+                reply(.error(id: id, code: "unsupported", message: "Thread groups is off. Turn it on in Settings ▸ Experiments."), to: client)
+                return
+            }
+            guard !Self.unattendedAgentIDs(in: store.state).contains(agentID) else {
+                reply(.error(id: id, code: "not_a_thread", message: "Automation runs cannot group threads."), to: client)
+                return
+            }
+            let targets = targetAgentIDs.isEmpty ? [agentID] : targetAgentIDs
+            let state = store.state
+            guard targets.allSatisfy({ target in state.agents.contains { $0.id == target && state.isSidebarThread($0) } }) else {
+                reply(.error(id: id, code: "no_such_agent", message: "Group only this Mac's threads, by their ids from agent_list."), to: client)
+                return
+            }
+            guard targets.allSatisfy({ !refusesDesignPeer(id: id, sender: agentID, target: $0, client: client) }),
+                  targets == [agentID] || agentActionAllowed(senderID: agentID, requestID: id, client: client, problem: nil) else { return }
+            var group: ThreadGroup?
+            if let name = name?.trimmingCharacters(in: .whitespacesAndNewlines) {
+                guard !name.isEmpty else {
+                    reply(.error(id: id, code: "invalid_name", message: "A group needs a name."), to: client)
+                    return
+                }
+                // The group a thread here already has by that name, so an agent adds to it rather than making a second one.
+                group = state.agents.lazy.compactMap(\.group).first { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                    ?? ThreadGroup(name: String(name.prefix(80)))
+            }
+            scheduleStateMutation({ [group] state in
+                for index in state.agents.indices where targets.contains(state.agents[index].id) { state.agents[index].group = group }
+            }) { [weak self, weak client] result in
+                guard let self, let client else { return }
+                switch result {
+                case .success: self.reply(.ok(id: id), to: client)
+                case .failure(let error): self.reply(.error(id: id, code: "group_failed", message: String(describing: error)), to: client)
                 }
             }
         case .moveAgent(let id, let agentID, let targetAgentID, let spaceID):
@@ -9068,6 +9120,22 @@ public final class SessionServer: @unchecked Sendable {
                 throw SessionServerError.noSuchAgent(agentID)
             }
             state.agents[index].pushMuted = muted
+        }
+    }
+
+    /// Puts the thread in a group, or takes it out with nil (`RemoteAgentAction.setGroup`, `agent_group`). The name is trimmed; a blank
+    /// one is refused. Kept whether or not Thread groups is on, so turning it off and on again loses nothing.
+    public func setThreadGroup(_ agentID: AgentID, _ group: ThreadGroup?) async throws {
+        var group = group
+        if let name = group?.name.trimmingCharacters(in: .whitespacesAndNewlines) {
+            guard !name.isEmpty, !(group?.id.isEmpty ?? true) else { throw SessionServerError.conflict("A group needs a name.") }
+            group?.name = String(name.prefix(80))
+        }
+        try await mutateStateOffQueue { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else {
+                throw SessionServerError.noSuchAgent(agentID)
+            }
+            state.agents[index].group = group
         }
     }
 

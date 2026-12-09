@@ -94,6 +94,11 @@ extension ShepherdViewModel {
         guard sidebarStyle == .activity, let selected = selectedSidebarRow,
               let section = sidebarLists.sections.first(where: { $0.rows.contains { $0.id == selected } })?.section else { return }
         collapsedActivitySections.remove(section)
+        // Selecting a thread listed only under its group opens the group.
+        if section == .groups || section == .pinned,
+           let group = (sidebarLists.groups + sidebarLists.pinnedGroups).first(where: { $0.rows.contains { $0.id == selected } }) {
+            collapsedProjects.remove(group.foldKey)
+        }
         // Selecting a run opens its group.
         if let automation = sidebarLists.automations.first(where: { $0.id == selected })?.foldedUnder {
             let key = SidebarLists.runGroupKey(automation)

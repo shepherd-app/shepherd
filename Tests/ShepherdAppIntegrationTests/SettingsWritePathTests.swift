@@ -398,6 +398,7 @@ struct SettingsWritePathTests {
             flip(K.projectsEnabled, \.projectsEnabled),
             flip(K.designToolEnabled, \.designToolEnabled),
             flip(K.computerUseEnabled, \.computerUseEnabled),
+            flip(K.threadGroupsEnabled, \.threadGroupsEnabled),
             flip(K.screenCaptureEnabled, \.screenCaptureEnabled),
             next(K.captureSendTo, \.captureSendTo),
             next(K.captureKeepVideo, \.captureKeepVideo),
@@ -430,7 +431,7 @@ struct SettingsWritePathTests {
                  .commitRemainingWork, .generatePRDescriptions, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod, .closeOnMerge,
                  .bundledExtension, .updatePiDaily, .updateExtensionsDaily, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap,
                  .fleetUncommitted, .fleetSnapshotExcludes, .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf,
-                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .loopsEnabled, .subagentDefaults,
+                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .threadGroupsEnabled, .loopsEnabled, .subagentDefaults,
                  .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand: break
             }
         }
@@ -474,6 +475,7 @@ struct SettingsWritePathTests {
             ("threadsStartThreads", .threadsStartThreads(true)),
             ("subThreadPlace", .subThreadPlace(.worktree)),
             ("computerUseEnabled", .computerUseEnabled(true)),
+            ("threadGroupsEnabled", .threadGroupsEnabled(true)),
             ("subagentDefaults", .subagentDefaults(.init(concurrency: 8, model: "acme/child", thinking: .high, context: .fork))),
             ("subagentDefaults.aboveRange", .subagentDefaults(.init(concurrency: 99))),
             ("worktreeDeleteAction", .worktreeDeleteAction(.keepWorktree)),

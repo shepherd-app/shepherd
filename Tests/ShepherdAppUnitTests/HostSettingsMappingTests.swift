@@ -115,8 +115,8 @@ struct HostSettingsMappingTests {
                  .queueDelivery, .goalsEnabled, .projectsEnabled, .worktreeBase, .fetchBeforeCreating, .generatePRDescriptions, .closeOnMerge,
                  .bundledExtension, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap, .fleetUncommitted, .fleetSnapshotExcludes,
                  .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf, .designToolEnabled, .threadsStartThreads, .subThreadPlace,
-                 .computerUseEnabled, .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig,
-                 .slashCommand: false
+                 .computerUseEnabled, .threadGroupsEnabled, .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu,
+                 .mcpProjectConfig, .slashCommand: false
             }
         }
         let host = UUID()
@@ -129,7 +129,8 @@ struct HostSettingsMappingTests {
             .updatePiDaily(true), .updateExtensionsDaily(true), .fleetWeight(hostID: host, weight: .prefer), .fleetThreadsCanSend(true),
             .fleetThreadCap(5), .fleetUncommitted(.leaveBehind), .fleetSnapshotExcludes(spaceID: "acme-web", excludes: FleetSnapshotExcludes(excluded: ["dist"])),
             .fleetCheckIgnore(hostID: host, ids: ["check-a"]), .fleetAutoDispatch(true), .fleetBatteryCountsHalf(false),
-            .designToolEnabled(true), .threadsStartThreads(true), .subThreadPlace(.worktree), .computerUseEnabled(true), .loopsEnabled(true),
+            .designToolEnabled(true), .threadsStartThreads(true), .subThreadPlace(.worktree), .computerUseEnabled(true), .threadGroupsEnabled(true),
+            .loopsEnabled(true),
             .subagentDefaults(.init(concurrency: 8, model: "acme/child", thinking: .high, context: .fork)),
             .worktreeDeleteAction(.keepWorktree), .skillsInSlashMenu(false), .mcpProjectConfig(true), .slashCommand(name: "fix-tests", on: false),
         ]
@@ -216,26 +217,31 @@ struct HostSettingsMappingTests {
         let store = HostSettingsStore(file: try makeScratchDirectory("hps").appendingPathComponent("host-preferences.json"))
         app.adoptHostPreferences(store)
         let before = HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil)
-        #expect(!before.goalsEnabled && !before.projectsEnabled && !before.designToolEnabled && !before.computerUseEnabled)
+        #expect(!before.goalsEnabled && !before.projectsEnabled && !before.designToolEnabled && !before.computerUseEnabled
+                && !before.threadGroupsEnabled)
         #expect(before.loopsEnabled, "Loops are on everywhere: a client of the experiment's releases reads this to show them")
         store.update {
             $0.experiments.goals = true
             $0.experiments.projects = true
             $0.experiments.designTool = true
             $0.experiments.computerUse = true
+            $0.experiments.threadGroups = true
         }
-        #expect(!app.goalsEnabled && !app.projectsEnabled && !app.designToolEnabled && !app.computerUseEnabled,
+        #expect(!app.goalsEnabled && !app.projectsEnabled && !app.designToolEnabled && !app.computerUseEnabled
+                && !app.threadGroupsEnabled,
                 "AppSettings still holds its own values")
         let reply = HostSettingsMapping.settings(from: app, shepherdVersion: nil, piVersion: nil)
         #expect(reply.goalsEnabled)
         #expect(reply.projectsEnabled)
         #expect(reply.designToolEnabled)
         #expect(reply.computerUseEnabled)
+        #expect(reply.threadGroupsEnabled)
         var expected = before
         expected.goalsEnabled = true
         expected.projectsEnabled = true
         expected.designToolEnabled = true
         expected.computerUseEnabled = true
+        expected.threadGroupsEnabled = true
         #expect(reply == expected, "no other field moved")
     }
 
@@ -302,6 +308,8 @@ struct HostSettingsMappingTests {
         #expect(app.designToolEnabled)
         HostSettingsMapping.apply(.computerUseEnabled(true), to: app)
         #expect(app.computerUseEnabled && app.agentLaunch.computerUse)
+        HostSettingsMapping.apply(.threadGroupsEnabled(true), to: app)
+        #expect(app.threadGroupsEnabled)
         HostSettingsMapping.apply(.subagentDefaults(HostSettings.SubagentDefaults(concurrency: 40, model: " openai/gpt-5 ", thinking: .low, context: .fork)), to: app)
         #expect(app.childConcurrency == 16 && app.childModel == "openai/gpt-5" && app.childThinking == "low" && app.childContext == "fork")
         HostSettingsMapping.apply(.subagentDefaults(HostSettings.SubagentDefaults()), to: app)

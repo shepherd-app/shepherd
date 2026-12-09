@@ -44,6 +44,9 @@ struct HostedSettingsTests {
         #expect(client.capabilities.contains(RemoteProtocol.computerUseExperimentCapability))
         let computerUse = try await client.hostSettings(.change(.computerUseEnabled(true)))
         #expect(computerUse.computerUseEnabled && settings.computerUseEnabled)
+        #expect(client.capabilities.contains(RemoteProtocol.threadGroupsExperimentCapability))
+        let threadGroups = try await client.hostSettings(.change(.threadGroupsEnabled(true)))
+        #expect(threadGroups.threadGroupsEnabled && settings.threadGroupsEnabled)
 
         // An iPhone reaches the same host over TCP, with a device token of its own: the local socket takes none.
         let phone = RemoteHostClient()

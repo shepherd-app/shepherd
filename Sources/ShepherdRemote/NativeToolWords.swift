@@ -89,6 +89,7 @@ public enum NativeToolWords {
         "agent_wait": w({ _ in "Waiting for a thread" }, { _ in "Waited for a thread" }, { _ in "Waiting for the thread failed" }, times("Waited for threads")),
         "agent_interrupt": w({ _ in "Stopping a thread" }, { _ in "Stopped a thread" }, { _ in "Couldn’t stop the thread" }, { "Stopped \($0) threads" }),
         "agent_rename": w({ _ in "Renaming a thread" }, { s in "Renamed a thread" + (s.map { " to “\($0)”" } ?? "") }, { _ in "Couldn’t rename the thread" }, { "Renamed \($0) threads" }),
+        "agent_group": w({ _ in "Grouping threads" }, { s in "Grouped threads" + (s.map { " as “\($0)”" } ?? "") }, { _ in "Couldn’t group the threads" }, { "Grouped threads \($0) times" }),
         "agent_move": w({ _ in "Moving a thread" }, { _ in "Moved a thread" }, { _ in "Couldn’t move the thread" }, { "Moved \($0) threads" }),
         "agent_delete": w({ _ in "Deleting a thread" }, { _ in "Deleted a thread" }, { _ in "Couldn’t delete the thread" }, { "Deleted \($0) threads" }),
         // Fleet
@@ -162,6 +163,7 @@ public enum NativeToolWords {
         case "shepherd_child_message", "shepherd_child_result", "shepherd_child_resume", "shepherd_child_cancel": return string("id")
         case "agent_spawn": return string("prompt").map { String($0.prefix(60)) }
         case "agent_rename": return string("title") ?? string("name")
+        case "agent_group": return string("name")
         case "fleet_dispatch": return string("title")
         case "automation_create", "loop_create": return string("name") ?? string("title")
         case "notify": return string("title")

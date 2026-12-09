@@ -76,6 +76,60 @@ struct RenameAgentSheet: View {
     }
 }
 
+/// New Group… for a thread, or Rename Group… for a group's threads (Thread groups): each thread's host keeps the name, as the Mac's
+/// dialog does it.
+struct NameGroupSheet: View {
+    let threads: [AgentRef]
+    let group: ThreadGroup?
+    @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
+    @State private var name = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        let next = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        Form {
+            Section {
+                TextField("Name", text: $name)
+                    .font(.sh(.ui))
+                    .focused($focused)
+                    .submitLabel(.done)
+                    .onSubmit { save(next) }
+                    .accessibilityLabel("Group name")
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Color.sh.bgWindow)
+        .navigationTitle(group == nil ? "New Group" : "Rename Group")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Cancel") { navigator.dismissPresented() }
+            }
+            ToolbarItem(placement: .confirmationAction) {
+                Button(group == nil ? "Create" : "Save") { save(next) }.disabled(next.isEmpty)
+            }
+        }
+        .presentationDetents(navigator.layout == .pad ? [.large] : [.medium, .large])
+        .onAppear {
+            if name.isEmpty { name = group?.name ?? "" }
+            focused = true
+        }
+    }
+
+    private func save(_ next: String) {
+        guard !next.isEmpty else { return }
+        // A new group named like one already listed joins it, as the Mac's dialog and `agent_group` do.
+        let listed = hosts.hosts.flatMap { $0.state.agents.compactMap(\.group) }.first { $0.name.caseInsensitiveCompare(next) == .orderedSame }
+        let named = group.map { ThreadGroup(id: $0.id, name: next) } ?? listed ?? ThreadGroup(name: next)
+        let (threads, hosts) = (threads, hosts)
+        navigator.dismissPresented()
+        AgentActions.run(group == nil ? "Couldn’t make the group" : "Couldn’t rename the group", navigator: navigator) {
+            for ref in threads { try await AgentActions.setGroup(ref, named, hosts: hosts) }
+        }
+    }
+}
+
 /// Delete a thread's agent. A plain agent confirms and is retired on its host; its folder stays.
 /// A worktree agent follows the Mac's Delete Worktree Agent: the host describes the checkout and
 /// any work that would be lost, which must be acknowledged, and the delete runs on the host as

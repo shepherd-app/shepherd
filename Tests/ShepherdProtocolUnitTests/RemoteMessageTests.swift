@@ -406,7 +406,7 @@ enum RemoteSamples {
         defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", visionModel: "google/gemini-flash", compactAtPercent: 80,
         queueDelivery: .oneAtATime, goalCrossProviderEvaluation: true, goalsEnabled: true, projectsEnabled: true,
         worktreeBase: .head, fetchBeforeCreating: false, mergePRAutomatically: true, mergeMethod: .rebase, closeOnMerge: true,
-        backgroundService: true, designToolEnabled: true, computerUseEnabled: true, loopsEnabled: true,
+        backgroundService: true, designToolEnabled: true, computerUseEnabled: true, threadGroupsEnabled: true, loopsEnabled: true,
         subagentDefaults: HostSettings.SubagentDefaults(concurrency: 6, model: "openai/gpt-5-mini", thinking: .low, context: .fork),
         worktreeDeleteAction: .removeWorktree, skillsInSlashMenu: false, mcpProjectConfig: true,
         slashCommands: [NativeCommand(name: "review", description: "Review a diff", source: "extension")], hiddenSlashCommands: ["review"],
@@ -456,6 +456,7 @@ enum RemoteSamples {
         .bundledExtension(id: "review", on: true), .updatePiDaily(false), .updateExtensionsDaily(true),
         .designToolEnabled(true),
         .computerUseEnabled(true),
+        .threadGroupsEnabled(true),
         .loopsEnabled(true),
         .threadsStartThreads(true), .subThreadPlace(.worktree),
         .subagentDefaults(HostSettings.SubagentDefaults(concurrency: 2, model: nil, thinking: nil, context: .fresh)),
@@ -907,6 +908,7 @@ struct RemoteRequestTests {
         .openTerminal(cwd: "/host/repo/apps/web", command: "pnpm dev"), .restartPi(newConversation: true), .restartPi(newConversation: false, model: "anthropic/claude-x"), .markSeen(upTo: 1_760_000_000_123), .mutePushes(true), .mutePushes(false), .readCheckout,
         .moveToMac(FleetMoveRequest(moveID: S.op, agentID: AgentID(rawValue: "a"), host: "Mac mini", when: .whenDone)),
         .startSideChat(question: "why retry there?"),
+        .setGroup(ThreadGroup(id: "launch", name: "Checkout launch")), .setGroup(nil),
     ]
 
     // Add nested round-trip cases here so the same messages are pinned by WireCodecTests.
@@ -1321,7 +1323,7 @@ struct RemoteReplyTests {
     @Test func hostSettingsFromAnOlderHostDecodeWithDefaults() throws {
         var object = try Wire.object(RemoteReply.hostSettings(id: 1, settings: S.hostSettings))
         var settings = try #require(object["settings"] as? [String: Any])
-        for key in ["designToolEnabled", "computerUseEnabled", "loopsEnabled", "subagentDefaults", "worktreeDeleteAction",
+        for key in ["designToolEnabled", "computerUseEnabled", "threadGroupsEnabled", "loopsEnabled", "subagentDefaults", "worktreeDeleteAction",
                     "skillsInSlashMenu", "mcpProjectConfig", "slashCommands", "hiddenSlashCommands", "closeOnMerge", "backgroundService"] {
             settings[key] = nil
         }
@@ -1332,6 +1334,7 @@ struct RemoteReplyTests {
         }
         #expect(!decoded.designToolEnabled)
         #expect(!decoded.computerUseEnabled, "an older host has no Computer use")
+        #expect(!decoded.threadGroupsEnabled, "an older host has no Thread groups")
         #expect(!decoded.loopsEnabled, "an older host has no Loops")
         #expect(decoded.subagentDefaults == HostSettings.SubagentDefaults())
         #expect(decoded.worktreeDeleteAction == .ask && decoded.skillsInSlashMenu && !decoded.mcpProjectConfig)
@@ -1675,6 +1678,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
             RemoteProtocol.computerUseExperimentCapability,
+            RemoteProtocol.threadGroupsExperimentCapability,
             RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
@@ -1688,6 +1692,8 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).
             RemoteProtocol.fleetDevicesCapability,
+            // Offered only while the host's Thread groups is on (SessionServer.setThreadGroupsEnabled).
+            RemoteProtocol.threadGroupsCapability,
             // Offered only while the host's Design tool is on (SessionServer.setDesignsServed).
             RemoteProtocol.designsCapability, RemoteProtocol.designMarkupCapability, RemoteProtocol.designDeleteCapability,
             RemoteProtocol.designAgentCapability, RemoteProtocol.designLifecycleCapability, RemoteProtocol.designSystemsCapability,
@@ -1745,6 +1751,8 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.hostExtensionsCapability == "hostExtensions.v1")
         #expect(RemoteProtocol.designToolExperimentCapability == "experiments.designTool.v1")
         #expect(RemoteProtocol.computerUseExperimentCapability == "experiments.computerUse.v1")
+        #expect(RemoteProtocol.threadGroupsExperimentCapability == "experiments.threadGroups.v1")
+        #expect(RemoteProtocol.threadGroupsCapability == "threadGroups.v1")
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")
         #expect(HostSettingChange.loopsEnabled(true).capability == RemoteProtocol.loopsExperimentCapability)

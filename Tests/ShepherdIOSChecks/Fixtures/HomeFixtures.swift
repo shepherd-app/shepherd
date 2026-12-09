@@ -13,6 +13,11 @@ extension FixtureCatalog {
         let fleet = HomeFixtureData.fleet()
         return [
             FixtureScreen(name: "home", prepare: settle),
+            // Thread groups (GroupsB): Checkout launch gathers threads of Studio and build-01, its question in Needs you too; New Group's sheet.
+            FixtureScreen(name: "sidebar-thread-groups", hosts: HomeFixtureData.grouped(), routes: [.thread(FixtureData.ref(FixtureData.preview))],
+                          prepare: settle),
+            FixtureScreen(name: "thread-groups-new", hosts: HomeFixtureData.grouped(),
+                          presented: .search(.nameGroup(threads: [FixtureData.ref(FixtureData.extensions)], group: nil)), prepare: settle),
             FixtureScreen(name: "home-fleet", hosts: fleet, prepare: { app in
                 await settle(app)
                 await HostNoticeCheck.run(app, label: "Retry MacBook Air") { app in app.hosts.host(FixtureData.laptop)?.phase == .connecting }
@@ -424,6 +429,18 @@ enum HomeFixtureData {
         if longName {
             hosts[0].state.agents[4].name = "Merge the release pull request after every required check on every platform has finished"
         }
+        return hosts
+    }
+
+    /// The fleet with Checkout launch across two Macs (Studio's question and preview, build-01's restyle) and Q3 cleanup on build-01.
+    static func grouped() -> [FixtureHostData] {
+        var hosts = fleet()
+        let launch = ThreadGroup(id: "group-launch", name: "Checkout launch"), cleanup = ThreadGroup(id: "group-cleanup", name: "Q3 cleanup")
+        for index in hosts[0].state.agents.indices where [FixtureData.dock, FixtureData.preview].contains(hosts[0].state.agents[index].id) {
+            hosts[0].state.agents[index].group = launch
+        }
+        hosts[1].state.agents[0].group = launch
+        hosts[1].state.agents[1].group = cleanup
         return hosts
     }
 

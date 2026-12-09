@@ -53,7 +53,7 @@ struct HostSettingsStoreTests {
         let read = try StoredHostPreferences.decode(Data(#"{"version":1,"worktrees":{"closeOnMerge":true}}"#.utf8))
         #expect(read.experiments == StoredHostPreferences.Experiments() && read.worktrees.closeOnMerge)
         let partial = try StoredHostPreferences.decode(Data(#"{"experiments":{"designTool":true}}"#.utf8)).experiments
-        #expect(partial.designTool && !partial.goals && !partial.projects && !partial.computerUse)
+        #expect(partial.designTool && !partial.goals && !partial.projects && !partial.computerUse && !partial.threadGroups)
     }
 
     @Test func aFileFromBeforeFleetMovedReadsItAsDefaults() throws {

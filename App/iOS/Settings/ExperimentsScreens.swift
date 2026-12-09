@@ -184,6 +184,10 @@ private struct HostExperiments: View {
                 ExperimentRow(title: "Computer use", isOn: settings.computerUseEnabled, label: "Computer use on \(host.name)",
                               text: "Lets an agent see and use apps on the host’s screen while you watch. Allow Accessibility and Screen Recording for Shepherd on the Mac.") { post(.computerUseEnabled($0)) }
             }
+            if host.serves(RemoteProtocol.threadGroupsExperimentCapability) {
+                ExperimentRow(title: "Thread groups", isOn: settings.threadGroupsEnabled, label: "Thread groups on \(host.name)",
+                              text: "Put threads in named groups, in their own sidebar section. Agents can group threads too.") { post(.threadGroupsEnabled($0)) }
+            }
         }
         SettingsFootnote("Changes apply on \(host.name) at once.")
     }

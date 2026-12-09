@@ -1339,6 +1339,7 @@ public final class RemoteHostClient: @unchecked Sendable {
             case .fleetAutoDispatch, .fleetBatteryCountsHalf: "change how Fleet picks a Mac"
             case .designToolEnabled: "toggle the Design tool experiment"
             case .computerUseEnabled: "toggle the Computer use experiment"
+            case .threadGroupsEnabled: "toggle the Thread groups experiment"
             case .threadsStartThreads, .subThreadPlace: "change what threads a thread starts"
             case .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand, .closeOnMerge: "change this setting"
             default: "change this default"

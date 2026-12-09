@@ -380,7 +380,7 @@ struct HostPreferencesWorktreesMigrationTests {
     }
 }
 
-/// C-MIGRATE for the Experiments group (Settings ▸ Experiments, the four `shepherd.experiments.*` keys), as for Agents. All
+/// C-MIGRATE for the Experiments group (Settings ▸ Experiments, the five `shepherd.experiments.*` keys), as for Agents. All
 /// four have two paths: (a) the Mac's own write followed by the host, (b) a client's `HostSettingChange`, which is also
 /// answered with the reply that must carry the value. None is synced by Fleet, so there is no path (c).
 @Suite("Host preferences migration: Experiments", .mainActorExclusive)
@@ -395,12 +395,13 @@ struct HostPreferencesExperimentsMigrationTests {
         e.projects = d.object(forKey: "shepherd.experiments.projects") as? Bool ?? false
         e.designTool = d.bool(forKey: "shepherd.experiments.designTool")
         e.computerUse = d.bool(forKey: "shepherd.experiments.computerUse")
+        e.threadGroups = d.bool(forKey: "shepherd.experiments.threadGroups")
         return e
     }
 
     /// Every setting of the group away from its default, as the previous release left its keys.
     private static func seed(_ d: UserDefaults) {
-        for key in ["goals", "projects", "designTool", "computerUse"] { d.set(true, forKey: "shepherd.experiments.\(key)") }
+        for key in ["goals", "projects", "designTool", "computerUse", "threadGroups"] { d.set(true, forKey: "shepherd.experiments.\(key)") }
     }
 
     private static func stored(_ file: URL) throws -> Experiments {
@@ -408,9 +409,9 @@ struct HostPreferencesExperimentsMigrationTests {
     }
 
     /// The reply's field for each setting, in the order of `Experiments`.
-    private static func reply(_ s: HostSettings) -> [Bool] { [s.goalsEnabled, s.projectsEnabled, s.designToolEnabled, s.computerUseEnabled] }
+    private static func reply(_ s: HostSettings) -> [Bool] { [s.goalsEnabled, s.projectsEnabled, s.designToolEnabled, s.computerUseEnabled, s.threadGroupsEnabled] }
 
-    private static func fields(_ e: Experiments) -> [Bool] { [e.goals, e.projects, e.designTool, e.computerUse] }
+    private static func fields(_ e: Experiments) -> [Bool] { [e.goals, e.projects, e.designTool, e.computerUse, e.threadGroups] }
 
     private struct Step {
         let label: String
@@ -426,7 +427,7 @@ struct HostPreferencesExperimentsMigrationTests {
 
         // Upgrade with old keys: the host's copy starts as the keys hold it.
         var expected = Self.previousRelease(harness.defaults)
-        #expect(Self.fields(expected) == [true, true, true, true])
+        #expect(Self.fields(expected) == [true, true, true, true, true])
         #expect(try Self.stored(file) == expected)
 
         func check(_ label: String) throws {
@@ -441,6 +442,7 @@ struct HostPreferencesExperimentsMigrationTests {
             Step(label: "projects") { app.projectsEnabled = false; $0.projects = false },
             Step(label: "designTool") { app.designToolEnabled = false; $0.designTool = false },
             Step(label: "computerUse") { app.computerUseEnabled = false; $0.computerUse = false },
+            Step(label: "threadGroups") { app.threadGroupsEnabled = false; $0.threadGroups = false },
         ]
         for step in direct {
             let before = expected
@@ -459,6 +461,7 @@ struct HostPreferencesExperimentsMigrationTests {
             (.projectsEnabled(true), Step(label: "projects") { $0.projects = true }),
             (.designToolEnabled(true), Step(label: "designTool") { $0.designTool = true }),
             (.computerUseEnabled(true), Step(label: "computerUse") { $0.computerUse = true }),
+            (.threadGroupsEnabled(true), Step(label: "threadGroups") { $0.threadGroups = true }),
             (.goalsEnabled(false), Step(label: "goals off") { $0.goals = false }),
         ]
         for (change, step) in wire {
@@ -491,7 +494,7 @@ struct HostPreferencesExperimentsMigrationTests {
         let second = AppSettings(store: defaults)
         second.adoptHostPreferences(HostSettingsStore(file: file))
         var expected = Self.previousRelease(defaults)
-        #expect(Self.fields(expected) == [true, false, false, true])
+        #expect(Self.fields(expected) == [true, false, false, true, true])
         #expect(try Self.stored(file) == expected, "the old release's edits are what the host stores now")
 
         second.computerUseEnabled = false

@@ -17,7 +17,7 @@ struct ExtensionMessageTests {
         switch message {
         case .setAgentStatus, .setAgentName, .setAgentSession, .setAgentChildren, .notify, .helloAgent, .responseTiming, .nativeQueueBoundary, .parkForUpdate,
              .helloChildren, .stopBashProcesses, .childScope, .childCommandResult, .prepareProjectConfiguration, .listPanes, .openPane, .closePane, .focusPane,
-             .sendPaneInput, .readPane, .requestReview, .app, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .peerMessageReceived,
+             .sendPaneInput, .readPane, .requestReview, .app, .listAgents, .sendToAgent, .spawnAgent, .moveAgent, .renameAgent, .groupAgents, .peerMessageReceived,
              .coordinateAgent, .agentResponse, .cancelAgentRequest, .createAutomation, .listAutomations,
              .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation, .suggestInstruction,
              .loopList, .loopRead, .loopSignal, .createLoop, .updateLoop, .loopPick, .loopSuggest, .loopOptions, .loopReflect, .loopMetric, .loopNote,
@@ -30,7 +30,7 @@ struct ExtensionMessageTests {
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 89
+    static let caseCount = 90
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
@@ -90,6 +90,8 @@ struct ExtensionMessageTests {
         .moveAgent(id: 118, agentID: agent, targetAgentID: AgentID(rawValue: "a2"), spaceID: SpaceID(rawValue: "s2")),
         .renameAgent(id: 119, agentID: agent, targetAgentID: AgentID(rawValue: "a2"), name: "Peer title"),
         .renameAgent(id: 120, agentID: agent, targetAgentID: nil, name: "Own title"),
+        .groupAgents(id: 121, agentID: agent, targetAgentIDs: [AgentID(rawValue: "a2")], name: "Checkout launch"),
+        .groupAgents(id: 122, agentID: agent, targetAgentIDs: [], name: nil),
         .fleetListHosts(id: 130, agentID: agent),
         .fleetDispatch(id: 131, agentID: agent, dispatchID: nil, task: "Fix the flaky test.", title: nil, host: nil, model: nil, thinking: nil),
         .fleetDispatch(id: 132, agentID: agent, dispatchID: "toolu_01", task: "Fix the flaky test.", title: "Flaky test", host: "Mac mini", model: "claude-fable-5-1", thinking: "low"),

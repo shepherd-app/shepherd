@@ -98,6 +98,7 @@ extension ShepherdViewModel {
             hosts: presentedSidebarHosts, designs: designToolEnabled, missingSpaces: missingSpaces, pullRequests: sidebarPullRequests,
             fleet: sidebarFleet)
         source.loopCycles = loopRecords.compactMapValues(\.latest)
+        source.threadGroups = settings.threadGroupsEnabled
         return source
     }
 

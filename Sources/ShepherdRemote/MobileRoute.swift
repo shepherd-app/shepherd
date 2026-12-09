@@ -287,6 +287,8 @@ public enum SearchRoute: Hashable, Codable, Sendable {
     case moveToMac(AgentRef)
     /// Delete, or Delete Worktree Agent for a worktree agent.
     case delete(AgentRef)
+    /// New Group… (`group` nil) for `threads`, or Rename Group… for the group's threads (Thread groups).
+    case nameGroup(threads: [AgentRef], group: ThreadGroup?)
     /// An action from a menu or the palette failed.
     case problem(title: String, message: String)
 }

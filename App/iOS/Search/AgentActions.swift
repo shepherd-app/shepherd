@@ -75,6 +75,11 @@ enum AgentActions {
         try await perform(ref, .mutePushes(muted), hosts: hosts)
     }
 
+    /// Add to Group, Remove from Group (nil): the thread's host keeps its group, so every device lists the thread under it.
+    static func setGroup(_ ref: AgentRef, _ group: ThreadGroup?, hosts: MobileHosts) async throws {
+        try await perform(ref, .setGroup(group), hosts: hosts)
+    }
+
     /// Move to Mac: the thread's host stops the turn (now, or when it ends), sends the conversation and the worktree and starts it on `host`.
     static func moveToMac(_ ref: AgentRef, _ request: FleetMoveRequest, hosts: MobileHosts) async throws {
         try await perform(ref, .moveToMac(request), hosts: hosts)

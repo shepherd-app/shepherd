@@ -169,10 +169,12 @@ private struct SidebarItemView: View, Equatable {
                 .padding(.horizontal, SH.Space.s)
             case .automation(let automation, let expanded):
                 SidebarAutomationRow(vm: vm, automation: automation, expanded: expanded)
+            case .group(let group, let open):
+                SidebarGroupRow(vm: vm, group: group, open: open)
             case .row(let row):
                 // A run under its automation's row sits a level in (`nested`), as in the space tree.
                 SHSidebarRow(row.title, leading: row.leading, selected: row.selected, dimmed: row.offline,
-                             accessory: accessory(row), hasGoal: row.hasGoal, nested: row.foldedUnder != nil,
+                             accessory: accessory(row), hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember,
                              badge: row.pullRequest, elbow: row.fleetNested, subtitle: row.subtitle,
                              fold: row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { vm.toggleRunGroup(fold.key) } },
                              unseen: row.section == .done)
@@ -198,6 +200,48 @@ struct SentFoldAction: ViewModifier {
             content.accessibilityAction(named: fold.open ? "Hide threads it started" : "Show threads it started") { vm.toggleRunGroup(fold.key) }
         } else {
             content
+        }
+    }
+}
+
+/// A thread group's row in Groups or Pinned: a tap or its chevron shows or hides its threads; its menu renames or ungroups it.
+struct SidebarGroupRow: View {
+    var vm: ShepherdViewModel
+    let group: SidebarThreadGroup
+    let open: Bool
+
+    var body: some View {
+        let toggle = { vm.toggleRunGroup(group.foldKey) }
+        SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil, attention: group.asking > 0,
+                               expanded: open, symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
+            .equatable()
+            .sidebarTapRow(action: toggle)
+            .accessibilityLabel("\(group.name), group, \(group.rows.count) thread\(group.rows.count == 1 ? "" : "s")" + (group.asking > 0 ? ", \(group.word)" : ""))
+            .accessibilityValue(open ? "threads shown" : "threads hidden")
+            .contextMenu {
+                Button("Rename Group…") { vm.threadGroupNameTarget = .rename(group.group, threads: group.rows.map(\.id)) }
+                Button("Ungroup") { vm.ungroupThreads(group) }
+            }
+    }
+}
+
+/// Add to Group ▸ and Remove from Group, on a thread the Activity lists can pin, while Thread groups is on.
+struct ThreadGroupMenuItems: View {
+    var vm: ShepherdViewModel
+    let row: SidebarListRow
+
+    var body: some View {
+        if vm.settings.threadGroupsEnabled, row.pinnable {
+            Menu("Add to Group") {
+                ForEach(vm.threadGroups.filter { $0.id != row.group?.id }, id: \.id) { group in
+                    Button(group.name, systemImage: SHGlyph.threadGroup.symbolName) { vm.setThreadGroup(row.id, group) }
+                }
+                Divider()
+                Button("New Group…", systemImage: "plus") { vm.threadGroupNameTarget = .new(row.id) }
+            }
+            if row.group != nil {
+                Button("Remove from Group") { vm.setThreadGroup(row.id, nil) }
+            }
         }
     }
 }
@@ -254,7 +298,8 @@ private extension SidebarItemView {
     /// A working thread shows nothing after its title (its section says it works), but for the
     /// ⌘-digit while ⌘ is held. Reading nothing live, its row never redraws as the agent works.
     func accessory(_ row: SidebarListRow) -> SHSidebarRow.Accessory {
-        if row.section == .working, !row.fleetNested, case .local = row.id {
+        // Under its group a thread's section isn't said, so a working one keeps its activity.
+        if row.section == .working, !row.fleetNested, !row.groupMember, case .local = row.id {
             if case .shortcut = row.accessory { return row.accessory }
             return .none
         }
@@ -293,6 +338,7 @@ struct SidebarRowMenu: View {
                 Button("Rename…") { vm.agentRenameTarget = id }
                     .keyboardShortcut(KeybindingsStore.shared.shortcut(.renameAgent))
                 PinMenuItem(vm: vm, row: row)
+                ThreadGroupMenuItems(vm: vm, row: row)
                 if !row.worktree { ThreadMoveMenu(vm: vm, row: row.id) }
                 FleetMoveMenuItems(vm: vm, row: row.id)
                 // The same list the Agent menu and ⌘K offer (ThreadCommand).
@@ -385,6 +431,7 @@ private struct RemoteRowMenu: View {
     var body: some View {
         Button("Rename…") { vm.remoteRenameTarget = ref }
         PinMenuItem(vm: vm, row: row)
+        ThreadGroupMenuItems(vm: vm, row: row)
         if !row.worktree, vm.remoteHosts.allConnections.first(where: { $0.id == ref.hostID })?.supportsThreadMove == true {
             ThreadMoveMenu(vm: vm, row: row.id)
         }
