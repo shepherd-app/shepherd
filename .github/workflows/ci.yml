@@ -206,10 +206,9 @@ jobs:
       # outlives the job gets it back from the last step.
       - name: Turn off Reduce Motion
         run: |
-          if [ "$(defaults read com.apple.universalaccess reduceMotion 2>/dev/null)" = 1 ]; then
-            touch "$RUNNER_TEMP/reduce-motion-was-on"
-            defaults write com.apple.universalaccess reduceMotion -bool false
-          fi
+          defaults read com.apple.universalaccess reduceMotion > "$RUNNER_TEMP/reduce-motion-before" 2>/dev/null \
+            || echo unset > "$RUNNER_TEMP/reduce-motion-before"
+          defaults write com.apple.universalaccess reduceMotion -bool false
       - name: Stage bundled pi and expose its pinned Node to test fixtures
         run: |
           python3 scripts/pi_engine.py stage
@@ -336,8 +335,11 @@ jobs:
       - name: Restore the machine
         if: ${{ always() }}
         run: |
-          if [ -e "$RUNNER_TEMP/reduce-motion-was-on" ]; then
-            defaults write com.apple.universalaccess reduceMotion -bool true
+          if [ -f "$RUNNER_TEMP/reduce-motion-before" ]; then
+            case "$(cat "$RUNNER_TEMP/reduce-motion-before")" in
+              1) defaults write com.apple.universalaccess reduceMotion -bool true ;;
+              unset) defaults delete com.apple.universalaccess reduceMotion 2>/dev/null || true ;;
+            esac
           fi
           case "${MOBILE_CLIENT_CHECK_BUILD:-}" in /tmp/shepherd-ios-check.*) rm -rf "$MOBILE_CLIENT_CHECK_BUILD" ;; esac
 

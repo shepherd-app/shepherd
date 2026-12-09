@@ -264,7 +264,7 @@ OCR tests run.
   The job runs with `TMPDIR` inside the runner's temp folder, which the runner empties after each job, and the
   runner stops any process the job started. Under 20 GB free, the job discards `.build`, and fails if that is not
   enough. Crash reports are moved into the job's artifact. The iOS checks' `/tmp` build is removed. Reduce Motion
-  is turned off only if it was on, and turned back on at the end.
+  is turned off for the tests and put back as it was at the end.
 - **Fallback.** The repository variable `SHEPHERD_CI_RUNNER=hosted` sends every lane back to GitHub's `xcode-27`
   (`gh variable set SHEPHERD_CI_RUNNER --body hosted`). Delete it to return
   (`gh variable delete SHEPHERD_CI_RUNNER`). A lane already queued for `shepherd-ci` keeps waiting (up to 24
