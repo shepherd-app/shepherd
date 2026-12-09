@@ -44,7 +44,9 @@ extension ShepherdViewModel {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else { return }
         switch target {
-        case .new(let row): setThreadGroup(row, ThreadGroup(name: name))
+        // A name already listed joins that group, as `agent_group` does, rather than drawing a second group of the same name.
+        case .new(let row):
+            setThreadGroup(row, threadGroups.first { $0.name.caseInsensitiveCompare(name) == .orderedSame } ?? ThreadGroup(name: name))
         case .rename(let group, let threads): for row in threads { setThreadGroup(row, ThreadGroup(id: group.id, name: name)) }
         }
     }

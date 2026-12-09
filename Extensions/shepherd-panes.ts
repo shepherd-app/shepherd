@@ -922,7 +922,7 @@ export default function shepherdPanes(pi: ExtensionAPI) {
   if (!isAutomationAgent) pi.registerTool({
     name: "agent_group",
     label: "Group Threads",
-    description: "Only when the user asks to group or organize threads (Settings ▸ Experiments ▸ Thread groups). Puts this Mac's threads (agentIDs from agent_list; none is your own) in the group named `name`, joining one a thread here already has by that name, so they sit together under it in every device's sidebar. Omit name to take them out of their group. " + ACCESS_POLICY,
+    description: "Only when the user asks to group or organize threads (Settings ▸ Experiments ▸ Thread groups). Puts this Mac's threads (agentIDs from agent_list, or your own thread when none is given) in the group named `name`, joining one a thread here already has by that name, so they sit together under it in every device's sidebar. Omit name to take them out of their group. " + ACCESS_POLICY,
     ...later(deferPeers, PEERS),
     parameters: Type.Object({
       name: Type.Optional(Type.String({ description: "The group's name; omit to ungroup" })),

@@ -119,7 +119,9 @@ struct NameGroupSheet: View {
 
     private func save(_ next: String) {
         guard !next.isEmpty else { return }
-        let named = ThreadGroup(id: group?.id ?? UUID().uuidString, name: next)
+        // A new group named like one already listed joins it, as the Mac's dialog and `agent_group` do.
+        let listed = hosts.hosts.flatMap { $0.state.agents.compactMap(\.group) }.first { $0.name.caseInsensitiveCompare(next) == .orderedSame }
+        let named = group.map { ThreadGroup(id: $0.id, name: next) } ?? listed ?? ThreadGroup(name: next)
         let (threads, hosts) = (threads, hosts)
         navigator.dismissPresented()
         AgentActions.run(group == nil ? "Couldn’t make the group" : "Couldn’t rename the group", navigator: navigator) {
