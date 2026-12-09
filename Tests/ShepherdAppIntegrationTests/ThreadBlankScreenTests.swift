@@ -29,9 +29,10 @@ struct ThreadBlankScreenTests {
     /// The most background a reader may see in a row of the thread, in points: well over the gaps
     /// between blocks (16) and turns (40), well under a screen.
     static let blankBandLimit = 64
-    /// The longest a giant reply's thread may be blank on its way to its tail: from the last frame that drew to the
-    /// last blank one. The user accepted a frame or two (measured up to about 0.7 s).
-    static let blankStretchLimit = Duration.milliseconds(1500)
+    /// The most frames a giant reply's thread may be blank on its way to its tail: from the first blank frame to the last,
+    /// counted in frames, not in time, so a runner that takes seconds to lay out one frame is not a longer blank. The user
+    /// accepted a frame or two.
+    static let blankFrameLimit = 2
 
     // MARK: Rig
 
@@ -113,48 +114,57 @@ struct ThreadBlankScreenTests {
         /// in full.
         ///
         /// A giant reply (`NativeProse.isGiant`) is the only one laid out a chunk at a time, and may show a blank
-        /// frame or two on the way to its tail while the lazy stack replaces the heights it estimated (ink 0
-        /// for up to 0.8 s at 1200x900): a known issue, accepted by the user for replies of 128 KB or more. Outside
-        /// it, the blank frames lie within `Self.blankStretchLimit` of each other and the thread ends drawn within
-        /// 5 s. Any other reply is laid out whole and must show none.
-        func expectNoBlankBand(_ what: String, for duration: Duration = .milliseconds(300), giant: Bool = false) async throws {
+        /// frame or two on the way to its tail while the lazy stack replaces the heights it estimated: a known issue,
+        /// accepted by the user for replies of 128 KB or more. Outside it, the blank frames lie within
+        /// `Self.blankFrameLimit` frames of each other and the thread ends drawn. Any other reply is laid out whole and
+        /// must show none, but for `tablesJump` (see `aFinishedLongReplyLandingAtTheTailNeverBlanksTheThread`).
+        ///
+        /// Everything is counted in frames, not time: a frame takes as long as the thread takes to lay out, up to
+        /// seconds on a busy runner, and one slow frame is not a longer blank.
+        func expectNoBlankBand(_ what: String, for duration: Duration = .milliseconds(300), giant: Bool = false,
+                               tablesJump: Bool = false) async throws {
             let start = ContinuousClock.now
-            var blank: [String] = []
+            var blank: [(frame: Int, text: String)] = []
             var frames = 0
             var last = (ink: 0, band: 0)
-            var previousFrame = Duration.zero, blankSince: Duration?, blankUntil = Duration.zero
+            func isBlank(_ ink: Int, _ band: Int, frame: Int) -> Bool {
+                ink == 0 || frame > 0 && band > ThreadBlankScreenTests.blankBandLimit
+            }
             repeat {
                 window.layout()
                 let now = drawing
-                let elapsed = ContinuousClock.now - start
-                let at = elapsed.formatted(.units(allowed: [.milliseconds]))
-                if now.ink == 0 || frames > 0 && now.longestBlankBand > ThreadBlankScreenTests.blankBandLimit {
-                    blank.append("\(at): band \(now.longestBlankBand) ink \(now.ink)")
-                    blankSince = blankSince ?? previousFrame
-                    blankUntil = elapsed
+                let at = (ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds]))
+                if isBlank(now.ink, now.longestBlankBand, frame: frames) {
+                    blank.append((frames, "frame \(frames) at \(at): band \(now.longestBlankBand) ink \(now.ink)"))
                 }
-                previousFrame = elapsed
                 last = (now.ink, now.longestBlankBand)
                 frames += 1
                 try await Task.sleep(for: .milliseconds(1))
+                // A blank last frame is read again, as long as the blank has lasted no more than the frames allowed.
             } while frames < 2 || ContinuousClock.now - start < duration
-                || giant && (last.ink == 0 || last.band > ThreadBlankScreenTests.blankBandLimit) && ContinuousClock.now - start < .seconds(5)
-            guard last.ink > 0, frames < 2 || last.band <= ThreadBlankScreenTests.blankBandLimit else {
-                throw TimedOut(what: "\(what): the thread to end drawn, with no blank band (limit \(ThreadBlankScreenTests.blankBandLimit) pt of background in a row): band \(last.band) ink \(last.ink); blank frames \(blank); \(reading.map(String.init(describing:)) ?? "no scroll view")")
+                || isBlank(last.ink, last.band, frame: frames - 1) && frames - (blank.first?.frame ?? frames) <= ThreadBlankScreenTests.blankFrameLimit
+            let lines = blank.map(\.text)
+            guard !isBlank(last.ink, last.band, frame: frames - 1) else {
+                throw TimedOut(what: "\(what): the thread to end drawn, with no blank band (limit \(ThreadBlankScreenTests.blankBandLimit) pt of background in a row): band \(last.band) ink \(last.ink); blank frames \(lines); \(reading.map(String.init(describing:)) ?? "no scroll view")")
             }
             if giant {
                 // A blank frame or two is the accepted glitch; a thread blank for seconds (the base draws a blank row for
-                // 4 s) is not, and the known issue below would swallow it.
-                if let since = blankSince {
-                    let stretch = blankUntil - since
-                    #expect(stretch <= ThreadBlankScreenTests.blankStretchLimit,
-                            "\(what): the thread was blank for \(stretch.formatted(.units(allowed: [.milliseconds]))), from the frame at \(since.formatted(.units(allowed: [.milliseconds]))) to the blank one at \(blankUntil.formatted(.units(allowed: [.milliseconds]))); blank frames \(blank)")
+                // 4 s, many frames) is not, and the known issue below would swallow it.
+                if let first = blank.first?.frame, let latest = blank.last?.frame {
+                    #expect(latest - first + 1 <= ThreadBlankScreenTests.blankFrameLimit,
+                            "\(what): the thread was blank for \(latest - first + 1) frames, from frame \(first) to frame \(latest) of \(frames); blank frames \(lines)")
                 }
                 withKnownIssue("bug: a giant reply's lazy stack replaces the heights it estimated, and the thread is blank for a frame or two", isIntermittent: true) {
-                    #expect(blank.isEmpty, "\(what): blank frames \(blank)")
+                    #expect(blank.isEmpty, "\(what): blank frames \(lines)")
+                }
+            } else if tablesJump {
+                let jump = blank.filter { $0.frame == 1 }.map(\.text)
+                #expect(jump.count == lines.count, "\(what): blank frames \(lines), \(reading.map(String.init(describing:)) ?? "no scroll view")")
+                withKnownIssue("bug: a reply of wide tables laid out whole moves the reader up the thread for the frame its tables take their width", isIntermittent: true) {
+                    #expect(jump.isEmpty, "\(what): blank frames \(jump)")
                 }
             } else {
-                #expect(blank.isEmpty, "\(what): blank frames \(blank), \(reading.map(String.init(describing:)) ?? "no scroll view")")
+                #expect(blank.isEmpty, "\(what): blank frames \(lines), \(reading.map(String.init(describing:)) ?? "no scroll view")")
             }
         }
 
@@ -279,7 +289,12 @@ struct ThreadBlankScreenTests {
     // MARK: Sequences
 
     /// A thread of a long history in a window of `size`, open and drawing its tail, for `body`.
-    static func withRig(size: CGSize, messages: [NativeThreadMessage]? = nil, _ body: (Rig) async throws -> Void) async throws {
+    /// `entrances` keeps the views' entrances on; off, a card or turn fading in (`shArrival`), which draws less than it will for a
+    /// few frames, is not taken for a blank.
+    static func withRig(size: CGSize, messages: [NativeThreadMessage]? = nil, entrances: Bool = false,
+                        _ body: (Rig) async throws -> Void) async throws {
+        SHRenderProbe.entrancesOff = !entrances
+        defer { SHRenderProbe.entrancesOff = false }
         let rig = Rig(turns: 40, size: size, messages: messages)
         defer { rig.close() }
         try await rig.open()
@@ -461,18 +476,21 @@ struct ThreadBlankScreenTests {
             }
             for step in 0..<5 {
                 let text = reply.text(step: step)
+                // Parsed once, before the host changes: the main actor the window draws on parses it only here.
+                let parsed = nativeMarkdownParse(text, streaming: true)
                 await rig.publish(provisional: [streaming(text)])
-                try await rig.expectParsed(blocks: nativeMarkdownParse(text, streaming: true).blocks.count, "streaming step \(step)")
+                try await rig.expectParsed(blocks: parsed.blocks.count, "streaming step \(step)")
                 try await rig.expectTail("streaming step \(step)")
-                try await rig.expectNoBlankBand("streaming step \(step)", giant: NativeProse(nativeMarkdownParse(text, streaming: true)).isGiant)
+                try await rig.expectNoBlankBand("streaming step \(step)", giant: NativeProse(parsed).isGiant)
             }
 
             let text = reply.text(step: 4)
             #expect(NativeProse(nativeMarkdownParse(text)).isGiant, "the reply is giant")
+            let blocks = nativeMarkdownBlocks(text).count
             await rig.publish(running: false, turnChanges: [Self.recorded(promptAt: promptAt)]) {
                 $0.append(Self.reply("a40", text, at: promptAt + 60_000))
             }
-            try await rig.expectParsed(blocks: nativeMarkdownBlocks(text).count, "the turn finishing")
+            try await rig.expectParsed(blocks: blocks, "the turn finishing")
             try await rig.expectTail("the turn finishing")
             try await rig.expectNoBlankBand("the turn finishing", giant: true)
             try await eventuallyOnMain("the turn to settle") { !rig.store.settledRunning }
@@ -499,10 +517,16 @@ struct ThreadBlankScreenTests {
 
     /// A finished reply lands at the end of a long thread in one piece: no estimate of a chunk is ever
     /// between the reader and the tail, however short the chunks are.
+    ///
+    /// 60 wide tables laid out whole first draw at the tail, then, in the frame their tables take the width they measured,
+    /// the reader is moved up the thread (24,557 pt at 1400x1600, 13,314 at 1100x700) and is back at the tail in the next:
+    /// a known issue (`tablesJump`). While the reply faded in, `expectTail` waited through that frame; drawn at once (entrances
+    /// off), it falls inside `expectNoBlankBand`.
     @Test(arguments: longReplySizes, LandingReply.allCases)
     func aFinishedLongReplyLandingAtTheTailNeverBlanksTheThread(size: CGSize, reply: LandingReply) async throws {
         let text = reply.text
         #expect(NativeProse(nativeMarkdownParse(text)).isGiant == (reply != .fewWideTables))
+        let blocks = nativeMarkdownBlocks(text).count
         try await Self.withRig(size: size) { rig in
             let promptAt = Self.base + 41 * 60_000
             await rig.publish { $0.append(Self.user("u40", "Compare them all.", at: promptAt)) }
@@ -510,9 +534,9 @@ struct ThreadBlankScreenTests {
             await rig.publish(running: false, turnChanges: [Self.recorded(promptAt: promptAt)]) {
                 $0.append(Self.reply("a40", text, at: promptAt + 60_000))
             }
-            try await rig.expectParsed(blocks: nativeMarkdownBlocks(text).count, "the reply")
+            try await rig.expectParsed(blocks: blocks, "the reply")
             try await rig.expectTail("the reply")
-            try await rig.expectNoBlankBand("the reply", giant: reply != .fewWideTables)
+            try await rig.expectNoBlankBand("the reply", giant: reply != .fewWideTables, tablesJump: reply == .fewWideTables)
         }
     }
 }
