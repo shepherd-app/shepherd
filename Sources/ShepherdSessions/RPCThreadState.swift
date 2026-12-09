@@ -161,14 +161,16 @@ final class RPCThreadState {
     var onDiagnosticActivityDetails: ((String, DiagnosticFailureDetails) -> Void)?
     private var diagnosticTimings: [String: (String, ContinuousClock.Instant)] = [:]
     private var announcedServable = false
-    /// A new agent's opening prompt, held until the thread serves (`sendOpeningPrompt`).
+    /// A message held until the thread serves: a new agent's opening prompt (`sendOpeningPrompt`), or one a client sent while
+    /// pi was starting (`holdSend`).
     typealias OpeningPrompt = (text: String, images: [NativeImage], id: UUID, at: Double)
-    private var openingPrompt: OpeningPrompt?
-    /// The opening prompt pi never read (it stopped before the thread served).
-    var unreadOpeningPrompt: OpeningPrompt? { openingPrompt }
-    /// The opening prompt while its recovery checkpoint stages, before `dispatch` adds its row:
-    /// the first snapshot still shows it (#449).
-    private var stagingOpening: OpeningPrompt?
+    /// The held messages, in the order they go to pi once the thread serves.
+    private var openingPrompts: [OpeningPrompt] = []
+    /// The held messages pi never read (it stopped before the thread served).
+    var unreadOpeningPrompts: [OpeningPrompt] { openingPrompts }
+    /// The held messages while their recovery checkpoints stage, before `dispatch` or the queue adds their rows: the first
+    /// snapshot still shows them (#449).
+    private var stagingOpenings: [OpeningPrompt] = []
     /// Requests get a snapshot rather than `native_starting`.
     var isServable: Bool { piSessionID != nil && !historyPending && !originsPending }
     private(set) var generation = UUID().uuidString
@@ -764,7 +766,7 @@ final class RPCThreadState {
     }
 
     func canRecoverCheckpoint(operationID: UUID) -> Bool {
-        isServable && !running && !inputActive && compactingRun == nil && openingPrompt == nil
+        isServable && !running && !inputActive && compactingRun == nil && openingPrompts.isEmpty
             && dialogs.isEmpty && items.isEmpty && dispatches.isEmpty
             && (retryDispatch == nil || retryDispatch == operationID)
             && preparingPrompts.isEmpty && recoveryPreparations.isEmpty && settleCapture == nil && sendAfterCapture == nil
@@ -776,7 +778,7 @@ final class RPCThreadState {
     /// Only an ordinary running turn and the native queue have durable restart records.
     /// In-flight delivery, helper runs and engine-owned queues cannot be replayed safely.
     var canCheckpointForHostUpdate: Bool {
-        isServable && !historyUnread && !restoringRecovery && !inputActive && compactingRun == nil && openingPrompt == nil
+        isServable && !historyUnread && !restoringRecovery && !inputActive && compactingRun == nil && openingPrompts.isEmpty
             && !recoveryWaiting && dispatches.isEmpty && retryDispatch == nil && recoveryPending == nil
             && !recoveryResumePending && preparingPrompts.isEmpty && recoveryPreparations.isEmpty && settleCapture == nil
             && sendAfterCapture == nil && interrupting == nil && !interruptAbortPending
@@ -789,7 +791,7 @@ final class RPCThreadState {
 
     /// Moving changes the working directory and reloads instructions, so no pending work may survive it.
     var canMoveSpace: Bool {
-        isServable && !running && !inputActive && compactingRun == nil && openingPrompt == nil
+        isServable && !running && !inputActive && compactingRun == nil && openingPrompts.isEmpty
             && dialogs.isEmpty && items.isEmpty && dispatches.isEmpty && retryDispatch == nil
             && preparingPrompts.isEmpty && recoveryPreparations.isEmpty && settleCapture == nil
             && sendAfterCapture == nil && interrupting == nil && !interruptAbortPending
@@ -1196,7 +1198,9 @@ final class RPCThreadState {
     /// `olderClient`: the request came from a remote client that does not read the host's queue
     /// (its `hello` listed no `native.queue.v1`); its queued sends go to pi alone.
     /// `isolateSend`: host-managed operation identity must survive even an all-at-once queue.
+    /// `holdsSendsWhileStarting`: a person's send from a client while pi starts is held and answered at once (`holdSend`).
     func handle(_ request: NativeThreadRequest, olderClient: Bool = false, isolateSend: Bool = false, startupDialogs: Bool = true,
+                holdsSendsWhileStarting: Bool = false,
                 recoveryBinding: CheckpointRecoveryBinding? = nil, recoveryAuthorization: @escaping () -> Bool = { true },
                 inputAuthorization: @escaping () -> Bool = { true },
                 completion: @escaping (NativeThreadResult) -> Void) {
@@ -1209,6 +1213,8 @@ final class RPCThreadState {
             switch request {
             case .snapshot(_, nil, _) where startupDialogs && bootstrapFailure == nil && (!dialogs.isEmpty || !questions.isEmpty), .answer:
                 break
+            case .send where holdsSendsWhileStarting && inputAuthorization() && holdSend(request, completion: completion):
+                return
             default:
                 completion(.failure(code: bootstrapFailure == nil ? NativeThreadCode.starting : NativeThreadCode.unavailable,
                                     message: bootstrapFailure ?? "The agent is starting."))
@@ -1876,11 +1882,10 @@ final class RPCThreadState {
         announcedServable = true
         bootstrapFailure = nil
         bootstrapTimeout = nil
-        if let opening = openingPrompt {
-            openingPrompt = nil
-            stagingOpening = opening
-            deliverOpeningPrompt(opening.text, images: opening.images, id: opening.id)
-        }
+        let held = openingPrompts
+        openingPrompts = []
+        stagingOpenings = held
+        deliverOpeningPrompts(held[...])
         onServable?()
     }
 
@@ -1889,25 +1894,84 @@ final class RPCThreadState {
     /// it (pending until pi starts it) and none shows the thread without it.
     func sendOpeningPrompt(_ text: String, images: [NativeImage] = [], id: UUID) {
         guard isServable else {
-            openingPrompt = (text, images, id, Date().timeIntervalSince1970 * 1000)
+            if !openingPrompts.contains(where: { $0.id == id }) {
+                openingPrompts.append((text, images, id, Date().timeIntervalSince1970 * 1000))
+            }
             commit()
             return
         }
         deliverOpeningPrompt(text, images: images, id: id)
     }
 
-    private func deliverOpeningPrompt(_ text: String, images: [NativeImage], id: UUID) {
+    /// A client's send while pi starts (`handle(holdsSendsWhileStarting:)`): held with the opening prompt and sent to pi after it,
+    /// in order, the moment the thread serves. Answered at once, so the composer never waits for pi. Only words and images
+    /// are held; a send with design or page context waits for pi as before (`native_starting`). The operation is recorded
+    /// as accepted, so a client that asks again with the same operation gets the same answer and nothing goes twice.
+    private func holdSend(_ request: NativeThreadRequest, completion: @escaping (NativeThreadResult) -> Void) -> Bool {
+        guard case .send(_, _, let operationID, let text, let delivery, let sent, let context, let references, let elements) = request,
+              delivery != .interrupt, context == nil, references?.isEmpty ?? true, elements?.isEmpty ?? true,
+              bootstrapFailure == nil, session.isAlive else { return false }
+        let images = sent ?? []
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !images.isEmpty, NativeImage.fitOneSend(images),
+              let fingerprint = try? Self.operationFingerprint(request) else { return false }
+        let key = operationID.uuidString.uppercased()
+        if let index = operations.firstIndex(where: { $0.id == key }) {
+            guard operations[index].operation.fingerprint == fingerprint else {
+                completion(.failure(code: "operation_conflict", message: "Operation ID was reused with a different payload."))
+                return true
+            }
+            completion(operations[index].operation.result ?? .accepted(operationID: operationID))
+            return true
+        }
+        guard workAdmission() else {
+            completion(.failure(code: "host_updating", message: "Host update in progress."))
+            return true
+        }
+        let accepted = NativeThreadResult.accepted(operationID: operationID)
+        let operation = Operation(fingerprint: fingerprint)
+        operation.result = accepted
+        operations.append((key, operation))
+        if operations.count > Self.operationTableSize { operations.removeFirst() }
+        lastInputFromPerson = true
+        openingPrompts.append((text, images, operationID, Date().timeIntervalSince1970 * 1000))
+        commit()
+        bumpRevision()
+        completion(accepted)
+        return true
+    }
+
+    /// The held messages, one after another in the order they were held: each is sent once the one before it was taken (the
+    /// first goes to pi, the rest to the queue behind it), as a person's sends are.
+    private func deliverOpeningPrompts(_ held: ArraySlice<OpeningPrompt>) {
+        guard let opening = held.first else { return }
+        deliverOpeningPrompt(opening.text, images: opening.images, id: opening.id) { [weak self] in
+            self?.deliverOpeningPrompts(held.dropFirst())
+        }
+    }
+
+    /// `attempt`: a held message the queue could not save because the turn ahead of it changed meanwhile (`persist_failed`,
+    /// which took nothing) is sent again, a few times, rather than dropped.
+    private func deliverOpeningPrompt(_ text: String, images: [NativeImage], id: UUID, attempt: Int = 0,
+                                      then next: @escaping () -> Void = {}) {
         let sessionID = session.id
         guard NativeImage.fitOneSend(images) else {
             ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: its images are over the limits")
+            stagingOpenings.removeAll { $0.id == id }
+            next()
             return
         }
         pushRunArmed = true
         pushAwaitingStart = !running
         send(id: id, text: text, delivery: .followUp, images: images) { [weak self] result in
-            if let self, self.stagingOpening?.id == id { self.stagingOpening = nil }
-            guard case .failure(let code, let message) = result else { return }
-            ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
+            if case .failure("persist_failed", _) = result, attempt < 3, let self, self.session.isAlive {
+                self.deliverOpeningPrompt(text, images: images, id: id, attempt: attempt + 1, then: next)
+                return
+            }
+            self?.stagingOpenings.removeAll { $0.id == id }
+            if case .failure(let code, let message) = result {
+                ShepherdLog.warning("rpc session \(sessionID) refused its opening prompt: \(code) \(message)")
+            }
+            next()
         }
     }
 
@@ -2566,7 +2630,7 @@ final class RPCThreadState {
     /// session may be acted on with the old generation.
     private func resetForNewSession() {
         cancelRecovery()
-        stagingOpening = nil
+        stagingOpenings = []
         historyPending = true
         generation = UUID().uuidString
         diagnosticTimings.removeAll(keepingCapacity: true)
@@ -3390,8 +3454,8 @@ final class RPCThreadState {
         hasher.combine(serviceTier)
         hasher.combine(serviceTiers)
         hasher.combine(piSessionID)
-        hasher.combine(openingPrompt?.id)
-        hasher.combine(stagingOpening?.id)
+        hasher.combine(openingPrompts.map(\.id))
+        hasher.combine(stagingOpenings.map(\.id))
         hasher.combine(stats)
         hasher.combine(context)
         hasher.combine(commandsHash)
@@ -3483,12 +3547,12 @@ final class RPCThreadState {
         base.queue = queue
         let sizedDialogs = zip(dialogs, dialogSizes()).map { Sized(value: $0, bytes: $1) }
         var active = activeEntries()
-        if initializing, let opening = openingPrompt {
+        let shownHeld = initializing ? openingPrompts : stagingOpenings.filter { opening in
+            !active.contains { $0.value.operationID == opening.id } && !items.contains { $0.entry.id == opening.id }
+        }
+        for (index, opening) in shownHeld.enumerated() {
             let row = NativeThreadMessage.pendingSend(operationID: opening.id, text: opening.text, images: opening.images.count, timestamp: opening.at)
-            active.insert(Sized(value: row, bytes: Self.bytes(row)), at: 0)
-        } else if let opening = stagingOpening, !active.contains(where: { $0.value.operationID == opening.id }) {
-            let row = NativeThreadMessage.pendingSend(operationID: opening.id, text: opening.text, images: opening.images.count, timestamp: opening.at)
-            active.insert(Sized(value: row, bytes: Self.bytes(row)), at: 0)
+            active.insert(Sized(value: row, bytes: Self.bytes(row)), at: index)
         }
         let budgeted = Self.budget(
             base, baseBytes: baseBytes, active: active, dialogs: sizedDialogs,

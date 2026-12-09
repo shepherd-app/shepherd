@@ -608,7 +608,7 @@ struct ThreadEventTests {
             await t.request(.snapshot()).failureCode == NativeThreadCode.unavailable
         }
         let unread = await withCheckedContinuation { continuation in
-            t.queue.async { continuation.resume(returning: t.session.isAlive && t.state.unreadOpeningPrompt?.id == openingID) }
+            t.queue.async { continuation.resume(returning: t.session.isAlive && t.state.unreadOpeningPrompts.first?.id == openingID) }
         }
         #expect(unread, "the live process has not received the first message")
         let resumed = Task { await store.run(request: request) }

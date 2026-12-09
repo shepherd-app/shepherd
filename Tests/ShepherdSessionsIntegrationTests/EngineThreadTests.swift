@@ -80,26 +80,28 @@ struct EngineThreadTests {
         try await eventuallyOnMain("the startup question after showing the thread") { store.supports("answer") }
         let current = try #require(store.snapshot)
         let dialog = try #require(current.dialogs.first)
-        let refused = try await pi.request(.send(expectedSessionID: current.piSessionID, generation: current.generation,
-                                             operationID: UUID(), text: "must not run", delivery: .followUp))
-        #expect(refused.failureCode == NativeThreadCode.starting)
+        // A send while pi starts is held by the host and goes once pi serves, after the opening prompt.
+        let heldID = UUID()
+        let held = try await pi.request(.send(expectedSessionID: current.piSessionID, generation: current.generation,
+                                          operationID: heldID, text: "held", delivery: .followUp))
+        #expect(held == .accepted(operationID: heldID))
         let stale = try await pi.request(.answer(expectedSessionID: current.piSessionID, generation: "wrong", operationID: UUID(),
                                               dialogID: dialog.id, answer: .confirm(value: true)))
         #expect(stale.failureCode == "stale_session")
+        // The composer's send is held the same way: it goes at once and leaves the startup answer open.
         store.draft = "later"
-        let waiting = Task { await store.send() }
-        defer { waiting.cancel() }
-        try await eventuallyOnMain("Send to wait without disabling the startup answer") { store.busy && store.supports("answer") }
+        #expect(await store.send(delivery: .followUp))
+        #expect(!store.busy && store.draft.isEmpty && store.supports("answer"))
         await store.answer(dialogID: dialog.id, sessionID: current.piSessionID, generation: current.generation, answer: .confirm(value: true))
-        await waiting.value
-        try await eventuallyOnMain("both messages and the recorded startup answer", timeout: .seconds(15)) {
+        // Both held sends wait in the queue behind the opening turn and go together after it, as messages queued during a turn do.
+        try await eventuallyOnMain("the messages and the recorded startup answer", timeout: .seconds(15)) {
             store.ready && store.messages.filter { $0.role == "user" }.count == 2
                 && store.messages.filter { $0.role == "assistant" }.count == 2
                 && store.messages.contains { $0.question?.confirmed == true }
         }
         #expect(store.loadError == nil && store.notice == nil)
         #expect(store.messages.filter { $0.role == "user" && $0.operationID == opening.operationID }.count == 1)
-        #expect(store.messages.filter { $0.role == "user" }.map { $0.blocks.first?.text } == ["hello", "later"])
+        #expect(store.messages.filter { $0.role == "user" }.map { $0.blocks.first?.text } == ["hello", "held\n\nlater"])
         let records = try String(contentsOf: pi.sessionFile, encoding: .utf8).split(separator: "\n").compactMap {
             try JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any]
         }

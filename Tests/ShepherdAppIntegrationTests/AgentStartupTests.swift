@@ -146,7 +146,9 @@ struct AgentStartupTests {
         #expect(vm.state.agents.first?.worktreePath == nil, "MCP inheritance does not grant worktree-management metadata")
     }
 
-    @Test func aNewAgentsThreadShowsStartingWithoutAnErrorAndSendsOnceReady() async throws {
+    /// A message sent while the new agent's pi is held goes at once: the host holds it, the composer is free, the message
+    /// shows in the thread, and pi gets it once when it serves.
+    @Test func aNewAgentsThreadShowsStartingWithoutAnErrorAndTakesASendAtOnce() async throws {
         try StubPi.installAsEngine()
         let app = try AppHarness()
         defer { app.stop() }
@@ -176,14 +178,11 @@ struct AgentStartupTests {
 
         store.draft = "hello while starting"
         #expect(store.acceptsSend)
-        let sending = Task { await store.send() }
-        try await eventuallyOnMain("the send to wait for pi") { store.busy }
-        #expect(store.draft == "hello while starting" && store.sentCount == 0)
+        #expect(await store.send(delivery: .followUp), "taken while pi is still held")
+        #expect(store.sentCount == 1 && store.draft.isEmpty && store.notice == nil && !store.busy && !store.ready)
+        #expect(store.displayedMessages.filter { $0.role == "user" && $0.blocks.first?.text == "hello while starting" }.count == 1)
 
         Self.releasePi(in: app.dir)
-        await sending.value
-
-        #expect(store.sentCount == 1 && store.draft.isEmpty && store.notice == nil)
         // A pushed refresh may supersede the send's own refresh. Acceptance is already
         // known, but readiness belongs to the latest pull rather than the send Task's return.
         try await eventuallyOnMain("the latest pull to show the ready thread") {
@@ -193,12 +192,20 @@ struct AgentStartupTests {
             guard case .snapshot(let snapshot)? = try? await server.nativeThread(agentID: id, request: .snapshot()) else { return false }
             return snapshot.messages.contains { $0.role == "user" && $0.blocks.contains { $0.text == "hello while starting" } }
         }
+        if case .snapshot(let snapshot) = try await server.nativeThread(agentID: id, request: .snapshot()) {
+            #expect(snapshot.messages.filter { $0.role == "user" && $0.blocks.contains { $0.text == "hello while starting" } }.count == 1,
+                    "pi got it once")
+        }
+        try await eventuallyOnMain("the thread to show it once") {
+            store.displayedMessages.filter { $0.role == "user" && $0.blocks.first?.text == "hello while starting" }.count == 1
+                && !store.displayedMessages.contains { $0.entryID.hasPrefix("pending:") }
+        }
         #expect(recorder.errorsShown.isEmpty, "no poll ever found the thread showing an error")
         #expect(recorder.answers.contains(NativeThreadCode.starting))
         #expect(!recorder.answers.contains(NativeThreadCode.unavailable))
         let firstSnapshot = try #require(recorder.answers.firstIndex(of: "snapshot"))
         let send = try #require(recorder.requests.firstIndex { if case .send = $0 { true } else { false } })
-        #expect(send > firstSnapshot, "nothing is dispatched before pi serves the thread")
+        #expect(send < firstSnapshot, "the send went before pi served the thread")
     }
 
     /// What the user asked for shows the moment the agent appears, while its pi is held, and it

@@ -24,6 +24,9 @@ enum MobileLayout {
     static let tailGuardMount: Duration = .seconds(1)
     /// How long after a landing the bottom marker is handed back to SwiftUI (ThreadTailHold): the layout of the rows that joined has settled.
     static let tailHoldWait: Duration = .milliseconds(500)
+    /// How long a new thread's start may take before the form says "Starting…": past a normal start, as on the Mac
+    /// (`AppLayout.startingIndicatorDelay`).
+    static let startingIndicatorDelay: Duration = .seconds(2)
     /// The parts inside one agent turn.
     static let turnItemSpacing: CGFloat = SH.Space.l
     /// Lines inside a work group.
