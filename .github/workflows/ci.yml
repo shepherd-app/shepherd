@@ -3,11 +3,13 @@ name: CI
 # Tiers (docs/testing.md#ci). Pull requests into `nightly` run no CI: nightly is meant to move fast.
 # Pull requests into `master`, pushes to `master`, manual runs and a `full-ci` label run the full tier:
 # Swift unit tests, the Python tests, the Node tests that do not launch pi, the deterministic iOS checks,
-# plus the Swift integration suites and previews on four hosted lanes and
+# plus the Swift integration suites and previews on four lanes and
 # the Node tests that launch a real pi. Previews render light and dark; only a manual run with `larger_text` adds
 # the larger-text pass (text scale 1.3). The pin-canary tier (pi's own upstream behaviour) runs only
 # when the engine pin or its patches change, or on request.
-# Diagnostics report `UI diagnostics`, never `CI`. Other checks run on Ubuntu.
+# Diagnostics report `UI diagnostics`, never `CI`. The Swift lanes run on the owner's Mac mini, one after another
+# (label `shepherd-ci`, docs/testing.md#where-ci-runs); a fork's pull request runs them on GitHub's xcode-27.
+# Other checks run on Ubuntu.
 #
 # There are no path filters here: a filtered-out workflow never reports the `CI` check, so the
 # plan step decides instead, and `CI` always reports. A change to docs alone runs no Swift.
@@ -157,27 +159,57 @@ jobs:
       max-parallel: 4
       matrix:
         lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
-    # Xcode 27.2 (Swift 6.4), the toolchain Shepherd is developed with. Swift 6.3 (macos-26's Xcode 26) needs
-    # 2.5x the stack for a debug build's synthesized == on the wire enums, which overflows a test thread.
-    runs-on: xcode-27
+    # The owner's Mac mini (`shepherd-ci`) runs one job at a time, so its lanes take turns, each building on the last
+    # one's .build. Only Shepherd's own pushes, manual runs and same-repository pull requests go there; a
+    # fork's pull request, and every run while the repository variable SHEPHERD_CI_RUNNER is `hosted`, use GitHub's
+    # xcode-27, a fresh VM per lane. This fence keeps honest runs in place; what refuses a fork that edits it is the
+    # mini's own job-started hook (scripts/ci_runner_hook.sh). DEVELOPER_DIR repeats the fence.
+    runs-on: ${{ vars.SHEPHERD_CI_RUNNER != 'hosted' && github.repository == 'shepherd-app/shepherd' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'shepherd-app/shepherd') && 'shepherd-ci' || 'xcode-27' }}
     # The `other` lane (every suite outside the app's integration tests, previews included) runs about an
-    # hour on a hosted runner even from a warm build; 60 minutes cancelled it before it reported.
+    # hour on a hosted runner even from a warm build; 60 minutes cancelled it before it reported. Waiting for
+    # the mini while another lane runs does not count.
     timeout-minutes: 90
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+      # Xcode 27 (Swift 6.4): 27.2 on GitHub's image, 27.1 as the mini has it. Swift 6.3 (macos-26's Xcode 26) needs
+      # 2.5x the stack for a debug build's synthesized == on the wire enums, which overflows a test thread.
+      DEVELOPER_DIR: ${{ vars.SHEPHERD_CI_RUNNER != 'hosted' && github.repository == 'shepherd-app/shepherd' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'shepherd-app/shepherd') && '/Applications/Xcode-27.1.0.app/Contents/Developer' || '/Applications/Xcode_27.2.app/Contents/Developer' }}
     steps:
+      # The mini keeps its workspace, and .build in it, between jobs: no git clean there (it would delete .build).
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          clean: ${{ runner.environment == 'github-hosted' }}
+      # Instead the mini removes everything but .build that an earlier job left, keeps 20 GB free (dropping .build,
+      # a cache, before refusing), and points TMPDIR into the job's temp folder, which the runner empties after it.
+      - name: Prepare the persistent workspace
+        if: ${{ runner.environment == 'self-hosted' }}
+        run: |
+          git clean -ffdx -e /.build/
+          free_gb() { df -Pk . | awk 'NR == 2 { print int($4 / 1048576) }'; }
+          if [ "$(free_gb)" -lt 20 ]; then
+            echo "::warning::under 20 GB free beside the workspace; discarding .build"
+            rm -rf .build
+          fi
+          if [ "$(free_gb)" -lt 20 ]; then
+            echo "::error::under 20 GB free beside the workspace even without .build ($(free_gb) GB)"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/tmp"
+          echo "TMPDIR=$RUNNER_TEMP/tmp/" >> "$GITHUB_ENV"
       - uses: ./.github/actions/swift-build
         with:
           clean: ${{ inputs.clean == true }}
           save-cache: ${{ matrix.lane == 'selected' || matrix.lane == 'other' }}
       # The hosted image turns Reduce Motion on. The motion tests are written for macOS's default (off) and set
-      # it per view where they test Reduce Motion; with it on system-wide, slides render as fades.
+      # it per view where they test Reduce Motion; with it on system-wide, slides render as fades. A Mac that
+      # outlives the job gets it back from the last step.
       - name: Turn off Reduce Motion
-        run: defaults write com.apple.universalaccess reduceMotion -bool false
+        run: |
+          if [ "$(defaults read com.apple.universalaccess reduceMotion 2>/dev/null)" = 1 ]; then
+            touch "$RUNNER_TEMP/reduce-motion-was-on"
+            defaults write com.apple.universalaccess reduceMotion -bool false
+          fi
       - name: Stage bundled pi and expose its pinned Node to test fixtures
         run: |
           python3 scripts/pi_engine.py stage
@@ -198,8 +230,8 @@ jobs:
           path: ${{ runner.temp }}/flaky-history
           key: flaky-${{ matrix.lane }}-${{ github.run_id }}
           restore-keys: flaky-${{ matrix.lane }}-
-      # Each lane gets its own VM. Never run process/server/UI tests concurrently
-      # within that VM: it exhausts resources and times out unrelated tests.
+      # A lane has the machine to itself. Never run process/server/UI tests concurrently
+      # within it: it exhausts resources and times out unrelated tests.
       - name: Run tests
         env:
           CI: "true"
@@ -258,13 +290,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/flaky-history
           key: flaky-${{ matrix.lane }}-${{ github.run_id }}
-      # A test process that crashed (reported as `<Module> (crashed)`) leaves its report here.
+      # A test process that crashed (reported as `<Module> (crashed)`) leaves its report here. Moved, so the
+      # mini's reports folder does not fill up.
       - name: Collect crash reports
         if: ${{ always() }}
         run: |
           mkdir -p "$RUNNER_TEMP/crash-reports"
           find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -newer "$RUNNER_TEMP/swift-tests.txt" \
-            -exec cp {} "$RUNNER_TEMP/crash-reports/" \; 2>/dev/null || true
+            -exec mv {} "$RUNNER_TEMP/crash-reports/" \; 2>/dev/null || true
       - name: Collect completion evidence
         if: ${{ failure() }}
         run: |
@@ -298,6 +331,15 @@ jobs:
             ${{ runner.temp }}/crash-reports
           retention-days: 7
           if-no-files-found: ignore
+      # Leave the Mac as the job found it. The runner empties its temp folder (TMPDIR on the mini) and stops
+      # the processes the job started; the iOS checks build under /tmp, outside it.
+      - name: Restore the machine
+        if: ${{ always() }}
+        run: |
+          if [ -e "$RUNNER_TEMP/reduce-motion-was-on" ]; then
+            defaults write com.apple.universalaccess reduceMotion -bool true
+          fi
+          case "${MOBILE_CLIENT_CHECK_BUILD:-}" in /tmp/shepherd-ios-check.*) rm -rf "$MOBILE_CLIENT_CHECK_BUILD" ;; esac
 
   # The one required check. It passes when every job passed or was skipped on purpose.
   ci:
