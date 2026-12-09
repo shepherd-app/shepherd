@@ -13,6 +13,8 @@ import ShepherdRemote
 final class NewThreadModel {
     /// The form on screen, for the screenshot fixtures' `prepare`.
     @ObservationIgnored static weak var active: NewThreadModel?
+    /// A form whose thread opened and then failed to start: the next New thread screen shows it again, draft and reason.
+    @ObservationIgnored static var reclaimed: NewThreadModel?
 
     /// What a chip or row opened: on iPhone, Where it runs holds repo, host and worktree
     /// together; on iPad each is its own popover. `repo` and `branches` are also the pages
@@ -67,7 +69,7 @@ final class NewThreadModel {
     @ObservationIgnored private let navigator: MobileNavigator
     @ObservationIgnored private let preferredHost: UUID?
     @ObservationIgnored private let context: AgentRef?
-    @ObservationIgnored private let create: (RemoteHostClient, NewThreadCreation, [NativeImage]) async throws -> AgentID
+    @ObservationIgnored private let create: (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID
     @ObservationIgnored private var began = false
     /// Each host's connection, so defaults that failed load again only on a new one.
     @ObservationIgnored private var sessions: [UUID: UUID] = [:]
@@ -78,12 +80,12 @@ final class NewThreadModel {
     @ObservationIgnored private var branchesTarget: NewThreadBase.Target?
 
     init(hosts: MobileHosts, threads: ThreadStores, navigator: MobileNavigator, preferredHost: UUID?, context: AgentRef?,
-         create: @escaping (RemoteHostClient, NewThreadCreation, [NativeImage]) async throws -> AgentID = { client, creation, images in
+         create: @escaping (RemoteHostClient, NewThreadCreation, [NativeImage], AgentID?) async throws -> AgentID = { client, creation, images, id in
              try await client.createAgent(
                  spaceID: creation.spaceID, cwd: creation.cwd, model: creation.model, thinking: creation.thinking,
                  initialPrompt: creation.initialPrompt, worktreeBranch: creation.worktreeBranch,
                  worktreeBase: creation.worktreeBase, worktreeFetchFirst: creation.worktreeFetchFirst,
-                 initialImages: images)
+                 initialImages: images, agentID: id)
          }) {
         self.hosts = hosts
         self.threads = threads
@@ -423,20 +425,44 @@ final class NewThreadModel {
         errorText = nil
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
+        // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens
+        // then. An older host's opens at its answer.
+        let chosen = client.supports(.createAgentID) ? AgentID() : nil
+        var opened: AgentRef?
+        func open(_ agentID: AgentID) {
+            guard opened == nil else { return }
+            let ref = AgentRef(host: hostID, agent: agentID)
+            opened = ref
+            // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
+            if let opening = OpeningPrompt(creation.initialPrompt, agentID: agentID) {
+                threads.store(for: ref).preview(opening.preview(model: creation.model, thinking: creation.thinking.rawValue))
+            }
+            starting = false
+            guard let presentationID, navigator.presented?.id == presentationID else { return }
+            navigator.dismissPresented()
+            navigator.open(.thread(ref))
+        }
+        // ponytail: polls the host's state for the push, as the Mac does; a push waiter if this shows.
+        let onPush = Task { [weak self] in
+            guard let chosen else { return }
+            while !Task.isCancelled, let self {
+                if hosts.host(hostID)?.threadState.agents.contains(where: { $0.id == chosen }) == true { open(chosen); return }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
         return Task {
+            defer { onPush.cancel() }
             do {
-                let agentID = try await create(client, creation, images)
-                let ref = AgentRef(host: hostID, agent: agentID)
-                // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
-                if let opening = OpeningPrompt(creation.initialPrompt, agentID: agentID) {
-                    threads.store(for: ref).preview(opening.preview(model: creation.model, thinking: creation.thinking.rawValue))
-                }
-                guard let presentationID, navigator.presented?.id == presentationID else { return }
-                navigator.dismissPresented()
-                navigator.open(.thread(ref))
+                open(try await create(client, creation, images, chosen))
             } catch {
                 errorText = Self.message(error)
                 starting = false
+                // It opened, then failed to start (its checkout couldn't be made) and went: the form comes back with the draft,
+                // unless the person went elsewhere.
+                if let opened, navigator.selectedThread == opened || navigator.selectedThread == nil, navigator.presented == nil {
+                    Self.reclaimed = self
+                    NewThreadHooks.open(host: hostID, navigator: navigator)
+                }
             }
         }
     }

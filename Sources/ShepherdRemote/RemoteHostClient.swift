@@ -703,8 +703,13 @@ public final class RemoteHostClient: @unchecked Sendable {
         worktreeBase: String? = nil,
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
-        serviceTier: ServiceTier? = nil
+        serviceTier: ServiceTier? = nil,
+        agentID chosenID: AgentID? = nil
     ) async throws -> AgentID {
+        // An older host would pick its own id: a client waiting for the one it chose would never see the thread.
+        if chosenID != nil, !supports(.createAgentID) {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to show a new thread as it starts.")
+        }
         if serviceTier != nil, !supports(.createAgentServiceTier) {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to choose a new thread's speed.")
         }
@@ -737,7 +742,8 @@ public final class RemoteHostClient: @unchecked Sendable {
                 worktreeBase: worktreeBase,
                 worktreeFetchFirst: worktreeFetchFirst,
                 initialImages: images,
-                serviceTier: serviceTier
+                serviceTier: serviceTier,
+                agentID: chosenID
             )
         }
         guard case .agentCreated(_, let agentID) = reply else {
