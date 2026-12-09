@@ -96,9 +96,9 @@ class WorkflowShapeTests(unittest.TestCase):
     def test_the_plan_step_picks_the_tier_from_the_event_and_the_branch_it_targets(self):
         script = run_script(JOBS["plan"])
         tiers = re.search(r"TIER: \$\{\{ (.*) \}\}", JOBS["plan"]).group(1)
-        for event, base, labels, tier in (("pull_request", "nightly", [], "fast"),
-                                          ("pull_request", "nightly", ["full-ci"], "full"),
-                                          ("pull_request", "master", [], "full"),
+        self.assertNotIn("nightly", re.search(r"pull_request:\n    branches: \[(.*)\]", WORKFLOW).group(1))
+        for event, base, labels, tier in (("pull_request", "master", [], "full"),
+                                          ("pull_request", "master", ["full-ci"], "full"),
                                           ("push", "", [], "full"), ("schedule", "", [], "daily")):
             expression = (tiers.replace("github.event_name", repr(event))
                           .replace("github.event.pull_request.base.ref", repr(base))

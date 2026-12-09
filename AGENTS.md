@@ -46,6 +46,6 @@ Docs, chores and behavior-preserving refactors need relevant guards, not an app 
 
 Use conventional commits; no AI attribution. Unless asked to hold, open a ready PR into `nightly`. Record actual checks for every PR. For changed behavior include platform outcomes and [independent verification](docs/testing.md#feature-acceptance); for UI changes record **Departures** (`none` counts) in the PR and final message. Keep private data out of screenshots and logs.
 
-Each merge into `nightly` publishes to users. A pull request into `nightly` runs only CI's fast tier (unit, Python and non-pi Node tests, the iOS checks), so run the affected integration checks locally. After the required checks pass, squash-merge, confirm the merge, and remove your worktree. Group concurrent landings. `master`, TestFlight and release tags are separate, explicitly requested work: see [releases](docs/releases.md).
+Each merge into `nightly` publishes to users. A pull request into `nightly` runs no CI, so run the affected checks locally. After they pass, squash-merge, confirm the merge, and remove your worktree. Group concurrent landings. `master`, TestFlight and release tags are separate, explicitly requested work: see [releases](docs/releases.md).
 
 For other boundaries, read the relevant reference: [bundled pi](docs/pi-engine.md), [remote protocol](docs/remote-protocol.md), [environment](docs/environment.md), [platform gotchas](docs/gotchas.md) or [tool and prompt costs](docs/context-budget.md). For feature behavior, read its code and tests.

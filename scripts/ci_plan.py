@@ -2,10 +2,9 @@
 """Plan a CI run: which tiers run, and how the full Swift suite splits into lanes.
 
 Tiers (docs/testing.md#ci):
-  fast    pull requests into `nightly`: Swift unit tests, the Python tests, the Node tests that do not
+  fast    no CI event (pull requests into `nightly` run no CI); `--tier fast` locally: Swift unit tests, the Python tests, the Node tests that do not
           launch pi, and the deterministic iOS checks.
-  full    everything else (pull requests into `master`, `master` pushes, the daily run, the `full-ci`
-          label): the fast tier plus the Swift integration suites and previews on four lanes and the
+  full    pull requests into `master`, `master` pushes, manual runs and the `full-ci` label: the fast tier plus the Swift integration suites and previews on four lanes and the
           Node tests that launch a real pi.
   daily   the scheduled run (of `nightly`, the default branch): the full tier, with the previews' larger-text pass as well.
   canary  the upstream-pi behaviour tests; only when the engine pin or its patches change.
