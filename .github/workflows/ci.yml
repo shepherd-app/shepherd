@@ -1,9 +1,9 @@
 name: CI
 
-# Two tiers (docs/testing.md#ci). Pull requests into `nightly` run the fast tier: Swift unit tests,
-# the Python tests, the Node tests that do not launch pi, and the deterministic iOS checks. Everything
-# else (pull requests into `master`, pushes to `master`, the daily run, a `full-ci` label) runs the
-# full tier: the fast tier plus the Swift integration suites and previews on four hosted lanes and
+# Tiers (docs/testing.md#ci). Pull requests into `nightly` run no CI: nightly is meant to move fast.
+# Pull requests into `master`, pushes to `master`, manual runs and a `full-ci` label run the full tier:
+# Swift unit tests, the Python tests, the Node tests that do not launch pi, the deterministic iOS checks,
+# plus the Swift integration suites and previews on four hosted lanes and
 # the Node tests that launch a real pi. Previews render light and dark; only the daily run adds the
 # larger-text pass (text scale 1.3). The pin-canary tier (pi's own upstream behaviour) runs only
 # when the engine pin or its patches change, or on request.
@@ -17,7 +17,7 @@ on:
   push:
     branches: [master]
   pull_request:
-    branches: [master, nightly]
+    branches: [master]
     types: [opened, synchronize, reopened, labeled, unlabeled, closed]
   schedule:
     # Only the default branch's copy of this file is scheduled: nightly's, so the daily run tests nightly.
@@ -74,7 +74,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DIAGNOSTICS: ${{ github.event.inputs.diagnostics }}
           CANARY: ${{ github.event.inputs.canary }}
-          TIER: ${{ github.event_name == 'schedule' && 'daily' || github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'nightly' && !contains(github.event.pull_request.labels.*.name, 'full-ci') && 'fast' || 'full' }}
+          TIER: ${{ github.event_name == 'schedule' && 'daily' || 'full' }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             # The merge checkout's first parent is the base.

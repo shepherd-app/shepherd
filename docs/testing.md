@@ -8,7 +8,7 @@ affected suite or test, or a target for broader coverage.
 
 | Tier | What runs | Where |
 | --- | --- | --- |
-| **fast** | Every `*UnitTests` target, `Tests/Release` (Python), the Node tests that do not launch pi (`Tests/Extensions/*.test.mjs`), the deterministic iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) | every pull request, into `nightly` or `master`; minutes |
+| **fast** | Every `*UnitTests` target, `Tests/Release` (Python), the Node tests that do not launch pi (`Tests/Extensions/*.test.mjs`), the deterministic iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) | inside the full tier; locally with `ci_plan.py --tier fast`; minutes |
 | **slow** | The integration targets and previews, the Node tests that launch a real pi (`*.pi.test.mjs`), the context-budget report | pull requests into `master`, pushes to `master`, the daily run, a `full-ci` label |
 | **pin canary** | pi's own upstream behaviour at the pinned version (`*.canary.test.mjs`) | only when `scripts/pi-engine-pin.json` or `scripts/pi-engine-patches` change, or by manual dispatch |
 
@@ -229,9 +229,10 @@ early with status 0 also passes. `ModelSettingsPopoverTests` is the worked examp
 
 ## CI
 
-Pull requests into `nightly` and `master`, pushes to `master`, the daily schedule and manual dispatch
+Pull requests into `master`, pushes to `master`, the daily schedule and manual dispatch
 run CI. GitHub schedules only the default branch's workflow, so the daily run tests `nightly`, the default
-branch; `master` stays the release branch. CI and Release run on GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's
+branch; `master` stays the release branch. Pull requests into `nightly` run no CI: nightly is meant to
+change fast, so run the affected checks locally before merging. CI and Release run on GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's
 Swift lanes, on Xcode 27.2), with a
 fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
 on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unless the repository variable
@@ -240,11 +241,11 @@ on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unl
 
 `scripts/ci_plan.py` picks the tier from the event and the changed paths:
 
-- **fast** for a pull request into `nightly`: one hosted macOS lane runs the unit targets and the
+- **fast**, which no CI event picks any more (`--tier fast` still plans it): one hosted macOS lane runs the unit targets and the
   deterministic iOS checks (`run.sh --fast`: every check but the pairing handshake, against loopback
   hosts; not rendered UI), and Ubuntu runs the Python tests and the fast Node tests. A change that no Swift build
   reads (docs, templates, the Xcode project) runs no Swift.
-- **full** for everything else, and for a `nightly` pull request labelled `full-ci`: the fast tier plus every
+- **full** for pull requests into `master`, pushes to `master`, manual runs and the `full-ci` label: the fast tier plus every
   Swift integration suite and preview on four hosted lanes, each on its own macOS runner, and the Node tests that
   launch a real pi. The pixel-scanning suites in `ci_plan.DEEP` run here, and alone on the manual UI
   diagnostics dispatch. Previews render light and dark at text scale 1.
