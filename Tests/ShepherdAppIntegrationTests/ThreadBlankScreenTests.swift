@@ -117,12 +117,11 @@ struct ThreadBlankScreenTests {
         /// frame or two on the way to its tail while the lazy stack replaces the heights it estimated: a known issue,
         /// accepted by the user for replies of 128 KB or more. Outside it, the blank frames lie within
         /// `Self.blankFrameLimit` frames of each other and the thread ends drawn. Any other reply is laid out whole and
-        /// must show none, but for `tablesJump` (see `aFinishedLongReplyLandingAtTheTailNeverBlanksTheThread`).
+        /// must show none.
         ///
         /// Everything is counted in frames, not time: a frame takes as long as the thread takes to lay out, up to
         /// seconds on a busy runner, and one slow frame is not a longer blank.
-        func expectNoBlankBand(_ what: String, for duration: Duration = .milliseconds(300), giant: Bool = false,
-                               tablesJump: Bool = false) async throws {
+        func expectNoBlankBand(_ what: String, for duration: Duration = .milliseconds(300), giant: Bool = false) async throws {
             let start = ContinuousClock.now
             var blank: [(frame: Int, text: String)] = []
             var frames = 0
@@ -156,12 +155,6 @@ struct ThreadBlankScreenTests {
                 }
                 withKnownIssue("bug: a giant reply's lazy stack replaces the heights it estimated, and the thread is blank for a frame or two", isIntermittent: true) {
                     #expect(blank.isEmpty, "\(what): blank frames \(lines)")
-                }
-            } else if tablesJump {
-                let jump = blank.filter { $0.frame == 1 }.map(\.text)
-                #expect(jump.count == lines.count, "\(what): blank frames \(lines), \(reading.map(String.init(describing:)) ?? "no scroll view")")
-                withKnownIssue("bug: a reply of wide tables laid out whole moves the reader up the thread for the frame its tables take their width", isIntermittent: true) {
-                    #expect(jump.isEmpty, "\(what): blank frames \(jump)")
                 }
             } else {
                 #expect(blank.isEmpty, "\(what): blank frames \(lines), \(reading.map(String.init(describing:)) ?? "no scroll view")")
@@ -501,31 +494,33 @@ struct ThreadBlankScreenTests {
 
     /// A finished reply that lands at the end of a long thread in one piece.
     enum LandingReply: String, CaseIterable, Sendable, CustomTestStringConvertible {
-        case mixed, wideTables, fewWideTables
+        case mixed, wideTables, fewWideTables, shortMixed
 
         var testDescription: String { rawValue }
 
-        /// 500 cycles and 1,000 wide tables are giant; 60 wide tables are three to a chunk and not, so laid out whole.
+        /// 500 cycles and 1,000 wide tables are giant; 60 wide tables (three to a chunk) and 20 cycles are not, so laid out whole.
         var text: String {
             switch self {
             case .mixed: MarkdownFixtures.longReply(cycles: 500)
             case .wideTables: MarkdownFixtures.wideTables(count: 1000)
             case .fewWideTables: MarkdownFixtures.wideTables(count: 60)
+            case .shortMixed: MarkdownFixtures.longReply(cycles: 20)
             }
         }
+
+        var isGiant: Bool { self == .mixed || self == .wideTables }
     }
 
     /// A finished reply lands at the end of a long thread in one piece: no estimate of a chunk is ever
     /// between the reader and the tail, however short the chunks are.
     ///
-    /// 60 wide tables laid out whole first draw at the tail, then, in the frame their tables take the width they measured,
-    /// the reader is moved up the thread (24,557 pt at 1400x1600, 13,314 at 1100x700) and is back at the tail in the next:
-    /// a known issue (`tablesJump`). While the reply faded in, `expectTail` waited through that frame; drawn at once (entrances
-    /// off), it falls inside `expectNoBlankBand`.
+    /// A reply laid out whole that is taller than the tail covers (60 wide tables, or 20 cycles) leaves the rows the history's lazy
+    /// stack keeps built far above the tail at once. Until the stack started again for it (`ThreadHistoryBuilt`), the next update moved
+    /// the reader back up to them, for 60 tables 13,314 pt up the thread at 1100x700 and 24,557 at 1400x1600, for a frame.
     @Test(arguments: longReplySizes, LandingReply.allCases)
     func aFinishedLongReplyLandingAtTheTailNeverBlanksTheThread(size: CGSize, reply: LandingReply) async throws {
         let text = reply.text
-        #expect(NativeProse(nativeMarkdownParse(text)).isGiant == (reply != .fewWideTables))
+        #expect(NativeProse(nativeMarkdownParse(text)).isGiant == reply.isGiant)
         let blocks = nativeMarkdownBlocks(text).count
         try await Self.withRig(size: size) { rig in
             let promptAt = Self.base + 41 * 60_000
@@ -536,7 +531,7 @@ struct ThreadBlankScreenTests {
             }
             try await rig.expectParsed(blocks: blocks, "the reply")
             try await rig.expectTail("the reply")
-            try await rig.expectNoBlankBand("the reply", giant: reply != .fewWideTables, tablesJump: reply == .fewWideTables)
+            try await rig.expectNoBlankBand("the reply", giant: reply.isGiant)
         }
     }
 }
