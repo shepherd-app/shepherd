@@ -265,6 +265,37 @@ struct RemoteControlTests {
         #expect(request.worktreeBranch == "worktree/x" && request.worktreeBase == "origin/main" && request.worktreeFetchFirst == false)
     }
 
+    /// The client may name the new thread (`agent.create.id.v1`), so it shows as the host adds it; never as a thread that exists.
+    @Test func createAgentTakesTheClientsIdForANewThreadOnly() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let space = Fixture.space()
+        let existing = Fixture.agent(in: space)
+        try await r.host.seed(ShepherdState(spaces: [space], tabs: [existing.tab], agents: [existing.agent]))
+        let seen = Locked<RemoteCreateAgentRequest?>(nil)
+        r.server.onRemoteCreateAgent = { request, done in seen.withValue { $0 = request }; done(.success(request.agentID ?? AgentID())) }
+        let client = try await r.typed()
+        defer { client.disconnect() }
+        #expect(client.capabilities.contains(RemoteProtocol.createAgentIDCapability))
+
+        let chosen = AgentID()
+        #expect(try await client.createAgent(spaceID: space.id, cwd: nil, model: nil, thinking: nil, initialPrompt: "hi", agentID: chosen) == chosen)
+        #expect(seen.current?.agentID == chosen)
+        let standalone = AgentID()
+        #expect(try await client.createAgent(spaceID: SpaceID(rawValue: ""), cwd: nil, model: nil, thinking: nil, initialPrompt: "hi",
+                                             agentID: standalone) == standalone)
+        #expect(seen.current?.standalone == true && seen.current?.agentID == standalone)
+
+        seen.withValue { $0 = nil }
+        do {
+            _ = try await client.createAgent(spaceID: space.id, cwd: nil, model: nil, thinking: nil, initialPrompt: "hi", agentID: existing.agent.id)
+            Issue.record("a thread that exists was made again")
+        } catch RemoteHostClientError.rejected(let code, _) {
+            #expect(code == "invalid")
+        }
+        #expect(seen.current == nil, "nothing was made")
+    }
+
     @Test func createAgentIsRejectedWithoutAHandlerOrForAnUnknownSpace() async throws {
         let r = try RemoteHost()
         defer { r.stop() }

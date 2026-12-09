@@ -183,6 +183,10 @@ final class RemoteHostStore {
             supportsDesigns && client?.capabilities.contains(capability) == true
         }
         var supportsReviewCommit: Bool { client?.supports(.reviewCommit) == true }
+        /// The host tells a pi stuck starting from a slow one (`native.thread.stalled.v1`): its threads say "Starting…" only then.
+        var reportsStalls: Bool { client?.supports(.nativeThreadStalled) == true }
+        /// The host takes a new thread's id from this Mac (`agent.create.id.v1`): the thread shows as the host adds it.
+        var supportsCreateAgentID: Bool { client?.supports(.createAgentID) == true }
         /// The host carries Browser tunnels, lists its threads' dev servers and starts them
         /// (`browser.tunnel.v1`): its threads get a Browser tab here.
         var supportsBrowser: Bool { client?.supports(.browserTunnel) == true }
@@ -1035,7 +1039,8 @@ final class RemoteHostStore {
         worktreeBase: String? = nil,
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
-        serviceTier: ServiceTier? = nil
+        serviceTier: ServiceTier? = nil,
+        agentID: AgentID? = nil
     ) async throws -> AgentID {
         guard let client = allConnections.first(where: { $0.id == hostID })?.client else {
             throw RemoteHostClientError.disconnected
@@ -1050,7 +1055,8 @@ final class RemoteHostStore {
             worktreeBase: worktreeBase,
             worktreeFetchFirst: worktreeFetchFirst,
             initialImages: initialImages,
-            serviceTier: serviceTier
+            serviceTier: serviceTier,
+            agentID: agentID
         )
     }
 

@@ -351,6 +351,34 @@ struct DesignReferenceIntegrationTests {
     }
 
     /// A reference picked (pinned) before the design moved on is sent as it was then.
+    /// A send with a design reference while pi starts is held with its copy (withheld from design_get until pi reads it) and
+    /// reaches pi fenced, as a send to a serving thread does.
+    @Test func aSendWithAReferenceWhilePiStartsIsHeldWithItsCopy() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        drawing(h)
+        let gate = "release-pi"
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": gate])
+        let designID = try await design(h)
+        let starting = NativeThreadSnapshot(piSessionID: "", generation: "", revision: 0, running: false, supportedActions: [], dialogsSupported: true,
+                                            dialogs: [], messages: [], olderCursor: nil, provisional: [], clipped: false, runtime: "rpc")
+        let result = try await send(pi, "tools:0 Build the pay button.", references: [reference(designID, element: Self.buttonID)], from: starting)
+        guard case .accepted = result else { Issue.record("the send was not held: \(result)"); return }
+        let grant = try #require(grants(h, pi.agent.id).first)
+        let held = await h.server.withheldPayloads(of: pi.agent.id)
+        #expect(held == [try #require(grant.payload)], "withheld until pi reads it")
+
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(gate).path, contents: nil)
+        _ = try await pi.snapshot("the turn to settle") { s in
+            !s.running && s.messages.last?.role == "assistant"
+                && s.messages.contains { $0.role == "user" && $0.blocks.first?.text == "tools:0 Build the pay button." }
+        }
+        let record = try #require(lastRecord(pi))
+        #expect(record.payload == grant.payload?.uuidString && record.elementLabel == "Pay now", "fenced from what the host read")
+        #expect(prompts(pi).count == 1)
+        #expect(await h.server.withheldPayloads(of: pi.agent.id).isEmpty, "pi has read it")
+    }
+
     @Test func aReferencePinnedBeforeTheDesignMovedIsSentAtThatVersion() async throws {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
@@ -1440,5 +1468,12 @@ extension DesignReferenceIntegrationTests {
         let frames = try await client.frames { if case .design(2, _) = $0 { true } else if case .error(2, _, _) = $0 { true } else { false } }
         guard case .design(_, .referenceKept(let payload, _, _))? = frames.last else { Issue.record("expected the copy, got \(frames)"); return }
         #expect(payload.proposal?.state == .discarded)
+    }
+}
+
+private extension SessionServer {
+    /// The copies `agentID`'s thread holds back from design_get (`RPCThreadState.withheldDesignPayloads`).
+    func withheldPayloads(of agentID: AgentID) async -> Set<UUID> {
+        await enqueueValue { self.rpcThread(forAgent: agentID)?.withheldDesignPayloads ?? [] }
     }
 }

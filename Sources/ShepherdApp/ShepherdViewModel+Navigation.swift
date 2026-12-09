@@ -329,8 +329,41 @@ extension ShepherdViewModel {
         worktreeBase: String? = nil,
         worktreeFetchFirst: Bool? = nil,
         initialImages: [NativeImage] = [],
-        serviceTier: ServiceTier? = nil
+        serviceTier: ServiceTier? = nil,
+        shown: (@MainActor (RemoteAgentRef) -> Void)? = nil
     ) async throws {
+        let connection = remoteHosts.allConnections.first { $0.id == hostID }
+        // A host that takes this Mac's id for it adds the thread, and pushes it, before it makes its checkout and starts its pi: it
+        // shows and is selected then, as a thread on this Mac does (`startHostedAgent`). An older host's shows at its answer.
+        let chosen = connection?.supportsCreateAgentID == true ? AgentID() : nil
+        func preview(_ agentID: AgentID) {
+            // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
+            if let opening = OpeningPrompt(initialPrompt, images: initialImages, agentID: agentID) {
+                remoteThreadStores.store(for: RemoteAgentRef(hostID: hostID, agentID: agentID))
+                    .preview(opening.preview(model: model, thinking: thinking?.rawValue))
+            }
+        }
+        final class Shown { var done = false }
+        let once = Shown()
+        let show = { @MainActor [weak self] (agentID: AgentID) in
+            guard let self, !once.done else { return }
+            once.done = true
+            selectRemoteAgent(hostID: hostID, agentID: agentID)
+            shown?(RemoteAgentRef(hostID: hostID, agentID: agentID))
+        }
+        if let chosen { preview(chosen) }
+        // ponytail: polls the connection's state for the push, as `startHostedAgent` does; a push waiter if this shows.
+        let onPush = Task { @MainActor [weak self] in
+            guard let chosen else { return }
+            while !Task.isCancelled, let self {
+                if remoteHosts.allConnections.first(where: { $0.id == hostID })?.state.agents.contains(where: { $0.id == chosen }) == true {
+                    show(chosen)
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        }
+        defer { onPush.cancel() }
         let agentID = try await remoteHosts.createAgent(
             hostID: hostID,
             spaceID: spaceID,
@@ -342,14 +375,11 @@ extension ShepherdViewModel {
             worktreeBase: worktreeBase,
             worktreeFetchFirst: worktreeFetchFirst,
             initialImages: initialImages,
-            serviceTier: serviceTier
+            serviceTier: serviceTier,
+            agentID: chosen
         )
-        // The prompt shows while the host's pi starts, as the row the host's first snapshot carries.
-        if let opening = OpeningPrompt(initialPrompt, images: initialImages, agentID: agentID) {
-            remoteThreadStores.store(for: RemoteAgentRef(hostID: hostID, agentID: agentID))
-                .preview(opening.preview(model: model, thinking: thinking?.rawValue))
-        }
-        selectRemoteAgent(hostID: hostID, agentID: agentID)
+        if chosen == nil { preview(agentID) }
+        show(agentID)
     }
 
     /// ⌘1–9: the first nine visible eligible thread rows, or of the

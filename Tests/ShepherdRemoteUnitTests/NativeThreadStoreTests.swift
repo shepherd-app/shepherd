@@ -12,6 +12,9 @@ final class FakeHost {
     var snapshot: NativeThreadSnapshot
     /// While true, snapshot requests answer that the agent's pi is still starting.
     var starting = false
+    /// While `starting`, a send is answered that pi is still starting too, as a host that holds no send while pi starts
+    /// answers it (one that does: `RPCThreadState.holdSend`).
+    var refusesSendsWhileStarting = false
     /// While true, a snapshot request that names the revision it holds answers that nothing changed, as a host does.
     var answersUnchanged = false
     var next: [Result<NativeThreadResult, Error>] = []
@@ -21,15 +24,19 @@ final class FakeHost {
     /// Sees each request as it arrives, before it is answered.
     var onRequest: ((NativeThreadRequest) -> Void)?
 
+    /// While `starting`, the host says the start is stuck (`native_stalled`).
+    var stalled = false
+
     init(_ snapshot: NativeThreadSnapshot) { self.snapshot = snapshot }
 
     func handle(_ request: NativeThreadRequest) throws -> NativeThreadResult {
         requests.append(request)
         onRequest?(request)
         if !next.isEmpty { return try next.removeFirst().get() }
+        if starting, refusesSendsWhileStarting, case .send = request { return .failure(code: NativeThreadCode.starting, message: "pi is starting.") }
         guard case .snapshot(let session, _, let after) = request else { return try action(request) }
         defer { onServed?(); onServed = nil }
-        if starting { return .failure(code: NativeThreadCode.starting, message: "pi is starting.") }
+        if starting { return .failure(code: stalled ? NativeThreadCode.stalled : NativeThreadCode.starting, message: "pi is starting.") }
         if answersUnchanged, after == snapshot.revision, session == snapshot.piSessionID {
             return .unchanged(piSessionID: snapshot.piSessionID, generation: snapshot.generation, revision: snapshot.revision)
         }
@@ -117,6 +124,7 @@ struct NativeThreadStoreTests {
         return (store, host, task)
     }
 
+    /// A host that does not hold sends while pi starts (`native_starting`): the send waits for pi, behind the startup answer.
     @Test func aStartupAnswerCanFinishAfterReadinessWithoutDroppingAWaitingSend() async {
         var partial = F.snapshot(session: "", actions: ["answer"], dialogs: [NativeThreadDialog(id: "startup", kind: .confirm, title: "Continue?")])
         partial.initializing = true
@@ -130,6 +138,7 @@ struct NativeThreadStoreTests {
                 await until { !answerGate.held }
                 return .accepted(operationID: id)
             case .send(_, _, let id, _, _, _, _, _, _):
+                if host.snapshot.initializing == true { return .failure(code: NativeThreadCode.starting, message: "pi is starting.") }
                 sendGate.asked = true
                 await until { !sendGate.held }
                 return .accepted(operationID: id)
@@ -431,6 +440,26 @@ struct NativeThreadStoreTests {
         return (store, host, task)
     }
 
+    /// A host that says the start is stuck: still a start (polled, sends offered, no error), now marked stuck until the host
+    /// says otherwise or pi serves.
+    @Test func aStuckStartIsStillAStartAndIsMarkedUntilTheHostSaysOtherwise() async {
+        let (store, host, task) = await startedWhileStarting()
+        defer { task.cancel() }
+        #expect(store.starting && !store.stalled)
+        host.stalled = true
+        await store.refresh()
+        #expect(store.starting && store.stalled && store.loadError == nil && store.acceptsSend)
+        #expect(store.pollInterval == .milliseconds(200))
+        host.stalled = false
+        await store.refresh()
+        #expect(store.starting && !store.stalled, "working again")
+        host.stalled = true
+        await store.refresh()
+        host.starting = false
+        await store.refresh()
+        #expect(store.ready && !store.starting && !store.stalled)
+    }
+
     @Test func aPiThatIsStillStartingIsNotAnErrorAndIsPolledQuickly() async {
         let (store, _, task) = await startedWhileStarting()
         defer { task.cancel() }
@@ -597,6 +626,8 @@ struct NativeThreadStoreTests {
         let host = FakeHost(preview)
         var woke = 0
         let wake: (NativeThreadRequest) throws -> NativeThreadResult = { request in
+            // No pi runs behind a preview: a send is answered as a host answers it then (`native_starting`), and waits.
+            if case .send = request { return .failure(code: NativeThreadCode.starting, message: "The agent is starting.") }
             guard case .subagentTranscript("s", NativeThreadStore.wakeRunID, nil) = request else { return .failure(code: "x", message: "unexpected") }
             woke += 1
             host.starting = true
@@ -617,7 +648,8 @@ struct NativeThreadStoreTests {
         await until { store.busy }
         host.starting = false
         await store.refresh()
-        #expect(store.previewing && store.wakes == 1 && host.actions.count == 1, "another preview wakes nothing again")
+        let wakeRequests = host.actions.filter { if case .subagentTranscript = $0 { true } else { false } }
+        #expect(store.previewing && store.wakes == 1 && wakeRequests.count == 1, "another preview wakes nothing again")
 
         host.starting = false
         host.snapshot = F.snapshot(messages: [fromFile])
@@ -653,9 +685,9 @@ struct NativeThreadStoreTests {
         #expect(store.messages == [fromDisk] && !store.ready)
     }
 
-    /// Before the thread's first answer (a new agent's empty thread, drawn at once) Send is
-    /// offered, and a send waits for the thread to be ready.
-    @Test func aSendBeforeTheFirstAnswerWaitsForIt() async throws {
+    /// Before the thread's first answer (a new agent's empty thread, drawn at once) Send is offered, and a send goes at
+    /// once to a host that holds it while pi starts: the composer never waits for pi.
+    @Test func aSendBeforeTheFirstAnswerGoesAtOnce() async throws {
         let host = FakeHost(F.snapshot(messages: [hi]))
         host.acceptAll()
         let gate = FirstPullGate()
@@ -676,14 +708,98 @@ struct NativeThreadStoreTests {
         defer { task.cancel() }
         await until { gate.asked }
         store.draft = "start with this"
-        let sending = Task { await store.send() }
-        await until { store.busy }
-        #expect(host.actions.isEmpty && store.draft == "start with this")
+        #expect(await store.send(delivery: .followUp))
+        #expect(host.actions.count == 1 && store.sentCount == 1 && store.draft.isEmpty && !store.busy)
 
         open.yield()
-        await sending.value
+        await until { store.ready }
+        #expect(host.actions.count == 1, "sent once")
+    }
 
-        #expect(host.actions.count == 1 && store.sentCount == 1 && store.draft.isEmpty && store.ready)
+    /// A message sent while pi starts goes at once and shows in the thread: the host holds it and hands it to pi when the
+    /// thread serves (`RPCThreadState.holdSend`). The composer is free for the next message, and once pi serves the
+    /// message is one row, the host's.
+    @Test func aSendWhilePiStartsIsHeldByTheHostAndShowsOnce() async throws {
+        let host = FakeHost(F.snapshot(messages: [hi]))
+        host.starting = true
+        host.acceptAll()
+        let store = manualStore()
+        store.preview(F.snapshot(session: "s", generation: "preview", messages: [hi]))
+        let task = await start(store, host)
+        defer { task.cancel() }
+        #expect(store.starting && store.previewing && !store.ready)
+
+        store.draft = "do the thing"
+        #expect(await store.send(delivery: .followUp))
+        let sent = host.actions.compactMap { action -> UUID? in
+            if case .send(_, _, let id, "do the thing", .followUp, nil, nil, nil, nil) = action { return id } else { return nil }
+        }
+        #expect(sent.count == 1 && host.actions.count == 1)
+        #expect(store.draft.isEmpty && !store.busy && store.notice == nil && store.acceptsSend, "the composer is free at once")
+        let shown = store.displayedMessages.filter { $0.role == "user" && $0.blocks.first?.text == "do the thing" }
+        #expect(shown.count == 1, "the message shows in the thread while pi starts")
+
+        // pi serves: the host's row for it (its pending row, then pi's) replaces the echo.
+        let id = try #require(sent.first)
+        host.starting = false
+        var landed = F.user("do the thing", id: "u")
+        landed.operationID = id
+        host.snapshot = F.snapshot(messages: [hi, landed])
+        await store.refresh()
+        #expect(store.ready)
+        #expect(store.displayedMessages.filter { $0.role == "user" && $0.blocks.first?.text == "do the thing" }.count == 1)
+        #expect(host.actions.count == 1, "nothing went twice")
+    }
+
+    /// Whatever a message carries goes with it while pi starts: its images and page elements reach the host in the same send,
+    /// which holds them all (`RPCThreadState.holdSend`).
+    @Test func aSendWithImagesAndPageElementsWhilePiStartsGoesAtOnceWithThem() async throws {
+        let host = FakeHost(F.snapshot(messages: [hi]))
+        host.starting = true
+        host.acceptAll()
+        let store = manualStore()
+        store.preview(F.snapshot(session: "s", generation: "preview", messages: [hi]))
+        let task = await start(store, host)
+        defer { task.cancel() }
+        let png = NativeImage(mimeType: "image/png", data: Data([1, 2]), name: "shot.png")
+        let element = BrowserElement(page: "http://localhost:5173/checkout", selector: "button.pay", label: "Pay", width: 240, height: 44,
+                                     html: "<button>Pay</button>")
+        #expect(store.attach(element: element))
+        store.draft = "fix this"
+        let sending = Task { await store.send(images: [png], delivery: .followUp) }
+        await until { store.busy || store.sentCount > 0 }
+        // A send that waits for pi keeps its words in the field: it was not sent at once, so stop waiting for it.
+        if !store.draft.isEmpty { store.stop() }
+        #expect(await sending.value)
+        guard case .send(_, _, _, let text, _, let images, _, _, let elements) = try #require(host.actions.first) else {
+            Issue.record("expected a send"); return
+        }
+        #expect(text.hasSuffix("fix this") && images == [png] && elements?.map(\.selector) == ["button.pay"])
+        #expect(host.actions.count == 1 && store.draft.isEmpty && store.attachedElements.isEmpty && !store.busy)
+    }
+
+    /// A host that does not hold sends while pi starts turns the send away (`native_starting`): nothing went, so the words
+    /// are back in the field and the send waits for pi, then goes once.
+    @Test func aSendToAHostThatDoesNotHoldItWaitsForPiAndGoesOnce() async throws {
+        let host = FakeHost(F.snapshot(messages: [hi]))
+        host.starting = true
+        host.refusesSendsWhileStarting = true
+        host.acceptAll()
+        let store = manualStore()
+        store.preview(F.snapshot(session: "s", generation: "preview", messages: [hi]))
+        let task = await start(store, host)
+        defer { task.cancel() }
+        store.draft = "do the thing"
+        let sending = Task { await store.send() }
+        await until { store.busy && store.draft == "do the thing" }
+        #expect(store.notice == nil && store.submissions.isEmpty, "the refused send left no record")
+
+        host.starting = false
+        await store.refresh()
+        await sending.value
+        let sends = host.actions.filter { if case .send = $0 { true } else { false } }
+        #expect(sends.count == 2, "the refused try, then the one that went")
+        #expect(store.draft.isEmpty && store.sentCount == 1 && !store.busy && store.notice == nil)
     }
 
     /// What the composer's "Starting…" watches: a thread waiting for its pi, never one that

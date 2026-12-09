@@ -143,6 +143,12 @@ public final class NativeThreadStore {
     /// composer (`awaitingPi`). A pi that has not started within `startingLimit` becomes a
     /// `loadError`.
     public private(set) var starting = false { didSet { bothVersions() } }
+    /// The host says the start is stuck rather than slow (`native_stalled`): only then does the composer say "Starting…"
+    /// at once, for a host that says so (`hostReportsStalls`). Cleared by any other answer.
+    public private(set) var stalled = false
+    /// The thread's host tells a stuck start from a slow one (`RemoteProtocol.nativeThreadStalledCapability`); read whenever
+    /// asked, as it is known only once the host has connected. One that doesn't leaves the composer to time the start itself.
+    @ObservationIgnored public var hostReportsStalls: () -> Bool = { false }
     /// The host keeps this thread's pi off on purpose (a Project's coordinator with nothing to deliver, as a relaunch leaves it): a
     /// `native_starting` answer is then the expected state, not a start in progress. The thread shows its history, takes no part in
     /// the starting watchdog (no "Starting…", no "has not started after a minute" error), and keeps polling. Turning it off (a
@@ -536,6 +542,8 @@ public final class NativeThreadStore {
     /// Sends waiting for pi to start: resumed with true once the thread is ready, false when it
     /// stops or fails first. Nothing has been dispatched for them yet.
     @ObservationIgnored private var startWaiters: [CheckedContinuation<Bool, Never>] = []
+    /// A send made while pi started that the host turned away (`native_starting`): nothing went (`sendWhileStarting`).
+    @ObservationIgnored private var refusedWhileStarting: UUID?
     @ObservationIgnored var settlePause: Pause = { try await Task.sleep(for: $0) }
     @ObservationIgnored private(set) var settleTask: Task<Void, Never>?
     @ObservationIgnored private var epoch = UUID()
@@ -2113,6 +2121,20 @@ public final class NativeThreadStore {
         return taken
     }
 
+    /// How tall the last `count` rows of the list the view draws are, by the low estimate of `NativeRowHeight`; `hidden` names
+    /// the rows the view leaves out, which do not count, as in `eagerTailRows`.
+    public func estimatedHeight(lastRows count: Int, skipping hidden: (NativeThreadRow) -> Bool = { _ in false }) -> Int {
+        let list = listRows
+        var covered = 0, taken = 0, index = min(list.count, rowHeights.count)
+        while taken < count, index > 0 {
+            index -= 1
+            if hidden(list[index]) { continue }
+            covered += rowHeights[index]
+            taken += 1
+        }
+        return covered
+    }
+
     /// Whether a reply among the last `count` rows of the list the view draws has a parse out that has not landed: a large reply is parsed
     /// off the main thread (`offMainProseBytes`), and its row draws as nothing, a few points tall, until it does. A reply that has no
     /// blocks and no parse out (its text is whitespace or a comment) is not awaited: nothing is coming.
@@ -2317,8 +2339,8 @@ public final class NativeThreadStore {
                     caughtUp()
                     if inFlight.isEmpty { resumeStartWaiters(true) }
                 }
-            case .failure(let code, _) where code == NativeThreadCode.starting:
-                noteStarting()
+            case .failure(let code, _) where NativeThreadCode.isStarting(code):
+                noteStarting(stalled: code == NativeThreadCode.stalled)
             case .failure(let code, let message):
                 ready = false
                 setLoadError(message, kind: .host(code: code))
@@ -2327,9 +2349,9 @@ public final class NativeThreadStore {
                 ready = false
                 setLoadError("Unexpected thread response. Refresh to try again.", kind: .host(code: "unexpected"))
             }
-        } catch RemoteHostClientError.rejected(let code, _) where code == NativeThreadCode.starting {
+        } catch RemoteHostClientError.rejected(let code, _) where NativeThreadCode.isStarting(code) {
             guard !Task.isCancelled, epoch == run, recentRequest == ticket else { return }
-            noteStarting()
+            noteStarting(stalled: code == NativeThreadCode.stalled)
         } catch {
             guard !Task.isCancelled, epoch == run, recentRequest == ticket else { return }
             ready = false
@@ -2355,10 +2377,10 @@ public final class NativeThreadStore {
             var starting = false
             do {
                 if case .failure(let code, _) = try await request(.subagentTranscript(expectedSessionID: value.piSessionID, runID: Self.wakeRunID)) {
-                    starting = code == NativeThreadCode.starting
+                    starting = NativeThreadCode.isStarting(code)
                 }
             } catch RemoteHostClientError.rejected(let code, _) {
-                starting = code == NativeThreadCode.starting
+                starting = NativeThreadCode.isStarting(code)
             } catch {
                 return
             }
@@ -2395,8 +2417,9 @@ public final class NativeThreadStore {
 
     /// pi has not answered yet (the host is still binding or booting it): quiet, with no
     /// error, until it has taken longer than `startingLimit`.
-    private func noteStarting() {
+    private func noteStarting(stalled: Bool = false) {
         if ready { ready = false }
+        if self.stalled != stalled { self.stalled = stalled }
         // The host cannot serve pi, so cached work is no longer running, even when pi stays off on purpose.
         if settledRunning {
             settleTask?.cancel()
@@ -2500,6 +2523,7 @@ public final class NativeThreadStore {
     }
 
     private func endStarting() {
+        if stalled { stalled = false }
         if starting {
             starting = false
             deriveChrome()
@@ -2605,7 +2629,9 @@ public final class NativeThreadStore {
     public func send(images: [NativeImage] = [], delivery: NativeThreadDelivery, leading: String? = nil,
                      onCapture: (() -> Void)? = nil) async -> Bool {
         let lead = leading.flatMap { $0.isEmpty ? nil : $0 }
-        guard hasDraft || lead != nil || (!images.isEmpty && supportedActions.contains("sendImages")), await readyToAct() else { return false }
+        guard hasDraft || lead != nil || (!images.isEmpty && supportedActions.contains("sendImages")) else { return false }
+        if let sent = await sendWhileStarting(images: images, lead: lead, onCapture: onCapture) { return sent }
+        guard await readyToAct() else { return false }
         let typed = draft
         let files = attachedFiles
         let references = attachedReferences
@@ -2633,6 +2659,38 @@ public final class NativeThreadStore {
                             browserElements: elements.isEmpty ? nil : elements.map(\.element)),
                       operation: operation, current: current, sentText: text, typed: typed, files: files, references: references,
                       elements: elements, delivery: delivery, images: attached ?? [], onCapture: onCapture)
+    }
+
+    /// While pi starts, a message goes at once, whatever it carries (images, attached files, design references, page elements,
+    /// a design view): the host holds it and hands it to pi the moment the thread serves (`RPCThreadState.holdSend`), so the
+    /// composer is free and the message shows in the thread at once. Every host that holds a message takes all of those.
+    /// Nil when the thread is ready, or a host that holds nothing turned it away (`native_starting`): its words are back in
+    /// the field and the send waits for pi as before (`readyToAct`).
+    private func sendWhileStarting(images: [NativeImage], lead: String?, onCapture: (() -> Void)?) async -> Bool? {
+        guard !ready, !busy, inFlight.isEmpty, request != nil, loadError == nil, startProblem == nil, !offline,
+              hasDraft || lead != nil || !images.isEmpty, let current = snapshot else { return nil }
+        let typed = draft
+        let files = attachedFiles
+        let references = attachedReferences
+        let elements = attachedElements
+        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
+                                              elements: elements.count)
+        let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
+        let operation = UUID()
+        let context = designContext?().map(NativeDesignContext.init)
+        let sent = await perform(.send(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
+                                       text: text, delivery: .followUp, images: images.isEmpty ? nil : images, designContext: context,
+                                       designReferences: references.isEmpty ? nil : references.map(\.record),
+                                       browserElements: elements.isEmpty ? nil : elements.map(\.element)),
+                                 operation: operation, current: current, sentText: text, typed: typed, files: files, references: references,
+                                 elements: elements, delivery: .followUp, images: images, whileStarting: true, onCapture: onCapture)
+        guard !sent, refusedWhileStarting == operation else { return sent }
+        refusedWhileStarting = nil
+        // Nothing went: the words go back to the field, unless something else was typed there meanwhile (then they stay a
+        // send that failed, which the composer offers to restore).
+        guard restoreSubmission(operation) != nil else { return false }
+        notice = nil
+        return nil
     }
 
     /// Whether the draft has something to send: words, attached files, design references, or
@@ -3097,7 +3155,7 @@ public final class NativeThreadStore {
     private func perform(_ action: NativeThreadRequest, operation: UUID, current: NativeThreadSnapshot, sentText: String? = nil,
                          typed: String? = nil, files: [NativeAttachedFile] = [], references: [NativeAttachedReference] = [],
                          elements: [NativeAttachedElement] = [],
-                         delivery: NativeThreadDelivery = .followUp, images: [NativeImage] = [],
+                         delivery: NativeThreadDelivery = .followUp, images: [NativeImage] = [], whileStarting: Bool = false,
                          onCapture: (() -> Void)? = nil) async -> Bool {
         guard let request else {
             // A thread shown once and hidden since keeps what it showed (`ready`) but has no host to ask.
@@ -3194,8 +3252,10 @@ public final class NativeThreadStore {
             }
             let startupFinished = answeringStartup && current.piSessionID.isEmpty
                 && snapshot?.initializing != true && snapshot?.piSessionID.isEmpty == false
-            guard snapshot?.generation == current.generation,
-                  snapshot?.piSessionID == current.piSessionID || startupFinished else {
+            // A send held while pi started goes to the conversation pi serves, whatever this client showed when it sent it.
+            let heldByHost = whileStarting && result == .accepted(operationID: operation)
+            guard heldByHost || snapshot?.generation == current.generation,
+                  heldByHost || snapshot?.piSessionID == current.piSessionID || startupFinished else {
                 notice = "The session changed while the action was pending. Check the thread before trying again."
                 return false
             }
@@ -3229,7 +3289,8 @@ public final class NativeThreadStore {
                         let id = "pending:\(operation.uuidString)"
                         pending.append(echo(operation, text: sentText, status: queued ? "queued" : "pending", images: images.count,
                                             steered: current.running && delivery == .steer, elements: elements))
-                        if hostQueues { echoAccepted[id] = pulls }
+                        // A held send: once pi serves, the host's own row for it (pending, in the queue, or sent) stands in.
+                        if hostQueues || heldByHost { echoAccepted[id] = pulls }
                         // The history may already hold it, and a host that answers "unchanged" sends nothing to settle it with.
                         settleLandedSends()
                     }
@@ -3237,6 +3298,8 @@ public final class NativeThreadStore {
                 }
                 // Success is visible in the thread itself; only failures earn a notice.
                 notice = nil
+            case .failure(let code, _) where whileStarting && NativeThreadCode.isStarting(code):
+                refusedWhileStarting = operation
             case .failure(let code, let message):
                 // No new operation after uncertain delivery. Only an observed pre-acceptance
                 // busy refusal permits a different operation on the next explicit click.
@@ -3258,7 +3321,9 @@ public final class NativeThreadStore {
             guard epoch == run else { return false }
             if case .retry = action,
                snapshot?.generation != current.generation || snapshot?.piSessionID != current.piSessionID { return false }
-            if case RemoteHostClientError.outcomeUnknown = error {
+            if whileStarting, case RemoteHostClientError.rejected(let code, _) = error, NativeThreadCode.isStarting(code) {
+                refusedWhileStarting = operation
+            } else if case RemoteHostClientError.outcomeUnknown = error {
                 notice = Self.outcomeUnknown
             } else if case RemoteHostClientError.rejected(_, let message) = error {
                 // A refusal's message is the host's sentence for people; its code is for code. A send

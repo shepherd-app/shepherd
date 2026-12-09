@@ -230,4 +230,20 @@ struct ThreadHistoryBuiltTests {
         _ = built.stack(history: rows(0..<end), onScreen: true, mayLetGo: true)
         #expect(built.stack == 0, "shown again, it has built nothing for them")
     }
+
+    // A long reply that lands whole leaves the rows the stack built far above the reader at once (`ThreadBlankScreenTests`).
+    @Test func aTailThatGrowsPastItsReachInOneUpdateStartsTheStackAgainAtRest() {
+        let built = ThreadHistoryBuilt()
+        _ = built.stack(history: rows(0..<10), onScreen: true, mayLetGo: true, tail: 8, tailHeight: 1_500, reach: 1_400)
+        // A reply streaming in grows the tail a little at a time, however far it goes in the end.
+        for height in stride(from: 1_800, through: 9_000, by: 300) {
+            _ = built.stack(history: rows(0..<10), onScreen: true, mayLetGo: true, tail: 9, tailHeight: height, reach: 1_400)
+        }
+        #expect(built.stack == 0)
+        // A reader away from the tail keeps the stack, even when a reply lands whole.
+        _ = built.stack(history: rows(0..<10), onScreen: true, mayLetGo: false, tail: 10, tailHeight: 16_000, reach: 1_400)
+        #expect(built.stack == 0)
+        _ = built.stack(history: rows(0..<10), onScreen: true, mayLetGo: true, tail: 11, tailHeight: 23_500, reach: 1_400)
+        #expect(built.stack == 1, "a reply that lands whole at the tail")
+    }
 }

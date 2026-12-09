@@ -81,6 +81,84 @@ struct ThreadStartupTests {
         #expect(pi.stdin("prompt").count == 1)
     }
 
+    /// A person's send while pi starts is answered at once: the host holds it and hands it to pi the moment the thread
+    /// serves, after the opening prompt. Asked again with the same operation (a client retrying), it is the same answer, and
+    /// each message lands once, in the order sent.
+    @Test func aSendWhilePiStartsIsHeldAndLandsOnceAfterTheOpeningPrompt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": Self.gate])
+        let opening = try #require(OpeningPrompt("tools:0 Fix the build", agentID: pi.agent.id))
+        await h.server.sendOpeningPrompt(opening, sessionID: pi.sessionID)
+        let operation = UUID()
+        let send = NativeThreadRequest.send(expectedSessionID: "", generation: "preview", operationID: operation,
+                                            text: "tools:0 Then the tests", delivery: .followUp)
+        #expect(try await pi.request(send) == .accepted(operationID: operation), "held while pi starts")
+        #expect(try await pi.request(send) == .accepted(operationID: operation), "the same operation, the same answer")
+        #expect(try await pi.request(.snapshot()).failureCode == NativeThreadCode.starting, "pi still starting")
+        #expect(pi.stdin("prompt").isEmpty)
+
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(Self.gate).path, contents: nil)
+        let settled = try await pi.snapshot("both turns to settle") { s in
+            !s.running && s.provisional.isEmpty && (s.queue?.items.isEmpty ?? true)
+                && s.messages.filter { $0.role == "assistant" && $0.blocks.contains { $0.text.hasPrefix("Reply to") } }.count == 2
+        }
+        let users = settled.messages.filter { $0.role == "user" && $0.operationID != nil }
+        #expect(users.map(\.operationID) == [opening.operationID, operation])
+        #expect(users.map { $0.blocks.map(\.text) } == [[opening.text], ["tools:0 Then the tests"]])
+        #expect(pi.stdin("prompt").count == 2, "each message went to pi once")
+    }
+
+    /// Whatever a send carries is held with it while pi starts: its images, and the page elements whose fence pi reads ahead of
+    /// its words. It reaches pi as a send to a serving thread would.
+    @Test func aSendWithImagesAndPageElementsWhilePiStartsIsHeldWithEverything() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": Self.gate])
+        let png = NativeImage(mimeType: "image/png", data: Data([0x89, 0x50, 0x4E, 0x47]))
+        let element = BrowserElement(page: "http://localhost:5173/checkout", selector: "button.pay", label: "Pay", width: 240, height: 44,
+                                     html: "<button>Pay</button>")
+        let operation = UUID()
+        let send = NativeThreadRequest.send(expectedSessionID: "", generation: "", operationID: operation, text: "tools:0 Fix this button",
+                                            delivery: .followUp, images: [png], browserElements: [element])
+        #expect(try await pi.request(send) == .accepted(operationID: operation), "held while pi starts")
+
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(Self.gate).path, contents: nil)
+        let prompt = try await pi.waitForStdin("prompt")
+        let message = try #require(prompt["message"] as? String)
+        #expect(message.contains("button.pay") && message.hasSuffix("tools:0 Fix this button"), "the element's fence, then the words: \(message)")
+        #expect((prompt["images"] as? [[String: Any]])?.map { $0["data"] as? String } == [png.data.base64EncodedString()])
+        let settled = try await pi.snapshot("its turn to settle") { s in !s.running && s.provisional.isEmpty && s.messages.contains { $0.operationID == operation } }
+        #expect(settled.messages.filter { $0.operationID == operation }.count == 1)
+        #expect(pi.stdin("prompt").count == 1)
+    }
+
+    /// A message sent to a thread whose pi has not been spawned yet (a saved thread just opened) is taken at once and goes to
+    /// the pi bound to the thread next, once.
+    @Test func aSendBeforeTheThreadsPiExistsGoesToItOnceItIsBound() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space(path: h.dir.path)
+        let saved = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([saved], space: space))
+        let operation = UUID()
+        let send = NativeThreadRequest.send(expectedSessionID: saved.agent.effectivePiSessionID, generation: "preview", operationID: operation,
+                                            text: "tools:0 Picking this back up", delivery: .followUp)
+        #expect(try await h.server.nativeThread(agentID: saved.agent.id, request: send) == .accepted(operationID: operation))
+        #expect(try await h.server.nativeThread(agentID: saved.agent.id, request: send) == .accepted(operationID: operation), "asked again")
+
+        let log = h.dir.appendingPathComponent("stdin-saved.log")
+        let session = try await h.server.createSession(params: CreateSessionParams(
+            cwd: space.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
+        try await h.server.updatePaneSession(tabID: saved.tab.id, paneID: try #require(saved.agent.paneID), sessionID: session.id)
+        let pi = PiAgent(host: h, agent: saved.agent, sessionID: session.id, log: log)
+        let settled = try await pi.snapshot("the message's turn to settle") { s in
+            !s.running && s.provisional.isEmpty && s.messages.contains { $0.operationID == operation }
+        }
+        #expect(settled.messages.filter { $0.operationID == operation }.count == 1)
+        #expect(pi.stdin("prompt").count == 1, "it went to pi once")
+    }
+
     /// Images attached to a new thread go to pi with its opening prompt, in the same prompt, and
     /// the pending row counts them.
     @Test func theOpeningPromptsImagesGoToPiWithIt() async throws {
@@ -176,6 +254,51 @@ struct ThreadStartupTests {
         let h = try ScratchServer.fresh()
         defer { h.stop() }
         #expect(await code { try await h.server.nativeThread(agentID: AgentID(), request: .snapshot()) } == NativeThreadCode.unavailable)
+    }
+
+    /// A start that is stuck (its pi does nothing, or no pi came) is told apart from one that works: `native_stalled`, to a
+    /// client that reads it. A client that doesn't hears `native_starting` throughout, as before.
+    @Test func aStuckStartIsToldFromASlowOneToAClientThatReadsIt() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        try await r.server.enqueue {
+            r.server.startStallLimits = StartProgress.Limits(grace: .milliseconds(300), window: .milliseconds(300),
+                                                             busyCPU: .milliseconds(10), withoutPi: .milliseconds(300))
+        }
+        let idle = try await PiAgent.launch(on: r.host, env: ["STUB_PI_STARTUP_GATE": Self.gate])
+        let busy = try await PiAgent.launch(on: r.host, env: ["STUB_PI_STARTUP_GATE": Self.gate, "STUB_PI_STARTUP_BUSY": "1"])
+        let space = try #require(r.server.state.spaces.first)
+        let unbound = Fixture.agent(in: space)
+        try await r.server.addAgent(unbound.agent, withTab: unbound.tab)
+        let client = try await r.typed()
+        defer { client.disconnect() }
+        let older = try await r.typed(capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.nativeThreadStalledCapability })
+        defer { older.disconnect() }
+        #expect(client.capabilities.contains(RemoteProtocol.nativeThreadStalledCapability), "the host says it reads stalls")
+        func asked(_ client: RemoteHostClient, _ agent: AgentID) async -> String? {
+            await code { try await client.nativeThread(agentID: agent, request: .snapshot()) }
+        }
+
+        try await eventually("the idle pi and the missing one to read stuck") {
+            let idleCode = await asked(client, idle.agent.id), unboundCode = await asked(client, unbound.agent.id)
+            return idleCode == NativeThreadCode.stalled && unboundCode == NativeThreadCode.stalled
+        }
+        // Past the same grace, polled through a whole window: the pi that works is still only starting.
+        let until = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < until {
+            let busyCode = await asked(client, busy.agent.id)
+            #expect(busyCode == NativeThreadCode.starting, "working, not stuck")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let olderIdle = await asked(older, idle.agent.id), olderUnbound = await asked(older, unbound.agent.id)
+        #expect(olderIdle == NativeThreadCode.starting && olderUnbound == NativeThreadCode.starting, "an older client hears starting")
+
+        FileManager.default.createFile(atPath: r.host.dir.appendingPathComponent(Self.gate).path, contents: nil)
+        try await eventually("both pis to serve") {
+            let first = try await client.nativeThread(agentID: idle.agent.id, request: .snapshot()).snapshotValue?.piSessionID
+            let second = try await client.nativeThread(agentID: busy.agent.id, request: .snapshot()).snapshotValue?.piSessionID
+            return first == "stub-session" && second == "stub-session"
+        }
     }
 
     /// Over TCP the host answers the same codes, and advertises that it does.

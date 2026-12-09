@@ -1,7 +1,8 @@
 name: Swift build
 description: >
-  `swift build --build-tests`, incrementally on top of the last build. Runners are ephemeral,
-  so the dependency checkouts and the branch's newest build come from the cache.
+  `swift build --build-tests`, incrementally on top of the last build. GitHub's runners are ephemeral,
+  so there the dependency checkouts and the branch's newest build come from the cache; the CI Mac mini
+  keeps .build in its workspace and uses no cache.
   Exports SWIFTPM_FLAGS so later steps call SwiftPM (`swift test --skip-build
   $SWIFTPM_FLAGS`) exactly as it built.
 
@@ -38,6 +39,7 @@ runs:
     # not its base or siblings.
     - name: Restore dependency and build caches
       id: cache
+      if: runner.environment == 'github-hosted'
       uses: actions/cache/restore@v4
       with:
         path: .build
@@ -47,6 +49,7 @@ runs:
           spm-${{ runner.os }}-${{ steps.swift.outputs.version }}-
 
     - name: Report the restored build cache
+      if: runner.environment == 'github-hosted'
       shell: bash
       env:
         MATCHED_KEY: ${{ steps.cache.outputs.cache-matched-key }}
@@ -54,7 +57,8 @@ runs:
         printf 'Swift build cache matched key: %s\n' "${MATCHED_KEY:-none (cold build)}"
 
     # Validate after restoring too. Keep dependency checkouts and verified pi downloads when
-    # the toolchain changes or clean=true, but never keep products from the old build.
+    # the toolchain changes or clean=true, but never keep products from the old build. On the mini
+    # .build also holds the package and appcasts a waiting release job needs (release.yml): keep them.
     - name: Start over when the toolchain changed or a clean build was asked for
       shell: bash
       env:
@@ -65,7 +69,8 @@ runs:
         if [ -d .build ] && { [ "$CLEAN" = true ] || [ "$(cat "$marker" 2>/dev/null)" != "$VERSION" ]; }; then
           echo "building from scratch (clean=$CLEAN, built by $(cat "$marker" 2>/dev/null || echo nothing), toolchain $VERSION)"
           find .build -mindepth 1 -maxdepth 1 ! -name repositories ! -name checkouts \
-            ! -name artifacts ! -name workspace-state.json ! -name pi-engine-cache -exec rm -rf {} +
+            ! -name artifacts ! -name workspace-state.json ! -name pi-engine-cache \
+            ! -name release-packages ! -name appcast-archives -exec rm -rf {} +
         fi
         mkdir -p .build
         echo "$VERSION" > "$marker"
@@ -176,7 +181,7 @@ runs:
 
     - name: Save the hosted build
       if: >-
-        inputs.save-cache == 'true' && steps.cache.outputs.cache-hit != 'true' &&
+        runner.environment == 'github-hosted' && inputs.save-cache == 'true' && steps.cache.outputs.cache-hit != 'true' &&
         ((github.event_name == 'pull_request' && github.ref == format('refs/pull/{0}/merge', github.event.pull_request.number)) ||
          ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref_type == 'branch'))
       uses: actions/cache/save@v4

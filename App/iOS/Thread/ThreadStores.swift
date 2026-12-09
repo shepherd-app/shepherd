@@ -26,6 +26,8 @@ final class ThreadStores {
 
     /// Names the host a thread's agent runs on, for its errors' Details.
     @ObservationIgnored var hostName: ((AgentRef) -> String?)?
+    /// Whether a thread's host tells a stuck start from a slow one (`NativeThreadStore.hostReportsStalls`), read when asked.
+    @ObservationIgnored var hostReportsStalls: ((AgentRef) -> Bool)?
 
     /// Sends an earlier launch kept (`ThreadRecovery`): shown beside the composer to restore or
     /// discard; never sent again by the app. Loaded with the thread's store.
@@ -51,6 +53,7 @@ final class ThreadStores {
         if let store = stores[ref] { return store }
         let store = NativeThreadStore()
         store.hostName = hostName?(ref)
+        if let hostReportsStalls { store.hostReportsStalls = { hostReportsStalls(ref) } }
         stores[ref] = store
         let saved = ThreadRecovery.load(ref, defaults: defaults)
         if !saved.records.isEmpty { recovered[ref] = saved.records }

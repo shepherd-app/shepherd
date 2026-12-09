@@ -104,19 +104,23 @@ struct ThreadEagerTailTests {
         #expect(last >= Self.cycles, "the last reply is built")
     }
 
+    /// The gap between a finished turn and the next with the footer hidden, in points.
+    static let turnGap = Int(SHThreadMetrics.footerButton + AppLayout.turnItemSpacing + AppLayout.turnSpacing)
+
     /// A tail of a few rows (what its cost allows) is as safe at the end of the thread as thirty were: sending, streaming with tool calls
     /// and finishing into a long reply never leave a blank stretch where the reader is, though the rows above the tail are the lazy
     /// stack's estimates.
     ///
     /// Only the short window: in a window of 1200x900 a thread of heavy rows leaves blank stretches between its rows on the base as well (the
     /// limit of `ThreadBlankScreenTests.blankBandLimit` is for rows that are not tables and fences).
+    ///
+    /// Its frames may show the whole gap between two turns, which is more than that limit: a finished turn's footer draws only while the
+    /// pointer is over the turn and keeps its row, so the gap is that row, the space above it and the turn spacing (`turnGap`, 70 pt). That
+    /// is the thread's rhythm everywhere, not a blank; a blank this test guards (a row the lazy stack only estimated) is hundreds.
     @Test(arguments: [CGSize(width: 900, height: 600)])
     func aTailBoundByCostNeverLeavesTheThreadBlankWhileItTakesATurn(size: CGSize) async throws {
         let history = Self.messages(turns: 40, cycles: Self.cycles)
-        // Entrances stay on here, as before. Once the turn has entered, the hidden footer and the turn gap leave 67 pt of background
-        // above the prompt at the window's top, over the 64 pt limit: on a slow runner the entrance is often still running when the
-        // frames are read, and this passes; with entrances off it never does.
-        try await ThreadBlankScreenTests.withRig(size: size, messages: history, entrances: true) { rig in
+        try await ThreadBlankScreenTests.withRig(size: size, messages: history) { rig in
             try await eventuallyOnMain("the thread to load") { rig.store.ready }
             await rig.store.waitForProse()
             try await rig.expectTail("opening")
@@ -137,7 +141,7 @@ struct ThreadEagerTailTests {
                 $0.append(ThreadBlankScreenTests.reply("a40", ThreadBlankScreenTests.prose(3, 40) + "\n\n" + ThreadBlankScreenTests.code(40), at: promptAt + 60_000))
             }
             try await rig.expectTail("the reply landing")
-            try await rig.expectNoBlankBand("the reply drawn")
+            try await rig.expectNoBlankBand("the reply drawn", limit: Self.turnGap)
         }
     }
 

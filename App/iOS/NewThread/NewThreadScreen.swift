@@ -53,6 +53,11 @@ struct NewThreadScreen: View {
         }
         .onAppear {
             guard model == nil else { return }
+            if let reclaimed = NewThreadModel.reclaimed {
+                NewThreadModel.reclaimed = nil
+                model = reclaimed
+                return
+            }
             let model = NewThreadModel(hosts: hosts, threads: threads, navigator: navigator, preferredHost: preferredHost,
                                        context: navigator.selectedThread)
             self.model = model
@@ -68,6 +73,8 @@ private struct NewThreadForm: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// The row's width, which says whether its chips fit on one line.
     @State private var rowWidth: CGFloat = .infinity
+    /// The start has taken past `MobileLayout.startingIndicatorDelay`: only then does the form say "Starting…".
+    @State private var startingShown = false
     /// Popovers widen with the text size, so a host's name still fits at accessibility sizes.
     @ScaledMetric(relativeTo: .body) private var popoverWidth = MobileLayout.newThreadPopoverWidth
     /// New thread's prompt as dictation's: the words go at the end of the prompt (its field reports no caret).
@@ -82,6 +89,13 @@ private struct NewThreadForm: View {
                 card
                 footnote
                 status
+            }
+            // The thread opens as the host takes it, which is at once: only a slow start says so.
+            .task(id: model.starting) {
+                startingShown = false
+                guard model.starting else { return }
+                try? await Task.sleep(for: MobileLayout.startingIndicatorDelay)
+                if !Task.isCancelled { startingShown = true }
             }
             .padding(.horizontal, MobileLayout.gutter)
             .padding(.top, SH.Space.m)
@@ -363,7 +377,7 @@ private struct NewThreadForm: View {
                     EmptyView()
                 }
             }
-        } else if let blocker = model.blocker, blocker != .starting || !pad {
+        } else if let blocker = model.blocker, blocker != .starting || (!pad && startingShown) {
             HStack(spacing: SH.Space.s) {
                 Text(blocker.message)
                     .shText(.caption)

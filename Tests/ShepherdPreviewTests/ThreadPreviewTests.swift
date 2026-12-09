@@ -331,10 +331,12 @@ struct ThreadPreviewTests {
         }
     }
 
-    /// A message sent while pi boots waits for it behind the composer's spinner.
+    /// A message sent while pi boots goes at once: it shows in the thread while the host holds it for pi, and the composer
+    /// is free. (With no delay, the composer also says pi is starting, as it does once a start runs slow.)
     func threadStartingSend() async throws {
         let fixture = ThreadFixture(Threads.empty)
         fixture.starting = true
+        fixture.holdsSends = true
         defer { fixture.store.stop() }
         fixture.store.preview(PiSessionPreview.empty(sessionID: "fixture", model: "anthropic/claude-opus-4-5", thinking: "high"))
         let store = fixture.store
@@ -347,10 +349,10 @@ struct ThreadPreviewTests {
                 store.draft = "Fix the login redirect"
                 Task { await store.send() }
             }
-            return store.busy
+            return !store.busy && store.draft.isEmpty
+                && store.displayedMessages.contains { $0.role == "user" && $0.blocks.first?.text == "Fix the login redirect" }
         }) {
-            // Each appearance renders in a new window, with the send waiting in each.
-            let _ = once.sent = false
+            // Sent once: both appearances draw the same held message.
             fixture.thread(title: "New agent").environment(\.threadStartingDelay, .zero)
         }
     }

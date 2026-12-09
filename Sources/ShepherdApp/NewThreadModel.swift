@@ -4,6 +4,7 @@ import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdSessions
+import ShepherdSidebar
 import ShepherdUI
 
 /// Where a new thread runs. Nil space is a standalone thread (No space) on that host.
@@ -579,6 +580,14 @@ final class NewThreadState {
         let threadID = AgentID()
         // Send takes another draft once the thread shows, and this send's end leaves it alone.
         var released = false
+        // The thread on another Mac that showed before its host answered: the page comes back if it fails after.
+        var remoteRef: RemoteAgentRef?
+        let remoteShown: @MainActor (RemoteAgentRef) -> Void = { shownRef in
+            remoteRef = shownRef
+            clearSent()
+            released = true
+            self.starting = false
+        }
         starting = true
         error = nil
         Task {
@@ -606,19 +615,17 @@ final class NewThreadState {
                     // The host makes the thread's folder as it starts it (`createAgentNoSpaceCapability`).
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: SpaceID(rawValue: ""), cwd: nil, model: chosenModel.isEmpty ? nil : chosenModel,
-                        thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier)
+                        thinking: level, initialPrompt: text, initialImages: images, serviceTier: tier, shown: remoteShown)
                 } else if let host = place.host {
                     guard let space = vm.remoteHosts.allConnections.first(where: { $0.id == host })?.state.spaces
                         .first(where: { $0.id == place.space }) else { throw AgentStartFailure(message: "That space is gone.") }
-                    var base: RemoteCreationOptions?
-                    if useWorktree {
-                        base = try await vm.remoteHosts.creationOptions(hostID: host, spaceID: space.id, cwd: space.path, fetchFirst: nil)
-                    }
+                    // The host resolves the new worktree's base itself, with its own fetch setting, as it makes the checkout: asking
+                    // for it first cost a round trip and a second fetch before the thread could start.
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: space.id, cwd: space.path, model: chosenModel.isEmpty ? nil : chosenModel,
                         thinking: level, initialPrompt: text,
-                        worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil,
-                        worktreeBase: base?.base, worktreeFetchFirst: base?.fetchFirst, initialImages: images, serviceTier: tier)
+                        worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil, initialImages: images, serviceTier: tier,
+                        shown: remoteShown)
                 } else {
                     let spaceID: SpaceID
                     let directory: String
@@ -673,7 +680,8 @@ final class NewThreadState {
                     (prompt, attachments, references) = (submittedPrompt, submittedAttachments, submittedReferences)
                     (worktree, worktreeBase, worktreeBranch) = (submittedWorktree, submittedBase, submittedBranch)
                 }
-                if vm.selectionHistory.last == .local(threadID), vm.destination == nil { vm.openNewThread() }
+                let shownThread: SidebarRowID = remoteRef.map { .remote($0) } ?? .local(threadID)
+                if vm.selectionHistory.last == shownThread, vm.destination == nil { vm.openNewThread() }
             }
         }
     }

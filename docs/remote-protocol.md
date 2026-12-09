@@ -111,6 +111,12 @@
   - `native.startup-dialogs.v1` is advertised by both peers. Opted-in clients can answer
     startup questions without replacing history or releasing sends; older clients get an
     update-required error rather than a partial snapshot they would mistake for empty history.
+  - `native.thread.stalled.v1` is advertised by both peers. To a client that lists it, the host
+    answers `native_stalled` in place of `native_starting` when a start is stuck rather than slow:
+    pi has used next to no CPU over the last 2 s, past a 3 s grace (a pi reading a huge history
+    works the whole time and is never called stuck), or no pi has come for the thread within 5 s.
+    It is still a start (poll on; a send is held as before). Clients say "Starting…" only then;
+    for a host without it they time the start themselves.
   - `native.preview.v1`, listed by a client: a `snapshot` for an agent whose pi is not running
     is answered from pi's saved session file (`NativeThreadSnapshot.preview == true`, no
     `supportedActions`, a `generation` no request can name) without starting pi; a client that
@@ -198,7 +204,10 @@
   - `listDir`, `listModels`, `addSpace`, and `createAgent` with `creationOptions` (and the
     opening prompt's images behind `agent.create.images.v1`; an empty `spaceID` behind
     `agent.create.noSpace.v1` starts a thread with no space, in a folder of its own, and asks for
-    the host's defaults)
+    the host's defaults; the new thread's `agentID` behind `agent.create.id.v1`: the host adds the
+    thread under that id, and pushes it, before its checkout and pi, so the client shows and
+    selects it from the push rather than the answer; an id that names a thread already is refused
+    `invalid`, and a client never sends one to a host without the capability)
   - `creationBranches(spaceID:)`, behind `agent.creation.branches.v1`: a space's branches for a
     new worktree's base before any agent exists, answered `agentResult(.changesBranches)`
   - chunked uploads (32 MiB per file)

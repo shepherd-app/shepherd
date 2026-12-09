@@ -11,9 +11,7 @@ import Synchronization
 extension EnvironmentValues {
     /// Keyboard commands for the thread on screen, when the app provides them.
     @Entry var threadCommands: ThreadCommandCenter? = nil
-    /// How long a thread that draws something waits for pi before its composer says pi is
-    /// starting; a blank one waits no longer than `AppLayout.blankStartingIndicatorDelay`
-    /// (previews show it at once).
+    /// How long a thread waits for pi before its composer says pi is starting (previews show it at once).
     @Entry var threadStartingDelay: Duration = AppLayout.startingIndicatorDelay
     /// How long the window must stay unseen before the thread on screen rests (`ThreadRest`); previews and tests set none.
     @Entry var threadRestDelay: Duration = AppLayout.threadRestDelay
@@ -197,10 +195,13 @@ struct ThreadView: View {
         // The history's stack of built rows starts again once the thread has added enough of them behind a reader at the tail,
         // at rest, in the update that adds the next. Rows the tail gives to it while a live resize shrinks it, or the rule does, are not
         // the thread's. `restoreStepping` is true from the first frame of a thread whose tail is bound by cost until its first stack is
-        // back (the wait for the replies to draw their blocks too), so none starts while that stack comes.
+        // back (the wait for the replies to draw their blocks too), so none starts while that stack comes. It starts again too when
+        // the tail grows by more than it covers in one update (`reach`).
         let atRest = follower.sticky && !follower.userScrolling && !input.decelerating
         let historyStack = historyBuilt.stack(history: history, onScreen: active, mayLetGo: atRest && !restoreStepping && !catchingUp,
-                                              tailMoves: !tailAtRest, tail: eager.count)
+                                              tailMoves: !tailAtRest, tail: eager.count,
+                                              tailHeight: store.estimatedHeight(lastRows: eager.count) { origins.drops($0) },
+                                              reach: AppLayout.eagerTailHeight(cover: eagerCover))
         let _ = historyBuilt.note(in: store)
         // Until it has caught up, the live reply's state is read here too: the pull that catches a thread up on
         // a tool boundary changes nothing else, and it must redraw this view so its gate draws that catch-up.
@@ -1338,6 +1339,11 @@ private struct StackID: Hashable {
 /// the tail, at rest, and the thread is not coming back: a reader in the history keeps the rows they are reading, and one that
 /// scrolled up through it keeps what they passed, until the first turn that lands once they are back.
 ///
+/// A tail that grows by more than it covers (`reach`, a couple of viewports by the low estimate) in one update starts it again
+/// too, under the same conditions: a long reply that lands whole rather than streamed (one of wide tables, say) leaves the rows the
+/// stack keeps built that far above a reader at the tail at once, and in a later update SwiftUI's scroll view moved the reader back
+/// up to them, thousands of points up the history, for a frame (`ThreadBlankScreenTests`). A new stack has built none of them.
+///
 /// The state of the history's rows goes with the stack: a disclosure opened in one (a tool's lines, a thinking block, a diagram) closes,
 /// as it does when the row leaves the eager tail or the thread is let go.
 ///
@@ -1349,6 +1355,7 @@ final class ThreadHistoryBuilt {
     private(set) var stack = 0
     private var last: String?
     private var lastTail: Int?
+    private var lastTailHeight: Int?
     private var added = 0
 
     #if DEBUG
@@ -1390,21 +1397,26 @@ final class ThreadHistoryBuilt {
     /// differs from one update to the next. So an update counts the rows that joined the history's end together with the tail's change:
     /// a tail that shrank gave the history rows no turn added (a thread that turned heavy), and one that grew kept a turn's rows that the
     /// history has yet to take (a reply still being parsed keeps them in the tail until it is).
-    func stack(history: ArraySlice<NativeThreadRow>, onScreen: Bool, mayLetGo: Bool, tailMoves: Bool = false, tail: Int? = nil) -> Int {
+    func stack(history: ArraySlice<NativeThreadRow>, onScreen: Bool, mayLetGo: Bool, tailMoves: Bool = false, tail: Int? = nil,
+               tailHeight: Int? = nil, reach: Int = .max) -> Int {
         defer {
             last = history.last?.id
             lastTail = tail
+            lastTailHeight = tailHeight
         }
         let counts = onScreen && !tailMoves
-        var grew = false
+        var grew = false, kept = false
         if let old = last, let at = history.lastIndex(where: { $0.id == old }) {
             let joined = history.endIndex - 1 - at
             grew = joined > 0
+            kept = true
             if counts { added += max(0, joined + (tail.flatMap { now in lastTail.map { now - $0 } } ?? 0)) }
         } else if history.isEmpty {
             added = 0
         }
-        if grew, counts, mayLetGo, added >= Self.rows {
+        // Rows the tail took back from the history are the tail's own move, not the thread's growth below the stack.
+        let leapt = kept && (tailHeight.flatMap { now in lastTailHeight.map { now - $0 > reach } } ?? false)
+        if counts, mayLetGo, grew && added >= Self.rows || leapt {
             SHRenderProbe.scrollEvent("thread.write.L5", "history.stackRemount", kind: "layout")
             stack += 1
             added = 0

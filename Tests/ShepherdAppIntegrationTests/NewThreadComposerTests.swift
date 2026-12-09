@@ -122,6 +122,191 @@ struct NewThreadComposerTests {
         #expect(ServiceTierFile.read(for: agent.id, in: remote.host.server.pi.files) == .standard)
     }
 
+    /// A new worktree thread on another Mac goes in one request: the host resolves the base (and fetches, once) as it makes
+    /// the checkout, so Send never waits on a separate base lookup first.
+    @Test func aRemoteWorktreeThreadStartsWithoutAskingForItsBaseFirst() async throws {
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space("remote", path: repo.path)
+        try await remote.host.start(with: ShepherdState(spaces: [space]))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        vm.openNewThread(in: space.id, hostID: connection.id)
+        let draft = vm.newThread
+        try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+        let asked = Locked(0)
+        let serve = try #require(remote.host.server.onRemoteCreationOptions)
+        remote.host.server.onRemoteCreationOptions = { space, cwd, fetch, done in
+            asked.withValue { $0 += 1 }
+            serve(space, cwd, fetch, done)
+        }
+        draft.worktree = true
+        draft.prompt = "tools:0 Remote worktree task"
+        draft.send(vm)
+        try await eventuallyOnMain("remote creation to finish", timeout: .seconds(60)) {
+            vm.selectedRemoteAgent != nil && !draft.starting
+                && remote.host.server.state.agents.first?.worktreePath.map { FileManager.default.fileExists(atPath: "\($0)/README.md") } == true
+                && remote.host.server.state.agents.first?.worktreeBase == "main"
+        }
+        #expect(asked.current == 0, "no base lookup before the thread starts")
+    }
+
+    /// A repo whose `git worktree add` waits for `gate` in the new checkout's parent folder (its post-checkout hook), or fails
+    /// when `fails`: a checkout as slow, or as broken, as the test needs.
+    private func heldCheckoutRepo(gate: String, fails: Bool = false) throws -> URL {
+        let repo = try makeScratchRepo()
+        let hook = repo.appendingPathComponent(".git/hooks/post-checkout")
+        let script = fails ? "#!/bin/sh\nexit 1\n" : """
+            #!/bin/sh
+            # Only the new worktree's checkout waits; the repo's own checkouts don't.
+            [ "$(git rev-parse --show-toplevel)" = "\(repo.path)" ] && exit 0
+            i=0; while [ ! -e "\(repo.path)/../\(gate)" ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+            exit 0
+
+            """
+        try script.write(to: hook, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: hook.path)
+        return repo
+    }
+
+    /// A new worktree thread on another Mac shows, selected, as the host adds it, while its checkout is still being made: this
+    /// Mac chose its id, so it needs no answer first. Send takes another draft then.
+    @Test func aRemoteWorktreeThreadShowsBeforeItsCheckoutIsMade() async throws {
+        try StubPi.installAsEngine()
+        let gate = "release-checkout-\(UUID().uuidString)"
+        let repo = try heldCheckoutRepo(gate: gate)
+        let gateFile = repo.deletingLastPathComponent().appendingPathComponent(gate)
+        defer { try? FileManager.default.removeItem(at: repo); try? FileManager.default.removeItem(at: gateFile) }
+        let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space("remote", path: repo.path)
+        try await remote.host.start(with: ShepherdState(spaces: [space]))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        vm.openNewThread(in: space.id, hostID: connection.id)
+        let draft = vm.newThread
+        try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+        draft.worktree = true
+        draft.prompt = "tools:0 Remote worktree task"
+        draft.send(vm)
+        try await eventuallyOnMain("the thread to show while its checkout waits") {
+            vm.selectedRemoteAgent != nil && vm.destination == nil && draft.prompt.isEmpty && !draft.starting
+        }
+        let ref = try #require(vm.selectedRemoteAgent)
+        #expect(remote.host.server.state.agents.map(\.id) == [ref.agentID], "the id this Mac chose")
+        #expect(remote.host.server.state.agents.first?.worktreePath.map { FileManager.default.fileExists(atPath: "\($0)/README.md") } != true,
+                "the checkout is still being made")
+        let store = vm.remoteThreadStores.store(for: ref)
+        #expect(store.snapshot.map { String(describing: $0).contains("Remote worktree task") } == true, "its opening prompt shows")
+        // Shown, the thread asks its host as its view does. The host has no pi for it yet: what it says meanwhile keeps the
+        // prompt on screen, and a send goes.
+        let viewing = Task { @MainActor in await store.run(request: { try await vm.remoteHosts.nativeThread(ref, request: $0) }) }
+        defer { viewing.cancel() }
+        try await eventuallyOnMain("the host to be asked for the thread") { store.snapshot?.preview == true || store.starting }
+        #expect(store.snapshot.map { String(describing: $0).contains("Remote worktree task") } == true, "its opening prompt still shows")
+        #expect(store.loadError == nil && store.acceptsSend)
+
+        FileManager.default.createFile(atPath: gateFile.path, contents: nil)
+        try await eventuallyOnMain("the checkout to finish", timeout: .seconds(60)) {
+            remote.host.server.state.agents.first?.worktreePath.map { FileManager.default.fileExists(atPath: "\($0)/README.md") } == true
+        }
+        #expect(vm.selectedRemoteAgent == ref)
+    }
+
+    /// The checkout fails after the thread showed: the host removes it, and the draft and the page come back with the reason.
+    @Test func aRemoteThreadWhoseCheckoutFailsBringsTheDraftBack() async throws {
+        try StubPi.installAsEngine()
+        let repo = try heldCheckoutRepo(gate: "unused", fails: true)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space("remote", path: repo.path)
+        try await remote.host.start(with: ShepherdState(spaces: [space]))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        vm.openNewThread(in: space.id, hostID: connection.id)
+        let draft = vm.newThread
+        try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+        draft.worktree = true
+        draft.prompt = "tools:0 Doomed task"
+        draft.send(vm)
+        try await eventuallyOnMain("the draft and the page to come back", timeout: .seconds(60)) {
+            draft.error != nil && draft.prompt == "tools:0 Doomed task" && vm.destination != nil && !draft.starting
+        }
+        #expect(remote.host.server.state.agents.isEmpty)
+    }
+
+    /// An older host, which picks a new thread's id itself: the thread shows once it answers, as before.
+    @Test func anOlderHostStillStartsARemoteThreadAndShowsItOnItsAnswer() async throws {
+        try StubPi.installAsEngine()
+        let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        defer { local.stop(); remote.stop() }
+        remote.host.server.advertisedCapabilities = RemoteProtocol.capabilities.filter { $0 != RemoteProtocol.createAgentIDCapability }
+        let space = Fixture.space("remote", path: remote.host.dir.path)
+        try await remote.host.start(with: ShepherdState(spaces: [space]))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        vm.openNewThread(in: space.id, hostID: connection.id)
+        let draft = vm.newThread
+        try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+        draft.prompt = "tools:0 Older host task"
+        draft.send(vm)
+        try await eventuallyOnMain("the thread to show") { vm.selectedRemoteAgent != nil && !draft.starting && draft.prompt.isEmpty }
+        #expect(remote.host.server.state.agents.map(\.id) == [vm.selectedRemoteAgent?.agentID])
+        let error = await #expect(throws: RemoteHostClientError.self) {
+            try await local.remoteHosts.createAgent(hostID: connection.id, spaceID: space.id, cwd: nil, model: nil, thinking: nil,
+                                                    initialPrompt: "task", agentID: AgentID())
+        }
+        #expect(error?.rejectionCode == "update_required", "a chosen id is never sent to a host that would ignore it")
+    }
+
+    /// `SHEPHERD_START_TIMING=1`: a new worktree thread on another Mac, in a repo of 3,000 files, from Send to the thread shown and
+    /// selected, and to its checkout made. Written to `SHEPHERD_START_TIMING_OUT` when set.
+    @Test(.enabled(if: HostStartTimingTests.benchmark, "set SHEPHERD_START_TIMING=1"))
+    func measuresARemoteWorktreeThreadStart() async throws {
+        try StubPi.installAsEngine()
+        var files: [String: String] = [:]
+        for i in 0..<3000 { files["src/module\(i / 100)/file\(i).swift"] = String(repeating: "let value\(i) = \(i)\n", count: 40) }
+        let repo = try makeScratchRepo(files: files)
+        defer { try? FileManager.default.removeItem(at: repo) }
+        var shown: [Double] = [], made: [Double] = []
+        for run in 0..<3 {
+            let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+            defer { local.stop(); remote.stop() }
+            let space = Fixture.space("remote", path: repo.path)
+            try await remote.host.start(with: ShepherdState(spaces: [space]))
+            let vm = try await local.start()
+            let connection = try await remote.connect(local.remoteHosts)
+            vm.openNewThread(in: space.id, hostID: connection.id)
+            let draft = vm.newThread
+            try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+            draft.worktree = true
+            draft.prompt = "tools:0 Timed task \(run)"
+            let sent = ContinuousClock.now
+            func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15 }
+            draft.send(vm)
+            try await eventuallyOnMain("shown", timeout: .seconds(60), poll: .milliseconds(1)) { vm.selectedRemoteAgent != nil }
+            shown.append(ms(ContinuousClock.now - sent))
+            try await eventuallyOnMain("checkout", timeout: .seconds(60), poll: .milliseconds(1)) {
+                remote.host.server.state.agents.first?.worktreePath.map { FileManager.default.fileExists(atPath: "\($0)/src/module29/file2999.swift") } == true
+            }
+            made.append(ms(ContinuousClock.now - sent))
+        }
+        func line(_ name: String, _ values: [Double]) -> String {
+            let sorted = values.sorted()
+            return "\(name): median \(Int(sorted[sorted.count / 2])) ms, worst \(Int(sorted.last ?? 0)) ms (n=\(values.count))"
+        }
+        let report = ["a new worktree thread on another Mac, 3,000 files (ms from Send)", line("  shown and selected", shown),
+                      line("  checkout made", made)].joined(separator: "\n")
+        print(report)
+        if let out = ProcessInfo.processInfo.environment["SHEPHERD_START_TIMING_OUT"] {
+            try report.write(toFile: out, atomically: true, encoding: .utf8)
+        }
+    }
+
     @Test func anOlderHostHidesCreationSpeedAndRefusesAnExplicitOverride() async throws {
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
         defer { local.stop(); remote.stop() }

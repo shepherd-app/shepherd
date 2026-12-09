@@ -772,6 +772,8 @@ final class ShepherdViewModel {
         remoteThreadStores.onLiveChange = { [weak hosts] live in hosts?.updateThreadHints(live: live) }
         hosts.onNativeThreadChanged = { [weak remoteThreadStores] ref in remoteThreadStores?.existing(for: ref)?.historyChanged() }
         remoteThreadStores.hostName = { [weak hosts] ref in hosts?.allConnections.first { $0.id == ref.hostID }?.config.name }
+        threadStores.hostReportsStalls = { [weak hosts] _ in hosts?.localHost?.reportsStalls == true }
+        remoteThreadStores.hostReportsStalls = { [weak hosts] ref in hosts?.allConnections.first { $0.id == ref.hostID }?.reportsStalls == true }
         let instructions = InstructionsModel(remoteHosts: hosts)
         instructions.piHome = pi.home
         self.instructions = instructions

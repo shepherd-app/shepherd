@@ -1174,11 +1174,18 @@ public final class SessionServer: @unchecked Sendable {
     /// exists), until another session is bound to their pane: their thread answers with why,
     /// instead of pi.
     private var keptStarts: [SessionID: KeptStart] = [:]
+    /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
+    /// (`updatePaneSession`). Kept in memory only, for the moments between a thread being opened and its pi being spawned.
+    private var waitingForPi: [AgentID: [RPCThreadState.QueueItem]] = [:]
+    /// When each agent with no pi yet was first asked for (`stallMarked`); cleared once a pi exists for it.
+    private var askedWithoutPi: [AgentID: ContinuousClock.Instant] = [:]
+    /// When a start counts as stuck (`StartProgress`); tests shorten them.
+    var startStallLimits = StartProgress.Limits()
     private struct KeptStart {
         /// nil for a stop Shepherd asked for.
         var problem: NativeStartProblem?
-        /// A new agent's opening prompt its pi never read: it goes to the pi Retry starts.
-        var openingPrompt: RPCThreadState.OpeningPrompt?
+        /// The held messages its pi never read (a new agent's opening prompt, sends while pi started): they go to the pi Retry starts.
+        var openingPrompts: [RPCThreadState.QueueItem] = []
         /// Retry is starting pi again: the thread is starting until the new pi is bound.
         var retrying = false
     }
@@ -3029,6 +3036,37 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Server queue: `outcome` with `native_starting` turned into `native_stalled` when the agent's pi is stuck rather than slow
+    /// (`StartProgress`): its pi uses no CPU, or no pi has come for it for a while.
+    private func stallMarked(_ outcome: NativeOutcome, agentID: AgentID) -> NativeOutcome {
+        let message: String
+        switch outcome {
+        case .failure(let code, let text) where code == NativeThreadCode.starting: message = text
+        case .result(.failure(let code, let text)) where code == NativeThreadCode.starting: message = text
+        default: return outcome
+        }
+        let stalled: Bool
+        let agent = store.state.agents.first { $0.id == agentID }
+        let leaf = agent.flatMap { agent in
+            agent.paneID.flatMap { paneID in store.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: paneID) }
+        }
+        if let sessionID = leaf?.sessionID, let session = sessions[sessionID], session.isAlive {
+            askedWithoutPi[agentID] = nil
+            if case .rpc(let rpc, let thread) = session {
+                stalled = thread.startStalled(pid: rpc.processIdentifier, limits: startStallLimits)
+            } else {
+                stalled = false
+            }
+        } else {
+            let since = askedWithoutPi[agentID] ?? .now
+            askedWithoutPi[agentID] = since
+            stalled = StartProgress.stalledWithoutPi(since: since, now: .now, limits: startStallLimits)
+        }
+        guard stalled else { return outcome }
+        if case .failure = outcome { return .failure(code: NativeThreadCode.stalled, message: message) }
+        return .result(.failure(code: NativeThreadCode.stalled, message: message))
+    }
+
     /// Queue-owned dispatch shared by local and authenticated TCP callers. The thread state
     /// checks pi's current session/generation; persisted agent session IDs may lag /resume.
     ///
@@ -3044,9 +3082,14 @@ public final class SessionServer: @unchecked Sendable {
         olderClient: Bool = false,
         startupDialogs: Bool = true,
         previews: Bool = false,
+        stalls: Bool = false,
         transportAuthorization: @escaping () -> Bool = { true },
-        completion: @escaping (NativeOutcome) -> Void
+        completion answer: @escaping (NativeOutcome) -> Void
     ) {
+        // A client that reads `native_stalled` hears it in place of `native_starting` for a pi that is stuck.
+        let completion: (NativeOutcome) -> Void = stalls ? { [weak self] outcome in
+            answer(self?.stallMarked(outcome, agentID: agentID) ?? outcome)
+        } : answer
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
@@ -3117,6 +3160,17 @@ public final class SessionServer: @unchecked Sendable {
                 // race that launch with an ordinary pane start and pause the Project on binding failure.
                 if agent.coordinatorFor == nil {
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
+                }
+                // A person's message to a thread whose pi has not started yet (a saved thread opened, a new one before its pi
+                // is bound) waits here and goes to the thread's pi as it is bound (`updatePaneSession`).
+                if agent.coordinatorFor == nil, store.state.isOrdinaryThread(agent), transportAuthorization(),
+                   case .send(_, _, let operationID, _, _, _, _, _, _) = request,
+                   let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
+                    if !waitingForPi[agentID, default: []].contains(where: { $0.entry.id == operationID }) {
+                        waitingForPi[agentID, default: []].append(item)
+                    }
+                    completion(.result(.accepted(operationID: operationID)))
+                    return
                 }
                 completion(.failure(code: NativeThreadCode.starting, message: "The agent is starting."))
             }
@@ -3191,7 +3245,8 @@ public final class SessionServer: @unchecked Sendable {
             thread.pushRunArmed = true
             thread.pushAwaitingStart = !thread.running
         }
-        thread.handle(request, olderClient: olderClient, startupDialogs: startupDialogs,
+        // A person's send while pi starts is held by the thread and goes once pi serves (`RPCThreadState.holdSend`).
+        thread.handle(request, olderClient: olderClient, startupDialogs: startupDialogs, holdsSendsWhileStarting: true,
                       recoveryBinding: CheckpointRecoveryBinding(agentID: agentID, spaceID: agent.spaceID, tabID: agent.tabID, paneID: paneID),
                       recoveryAuthorization: recoveryAuthorization, inputAuthorization: { [weak self, weak thread] in
                           guard let self, let thread, transportAuthorization(), self.isStarted,
@@ -4001,6 +4056,7 @@ public final class SessionServer: @unchecked Sendable {
             dispatchNativeThread(agentID: agentID, request: request, requestBytes: line.count, olderClient: olderClient,
                                  startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
                                  previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
+                                 stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
                                  transportAuthorization: { [weak self, weak client] in
                                      guard let self, let client else { return false }
                                      guard client.authenticated && self.clients[client.fd] === client else { return false }
@@ -4592,8 +4648,13 @@ public final class SessionServer: @unchecked Sendable {
                     self.send(reply, to: client)
                 }
             }
-        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier):
+        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let chosenID):
             let images = initialImages ?? []
+            // A client's chosen id names a new thread only (`createAgentIDCapability`).
+            if let chosenID, store.state.agents.contains(where: { $0.id == chosenID }) {
+                send(.error(id: id, code: "invalid", message: "A thread with that id already exists."), to: client)
+                return
+            }
             // Refused before anything is made: pi would refuse them once the agent exists.
             guard images.isEmpty || initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
                   NativeImage.fitOneSend(images) else {
@@ -4618,7 +4679,9 @@ public final class SessionServer: @unchecked Sendable {
                     send(.error(id: id, code: "invalid", message: "A thread with no space has no repository for a worktree."), to: client)
                     return
                 }
-                (request.standalone, request.agentID, request.cwd) = (true, AgentID(), nil)
+                (request.standalone, request.agentID, request.cwd) = (true, chosenID ?? AgentID(), nil)
+            } else {
+                request.agentID = chosenID
             }
             remoteCreateAgent(id: id, request: request, client: client)
         }
@@ -8466,8 +8529,17 @@ public final class SessionServer: @unchecked Sendable {
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
-                if let prompt = kept.openingPrompt, let sessionID, let thread = self.sessions[sessionID]?.thread {
-                    thread.sendOpeningPrompt(prompt.text, images: prompt.images, id: prompt.id)
+                if let sessionID, let thread = self.sessions[sessionID]?.thread {
+                    for prompt in kept.openingPrompts { thread.hold(prompt) }
+                }
+            }
+            // Messages sent before this pi existed go to it, after its opening prompt; to the next one when it already stopped.
+            if let sessionID, let agent = self.agentID(forSession: sessionID) { self.askedWithoutPi[agent] = nil }
+            if let sessionID, let agent = self.agentID(forSession: sessionID), let waiting = self.waitingForPi.removeValue(forKey: agent) {
+                if self.sessions[sessionID]?.isAlive != true, self.keptStarts[sessionID] != nil {
+                    self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: waiting)
+                } else if let thread = self.sessions[sessionID]?.thread {
+                    for item in waiting { thread.hold(item) }
                 }
             }
             // A pi that exited before its pane was bound (a refused launch) had no agent to tell this
@@ -9291,6 +9363,9 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
 
+            // Nothing will come for it now: a message waiting for its pi goes with it.
+            self.waitingForPi[agentID] = nil
+            self.askedWithoutPi[agentID] = nil
             var tracked = Set<OwnedProcessTree.Birth>()
             for sessionID in layoutSessions {
                 // A stopped pi's session is already retired; its kept start (and the opening
@@ -11453,7 +11528,7 @@ public final class SessionServer: @unchecked Sendable {
         if let record = startRecords.removeValue(forKey: sessionID), agent != nil || record.keepsUnboundAgent {
             let thread = sessions[sessionID]?.thread
             let problem = record.problem(exitCode: code, signal: thread?.session.exitSignal)
-            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompt: thread?.unreadOpeningPrompt)
+            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
             if let problem, problem.kind == .stopped, let agent {
                 ShepherdLog.warning("rpc session \(sessionID) stopped on its own after it served (\(problem.signal.map { "signal \($0)" } ?? "code \(code.map(String.init) ?? "-")")); its agent stays: \(problem.lines.last ?? "")")
                 // The queue and the turn wait for Retry: nothing continues on its own, now or at a launch.
@@ -11796,7 +11871,7 @@ public final class SessionServer: @unchecked Sendable {
         // A held checkpoint is final: it waits for Retry and nothing replaces it.
         guard !thread.recoveryHeld else { return true }
         // Explicit cancellation is a write-ahead fence, not a replaceable presentation update.
-        if thread.stopRequested || (thread.restoringRecovery && thread.unreadOpeningPrompt != nil) {
+        if thread.stopRequested || (thread.restoringRecovery && !thread.unreadOpeningPrompts.isEmpty) {
             return checkpointAgentRecovery(sessionID: sessionID, thread: thread)
         }
         guard !thread.restoringRecovery, let id = recoveryAgentID(sessionID: sessionID),
@@ -11900,7 +11975,7 @@ public final class SessionServer: @unchecked Sendable {
         do {
             // Bootstrap must not overwrite saved work with initial idle state. Stop is an
             // explicit cancellation even when the old history has not become readable yet.
-            if thread.restoringRecovery, thread.unreadOpeningPrompt == nil {
+            if thread.restoringRecovery, thread.unreadOpeningPrompts.isEmpty {
                 guard thread.stopRequested || holding, var deferred = thread.recoveryAtLaunch else { return true }
                 deferred.active = false
                 deferred.paused = true
