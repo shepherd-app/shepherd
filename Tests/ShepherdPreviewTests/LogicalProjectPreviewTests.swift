@@ -79,8 +79,18 @@ struct LogicalProjectPreviewTests {
         // The thread polls only while it is on screen: the page's own ThreadView runs the store once it is mounted, so
         // nothing is awaited here (its poll loop never returns).
         _ = coordinator
-        if paused, let p = vm.state.projects.first {
-            _ = try await world.coordinator.perform(projectID: p.id, expectedRevision: p.revision, request: .pause)
+        if paused {
+            // The coordinator's reply and the workers keep moving the owner's revision, so the app's copy can be behind it: pause
+            // from the revision the owner holds, and when it moves in between (a stale refusal), read it again, as a client does.
+            try await eventuallyAsync("the owner to pause the Project") {
+                guard let p = world.scratch.server.state.projects.first else { return false }
+                do {
+                    _ = try await world.coordinator.perform(projectID: p.id, expectedRevision: p.revision, request: .pause)
+                    return true
+                } catch let error as LogicalProjectsError where error.code == "stale_project" {
+                    return false
+                }
+            }
         }
         vm.openLogicalProject(ref)
         return (world, ref)
