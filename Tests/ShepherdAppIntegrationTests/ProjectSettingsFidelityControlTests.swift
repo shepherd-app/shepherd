@@ -192,6 +192,13 @@ struct ProjectSettingsFidelityControlTests {
         try await body(app, vm, window, id)
     }
 
+    /// The app reports the Macs it reaches (none here) once it connects, and that report replaces the owner's inventory of
+    /// them. Let it land before a test gives the owner its own, or a slow Mac wipes the test's (CI's did).
+    @MainActor fileprivate static func afterTheAppsHostReport(_ vm: ShepherdViewModel) async {
+        vm.sentProjectHosts = nil
+        await vm.refreshProjectHosts()?.value
+    }
+
     fileprivate static func folder(_ app: AppHarness, _ name: String) throws -> Space {
         let url = app.dir.appendingPathComponent(name)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -500,6 +507,7 @@ struct ProjectSettingsFidelityControlTests {
         let host = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
         let hostName = "build-machine-in-the-office-basement"
         let vm = try await app.start(with: Fixture.state(spaces: [], agents: []))
+        await afterTheAppsHostReport(vm)
         app.server.setProjectEligibleHosts([.local, host])
         app.server.setProjectExecutionSpaces([host: [theirs]])
         vm.logicalProjects.ownerHosts = { _ in [ProjectHostOption(reference: .local, name: "This Mac"), ProjectHostOption(reference: host, name: hostName, spaces: [theirs])] }
@@ -562,6 +570,7 @@ struct ProjectSettingsFidelityControlTests {
         let other = Space(id: SpaceID(rawValue: UUID().uuidString.lowercased()), name: "reports", path: "/srv/reports")
         let host = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
         let vm = try await app.start(with: Fixture.state(spaces: [mine], agents: []))
+        await afterTheAppsHostReport(vm)
         // The owner's own inventory of the second host: the one its validation and the page both read.
         // A third host the owner linked while it was connected and no longer lists (its link stays, honestly named).
         let gone = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
