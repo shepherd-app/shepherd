@@ -30,7 +30,8 @@ private struct SHEntranceModifier: ViewModifier {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
-        content.transition(.asymmetric(insertion: motion.transition(reduceMotion: reduceMotion, edge: edge), removal: .identity))
+        content.transition(.asymmetric(insertion: SHRenderProbe.entrancesOff ? .identity : motion.transition(reduceMotion: reduceMotion, edge: edge),
+                                       removal: .identity))
     }
 }
 
@@ -43,7 +44,7 @@ private struct SHArrivalModifier: ViewModifier {
     init(isNew: Bool, motion: SH.Motion, edge: Edge?) {
         self.motion = motion
         self.edge = edge
-        _arrived = State(initialValue: !isNew)
+        _arrived = State(initialValue: !isNew || SHRenderProbe.entrancesOff)
     }
 
     func body(content: Content) -> some View {

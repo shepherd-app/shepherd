@@ -13,6 +13,11 @@ public enum SHRenderProbe {
     /// Separate from render counts: fixtures associate ordered events with display frames.
     @MainActor public static var scrollEvents: ((ScrollEvent, AnyObject?) -> Void)?
     @MainActor public static var disabledScrollAnchor: String?
+    /// Turns off the entrances views make (`shArrival`, `shEntrance`): they are simply there. For tests that read what a frame
+    /// draws, so a card still fading in is not taken for a blank. The app never sets it.
+    @MainActor public static var entrancesOff = false
+    #else
+    @MainActor public static var entrancesOff: Bool { get { false } set {} }
     #endif
 
     public struct ScrollEvent: Encodable {
