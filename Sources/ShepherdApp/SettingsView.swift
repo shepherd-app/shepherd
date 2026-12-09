@@ -14,6 +14,8 @@ struct SettingsView: View {
     private var themes: ThemeManager { .shared }
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
+    /// The `settingsScrollTarget`s laid out on the page.
+    @State private var laidOutTargets: Set<String> = []
 
     private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
@@ -284,10 +286,14 @@ struct SettingsView: View {
                         .accessibilityHidden(true)
                 }
                 .shTransition(.content)
-                // A link into another page's group (Sign-in's Add a provider): after the page lays out.
-                .task(id: vm.settingsScrollTarget) {
-                    guard let target = vm.settingsScrollTarget else { return }
-                    await Task.yield()
+                .onPreferenceChange(SettingsScrollTargets.self) { laidOut in
+                    MainActor.assumeIsolated { if laidOutTargets != laidOut { laidOutTargets = laidOut } }
+                }
+                // A link into another page's group (Sign-in's Add a provider): once the target is laid out, which
+                // can be a while after its page appears (a slow Mac, a list read after the page opens).
+                .task(id: SettingsScrollRequest(target: vm.settingsScrollTarget,
+                                                laidOut: vm.settingsScrollTarget.map(laidOutTargets.contains) ?? false)) {
+                    guard let target = vm.settingsScrollTarget, laidOutTargets.contains(target) else { return }
                     withAnimation(SH.Motion.content.animation(reduceMotion: false)) { proxy.scrollTo(target, anchor: .top) }
                     vm.settingsScrollTarget = nil
                 }
@@ -303,6 +309,37 @@ struct SettingsView: View {
         guard vm.projectCookies.pending == nil, !vm.projectCookies.clearing else { return }
         let leave = { vm.showSettings = false }
         if vm.settingsSection == .subagents { vm.subagentDefinitions.leave(leave) } else { leave() }
+    }
+}
+
+/// A link into another page's group: where it scrolls, and whether that is laid out yet.
+private struct SettingsScrollRequest: Equatable {
+    let target: String?
+    let laidOut: Bool
+}
+
+/// The `settingsScrollTarget`s laid out on the page (`settingsScrollTarget(_:)`).
+struct SettingsScrollTargets: PreferenceKey {
+    static let defaultValue: Set<String> = []
+    static func reduce(value: inout Set<String>, nextValue: () -> Set<String>) { value.formUnion(nextValue()) }
+}
+
+extension View {
+    /// A place a link into Settings scrolls to (`ShepherdViewModel.settingsScrollTarget`): its `id`, and word once
+    /// it is laid out, so the scroll never runs before it has a place on the page.
+    func settingsScrollTarget(_ id: String) -> some View { modifier(SettingsScrollTargetModifier(id: id)) }
+}
+
+private struct SettingsScrollTargetModifier: ViewModifier {
+    let id: String
+    @State private var laidOut = false
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: Bool.self) { $0.size.height > 0 } action: { laidOut = $0 }
+            // Added to what it holds: Extensions' rows are targets inside the Extensions target.
+            .transformPreference(SettingsScrollTargets.self) { if laidOut { $0.insert(id) } }
+            .id(id)
     }
 }
 
