@@ -42,10 +42,10 @@ struct ExtensionsSettingsGroup: View {
                              busy: model.busy.contains(YourPiModel.extensionRowID(item.copy.destination)),
                              setOn: { on in Task { await model.setExtension(item.copy.destination, on: on) } },
                              remove: { Task { await model.removeExtension(item.copy.destination) } })
-                .id(Self.rowScrollID(item.copy.destination))
+                .settingsScrollTarget(Self.rowScrollID(item.copy.destination))
             }
         }
-        .id(Self.scrollID)
+        .settingsScrollTarget(Self.scrollID)
         .alert("Add from a Git repository", isPresented: $addingGit) {
             TextField("https://github.com/acme/pi-login", text: $gitURL)
             Button("Add") {
