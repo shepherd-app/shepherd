@@ -28,7 +28,8 @@ struct RightPaneMotionTests {
         let model: Model
         let thread: WidthLog
         var threadFollows = false
-        let panes = RightPaneState()
+        // Never the test process's own defaults, where an earlier test's drag may have saved a width.
+        let panes = RightPaneState(defaults: ScratchDefaults())
 
         var body: some View {
             RightPaneSplit(state: panes, showPane: model.open) {
