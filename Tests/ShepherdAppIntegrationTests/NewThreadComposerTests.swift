@@ -122,6 +122,37 @@ struct NewThreadComposerTests {
         #expect(ServiceTierFile.read(for: agent.id, in: remote.host.server.pi.files) == .standard)
     }
 
+    /// A new worktree thread on another Mac goes in one request: the host resolves the base (and fetches, once) as it makes
+    /// the checkout, so Send never waits on a separate base lookup first.
+    @Test func aRemoteWorktreeThreadStartsWithoutAskingForItsBaseFirst() async throws {
+        try StubPi.installAsEngine()
+        let repo = try makeScratchRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space("remote", path: repo.path)
+        try await remote.host.start(with: ShepherdState(spaces: [space]))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        vm.openNewThread(in: space.id, hostID: connection.id)
+        let draft = vm.newThread
+        try await eventuallyOnMain("host defaults to load") { !draft.loadingDefaults }
+        let asked = Locked(0)
+        let serve = try #require(remote.host.server.onRemoteCreationOptions)
+        remote.host.server.onRemoteCreationOptions = { space, cwd, fetch, done in
+            asked.withValue { $0 += 1 }
+            serve(space, cwd, fetch, done)
+        }
+        draft.worktree = true
+        draft.prompt = "tools:0 Remote worktree task"
+        draft.send(vm)
+        try await eventuallyOnMain("remote creation to finish", timeout: .seconds(60)) { vm.selectedRemoteAgent != nil && !draft.starting }
+        #expect(asked.current == 0, "no base lookup before the thread starts")
+        let agent = try #require(remote.host.server.state.agents.first)
+        let path = try #require(agent.worktreePath)
+        #expect(FileManager.default.fileExists(atPath: path) && agent.worktreeBase == "main", "the host made the checkout and recorded its base")
+    }
+
     @Test func anOlderHostHidesCreationSpeedAndRefusesAnExplicitOverride() async throws {
         let local = try AppHarness(), remote = try RemoteHostHarness(modelCatalog: { Self.models })
         defer { local.stop(); remote.stop() }
