@@ -208,12 +208,15 @@ jobs:
           save-cache: ${{ matrix.lane == 'selected' || matrix.lane == 'other' }}
       # The hosted image turns Reduce Motion on. The motion tests are written for macOS's default (off) and set
       # it per view where they test Reduce Motion; with it on system-wide, slides render as fades. A Mac that
-      # outlives the job gets it back from the last step.
+      # outlives the job gets it back from the last step. Write only when it is on: macOS refuses this domain to a
+      # process without Full Disk Access, like the mini's runner, whose Mac already has it off.
       - name: Turn off Reduce Motion
         run: |
-          defaults read com.apple.universalaccess reduceMotion > "$RUNNER_TEMP/reduce-motion-before" 2>/dev/null \
-            || echo unset > "$RUNNER_TEMP/reduce-motion-before"
-          defaults write com.apple.universalaccess reduceMotion -bool false
+          before=$(defaults read com.apple.universalaccess reduceMotion 2>/dev/null) || before=unset
+          echo "$before" > "$RUNNER_TEMP/reduce-motion-before"
+          if [ "$before" = 1 ]; then
+            defaults write com.apple.universalaccess reduceMotion -bool false
+          fi
       - name: Stage bundled pi and expose its pinned Node to test fixtures
         run: |
           python3 scripts/pi_engine.py stage
