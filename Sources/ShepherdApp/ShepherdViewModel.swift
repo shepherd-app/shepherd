@@ -663,8 +663,9 @@ final class ShepherdViewModel {
     let threadCommands = ThreadCommandCenter()
     /// The menu bar's narrow view of this model (`MenuStateSync` keeps it current).
     let menuState = MenuState()
-    /// Which native subagent an agent's workspace is inspecting (the side panel).
-    let subagentInspector = RightPaneState()
+    /// Which native subagent an agent's workspace is inspecting (the side panel). Its width is kept in the sidebar's
+    /// defaults, as the Project pane's is.
+    let subagentInspector: RightPaneState
     /// Each local thread's Browser page (`BrowserHost.swift`).
     let browsers: BrowserSessions
     /// Each layout's terminal panel under its thread (`TerminalPanels`).
@@ -752,6 +753,7 @@ final class ShepherdViewModel {
         self.pi = pi
         self.settings = settings ?? .shared
         self.sidebarDefaults = sidebarDefaults
+        subagentInspector = RightPaneState(defaults: sidebarDefaults)
         logicalProjectPane = RightPaneState(widthKey: Self.logicalProjectPaneWidthKey,
                                             defaultWidth: SHLeadMetrics.paneWidth - AppLayout.dividerWidth, defaults: sidebarDefaults)
         LegacyTerminalAgents.forgetPresentationPreferences(in: sidebarDefaults)
