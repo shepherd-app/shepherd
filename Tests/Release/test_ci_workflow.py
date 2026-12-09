@@ -191,7 +191,7 @@ class SwiftRunTests(unittest.TestCase):
         self.assertIn("FLAKY (passed on retry): `Module.Suite/a()`", result.stdout)
         self.assertIn("Module.Suite/a()", files["flaky-selected.json"])
         # The retry runs only the failed test.
-        self.assertIn(r"native run: ^(?:Module\.Suite/a\(\))$", files["swift-test-retry.log"])
+        self.assertIn(r"native run: ^(?:Module\.Suite/a\(\))(?:/|$)", files["swift-test-retry.log"])
 
     def test_a_failure_that_fails_again_fails_the_run(self):
         result, _ = self.run_step(FIRST_FAILS="a()", RETRY_FAILS="a()")

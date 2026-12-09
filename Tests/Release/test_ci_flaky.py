@@ -60,6 +60,9 @@ class SettleTests(unittest.TestCase):
         results(self.first, passed=[C], failed=[A, B])
         pattern = ci_flaky.retry_filter(ci_flaky.read_results(self.first)[1])
         self.assertEqual(sorted(name for name in (A, B, C, "App.Suite/a()x") if re.search(pattern, name)), [A, B])
+        # Swift Testing matches --filter against the ID with its source location after it.
+        located = [A + "/SuiteTests.swift:12:5", B + "/SuiteTests.swift:20:5", C + "/OtherTests.swift:8:5"]
+        self.assertEqual([name for name in located if re.search(pattern, name)], located[:2])
 
 
 class CommandTests(unittest.TestCase):
