@@ -107,6 +107,8 @@ final class ThreadFixture {
     var transcripts: [String: NativeSubagentTranscript] = [:]
     /// True: the agent's pi is still starting, and every snapshot request says so.
     var starting = false
+    /// While `starting`, a send is held for pi and taken at once, as the host does (`RPCThreadState.holdSend`).
+    var holdsSends = false
 
     init(_ snapshot: NativeThreadSnapshot) { self.snapshot = snapshot }
 
@@ -114,6 +116,7 @@ final class ThreadFixture {
         { [weak self] value in
             guard let self else { return .failure(code: "gone", message: "fixture released") }
             if case .subagentTranscript(_, let runID, _) = value, let page = self.transcripts[runID] { return .transcript(value: page) }
+            if self.starting, self.holdsSends, case .send(_, _, let id, _, _, _, _, _, _) = value { return .accepted(operationID: id) }
             if self.starting { return .failure(code: NativeThreadCode.starting, message: "pi is starting.") }
             return .snapshot(value: self.snapshot)
         }

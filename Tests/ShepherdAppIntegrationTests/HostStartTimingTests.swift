@@ -64,6 +64,7 @@ struct HostStartTimingTests {
         var steps: [String: [Double]] = [:]
         var firstCreate: [Double] = [], firstReady: [Double] = [], firstSnapshot: [Double] = []
         var laterCreate: [Double] = [], laterReady: [Double] = [], laterSnapshot: [Double] = []
+        var sendAccepted: [Double] = []
         var treeCreate: [Double] = [], treeSnapshot: [Double] = [], openSnapshot: [Double] = []
         for _ in 0..<Self.runs {
             let outcome = try await Self.run(threads: 30, recovering: 0, scenario: .threads)
@@ -71,8 +72,10 @@ struct HostStartTimingTests {
                 switch thread.kind {
                 case .plain where index == 0:
                     firstCreate.append(thread.created); firstSnapshot.append(thread.snapshot); firstReady.append(thread.ready)
+                    sendAccepted.append(thread.sendAccepted)
                 case .plain:
                     laterCreate.append(thread.created); laterSnapshot.append(thread.snapshot); laterReady.append(thread.ready)
+                    sendAccepted.append(thread.sendAccepted)
                 case .worktree: treeCreate.append(thread.created); treeSnapshot.append(thread.snapshot)
                 case .saved: openSnapshot.append(thread.snapshot)
                 }
@@ -87,6 +90,7 @@ struct HostStartTimingTests {
         report.append(Self.row("later threads: request -> created reply", laterCreate))
         report.append(Self.row("later threads: request -> pi ready", laterReady))
         report.append(Self.row("later threads: request -> first snapshot", laterSnapshot))
+        report.append(Self.row("new thread: request -> a message sent at once is accepted", sendAccepted))
         report.append(Self.row("worktree thread: request -> created reply", treeCreate))
         report.append(Self.row("worktree thread: request -> first snapshot", treeSnapshot))
         report.append(Self.row("saved thread opened: first snapshot", openSnapshot))
@@ -130,6 +134,8 @@ struct HostStartTimingTests {
         #expect(outcome.connected < Self.helloBound, "the app's first hello and state came after \(Int(outcome.connected)) ms")
         for thread in outcome.threads {
             #expect(thread.snapshot < Self.threadBound, "a new thread's first snapshot came after \(Int(thread.snapshot)) ms: \(thread.steps)")
+            // The composer never waits for pi: a message sent the moment the thread exists is taken at once, pi started or not.
+            #expect(thread.sendAccepted < Self.sendBound, "a message sent to a new thread was taken after \(thread.sendAccepted.isFinite ? "\(Int(thread.sendAccepted)) ms" : "never")")
         }
         #expect(outcome.threads.count == 2)
     }
@@ -137,6 +143,7 @@ struct HostStartTimingTests {
     static let socketBound = 5_000.0
     static let helloBound = 5_000.0
     static let threadBound = 5_000.0
+    static let sendBound = 1_000.0
 
     // MARK: A run
 
@@ -147,6 +154,8 @@ struct HostStartTimingTests {
         var kind: ThreadKind
         /// From the create request to the reply that names the thread, to pi serving it, and to the first snapshot a client can draw.
         var created = 0.0, ready = 0.0, snapshot = 0.0
+        /// From the create request to the host taking a message sent as soon as the reply came (`.infinity`: never taken).
+        var sendAccepted = Double.infinity
         /// The step each pair of marks the host wrote for this thread brackets, in ms.
         var steps: [(String, Double)] = []
     }
@@ -282,6 +291,20 @@ struct HostStartTimingTests {
             id = fixture.dormant[0].id
         }
         let created = now
+        if kind == .plain {
+            // As a person types into the new thread at once: sent before pi serves it, with what a client knows then.
+            // pi already serving it (a fast stub) wants its own session: the client then sends as it would to a ready thread.
+            func send(_ session: String, _ generation: String) async -> NativeThreadResult? {
+                try? await client.nativeThread(agentID: id, request: .send(expectedSessionID: session, generation: generation, operationID: UUID(),
+                                                                           text: "tools:0 And then this", delivery: .followUp))
+            }
+            var answer = await send("", "")
+            if case .failure("stale_session", _)? = answer,
+               case .snapshot(value: let value)? = try? await client.nativeThread(agentID: id, request: .snapshot()) {
+                answer = await send(value.piSessionID, value.generation)
+            }
+            if case .accepted? = answer { timing.sendAccepted = ms(request, now) }
+        }
         let snapshot = try await firstTime("the first snapshot of a thread") {
             if case .snapshot? = try? await client.nativeThread(agentID: id, request: .snapshot()) { return true }
             return false

@@ -48,13 +48,10 @@ extension AppLayout {
     static let noteIndent: CGFloat = 10
 
     // Starting
-    /// How long a thread that draws something (a new agent's empty state, history read from
-    /// disk) waits for pi before the composer says pi is starting: well past a normal start (pi
-    /// answers about 0.8 s after ⌘N, and 1 s after a relaunch), so only a slow pi shows it.
+    /// How long a thread waits for pi before the composer, or the New thread page's Send, says it is starting: well past a
+    /// normal start (pi serves a new thread about 0.7 s after it is asked for, the first in a host about 1.5 s), so only a
+    /// slow pi shows it. A message sent meanwhile goes at once (the host holds it), so nothing waits on the words.
     static let startingIndicatorDelay: Duration = .seconds(2)
-    /// The same wait while the thread has nothing to draw yet (a remote agent's, or one whose
-    /// session file cannot be read): a blank thread is explained sooner.
-    static let blankStartingIndicatorDelay: Duration = .milliseconds(500)
 
     // Resting
     /// How long the main window stays unseen before the thread on screen rests (`NativeThreadStore.rest`): a Space swipe

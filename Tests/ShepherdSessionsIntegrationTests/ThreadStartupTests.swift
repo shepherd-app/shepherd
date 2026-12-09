@@ -81,6 +81,34 @@ struct ThreadStartupTests {
         #expect(pi.stdin("prompt").count == 1)
     }
 
+    /// A person's send while pi starts is answered at once: the host holds it and hands it to pi the moment the thread
+    /// serves, after the opening prompt. Asked again with the same operation (a client retrying), it is the same answer, and
+    /// each message lands once, in the order sent.
+    @Test func aSendWhilePiStartsIsHeldAndLandsOnceAfterTheOpeningPrompt() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": Self.gate])
+        let opening = try #require(OpeningPrompt("tools:0 Fix the build", agentID: pi.agent.id))
+        await h.server.sendOpeningPrompt(opening, sessionID: pi.sessionID)
+        let operation = UUID()
+        let send = NativeThreadRequest.send(expectedSessionID: "", generation: "preview", operationID: operation,
+                                            text: "tools:0 Then the tests", delivery: .followUp)
+        #expect(try await pi.request(send) == .accepted(operationID: operation), "held while pi starts")
+        #expect(try await pi.request(send) == .accepted(operationID: operation), "the same operation, the same answer")
+        #expect(try await pi.request(.snapshot()).failureCode == NativeThreadCode.starting, "pi still starting")
+        #expect(pi.stdin("prompt").isEmpty)
+
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(Self.gate).path, contents: nil)
+        let settled = try await pi.snapshot("both turns to settle") { s in
+            !s.running && s.provisional.isEmpty && (s.queue?.items.isEmpty ?? true)
+                && s.messages.filter { $0.role == "assistant" && $0.blocks.contains { $0.text.hasPrefix("Reply to") } }.count == 2
+        }
+        let users = settled.messages.filter { $0.role == "user" && $0.operationID != nil }
+        #expect(users.map(\.operationID) == [opening.operationID, operation])
+        #expect(users.map { $0.blocks.map(\.text) } == [[opening.text], ["tools:0 Then the tests"]])
+        #expect(pi.stdin("prompt").count == 2, "each message went to pi once")
+    }
+
     /// Images attached to a new thread go to pi with its opening prompt, in the same prompt, and
     /// the pending row counts them.
     @Test func theOpeningPromptsImagesGoToPiWithIt() async throws {

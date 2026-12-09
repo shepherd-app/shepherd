@@ -58,7 +58,7 @@ extension RPCThreadState {
                                                 sentAt: dispatch.sentAt), images: dispatch.images,
                       designPayloads: dispatch.designPayloads)
         }
-        if let opening = unreadOpeningPrompt {
+        for opening in unreadOpeningPrompts {
             pending.append(QueueItem(entry: NativeQueuedMessage(id: opening.id, text: opening.text,
                                                                 images: opening.images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
                                                                 sentAt: opening.at), images: opening.images))

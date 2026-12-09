@@ -17,6 +17,8 @@ struct NewThreadPage: View {
     var vm: ShepherdViewModel
     let chrome: PageHeaderChrome
     @State private var composing = false
+    /// Send has waited past `AppLayout.startingIndicatorDelay` for the thread to show: only then does it say "Starting…".
+    @State private var startingShown = false
     @State private var menu: Menu?
     @State private var picker: ModelPickerState?
     @State private var dropTargeted = false
@@ -379,7 +381,7 @@ struct NewThreadPage: View {
                     SHDictationButton(listening: DictationController.shared.live(for: dictation) != nil) { DictationController.shared.toggle(dictation) }
                         .help(DictationController.shared.live(for: dictation) != nil ? "Stop and insert" : "Dictate (hold \(KeybindingsStore.shared.display(.dictate)))")
                 }
-                if draft.starting {
+                if draft.starting && startingShown {
                     SHBusyLabel("Starting…")
                         .frame(height: SHComposerMetrics.actionSize)
                         .accessibilityLabel("Starting")
@@ -388,7 +390,14 @@ struct NewThreadPage: View {
                         .help(draft.blocker(vm) ?? "Send (\(KeybindingsStore.shared.sendDisplay))")
                 }
             }
-            .shAnimation(.content, value: draft.starting)
+            .shAnimation(.content, value: draft.starting && startingShown)
+            // The page goes as the thread shows, which is at once: only a slow start says so.
+            .task(id: draft.starting) {
+                startingShown = false
+                guard draft.starting else { return }
+                try? await Task.sleep(for: AppLayout.startingIndicatorDelay)
+                if !Task.isCancelled { startingShown = true }
+            }
         }
     }
 

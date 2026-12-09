@@ -1175,8 +1175,8 @@ public final class SessionServer: @unchecked Sendable {
     private struct KeptStart {
         /// nil for a stop Shepherd asked for.
         var problem: NativeStartProblem?
-        /// A new agent's opening prompt its pi never read: it goes to the pi Retry starts.
-        var openingPrompt: RPCThreadState.OpeningPrompt?
+        /// The held messages its pi never read (a new agent's opening prompt, sends while pi started): they go to the pi Retry starts.
+        var openingPrompts: [RPCThreadState.OpeningPrompt] = []
         /// Retry is starting pi again: the thread is starting until the new pi is bound.
         var retrying = false
     }
@@ -3175,7 +3175,8 @@ public final class SessionServer: @unchecked Sendable {
             thread.pushRunArmed = true
             thread.pushAwaitingStart = !thread.running
         }
-        thread.handle(request, olderClient: olderClient, startupDialogs: startupDialogs,
+        // A person's send while pi starts is held by the thread and goes once pi serves (`RPCThreadState.holdSend`).
+        thread.handle(request, olderClient: olderClient, startupDialogs: startupDialogs, holdsSendsWhileStarting: true,
                       recoveryBinding: CheckpointRecoveryBinding(agentID: agentID, spaceID: agent.spaceID, tabID: agent.tabID, paneID: paneID),
                       recoveryAuthorization: recoveryAuthorization, inputAuthorization: { [weak self, weak thread] in
                           guard let self, let thread, transportAuthorization(), self.isStarted,
@@ -8414,8 +8415,8 @@ public final class SessionServer: @unchecked Sendable {
             // opening prompt that one never read.
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
-                if let prompt = kept.openingPrompt, let sessionID, let thread = self.sessions[sessionID]?.thread {
-                    thread.sendOpeningPrompt(prompt.text, images: prompt.images, id: prompt.id)
+                if let sessionID, let thread = self.sessions[sessionID]?.thread {
+                    for prompt in kept.openingPrompts { thread.sendOpeningPrompt(prompt.text, images: prompt.images, id: prompt.id) }
                 }
             }
             // A pi that exited before its pane was bound (a refused launch) had no agent to tell this
@@ -11385,7 +11386,7 @@ public final class SessionServer: @unchecked Sendable {
         if let record = startRecords.removeValue(forKey: sessionID), agent != nil || record.keepsUnboundAgent {
             let thread = sessions[sessionID]?.thread
             let problem = record.problem(exitCode: code, signal: thread?.session.exitSignal)
-            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompt: thread?.unreadOpeningPrompt)
+            keptStarts[sessionID] = KeptStart(problem: problem, openingPrompts: thread?.unreadOpeningPrompts ?? [])
             if let problem, problem.kind == .stopped, let agent {
                 ShepherdLog.warning("rpc session \(sessionID) stopped on its own after it served (\(problem.signal.map { "signal \($0)" } ?? "code \(code.map(String.init) ?? "-")")); its agent stays: \(problem.lines.last ?? "")")
                 // The queue and the turn wait for Retry: nothing continues on its own, now or at a launch.
@@ -11728,7 +11729,7 @@ public final class SessionServer: @unchecked Sendable {
         // A held checkpoint is final: it waits for Retry and nothing replaces it.
         guard !thread.recoveryHeld else { return true }
         // Explicit cancellation is a write-ahead fence, not a replaceable presentation update.
-        if thread.stopRequested || (thread.restoringRecovery && thread.unreadOpeningPrompt != nil) {
+        if thread.stopRequested || (thread.restoringRecovery && !thread.unreadOpeningPrompts.isEmpty) {
             return checkpointAgentRecovery(sessionID: sessionID, thread: thread)
         }
         guard !thread.restoringRecovery, let id = recoveryAgentID(sessionID: sessionID),
@@ -11832,7 +11833,7 @@ public final class SessionServer: @unchecked Sendable {
         do {
             // Bootstrap must not overwrite saved work with initial idle state. Stop is an
             // explicit cancellation even when the old history has not become readable yet.
-            if thread.restoringRecovery, thread.unreadOpeningPrompt == nil {
+            if thread.restoringRecovery, thread.unreadOpeningPrompts.isEmpty {
                 guard thread.stopRequested || holding, var deferred = thread.recoveryAtLaunch else { return true }
                 deferred.active = false
                 deferred.paused = true

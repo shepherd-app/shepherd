@@ -152,13 +152,6 @@ struct Composer: View, Equatable {
     @State private var startingShown = false
     @Environment(\.threadStartingDelay) private var startingDelay
 
-    /// What the starting indicator's wait restarts on: a thread that begins waiting, or one
-    /// whose first content (history from disk) arrives while it waits.
-    private struct StartingWait: Equatable {
-        var awaiting: Bool
-        var blank: Bool
-    }
-
     /// When the field claims the keyboard: the thread taking it, or a question giving the card
     /// back. `active` is in it so that a claim made as the layout comes on screen or goes off it
     /// is told from one made on screen.
@@ -171,13 +164,6 @@ struct Composer: View, Equatable {
     /// Whether the layout was on screen at the last claim.
     private final class ClaimedLayout {
         var active: Bool?
-    }
-
-    /// How long pi may keep the thread waiting before the composer says it is starting: `delay`
-    /// over a thread that draws something, no more than `AppLayout.blankStartingIndicatorDelay`
-    /// over one that is still blank.
-    static func startingDelay(blank: Bool, delay: Duration) -> Duration {
-        blank ? min(delay, AppLayout.blankStartingIndicatorDelay) : delay
     }
 
     private enum Menu: Equatable { case models, settings, send, context }
@@ -612,13 +598,13 @@ struct Composer: View, Equatable {
             guard !Task.isCancelled, menu == nil else { return }
             claim(true, flip: flip)
         }
-        // A normal start is over before the delay: only a slow pi is ever said to be starting.
-        .task(id: StartingWait(awaiting: active && store.awaitingPi, blank: store.session == nil)) {
+        // A normal start is over before the delay, blank thread or not: only a slow pi is ever said to be starting.
+        .task(id: active && store.awaitingPi) {
             guard active && store.awaitingPi else {
                 startingShown = false
                 return
             }
-            try? await Task.sleep(for: Self.startingDelay(blank: store.session == nil, delay: startingDelay))
+            try? await Task.sleep(for: startingDelay)
             if !Task.isCancelled { startingShown = true }
         }
         .frame(maxWidth: projectSend?.columnWidth ?? AppLayout.threadMaxWidth)
