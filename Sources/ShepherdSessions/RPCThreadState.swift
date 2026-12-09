@@ -520,6 +520,15 @@ final class RPCThreadState {
     /// The stall watch (`RPCThreadState+Stall.swift`): when pi last said anything, the tool calls
     /// running now, whether a check is scheduled, and the failure a stalled run ends with.
     var lastEventAt = ContinuousClock.now
+    /// How this pi's start is going, from when the thread was made (with its pi): `startStalled`.
+    private var startProgress = StartProgress(began: .now)
+
+    /// pi has not served and is stuck rather than slow (`StartProgress`), read from `pid`'s CPU time. Never while
+    /// pi failed (the problem says so) or waits on a person's answer to a startup question.
+    func startStalled(pid: pid_t, limits: StartProgress.Limits) -> Bool {
+        guard !isServable, bootstrapFailure == nil, dialogs.isEmpty else { return false }
+        return startProgress.stalled(now: .now, cpu: StartProgress.cpuTime(of: pid), limits: limits)
+    }
     /// Project the stall watchdog's monotonic reading to wall time on demand. Before the first
     /// turn there is no event time to report to the sender of a Fleet dispatch.
     var lastTurnEventAt: Double? {

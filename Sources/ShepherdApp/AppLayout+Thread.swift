@@ -53,6 +53,15 @@ extension AppLayout {
     /// slow pi shows it. A message sent meanwhile goes at once (the host holds it), so nothing waits on the words.
     static let startingIndicatorDelay: Duration = .seconds(2)
 
+    /// Whether the composer says "Starting…" for a thread `awaiting` its pi. A host that tells a stuck start from a slow one
+    /// (`NativeThreadStore.hostReportsStalls`) is taken at its word: a start that is slow but getting somewhere (a huge history
+    /// being read) says nothing, however long, and a stuck one says so at once. For an older host, a start past
+    /// `startingIndicatorDelay` (`waitedPastDelay`) does.
+    static func startingSaid(awaiting: Bool, stalled: Bool, hostReportsStalls: Bool, waitedPastDelay: Bool) -> Bool {
+        guard awaiting else { return false }
+        return hostReportsStalls ? stalled : waitedPastDelay
+    }
+
     // Resting
     /// How long the main window stays unseen before the thread on screen rests (`NativeThreadStore.rest`): a Space swipe
     /// or Mission Control covers it for less, and rests nothing.

@@ -1175,6 +1175,10 @@ public final class SessionServer: @unchecked Sendable {
     /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
     /// (`updatePaneSession`). Kept in memory only, for the moments between a thread being opened and its pi being spawned.
     private var waitingForPi: [AgentID: [RPCThreadState.QueueItem]] = [:]
+    /// When each agent with no pi yet was first asked for (`stallMarked`); cleared once a pi exists for it.
+    private var askedWithoutPi: [AgentID: ContinuousClock.Instant] = [:]
+    /// When a start counts as stuck (`StartProgress`); tests shorten them.
+    var startStallLimits = StartProgress.Limits()
     private struct KeptStart {
         /// nil for a stop Shepherd asked for.
         var problem: NativeStartProblem?
@@ -3016,6 +3020,37 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Server queue: `outcome` with `native_starting` turned into `native_stalled` when the agent's pi is stuck rather than slow
+    /// (`StartProgress`): its pi uses no CPU, or no pi has come for it for a while.
+    private func stallMarked(_ outcome: NativeOutcome, agentID: AgentID) -> NativeOutcome {
+        let message: String
+        switch outcome {
+        case .failure(let code, let text) where code == NativeThreadCode.starting: message = text
+        case .result(.failure(let code, let text)) where code == NativeThreadCode.starting: message = text
+        default: return outcome
+        }
+        let stalled: Bool
+        let agent = store.state.agents.first { $0.id == agentID }
+        let leaf = agent.flatMap { agent in
+            agent.paneID.flatMap { paneID in store.state.tabs.first { $0.id == agent.tabID }?.layout.leaf(withID: paneID) }
+        }
+        if let sessionID = leaf?.sessionID, let session = sessions[sessionID], session.isAlive {
+            askedWithoutPi[agentID] = nil
+            if case .rpc(let rpc, let thread) = session {
+                stalled = thread.startStalled(pid: rpc.processIdentifier, limits: startStallLimits)
+            } else {
+                stalled = false
+            }
+        } else {
+            let since = askedWithoutPi[agentID] ?? .now
+            askedWithoutPi[agentID] = since
+            stalled = StartProgress.stalledWithoutPi(since: since, now: .now, limits: startStallLimits)
+        }
+        guard stalled else { return outcome }
+        if case .failure = outcome { return .failure(code: NativeThreadCode.stalled, message: message) }
+        return .result(.failure(code: NativeThreadCode.stalled, message: message))
+    }
+
     /// Queue-owned dispatch shared by local and authenticated TCP callers. The thread state
     /// checks pi's current session/generation; persisted agent session IDs may lag /resume.
     ///
@@ -3031,9 +3066,14 @@ public final class SessionServer: @unchecked Sendable {
         olderClient: Bool = false,
         startupDialogs: Bool = true,
         previews: Bool = false,
+        stalls: Bool = false,
         transportAuthorization: @escaping () -> Bool = { true },
-        completion: @escaping (NativeOutcome) -> Void
+        completion answer: @escaping (NativeOutcome) -> Void
     ) {
+        // A client that reads `native_stalled` hears it in place of `native_starting` for a pi that is stuck.
+        let completion: (NativeOutcome) -> Void = stalls ? { [weak self] outcome in
+            answer(self?.stallMarked(outcome, agentID: agentID) ?? outcome)
+        } : answer
         let unavailable = { (message: String) in completion(.failure(code: NativeThreadCode.unavailable, message: message)) }
         if hostUpdateReserved {
             switch request {
@@ -4000,6 +4040,7 @@ public final class SessionServer: @unchecked Sendable {
             dispatchNativeThread(agentID: agentID, request: request, requestBytes: line.count, olderClient: olderClient,
                                  startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
                                  previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
+                                 stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
                                  transportAuthorization: { [weak self, weak client] in
                                      guard let self, let client else { return false }
                                      guard client.authenticated && self.clients[client.fd] === client else { return false }
@@ -8434,6 +8475,7 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
             // Messages sent before this pi existed go to it, after its opening prompt; to the next one when it already stopped.
+            if let sessionID, let agent = self.agentID(forSession: sessionID) { self.askedWithoutPi[agent] = nil }
             if let sessionID, let agent = self.agentID(forSession: sessionID), let waiting = self.waitingForPi.removeValue(forKey: agent) {
                 if self.sessions[sessionID]?.isAlive != true, self.keptStarts[sessionID] != nil {
                     self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: waiting)
@@ -9246,6 +9288,9 @@ public final class SessionServer: @unchecked Sendable {
                 }
             }
 
+            // Nothing will come for it now: a message waiting for its pi goes with it.
+            self.waitingForPi[agentID] = nil
+            self.askedWithoutPi[agentID] = nil
             var tracked = Set<OwnedProcessTree.Birth>()
             for sessionID in layoutSessions {
                 // A stopped pi's session is already retired; its kept start (and the opening

@@ -256,6 +256,51 @@ struct ThreadStartupTests {
         #expect(await code { try await h.server.nativeThread(agentID: AgentID(), request: .snapshot()) } == NativeThreadCode.unavailable)
     }
 
+    /// A start that is stuck (its pi does nothing, or no pi came) is told apart from one that works: `native_stalled`, to a
+    /// client that reads it. A client that doesn't hears `native_starting` throughout, as before.
+    @Test func aStuckStartIsToldFromASlowOneToAClientThatReadsIt() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        try await r.server.enqueue {
+            r.server.startStallLimits = StartProgress.Limits(grace: .milliseconds(300), window: .milliseconds(300),
+                                                             busyCPU: .milliseconds(10), withoutPi: .milliseconds(300))
+        }
+        let idle = try await PiAgent.launch(on: r.host, env: ["STUB_PI_STARTUP_GATE": Self.gate])
+        let busy = try await PiAgent.launch(on: r.host, env: ["STUB_PI_STARTUP_GATE": Self.gate, "STUB_PI_STARTUP_BUSY": "1"])
+        let space = try #require(r.server.state.spaces.first)
+        let unbound = Fixture.agent(in: space)
+        try await r.server.addAgent(unbound.agent, withTab: unbound.tab)
+        let client = try await r.typed()
+        defer { client.disconnect() }
+        let older = try await r.typed(capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.nativeThreadStalledCapability })
+        defer { older.disconnect() }
+        #expect(client.capabilities.contains(RemoteProtocol.nativeThreadStalledCapability), "the host says it reads stalls")
+        func asked(_ client: RemoteHostClient, _ agent: AgentID) async -> String? {
+            await code { try await client.nativeThread(agentID: agent, request: .snapshot()) }
+        }
+
+        try await eventually("the idle pi and the missing one to read stuck") {
+            let idleCode = await asked(client, idle.agent.id), unboundCode = await asked(client, unbound.agent.id)
+            return idleCode == NativeThreadCode.stalled && unboundCode == NativeThreadCode.stalled
+        }
+        // Past the same grace, polled through a whole window: the pi that works is still only starting.
+        let until = ContinuousClock.now + .seconds(1)
+        while ContinuousClock.now < until {
+            let busyCode = await asked(client, busy.agent.id)
+            #expect(busyCode == NativeThreadCode.starting, "working, not stuck")
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let olderIdle = await asked(older, idle.agent.id), olderUnbound = await asked(older, unbound.agent.id)
+        #expect(olderIdle == NativeThreadCode.starting && olderUnbound == NativeThreadCode.starting, "an older client hears starting")
+
+        FileManager.default.createFile(atPath: r.host.dir.appendingPathComponent(Self.gate).path, contents: nil)
+        try await eventually("both pis to serve") {
+            let first = try await client.nativeThread(agentID: idle.agent.id, request: .snapshot()).snapshotValue?.piSessionID
+            let second = try await client.nativeThread(agentID: busy.agent.id, request: .snapshot()).snapshotValue?.piSessionID
+            return first == "stub-session" && second == "stub-session"
+        }
+    }
+
     /// Over TCP the host answers the same codes, and advertises that it does.
     @Test func aRemoteClientSeesStartingFromTheHost() async throws {
         let r = try RemoteHost()

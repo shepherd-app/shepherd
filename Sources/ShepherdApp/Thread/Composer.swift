@@ -148,7 +148,8 @@ struct Composer: View, Equatable {
     /// that pull (a widget, a waiting question, the model) is simply there, whether the thread
     /// just opened or an agent switched back to is catching up.
     @State private var catchUp = CatchUpGate()
-    /// pi has kept the thread waiting past `threadStartingDelay`: the control row says so.
+    /// pi has kept the thread waiting past `threadStartingDelay`: the control row says so, for a host that can't tell a stuck
+    /// start from a slow one (`AppLayout.startingSaid`).
     @State private var startingShown = false
     @Environment(\.threadStartingDelay) private var startingDelay
 
@@ -1024,7 +1025,9 @@ struct Composer: View, Equatable {
             modelEnabled: modelSettable, modelsOpen: menu == .models || menu == .settings,
             thinking: shownThinking, thinkingShown: thinkingAvailable, thinkingEnabled: thinkingSettable,
             speed: store.serviceTier, speedShown: store.offersServiceTier, speedEnabled: store.supports("setServiceTier"),
-            startingShown: startingShown, busy: store.busy, stops: stops, sendMenu: working && !draftEmpty && !store.busy,
+            startingShown: AppLayout.startingSaid(awaiting: active && store.awaitingPi, stalled: store.stalled,
+                                                  hostReportsStalls: store.hostReportsStalls(), waitedPastDelay: startingShown),
+            busy: store.busy, stops: stops, sendMenu: working && !draftEmpty && !store.busy,
             sendRinged: menu == .send, contextOpen: menu == .context,
             actionEnabled: stops ? active && store.supports("abort") : canSend,
             actionHelp: stops ? stopHelp : sendHelp(working: working),

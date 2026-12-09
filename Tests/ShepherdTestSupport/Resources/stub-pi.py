@@ -177,6 +177,7 @@ $STUB_PI_HISTORY_BYTES seeds that many bytes of prior history (see below).
 Startup, like a pi that takes a while to boot (or fails to), before stdin is read:
   $STUB_PI_STARTUP_DELAY  seconds to wait
   $STUB_PI_STARTUP_GATE   a file in the cwd to wait for (up to 60 s)
+  $STUB_PI_STARTUP_BUSY   wait for that gate working the CPU, as a pi reading a huge history does
   $STUB_PI_HISTORY_GATE   hold get_messages until this file exists (up to 60 s)
   $STUB_PI_METADATA_GATE  hold get_session_stats until this file exists (up to 60 s)
   $STUB_PI_STARTUP_NEW_SESSION  write pi's warning (in chalk's yellow) that it found no session
@@ -1688,7 +1689,13 @@ def startup():
     message = os.environ.get("STUB_PI_STARTUP_STDERR") or config.get("stderr") or "stub-pi: failed to start"
     if delay:
         time.sleep(float(delay))
-    if gate:
+    if gate and os.environ.get("STUB_PI_STARTUP_BUSY"):
+        deadline = time.monotonic() + 60.0
+        while time.monotonic() < deadline and not os.path.exists(gate):
+            spun = time.monotonic() + 0.02
+            while time.monotonic() < spun:
+                pass
+    elif gate:
         wait_for_file(gate, timeout=60.0)
     if new_session:
         args = sys.argv[1:]
