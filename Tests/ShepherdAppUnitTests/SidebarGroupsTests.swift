@@ -68,7 +68,7 @@ struct SidebarGroupsTests {
         #expect(derive([ci, agent("tests", at: 1, group: launch)]).groups.first?.rows.allSatisfy { $0.subtitle == nil } == true)
     }
 
-    /// Pinning one thread pins its group: the whole group is in Pinned, and its question stays there, as a pinned thread's does.
+    /// Pinning one thread pins its group: the whole group is in Pinned, and its question is in Needs you too (GroupsB-pinned).
     @Test func pinningAThreadPinsItsGroup() {
         let ci = agent("ci", status: .working, at: 5, group: launch)
         let window = agent("window", status: .blocked, at: 3, group: launch)
@@ -76,7 +76,7 @@ struct SidebarGroupsTests {
         #expect(lists.groups.isEmpty)
         #expect(lists.pinnedGroups.map(\.name) == ["Checkout launch"])
         #expect(lists.pinned.isEmpty)
-        #expect(lists.needsYou.isEmpty)
+        #expect(lists.needsYou.map(\.title) == ["window"])
         #expect(lists.supervisionQueues.needingYou == [.local(window.id)])
     }
 

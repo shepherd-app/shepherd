@@ -216,7 +216,7 @@ struct SidebarGroupRow: View {
                                expanded: open, symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
             .equatable()
             .sidebarTapRow(action: toggle)
-            .accessibilityLabel("\(group.name), group, \(group.rows.count) threads" + (group.asking > 0 ? ", \(group.word)" : ""))
+            .accessibilityLabel("\(group.name), group, \(group.rows.count) thread\(group.rows.count == 1 ? "" : "s")" + (group.asking > 0 ? ", \(group.word)" : ""))
             .accessibilityValue(open ? "threads shown" : "threads hidden")
             .contextMenu {
                 Button("Rename Group…") { vm.threadGroupNameTarget = .rename(group.group, threads: group.rows.map(\.id)) }

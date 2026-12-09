@@ -358,7 +358,7 @@ extension PreviewTests {
         if sample == "folded" { vm.toggleRunGroup("group.closed:cleanup") }
         if sample == "pinned" {
             vm.pinThread(.local(agents[3].id))
-            #expect(vm.sidebarLists.pinnedGroups.map(\.name) == ["Checkout launch"] && vm.sidebarLists.needsYou.isEmpty)
+            #expect(vm.sidebarLists.pinnedGroups.map(\.name) == ["Checkout launch"] && vm.sidebarLists.needsYou.map(\.title) == ["Dock review pane"])
         }
         try await Preview.renderMatrix("sidebar-thread-groups-\(sample)", size: CGSize(width: 232, height: 820)) {
             SidebarView(vm: vm).shDensity(.standard)

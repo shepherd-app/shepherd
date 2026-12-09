@@ -278,7 +278,7 @@ public struct SidebarLists: Equatable {
     /// Thread groups (Settings ▸ Experiments ▸ Thread groups), the group of the most recently active thread first. Their threads are in no
     /// other group, but for one that asks you, which is in Needs you too.
     public var groups: [SidebarThreadGroup] = []
-    /// The groups with a pinned thread: the whole group is in Pinned, after the pinned threads, and none of its threads in Needs you.
+    /// The groups with a pinned thread: the whole group is in Pinned, after the pinned threads; one of its threads that asks you is in Needs you too.
     public var pinnedGroups: [SidebarThreadGroup] = []
     /// Every row once, Needs you's first and the rest most recently active first, pinned or
     /// not: what a launch shows and the New thread page's Continue card read. Unmarked, as derived.
@@ -748,8 +748,6 @@ public enum SidebarDerivation {
             }
             if pinnedGroups.contains(group.id) { lists.pinnedGroups.append(group) } else { lists.groups.append(group) }
         }
-        // A pinned group's thread that asks you stays in its group, as a pinned thread stays in Pinned.
-        lists.needsYou.removeAll { row in source.threadGroups && row.pinnable && pinnedGroups.contains(row.group?.id ?? "") }
         // A run asking you first, then running, then the rest by their latest run, then by name.
         // A Goal loop whose cycle waits on your Pick ranks with a run asking you, and one whose cycle goes with a running one.
         func rank(_ key: AutomationKey, _ tally: AutomationTally) -> Int {
