@@ -728,6 +728,33 @@ struct NativeThreadStoreTests {
         #expect(host.actions.count == 1, "nothing went twice")
     }
 
+    /// Whatever a message carries goes with it while pi starts: its images and page elements reach the host in the same send,
+    /// which holds them all (`RPCThreadState.holdSend`).
+    @Test func aSendWithImagesAndPageElementsWhilePiStartsGoesAtOnceWithThem() async throws {
+        let host = FakeHost(F.snapshot(messages: [hi]))
+        host.starting = true
+        host.acceptAll()
+        let store = manualStore()
+        store.preview(F.snapshot(session: "s", generation: "preview", messages: [hi]))
+        let task = await start(store, host)
+        defer { task.cancel() }
+        let png = NativeImage(mimeType: "image/png", data: Data([1, 2]), name: "shot.png")
+        let element = BrowserElement(page: "http://localhost:5173/checkout", selector: "button.pay", label: "Pay", width: 240, height: 44,
+                                     html: "<button>Pay</button>")
+        #expect(store.attach(element: element))
+        store.draft = "fix this"
+        let sending = Task { await store.send(images: [png], delivery: .followUp) }
+        await until { store.busy || store.sentCount > 0 }
+        // A send that waits for pi keeps its words in the field: it was not sent at once, so stop waiting for it.
+        if !store.draft.isEmpty { store.stop() }
+        #expect(await sending.value)
+        guard case .send(_, _, _, let text, _, let images, _, _, let elements) = try #require(host.actions.first) else {
+            Issue.record("expected a send"); return
+        }
+        #expect(text.hasSuffix("fix this") && images == [png] && elements?.map(\.selector) == ["button.pay"])
+        #expect(host.actions.count == 1 && store.draft.isEmpty && store.attachedElements.isEmpty && !store.busy)
+    }
+
     /// A host that does not hold sends while pi starts turns the send away (`native_starting`): nothing went, so the words
     /// are back in the field and the send waits for pi, then goes once.
     @Test func aSendToAHostThatDoesNotHoldItWaitsForPiAndGoesOnce() async throws {

@@ -2653,24 +2653,29 @@ public final class NativeThreadStore {
                       elements: elements, delivery: delivery, images: attached ?? [], onCapture: onCapture)
     }
 
-    /// While pi starts, a message of words (and attached files) goes at once: the host holds it and hands it to pi the moment
-    /// the thread serves (`RPCThreadState.holdSend`), so the composer is free and the message shows in the thread at once. Nil
-    /// when the thread is ready, the send carries what only a running pi takes (images, design references, page elements, a
-    /// design view), or a host that holds nothing turned it away (`native_starting`): its words are back in the field and the
-    /// send waits for pi as before (`readyToAct`).
+    /// While pi starts, a message goes at once, whatever it carries (images, attached files, design references, page elements,
+    /// a design view): the host holds it and hands it to pi the moment the thread serves (`RPCThreadState.holdSend`), so the
+    /// composer is free and the message shows in the thread at once. Every host that holds a message takes all of those.
+    /// Nil when the thread is ready, or a host that holds nothing turned it away (`native_starting`): its words are back in
+    /// the field and the send waits for pi as before (`readyToAct`).
     private func sendWhileStarting(images: [NativeImage], lead: String?, onCapture: (() -> Void)?) async -> Bool? {
         guard !ready, !busy, inFlight.isEmpty, request != nil, loadError == nil, startProblem == nil, !offline,
-              images.isEmpty, attachedReferences.isEmpty, attachedElements.isEmpty, designContext == nil,
-              hasDraft || lead != nil, let current = snapshot else { return nil }
+              hasDraft || lead != nil || !images.isEmpty, let current = snapshot else { return nil }
         let typed = draft
         let files = attachedFiles
-        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: 0, elements: 0)
+        let references = attachedReferences
+        let elements = attachedElements
+        let body = NativeAttachedFile.message(ComposerSkillToken.message(typed), files: files, references: references.count,
+                                              elements: elements.count)
         let text = lead.map { body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? $0 : $0 + "\n\n" + body } ?? body
         let operation = UUID()
+        let context = designContext?().map(NativeDesignContext.init)
         let sent = await perform(.send(expectedSessionID: current.piSessionID, generation: current.generation, operationID: operation,
-                                       text: text, delivery: .followUp),
-                                 operation: operation, current: current, sentText: text, typed: typed, files: files,
-                                 delivery: .followUp, whileStarting: true, onCapture: onCapture)
+                                       text: text, delivery: .followUp, images: images.isEmpty ? nil : images, designContext: context,
+                                       designReferences: references.isEmpty ? nil : references.map(\.record),
+                                       browserElements: elements.isEmpty ? nil : elements.map(\.element)),
+                                 operation: operation, current: current, sentText: text, typed: typed, files: files, references: references,
+                                 elements: elements, delivery: .followUp, images: images, whileStarting: true, onCapture: onCapture)
         guard !sent, refusedWhileStarting == operation else { return sent }
         refusedWhileStarting = nil
         // Nothing went: the words go back to the field, unless something else was typed there meanwhile (then they stay a

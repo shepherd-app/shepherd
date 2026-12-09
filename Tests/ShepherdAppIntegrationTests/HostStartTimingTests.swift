@@ -147,7 +147,7 @@ struct HostStartTimingTests {
 
     // MARK: A run
 
-    enum Scenario { case hello, threads, recovery }
+    enum Scenario: Equatable { case hello, threads, recovery, wake(historyBytes: Int) }
     enum ThreadKind { case plain, worktree, saved }
 
     struct ThreadTiming: Sendable {
@@ -168,12 +168,24 @@ struct HostStartTimingTests {
         var threads: [ThreadTiming] = []
         var recoveryReady: [Double] = []
         var extraSpawns = 0
+        var wake = WakeTiming()
+    }
+
+    /// A saved thread opened again, its pi not running, all in ms from opening it: its history drawn by this Mac's app (read
+    /// from pi's session file) and by a phone or another Mac (the host's preview), a message sent at once taken by the host,
+    /// and pi serving it. `stalled`: how many answers said pi was stuck (`native_stalled`).
+    struct WakeTiming: Sendable {
+        var historyHere = Double.nan, historyRemote = Double.nan, sendAccepted = Double.nan, served = Double.nan
+        var sendWaitedForPi = false
+        var stalled = 0
+        var rows = 0
     }
 
     static func run(threads: Int, recovering: Int, scenario: Scenario,
                     threadKinds: [ThreadKind] = [.plain, .plain, .plain, .worktree, .saved]) async throws -> Outcome {
         let fixture = try Fixture.make(threads: threads, recovering: recovering, pairedMac: Self.app == nil)
         defer { try? FileManager.default.removeItem(at: fixture.dir) }
+        if case .wake(let bytes) = scenario { try fixture.writeHistory(for: fixture.dormant[0], bytes: bytes) }
         let outcome = Locked(Outcome())
         let failure = Locked<Error?>(nil)
         let socket = fixture.dir.appendingPathComponent("host.sock").path
@@ -242,6 +254,9 @@ struct HostStartTimingTests {
         outcome.withValue { $0.bound = ms(entered, bound); $0.connected = ms(entered, connected) }
 
         switch scenario {
+        case .wake:
+            let timing = try await Self.wake(fixture.dormant[0], fixture: fixture, socket: socket)
+            outcome.withValue { $0.wake = timing }
         case .hello:
             // The fleet's scan and the rest of start-up finish behind the hello: wait for them so their marks are in.
             try await eventually("the host to finish starting", timeout: .seconds(60)) { marks().first("host.recovered") != nil && marks().first("fleet.start-end") != nil }
@@ -315,6 +330,78 @@ struct HostStartTimingTests {
         if let ready = all.first("pi.ready", detail: id.rawValue) { timing.ready = ms(request, ready) }
         if kind != .saved { timing.steps = all.steps(for: id.rawValue, requestedAfter: request) }
         return timing
+    }
+
+    /// Opens a saved thread as the apps do: this Mac's reads pi's session file itself, a phone or another Mac asks the host for its
+    /// preview, then wakes pi and sends at once; a host that won't take the send yet gets it again once pi serves, as a client's
+    /// waiting send goes.
+    private static func wake(_ agent: Agent, fixture: Fixture, socket: String) async throws -> WakeTiming {
+        var timing = WakeTiming()
+        let cwd = fixture.spaces.first { $0.id == agent.spaceID }!.path
+        let open = now
+        let sessionsRoot = fixture.dir.appendingPathComponent("pi/sessions", isDirectory: true)
+        let local = await PiSessionFile.previewLoader(sessionID: agent.effectivePiSessionID, cwd: cwd, sessionsRoot: sessionsRoot)()
+        timing.historyHere = ms(open, now)
+        timing.rows = local?.messages.count ?? 0
+        let phone = RemoteHostClient(localSocket: socket)
+        defer { phone.disconnect() }
+        _ = try await phone.connect(host: "", port: 0, token: "", clientName: "wake-timing",
+                                    capabilities: RemoteProtocol.clientCapabilities + [RemoteProtocol.nativeThreadPreviewCapability], fetchesState: true)
+        let opened = now
+        func answer(_ request: NativeThreadRequest) async -> (NativeThreadResult?, String?) {
+            do { return (try await phone.nativeThread(agentID: agent.id, request: request), nil) }
+            catch RemoteHostClientError.rejected(let code, _) { return (nil, code) }
+            catch { return (nil, "error") }
+        }
+        guard case (.snapshot(let preview)?, _) = await answer(.snapshot()) else { throw TimingFailure("no preview of the saved thread") }
+        timing.historyRemote = ms(opened, now)
+        _ = await answer(.subagentTranscript(expectedSessionID: preview.piSessionID, runID: NativeThreadStore.wakeRunID))
+        var sent = await answer(.send(expectedSessionID: preview.piSessionID, generation: preview.generation, operationID: UUID(),
+                                      text: "tools:0 Picking this back up", delivery: .followUp))
+        if case (.accepted?, _) = sent { timing.sendAccepted = ms(opened, now) } else { timing.sendWaitedForPi = true }
+        try await eventually("pi to serve the woken thread", timeout: .seconds(120), poll: .milliseconds(5)) {
+            let (result, code) = await answer(.snapshot())
+            if code == "native_stalled" { timing.stalled += 1 }
+            if case .failure("native_stalled", _)? = result { timing.stalled += 1 }
+            guard case .snapshot(let value)? = result, !value.isPreview, !value.piSessionID.isEmpty else { return false }
+            timing.served = ms(opened, now)
+            if timing.sendWaitedForPi {
+                sent = await answer(.send(expectedSessionID: value.piSessionID, generation: value.generation, operationID: UUID(),
+                                          text: "tools:0 Picking this back up", delivery: .followUp))
+                if case (.accepted?, _) = sent { timing.sendAccepted = ms(opened, now) }
+            }
+            return true
+        }
+        return timing
+    }
+
+    struct TimingFailure: Error, CustomStringConvertible {
+        let description: String
+        init(_ description: String) { self.description = description }
+    }
+
+    @Test(.enabled(if: benchmark, "set SHEPHERD_START_TIMING=1"))
+    func measuresThreadWakes() async throws {
+        var report: [String] = ["engine: \(Self.engine.map { "real pi (\($0))" } ?? "stub pi"), \(Self.runs) runs each, load average \(Self.loadAverage)"]
+        defer {
+            let text = report.joined(separator: "\n")
+            print("\n" + text + "\n")
+            if let out = ProcessInfo.processInfo.environment["SHEPHERD_START_TIMING_OUT"] { try? text.write(toFile: out, atomically: true, encoding: .utf8) }
+        }
+        for (label, bytes) in [("a saved thread, 200 KB of history", 200_000), ("a huge thread, 250 MB of history", 250_000_000)] {
+            var runs: [WakeTiming] = []
+            for _ in 0..<(bytes > 10_000_000 ? max(1, Self.runs / 2) : Self.runs) {
+                runs.append(try await Self.run(threads: 30, recovering: 0, scenario: .wake(historyBytes: bytes)).wake)
+            }
+            report.append("")
+            report.append("\(label) opened (ms from opening it; \(runs.first?.rows ?? 0) rows drawn)")
+            report.append(Self.row("history on this Mac (pi's session file)", runs.map(\.historyHere)))
+            report.append(Self.row("history on a phone or another Mac (the host's preview)", runs.map(\.historyRemote)))
+            report.append(Self.row("a message sent at once is taken", runs.map(\.sendAccepted)))
+            report.append("    taken only once pi served: \(runs.filter(\.sendWaitedForPi).count) of \(runs.count)")
+            report.append(Self.row("pi serves the thread", runs.map(\.served)))
+            report.append("    answers saying pi is stuck: \(runs.map(\.stalled).reduce(0, +))")
+        }
     }
 
     // MARK: Timeline
@@ -436,6 +523,39 @@ struct HostStartTimingTests {
                                                              paused: false, mode: .oneAtATime), for: agent.id)
             }
             return Fixture(dir: dir, spaces: spaces, agents: agents, recoveringCount: recovering)
+        }
+
+        /// A pi session of about `bytes` for `agent`, where the host's pi finds it: turns of a person's message and a long reply.
+        func writeHistory(for agent: Agent, bytes: Int) throws {
+            let cwd = spaces.first { $0.id == agent.spaceID }!.path
+            let folder = PiSessionFile.projectDirectory(forCwd: PiHome.canonical(cwd), sessionsRoot: dir.appendingPathComponent("pi/sessions"))
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("2026-10-01T00-00-00-000Z_\(agent.effectivePiSessionID).jsonl")
+            FileManager.default.createFile(atPath: file.path, contents: nil)
+            let handle = try FileHandle(forWritingTo: file)
+            defer { try? handle.close() }
+            func line(_ object: [String: Any]) throws -> Data { try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]) + Data("\n".utf8) }
+            try handle.write(contentsOf: try line(["type": "session", "version": 3, "id": agent.effectivePiSessionID,
+                                                   "timestamp": "2026-10-01T00:00:00.000Z", "cwd": PiHome.canonical(cwd)]))
+            let reply = String(repeating: "The checkout flow now validates the card before it charges. ", count: max(1, min(bytes / 40, 70)))
+            let usage: [String: Any] = ["input": 10, "output": 20, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 30,
+                                        "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0]]
+            var written = 0, turn = 0, parent: Any = NSNull()
+            var chunk = Data()
+            while written < bytes {
+                let at = 1_790_000_000_000 + turn * 2
+                let user = try line(["type": "message", "id": "u\(turn)", "parentId": parent, "timestamp": "2026-10-01T00:00:01.000Z",
+                                     "message": ["role": "user", "content": [["type": "text", "text": "Step \(turn): keep going"]], "timestamp": at]])
+                let assistant = try line(["type": "message", "id": "a\(turn)", "parentId": "u\(turn)", "timestamp": "2026-10-01T00:00:02.000Z",
+                                          "message": ["role": "assistant", "content": [["type": "text", "text": reply]], "api": "openai-completions",
+                                                      "provider": "fixture", "model": "fixture", "usage": usage, "stopReason": "stop", "timestamp": at + 1]])
+                chunk.append(user); chunk.append(assistant)
+                written += user.count + assistant.count
+                parent = "a\(turn)"
+                turn += 1
+                if chunk.count > 4 << 20 { try handle.write(contentsOf: chunk); chunk.removeAll(keepingCapacity: true) }
+            }
+            try handle.write(contentsOf: chunk)
         }
     }
 

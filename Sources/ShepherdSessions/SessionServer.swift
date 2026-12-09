@@ -1172,11 +1172,14 @@ public final class SessionServer: @unchecked Sendable {
     /// exists), until another session is bound to their pane: their thread answers with why,
     /// instead of pi.
     private var keptStarts: [SessionID: KeptStart] = [:]
+    /// Messages a person sent to a thread before its pi existed, by agent: they go to the pi bound to its pane next
+    /// (`updatePaneSession`). Kept in memory only, for the moments between a thread being opened and its pi being spawned.
+    private var waitingForPi: [AgentID: [RPCThreadState.QueueItem]] = [:]
     private struct KeptStart {
         /// nil for a stop Shepherd asked for.
         var problem: NativeStartProblem?
         /// The held messages its pi never read (a new agent's opening prompt, sends while pi started): they go to the pi Retry starts.
-        var openingPrompts: [RPCThreadState.OpeningPrompt] = []
+        var openingPrompts: [RPCThreadState.QueueItem] = []
         /// Retry is starting pi again: the thread is starting until the new pi is bound.
         var retrying = false
     }
@@ -3101,6 +3104,17 @@ public final class SessionServer: @unchecked Sendable {
                 // race that launch with an ordinary pane start and pause the Project on binding failure.
                 if agent.coordinatorFor == nil {
                     hopToMain { [weak self] in self?.onNativeThreadDemand?(agentID) }
+                }
+                // A person's message to a thread whose pi has not started yet (a saved thread opened, a new one before its pi
+                // is bound) waits here and goes to the thread's pi as it is bound (`updatePaneSession`).
+                if agent.coordinatorFor == nil, store.state.isOrdinaryThread(agent), transportAuthorization(),
+                   case .send(_, _, let operationID, _, _, _, _, _, _) = request,
+                   let item = RPCThreadState.heldItem(for: request, alone: olderClient) {
+                    if !waitingForPi[agentID, default: []].contains(where: { $0.entry.id == operationID }) {
+                        waitingForPi[agentID, default: []].append(item)
+                    }
+                    completion(.result(.accepted(operationID: operationID)))
+                    return
                 }
                 completion(.failure(code: NativeThreadCode.starting, message: "The agent is starting."))
             }
@@ -8416,7 +8430,15 @@ public final class SessionServer: @unchecked Sendable {
             if let previous, previous != sessionID, let kept = self.keptStarts.removeValue(forKey: previous) {
                 self.startProblemCleared(kept, sessionID: sessionID ?? previous)
                 if let sessionID, let thread = self.sessions[sessionID]?.thread {
-                    for prompt in kept.openingPrompts { thread.sendOpeningPrompt(prompt.text, images: prompt.images, id: prompt.id) }
+                    for prompt in kept.openingPrompts { thread.hold(prompt) }
+                }
+            }
+            // Messages sent before this pi existed go to it, after its opening prompt; to the next one when it already stopped.
+            if let sessionID, let agent = self.agentID(forSession: sessionID), let waiting = self.waitingForPi.removeValue(forKey: agent) {
+                if self.sessions[sessionID]?.isAlive != true, self.keptStarts[sessionID] != nil {
+                    self.keptStarts[sessionID]?.openingPrompts.append(contentsOf: waiting)
+                } else if let thread = self.sessions[sessionID]?.thread {
+                    for item in waiting { thread.hold(item) }
                 }
             }
             // A pi that exited before its pane was bound (a refused launch) had no agent to tell this
