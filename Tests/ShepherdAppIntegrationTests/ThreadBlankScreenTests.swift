@@ -121,13 +121,16 @@ struct ThreadBlankScreenTests {
         ///
         /// Everything is counted in frames, not time: a frame takes as long as the thread takes to lay out, up to
         /// seconds on a busy runner, and one slow frame is not a longer blank.
-        func expectNoBlankBand(_ what: String, for duration: Duration = .milliseconds(300), giant: Bool = false) async throws {
+        ///
+        /// `limit` is the most background in a row a frame may show, `Self.blankBandLimit` unless the rows give it more room.
+        func expectNoBlankBand(_ what: String, for duration: Duration = .milliseconds(300), giant: Bool = false,
+                               limit: Int = ThreadBlankScreenTests.blankBandLimit) async throws {
             let start = ContinuousClock.now
             var blank: [(frame: Int, text: String)] = []
             var frames = 0
             var last = (ink: 0, band: 0)
             func isBlank(_ ink: Int, _ band: Int, frame: Int) -> Bool {
-                ink == 0 || frame > 0 && band > ThreadBlankScreenTests.blankBandLimit
+                ink == 0 || frame > 0 && band > limit
             }
             repeat {
                 window.layout()
@@ -144,7 +147,7 @@ struct ThreadBlankScreenTests {
                 || isBlank(last.ink, last.band, frame: frames - 1) && frames - (blank.first?.frame ?? frames) <= ThreadBlankScreenTests.blankFrameLimit
             let lines = blank.map(\.text)
             guard !isBlank(last.ink, last.band, frame: frames - 1) else {
-                throw TimedOut(what: "\(what): the thread to end drawn, with no blank band (limit \(ThreadBlankScreenTests.blankBandLimit) pt of background in a row): band \(last.band) ink \(last.ink); blank frames \(lines); \(reading.map(String.init(describing:)) ?? "no scroll view")")
+                throw TimedOut(what: "\(what): the thread to end drawn, with no blank band (limit \(limit) pt of background in a row): band \(last.band) ink \(last.ink); blank frames \(lines); \(reading.map(String.init(describing:)) ?? "no scroll view")")
             }
             if giant {
                 // A blank frame or two is the accepted glitch; a thread blank for seconds (the base draws a blank row for
