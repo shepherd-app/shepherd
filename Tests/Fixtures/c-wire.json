@@ -1839,7 +1839,6 @@
             "experiments.projects.v1",
             "experiments.designTool.v1",
             "experiments.computerUse.v1",
-            "experiments.loops.v1",
             "hostSettings.v2",
             "hostSettings.closeOnMerge.v1",
             "hostSettings.backgroundService.v1",
