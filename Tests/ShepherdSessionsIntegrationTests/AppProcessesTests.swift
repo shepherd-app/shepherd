@@ -30,9 +30,15 @@ struct AppProcessesTests {
 
     private func alive(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
 
-    @Test func runCapturesOutputAndStopEndsTheWholeGroup() async throws {
+    /// The login shell's own, and bash's: an interactive bash (a Mac whose login shell is bash, and CI's)
+    /// runs each job in a group of its own, out of reach of the app's group.
+    static let launchers: [[String]?] = [nil, ["/bin/bash", "--norc", "-ic"]]
+
+    @Test(arguments: launchers)
+    func runCapturesOutputAndStopEndsTheWholeGroup(launcher: [String]?) async throws {
         let dir = try makeScratchDirectory("apps")
         let apps = AppProcesses(grace: 0.5)
+        if let launcher { apps.setLauncher(launcher) }
         let key = AppKey(scope: space, name: "Web app")
         // The child ignores SIGTERM: only the SIGKILL after the grace period ends it.
         let command = "/bin/bash -c 'trap \"\" TERM; while :; do sleep 1; done' & echo \"child $!\"; pwd; echo 'ready on http://localhost:4321'; wait"
@@ -97,9 +103,11 @@ struct AppProcessesTests {
         apps.stop(ledger)
     }
 
-    @Test func quittingStopsEveryAppAndRunsNoMore() async throws {
+    @Test(arguments: launchers)
+    func quittingStopsEveryAppAndRunsNoMore(launcher: [String]?) async throws {
         let dir = try makeScratchDirectory("apps")
         let apps = AppProcesses()
+        if let launcher { apps.setLauncher(launcher) }
         let one = AppKey(scope: .mac, name: "One"), two = AppKey(scope: space, name: "Two")
         apps.start(one, command: "sleep 300 & echo \"child $!\"; wait", directory: dir.path)
         apps.start(two, command: "sleep 300 & echo \"child $!\"; wait", directory: dir.path)
