@@ -30,6 +30,43 @@ struct RemoteLogicalProjectsModelTests {
         #expect(model.busy.isEmpty)
     }
 
+    /// The coordinator's turn writes after the page last heard the owner, so the person's message first carries a revision the owner
+    /// moved past. It is refused (nothing applied) and lands once against the re-read revision, under the same operation. An owner
+    /// that keeps moving ends in the refusal: the message is tried only once more.
+    @Test(arguments: [false, true])
+    func aMessageRefusedAsStaleIsSentExactlyOnceAgainstTheOwnersRevision(keepsMoving: Bool) async throws {
+        let ref = LogicalProjectRef(home: .host(UUID()), id: ProjectID())
+        let shown = Project(id: ref.id, name: "Sample", revision: 4)
+        var owner = shown
+        owner.revision = 5
+        var attempts: [(revision: UInt64, operation: UUID)] = []
+        let model = LogicalProjectsModel(send: { _, request in
+            guard case .list = request else { throw LogicalProjectsError("test", "Unexpected request") }
+            return .projects([owner])
+        }, pushed: { _ in [shown] }, runtime: { _, revision, request in
+            guard case .message(let operation, let text, _) = request else { throw LogicalProjectsError("test", "Unexpected request") }
+            attempts.append((revision, operation))
+            if keepsMoving { owner.revision += 1 }
+            // The owner's fence refuses before it applies anything; it never dedupes here, so a second send would show.
+            guard revision == owner.revision else { throw LogicalProjectsError("stale_project", "Refresh the Project before trying again.") }
+            owner.messages.append(.init(id: operation, text: text))
+            owner.revision += 1
+            return owner
+        })
+        let sent = await model.sendMessage(ref, text: "Ship it")
+        try #require(attempts.count == 2, "refused as stale, then tried once more")
+        #expect(attempts[0].revision == 4 && attempts[1].revision == (keepsMoving ? 6 : 5))
+        #expect(attempts[0].operation == attempts[1].operation, "the retry is the same operation")
+        if keepsMoving {
+            #expect(!sent && model.failure?.stale == true && owner.messages.isEmpty)
+        } else {
+            #expect(sent && model.failure == nil)
+            #expect(owner.messages.map(\.text) == ["Ship it"], "sent exactly once")
+            #expect(model.project(ref)?.revision == 6)
+        }
+        #expect(model.busy.isEmpty)
+    }
+
     @Test func retargetAndForgetDoNotReuseAnotherOwnersRevisionOrUnknownOperation() async {
         let ref = LogicalProjectRef(home: .host(UUID()), id: ProjectID())
         var pushed = Project(id: ref.id, name: "Old owner", revision: 9)
