@@ -274,7 +274,8 @@ final class NewThreadState {
             autoDispatch: vm.settings.autoDispatch(pairedMacs: snapshot.peers.count),
             // Read the folder only when a Mac lacks Xcode: the rest never care.
             needsXcode: snapshot.macs.contains { $0.readiness?.lacks.contains(.xcode) == true } && FleetPlacement.hasXcodeProject(atPath: space.path),
-            provider: FleetPlacement.provider(ofModel: model.trimmingCharacters(in: .whitespaces)), weight: { vm.settings.fleetWeight(of: $0) },
+            provider: FleetPlacement.provider(ofModel: model.trimmingCharacters(in: .whitespaces)),
+            model: model.trimmingCharacters(in: .whitespaces).isEmpty ? nil : model.trimmingCharacters(in: .whitespaces), weight: { vm.settings.fleetWeight(of: $0) },
             batteryCountsHalf: vm.settings.fleetBatteryCountsHalf, snapshotAge: max(0, Date().timeIntervalSince(vm.fleetPage.snapshotAt)),
             baseBranch: workplaceBase(vm), startsInCheckout: !(worktree && offersWorktree(vm)))
     }
@@ -303,6 +304,20 @@ final class NewThreadState {
             GitWorktree.resolveBase(repo: repo, mode: mode, fetchFirst: false, projectBase: nil).startPoint
         }.value
         return FleetThreadStart(place: .newWorktree, base: resolved, branch: named)
+    }
+
+    /// A place from Where's popover: a Mac picked by name offers its own models (`pickedMac`).
+    func choose(where pick: FleetPlacePick?, vm: ShepherdViewModel) {
+        guard pick != wherePick else { return }
+        wherePick = pick
+        loadDefaults(vm)
+    }
+
+    /// The Mac picked by name in Where, when it isn't This Mac: the thread starts on its pi, so the model picker offers its catalog. Nil for
+    /// This Mac and Auto, which the host places only on a Mac whose pi has the model (`FleetPlacement`).
+    func pickedMac(_ vm: ShepherdViewModel) -> RemoteHostStore.Connection? {
+        guard case .mac? = wherePick, let target = fleetPicker(vm).target else { return nil }
+        return vm.remoteHosts.allConnections.first { $0.fleetID == target && $0.phase == .connected }
     }
 
     /// A project from the chip's menu.
@@ -428,14 +443,17 @@ final class NewThreadState {
             if !edited.model { model = vm.settings.defaultModel(piHome: vm.pi.home) ?? "" }
             if !edited.thinking { thinking = vm.settings.defaultThinking }
             if !edited.speed { serviceTier = vm.settings.defaultServiceTier }
+            let picked = pickedMac(vm)
             Task {
-                let listing = await vm.modelListing()
-                let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: true)
+                let (listing, all) = await Self.listing(on: picked, vm)
+                let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                 guard defaultsRequest == request else { return }
                 self.listing = listing
                 self.catalog = catalog
                 // No default anywhere: the chip names the model pi would start on, never "Default".
                 if !edited.model, model.isEmpty, let own = listing.defaultModel { model = own }
+                // This Mac's default that the picked Mac's pi doesn't have: that Mac's own.
+                if picked != nil, !edited.model, !listing.models.isEmpty, !listing.models.contains(model), let own = listing.defaultModel { model = own }
                 loadingDefaults = false
             }
             return
@@ -477,12 +495,20 @@ final class NewThreadState {
             let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
         } else {
-            listing = await vm.modelListing()
-            loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: true)
+            let all: Bool
+            (listing, all) = await Self.listing(on: pickedMac(vm), vm)
+            loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
         }
         guard self.place == place else { return }
         self.listing = listing
         catalog = loaded
+    }
+
+    /// The catalog of the Mac picked in Where, else This Mac's (also when that Mac doesn't answer: the host still checks the model at send),
+    /// and whether it takes every thinking level.
+    private static func listing(on picked: RemoteHostStore.Connection?, _ vm: ShepherdViewModel) async -> (ModelListing, Bool) {
+        if let picked, let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) { return (remote, picked.supportsAllThinkingLevels) }
+        return (await vm.modelListing(), true)
     }
 
     /// Why Send is unavailable; nil when it can send.
@@ -499,7 +525,10 @@ final class NewThreadState {
         } else if loadingDefaults { return "Loading models…" }
         // A default model this pi has no provider for (one an extension registers, switched off) fails at start: say so here.
         if let listing, !listing.models.isEmpty, !model.isEmpty, !listing.models.contains(model) {
-            return "Shepherd’s pi has no model \(model). Choose another."
+            // The Mac whose catalog this is, by name, when it isn't This Mac.
+            let mac = place.host.flatMap { id in vm.remoteHosts.allConnections.first { $0.id == id }?.config.name } ?? pickedMac(vm)?.config.name
+            return mac.map { "\($0) has no model \(model): its provider isn't installed or signed in there. Choose another model." }
+                ?? "Shepherd’s pi has no model \(model). Choose another."
         }
         // A design piece alone starts a thread, as it sends from a thread's composer.
         if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, references.isEmpty { return "Describe the task first." }
@@ -563,10 +592,12 @@ final class NewThreadState {
                     let user = FleetUserThread(spaceID: spaceID, task: text, host: named, model: chosenModel.isEmpty ? nil : chosenModel,
                                                thinking: level.rawValue, start: start,
                                                designReferences: submittedReferences.map(\.reference.unpinned.string))
-                    if try await vm.fleet.sendThread(user) != nil {
+                    if let record = try await vm.fleet.sendThread(user) {
                         if prompt == submittedPrompt { prompt = "" }
                         let sent = Set(submittedReferences.map(\.id))
                         references.removeAll { sent.contains($0.id) }
+                        // It opens as it shows on that Mac, as a thread started here opens as it shows.
+                        vm.openWhenShown(sent: record.id)
                         return
                     }
                     // The host kept it on this Mac (it had the room, and no limit holds it): it starts here as it always did.

@@ -409,6 +409,8 @@ public enum FleetDispatchPresentation {
             return "\(host) has \(repo) in more than one folder\(record.failureDetail.map { " (\($0))" } ?? ""), so it can't tell which to use."
         case FleetDispatchCode.hostNotReady:
             return "\(host) lacks something the thread needs" + (record.failureDetail.flatMap { $0 == "unknown" ? nil : " (\($0))" } ?? "") + "."
+        case FleetDispatchCode.modelMissing:
+            return "\(host) has no model \(record.failureDetail ?? "for it"): its provider isn't installed or signed in there. Choose another model, or run it here."
         case FleetDispatchCode.noSuchHost:
             return "No Mac named \(requestedName(record.requestedHost, macs: context.snapshot.macNames) ?? "that") is in the fleet."
         case FleetDispatchCode.peerGone:

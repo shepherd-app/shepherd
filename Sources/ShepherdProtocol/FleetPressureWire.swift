@@ -40,9 +40,13 @@ public struct FleetReadinessReport: Codable, Hashable, Sendable {
     /// Xcode isn't installed, whether or not a project here needs it (`missing` names it only when one does): a dispatch of a
     /// repository with an Xcode project is refused there. False from an older Mac, which `missing` speaks for.
     public var noXcode: Bool
+    /// The models (`provider/model`) this Mac's pi can start now, from its own catalog: a thread on any other model isn't placed here,
+    /// since its pi would refuse it. Nil when the Mac doesn't say (an older build, or pi couldn't be asked): nothing is refused for it.
+    public var models: [String]?
 
     public init(model: String = "Mac", chip: String = "", missing: [FleetMissingTool] = [], repos: [String] = [], repoKeys: [String] = [],
-                noXcode: Bool = false) {
+                noXcode: Bool = false, models: [String]? = nil) {
+        self.models = models
         self.model = model
         self.chip = chip
         self.missing = missing
@@ -51,7 +55,7 @@ public struct FleetReadinessReport: Codable, Hashable, Sendable {
         self.noXcode = noXcode
     }
 
-    private enum CodingKeys: String, CodingKey { case model, chip, missing, repos, repoKeys, noXcode }
+    private enum CodingKeys: String, CodingKey { case model, chip, missing, repos, repoKeys, noXcode, models }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -61,6 +65,7 @@ public struct FleetReadinessReport: Codable, Hashable, Sendable {
         repos = try c.decodeIfPresent([String].self, forKey: .repos) ?? []
         repoKeys = try c.decodeIfPresent([String].self, forKey: .repoKeys) ?? []
         noXcode = try c.decodeIfPresent(Bool.self, forKey: .noXcode) ?? false
+        models = try c.decodeIfPresent([String].self, forKey: .models)
     }
 
     /// What this Mac lacks, as placement weighs it: git and Xcode decide where work goes for the dispatches that need them, and an

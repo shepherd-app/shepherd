@@ -99,6 +99,8 @@ public enum FleetDispatchCode {
     public static let tooDeep = "too_deep"
     public static let noSuchHost = "no_such_host"
     public static let hostNotReady = "host_not_ready"
+    /// The Mac's pi has no such model (`FleetReadinessReport.models`): its provider isn't installed or signed in there. The detail is the model.
+    public static let modelMissing = "model_missing"
     public static let repoMissing = "repo_missing"
     public static let repoAmbiguous = "repo_ambiguous"
     public static let commitUnreachable = "commit_unreachable"

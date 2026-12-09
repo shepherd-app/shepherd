@@ -51,9 +51,9 @@ public struct FleetWherePicker: Equatable, Sendable {
 
     /// Derives the picker. `repoKey` is the chosen space's repository (`Space.repoKey`; nil for a folder with no origin, which no
     /// other Mac can find), `repoName` how to say it. `autoDispatch` is the setting; with it off the chip starts on This
-    /// Mac, and Auto is still there to pick.
+    /// Mac, and Auto is still there to pick. `model` is the thread's: Auto never picks a Mac whose pi doesn't have it, as the host won't.
     public static func make(snapshot: FleetSnapshot, pick: FleetPlacePick?, repoKey: String?, repoName: String,
-                            autoDispatch: Bool, needsXcode: Bool = false, provider: String? = nil, weight: (UUID) -> FleetSendWeight, batteryCountsHalf: Bool = true, snapshotAge: TimeInterval = 0,
+                            autoDispatch: Bool, needsXcode: Bool = false, provider: String? = nil, model: String? = nil, weight: (UUID) -> FleetSendWeight, batteryCountsHalf: Bool = true, snapshotAge: TimeInterval = 0,
                             baseBranch: String? = nil, startsInCheckout: Bool = false, locale: Locale = .current, calendar: Calendar = .current, now: Date = Date()) -> FleetWherePicker {
         guard snapshot.enabled, let thisID = snapshot.hostID, !snapshot.peers.isEmpty else { return .empty }
         let page = FleetPagePresentation.make(snapshot: snapshot, weight: weight, snapshotAge: snapshotAge, batteryCountsHalf: batteryCountsHalf,
@@ -65,17 +65,18 @@ public struct FleetWherePicker: Equatable, Sendable {
         var macs = [FleetPlacement.Mac(hostID: thisID, name: "This Mac", isLocal: true, connected: true, hasRepo: true,
                                        lacks: (states[thisID]?.readiness?.lacks ?? []) + (states[thisID]?.check?.lacks ?? []),
                                        sample: states[thisID]?.sample, sampleAge: states[thisID]?.sampleAge.map { $0 + snapshotAge },
-                                       weight: weight(thisID))]
+                                       weight: weight(thisID), models: states[thisID]?.readiness?.models)]
         for peer in snapshot.peers {
             let state = states[peer.hostID]
             macs.append(FleetPlacement.Mac(
                 hostID: peer.hostID, name: peer.name, connected: peer.link == .connected,
                 hasRepo: repoKey.flatMap { key in state?.readiness.map { $0.repoKeys.contains(key) } },
                 lacks: (state?.readiness?.lacks ?? []) + (state?.check?.lacks ?? []), sample: state?.sample,
-                sampleAge: state?.sampleAge.map { $0 + snapshotAge }, weight: weight(peer.hostID)))
+                sampleAge: state?.sampleAge.map { $0 + snapshotAge }, weight: weight(peer.hostID), models: state?.readiness?.models))
         }
         var winnerID: UUID?
-        if repoKey != nil, case .place(let target, _) = FleetPlacement.place(host: nil, macs: macs, needsXcode: needsXcode, provider: provider, batteryCountsHalf: batteryCountsHalf) {
+        if repoKey != nil, case .place(let target, _) = FleetPlacement.place(host: nil, macs: macs, needsXcode: needsXcode, provider: provider, model: model,
+                                                                                    batteryCountsHalf: batteryCountsHalf) {
             winnerID = target
         }
         let winnerName = winnerID.map { id in macs.first { $0.hostID == id }?.name ?? "" }

@@ -73,13 +73,16 @@ struct FleetDispatchTests {
              sendWork: Bool = true, cap: Int = HostSettings.fleetThreadCapDefault, checkout: Bool = true,
              uncommitted: FleetUncommittedChanges = .sendThem, links: SessionServer.FleetLinkOptions? = nil, gate: FleetTestGate? = nil,
              mcp: [String: String] = [:], lacking: Set<String> = [], noXcode: Bool = false, isolatedPi: Bool = false,
-             loopbackOnly: Bool = false, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
+             loopbackOnly: Bool = false, models: [String]? = nil, prepare: (@Sendable (SessionServer) async -> Void)? = nil) async throws {
             self.name = name
             meter = FleetPressureIntegrationTests.Meter(busy: busy)
             settings = Locked(HostSettings(fleetThreadsCanSend: sendWork, fleetThreadCap: cap, fleetUncommitted: uncommitted))
             let scratch = try dir ?? makeScratchDirectory("dispatch")
             // A Mac of its own pi home: the conversations of two Macs never meet in one folder (a move writes one).
-            let host = try ScratchServer(dir: scratch, pi: isolatedPi ? PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path) : .app)
+            // `models`: this Mac's pi catalog, which its readiness reports to the fleet; nil reports none (as an older Mac).
+            let catalog: SessionServer.ModelCatalog = if let models { { ModelListing(models: models, defaultModel: models.first) } } else { { ScratchServer.standInModels } }
+            let host = try ScratchServer(dir: scratch, modelCatalog: catalog,
+                                         pi: isolatedPi ? PiSetup(engine: PiSetup.app.engine, home: scratch.appendingPathComponent("pi"), userHome: scratch.path) : .app)
             let server = host.server
             if loopbackOnly {
                 try await server.useLoopbackNetworkingForTests()
@@ -100,9 +103,11 @@ struct FleetDispatchTests {
                 try server.pi.files.installMCPConfig(Data(#"{"mcpServers": {\#(servers)}}"#.utf8))
             }
             if let links { server.fleetLinkOptions = links }
+            let listed: (@Sendable () -> [String]?)? = if let models { { catalog().models } } else { nil }
             server.configureFleet(clock: { clock.now }, pressure: { queue, facts in
                 FleetPressure(queue: queue, clock: { clock.now }, sampler: FleetPressureSampler(sources: held), localFacts: facts,
-                              probe: { commands in FleetProbeResult(missingCommands: Set(commands).intersection(lacking), noXcode: noXcode) }, hardware: { (name, "M4 Pro") }, interval: 3_600)
+                              probe: { commands in FleetProbeResult(missingCommands: Set(commands).intersection(lacking), noXcode: noXcode) }, hardware: { (name, "M4 Pro") }, interval: 3_600,
+                              models: listed)
             })
             let folder = scratch.appendingPathComponent("web", isDirectory: true)
             self.folder = folder
@@ -273,13 +278,14 @@ struct FleetDispatchTests {
                      originExtra: [String: String] = [:], repoKeyB: String? = repoKey,
                      originOfB: ((Origin) throws -> Origin)? = nil, checkoutB: Bool = true,
                      uncommittedA: FleetUncommittedChanges = .sendThem, mcp: [String: String] = [:], lackingB: Set<String> = [],
-                     noXcodeB: Bool = false, isolatedPi: Bool = false, loopbackOnly: Bool = false) async throws -> (a: Mac, b: Mac, origin: Origin) {
+                     noXcodeB: Bool = false, isolatedPi: Bool = false, loopbackOnly: Bool = false,
+                     modelsA: [String]? = nil, modelsB: [String]? = nil) async throws -> (a: Mac, b: Mac, origin: Origin) {
         try StubPi.installAsEngine()
         let origin = try makeOrigin(extra: originExtra)
         let a = try await Mac("MacBook Pro", origin: origin, busy: busyA, sendWork: sendWork, cap: cap, uncommitted: uncommittedA, mcp: mcp,
-                              isolatedPi: isolatedPi, loopbackOnly: loopbackOnly)
+                              isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsA)
         let b = try await Mac("Mac mini", origin: try originOfB?(origin) ?? origin, busy: busyB, repoKey: repoKeyB, sendWork: sendWork, checkout: checkoutB,
-                              mcp: mcp, lacking: lackingB, noXcode: noXcodeB, isolatedPi: isolatedPi, loopbackOnly: loopbackOnly)
+                              mcp: mcp, lacking: lackingB, noXcode: noXcodeB, isolatedPi: isolatedPi, loopbackOnly: loopbackOnly, models: modelsB)
         try await a.pair(with: b)
         try await waitForReports(a, b)
         return (a, b, origin)

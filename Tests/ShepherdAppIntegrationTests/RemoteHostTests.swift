@@ -422,6 +422,55 @@ struct RemoteHostTests {
         #expect(local.server.state.agents.isEmpty)
     }
 
+    /// New thread placed on another Mac of the fleet (Where): once the thread shows on that Mac it is selected, the New thread page closes
+    /// and its pane takes the keyboard (the composer claims it), as for a thread started on This Mac. Someone who has moved on is left there.
+    @Test func aThreadStartedOnAnotherMacOpensAsItShows() async throws {
+        let local = try AppHarness(), remote = try RemoteHostHarness()
+        defer { local.stop(); remote.stop() }
+        let space = Fixture.space("acme-web", path: "/horizon/acme-web")
+        try await remote.host.server.putState(Fixture.state(spaces: [space], agents: []))
+        let vm = try await local.start()
+        let connection = try await remote.connect(local.remoteHosts)
+        try await eventuallyOnMain("horizon's fleet id") { connection.fleetID != nil }
+        let horizon = try #require(connection.fleetID)
+        let thisMac = UUID()
+        func sent(_ agent: AgentID?) -> FleetDispatchRecord {
+            FleetDispatchRecord(kind: .userThread, parentHostID: thisMac, parentHostName: "MacBook Pro", targetHostID: horizon, targetHostName: "horizon",
+                                state: agent == nil ? .preparing : .running, title: "Profile the import", task: "", repoKey: "github.com/acme/web",
+                                remoteAgentID: agent, createdAt: 1)
+        }
+
+        vm.openNewThread()
+        let placing = sent(nil)
+        vm.openWhenShown(sent: placing.id)
+        vm.fleetPage.update(FleetSnapshot(enabled: true, hostID: thisMac, dispatches: [placing]))
+        #expect(vm.shownDestination == .newThread, "nothing to open while it is being placed")
+
+        let thread = Fixture.agent("Profile the import", in: space)
+        try await remote.host.server.putState(Fixture.state(spaces: [space], agents: [thread]))
+        try await eventuallyOnMain("horizon's thread to show here") { connection.state.agents.contains { $0.id == thread.agent.id } }
+        #expect(vm.shownDestination == .newThread, "its dispatch hasn't named it yet")
+        var running = sent(thread.agent.id)
+        running.id = placing.id
+        vm.fleetPage.update(FleetSnapshot(enabled: true, hostID: thisMac, dispatches: [running]))
+        let ref = RemoteAgentRef(hostID: connection.id, agentID: thread.agent.id)
+        try await eventuallyOnMain("the thread to open as it shows on horizon") { vm.selectedRemoteAgent == ref }
+        #expect(vm.shownDestination == nil)
+        #expect(vm.remoteFocusedPaneID == thread.agent.paneID, "its pane has the keyboard, so its composer does")
+
+        // Someone who started another draft meanwhile stays on it.
+        vm.openNewThread()
+        let other = Fixture.agent("Regenerate the client", in: space)
+        let second = sent(other.agent.id)
+        vm.openWhenShown(sent: second.id)
+        vm.newThread.prompt = "Next: tidy the README"
+        vm.fleetPage.update(FleetSnapshot(enabled: true, hostID: thisMac, dispatches: [running, second]))
+        try await remote.host.server.putState(Fixture.state(spaces: [space], agents: [thread, other]))
+        try await eventuallyOnMain("the second thread to show here") { connection.state.agents.contains { $0.id == other.agent.id } }
+        #expect(vm.shownDestination == .newThread && vm.selectedRemoteAgent?.agentID != other.agent.id)
+        #expect(vm.pendingSentThread == nil, "it stopped following")
+    }
+
     @Test func aRemoteWorktreeRequestForAnotherRepositoryIsRefusedBeforeAnythingChanges() async throws {
         let local = try AppHarness(), remote = try RemoteHostHarness()
         defer { local.stop(); remote.stop() }

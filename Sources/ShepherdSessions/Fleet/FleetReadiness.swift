@@ -18,9 +18,12 @@ struct FleetLocalFacts: Sendable {
     var repoKeys: [String]
     /// Dispatches this host promised a place to that haven't started (`FleetPressureSample.reserved`).
     var reserved: Int
+    /// Changes when pi's model catalog may have (`PiModelCatalog.changeKey`): the report's models are read again then.
+    var modelsKey: String
 
     init(activeAgents: Int = 0, commandAgents: Int = 0, spaces: [(name: String, path: String)] = [], mcpConfig: URL? = nil, repoKeys: [String] = [], reserved: Int = 0,
-         build: String? = nil) {
+         build: String? = nil, modelsKey: String = "") {
+        self.modelsKey = modelsKey
         self.build = build
         self.activeAgents = activeAgents
         self.commandAgents = commandAgents
@@ -55,8 +58,8 @@ enum FleetReadiness {
     /// What a recheck compares: the same key means the same report. Cheap to make (no disk read
     /// beyond the MCP file), since it is made every sample; whether a project needs Xcode is
     /// read only when a report is made, which a new project or a daily recheck brings about.
-    static func key(commands: [String], repos: [String], repoKeys: [String] = []) -> String {
-        (commands + ["\u{2}"] + repos + ["\u{3}"] + repoKeys).joined(separator: "\u{1}")
+    static func key(commands: [String], repos: [String], repoKeys: [String] = [], modelsKey: String = "") -> String {
+        (commands + ["\u{2}"] + repos + ["\u{3}"] + repoKeys + ["\u{4}", modelsKey]).joined(separator: "\u{1}")
     }
 
     /// The commands of the local (stdio) servers in `config`, each once, sorted: `npx`, `uvx`,
@@ -96,9 +99,9 @@ enum FleetReadiness {
         spaces.contains { FleetPlacement.hasXcodeProject(atPath: $0.path, fileManager: fileManager) }
     }
 
-    /// The report for `facts`. `commands` are the ones to resolve (`mcpCommands`).
+    /// The report for `facts`. `commands` are the ones to resolve (`mcpCommands`); `models` are the ones pi can start here (nil: not known).
     static func report(commands: [String], needsXcode: Bool, spaces: [(name: String, path: String)], repoKeys: [String] = [],
-                       probe: Probe, hardware: Hardware) async -> FleetReadinessReport {
+                       models: [String]? = nil, probe: Probe, hardware: Hardware) async -> FleetReadinessReport {
         // A command that is a path is checked on disk; a name goes to the shell.
         var missing: [FleetMissingTool] = []
         var names: [String] = []
@@ -118,7 +121,8 @@ enum FleetReadiness {
         if needsXcode, found.noXcode { missing.append(FleetMissingTool(kind: .xcode)) }
         let machine = hardware()
         return FleetReadinessReport(model: machine.model, chip: machine.chip, missing: missing,
-                                    repos: Array(Set(spaces.map(\.name).filter { !$0.isEmpty })).sorted(), repoKeys: repoKeys, noXcode: found.noXcode)
+                                    repos: Array(Set(spaces.map(\.name).filter { !$0.isEmpty })).sorted(), repoKeys: repoKeys, noXcode: found.noXcode,
+                                    models: models)
     }
 
     // MARK: The system's facts

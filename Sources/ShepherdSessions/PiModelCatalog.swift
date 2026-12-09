@@ -140,6 +140,9 @@ public final class PiModelCatalog: @unchecked Sendable {
         }
     }
 
+    /// Changes whenever a kept catalog would be asked again (`fingerprint`): cheap, nothing is run.
+    public var changeKey: String { fingerprint().map { String($0) }.joined(separator: ",") }
+
     /// The modification dates of what the catalog depends on in the home (-1 while missing).
     private func fingerprint() -> [Double] {
         ["auth.json", "models.json", "settings.json", "models-store.json"].map { name in
