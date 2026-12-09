@@ -74,7 +74,7 @@ class CIRunnerTests(unittest.TestCase):
         job = JOBS["tests"]
         self.assertIn("    runs-on: xcode-27\n", job)
         self.assertIn("DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer", job)
-        self.assertIn("timeout-minutes: 60", job)
+        self.assertIn("timeout-minutes: 90", job)
         for name, job in JOBS.items():
             if name != "tests":
                 self.assertIn("runs-on: ubuntu-24.04", job)

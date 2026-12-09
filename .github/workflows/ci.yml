@@ -159,7 +159,9 @@ jobs:
     # Xcode 27.2 (Swift 6.4), the toolchain Shepherd is developed with. Swift 6.3 (macos-26's Xcode 26) needs
     # 2.5x the stack for a debug build's synthesized == on the wire enums, which overflows a test thread.
     runs-on: xcode-27
-    timeout-minutes: 60
+    # The `other` lane (every suite outside the app's integration tests, previews included) runs about an
+    # hour on a hosted runner even from a warm build; 60 minutes cancelled it before it reported.
+    timeout-minutes: 90
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
