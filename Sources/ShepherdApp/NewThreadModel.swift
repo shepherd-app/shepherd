@@ -610,15 +610,12 @@ final class NewThreadState {
                 } else if let host = place.host {
                     guard let space = vm.remoteHosts.allConnections.first(where: { $0.id == host })?.state.spaces
                         .first(where: { $0.id == place.space }) else { throw AgentStartFailure(message: "That space is gone.") }
-                    var base: RemoteCreationOptions?
-                    if useWorktree {
-                        base = try await vm.remoteHosts.creationOptions(hostID: host, spaceID: space.id, cwd: space.path, fetchFirst: nil)
-                    }
+                    // The host resolves the new worktree's base itself, with its own fetch setting, as it makes the checkout: asking
+                    // for it first cost a round trip and a second fetch before the thread could start.
                     try await vm.createRemoteAgent(
                         hostID: host, spaceID: space.id, cwd: space.path, model: chosenModel.isEmpty ? nil : chosenModel,
                         thinking: level, initialPrompt: text,
-                        worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil,
-                        worktreeBase: base?.base, worktreeFetchFirst: base?.fetchFirst, initialImages: images, serviceTier: tier)
+                        worktreeBranch: useWorktree ? NewThreadRules.generatedBranch() : nil, initialImages: images, serviceTier: tier)
                 } else {
                     let spaceID: SpaceID
                     let directory: String
