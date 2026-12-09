@@ -57,7 +57,8 @@ runs:
         printf 'Swift build cache matched key: %s\n' "${MATCHED_KEY:-none (cold build)}"
 
     # Validate after restoring too. Keep dependency checkouts and verified pi downloads when
-    # the toolchain changes or clean=true, but never keep products from the old build.
+    # the toolchain changes or clean=true, but never keep products from the old build. On the mini
+    # .build also holds the package and appcasts a waiting release job needs (release.yml): keep them.
     - name: Start over when the toolchain changed or a clean build was asked for
       shell: bash
       env:
@@ -68,7 +69,8 @@ runs:
         if [ -d .build ] && { [ "$CLEAN" = true ] || [ "$(cat "$marker" 2>/dev/null)" != "$VERSION" ]; }; then
           echo "building from scratch (clean=$CLEAN, built by $(cat "$marker" 2>/dev/null || echo nothing), toolchain $VERSION)"
           find .build -mindepth 1 -maxdepth 1 ! -name repositories ! -name checkouts \
-            ! -name artifacts ! -name workspace-state.json ! -name pi-engine-cache -exec rm -rf {} +
+            ! -name artifacts ! -name workspace-state.json ! -name pi-engine-cache \
+            ! -name release-packages ! -name appcast-archives -exec rm -rf {} +
         fi
         mkdir -p .build
         echo "$VERSION" > "$marker"

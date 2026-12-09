@@ -49,8 +49,8 @@ jobs:
     name: build package
     # The maintainer's release Mac runs this unless the repository variable
     # SHEPHERD_RELEASE_RUNNER is `hosted`. Its runner carries only the `shepherd-release` label,
-    # and a job-started hook on the machine refuses anything but a Release run of this repository
-    # (docs/releases.md). Keep this expression in step with the publish-appcasts jobs in release.yml.
+    # and a job-started hook on the machine refuses anything but a Release run or Shepherd's own CI run
+    # of this repository (docs/releases.md). Keep this expression in step with the publish-appcasts jobs in release.yml.
     runs-on: ${{ vars.SHEPHERD_RELEASE_RUNNER == 'hosted' && 'macos-26' || 'shepherd-release' }}
     timeout-minutes: 60
     env:

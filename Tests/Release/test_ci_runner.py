@@ -1,13 +1,13 @@
 """Evaluate the native CI runner fence without GitHub or a YAML dependency."""
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
-import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import tempfile
 import unittest
 
-from test_ci_workflow import ACTION, JOBS
+from test_ci_workflow import ACTION, JOBS, run_script
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -40,15 +40,14 @@ def metadata(event="pull_request"):
 
 
 HOSTED_LABEL = r"^(ubuntu-24\.04|macos-26|xcode-27)$"
-# CI's Swift lanes: the owner's Mac mini (one runner labelled only `shepherd-ci`) for Shepherd's own runs, GitHub's
-# xcode-27 for a fork's pull request or while the repository variable SHEPHERD_CI_RUNNER is `hosted`.
+# CI's Swift lanes: the owner's Mac mini (its release runner, labelled only `shepherd-release`) for Shepherd's own
+# runs, GitHub's xcode-27 for a fork's pull request or while the repository variable SHEPHERD_CI_RUNNER is `hosted`.
 CI_FENCE = ("vars.SHEPHERD_CI_RUNNER != 'hosted' && github.repository == 'shepherd-app/shepherd' && "
             "(github.event_name != 'pull_request' || "
             "github.event.pull_request.head.repo.full_name == 'shepherd-app/shepherd')")
-CI_RUNS_ON = "${{ " + CI_FENCE + " && 'shepherd-ci' || 'xcode-27' }}"
+CI_RUNS_ON = "${{ " + CI_FENCE + " && 'shepherd-release' || 'xcode-27' }}"
 CI_DEVELOPER_DIR = ("${{ " + CI_FENCE + " && '/Applications/Xcode-27.1.0.app/Contents/Developer' "
                     "|| '/Applications/Xcode_27.2.app/Contents/Developer' }}")
-HOOK = ROOT / "scripts/ci_runner_hook.sh"
 # The release Mac: one self-hosted runner labelled only `shepherd-release`. Release's Mac path may run there
 # from plan to appcasts, unless the repository variable SHEPHERD_RELEASE_RUNNER is `hosted`. The macOS jobs
 # fall back to macos-26; the plan and publish jobs, which need no macOS, to ubuntu-24.04.
@@ -92,9 +91,9 @@ class CIRunnerTests(unittest.TestCase):
             if name != "tests":
                 self.assertIn("runs-on: ubuntu-24.04", job)
         # The label appears in that one expression; the mini is otherwise named only by what it is.
-        self.assertEqual(code(CI).count("shepherd-ci'"), 1)
+        self.assertEqual(code(CI).count("shepherd-release"), 1)
+        self.assertNotIn("shepherd-release", ACTION)
         for text in (CI, ACTION):
-            self.assertNotIn("shepherd-release", text)
             remainder = re.sub(r"runner\.environment == '(?:github-hosted|self-hosted)'", "", code(text))
             self.assertNotRegex(remainder, r"(?i)self-?hosted")
             labels = re.findall(r"(?m)^\s+runs-on: (\S+)$", text)
@@ -116,7 +115,6 @@ class CIRunnerTests(unittest.TestCase):
             remainder = re.sub(r"runner\.environment == '(?:github-hosted|self-hosted)'|SELFHOSTED_(?:HOSTNAME|LOG_MASK)",
                                "", code(text))
             self.assertNotRegex(remainder, r"(?i)self-?hosted")
-            self.assertNotIn("shepherd-ci", text)
             self.assertNotIn("SHEPHERD_CI_RUNNER", text)
 
     def test_only_shepherds_own_runs_reach_the_mini_and_the_variable_sends_everything_back(self):
@@ -133,7 +131,7 @@ class CIRunnerTests(unittest.TestCase):
                             event != "pull_request" or head == "shepherd-app/shepherd")
                         label = select(CI_RUNS_ON.removeprefix("${{").removesuffix("}}"), data)
                         xcode = select(CI_DEVELOPER_DIR.removeprefix("${{").removesuffix("}}"), data)
-                        self.assertEqual(label, "shepherd-ci" if mini else "xcode-27")
+                        self.assertEqual(label, "shepherd-release" if mini else "xcode-27")
                         self.assertEqual(xcode, ("/applications/xcode-27.1.0.app/contents/developer" if mini
                                                  else "/applications/xcode_27.2.app/contents/developer"))
 
@@ -195,65 +193,57 @@ class CIRunnerTests(unittest.TestCase):
         self.assertFalse(select(fence, data))
 
 
-@unittest.skipUnless(Path("/usr/bin/plutil").exists() and Path("/bin/bash").exists(), "the hook runs on macOS")
-class CIRunnerHookTests(unittest.TestCase):
-    """The mini's job-started hook, run as the runner runs it (macOS's bash 3.2) against fixture environments."""
+class SharedWorkspaceTests(unittest.TestCase):
+    """CI's lanes and Release share the mini's runner and its workspace. A release can be waiting behind a lane, with
+    its package in the workspace for the publish job that runs next."""
 
-    CI_REF = "shepherd-app/shepherd/.github/workflows/ci.yml@"
+    RELEASE_FILES = ("build/Build/Products/app", "build-ios/Build/app", ".build/release-packages/41-1/Shepherd.dmg",
+                     ".build/appcast-archives/nightly.zip")
 
-    def run_hook(self, event, head="absent", repository="shepherd-app/shepherd", workflow_ref=CI_REF + "refs/heads/master",
-                 event_file=True, **extra):
+    def test_a_ci_lane_leaves_a_waiting_release_its_files_and_removes_its_own(self):
+        prepare = run_script(JOBS["tests"].split("- name: Prepare the persistent workspace", 1)[1])
+        start_over = run_script(ACTION.split("- name: Start over when the toolchain changed", 1)[1])
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "event.json"
-            if event_file:
-                pull = {"number": 7, "title": '"full_name": "shepherd-app/shepherd"', "body": "shepherd-app/shepherd"}
-                if head != "absent":
-                    pull["head"] = {"ref": "feature", "repo": None if head is None else {"full_name": head}}
-                path.write_text(json.dumps({"pull_request": pull} if event == "pull_request" else {}))
-            env = {"PATH": "/usr/bin:/bin", "GITHUB_REPOSITORY": repository, "GITHUB_EVENT_NAME": event,
-                   "GITHUB_WORKFLOW_REF": workflow_ref, "GITHUB_EVENT_PATH": str(path), "SECRET_DECOY": "hunter2-decoy",
-                   **extra}
-            env = {key: value for key, value in env.items() if value is not None}
-            result = subprocess.run(["/bin/bash", str(HOOK)], env=env, capture_output=True, text=True, timeout=10)
-            self.assertNotIn("hunter2-decoy", result.stdout + result.stderr)
-            return result
+            root = Path(directory)
+            work, tools, temp = root / "work", root / "bin", root / "temp"
+            for folder in (work, tools, temp):
+                folder.mkdir()
+            # Low on space while CI's own products are there, so the guard discards them and then passes.
+            (tools / "df").write_text("#!/bin/sh\nif [ -e .build/out ]; then kb=1048576; else kb=104857600; fi\n"
+                                      "printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n"
+                                      "/dev/disk7s1 1 1 %s 1%% /Volumes/Storage\\n' \"$kb\"\n")
+            (tools / "df").chmod(0o755)
+            env = {**os.environ, "PATH": f"{tools}:/usr/bin:/bin", "RUNNER_TEMP": str(temp),
+                   "GITHUB_ENV": str(temp / "env"), "CLEAN": "true", "VERSION": "toolchain"}
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run(git + ["init", "-q"], cwd=work, check=True)
+            (work / "Package.swift").write_text("tracked\n")
+            subprocess.run(git + ["add", "."], cwd=work, check=True)
+            subprocess.run(git + ["commit", "-qm", "fixture"], cwd=work, check=True)
 
-    def assert_accepted(self, result):
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("accepted a CI run of shepherd-app/shepherd", result.stdout)
+            def write(*paths):
+                for path in paths:
+                    (work / path).parent.mkdir(parents=True, exist_ok=True)
+                    (work / path).write_text("x")
 
-    def assert_refused(self, result):
-        self.assertNotEqual(result.returncode, 0, result.stdout)
-        self.assertIn("refusing this job", result.stderr)
+            write(*self.RELEASE_FILES, "stray.txt", "casts/appcast.xml", ".build/out/Products/test",
+                  ".build/checkouts/dependency/Package.swift")
+            result = subprocess.run(["bash", "-e", "-c", prepare], cwd=work, env=env, capture_output=True, text=True,
+                                    timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("discarding CI's .build", result.stdout)
+            for path in self.RELEASE_FILES + ("Package.swift",):
+                self.assertTrue((work / path).exists(), path)
+            for path in ("stray.txt", "casts", ".build/out", ".build/checkouts"):
+                self.assertFalse((work / path).exists(), path)
 
-    def test_shepherds_own_ci_runs_are_accepted(self):
-        for event in ("push", "workflow_dispatch"):
-            with self.subTest(event=event):
-                self.assert_accepted(self.run_hook(event))
-        self.assert_accepted(self.run_hook("pull_request", head="shepherd-app/shepherd",
-                                           workflow_ref=self.CI_REF + "refs/pull/7/merge"))
-
-    def test_a_fork_is_refused_whatever_its_text_says(self):
-        for head in ("fork/shepherd", "shepherd-app/shepherd-evil", "Shepherd-App/Shepherd ", None, "absent", ""):
-            with self.subTest(head=head):
-                self.assert_refused(self.run_hook("pull_request", head=head,
-                                                  workflow_ref=self.CI_REF + "refs/pull/7/merge"))
-        self.assert_refused(self.run_hook("pull_request", head="shepherd-app/shepherd", event_file=False,
-                                          GITHUB_EVENT_PATH="/nonexistent/event.json"))
-
-    def test_other_events_workflows_and_repositories_are_refused(self):
-        for event in ("schedule", "pull_request_target", "workflow_run", "issue_comment", "repository_dispatch", "", None):
-            with self.subTest(event=event):
-                self.assert_refused(self.run_hook(event))
-        for workflow_ref in ("shepherd-app/shepherd/.github/workflows/release.yml@refs/heads/nightly",
-                             "shepherd-app/shepherd/.github/workflows/ci.yml.evil@refs/heads/master",
-                             "fork/shepherd/.github/workflows/ci.yml@refs/heads/master", "", None):
-            with self.subTest(workflow_ref=workflow_ref):
-                self.assert_refused(self.run_hook("push", workflow_ref=workflow_ref))
-        for repository in ("fork/shepherd", "shepherd-app/shepherd-evil", "shepherd-app/shepherd\n", "", None):
-            with self.subTest(repository=repository):
-                self.assert_refused(self.run_hook("push", repository=repository))
-        self.assert_refused(self.run_hook("push\n"))
+            write(".build/out/Products/test")
+            result = subprocess.run(["bash", "-e", "-c", start_over], cwd=work, env=env, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for path in self.RELEASE_FILES:
+                self.assertTrue((work / path).exists(), path)
+            self.assertFalse((work / ".build/out").exists())
 
 
 if __name__ == "__main__":
