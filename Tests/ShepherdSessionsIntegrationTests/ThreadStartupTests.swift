@@ -109,6 +109,56 @@ struct ThreadStartupTests {
         #expect(pi.stdin("prompt").count == 2, "each message went to pi once")
     }
 
+    /// Whatever a send carries is held with it while pi starts: its images, and the page elements whose fence pi reads ahead of
+    /// its words. It reaches pi as a send to a serving thread would.
+    @Test func aSendWithImagesAndPageElementsWhilePiStartsIsHeldWithEverything() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let pi = try await PiAgent.launch(on: h, env: ["STUB_PI_STARTUP_GATE": Self.gate])
+        let png = NativeImage(mimeType: "image/png", data: Data([0x89, 0x50, 0x4E, 0x47]))
+        let element = BrowserElement(page: "http://localhost:5173/checkout", selector: "button.pay", label: "Pay", width: 240, height: 44,
+                                     html: "<button>Pay</button>")
+        let operation = UUID()
+        let send = NativeThreadRequest.send(expectedSessionID: "", generation: "", operationID: operation, text: "tools:0 Fix this button",
+                                            delivery: .followUp, images: [png], browserElements: [element])
+        #expect(try await pi.request(send) == .accepted(operationID: operation), "held while pi starts")
+
+        FileManager.default.createFile(atPath: h.dir.appendingPathComponent(Self.gate).path, contents: nil)
+        let prompt = try await pi.waitForStdin("prompt")
+        let message = try #require(prompt["message"] as? String)
+        #expect(message.contains("button.pay") && message.hasSuffix("tools:0 Fix this button"), "the element's fence, then the words: \(message)")
+        #expect((prompt["images"] as? [[String: Any]])?.map { $0["data"] as? String } == [png.data.base64EncodedString()])
+        let settled = try await pi.snapshot("its turn to settle") { s in !s.running && s.provisional.isEmpty && s.messages.contains { $0.operationID == operation } }
+        #expect(settled.messages.filter { $0.operationID == operation }.count == 1)
+        #expect(pi.stdin("prompt").count == 1)
+    }
+
+    /// A message sent to a thread whose pi has not been spawned yet (a saved thread just opened) is taken at once and goes to
+    /// the pi bound to the thread next, once.
+    @Test func aSendBeforeTheThreadsPiExistsGoesToItOnceItIsBound() async throws {
+        let h = try ScratchServer.fresh()
+        defer { h.stop() }
+        let space = Fixture.space(path: h.dir.path)
+        let saved = Fixture.agent(in: space)
+        try await h.seed(Fixture.workspace([saved], space: space))
+        let operation = UUID()
+        let send = NativeThreadRequest.send(expectedSessionID: saved.agent.effectivePiSessionID, generation: "preview", operationID: operation,
+                                            text: "tools:0 Picking this back up", delivery: .followUp)
+        #expect(try await h.server.nativeThread(agentID: saved.agent.id, request: send) == .accepted(operationID: operation))
+        #expect(try await h.server.nativeThread(agentID: saved.agent.id, request: send) == .accepted(operationID: operation), "asked again")
+
+        let log = h.dir.appendingPathComponent("stdin-saved.log")
+        let session = try await h.server.createSession(params: CreateSessionParams(
+            cwd: space.path, command: StubPi.command, env: ["STUB_PI_LOG": log.path], runtime: .rpc))
+        try await h.server.updatePaneSession(tabID: saved.tab.id, paneID: try #require(saved.agent.paneID), sessionID: session.id)
+        let pi = PiAgent(host: h, agent: saved.agent, sessionID: session.id, log: log)
+        let settled = try await pi.snapshot("the message's turn to settle") { s in
+            !s.running && s.provisional.isEmpty && s.messages.contains { $0.operationID == operation }
+        }
+        #expect(settled.messages.filter { $0.operationID == operation }.count == 1)
+        #expect(pi.stdin("prompt").count == 1, "it went to pi once")
+    }
+
     /// Images attached to a new thread go to pi with its opening prompt, in the same prompt, and
     /// the pending row counts them.
     @Test func theOpeningPromptsImagesGoToPiWithIt() async throws {

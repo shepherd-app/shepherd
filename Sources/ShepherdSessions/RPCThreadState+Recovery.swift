@@ -58,11 +58,7 @@ extension RPCThreadState {
                                                 sentAt: dispatch.sentAt), images: dispatch.images,
                       designPayloads: dispatch.designPayloads)
         }
-        for opening in unreadOpeningPrompts {
-            pending.append(QueueItem(entry: NativeQueuedMessage(id: opening.id, text: opening.text,
-                                                                images: opening.images.map { NativeQueuedImage(mimeType: $0.mimeType, name: $0.name) },
-                                                                sentAt: opening.at), images: opening.images))
-        }
+        pending.append(contentsOf: unreadOpeningPrompts)
         let active = (running && !runFailed || retry != nil || recoveryResumePending) && !stopRequested && !waiting
         guard active || !items.isEmpty || !pending.isEmpty || recoveryDispatchID != nil else { return nil }
         // An interrupt stops the turn too, but its messages are meant to go next (`beginInterrupt` unpauses the queue): only
