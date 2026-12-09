@@ -4,8 +4,8 @@ name: CI
 # Pull requests into `master`, pushes to `master`, manual runs and a `full-ci` label run the full tier:
 # Swift unit tests, the Python tests, the Node tests that do not launch pi, the deterministic iOS checks,
 # plus the Swift integration suites and previews on four hosted lanes and
-# the Node tests that launch a real pi. Previews render light and dark; only the daily run adds the
-# larger-text pass (text scale 1.3). The pin-canary tier (pi's own upstream behaviour) runs only
+# the Node tests that launch a real pi. Previews render light and dark; only a manual run with `larger_text` adds
+# the larger-text pass (text scale 1.3). The pin-canary tier (pi's own upstream behaviour) runs only
 # when the engine pin or its patches change, or on request.
 # Diagnostics report `UI diagnostics`, never `CI`. Other checks run on Ubuntu.
 #
@@ -19,9 +19,6 @@ on:
   pull_request:
     branches: [master]
     types: [opened, synchronize, reopened, labeled, unlabeled, closed]
-  schedule:
-    # Only the default branch's copy of this file is scheduled: nightly's, so the daily run tests nightly.
-    - cron: "17 4 * * *"
   workflow_dispatch:
     inputs:
       clean:
@@ -30,6 +27,10 @@ on:
         default: false
       canary:
         description: Also run the pin-canary tier
+        type: boolean
+        default: false
+      larger_text:
+        description: Also render the previews at text scale 1.3
         type: boolean
         default: false
       diagnostics:
@@ -43,7 +44,7 @@ permissions:
 
 # A newer push supersedes a running build of the same branch or pull request.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'daily' || github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}
   cancel-in-progress: true
 
 defaults:
@@ -74,7 +75,7 @@ jobs:
           EVENT: ${{ github.event_name }}
           DIAGNOSTICS: ${{ github.event.inputs.diagnostics }}
           CANARY: ${{ github.event.inputs.canary }}
-          TIER: ${{ github.event_name == 'schedule' && 'daily' || 'full' }}
+          TIER: ${{ github.event.inputs.larger_text == 'true' && 'larger-text' || 'full' }}
         run: |
           if [ "$EVENT" = pull_request ]; then
             # The merge checkout's first parent is the base.
@@ -205,11 +206,11 @@ jobs:
           SWIFT_FILTERS: ${{ needs.plan.outputs.filters }}
           SWIFT_LANE: ${{ matrix.lane }}
           PREVIEWS: ${{ needs.plan.outputs.previews }}
-          # Only the scheduled run and pushes add to the record; a pull request only reads it.
-          RECORD_FLAKY: ${{ github.event_name == 'schedule' || github.event_name == 'push' }}
+          # Only pushes add to the record; a pull request or manual run only reads it.
+          RECORD_FLAKY: ${{ github.event_name == 'push' }}
         run: |
           set -o pipefail
-          # Previews render only with a directory to write to; the larger-text pass is the daily run's.
+          # Previews render only with a directory to write to; the larger-text pass only on request.
           if [ "$PREVIEWS" = light-dark ] || [ "$PREVIEWS" = larger-text ]; then
             export SHEPHERD_PREVIEW_DIR="$RUNNER_TEMP/previews"
             mkdir -p "$SHEPHERD_PREVIEW_DIR"
@@ -252,7 +253,7 @@ jobs:
             --history "$RUNNER_TEMP/flaky-history/$SWIFT_LANE.json" "${record[@]}" --out "$RUNNER_TEMP/flaky" \
             --log "$RUNNER_TEMP/swift-test.log" || exit 1
       - name: Save the flaky-test record
-        if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'push') }}
+        if: ${{ always() && github.event_name == 'push' }}
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/flaky-history
@@ -297,40 +298,6 @@ jobs:
             ${{ runner.temp }}/crash-reports
           retention-days: 7
           if-no-files-found: ignore
-
-  # The nightly run says which tests flaked, so each is fixed or deleted rather than tolerated.
-  flaky-report:
-    name: flaky tests
-    needs: tests
-    if: ${{ always() && github.event_name == 'schedule' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-      - uses: actions/download-artifact@v4
-        continue-on-error: true
-        with:
-          pattern: flaky-*
-          path: flaky
-      - name: Post the list
-        run: |
-          list=$(python3 scripts/ci_flaky.py digest flaky)
-          if [ -z "$list" ]; then echo 'No test flaked.'; exit 0; fi
-          title='Flaky tests in the daily run'
-          body=$(printf 'Passed only on retry in %s/%s/actions/runs/%s:\n\n%s' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$list")
-          number=$(gh issue list --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
-          if [ -n "$number" ]; then
-            gh issue comment "$number" --body "$body"
-          else
-            gh issue create --title "$title" --body "$body"
-          fi
 
   # The one required check. It passes when every job passed or was skipped on purpose.
   ci:

@@ -160,15 +160,6 @@ class CommandTests(unittest.TestCase):
         # A test skipped for another reason is not counted.
         self.assertNotIn(C, text)
 
-    def test_the_nightly_digest_lists_every_lanes_flaky_tests_and_is_empty_when_none_flaked(self):
-        out = self.dir / "flaky"
-        (out / "flaky-app").mkdir(parents=True)
-        (out / "flaky-app/flaky-app.json").write_text(json.dumps({"lane": "app", "flaky": [A]}))
-        (out / "flaky-other.json").write_text(json.dumps({"lane": "other", "flaky": []}))
-        self.assertEqual(ci_flaky.digest(out), f"- `{A}` (lane `app`)\n")
-        (out / "flaky-app/flaky-app.json").write_text(json.dumps({"lane": "app", "flaky": []}))
-        self.assertEqual(ci_flaky.digest(out), "")
-
 
 if __name__ == "__main__":
     unittest.main()
