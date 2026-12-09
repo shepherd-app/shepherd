@@ -6,7 +6,10 @@ import ShepherdProtocol
 // Settings and navigation for the new Projects feature (ProjectLead boards), over the owning
 // host's `logicalProjects` API. This model creates no thread, session or process; it edits the
 // persisted record. Every edit carries the revision it was shown. A refusal re-reads the project
-// and keeps the user's draft, so nothing is overwritten on a stale view.
+// and keeps the user's draft, so nothing is overwritten on a stale view. Running work (the
+// coordinator's turn, a worker's events) moves the revision often, so an action fenced by its own
+// identity (Pause, Archive, a runtime request, an answer) is tried once more when refused as stale
+// (`onceMore`). An edit of what the person saw (a draft, a toggle) is never replayed.
 
 /// Where a project lives: this Mac, or a connected host that owns it. A viewer never interprets
 /// the owner's Space IDs; they travel with the host.
@@ -148,26 +151,25 @@ public final class LogicalProjectsModel {
 
     /// The person's Pause or Resume, on the owner: Pause stops threads at a safe point and holds messages; Resume is refused until
     /// the owner has acknowledged the stop.
-    /// Running work moves the revision often, so a stale refusal (which re-read the owner) is tried once more against the new one.
     public func setPaused(_ ref: LogicalProjectRef, _ paused: Bool) async -> Bool {
-        let request: (Project) -> LogicalProjectsRequest = { .setPaused(projectID: ref.id, expectedRevision: $0.revision, paused: paused) }
-        if await mutate(ref, request) { return true }
-        return failure?.stale == true ? await mutate(ref, request) : false
+        await onceMore { await mutate(ref) { .setPaused(projectID: ref.id, expectedRevision: $0.revision, paused: paused) } }
     }
 
     /// Archive: the owner pauses the Project (as Pause does) and hides it from the list. Unarchive clears that and resumes it.
-    /// A stale refusal (running work moves the revision) re-read the owner, so it is tried once more, as for Pause.
     public func setArchived(_ ref: LogicalProjectRef, _ archived: Bool) async -> Bool {
-        let request: (Project) -> LogicalProjectsRequest = { .setArchived(projectID: ref.id, expectedRevision: $0.revision, archived: archived) }
-        if await mutate(ref, request) { return true }
-        return failure?.stale == true ? await mutate(ref, request) : false
+        await onceMore { await mutate(ref) { .setArchived(projectID: ref.id, expectedRevision: $0.revision, archived: archived) } }
     }
 
     public func resolve(_ ref: LogicalProjectRef, task: ProjectTaskID) async -> Bool { await run(ref, .resolve(taskID: task)) }
 
-    /// A runtime request against the revision shown. A refusal re-reads the owner and keeps the person's words.
+    /// A runtime request against the revision shown. A refusal re-reads the owner and keeps the person's words; a stale one is
+    /// tried once more (`onceMore`) with the same request, so a message keeps its operation and is never sent twice.
     @discardableResult
     public func run(_ ref: LogicalProjectRef, _ request: ProjectRuntimeRequest) async -> Bool {
+        await onceMore { await runOnce(ref, request) }
+    }
+
+    private func runOnce(_ ref: LogicalProjectRef, _ request: ProjectRuntimeRequest) async -> Bool {
         guard let shown = project(ref), !busy.contains(ref) else { return false }
         guard let runtime else {
             failure = LogicalProjectFailure(message: "This Project cannot be run from here.")
@@ -190,8 +192,13 @@ public final class LogicalProjectsModel {
     }
 
     /// Answers a waiting task's question through the Project. Accepted only if the owner took it; a stale or refused answer
-    /// re-reads the owner and leaves the question where it was.
+    /// re-reads the owner and leaves the question where it was; a stale one is tried once more (`onceMore`), still fenced by the
+    /// dialog's session, generation and operation.
     public func answer(_ ref: LogicalProjectRef, task: ProjectTaskID, request: NativeThreadRequest) async -> Bool {
+        await onceMore { await answerOnce(ref, task: task, request: request) }
+    }
+
+    private func answerOnce(_ ref: LogicalProjectRef, task: ProjectTaskID, request: NativeThreadRequest) async -> Bool {
         guard let shown = project(ref), !busy.contains(ref) else { return false }
         guard let answerQuestion else {
             failure = LogicalProjectFailure(message: "This Project cannot be answered from here.")
@@ -256,13 +263,10 @@ public final class LogicalProjectsModel {
 
     /// A person's decision on the Project's proposal to add a Space: the owner links it (or consumes it as denied) against the
     /// proposal's own revision. "Not now" is a denial: the owner consumes it, nothing remains actionable.
-    /// Running work (the coordinator's turn) moves the Project's revision often, so a stale refusal (which re-read the owner) is
-    /// tried once more against the new one, as for Pause. The proposal's own revision still fences it: a proposal that changed is
-    /// refused again, and one already decided is never decided twice.
+    /// On a stale retry (`run`) the proposal's own revision still fences it: a proposal that changed is refused again, and one
+    /// already decided is never decided twice.
     public func decideSpace(_ ref: LogicalProjectRef, proposal: ProjectSpaceProposal, accept: Bool) async -> Bool {
-        let request = ProjectRuntimeRequest.decideSpace(proposalID: proposal.id, expectedProposalRevision: proposal.revision, accept: accept)
-        if await run(ref, request) { return true }
-        return failure?.stale == true ? await run(ref, request) : false
+        await run(ref, .decideSpace(proposalID: proposal.id, expectedProposalRevision: proposal.revision, accept: accept))
     }
 
     public func link(_ ref: LogicalProjectRef, space: SpaceID, host: ProjectHostReference? = nil) async -> Bool {
@@ -343,6 +347,13 @@ public final class LogicalProjectsModel {
     }
 
     // MARK: Plumbing
+
+    /// A person's action refused as stale applied nothing on the owner, and the refusal re-read it: try it once more against the
+    /// owner's current revision. Only once, so an owner that keeps moving still ends in the refusal the person sees.
+    private func onceMore(_ action: () async -> Bool) async -> Bool {
+        if await action() { return true }
+        return failure?.stale == true ? await action() : false
+    }
 
     /// Runs one revisioned request. A success stores the returned project; a refusal re-reads and keeps the draft.
     private func mutate(_ ref: LogicalProjectRef, _ request: (Project) -> LogicalProjectsRequest) async -> Bool {
