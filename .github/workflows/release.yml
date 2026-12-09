@@ -216,7 +216,17 @@ jobs:
           if [[ "$CHANNEL" == "nightly" ]]; then
             # -f: the release Mac's checkout persists, so a tag a failed earlier attempt made locally may
             # still be there. The remote refuses a push that would move an existing tag.
-            git tag -f "$TAG" && git push origin "$TAG"
+            git tag -f "$TAG"
+            if ! git push origin "$TAG"; then
+              # GitHub refuses the workflow token a new tag on a commit whose .github/workflows files no
+              # branch holds any more ("without `workflows` permission"): a later push to nightly changed
+              # them while this run built. That push's run, queued behind this one, ships a build that
+              # contains this commit, so this run stands down. A refusal at the tip is a real failure.
+              tip=$(git ls-remote origin refs/heads/nightly | cut -f1)
+              if [[ -z "$tip" || "$tip" == "$SOURCE_SHA" ]]; then exit 1; fi
+              echo "::notice::nightly moved on to $tip and GitHub refused $TAG; the newer run ships this commit."
+              exit 0
+            fi
           fi
           gh release create "$TAG" "$PACKAGE_DIR/$DMG" "$PACKAGE_DIR/shepherd-appcast.json" "${ARGS[@]}"
           if [[ -f "$PACKAGE_DIR/$DSYMS" ]]; then
