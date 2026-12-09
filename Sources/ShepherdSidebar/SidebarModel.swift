@@ -108,6 +108,10 @@ public struct SidebarListRow: Identifiable, Equatable {
     public var subtitle: SHSidebarRow.Subtitle? = nil
     /// A sender of more than two threads folds them under its chevron (`SidebarSent`).
     public var fold: SidebarFold? = nil
+    /// The thread's group (`Agent.group`), set on a thread the Activity lists can pin; its menu offers Remove from Group.
+    public var group: ThreadGroup? = nil
+    /// Drawn under its group's row in Groups or Pinned, a level in. Its Needs you row (a thread of a group that asks you) is not.
+    public var groupMember = false
 
     public init(id: SidebarRowID, title: String, leading: SHSidebarRow.Leading, accessory: SHSidebarRow.Accessory, hasGoal: Bool = false,
                 selected: Bool = false, projectDepth: Int = 0, pinnable: Bool = false, pinned: Bool = false,
@@ -271,6 +275,11 @@ public struct SidebarLists: Equatable {
     public var automations: [SidebarListRow] = []
     /// Active automations: a run asking you first, then running, then the rest by their latest run, then by name.
     public var automationRows: [SidebarAutomation] = []
+    /// Thread groups (Settings ▸ Experiments ▸ Thread groups), the group of the most recently active thread first. Their threads are in no
+    /// other group, but for one that asks you, which is in Needs you too.
+    public var groups: [SidebarThreadGroup] = []
+    /// The groups with a pinned thread: the whole group is in Pinned, after the pinned threads, and none of its threads in Needs you.
+    public var pinnedGroups: [SidebarThreadGroup] = []
     /// Every row once, Needs you's first and the rest most recently active first, pinned or
     /// not: what a launch shows and the New thread page's Continue card read. Unmarked, as derived.
     public var activity: [SidebarListRow] = []
@@ -279,13 +288,13 @@ public struct SidebarLists: Equatable {
 
     public var all: [SidebarListRow] { sections.flatMap(\.rows) }
 
-    /// Needs you, Designs and Automations have no digit; folded groups and the threads under a closed sender have no
+    /// Needs you, Designs, Automations and thread groups have no digit; folded groups and the threads under a closed sender have no
     /// visible hint or target. The badges and ⌘1–9 both read this.
     public var shortcutRows: [SidebarListRow] { shortcutRows(collapsed: []) }
 
     public func shortcutRows(collapsed: Set<SidebarActivitySection>, openFolds: Set<String> = []) -> [SidebarListRow] {
-        sections.filter { ![.needsYou, .designs, .automations].contains($0.section) && !collapsed.contains($0.section) }
-            .flatMap { $0.rows.foldingSent(open: openFolds) }.filter { $0.id.dispatchID == nil }
+        sections.filter { ![.needsYou, .designs, .automations, .groups].contains($0.section) && !collapsed.contains($0.section) }
+            .flatMap { $0.rows.foldingSent(open: openFolds) }.filter { $0.id.dispatchID == nil && !$0.groupMember }
     }
 
     public func presented(selected: SidebarRowID?, shortcuts: Bool,
@@ -301,6 +310,13 @@ public struct SidebarLists: Equatable {
                 let id = lists[keyPath: path][index].id
                 lists[keyPath: path][index].selected = id == selected
                 if let digit = digits[id] { lists[keyPath: path][index].accessory = .shortcut(digit) }
+            }
+        }
+        for path in [\SidebarLists.groups, \.pinnedGroups] {
+            for group in lists[keyPath: path].indices {
+                for index in lists[keyPath: path][group].rows.indices {
+                    lists[keyPath: path][group].rows[index].selected = lists[keyPath: path][group].rows[index].id == selected
+                }
             }
         }
         return lists
@@ -367,6 +383,8 @@ public struct SidebarSource: Equatable {
     /// Settings ▸ Experiments ▸ Design tool: This Mac's designs have their own group. Their agents
     /// never are: a design's chat is its agent's thread.
     public var designs = false
+    /// Settings ▸ Experiments ▸ Thread groups: grouped threads are listed under their group. Off, a thread's group is kept and not shown.
+    public var threadGroups = false
     /// This Mac's spaces whose folder is gone (moved, renamed or deleted): no new threads.
     public var missingSpaces: Set<SpaceID> = []
     /// This Mac's threads' pull requests.
@@ -442,6 +460,28 @@ public struct SidebarPresentationSlot {
         last = (state, children, presented)
         return presented
     }
+}
+
+/// A thread group as Groups and Pinned list it: its threads from every Mac, the ones asking you first, then the most recently active.
+public struct SidebarThreadGroup: Identifiable, Equatable {
+    public let id: String
+    /// The name its most recently active thread carries (a rename reaches each thread's Mac).
+    public var name: String
+    public var rows: [SidebarListRow]
+
+    public init(id: String, name: String, rows: [SidebarListRow]) {
+        self.id = id
+        self.name = name
+        self.rows = rows
+    }
+
+    public var group: ThreadGroup { ThreadGroup(id: id, name: name) }
+    /// Its threads that ask you.
+    public var asking: Int { rows.count { $0.section == .needsYou } }
+    /// Remembered while the group is folded (`ShepherdViewModel.collapsedProjects`, with the other chevrons'); a group is open by default.
+    public var foldKey: String { "group.closed:" + id }
+    /// "1 asks you", else how many threads it has.
+    public var word: String { asking > 0 ? "\(asking) asks you" : "\(rows.count)" }
 }
 
 /// The threads this Mac started on other Macs, as the sidebar reads them (`FleetPageModel.sidebarFleet`).
@@ -531,6 +571,8 @@ public enum SidebarDerivation {
             }
             tallies[key] = tally
         }
+        /// A grouped thread's space: its group's rows name it when the group spans more than one.
+        var groupSpaces: [SidebarRowID: String] = [:]
         let workers = source.local.projectWorkerIDs
         for (index, agent) in source.local.agents.enumerated() {
             // A Project's coordinator is its conversation, never an ordinary thread row.
@@ -547,6 +589,8 @@ public enum SidebarDerivation {
                                notSignedIn: notSignedIn, waiting: source.waiting.contains(agent.id),
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
+            row.group = agent.group
+            if agent.group != nil { groupSpaces[row.id] = source.local.spaces.first { $0.id == agent.spaceID }?.name }
             if let info = sentInfo(of: agent, source) { sent[row.id] = info }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
             // A manual automation's watcher run folds under it while live; a triggered run's thread is ordinary but
@@ -603,6 +647,8 @@ public enum SidebarDerivation {
                 if !host.offline, let candidate = watcher ?? origin, live || candidate.activeTrigger { parent = candidate }
                 var row = remoteRow(agent, host: host, automation: watcher != nil, needsYou: needsYou, folded: parent != nil,
                                     namesHost: source.namesHosts)
+                row.group = agent.group
+                if agent.group != nil { groupSpaces[row.id] = host.state.spaces.first { $0.id == agent.spaceID }?.name }
                 if let info = sentInfo(of: agent, host: host.id, source) { sent[row.id] = info }
                 if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }
                 if let parent {
@@ -651,8 +697,29 @@ public enum SidebarDerivation {
         var lists = SidebarLists()
         var pinnedRows: [PinnedThread: SidebarListRow] = [:]
         var calm: [SidebarListRow] = []
+        var groups: [SidebarThreadGroup] = []
+        var pinnedGroups: Set<String> = []
         for entry in entries {
             if !entry.needsYou, entry.row.id.dispatchID == nil { calm.append(entry.row) }
+            // A grouped thread is listed under its group, wherever that is; one asking you is in Needs you too.
+            if source.threadGroups, entry.row.pinnable, let group = entry.row.group {
+                var member = entry.row
+                member.groupMember = true
+                // Done until it is opened, as in Done; then it reads as Recents' threads do.
+                if member.section == .done, seen[member.id] == member.completion { member.section = .recents }
+                if let index = groups.firstIndex(where: { $0.id == group.id }) {
+                    groups[index].rows.append(member)
+                } else {
+                    groups.append(SidebarThreadGroup(id: group.id, name: group.name, rows: [member]))
+                }
+                if entry.pin != nil { pinnedGroups.insert(group.id) }
+                if entry.needsYou {
+                    var row = entry.row
+                    row.subtitle = row.subtitle ?? SHSidebarRow.Subtitle("In \(group.name)")
+                    lists.needsYou.append(row)
+                }
+                continue
+            }
             if let pin = entry.pin {
                 pinnedRows[pin] = entry.row
                 continue
@@ -666,10 +733,23 @@ public enum SidebarDerivation {
             case .designs: lists.designs.append(entry.row)
             case .automations: lists.automations.append(entry.row)
             // A thread row is never a Project; Projects are listed from `state.projects`.
-            case .recents, .pinned, .projects: lists.recents.append(entry.row)
+            case .recents, .pinned, .projects, .groups: lists.recents.append(entry.row)
             }
         }
         lists.pinned = pins.threads.compactMap { pinnedRows[$0] }
+        for var group in groups {
+            // Asking you first, then as derived: most recently active first.
+            group.rows = group.rows.filter { $0.section == .needsYou } + group.rows.filter { $0.section != .needsYou }
+            // Only what tells its threads apart: their space, when they are in more than one (a host's thread already ends with its Mac).
+            if Set(group.rows.map { groupSpaces[$0.id] }).count > 1 {
+                for index in group.rows.indices where group.rows[index].subtitle == nil {
+                    group.rows[index].subtitle = groupSpaces[group.rows[index].id].map { SHSidebarRow.Subtitle($0) }
+                }
+            }
+            if pinnedGroups.contains(group.id) { lists.pinnedGroups.append(group) } else { lists.groups.append(group) }
+        }
+        // A pinned group's thread that asks you stays in its group, as a pinned thread stays in Pinned.
+        lists.needsYou.removeAll { row in source.threadGroups && row.pinnable && pinnedGroups.contains(row.group?.id ?? "") }
         // A run asking you first, then running, then the rest by their latest run, then by name.
         // A Goal loop whose cycle waits on your Pick ranks with a run asking you, and one whose cycle goes with a running one.
         func rank(_ key: AutomationKey, _ tally: AutomationTally) -> Int {
@@ -724,8 +804,9 @@ public enum SidebarDerivation {
 
     private static func supervisionQueues(_ source: SidebarSource, lists: SidebarLists,
                                           seen: [SidebarRowID: Int]) -> SupervisionQueues<SidebarRowID> {
-        let blocked = lists.needsYou + lists.pinned.filter { $0.section == .needsYou }
-        let done = lists.done + lists.pinned.filter { $0.section == .done && seen[$0.id] != $0.completion }
+        let pinnedGrouped = lists.pinnedGroups.flatMap(\.rows), grouped = lists.groups.flatMap(\.rows)
+        let blocked = lists.needsYou + (lists.pinned + pinnedGrouped).filter { $0.section == .needsYou }
+        let done = lists.done + (lists.pinned + pinnedGrouped + grouped).filter { $0.section == .done && seen[$0.id] != $0.completion }
         guard !blocked.isEmpty || !done.isEmpty else { return SupervisionQueues(blocked: [], unseenDone: []) }
         var agents: [SidebarRowID: Agent] = [:]
         for agent in source.local.agents { agents[.local(agent.id)] = agent }

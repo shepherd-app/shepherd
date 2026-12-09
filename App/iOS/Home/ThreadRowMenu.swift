@@ -82,6 +82,7 @@ struct ThreadRowMenuItems: View {
                 if abilities.moveToMac {
                     Button("Move to Mac…", systemImage: "macbook.and.iphone") { navigator.present(.search(.moveToMac(thread))) }
                 }
+                ThreadGroupItems(thread: thread)
                 if !abilities.moveSpaces.isEmpty {
                     Menu("Move to Space", systemImage: "folder") {
                         ForEach(abilities.moveSpaces) { space in
@@ -140,6 +141,40 @@ struct AutomationKeyMenu: View {
             if let reason = listed.abilities.readOnlyReason {
                 Button(reason) {}.disabled(true)
             }
+        }
+    }
+}
+
+/// Add to Group ▸ and Remove from Group, while the thread's Mac has Thread groups on (`threadGroups.v1`): the groups any paired Mac's
+/// threads are in, and New Group….
+private struct ThreadGroupItems: View {
+    let thread: AgentRef
+    @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileNavigator.self) private var navigator
+
+    var body: some View {
+        if let host = hosts.host(thread.host), host.supports(RemoteProtocol.threadGroupsCapability) {
+            let current = host.agent(thread.agent)?.group
+            var seen = Set<String>()
+            let groups = hosts.hosts.flatMap { $0.state.agents.compactMap(\.group) }
+                .filter { $0.id != current?.id && seen.insert($0.id).inserted }
+                .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            Menu("Add to Group", systemImage: SHGlyph.threadGroup.symbolName) {
+                ForEach(groups, id: \.id) { group in
+                    Button(group.name) { set(group) }
+                }
+                Button("New Group…", systemImage: "plus") { navigator.present(.search(.nameGroup(threads: [thread], group: nil))) }
+            }
+            if current != nil {
+                Button("Remove from Group", systemImage: "rectangle.stack.badge.minus") { set(nil) }
+            }
+        }
+    }
+
+    private func set(_ group: ThreadGroup?) {
+        let (ref, hosts) = (thread, hosts)
+        AgentActions.run("Couldn’t change the thread’s group", navigator: navigator) {
+            try await AgentActions.setGroup(ref, group, hosts: hosts)
         }
     }
 }

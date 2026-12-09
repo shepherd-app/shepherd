@@ -83,6 +83,24 @@ struct AppDialogs: ViewModifier {
                     vm.remoteRenameTarget = nil
                 }
             }
+            .sheet(item: $vm.threadGroupNameTarget) { target in
+                switch target {
+                case .new:
+                    RenameDialog(title: "New group", name: "") { name in
+                        vm.nameThreadGroup(target, name)
+                        vm.threadGroupNameTarget = nil
+                    } onCancel: {
+                        vm.threadGroupNameTarget = nil
+                    }
+                case .rename(let group, _):
+                    RenameDialog(title: "Rename group", name: group.name) { name in
+                        vm.nameThreadGroup(target, name)
+                        vm.threadGroupNameTarget = nil
+                    } onCancel: {
+                        vm.threadGroupNameTarget = nil
+                    }
+                }
+            }
             .sheet(item: $vm.terminalRenameTarget) { rename in
                 RenameDialog(title: "Rename tab", caption: "Clear the name to name the tab after what it runs.",
                              name: rename.name, allowsEmpty: true) { name in

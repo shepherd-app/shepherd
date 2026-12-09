@@ -920,6 +920,24 @@ export default function shepherdPanes(pi: ExtensionAPI) {
   });
 
   if (!isAutomationAgent) pi.registerTool({
+    name: "agent_group",
+    label: "Group Threads",
+    description: "Only when the user asks to group or organize threads (Settings ▸ Experiments ▸ Thread groups). Puts this Mac's threads (agentIDs from agent_list; none is your own) in the group named `name`, joining one a thread here already has by that name, so they sit together under it in every device's sidebar. Omit name to take them out of their group. " + ACCESS_POLICY,
+    ...later(deferPeers, PEERS),
+    parameters: Type.Object({
+      name: Type.Optional(Type.String({ description: "The group's name; omit to ungroup" })),
+      agentIDs: Type.Optional(Type.Array(Type.String(), { description: "Threads to group; omit for your own" })),
+    }),
+    async execute(_id, params, signal) {
+      const ids = params.agentIDs ?? [];
+      await request({ type: "groupAgents", ...(ids.length ? { targetAgentIDs: ids } : {}),
+        ...(params.name !== undefined ? { name: params.name } : {}) }, signal, 20_000);
+      const count = ids.length || 1;
+      return text(params.name !== undefined ? `grouped ${count} thread${count === 1 ? "" : "s"} as "${params.name.trim()}"` : `ungrouped ${count} thread${count === 1 ? "" : "s"}`);
+    },
+  });
+
+  if (!isAutomationAgent) pi.registerTool({
     name: "agent_rename",
     label: "Rename Agent Thread",
     description: "Renames your thread like /name when no id is given. Use agentID from agent_list or dispatchID from your own fleet_dispatch only when the user explicitly asks you to rename it, in this conversation; never on your own initiative. " + ACCESS_POLICY,

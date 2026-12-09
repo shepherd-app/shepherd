@@ -350,7 +350,7 @@ test("stopping a pending send tells the host", async () => {
   } finally { await h.close(); }
 });
 
-const PEER = ["agent_list", "agent_send", "agent_read", "agent_steer", "agent_interrupt", "agent_wait", "agent_delete", "agent_spawn", "agent_move", "agent_rename"];
+const PEER = ["agent_list", "agent_send", "agent_read", "agent_steer", "agent_interrupt", "agent_wait", "agent_delete", "agent_spawn", "agent_move", "agent_group", "agent_rename"];
 const AUTOMATION = ["automation_create", "automation_list", "automation_update", "automation_delete", "automation_start", "automation_stop"];
 
 test("with deferral on, the tools that touch other threads and the automation tools are deferred and keep every word, and the terminal tools and notify stay direct", async () => {

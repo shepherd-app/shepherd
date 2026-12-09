@@ -130,6 +130,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// Settings ▸ Experiments ▸ Computer use (`computerUseExperimentCapability`). Older hosts omit
     /// it, which reads as false.
     public var computerUseEnabled: Bool
+    /// Settings ▸ Experiments ▸ Thread groups (`threadGroupsExperimentCapability`). Older hosts omit
+    /// it, which reads as false.
+    public var threadGroupsEnabled: Bool
     /// Legacy: Settings ▸ Experiments ▸ Loops, which is gone now that Loops are on everywhere. Kept so
     /// a client from the experiment's releases still shows Loops; hosts send true. Older hosts omit it,
     /// which reads as false (they serve Run loops only, as `loops.v1` says).
@@ -194,7 +197,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
                 generatePRDescriptions: Bool = true, deleteLocalBranch: Bool = true, mergePRAutomatically: Bool = false,
                 mergeMethod: MergeMethod = .squash, closeOnMerge: Bool = false, backgroundService: Bool? = nil,
                 designToolEnabled: Bool = false, threadsStartThreads: Bool = false, subThreadPlace: SpawnPlace = .checkout, computerUseEnabled: Bool = false,
-                loopsEnabled: Bool = false,
+                threadGroupsEnabled: Bool = false, loopsEnabled: Bool = false,
                 subagentDefaults: SubagentDefaults = SubagentDefaults(), worktreeDeleteAction: WorktreeDeleteAction = .ask,
                 skillsInSlashMenu: Bool = true, mcpProjectConfig: Bool = false,
                 slashCommands: [NativeCommand] = [], hiddenSlashCommands: [String] = [],
@@ -229,6 +232,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         self.threadsStartThreads = threadsStartThreads
         self.subThreadPlace = subThreadPlace
         self.computerUseEnabled = computerUseEnabled
+        self.threadGroupsEnabled = threadGroupsEnabled
         self.loopsEnabled = loopsEnabled
         self.subagentDefaults = subagentDefaults
         self.worktreeDeleteAction = worktreeDeleteAction
@@ -258,7 +262,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case worktreeBase, fetchBeforeCreating, commitRemainingWork, generatePRDescriptions
         case deleteLocalBranch, mergePRAutomatically, mergeMethod, closeOnMerge, backgroundService, listenerPort, listenerProblem, listenerProblemDetail, bundledExtensions, installedExtensions
         case updatePiDaily, updateExtensionsDaily, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores
-        case designToolEnabled, threadsStartThreads, subThreadPlace, computerUseEnabled, loopsEnabled, subagentDefaults, worktreeDeleteAction
+        case designToolEnabled, threadsStartThreads, subThreadPlace, computerUseEnabled, threadGroupsEnabled, loopsEnabled, subagentDefaults, worktreeDeleteAction
         case skillsInSlashMenu, mcpProjectConfig, slashCommands, hiddenSlashCommands
     }
 
@@ -293,6 +297,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         threadsStartThreads = try c.decodeIfPresent(Bool.self, forKey: .threadsStartThreads) ?? false
         subThreadPlace = (try? c.decodeIfPresent(SpawnPlace.self, forKey: .subThreadPlace)) ?? nil ?? .checkout
         computerUseEnabled = try c.decodeIfPresent(Bool.self, forKey: .computerUseEnabled) ?? false
+        threadGroupsEnabled = try c.decodeIfPresent(Bool.self, forKey: .threadGroupsEnabled) ?? false
         loopsEnabled = try c.decodeIfPresent(Bool.self, forKey: .loopsEnabled) ?? false
         subagentDefaults = (try? c.decodeIfPresent(SubagentDefaults.self, forKey: .subagentDefaults)) ?? nil ?? SubagentDefaults()
         worktreeDeleteAction = (try? c.decodeIfPresent(WorktreeDeleteAction.self, forKey: .worktreeDeleteAction)) ?? nil ?? .ask
@@ -357,6 +362,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case .threadsStartThreads(let on): threadsStartThreads = on
         case .subThreadPlace(let place): subThreadPlace = place
         case .computerUseEnabled(let on): computerUseEnabled = on
+        case .threadGroupsEnabled(let on): threadGroupsEnabled = on
         case .loopsEnabled(let on): loopsEnabled = on
         case .subagentDefaults(var defaults):
             defaults.concurrency = min(SubagentDefaults.concurrencyRange.upperBound, max(SubagentDefaults.concurrencyRange.lowerBound, defaults.concurrency))
@@ -433,6 +439,8 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
     case subThreadPlace(SpawnPlace)
     /// `RemoteProtocol.computerUseExperimentCapability`.
     case computerUseEnabled(Bool)
+    /// `RemoteProtocol.threadGroupsExperimentCapability`.
+    case threadGroupsEnabled(Bool)
     /// Legacy: the Loops experiment's switch, from a client of its releases. Hosts no longer offer
     /// `RemoteProtocol.loopsExperimentCapability`, and one that is sent changes nothing.
     case loopsEnabled(Bool)
@@ -460,6 +468,7 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
         case .designToolEnabled: RemoteProtocol.designToolExperimentCapability
         case .threadsStartThreads, .subThreadPlace: RemoteProtocol.hostSettingsSubThreadsCapability
         case .computerUseEnabled: RemoteProtocol.computerUseExperimentCapability
+        case .threadGroupsEnabled: RemoteProtocol.threadGroupsExperimentCapability
         case .loopsEnabled: RemoteProtocol.loopsExperimentCapability
         case .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand:
             RemoteProtocol.hostSettingsV2Capability

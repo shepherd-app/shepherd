@@ -112,6 +112,7 @@
         "agent_delete",
         "agent_spawn",
         "agent_move",
+        "agent_group",
         "agent_rename"
       ],
       "group": "agent",

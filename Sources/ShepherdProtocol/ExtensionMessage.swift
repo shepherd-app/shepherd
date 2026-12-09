@@ -118,6 +118,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// Move an inactive ordinary thread to a registered space on this host.
     case moveAgent(id: Int, agentID: AgentID, targetAgentID: AgentID, spaceID: SpaceID)
     case renameAgent(id: Int, agentID: AgentID, targetAgentID: AgentID?, name: String)
+    /// `agent_group`: puts threads of this host in the group named `name` (the one a thread here already has by that name, else a new
+    /// one), or takes them out of theirs with nil. No ids is the caller's own thread. Refused while Thread groups is off. Replies `ok`.
+    case groupAgents(id: Int, agentID: AgentID, targetAgentIDs: [AgentID], name: String?)
     /// Receipt of a tokenized peer task; the host transfers it into its tracked native queue.
     case peerMessageReceived(agentID: AgentID, deliveryID: Int)
 
@@ -312,7 +315,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case type, id, agentID, status, name, piSessionID, sessionID, children, provisional
         case paneID, axis, cwd, relativeTo, command, text, submit, reference
         case title, body
-        case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, request, requestID, result, delivery, spaceID, deliveryID
+        case prompt, enabled, start, deleteAfterRun, settings, automationID, targetAgentID, targetAgentIDs, request, requestID, result, delivery, spaceID, deliveryID
         case model, thinking, host, dispatchID, task, place, branch
         case error
         case line, reason, file
@@ -335,7 +338,7 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case createAutomation, listAutomations, updateAutomation, deleteAutomation
         case startAutomation, stopAutomation
         case loopList, loopRead, loopSignal, createLoop, updateLoop, loopPick, loopSuggest, loopOptions, loopReflect, loopMetric, loopNote
-        case listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, peerMessageReceived, coordinateAgent, agentResponse, cancelAgentRequest
+        case listAgents, sendToAgent, spawnAgent, moveAgent, renameAgent, groupAgents, peerMessageReceived, coordinateAgent, agentResponse, cancelAgentRequest
         case fleetListHosts, fleetDispatch, fleetDispatchStatus, fleetDispatchMessage, fleetDispatchCancel, fleetDispatchClose, fleetDispatchRename, fleetListDispatches
         case suggestInstruction
         case designList, designRead, designWriteBoard, designEditBoard, designUpdateIndex, designComments, designCommentReply
@@ -517,6 +520,10 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             )
         case .peerMessageReceived:
             self = .peerMessageReceived(agentID: try c.decode(AgentID.self, forKey: .agentID), deliveryID: try c.decode(Int.self, forKey: .deliveryID))
+        case .groupAgents:
+            self = .groupAgents(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
+                                targetAgentIDs: try c.decodeIfPresent([AgentID].self, forKey: .targetAgentIDs) ?? [],
+                                name: try c.decodeIfPresent(String.self, forKey: .name))
         case .renameAgent:
             self = .renameAgent(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                                 targetAgentID: try c.decodeIfPresent(AgentID.self, forKey: .targetAgentID), name: try c.decode(String.self, forKey: .name))
@@ -998,6 +1005,12 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(Kind.peerMessageReceived, forKey: .type)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(deliveryID, forKey: .deliveryID)
+        case .groupAgents(let id, let agentID, let targetAgentIDs, let name):
+            try c.encode(Kind.groupAgents, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(agentID, forKey: .agentID)
+            if !targetAgentIDs.isEmpty { try c.encode(targetAgentIDs, forKey: .targetAgentIDs) }
+            try c.encodeIfPresent(name, forKey: .name)
         case .renameAgent(let id, let agentID, let targetAgentID, let name):
             try c.encode(Kind.renameAgent, forKey: .type)
             try c.encode(id, forKey: .id)

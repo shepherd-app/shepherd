@@ -291,12 +291,18 @@ public struct SHSidebarAutomationRow: View, Equatable {
     /// Nil: nothing to fold.
     let expanded: Bool?
     let toggle: () -> Void
+    /// A glyph before the name (a thread group's stack); none for an automation.
+    let symbol: String?
+    /// What the chevron shows and hides: an automation's "runs", a group's "threads".
+    let folds: String
     @Environment(\.shDensity) private var density
     @Environment(\.shSidebarCard) private var card
     @State private var hovering = false
 
     public init(_ name: String, word: String, tone: AgentState? = nil, unread: Int = 0, attention: Bool = false,
-                selected: Bool = false, expanded: Bool? = nil, toggle: @escaping () -> Void = {}) {
+                selected: Bool = false, expanded: Bool? = nil, symbol: String? = nil, folds: String = "runs", toggle: @escaping () -> Void = {}) {
+        self.symbol = symbol
+        self.folds = folds
         self.name = name
         self.word = word
         self.tone = tone
@@ -309,7 +315,7 @@ public struct SHSidebarAutomationRow: View, Equatable {
 
     public nonisolated static func == (a: SHSidebarAutomationRow, b: SHSidebarAutomationRow) -> Bool {
         a.name == b.name && a.word == b.word && a.tone == b.tone && a.unread == b.unread && a.attention == b.attention
-            && a.selected == b.selected && a.expanded == b.expanded
+            && a.selected == b.selected && a.expanded == b.expanded && a.symbol == b.symbol && a.folds == b.folds
     }
 
     public var body: some View {
@@ -318,8 +324,13 @@ public struct SHSidebarAutomationRow: View, Equatable {
         // The boards' automation row: the name and one word, like a thread's; its runs' chevron
         // shows while the pointer is over it.
         HStack(spacing: density.sidebarRowGap) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.sh(.caption))
+                    .foregroundStyle(sh.textTertiary)
+            }
             Text(name)
-                .font(density.rowTitleFont(weight: unread > 0 ? .semibold : .regular))
+                .font(density.rowTitleFont(weight: unread > 0 ? .semibold : symbol == nil ? .regular : .medium))
                 .foregroundStyle(sh.textPrimary)
                 .lineLimit(1)
                 .truncationMode(.tail)
@@ -347,8 +358,8 @@ public struct SHSidebarAutomationRow: View, Equatable {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(SHPlainPressStyle())
-                    .help(expanded ? "Hide runs" : "Show runs")
-                    .accessibilityLabel(expanded ? "Hide runs" : "Show runs")
+                    .help(expanded ? "Hide \(folds)" : "Show \(folds)")
+                    .accessibilityLabel(expanded ? "Hide \(folds)" : "Show \(folds)")
                 }
             }
             // The name truncates, never the word or the count.

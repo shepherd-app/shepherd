@@ -1,3 +1,5 @@
+import Foundation
+
 public struct Space: Codable, Hashable, Sendable, Identifiable {
     public var id: SpaceID
     public var name: String
@@ -262,6 +264,9 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// The thread this one is a side chat of (`/btw`): a read-only fork of that thread's conversation, shown in its side pane and
     /// never in a thread list. Deleting that thread deletes it. Persisted, written only when set; nil for every other thread.
     public var sideChatOf: AgentID? = nil
+    /// The named group the person or an agent put this thread in (Settings ▸ Experiments ▸ Thread groups). Threads on different
+    /// Macs share a group by its id, so every device that lists them draws one group. Persisted, written only when set.
+    public var group: ThreadGroup? = nil
 
     /// What the host says of the latest completion: true once it was opened on some device, false
     /// while it wasn't, nil when the host doesn't track it (an older host: each device decides).
@@ -336,7 +341,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     private enum CodingKeys: String, CodingKey {
         case id, name, spaceID, tabID, paneID, status, model, thinkingLevel, nameIsFinal
         case piSessionID, worktreeBranch, worktreeOriginalBranch, reviewTarget, worktreeBase, worktreePath, lastActiveAt, waitingOn, waitingReason, checkout, designID, coordinatorFor, projectWorkerFor, executionFor, runtime
-        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf
+        case designGrants, serviceTier, goalState, lastFailure, automationOrigin, completedAt, seenCompletedAt, pushMuted, dispatchedFrom, startedBy, movedTo, movedFrom, sideChatOf, group
     }
 
     public init(from decoder: Decoder) throws {
@@ -391,6 +396,7 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         movedTo = try? c.decodeIfPresent(MovedTo.self, forKey: .movedTo)
         movedFrom = try? c.decodeIfPresent(MovedFrom.self, forKey: .movedFrom)
         sideChatOf = try? c.decodeIfPresent(AgentID.self, forKey: .sideChatOf)
+        group = try? c.decodeIfPresent(ThreadGroup.self, forKey: .group)
         // `runtime` is ignored: agents from the terminal era ("terminal") relaunch over RPC in
         // the same pi session, which is the whole migration.
     }
@@ -433,9 +439,21 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
         try c.encodeIfPresent(movedTo, forKey: .movedTo)
         try c.encodeIfPresent(movedFrom, forKey: .movedFrom)
         try c.encodeIfPresent(sideChatOf, forKey: .sideChatOf)
+        try c.encodeIfPresent(group, forKey: .group)
         // Older remote clients default a missing runtime to terminal and would try to attach a
         // PTY that does not exist.
         try c.encode(SessionRuntime.rpc, forKey: .runtime)
+    }
+}
+
+/// A thread group: its id, which threads on every Mac share, and its name. Renaming a group renames it on each of its threads.
+public struct ThreadGroup: Codable, Hashable, Sendable {
+    public var id: String
+    public var name: String
+
+    public init(id: String = UUID().uuidString, name: String) {
+        self.id = id
+        self.name = name
     }
 }
 

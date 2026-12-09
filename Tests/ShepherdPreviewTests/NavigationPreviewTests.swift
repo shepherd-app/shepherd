@@ -343,6 +343,28 @@ extension PreviewTests {
         }
     }
 
+    /// Groups (GroupsB): a group under Needs you with its threads under it, the one asking you in Needs you too; folded; pinned.
+    @Test(arguments: ["groups", "folded", "pinned"])
+    func sidebarThreadGroups(state sample: String) async throws {
+        let (workspace, agents) = try await populatedWorkspace()
+        defer { workspace.stop() }
+        let vm = workspace.vm
+        vm.settings.threadGroupsEnabled = true
+        let launch = ThreadGroup(id: "launch", name: "Checkout launch")
+        for index in [1, 3, 4] { vm.setThreadGroup(.local(agents[index].id), launch) }
+        vm.setThreadGroup(.local(agents[5].id), ThreadGroup(id: "cleanup", name: "Q3 cleanup"))
+        try await eventuallyOnMain("the groups arrive") { vm.sidebarLists.groups.map(\.rows.count).sorted() == [1, 3] }
+        #expect(vm.sidebarLists.needsYou.map(\.title) == ["Dock review pane"])
+        if sample == "folded" { vm.toggleRunGroup("group.closed:cleanup") }
+        if sample == "pinned" {
+            vm.pinThread(.local(agents[3].id))
+            #expect(vm.sidebarLists.pinnedGroups.map(\.name) == ["Checkout launch"] && vm.sidebarLists.needsYou.isEmpty)
+        }
+        try await Preview.renderMatrix("sidebar-thread-groups-\(sample)", size: CGSize(width: 232, height: 820)) {
+            SidebarView(vm: vm).shDensity(.standard)
+        }
+    }
+
     /// The same pinned thread in every status: its row never moves into a status group.
     @Test(arguments: AgentStatus.allCases)
     func sidebarPinnedStatus(status: AgentStatus) async throws {

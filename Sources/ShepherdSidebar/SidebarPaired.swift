@@ -9,7 +9,7 @@ import ShepherdRemote
 
 public enum SidebarPaired {
     /// A source whose threads are all on `hosts`. `loopCycles`: each Goal loop's newest cycle as read.
-    public static func source(hosts: [SidebarSource.Host], state: FleetSidebarState, designs: Bool = false,
+    public static func source(hosts: [SidebarSource.Host], state: FleetSidebarState, designs: Bool = false, threadGroups: Bool = false,
                               triggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:],
                               unreadRunCounts: [AutomationKey: Int] = [:], unreadRuns: Set<AgentID> = [],
                               hostRuns: [AutomationKey: AutomationRun] = [:],
@@ -17,6 +17,7 @@ public enum SidebarPaired {
         var source = SidebarSource(local: ShepherdState(), completions: completions(state), triggerStatuses: triggerStatuses,
                                    unreadRunCounts: unreadRunCounts, hostRuns: hostRuns, hosts: hosts, designs: designs)
         source.unreadRuns = unreadRuns
+        source.threadGroups = threadGroups
         // Each Goal loop's newest cycle on a host with Loops on: its row's step word, and a waiting Pick in Needs you.
         source.loopCycles = loopCycles
         // The phone and iPad sidebar never names a row's Mac: the tag crowds the row and tells nothing the person needs there.

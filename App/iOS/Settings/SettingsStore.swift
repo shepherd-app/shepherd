@@ -116,7 +116,8 @@ final class SettingsStore {
 
     /// The capabilities of the experiments a client switches per host.
     static let hostExperiments = [RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability,
-                                  RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability]
+                                  RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability,
+                                  RemoteProtocol.threadGroupsExperimentCapability]
 
     /// The hosts with any experiment a client switches.
     var experimentHosts: [SettingsHost] {
@@ -129,6 +130,7 @@ final class SettingsStore {
             (RemoteProtocol.goalExperimentCapability, \.goalsEnabled), (RemoteProtocol.projectsExperimentCapability, \.projectsEnabled),
             (RemoteProtocol.designToolExperimentCapability, \.designToolEnabled),
             (RemoteProtocol.computerUseExperimentCapability, \.computerUseEnabled),
+            (RemoteProtocol.threadGroupsExperimentCapability, \.threadGroupsEnabled),
         ]
         let hostCount = on.filter { capability, isOn in
             hosts.contains { $0.serves(capability) && hostSettings.settings(of: $0).map(isOn) == true }

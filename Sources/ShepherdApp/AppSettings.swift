@@ -129,6 +129,7 @@ final class AppSettings {
         static let projectsEnabled = "shepherd.experiments.projects"
         static let designToolEnabled = "shepherd.experiments.designTool"
         static let computerUseEnabled = "shepherd.experiments.computerUse"
+        static let threadGroupsEnabled = "shepherd.experiments.threadGroups"
         static let screenCaptureEnabled = "shepherd.experiments.screenCapture"
         static let captureSendTo = "shepherd.capture.sendTo"
         static let captureKeepVideo = "shepherd.capture.keepVideo"
@@ -156,7 +157,7 @@ final class AppSettings {
             worktreeBaseMode, worktreeFetchBeforeCreate,
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
-            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
+            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
             filesWordWrap, filesMarkdownPreview,
         ]
 
@@ -743,6 +744,17 @@ final class AppSettings {
         }
     }
 
+    /// Settings ▸ Experiments ▸ Thread groups: threads can be put in named groups, in their own
+    /// sidebar section. Off by default.
+    var threadGroupsEnabled: Bool {
+        didSet {
+            store.set(threadGroupsEnabled, forKey: Key.threadGroupsEnabled)
+            hostPreferences?.update { $0.experiments.threadGroups = threadGroupsEnabled }
+            if threadGroupsEnabled != oldValue { onThreadGroupsChange?(threadGroupsEnabled) }
+        }
+    }
+    @ObservationIgnored var onThreadGroupsChange: ((Bool) -> Void)?
+
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
     /// records, so the host never reads it.
@@ -834,6 +846,7 @@ final class AppSettings {
         experiments.projects = projectsEnabled
         experiments.designTool = designToolEnabled
         experiments.computerUse = computerUseEnabled
+        experiments.threadGroups = threadGroupsEnabled
         return experiments
     }
 
@@ -960,6 +973,7 @@ final class AppSettings {
             .filter { known.contains($0.key) }
         designToolEnabled = store.bool(forKey: Key.designToolEnabled)
         computerUseEnabled = store.bool(forKey: Key.computerUseEnabled)
+        threadGroupsEnabled = store.bool(forKey: Key.threadGroupsEnabled)
         screenCaptureEnabled = store.bool(forKey: Key.screenCaptureEnabled)
         captureSendTo = store.string(forKey: Key.captureSendTo).flatMap(CaptureSendTo.init(rawValue:)) ?? .current
         captureKeepVideo = store.string(forKey: Key.captureKeepVideo).flatMap(CaptureKeep.init(rawValue:)) ?? .week
@@ -1071,6 +1085,7 @@ final class AppSettings {
         skippedConfirmations = [:]
         designToolEnabled = false
         computerUseEnabled = false
+        threadGroupsEnabled = false
         screenCaptureEnabled = false
         captureSendTo = .current
         captureKeepVideo = .week
@@ -1207,7 +1222,7 @@ final class AppSettings {
         take(\.childConcurrency), take(\.childModel), take(\.childThinking), take(\.childContext), take(\.shellPath),
         take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
-        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled),
+        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.threadGroupsEnabled),
         take(\.screenCaptureEnabled), take(\.captureSendTo), take(\.captureKeepVideo), take(\.captureMicrophone), take(\.captureLanguage),
         take(\.implementOpensThread), take(\.remoteListenerEnabled),
         // Settings ▸ Fleet: the host's dispatch and thread starts read these, so a change in the app must reach it.

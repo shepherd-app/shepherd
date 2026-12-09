@@ -89,4 +89,14 @@ struct FleetDispatchRecordTests {
         #expect(!state.isSidebarThread(sideChat) && !state.isSidebarThread(sideChat, workers: []))
         #expect(state.isOrdinaryThread(sideChat), "it still runs, retries and recovers as a thread does")
     }
+
+    /// A thread's group outlives a relaunch, and a thread in none writes nothing for it (an older state file reads as none).
+    @Test func aThreadsGroupIsWrittenOnlyWhenSet() throws {
+        var agent = Agent(name: "Speed up checkout CI", spaceID: SpaceID(), tabID: TabID())
+        let plain = String(decoding: try JSONEncoder().encode(agent), as: UTF8.self)
+        #expect(!plain.contains("group"))
+        #expect(try JSONDecoder().decode(Agent.self, from: Data(plain.utf8)).group == nil)
+        agent.group = ThreadGroup(id: "launch", name: "Checkout launch")
+        #expect(try JSONDecoder().decode(Agent.self, from: JSONEncoder().encode(agent)).group == agent.group)
+    }
 }

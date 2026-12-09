@@ -347,6 +347,8 @@ final class ShepherdViewModel {
     var remoteInspectingAgent: RemoteAgentRef?
     var remoteInspectionRequest = UUID()
     var remoteRenameTarget: RemoteAgentRef?
+    /// A thread group being made or renamed (AppDialogs). Ephemeral.
+    var threadGroupNameTarget: ThreadGroupNameTarget?
     /// A host's agent waiting on its Delete agent dialog (AppDialogs). Ephemeral.
     var remoteDeleteTarget: RemoteAgentRef?
     /// A terminal tab being renamed (the panel's Rename tab).

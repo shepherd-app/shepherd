@@ -56,6 +56,8 @@ public enum SHGlyph: CaseIterable, Sendable {
     case resync
     /// A loop's journal (LoopPhone's ••• menu, Journal): the outline book, the same as `skill`.
     case journal
+    /// A thread group (GroupsB): its row in Groups and Pinned, and Add to Group's groups. Not `square.stack`, which is a Project's.
+    case threadGroup
 
     /// The SF Symbol that draws it, fill variant included.
     public var symbolName: String {
@@ -79,6 +81,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         case .capture: "arrowtriangle.right.fill"
         case .dictation: "mic"
         case .loops, .resync: "arrow.triangle.2.circlepath"
+        case .threadGroup: "rectangle.stack"
         }
     }
 

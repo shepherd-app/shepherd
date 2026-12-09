@@ -37,6 +37,7 @@ struct SearchDestination: View {
         case .rename(let ref): RenameAgentSheet(ref: ref)
         case .moveToMac(let ref): MoveToMacSheet(ref: ref)
         case .delete(let ref): DeleteAgentSheet(ref: ref)
+        case .nameGroup(let threads, let group): NameGroupSheet(threads: threads, group: group)
         case .problem(let title, let message): ActionProblemSheet(title: title, message: message)
         }
     }

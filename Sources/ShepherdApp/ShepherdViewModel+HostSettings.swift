@@ -89,6 +89,7 @@ enum HostSettingsMapping {
             threadsStartThreads: agents.threadsStartThreads,
             subThreadPlace: agents.subThreadPlace,
             computerUseEnabled: experiments.computerUse,
+            threadGroupsEnabled: experiments.threadGroups,
             // Loops are on everywhere: a client from the experiment's releases reads this to show them.
             loopsEnabled: true,
             subagentDefaults: HostSettings.SubagentDefaults(
@@ -165,6 +166,7 @@ enum HostSettingsMapping {
         case .threadsStartThreads(let on): app.threadsStartThreads = on
         case .subThreadPlace(let place): app.subThreadPlace = place
         case .computerUseEnabled(let on): app.computerUseEnabled = on
+        case .threadGroupsEnabled(let on): app.threadGroupsEnabled = on
         case .loopsEnabled:
             // The Loops experiment's switch, from a client of its releases: Loops are always on now.
             break

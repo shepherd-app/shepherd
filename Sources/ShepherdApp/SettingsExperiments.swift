@@ -158,6 +158,9 @@ struct ExperimentsSettings: View {
                 SettingsRow(title: "Projects", subtitle: "One conversation that runs many threads") {
                     SettingsSwitch(label: "Projects", isOn: $bindable.projectsEnabled)
                 }
+                SettingsRow(title: "Thread groups", subtitle: "Put threads in named groups, in their own sidebar section. Agents can group threads too.") {
+                    SettingsSwitch(label: "Thread groups", isOn: $bindable.threadGroupsEnabled)
+                }
                 SettingsRow(title: "Computer use", subtitle: "Threads can click and type in your apps") {
                     SettingsSwitch(label: "Computer use", isOn: $bindable.computerUseEnabled)
                 }

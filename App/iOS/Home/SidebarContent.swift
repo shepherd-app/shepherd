@@ -35,6 +35,7 @@ struct SidebarContent: View {
         let listing = sidebar.listing(.init(
             selected: pad ? navigator.selectedThread.map { .remote(RemoteAgentRef(hostID: $0.host, agentID: $0.agent)) } : nil,
             designs: designs.available,
+            threadGroups: hosts.hosts.contains { $0.supports(RemoteProtocol.threadGroupsCapability) },
             projects: projects.rows.compactMap { row in
                 guard let project = projects.model.project(row.ref), let page = projects.pages[row.ref] else { return nil }
                 return SidebarLogicalProject(ref: row.ref, project: project, page: page, hostName: row.owner, selected: row.ref == shownProject)

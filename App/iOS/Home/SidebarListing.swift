@@ -11,6 +11,8 @@ extension SidebarThreads {
     struct Inputs: Equatable {
         var selected: SidebarRowID?
         var designs: Bool
+        /// Any paired Mac has Thread groups on (`threadGroups.v1`): grouped threads are listed under their groups.
+        var threadGroups = false
         /// The Projects every paired Mac serves, the Mac's rows (`SidebarLogicalProject(ref:project:page:hostName:selected:)`); `showsProjects`
         /// while any connected Mac serves Projects, as the Mac's section shows while Projects are on.
         var projects: [SidebarLogicalProject]
@@ -49,7 +51,7 @@ extension SidebarThreads {
                                state: SidebarSource.presentationState(host.threadState, children: [:]),
                                offline: !host.phase.isConnected && host.answered, fleetID: host.fleetID)
         }
-        let source = SidebarPaired.source(hosts: hostInputs, state: state, designs: inputs.designs,
+        let source = SidebarPaired.source(hosts: hostInputs, state: state, designs: inputs.designs, threadGroups: inputs.threadGroups,
                                           triggerStatuses: inputs.triggerStatuses, unreadRunCounts: inputs.unreadRunCounts,
                                           unreadRuns: Set(inputs.unreadRuns.map(\.agent)), loopCycles: inputs.loopCycles)
         if let cached = listingCache as? Cache, cached.source == source, cached.state == state, cached.inputs == inputs,

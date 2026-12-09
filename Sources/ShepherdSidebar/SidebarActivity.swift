@@ -11,6 +11,8 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
     case automations
     /// The new Projects (ProjectLead boards). Its rows are `SidebarLogicalProject`s, not thread rows.
     case projects
+    /// Thread groups (Settings ▸ Experiments ▸ Thread groups): a row per group, its threads under it.
+    case groups
 
     public var title: String {
         switch self {
@@ -22,12 +24,16 @@ public enum SidebarActivitySection: String, CaseIterable, Hashable, Sendable {
         case .designs: "Designs"
         case .automations: "Loops"
         case .projects: "Projects"
+        case .groups: "Groups"
         }
     }
 }
 
 /// The identity of a sent thread's row under its sender: the thread's row in Needs you has the same thread id.
 public struct SentRowID: Hashable { let row: SidebarRowID }
+
+/// The identity of a thread's row under its group: its row in Needs you has the same thread id.
+public struct GroupRowID: Hashable { let row: SidebarRowID }
 
 /// The identity of a loop's waiting Pick in Needs you: the loop's own row in Loops has its key.
 public struct LoopPickRowID: Hashable { let key: AutomationKey }
@@ -45,17 +51,21 @@ public enum SidebarActivityItem: Identifiable, Equatable {
     case forgePin(SidebarForgePin)
     /// Why Pinned can't show its pull requests and issues (their file on the host is damaged).
     case forgePinsProblem(String)
+    /// A thread group's row in Groups or Pinned; its threads follow while it is open.
+    case group(SidebarThreadGroup, open: Bool)
 
     public var id: AnyHashable {
         switch self {
         case .header(let section, _, _): AnyHashable("header.\(section.rawValue)")
-        case .row(let row): row.fleetNested ? AnyHashable(SentRowID(row: row.id)) : AnyHashable(row.id)
+        case .row(let row):
+            row.groupMember ? AnyHashable(GroupRowID(row: row.id)) : row.fleetNested ? AnyHashable(SentRowID(row: row.id)) : AnyHashable(row.id)
         // A loop's waiting Pick in Needs you is a second row for the same automation.
         case .automation(let automation, _): automation.pick ? AnyHashable(LoopPickRowID(key: automation.key)) : AnyHashable(automation.key)
         case .project(let project): AnyHashable(project.ref)
         case .archivedProjects: AnyHashable("archivedProjects")
         case .forgePin(let pin): AnyHashable(pin.ref)
         case .forgePinsProblem: AnyHashable("forgePinsProblem")
+        case .group(let group, _): AnyHashable("group." + group.id)
         }
     }
 }
@@ -66,13 +76,16 @@ extension SidebarLists {
     /// Designs, so thread status, attention and pins never move them. Automations' rows are its run threads, which
     /// `items` folds under `automationRows`.
     public var sections: [(section: SidebarActivitySection, rows: [SidebarListRow])] {
-        [(.designs, designs), (.automations, automations), (.needsYou, needsYou), (.working, working), (.done, done), (.pinned, pinned), (.recents, recents)]
+        // Groups is listed only while there are any (Thread groups on), so the order is the one it always was without them.
+        [(.designs, designs), (.automations, automations), (.needsYou, needsYou)] + (groups.isEmpty ? [] : [(.groups, groups.flatMap(\.rows))])
+            + [(.working, working), (.done, done), (.pinned, pinned + pinnedGroups.flatMap(\.rows)), (.recents, recents)]
     }
 
     /// `openRunGroups` holds the open automations' keys (`runGroupKey`); a closed one's runs aren't visible.
     public func visibleRows(collapsed: Set<SidebarActivitySection>, openRunGroups: Set<String> = []) -> [SidebarListRow] {
         sections.flatMap { collapsed.contains($0.section) ? [] : $0.rows.foldingSent(open: openRunGroups) }
             .filter { row in row.foldedUnder.map { openRunGroups.contains(Self.runGroupKey($0)) } ?? true }
+            .filter { row in !row.groupMember || !openRunGroups.contains("group.closed:" + (row.group?.id ?? "")) }
     }
 
     /// An Activity automation's open key, remembered beside the space tree's (`SidebarRunGroupRow.key`).
@@ -98,12 +111,21 @@ extension SidebarLists {
                 items += automationBlock(collapsed: collapsed, openRunGroups: openRunGroups, selected: selectedAutomation)
                 continue
             }
-            // Pinned threads, then pinned pull requests and issues (or why they can't show), under one header.
-            if section == .pinned, !forgePins.isEmpty || forgePinsProblem != nil {
+            if section == .groups {
+                if !groups.isEmpty {
+                    let folded = collapsed.contains(.groups)
+                    items.append(.header(.groups, count: groups.count, collapsed: folded))
+                    if !folded { items += groupItems(groups, openRunGroups: openRunGroups) }
+                }
+                continue
+            }
+            // Pinned threads and groups, then pinned pull requests and issues (or why they can't show), under one header.
+            if section == .pinned, !forgePins.isEmpty || forgePinsProblem != nil || !pinnedGroups.isEmpty {
                 let folded = collapsed.contains(.pinned)
-                items.append(.header(.pinned, count: rows.count + forgePins.count, collapsed: folded))
+                items.append(.header(.pinned, count: pinned.count + pinnedGroups.count + forgePins.count, collapsed: folded))
                 if !folded {
-                    items += rows.map(SidebarActivityItem.row) + forgePins.map(SidebarActivityItem.forgePin)
+                    items += pinned.map(SidebarActivityItem.row) + groupItems(pinnedGroups, openRunGroups: openRunGroups)
+                    items += forgePins.map(SidebarActivityItem.forgePin)
                     items += forgePinsProblem.map { [SidebarActivityItem.forgePinsProblem($0)] } ?? []
                 }
                 continue
@@ -118,6 +140,14 @@ extension SidebarLists {
             if section == .designs, showsProjects { items += projectBlock(projects, collapsed: collapsed, archivedShown: archivedProjectsShown) }
         }
         return items
+    }
+
+    /// Each group's row, its threads under it unless it is folded.
+    private func groupItems(_ groups: [SidebarThreadGroup], openRunGroups: Set<String>) -> [SidebarActivityItem] {
+        groups.flatMap { group in
+            let open = !openRunGroups.contains(group.foldKey)
+            return [SidebarActivityItem.group(group, open: open)] + (open ? group.rows.map(SidebarActivityItem.row) : [])
+        }
     }
 
     /// One row per active automation, its runs under it while open; omitted while none is active.

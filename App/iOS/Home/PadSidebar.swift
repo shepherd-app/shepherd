@@ -142,6 +142,8 @@ struct SidebarItem: View, Equatable {
                 .padding(.horizontal, SH.Space.s)
             case .automation(let automation, let expanded):
                 automationRow(automation, expanded: expanded)
+            case .group(let group, let open):
+                groupRow(group, open: open)
             case .row(let row):
                 threadRow(row)
             }
@@ -155,7 +157,7 @@ struct SidebarItem: View, Equatable {
         let fold = row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { sidebar.toggleFold(fold.key) } }
         return Button { open(row) } label: {
             SHSidebarRow(row.title, leading: row.leading, selected: row.selected, dimmed: row.offline, accessory: row.accessory,
-                         hasGoal: row.hasGoal, nested: row.foldedUnder != nil, badge: row.pullRequest, elbow: row.fleetNested,
+                         hasGoal: row.hasGoal, nested: row.foldedUnder != nil || row.groupMember, badge: row.pullRequest, elbow: row.fleetNested,
                          subtitle: row.subtitle, fold: fold, unseen: row.section == .done)
                 .equatable()
         }
@@ -181,6 +183,31 @@ struct SidebarItem: View, Equatable {
         .accessibilityAddTraits(automation.selected ? .isSelected : [])
         .accessibilityAction(named: expanded == true ? "Hide runs" : "Show runs") { if expanded != nil { toggle() } }
         .contextMenu { AutomationKeyMenu(key: key) }
+    }
+
+    /// A thread group's row (Thread groups): a tap or its chevron shows or hides its threads; its long press renames or ungroups it.
+    private func groupRow(_ group: SidebarThreadGroup, open: Bool) -> some View {
+        let toggle = { SidebarThreads.of(hosts).toggleFold(group.foldKey) }
+        let threads = group.rows.compactMap { row -> AgentRef? in
+            if case .remote(let ref) = row.id { AgentRef(host: ref.hostID, agent: ref.agentID) } else { nil }
+        }
+        return Button(action: toggle) {
+            SHSidebarAutomationRow(group.name, word: group.word, tone: group.asking > 0 ? .attention : nil, attention: group.asking > 0,
+                                   expanded: open, symbol: SHGlyph.threadGroup.symbolName, folds: "threads", toggle: toggle)
+                .equatable()
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(group.name), group, \(group.rows.count) threads" + (group.asking > 0 ? ", \(group.word)" : ""))
+        .accessibilityValue(open ? "threads shown" : "threads hidden")
+        .contextMenu {
+            Button("Rename Group…", systemImage: "pencil") { navigator.present(.search(.nameGroup(threads: threads, group: group.group))) }
+            Button("Ungroup", systemImage: "rectangle.stack.badge.minus") {
+                let hosts = hosts
+                AgentActions.run("Couldn’t ungroup the threads", navigator: navigator) {
+                    for ref in threads { try await AgentActions.setGroup(ref, nil, hosts: hosts) }
+                }
+            }
+        }
     }
 
     private func forgePin(_ pin: SidebarForgePin) -> some View {
