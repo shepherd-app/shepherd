@@ -70,6 +70,10 @@ extension FleetDispatch {
         if let problem = target.problems(needsXcode: needsXcode(probe)).first {
             return refuse(FleetDispatchCode.hostNotReady, "\(target.name) isn't ready: \(problem) isn't installed.", problem)
         }
+        // Its pi there would refuse the thread's model.
+        if target.lacks(model: agent.model), let model = agent.model {
+            return refuse(FleetDispatchCode.modelMissing, "\(target.name) has no model \(model): its provider isn't installed or signed in there. The thread stays here.", model)
+        }
         // A thread another Mac sent work to follows its sender, which has to know how.
         if let from = agent.dispatchedFrom, from.hostID != hostID, from.hostID != target.hostID,
            let senderCapabilities = capabilities(of: from.hostID), !senderCapabilities.contains(RemoteProtocol.fleetMoveCapability) {

@@ -1788,7 +1788,7 @@ public final class SessionServer: @unchecked Sendable {
                                    repoKeys: Array(Set(spaces.filter { FleetDispatch.folderExists($0.path) }.compactMap(\.repoKey))
                                        .union(self.fleetRepoFinder.value?.knownKeys() ?? [])).sorted(),
                                    reserved: self.fleetReserved.value,
-                                   build: self.hostBuild)
+                                   build: self.hostBuild, modelsKey: self.pi.catalog.changeKey)
         }
     }
 
@@ -1822,8 +1822,11 @@ public final class SessionServer: @unchecked Sendable {
                 let clock = fleetClock ?? Date.init
                 let facts = fleetLocalFacts
                 let providers = FleetCheckProviders(pi: pi, support: supportDirectory)
+                // The models the other Macs may give a thread here: what this Mac's own New thread and `listModels` offer.
+                let catalog = modelCatalog
                 let pressure = fleetPressureMaker?(queue, facts)
-                    ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }))
+                    ?? FleetPressure(queue: queue, clock: clock, localFacts: facts, check: .system(providers: { await providers.answers() }),
+                                     models: { catalog().models })
                 // iCloud is where a Mac that Bonjour can't reach is found; a build without the entitlement gets a store that says
                 // unavailable, so everything else works as it does without it.
                 let advertises = fleetOptions.advertises && !loopbackNetworkingForTests

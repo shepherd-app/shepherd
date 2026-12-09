@@ -103,6 +103,7 @@ public struct FleetSentStage: Equatable, Sendable {
             default: break
             }
         }
+        if record.failure == FleetDispatchCode.modelMissing, let short { return "can't run \(short)" }
         if let short, short != "unknown" { return short }
         switch record.failure {
         case FleetDispatchCode.repoMissing: return "repository missing"

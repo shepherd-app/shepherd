@@ -90,7 +90,7 @@ public struct NativeStartBanner: Equatable, Sendable {
 extension NativeStartProblem {
     public var title: String {
         switch kind {
-        case .notSignedIn: "pi can't reach a model."
+        case .notSignedIn: missingModel.map { "pi has no model \($0)." } ?? "pi can't reach a model."
         case .extensionFailed: "An extension stopped pi from starting."
         case .engineMissing: "Shepherd can't find its pi."
         case .homeUnsafe: "Shepherd won't start pi here."
@@ -99,6 +99,18 @@ extension NativeStartProblem {
         case .exited: "pi exited while starting (\(ended ?? "signal"))."
         case .stopped: "The agent stopped unexpectedly" + (ended.map { " (\($0))" } ?? "") + "."
         }
+    }
+
+    /// The model pi refused because it has none by that id (`Error: Model "muse/x" not found`): its provider (an extension's, or
+    /// a sign-in) isn't there. Nil for every other cause, and for pi finding no model at all.
+    public var missingModel: String? {
+        guard kind == .notSignedIn else { return nil }
+        for line in lines.reversed() {
+            guard let open = line.range(of: "Model \""), let close = line[open.upperBound...].range(of: "\" not found") else { continue }
+            let model = line[open.upperBound..<close.lowerBound]
+            if !model.isEmpty { return String(model) }
+        }
+        return nil
     }
 
     /// How pi ended, when it says: "code 1", or "signal 9".
@@ -114,6 +126,14 @@ extension NativeStartProblem {
         let here = retryHere ?? (host == nil)
         let retry = here ? "Retry" : "Retry on \(host ?? "the host")"
         let retryAgain = here ? "Retry to start it again." : "Retry on \(host ?? "the host") to start it again."
+        if let model = missingModel {
+            // Not a sign-in in general: this one provider is missing where the agent runs.
+            let provider = model.split(separator: "/", maxSplits: 1).first.map(String.init) ?? model
+            let mac = here ? "Shepherd's pi" : host ?? "The host"
+            let on = here ? "" : " on \(mac)"
+            return "\(mac) has no \(provider) models: that provider isn't installed or signed in\(here ? "" : " there"). Sign in to it\(on) (Settings ▸ Pi), "
+                + "then \(retry). Or start a new thread on another model."
+        }
         return switch kind {
         case .notSignedIn: "Sign in to a provider for Shepherd's pi (Settings ▸ Pi), then \(retry)."
         case .extensionFailed: "Fix or remove it, then \(retry)."

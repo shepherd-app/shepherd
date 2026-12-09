@@ -166,6 +166,7 @@ public struct FleetMoveCard: Equatable, Sendable {
         case FleetDispatchCode.restarted: "Shepherd restarted before the thread was handed over. It is still here, as it was."
         case FleetDispatchCode.peerGone: "\(host) stopped answering. The thread is still here, as it was."
         case FleetDispatchCode.hostNotReady: "\(host) isn't ready\(record.failureDetail.map { ": \($0)" } ?? "")."
+        case FleetDispatchCode.modelMissing: "\(host) has no model \(record.failureDetail ?? "for it"). The thread is still here."
         case FleetDispatchCode.snapshotTooLarge: "The worktree is too large to send. The thread is still here."
         case FleetDispatchCode.cloneFailed: "\(host) couldn’t clone the repository. The thread is still here."
         case FleetDispatchCode.refused, FleetDispatchCode.moveRefused: record.failureDetail ?? "\(host) refused the move. The thread is still here."
