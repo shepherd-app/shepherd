@@ -79,12 +79,15 @@ public struct RemoteDesignsModel: Equatable, Sendable {
         public var name: String
         public var listing: RemoteDesignListing?
         public var state: ShepherdState
+        /// The host holds its fleet's design systems as every Mac of it does (`fleet.designs.v2`).
+        public var sharesFleetDesigns: Bool
 
-        public init(id: UUID, name: String, listing: RemoteDesignListing?, state: ShepherdState) {
+        public init(id: UUID, name: String, listing: RemoteDesignListing?, state: ShepherdState, sharesFleetDesigns: Bool = false) {
             self.id = id
             self.name = name
             self.listing = listing
             self.state = state
+            self.sharesFleetDesigns = sharesFleetDesigns
         }
     }
 
@@ -94,13 +97,19 @@ public struct RemoteDesignsModel: Equatable, Sendable {
         listed = hosts.contains { $0.listing != nil }
         let tags = hosts.count > 1
         var tiles: [(tile: RemoteDesignTile, at: Double, order: Int)] = []
+        // Every Mac of a fleet holds the same designs under the same IDs, and the same systems (`fleet.designs.v2`): a design or
+        // system a host before lists is not listed again from another Mac's copy.
+        var heldDesigns = Set<DesignID>(), heldSystems = Set<String>()
         for host in hosts {
             guard let listing = host.listing else { continue }
+            let held = (designs: heldDesigns, systems: host.sharesFleetDesigns ? heldSystems : [])
+            heldDesigns.formUnion(listing.designs.map(\.id))
+            if host.sharesFleetDesigns { heldSystems.formUnion(listing.systems.map(\.namespace)) }
             let spaces = Dictionary(host.state.spaces.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
             let agents = Dictionary(host.state.agents.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let designs = Dictionary(host.state.designs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             let titles = Dictionary(listing.systems.map { ($0.namespace, $0.info.title) }, uniquingKeysWith: { first, _ in first })
-            for summary in listing.designs where !summary.design.buildsSystem {
+            for summary in listing.designs where !summary.design.buildsSystem && !held.designs.contains(summary.id) {
                 let design = designs[summary.id] ?? summary.design
                 let working = design.agentID.flatMap { agents[$0] }?.status == .working
                 // A design belongs to no project: its line names its system, by its title.
@@ -115,7 +124,7 @@ public struct RemoteDesignsModel: Equatable, Sendable {
             }
             // The host's own systems by name, then the built-in (Shepherd Design), as the Mac lists them.
             let own = listing.systems.filter { !$0.builtIn }.sorted { $0.info.title.localizedStandardCompare($1.info.title) == .orderedAscending }
-            for system in own + listing.systems.filter(\.builtIn) {
+            for system in own + listing.systems.filter(\.builtIn) where !held.systems.contains(system.namespace) {
                 systems.append(RemoteDesignSystemRow(
                     host: host.id, namespace: system.namespace, name: system.info.title,
                     source: RemoteDesignPresentation.systemSource(system, project: system.info.spaceID.flatMap { spaces[$0] }),

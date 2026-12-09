@@ -159,7 +159,7 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../../.."],
                                           .when(platforms: [.macOS]))]
         ),
-        .testTarget(name: "ShepherdSessionsIntegrationTests", dependencies: ["ShepherdSessions", "ShepherdTestSupport"]),
+        .testTarget(name: "ShepherdSessionsIntegrationTests", dependencies: ["ShepherdSessions", "ShepherdSidebar", "ShepherdTestSupport"]),
         .testTarget(
             name: "DesignSurfaceKitIntegrationTests",
             dependencies: ["DesignSurfaceKit", "ShepherdCore", "ShepherdProtocol", "ShepherdTestSupport"],
