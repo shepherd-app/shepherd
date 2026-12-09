@@ -236,7 +236,8 @@ struct LocalConnectionTests {
         // not echo, so the input sent mid-flood is not part of the output stream; the shell reads
         // it after the flood and reports it.
         let lines = 1_000_000
-        let shell = try await host.scratch.shell("stty -echo; read go; seq 1 \(lines); echo FLOOD_DONE; read got; echo GOT:$got")
+        // `-f %.0f`: macOS's own seq prints 1000000 as "1e+06", and twice.
+        let shell = try await host.scratch.shell("stty -echo; read go; seq -f %.0f 1 \(lines); echo FLOOD_DONE; read got; echo GOT:$got")
         let (client, drops) = try await host.client(local: true)
         defer { client.disconnect() }
         #expect(client.supports(.terminalFlow), "this Mac's host paces the terminals of its own app")
