@@ -231,21 +231,60 @@ early with status 0 also passes. `ModelSettingsPopoverTests` is the worked examp
 
 Pull requests into `master`, pushes to `master` and manual dispatch run CI; nothing runs on a
 schedule. `master` is the default and release branch. Pull requests into `nightly` run no CI: nightly is meant to
-change fast, so run the affected checks locally before merging. CI and Release run on GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's
-Swift lanes, on Xcode 27.2), with a
-fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
-on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unless the repository variable
-`SHEPHERD_RELEASE_RUNNER` is `hosted`; CI never uses it, and `Tests/Release/test_ci_runner.py` enforces that
-(see [releases](releases.md)).
+change fast, so run the affected checks locally before merging. CI's Swift lanes run on the owner's Mac mini (below); every other CI job
+runs on GitHub's `ubuntu-24.04`. Release's Mac build, appcast publishing and TestFlight jobs run on the same runner
+(label `shepherd-release`, see [releases](releases.md)). `Tests/Release/test_ci_runner.py` checks the labels.
+
+### Where CI runs
+
+The Swift lanes (`swift tests (<lane>)`) run on the release runner on the owner's Mac mini (label
+`shepherd-release`), the same runner that builds releases. GitHub's hosted Macs can't run Vision OCR, so those tests
+skip there. They start with Reduce Motion on, run slower, and are sometimes slow to arrive. On the mini the OCR probe
+passes, so the OCR tests run.
+
+- **Only Shepherd's own runs.** The repository is public, and a runner on the owner's Mac must never run a fork's
+  code. `ci.yml` sends a lane to `shepherd-release` only for a push, a manual run, or a pull request whose
+  head branch is in `shepherd-app/shepherd`. Pushing such a branch takes write access. A fork's pull request runs
+  its lanes on GitHub's `xcode-27`. A fork can edit `ci.yml`, so that fence only routes honest runs. The guard is the
+  runner's job-started hook, which lives in the Nix store on the mini, out of the repository's reach. Before any step
+  runs, it refuses every job except Release (`release.yml` for a push or manual run of `nightly` or a `v*` tag) and
+  `ci.yml` of `shepherd-app/shepherd` for those events. It reads a pull request's head repository from the event file
+  GitHub sent, not from its text.
+- **Away from the signing keys.** CI's workflow never runs `security` or signs anything (pi's helper is signed ad
+  hoc), and its jobs get none of Release's signing secrets. Release imports its keys into a keychain it creates for
+  the job and deletes afterwards, and the runner runs one job at a time, so a CI job never runs beside that keychain.
+- **One machine, lanes in turn.** The runner takes one job at a time, so a full run's four lanes queue and run one
+  after another. Each keeps its own check name, per-module runs, retry, flaky record and artifacts. They share the
+  workspace's `.build`, so only the first lane of a run compiles much. The mini uses no Actions build cache. The
+  90-minute limit is per lane and doesn't count time spent waiting for the runner.
+- **Releases wait behind CI.** A release queued behind CI starts when the current lane ends, or after the whole run
+  if the remaining lanes are queued first. To let a release go first, cancel the CI run
+  (`gh run cancel <run-id>`) and re-run it after the release. To keep CI off the mini for a while, use the fallback
+  below.
+- **Shares Release's workspace.** Both workflows check out into the same folder on the Storage volume, and Release
+  keeps its build there between runs. A CI job removes every other file an earlier job left, but keeps CI's `.build`
+  and Release's `build/`, `build-ios/`, and the package and appcasts its next job reads (`.build/release-packages`,
+  `.build/appcast-archives`). The job runs with `TMPDIR` inside the runner's temp folder, which the runner empties
+  after each job, and the runner stops any process the job started. Under 20 GB free on that volume, the job
+  discards CI's `.build`, and fails if that is not enough. Crash reports are moved into the job's artifact. The iOS
+  checks' `/tmp` build is removed. Reduce Motion is turned off for the tests and put back as it was at the end. The
+  tests open windows on the mini's screen.
+- **Fallback.** The repository variable `SHEPHERD_CI_RUNNER=hosted` sends every lane back to GitHub's `xcode-27`
+  (`gh variable set SHEPHERD_CI_RUNNER --body hosted`). Delete it to return
+  (`gh variable delete SHEPHERD_CI_RUNNER`). A lane already queued for `shepherd-release` keeps waiting (up to 24
+  hours), so cancel and re-run the run after changing the variable. Use it when the mini is offline.
+- **Toolchain.** The mini builds with `/Applications/Xcode-27.1.0.app` (Swift 6.4), GitHub's image with Xcode 27.2;
+  the runner's own default is the Xcode that builds Release. Swift 6.3 overflows a test thread's stack. The runner's
+  `PATH` puts Nix's Python first, because macOS's `/usr/bin/python3` is 3.9.
 
 `scripts/ci_plan.py` picks the tier from the event and the changed paths:
 
-- **fast**, which no CI event picks any more (`--tier fast` still plans it): one hosted macOS lane runs the unit targets and the
+- **fast**, which no CI event picks any more (`--tier fast` still plans it): one macOS lane runs the unit targets and the
   deterministic iOS checks (`run.sh --fast`: every check but the pairing handshake, against loopback
   hosts; not rendered UI), and Ubuntu runs the Python tests and the fast Node tests. A change that no Swift build
   reads (docs, templates, the Xcode project) runs no Swift.
 - **full** for pull requests into `master`, pushes to `master`, manual runs and the `full-ci` label: the fast tier plus every
-  Swift integration suite and preview on four hosted lanes, each on its own macOS runner, and the Node tests that
+  Swift integration suite and preview on four lanes, and the Node tests that
   launch a real pi. The pixel-scanning suites in `ci_plan.DEEP` run here, and alone on the manual UI
   diagnostics dispatch. Previews render light and dark at text scale 1.
 - **larger-text** for a manual run with `larger_text` (`gh workflow run ci.yml --ref <branch> -f larger_text=true`): the full

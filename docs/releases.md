@@ -203,12 +203,13 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   prune older completed nightlies from its frozen snapshot; drafts and releases completed during
   publication are never pruned. Failed acquisition, metadata validation, generation or pushing
   prunes nothing. A skipped publisher (no Sparkle key) prunes nothing either.
-- **CI uses GitHub's standard runners; Release's Mac path and TestFlight run on the release Mac.** CI uses
-  `ubuntu-24.04` and `macos-26`; these are free for the public Shepherd repo and each job gets a
-  fresh VM. Release's `plan` job (for a push to `nightly`), `build` job, `release` job ("publish selected package"),
+- **CI's Swift lanes, Release's Mac path and TestFlight run on the release Mac.** CI's Swift lanes run on the
+  `shepherd-release` runner too, one job at a time, and only for Shepherd's own runs ([testing](testing.md#where-ci-runs));
+  a release waits behind a running CI lane (cancel the CI run to let it go first). CI's other jobs use `ubuntu-24.04`.
+  Release's `plan` job (for a push to `nightly`), `build` job, `release` job ("publish selected package"),
   its two appcast publishers (`publish-appcasts`, `publish-appcasts-retry`) and the iOS `testflight` job run on the
   self-hosted release Mac, with the runner label `shepherd-release`; every other job (`retire-testflight` stays on
-  `ubuntu-24.04`), and every job in `ci.yml`, stays on GitHub's runners.
+  `ubuntu-24.04`) stays on GitHub's runners.
   - **Why the jobs stay separate.** A nightly run is `plan` → `build` → `release` → `publish-appcasts`, all on the
     release Mac, so no job waits for a hosted runner and nothing travels through GitHub's artifact store. They are not
     one job because the build compiles repository code beside the signing keys and keeps `contents: read`, while
@@ -249,12 +250,16 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
     the machine's own configuration, which this repository cannot change) refuses any job unless `GITHUB_REPOSITORY` is
     `shepherd-app/shepherd`, `GITHUB_EVENT_NAME` is `push` or `workflow_dispatch`, `GITHUB_REF` is
     `refs/heads/nightly` or `refs/tags/v*`, and `GITHUB_WORKFLOW_REF` starts with
-    `shepherd-app/shepherd/.github/workflows/release.yml@`. A refused job fails before any workflow step runs.
+    `shepherd-app/shepherd/.github/workflows/release.yml@`, or the job is CI's (`ci.yml` of
+    `shepherd-app/shepherd` for a push, a manual run, or a pull request whose head repository, read from the event
+    file, is `shepherd-app/shepherd`; [testing](testing.md#where-ci-runs)). A refused job fails before any workflow
+    step runs.
     In a reusable workflow `github.*` (so these variables) describes the *calling* workflow, so `release-build.yml`'s
     job reports `release.yml`, the event and the ref of the Release run. Do not loosen the hook to fit a
     change here without the maintainer: it is the only thing between a fork and the release Mac's signing keychain.
   - **A persistent machine.** The release Mac keeps its workspace between runs. The Mac build's checkout does not `git clean`
-    there (`clean:` is true only on a hosted runner), so `build/` and `.build/pi-engine-cache` survive. The same
+    there (`clean:` is true only on a hosted runner), so `build/` and `.build/pi-engine-cache` survive. CI's lanes
+    share the workspace and keep these, `build-ios/` and the package waiting in `.build/release-packages`. The same
     holds for `plan`, `release` and the publishers, which share that workspace. Actions caches are skipped on the release Mac (they would only
     upload what already sits in the workspace); SwiftPM checkouts, the pi engine's downloads and Nightly's compiler
     results simply persist. The "Start over when shared build inputs changed" marker still discards products when the

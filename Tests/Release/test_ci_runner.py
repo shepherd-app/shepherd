@@ -1,10 +1,13 @@
 """Evaluate the native CI runner fence without GitHub or a YAML dependency."""
 import hermetic_env  # noqa: F401  (must stay first: scrubs ambient SHEPHERD_*/PI_*)
+import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
-from test_ci_workflow import ACTION, JOBS
+from test_ci_workflow import ACTION, JOBS, run_script
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOWS = ROOT / ".github/workflows"
@@ -32,10 +35,19 @@ def metadata(event="pull_request"):
         "github.ref_type": "branch",
         "github.event.pull_request.number": 236,
         "github.event.pull_request.head.repo.full_name": "owner/Shepherd",
+        "runner.environment": "github-hosted",
     }
 
 
 HOSTED_LABEL = r"^(ubuntu-24\.04|macos-26|xcode-27)$"
+# CI's Swift lanes: the owner's Mac mini (its release runner, labelled only `shepherd-release`) for Shepherd's own
+# runs, GitHub's xcode-27 for a fork's pull request or while the repository variable SHEPHERD_CI_RUNNER is `hosted`.
+CI_FENCE = ("vars.SHEPHERD_CI_RUNNER != 'hosted' && github.repository == 'shepherd-app/shepherd' && "
+            "(github.event_name != 'pull_request' || "
+            "github.event.pull_request.head.repo.full_name == 'shepherd-app/shepherd')")
+CI_RUNS_ON = "${{ " + CI_FENCE + " && 'shepherd-release' || 'xcode-27' }}"
+CI_DEVELOPER_DIR = ("${{ " + CI_FENCE + " && '/Applications/Xcode-27.1.0.app/Contents/Developer' "
+                    "|| '/Applications/Xcode_27.2.app/Contents/Developer' }}")
 # The release Mac: one self-hosted runner labelled only `shepherd-release`. Release's Mac path may run there
 # from plan to appcasts, unless the repository variable SHEPHERD_RELEASE_RUNNER is `hosted`. The macOS jobs
 # fall back to macos-26; the plan and publish jobs, which need no macOS, to ubuntu-24.04.
@@ -70,18 +82,20 @@ def label_of(job):
 
 
 class CIRunnerTests(unittest.TestCase):
-    def test_ci_and_every_job_but_the_release_macs_run_on_github_hosted_runners(self):
+    def test_ci_runs_its_swift_lanes_on_the_mini_and_every_other_job_on_github_hosted_runners(self):
         job = JOBS["tests"]
-        self.assertIn("    runs-on: xcode-27\n", job)
-        self.assertIn("DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer", job)
+        self.assertEqual(label_of(job), CI_RUNS_ON)
+        self.assertIn(f"      DEVELOPER_DIR: {CI_DEVELOPER_DIR}\n", job)
         self.assertIn("timeout-minutes: 90", job)
         for name, job in JOBS.items():
             if name != "tests":
                 self.assertIn("runs-on: ubuntu-24.04", job)
+        # The label appears in that one expression; the mini is otherwise named only by what it is.
+        self.assertEqual(code(CI).count("shepherd-release"), 1)
+        self.assertNotIn("shepherd-release", ACTION)
         for text in (CI, ACTION):
-            self.assertNotIn("runner.environment", text)
-            self.assertNotIn("shepherd-release", text)
-            self.assertNotRegex(text, r"(?i)self-?hosted")
+            remainder = re.sub(r"runner\.environment == '(?:github-hosted|self-hosted)'", "", code(text))
+            self.assertNotRegex(remainder, r"(?i)self-?hosted")
             labels = re.findall(r"(?m)^\s+runs-on: (\S+)$", text)
             self.assertTrue(labels or text is ACTION)
             for label in labels:
@@ -101,6 +115,25 @@ class CIRunnerTests(unittest.TestCase):
             remainder = re.sub(r"runner\.environment == '(?:github-hosted|self-hosted)'|SELFHOSTED_(?:HOSTNAME|LOG_MASK)",
                                "", code(text))
             self.assertNotRegex(remainder, r"(?i)self-?hosted")
+            self.assertNotIn("SHEPHERD_CI_RUNNER", text)
+
+    def test_only_shepherds_own_runs_reach_the_mini_and_the_variable_sends_everything_back(self):
+        events = [("push", None), ("workflow_dispatch", None),
+                  ("pull_request", "shepherd-app/shepherd"), ("pull_request", "fork/shepherd"),
+                  ("pull_request", None), ("pull_request", "Shepherd-App/Shepherd-fork")]
+        for variable in (None, "", "hosted", "HOSTED", "self-hosted"):
+            for repository in ("shepherd-app/shepherd", "fork/shepherd"):
+                for event, head in events:
+                    with self.subTest(variable=variable, repository=repository, event=event, head=head):
+                        data = {"vars.SHEPHERD_CI_RUNNER": variable, "github.repository": repository,
+                                "github.event_name": event, "github.event.pull_request.head.repo.full_name": head}
+                        mini = (variable or "").casefold() != "hosted" and repository == "shepherd-app/shepherd" and (
+                            event != "pull_request" or head == "shepherd-app/shepherd")
+                        label = select(CI_RUNS_ON.removeprefix("${{").removesuffix("}}"), data)
+                        xcode = select(CI_DEVELOPER_DIR.removeprefix("${{").removesuffix("}}"), data)
+                        self.assertEqual(label, "shepherd-release" if mini else "xcode-27")
+                        self.assertEqual(xcode, ("/applications/xcode-27.1.0.app/contents/developer" if mini
+                                                 else "/applications/xcode_27.2.app/contents/developer"))
 
     def test_the_release_macs_jobs_never_run_for_a_pull_request(self):
         # A fork's pull request must never reach the persistent machine: neither workflow listens for one,
@@ -137,6 +170,11 @@ class CIRunnerTests(unittest.TestCase):
         data = metadata()
         data.update({"steps.cache.outputs.cache-hit": "false", "github.ref": "refs/heads/nightly"})
         self.assertFalse(select(expression, data), "a PR must never write the base branch scope")
+        # The mini keeps .build in its workspace and never uploads it.
+        for event in ("push", "workflow_dispatch", "pull_request"):
+            data = metadata(event=event)
+            data.update({"steps.cache.outputs.cache-hit": "false", "runner.environment": "self-hosted"})
+            self.assertFalse(select(expression, data))
         # Fork PRs are safe to save only because GitHub isolates their merge-ref cache.
         data = metadata()
         data.update({"steps.cache.outputs.cache-hit": "false",
@@ -153,6 +191,59 @@ class CIRunnerTests(unittest.TestCase):
         data = metadata()
         data.update({"steps.cache.outputs.cache-hit": "false", "inputs.save-cache": "false"})
         self.assertFalse(select(fence, data))
+
+
+class SharedWorkspaceTests(unittest.TestCase):
+    """CI's lanes and Release share the mini's runner and its workspace. A release can be waiting behind a lane, with
+    its package in the workspace for the publish job that runs next."""
+
+    RELEASE_FILES = ("build/Build/Products/app", "build-ios/Build/app", ".build/release-packages/41-1/Shepherd.dmg",
+                     ".build/appcast-archives/nightly.zip")
+
+    def test_a_ci_lane_leaves_a_waiting_release_its_files_and_removes_its_own(self):
+        prepare = run_script(JOBS["tests"].split("- name: Prepare the persistent workspace", 1)[1])
+        start_over = run_script(ACTION.split("- name: Start over when the toolchain changed", 1)[1])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            work, tools, temp = root / "work", root / "bin", root / "temp"
+            for folder in (work, tools, temp):
+                folder.mkdir()
+            # Low on space while CI's own products are there, so the guard discards them and then passes.
+            (tools / "df").write_text("#!/bin/sh\nif [ -e .build/out ]; then kb=1048576; else kb=104857600; fi\n"
+                                      "printf 'Filesystem 1024-blocks Used Available Capacity Mounted\\n"
+                                      "/dev/disk7s1 1 1 %s 1%% /Volumes/Storage\\n' \"$kb\"\n")
+            (tools / "df").chmod(0o755)
+            env = {**os.environ, "PATH": f"{tools}:/usr/bin:/bin", "RUNNER_TEMP": str(temp),
+                   "GITHUB_ENV": str(temp / "env"), "CLEAN": "true", "VERSION": "toolchain"}
+            git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            subprocess.run(git + ["init", "-q"], cwd=work, check=True)
+            (work / "Package.swift").write_text("tracked\n")
+            subprocess.run(git + ["add", "."], cwd=work, check=True)
+            subprocess.run(git + ["commit", "-qm", "fixture"], cwd=work, check=True)
+
+            def write(*paths):
+                for path in paths:
+                    (work / path).parent.mkdir(parents=True, exist_ok=True)
+                    (work / path).write_text("x")
+
+            write(*self.RELEASE_FILES, "stray.txt", "casts/appcast.xml", ".build/out/Products/test",
+                  ".build/checkouts/dependency/Package.swift")
+            result = subprocess.run(["bash", "-e", "-c", prepare], cwd=work, env=env, capture_output=True, text=True,
+                                    timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("discarding CI's .build", result.stdout)
+            for path in self.RELEASE_FILES + ("Package.swift",):
+                self.assertTrue((work / path).exists(), path)
+            for path in ("stray.txt", "casts", ".build/out", ".build/checkouts"):
+                self.assertFalse((work / path).exists(), path)
+
+            write(".build/out/Products/test")
+            result = subprocess.run(["bash", "-e", "-c", start_over], cwd=work, env=env, capture_output=True,
+                                    text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for path in self.RELEASE_FILES:
+                self.assertTrue((work / path).exists(), path)
+            self.assertFalse((work / ".build/out").exists())
 
 
 if __name__ == "__main__":

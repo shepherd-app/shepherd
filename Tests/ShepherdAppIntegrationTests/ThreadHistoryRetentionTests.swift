@@ -141,8 +141,9 @@ struct ThreadHistoryRetentionTests {
     }
 
     /// The same thread when its rows are heavy: the eager tail is bound by what its rows cost and holds fewer than `eagerRows` at rest
-    /// (`NativeThreadStore.eagerTailRows`), and its start follows the rule turn by turn (`ThreadEagerTail`). The stack starts again after
-    /// the rows the thread adds all the same, and not before: what the tail's size is, or that it is not the eager rows, is not what counts.
+    /// (`NativeThreadStore.eagerTailRows`), and its start follows the rule turn by turn (`ThreadEagerTail`). Each turn here lands whole, a
+    /// reply taller than the tail covers, so one of the first starts the stack again (`ThreadHistoryBuilt`), before the rows the thread
+    /// adds would. How rows add up when the tail moves, and when no turn leaps, is in `ThreadHistoryCacheTests`.
     @Test func aHeavyThreadThatGrowsTurnByTurnStartsItsHistoryStackAgainToo() async throws {
         let cycles = ThreadEagerTailTests.cycles
         let first = 40
@@ -169,9 +170,8 @@ struct ThreadHistoryRetentionTests {
         let added = 2 * (turns - first)
         #expect(thread.store.rows.count == 2 * turns)
         #expect(ThreadHistoryBuilt.drawn(in: thread.store) > stack, "\(added) rows did not start the stack again")
-        // The tail's own moves are no turn's: the rows it gave the history while the thread opened and settled do not add up to the stack's
-        // start before the thread has added its own.
-        #expect(added >= ThreadHistoryBuilt.rows - 2, "the stack started again after \(added) rows")
+        #expect(added < ThreadHistoryBuilt.rows - 2,
+                "replies taller than the tail covers, landing whole, start the stack again before the rows add up: it did after \(added) rows")
     }
 
     /// A reader who has scrolled up through the history keeps the rows they passed: the stack does not start again under them while
