@@ -257,8 +257,8 @@ public final class LogicalProjectsModel {
     /// A person's decision on the Project's proposal to add a Space: the owner links it (or consumes it as denied) against the
     /// proposal's own revision. "Not now" is a denial: the owner consumes it, nothing remains actionable.
     /// Running work (the coordinator's turn) moves the Project's revision often, so a stale refusal (which re-read the owner) is
-    /// tried once more against the new one, as for Pause. The proposal's own revision still fences it: a decision on a proposal
-    /// that changed or was consumed is refused again, never applied twice.
+    /// tried once more against the new one, as for Pause. The proposal's own revision still fences it: a proposal that changed is
+    /// refused again, and one already decided is never decided twice.
     public func decideSpace(_ ref: LogicalProjectRef, proposal: ProjectSpaceProposal, accept: Bool) async -> Bool {
         let request = ProjectRuntimeRequest.decideSpace(proposalID: proposal.id, expectedProposalRevision: proposal.revision, accept: accept)
         if await run(ref, request) { return true }
