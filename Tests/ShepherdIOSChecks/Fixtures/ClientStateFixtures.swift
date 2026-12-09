@@ -515,7 +515,7 @@ enum ClientStateChecks {
             let gate = ClientStateGate<AgentID>()
             var received: (NewThreadCreation, [NativeImage])?
             let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
-                                       context: original, create: { _, request, images in
+                                       context: original, create: { _, request, images, _ in
                 received = (request, images)
                 return try await gate.wait()
             })
@@ -561,7 +561,7 @@ enum ClientStateChecks {
         let nav = MobileNavigator()
         nav.present(route)
         let model = NewThreadModel(hosts: app.hosts, threads: app.threads, navigator: nav, preferredHost: original.host,
-                                   context: original, create: { _, _, _ in
+                                   context: original, create: { _, _, _, _ in
             throw RemoteHostClientError.rejected(code: "too_large", message: "Image exceeds the frame limit.")
         })
         model.begin()

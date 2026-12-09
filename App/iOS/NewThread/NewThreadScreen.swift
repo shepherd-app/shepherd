@@ -53,6 +53,11 @@ struct NewThreadScreen: View {
         }
         .onAppear {
             guard model == nil else { return }
+            if let reclaimed = NewThreadModel.reclaimed {
+                NewThreadModel.reclaimed = nil
+                model = reclaimed
+                return
+            }
             let model = NewThreadModel(hosts: hosts, threads: threads, navigator: navigator, preferredHost: preferredHost,
                                        context: navigator.selectedThread)
             self.model = model

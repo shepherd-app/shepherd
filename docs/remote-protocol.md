@@ -204,7 +204,10 @@
   - `listDir`, `listModels`, `addSpace`, and `createAgent` with `creationOptions` (and the
     opening prompt's images behind `agent.create.images.v1`; an empty `spaceID` behind
     `agent.create.noSpace.v1` starts a thread with no space, in a folder of its own, and asks for
-    the host's defaults)
+    the host's defaults; the new thread's `agentID` behind `agent.create.id.v1`: the host adds the
+    thread under that id, and pushes it, before its checkout and pi, so the client shows and
+    selects it from the push rather than the answer; an id that names a thread already is refused
+    `invalid`, and a client never sends one to a host without the capability)
   - `creationBranches(spaceID:)`, behind `agent.creation.branches.v1`: a space's branches for a
     new worktree's base before any agent exists, answered `agentResult(.changesBranches)`
   - chunked uploads (32 MiB per file)

@@ -30,6 +30,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let createAgentImages = Capability("agent.create.images.v1")
     public static let createAgentNoSpace = Capability("agent.create.noSpace.v1")
     public static let createAgentServiceTier = Capability("agent.create.serviceTier.v1")
+    public static let createAgentID = Capability("agent.create.id.v1")
     public static let creationBranches = Capability("agent.creation.branches.v1")
     public static let creationOptions = Capability("agent.creation.options.v1")
     public static let designAgent = Capability("design.agent.v1")

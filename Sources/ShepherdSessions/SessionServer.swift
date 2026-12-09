@@ -4632,8 +4632,13 @@ public final class SessionServer: @unchecked Sendable {
                     self.send(reply, to: client)
                 }
             }
-        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier):
+        case .createAgent(let id, let spaceID, let cwd, let model, let thinking, let initialPrompt, let worktreeBranch, let worktreeBase, let worktreeFetchFirst, let initialImages, let serviceTier, let chosenID):
             let images = initialImages ?? []
+            // A client's chosen id names a new thread only (`createAgentIDCapability`).
+            if let chosenID, store.state.agents.contains(where: { $0.id == chosenID }) {
+                send(.error(id: id, code: "invalid", message: "A thread with that id already exists."), to: client)
+                return
+            }
             // Refused before anything is made: pi would refuse them once the agent exists.
             guard images.isEmpty || initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
                   NativeImage.fitOneSend(images) else {
@@ -4658,7 +4663,9 @@ public final class SessionServer: @unchecked Sendable {
                     send(.error(id: id, code: "invalid", message: "A thread with no space has no repository for a worktree."), to: client)
                     return
                 }
-                (request.standalone, request.agentID, request.cwd) = (true, AgentID(), nil)
+                (request.standalone, request.agentID, request.cwd) = (true, chosenID ?? AgentID(), nil)
+            } else {
+                request.agentID = chosenID
             }
             remoteCreateAgent(id: id, request: request, client: client)
         }
