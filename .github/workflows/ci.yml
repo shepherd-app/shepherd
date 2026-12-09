@@ -298,12 +298,14 @@ jobs:
           path: ${{ runner.temp }}/flaky-history
           key: flaky-${{ matrix.lane }}-${{ github.run_id }}
       # A test process that crashed (reported as `<Module> (crashed)`) leaves its report here. Moved, so the
-      # mini's reports folder does not fill up.
+      # mini's reports folder does not fill up. Only the tests' own processes: on the mini this is the owner's reports
+      # folder, and the artifact is public.
       - name: Collect crash reports
         if: ${{ always() }}
         run: |
           mkdir -p "$RUNNER_TEMP/crash-reports"
           find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -newer "$RUNNER_TEMP/swift-tests.txt" \
+            \( -name 'swiftpm-testing-helper*' -o -name 'xctest*' -o -name 'Shepherd*Tests*' -o -name 'shepherd-cli*' \) \
             -exec mv {} "$RUNNER_TEMP/crash-reports/" \; 2>/dev/null || true
       - name: Collect completion evidence
         if: ${{ failure() }}
