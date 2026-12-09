@@ -276,7 +276,8 @@
           "appRelay.v1",
           "apps.v2",
           "fleet.move.view.v1",
-          "terminal.flow.v1"
+          "terminal.flow.v1",
+          "loops.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -322,7 +323,8 @@
           "appRelay.v1",
           "apps.v2",
           "fleet.move.view.v1",
-          "terminal.flow.v1"
+          "terminal.flow.v1",
+          "loops.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -368,7 +370,8 @@
           "appRelay.v1",
           "apps.v2",
           "fleet.move.view.v1",
-          "terminal.flow.v1"
+          "terminal.flow.v1",
+          "loops.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -414,7 +417,8 @@
           "appRelay.v1",
           "apps.v2",
           "fleet.move.view.v1",
-          "terminal.flow.v1"
+          "terminal.flow.v1",
+          "loops.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 1,
@@ -460,7 +464,8 @@
           "appRelay.v1",
           "apps.v2",
           "fleet.move.view.v1",
-          "terminal.flow.v1"
+          "terminal.flow.v1",
+          "loops.v1"
         ],
         "request.clientName": "acme-phone",
         "request.id": 2,
@@ -655,6 +660,7 @@
         "reply.settings.goalsEnabled": false,
         "reply.settings.hiddenSlashCommands": [],
         "reply.settings.installedExtensions": [],
+        "reply.settings.loopsEnabled": true,
         "reply.settings.mcpProjectConfig": false,
         "reply.settings.mergeMethod": "squash",
         "reply.settings.mergePRAutomatically": false,
@@ -741,6 +747,7 @@
         "reply.settings.goalsEnabled": false,
         "reply.settings.hiddenSlashCommands": [],
         "reply.settings.installedExtensions": [],
+        "reply.settings.loopsEnabled": true,
         "reply.settings.mcpProjectConfig": false,
         "reply.settings.mergeMethod": "squash",
         "reply.settings.mergePRAutomatically": false,
@@ -827,6 +834,7 @@
         "reply.settings.goalsEnabled": false,
         "reply.settings.hiddenSlashCommands": [],
         "reply.settings.installedExtensions": [],
+        "reply.settings.loopsEnabled": true,
         "reply.settings.mcpProjectConfig": false,
         "reply.settings.mergeMethod": "squash",
         "reply.settings.mergePRAutomatically": false,
@@ -911,6 +919,7 @@
         "reply.settings.goalsEnabled": false,
         "reply.settings.hiddenSlashCommands": [],
         "reply.settings.installedExtensions": [],
+        "reply.settings.loopsEnabled": true,
         "reply.settings.mcpProjectConfig": false,
         "reply.settings.mergeMethod": "squash",
         "reply.settings.mergePRAutomatically": false,
@@ -2255,6 +2264,7 @@
         "reply.settings.goalsEnabled": false,
         "reply.settings.hiddenSlashCommands": [],
         "reply.settings.installedExtensions": [],
+        "reply.settings.loopsEnabled": true,
         "reply.settings.mcpProjectConfig": false,
         "reply.settings.mergeMethod": "squash",
         "reply.settings.mergePRAutomatically": false,
@@ -2419,6 +2429,7 @@
         "reply.settings.goalsEnabled": false,
         "reply.settings.hiddenSlashCommands": [],
         "reply.settings.installedExtensions": [],
+        "reply.settings.loopsEnabled": true,
         "reply.settings.mcpProjectConfig": false,
         "reply.settings.mergeMethod": "squash",
         "reply.settings.mergePRAutomatically": false,
