@@ -459,7 +459,7 @@ final class NewThreadModel {
                 starting = false
                 // It opened, then failed to start (its checkout couldn't be made) and went: the form comes back with the draft,
                 // unless the person went elsewhere.
-                if let opened, navigator.selectedThread == opened, navigator.presented == nil {
+                if let opened, navigator.selectedThread == opened || navigator.selectedThread == nil, navigator.presented == nil {
                     Self.reclaimed = self
                     NewThreadHooks.open(host: hostID, navigator: navigator)
                 }
