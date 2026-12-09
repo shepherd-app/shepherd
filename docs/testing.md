@@ -231,21 +231,58 @@ early with status 0 also passes. `ModelSettingsPopoverTests` is the worked examp
 
 Pull requests into `nightly` and `master`, pushes to `master`, the daily schedule and manual dispatch
 run CI. GitHub schedules only the default branch's workflow, so the daily run tests `nightly`, the default
-branch; `master` stays the release branch. CI and Release run on GitHub's standard runners (`ubuntu-24.04`, `macos-26`, and `xcode-27` for CI's
-Swift lanes, on Xcode 27.2), with a
-fresh VM for each job. The only exceptions are Release's Mac build, appcast publishing and TestFlight jobs, which run
-on the release Mac, a persistent self-hosted Mac (label `shepherd-release`), unless the repository variable
-`SHEPHERD_RELEASE_RUNNER` is `hosted`; CI never uses it, and `Tests/Release/test_ci_runner.py` enforces that
-(see [releases](releases.md)).
+branch; `master` stays the release branch. CI's Swift lanes run on the owner's Mac mini (below); every other CI job
+runs on GitHub's `ubuntu-24.04`. Release's Mac build, appcast publishing and TestFlight jobs run on the release Mac
+(label `shepherd-release`, see [releases](releases.md)). CI never uses the release Mac's runner or its macOS user,
+and `Tests/Release/test_ci_runner.py` enforces both labels.
+
+### Where CI runs
+
+The Swift lanes (`swift tests (<lane>)`) run on a self-hosted runner labelled `shepherd-ci` on the owner's Mac mini,
+the same machine as the release Mac. GitHub's hosted Macs can't run Vision OCR, so those tests skip there. They
+start with Reduce Motion on, run slower, and are sometimes slow to arrive. On the mini the OCR probe passes, so the
+OCR tests run.
+
+- **Only Shepherd's own runs.** The repository is public, and a runner on the owner's Mac must never run a fork's
+  code. `ci.yml` sends a lane to `shepherd-ci` only for a push, the schedule, a manual run, or a pull request whose
+  head branch is in `shepherd-app/shepherd`. Pushing such a branch takes write access. A fork's pull request runs
+  its lanes on GitHub's `xcode-27`. A fork can edit `ci.yml`, so that fence only routes honest runs. The guard is the
+  runner's job-started hook, a root-owned copy of `scripts/ci_runner_hook.sh` on the mini that the repository and the
+  CI user can't change. It refuses, before any step runs, every job except `ci.yml` of `shepherd-app/shepherd` for
+  those events, and reads a pull request's head repository from the event file GitHub sent. The release Mac's own
+  hook refuses `ci.yml`, and this one refuses `release.yml`, so neither runner takes the other's jobs.
+- **Away from the signing keys.** The CI runner runs as its own standard macOS user (`shepherd-ci`), not as the
+  release runner's user. That user has no signing identities, no access to the release runner's keychains or
+  workspace, and no Shepherd install of the owner's. Its work directory is `/Volumes/Storage/shepherd-ci`, apart
+  from `shepherd-runner`. The runner is a launch agent in that user's own login session. The tests open windows and
+  read them back, which needs a window server, so they run there and never on the owner's screen.
+- **One machine, lanes in turn.** The runner takes one job at a time, so a full run's four lanes queue and run one
+  after another. Each keeps its own check name, per-module runs, retry, flaky record and artifacts. They share the
+  workspace's `.build`, so only the first lane of a run compiles much. The mini uses no Actions build cache. The
+  90-minute limit is per lane and doesn't count time spent waiting for the runner.
+- **Leaves the Mac as it found it.** The checkout keeps `.build` and removes every other file an earlier job left.
+  The job runs with `TMPDIR` inside the runner's temp folder, which the runner empties after each job, and the
+  runner stops any process the job started. Under 20 GB free, the job discards `.build`, and fails if that is not
+  enough. Crash reports are moved into the job's artifact. The iOS checks' `/tmp` build is removed. Reduce Motion
+  is turned off only if it was on, and turned back on at the end.
+- **Fallback.** The repository variable `SHEPHERD_CI_RUNNER=hosted` sends every lane back to GitHub's `xcode-27`
+  (`gh variable set SHEPHERD_CI_RUNNER --body hosted`). Delete it to return
+  (`gh variable delete SHEPHERD_CI_RUNNER`). A lane already queued for `shepherd-ci` keeps waiting (up to 24
+  hours), so re-run the run after changing the variable. Use it when the mini is offline, for example after a
+  reboot until the `shepherd-ci` user logs in again: the runner needs that user's login session, and macOS logs
+  in only the release runner's user automatically.
+- **Toolchain.** The mini builds with `/Applications/Xcode-27.1.0.app` (Swift 6.4), GitHub's image with Xcode 27.2.
+  Swift 6.3 overflows a test thread's stack. The runner's `PATH` puts the system's Nix Python first, because macOS's
+  `/usr/bin/python3` is 3.9.
 
 `scripts/ci_plan.py` picks the tier from the event and the changed paths:
 
-- **fast** for a pull request into `nightly`: one hosted macOS lane runs the unit targets and the
+- **fast** for a pull request into `nightly`: one macOS lane runs the unit targets and the
   deterministic iOS checks (`run.sh --fast`: every check but the pairing handshake, against loopback
   hosts; not rendered UI), and Ubuntu runs the Python tests and the fast Node tests. A change that no Swift build
   reads (docs, templates, the Xcode project) runs no Swift.
 - **full** for everything else, and for a `nightly` pull request labelled `full-ci`: the fast tier plus every
-  Swift integration suite and preview on four hosted lanes, each on its own macOS runner, and the Node tests that
+  Swift integration suite and preview on four lanes, and the Node tests that
   launch a real pi. The pixel-scanning suites in `ci_plan.DEEP` run here, and alone on the manual UI
   diagnostics dispatch. Previews render light and dark at text scale 1.
 - **daily** for the scheduled run: the full tier, with the previews' larger-text pass (text scale 1.3) as well.

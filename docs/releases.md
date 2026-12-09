@@ -202,12 +202,13 @@ Releasing Shepherd means tagging `nightly`'s tested tip and pushing the tag.
   prune older completed nightlies from its frozen snapshot; drafts and releases completed during
   publication are never pruned. Failed acquisition, metadata validation, generation or pushing
   prunes nothing. A skipped publisher (no Sparkle key) prunes nothing either.
-- **CI uses GitHub's standard runners; Release's Mac path and TestFlight run on the release Mac.** CI uses
-  `ubuntu-24.04` and `macos-26`; these are free for the public Shepherd repo and each job gets a
-  fresh VM. Release's `plan` job (for a push to `nightly`), `build` job, `release` job ("publish selected package"),
+- **CI's Swift lanes run on the CI runner; Release's Mac path and TestFlight run on the release Mac.** CI's Swift
+  lanes run on the `shepherd-ci` runner, a second runner on the same Mac under its own macOS user with no signing
+  keys, and only for Shepherd's own runs ([testing](testing.md#where-ci-runs)). CI's other jobs use `ubuntu-24.04`.
+  CI never reaches the release Mac's runner, user, keychains or workspace. Release's `plan` job (for a push to `nightly`), `build` job, `release` job ("publish selected package"),
   its two appcast publishers (`publish-appcasts`, `publish-appcasts-retry`) and the iOS `testflight` job run on the
   self-hosted release Mac, with the runner label `shepherd-release`; every other job (`retire-testflight` stays on
-  `ubuntu-24.04`), and every job in `ci.yml`, stays on GitHub's runners.
+  `ubuntu-24.04`) stays on GitHub's runners.
   - **Why the jobs stay separate.** A nightly run is `plan` → `build` → `release` → `publish-appcasts`, all on the
     release Mac, so no job waits for a hosted runner and nothing travels through GitHub's artifact store. They are not
     one job because the build compiles repository code beside the signing keys and keeps `contents: read`, while
