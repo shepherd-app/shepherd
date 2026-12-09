@@ -8,7 +8,8 @@ name: CI
 # the larger-text pass (text scale 1.3). The pin-canary tier (pi's own upstream behaviour) runs only
 # when the engine pin or its patches change, or on request.
 # Diagnostics report `UI diagnostics`, never `CI`. The Swift lanes run on the owner's Mac mini, one after another
-# (label `shepherd-ci`, docs/testing.md#where-ci-runs); a fork's pull request runs them on GitHub's xcode-27.
+# (the release runner, label `shepherd-release`, docs/testing.md#where-ci-runs); a fork's pull request runs them on
+# GitHub's xcode-27.
 # Other checks run on Ubuntu.
 #
 # There are no path filters here: a filtered-out workflow never reports the `CI` check, so the
@@ -159,12 +160,13 @@ jobs:
       max-parallel: 4
       matrix:
         lane: ${{ fromJSON(needs.plan.outputs.lanes) }}
-    # The owner's Mac mini (`shepherd-ci`) runs one job at a time, so its lanes take turns, each building on the last
-    # one's .build. Only Shepherd's own pushes, manual runs and same-repository pull requests go there; a
-    # fork's pull request, and every run while the repository variable SHEPHERD_CI_RUNNER is `hosted`, use GitHub's
-    # xcode-27, a fresh VM per lane. This fence keeps honest runs in place; what refuses a fork that edits it is the
-    # mini's own job-started hook (scripts/ci_runner_hook.sh). DEVELOPER_DIR repeats the fence.
-    runs-on: ${{ vars.SHEPHERD_CI_RUNNER != 'hosted' && github.repository == 'shepherd-app/shepherd' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'shepherd-app/shepherd') && 'shepherd-ci' || 'xcode-27' }}
+    # The owner's Mac mini (its release runner, `shepherd-release`) runs one job at a time, so its lanes take turns,
+    # each building on the last one's .build, and a release waits behind them. Only Shepherd's own pushes, manual runs
+    # and same-repository pull requests go there; a fork's pull request, and every run while the repository variable
+    # SHEPHERD_CI_RUNNER is `hosted`, use GitHub's xcode-27, a fresh VM per lane. This fence keeps honest runs in
+    # place; what refuses a fork that edits it is the runner's own job-started hook on the mini. DEVELOPER_DIR
+    # repeats the fence.
+    runs-on: ${{ vars.SHEPHERD_CI_RUNNER != 'hosted' && github.repository == 'shepherd-app/shepherd' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'shepherd-app/shepherd') && 'shepherd-release' || 'xcode-27' }}
     # The `other` lane (every suite outside the app's integration tests, previews included) runs about an
     # hour on a hosted runner even from a warm build; 60 minutes cancelled it before it reported. Waiting for
     # the mini while another lane runs does not count.
@@ -175,21 +177,24 @@ jobs:
       DEVELOPER_DIR: ${{ vars.SHEPHERD_CI_RUNNER != 'hosted' && github.repository == 'shepherd-app/shepherd' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == 'shepherd-app/shepherd') && '/Applications/Xcode-27.1.0.app/Contents/Developer' || '/Applications/Xcode_27.2.app/Contents/Developer' }}
     steps:
       # The mini keeps its workspace, and .build in it, between jobs: no git clean there (it would delete .build).
+      # Release shares that workspace and keeps its own build there.
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
           clean: ${{ runner.environment == 'github-hosted' }}
-      # Instead the mini removes everything but .build that an earlier job left, keeps 20 GB free (dropping .build,
+      # Instead the mini removes every other file an earlier job left, keeps 20 GB free (dropping CI's .build products,
       # a cache, before refusing), and points TMPDIR into the job's temp folder, which the runner empties after it.
+      # Release's kept build (build/, build-ios/) and the package and appcasts it hands to its next job
+      # (.build/release-packages, .build/appcast-archives) stay: a release may be waiting behind this job.
       - name: Prepare the persistent workspace
         if: ${{ runner.environment == 'self-hosted' }}
         run: |
-          git clean -ffdx -e /.build/
+          git clean -ffdx -e /.build/ -e /build/ -e /build-ios/
           free_gb() { df -Pk . | awk 'NR == 2 { print int($4 / 1048576) }'; }
-          if [ "$(free_gb)" -lt 20 ]; then
-            echo "::warning::under 20 GB free beside the workspace; discarding .build"
-            rm -rf .build
+          if [ "$(free_gb)" -lt 20 ] && [ -d .build ]; then
+            echo "::warning::under 20 GB free beside the workspace; discarding CI's .build"
+            find .build -mindepth 1 -maxdepth 1 ! -name release-packages ! -name appcast-archives -exec rm -rf {} +
           fi
           if [ "$(free_gb)" -lt 20 ]; then
             echo "::error::under 20 GB free beside the workspace even without .build ($(free_gb) GB)"
