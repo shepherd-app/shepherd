@@ -30,6 +30,9 @@ struct SettingsWritePathTests {
     ]
 
     private static func checkingWritePaths() async throws {
+        // The default shell is the login shell's: the golden was captured where that is zsh. Pin it (this runs in its own
+        // process) so a Mac whose shell is bash, as CI's is, still sees the write to /bin/bash change it.
+        setenv("SHELL", "/bin/zsh", 1)
         if let capture = ProcessInfo.processInfo.environment["SHEPHERD_GOLDEN_CAPTURE"] {
             var captured: [[String: Any]] = []
             try await observeWritePaths { captured.append(["step": $0, "fields": $1]) }

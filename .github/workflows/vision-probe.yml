@@ -11,9 +11,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          echo "SHELL=$SHELL HOME=$HOME"; dscl . -read /Users/$USER UserShell || true
-          defaults read com.apple.universalaccess 2>&1 | head -40 || true
-          defaults read -g AppleReduceMotion 2>&1 || true
-          system_profiler SPDisplaysDataType | grep -iE "resolution|retina|scale|UI Looks" || true
-          ls -la ~ | head -40
-          swift -e 'import AppKit; print("reduceMotion", NSWorkspace.shared.accessibilityDisplayShouldReduceMotion, "scale", NSScreen.main?.backingScaleFactor as Any, NSScreen.screens.map { $0.frame })' || true
+          defaults read com.apple.universalaccess reduceMotion || true
+          defaults write com.apple.universalaccess reduceMotion -bool false && echo WROTE || echo WRITE-FAILED
+          defaults read com.apple.universalaccess reduceMotion || true
+          swift -e 'import AppKit; print("reduceMotion", NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)' || true
+          sudo defaults write /Library/Preferences/com.apple.universalaccess reduceMotion -bool false && echo SUDOWROTE || true
+          swift -e 'import AppKit; print("reduceMotion after sudo", NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)' || true
