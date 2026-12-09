@@ -7,13 +7,18 @@ lane's artifact. One that fails again is a failure. One that was flaky in this r
 run of the same lane (two of the last five) fails the run, because a test that keeps flaking has
 stopped telling anyone anything.
 
-    ci_flaky.py retry-filter RESULTS             a --filter regex naming the tests RESULTS records as failed
+    ci_flaky.py modules LIST SELECTION          the test modules with a test ID in LIST that SELECTION matches
+    ci_flaky.py retry-filter RESULTS SELECTION   a --filter regex naming the tests RESULTS records as failed,
+                                                 and the SELECTION of each module that crashed
     ci_flaky.py settle --first RESULTS --retry RESULTS --lane NAME [--history FILE] [--record] [--out DIR]
     ci_flaky.py digest DIR                       the flaky tests of every lane's flaky-<lane>.json in DIR, as Markdown
 
-RESULTS is the path given to `swift test --xunit-output`. SwiftPM writes Swift Testing's results
-beside it as `<name>-swift-testing.xml`; both are read. Exits 1 when `settle` finds anything that
-must fail the run.
+A lane runs `swift test` once per test module (`modules`), because SwiftPM writes no results at all when
+one module's process crashes, which would hide every other module's failures. RESULTS is the folder of
+those runs: `<Module>.xml` from `--xunit-output`, Swift Testing's `<Module>-swift-testing.xml` beside it,
+and `failed-modules`, one line per module whose run exited non-zero. A module listed there with no
+failure recorded crashed: its whole selection is retried, and the crash is reported as `<Module> (crashed)`.
+Exits 1 when `settle` finds anything that must fail the run.
 """
 from __future__ import annotations
 
@@ -29,14 +34,15 @@ REPEAT_WINDOW = 5  # runs of one lane, this one included
 REPEAT_LIMIT = 2   # flaky in this many of them fails the run
 
 
-def result_files(base: Path) -> list[Path]:
-    return [path for path in (base, base.with_name(base.stem + "-swift-testing.xml")) if path.is_file()]
+def result_files(folder: Path, module: str | None = None) -> list[Path]:
+    names = ("*.xml",) if module is None else (f"{module}.xml", f"{module}-swift-testing.xml")
+    return sorted(path for name in names for path in folder.glob(name) if path.is_file())
 
 
-def read_results(base: Path) -> tuple[set[str], set[str]]:
+def read_results(folder: Path, module: str | None = None) -> tuple[set[str], set[str]]:
     """The IDs that ran, and the IDs that failed, as `swift test list` writes them: Module.Suite/name()."""
     ran, failed = set(), set()
-    for path in result_files(base):
+    for path in result_files(folder, module):
         try:
             root = ET.parse(path).getroot()
         except ET.ParseError as error:
@@ -53,18 +59,42 @@ def read_results(base: Path) -> tuple[set[str], set[str]]:
     return ran, failed
 
 
-def retry_filter(failed: set[str]) -> str:
+def modules(test_ids: list[str], selection: str) -> list[str]:
+    return sorted({test_id.split(".", 1)[0] for test_id in test_ids if re.search(selection, test_id)})
+
+
+def crashed(folder: Path) -> set[str]:
+    """The modules whose run exited non-zero without recording a failure: the process crashed or never reported."""
+    listed = folder / "failed-modules"
+    names = set(listed.read_text().split()) if listed.is_file() else set()
+    return {name for name in names if not read_results(folder, name)[1]}
+
+
+def retry_filter(failed: set[str], crashes: set[str] = frozenset(), selection: str = "") -> str:
     # Swift Testing matches the filter against the ID followed by "/<file>:<line>:<column>".
-    return "^(?:" + "|".join(re.escape(name) for name in sorted(failed)) + ")(?:/|$)"
+    parts = ["^(?:" + "|".join(re.escape(name) for name in sorted(failed)) + ")(?:/|$)"] if failed else []
+    # A selection need not start at the ID's start, so it looks ahead from there.
+    parts += [f"^(?={re.escape(module)}\\.)(?=.*?(?:{selection}))" for module in sorted(crashes)]
+    return "|".join(parts)
+
+
+def crash_name(module: str) -> str:
+    return f"{module} (crashed)"
 
 
 def settle(first: Path, retry: Path, history: list[list[str]]) -> dict:
     """What the run's failures were worth. `history` is the earlier runs' flaky lists, oldest first."""
     _, failed = read_results(first)
     ran_again, failed_again = read_results(retry)
-    # A test the retry never ran has not passed.
-    still_failing = sorted(name for name in failed if name in failed_again or name not in ran_again)
-    flaky = sorted(failed - set(still_failing))
+    crashes, crashed_again = crashed(first), crashed(retry)
+    # A test the retry never ran has not passed. A crashed module's retry ran its whole selection: anything that
+    # failed there failed, and the crash was flaky only if the retry wrote that module's results.
+    still_failing = {name for name in failed if name in failed_again or name not in ran_again} | failed_again
+    still_failing |= {crash_name(module) for module in crashes
+                      if module in crashed_again or not result_files(retry, module)}
+    still_failing |= {crash_name(module) for module in crashed_again}
+    flaky = sorted((failed | {crash_name(module) for module in crashes}) - still_failing)
+    still_failing = sorted(still_failing)
     recent = history[-(REPEAT_WINDOW - 1):]
     repeated = [name for name in flaky if 1 + sum(name in earlier for earlier in recent) >= REPEAT_LIMIT]
     return {"failed": still_failing, "flaky": flaky, "repeated": repeated}
@@ -92,7 +122,12 @@ def digest(folder: Path) -> str:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("retry-filter").add_argument("results", type=Path)
+    listing = commands.add_parser("modules")
+    listing.add_argument("tests", type=Path)
+    listing.add_argument("selection")
+    retrying = commands.add_parser("retry-filter")
+    retrying.add_argument("results", type=Path)
+    retrying.add_argument("selection")
     commands.add_parser("digest").add_argument("folder", type=Path)
     run = commands.add_parser("settle")
     run.add_argument("--first", type=Path, required=True)
@@ -106,12 +141,20 @@ def main(argv: list[str]) -> int:
     if args.command == "digest":
         print(digest(args.folder), end="")
         return 0
+    if args.command == "modules":
+        found = modules(args.tests.read_text().splitlines(), args.selection)
+        if not found:
+            print(f"no test module has a test matching {args.selection!r}", file=sys.stderr)
+            return 1
+        print("\n".join(found))
+        return 0
     if args.command == "retry-filter":
         _, failed = read_results(args.results)
-        if not failed:
+        crashes = crashed(args.results)
+        if not failed and not crashes:
             print("no failed tests recorded", file=sys.stderr)
             return 1
-        print(retry_filter(failed))
+        print(retry_filter(failed, crashes, args.selection))
         return 0
 
     earlier: list[list[str]] = []

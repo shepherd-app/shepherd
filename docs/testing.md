@@ -260,8 +260,9 @@ reports and never fails the run.
 retry)` in the job summary and in a `flaky-<lane>` artifact. A test that flaked in this run and in an earlier
 run of the same lane (two of the last five) fails the run; the scheduled run and `master` pushes keep that
 record in the Actions cache. The daily run posts the list of flaky tests to the open "Flaky tests in the daily
-run" issue. Fix a flaky test or delete it; do not tolerate it. A run that crashes leaves no record of what
-failed, so it is not retried.
+run" issue. Fix a flaky test or delete it; do not tolerate it. A lane runs `swift test` once per test module,
+because SwiftPM writes no results at all when one module's process crashes. A module that crashes is retried
+whole and reported as `<Module> (crashed)`; its crash report is in the lane's log artifact.
 
 The `other` lane and the fast tier also run `Tests/ShepherdIOSChecks/run.sh --fast`, with exact completion
 sentinels. Failed compiler outputs and the client-check log are retained in the CI artifact; failed Swift runs keep the log and the

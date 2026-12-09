@@ -223,16 +223,28 @@ jobs:
             filter=$(python3 scripts/ci_plan.py --validate "$RUNNER_TEMP/swift-tests.txt" "$SWIFT_FILTERS")
           fi
           printf 'Swift test flags: --no-parallel --skip-build %s; selection: %s\n' "$SWIFTPM_FLAGS" "$filter"
-          first="$RUNNER_TEMP/results.xml"
-          retried="$RUNNER_TEMP/retry.xml"
+          first="$RUNNER_TEMP/results"
+          retried="$RUNNER_TEMP/retry"
+          # One `swift test` per test module, each with its own results: SwiftPM writes no results at all when one
+          # module's process crashes, which would hide every other module's failures from the retry.
+          run_modules() {  # <selection> <results folder> <log>
+            local found module code=0
+            found=$(python3 scripts/ci_flaky.py modules "$RUNNER_TEMP/swift-tests.txt" "$1") || return 1
+            mkdir -p "$2"
+            for module in $found; do
+              swift test --no-parallel --skip-build $SWIFTPM_FLAGS --xunit-output "$2/$module.xml" --filter "^(?=$module\.)(?=.*?(?:$1))" 2>&1 | tee -a "$3" \
+                || { code=$?; echo "$module" >> "$2/failed-modules"; }
+            done
+            return "$code"
+          }
           status=0
-          swift test --no-parallel --skip-build $SWIFTPM_FLAGS --xunit-output "$first" --filter "$filter" 2>&1 | tee "$RUNNER_TEMP/swift-test.log" || status=$?
-          # Failed tests run once more by themselves. A run that left no record of what failed (a crash)
-          # has nothing to retry and keeps its own status.
+          run_modules "$filter" "$first" "$RUNNER_TEMP/swift-test.log" || status=$?
+          # Failed tests run once more by themselves, and a module that crashed runs its selection again. A run that
+          # left no record of what failed keeps its own status.
           if [ "$status" -ne 0 ]; then
-            retry=$(python3 scripts/ci_flaky.py retry-filter "$first") || exit "$status"
+            retry=$(python3 scripts/ci_flaky.py retry-filter "$first" "$filter") || exit "$status"
             printf 'Retrying the failed tests: %s\n' "$retry"
-            swift test --no-parallel --skip-build $SWIFTPM_FLAGS --xunit-output "$retried" --filter "$retry" 2>&1 | tee "$RUNNER_TEMP/swift-test-retry.log" || true
+            run_modules "$retry" "$retried" "$RUNNER_TEMP/swift-test-retry.log" || true
           fi
           record=()
           if [ "${RECORD_FLAKY:-}" = true ]; then record=(--record); fi
@@ -244,6 +256,13 @@ jobs:
         with:
           path: ${{ runner.temp }}/flaky-history
           key: flaky-${{ matrix.lane }}-${{ github.run_id }}
+      # A test process that crashed (reported as `<Module> (crashed)`) leaves its report here.
+      - name: Collect crash reports
+        if: ${{ always() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/crash-reports"
+          find "$HOME/Library/Logs/DiagnosticReports" -name '*.ips' -newer "$RUNNER_TEMP/swift-tests.txt" \
+            -exec cp {} "$RUNNER_TEMP/crash-reports/" \; 2>/dev/null || true
       - name: Collect completion evidence
         if: ${{ failure() }}
         run: |
@@ -274,6 +293,7 @@ jobs:
             ${{ runner.temp }}/swift-selected-tests.txt
             ${{ runner.temp }}/shepherd-completion-repro
             ${{ runner.temp }}/shepherd-completion-matrix
+            ${{ runner.temp }}/crash-reports
           retention-days: 7
           if-no-files-found: ignore
 

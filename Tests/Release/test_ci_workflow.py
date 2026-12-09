@@ -152,26 +152,34 @@ class SwiftRunTests(unittest.TestCase):
     retries, and what it reports as flaky."""
 
     SCRIPT = run_script(JOBS["tests"].split("- name: Run tests", 1)[1])
-    # `swift list` names one test; any other call is a run. A run writes the xunit file it was asked for:
-    # the first run (no `retry` marker yet) fails the tests named in FIRST_FAILS, a second one those in RETRY_FAILS.
+    # `swift list` names three tests in two modules; any other call runs one module (the step runs each by itself)
+    # and writes the xunit file it was asked for. A module's first run fails the IDs in FIRST_FAILS and crashes,
+    # writing nothing, when it is in FIRST_CRASH; a second run does the same with RETRY_FAILS and RETRY_CRASH.
     FIXTURE = r'''swift() {
-      if [ "$2" = list ]; then printf 'Module.Suite/a()\nModule.Suite/b()\n'; return 0; fi
+      if [ "$2" = list ]; then printf 'Module.Suite/a()\nModule.Suite/b()\nOther.Suite/c()\n'; return 0; fi
       while [ $# -gt 0 ]; do case "$1" in --xunit-output) xunit="$2";; --filter) filter="$2";; esac; shift; done
+      module=$(basename "${xunit%.xml}")
       echo "native run: $filter"
-      if [ ! -e "$RUNNER_TEMP/ran-once" ]; then failing="$FIRST_FAILS"; touch "$RUNNER_TEMP/ran-once"; else failing="$RETRY_FAILS"; fi
-      if [ -n "$failing" ]; then
-        printf '<testsuites><testsuite><testcase classname="Module.Suite" name="%s"><failure message="x"/></testcase></testsuite></testsuites>' "$failing" > "${xunit%.xml}-swift-testing.xml"
-        return "$STATUS"
-      fi
-      printf '<testsuites><testsuite><testcase classname="Module.Suite" name="a()"/></testsuite></testsuites>' > "${xunit%.xml}-swift-testing.xml"
-      return 0
+      if [ ! -e "$RUNNER_TEMP/ran-$module" ]; then fails="$FIRST_FAILS"; crash="$FIRST_CRASH"; touch "$RUNNER_TEMP/ran-$module"
+      else fails="$RETRY_FAILS"; crash="$RETRY_CRASH"; fi
+      case " $crash " in *" $module "*) return 139;; esac
+      cases="" code=0
+      for id in "Module.Suite/a()" "Module.Suite/b()" "Other.Suite/c()"; do
+        [ "${id%%.*}" = "$module" ] || continue
+        name="${id#*/}" failure=""
+        case " $fails " in *" $id "*) failure='<failure message="x"/>'; code="$STATUS";; esac
+        cases="$cases<testcase classname=\"${id%%/*}\" name=\"$name\">$failure</testcase>"
+      done
+      printf '<testsuites><testsuite>%s</testsuite></testsuites>' "$cases" > "${xunit%.xml}-swift-testing.xml"
+      return "$code"
     }
     '''
 
     def run_step(self, **env):
         with tempfile.TemporaryDirectory() as directory:
             base = {**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]',
-                    "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "", "RETRY_FAILS": ""}
+                    "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "", "RETRY_FAILS": "",
+                    "FIRST_CRASH": "", "RETRY_CRASH": ""}
             result = subprocess.run(["bash", "-e", "-c", self.FIXTURE + self.SCRIPT], cwd=ROOT, env={**base, **env},
                                     capture_output=True, text=True, timeout=20)
             files = {path.name: path.read_text() for path in Path(directory).rglob("*") if path.is_file()}
@@ -180,37 +188,46 @@ class SwiftRunTests(unittest.TestCase):
     def test_a_clean_run_passes_and_keeps_the_inventory_and_log(self):
         result, files = self.run_step()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("Native test IDs listed (before filtering): 2", result.stdout)
+        self.assertIn("Native test IDs listed (before filtering): 3", result.stdout)
         self.assertEqual(files["swift-selected-tests.txt"], "Module.Suite/a()\nModule.Suite/b()\n")
         self.assertEqual(files["swift-test.log"].count("native run"), 1)
 
     def test_a_failure_that_passes_on_its_own_retry_passes_the_run_and_is_reported_flaky(self):
-        result, files = self.run_step(FIRST_FAILS="a()")
+        result, files = self.run_step(FIRST_FAILS="Module.Suite/a()")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("Retrying the failed tests", result.stdout)
         self.assertIn("FLAKY (passed on retry): `Module.Suite/a()`", result.stdout)
         self.assertIn("Module.Suite/a()", files["flaky-selected.json"])
         # The retry runs only the failed test.
-        self.assertIn(r"native run: ^(?:Module\.Suite/a\(\))(?:/|$)", files["swift-test-retry.log"])
+        self.assertIn(r"native run: ^(?=Module\.)(?=.*?(?:^(?:Module\.Suite/a\(\))(?:/|$)))", files["swift-test-retry.log"])
 
     def test_a_failure_that_fails_again_fails_the_run(self):
-        result, _ = self.run_step(FIRST_FAILS="a()", RETRY_FAILS="a()")
+        result, _ = self.run_step(FIRST_FAILS="Module.Suite/a()", RETRY_FAILS="Module.Suite/a()")
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("FAILED (again on retry)", result.stdout)
 
-    def test_a_run_that_left_no_record_of_what_failed_keeps_its_own_exit_status(self):
-        # A crash writes no results: there is nothing to retry, and the status is the process's.
-        for status in (1, 23, 134):
-            with self.subTest(status=status):
-                fixture = self.FIXTURE.replace('if [ -n "$failing" ]; then', 'return "$STATUS"; if [ -n "$failing" ]; then')
-                with tempfile.TemporaryDirectory() as directory:
-                    result = subprocess.run(["bash", "-e", "-c", fixture + self.SCRIPT], cwd=ROOT,
-                                            env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "",
-                                                 "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected",
-                                                 "STATUS": str(status), "FIRST_FAILS": "", "RETRY_FAILS": ""},
-                                        capture_output=True, text=True, timeout=20)
-                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
-                    self.assertFalse((Path(directory) / "swift-test-retry.log").exists())
+    def test_a_module_that_crashes_hides_no_other_modules_failures_and_is_run_again(self):
+        # SwiftPM writes no results when one module's process crashes; each module runs and reports by itself.
+        result, files = self.run_step(SWIFT_FILTERS='["^(?:Module|Other)\\\\."]', FIRST_CRASH="Other",
+                                      FIRST_FAILS="Module.Suite/a()")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("FLAKY (passed on retry): `Module.Suite/a()`", result.stdout)
+        self.assertIn("FLAKY (passed on retry): `Other (crashed)`", result.stdout)
+        retried = [line for line in files["swift-test-retry.log"].splitlines() if line.startswith("native run")]
+        # The crashed module's whole selection again, and only the failed test of the other.
+        retry = r"^(?:Module\.Suite/a\(\))(?:/|$)|^(?=Other\.)(?=.*?(?:(?:^(?:Module|Other)\.)))"
+        self.assertEqual(retried, [rf"native run: ^(?=Module\.)(?=.*?(?:{retry}))", rf"native run: ^(?=Other\.)(?=.*?(?:{retry}))"])
+
+    def test_a_module_that_crashes_again_fails_the_run(self):
+        result, _ = self.run_step(SWIFT_FILTERS='["^(?:Module|Other)\\\\."]', FIRST_CRASH="Other", RETRY_CRASH="Other")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAILED (again on retry): `Other (crashed)`", result.stdout)
+
+    def test_a_failure_in_a_crashed_modules_rerun_fails_the_run(self):
+        result, _ = self.run_step(SWIFT_FILTERS='["^(?:Module|Other)\\\\."]', FIRST_CRASH="Other", RETRY_FAILS="Other.Suite/c()")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("FAILED (again on retry): `Other.Suite/c()`", result.stdout)
+        self.assertIn("FLAKY (passed on retry): `Other (crashed)`", result.stdout)
 
     def test_a_flake_the_lanes_record_already_holds_fails_the_run_and_only_a_scheduled_run_adds_to_it(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -218,7 +235,7 @@ class SwiftRunTests(unittest.TestCase):
             history.mkdir()
             (history / "selected.json").write_text(json.dumps({"runs": [["Module.Suite/a()"]]}))
             env = {**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]',
-                   "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "a()", "RETRY_FAILS": ""}
+                   "SWIFT_LANE": "selected", "STATUS": "1", "FIRST_FAILS": "Module.Suite/a()", "RETRY_FAILS": "", "FIRST_CRASH": "", "RETRY_CRASH": ""}
             result = subprocess.run(["bash", "-e", "-c", self.FIXTURE + self.SCRIPT], cwd=ROOT, env=env,
                                     capture_output=True, text=True, timeout=20)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -226,7 +243,8 @@ class SwiftRunTests(unittest.TestCase):
 
     def test_the_runner_exit_status_not_printed_fixtures_decides_test_success(self):
         self.assertIn("swift test --no-parallel", self.SCRIPT)
-        self.assertIn('2>&1 | tee "$RUNNER_TEMP/swift-test.log"', self.SCRIPT)
+        self.assertIn('2>&1 | tee -a "$3"', self.SCRIPT)
+        self.assertIn('run_modules "$filter" "$first" "$RUNNER_TEMP/swift-test.log"', self.SCRIPT)
         self.assertIn("set -o pipefail", self.SCRIPT)
         fixture = '''swift() {
           if [ "$2" = list ]; then printf 'Module.Suite/a()\\n'; return 0; fi
@@ -240,7 +258,8 @@ class SwiftRunTests(unittest.TestCase):
                                         env={**os.environ, "RUNNER_TEMP": directory, "SWIFTPM_FLAGS": "", "STATUS": str(status),
                                              "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected"},
                                         capture_output=True, text=True, timeout=20)
-                self.assertEqual(result.returncode, status, result.stderr)
+                # No results and a non-zero exit is a crash: the module runs again, and fails the run when it crashes again.
+                self.assertEqual(result.returncode, 0 if status == 0 else 1, result.stderr)
                 self.assertIn("Test run with 5 tests failed", result.stdout)
                 self.assertIn("fixture stderr", result.stdout)
                 self.assertIn(r"(?:^Module\.)", result.stdout)
@@ -263,7 +282,7 @@ class SwiftRunTests(unittest.TestCase):
         ids = [name for names in expected.values() for name in names]
         fixture = '''swift() {
           if [ "$2" = list ]; then printf '%s\\n' "$TEST_IDS"; return 0; fi
-          printf '%s\\n' "$@" > "$RUNNER_TEMP/args"
+          printf '%s\\n' "$@" >> "$RUNNER_TEMP/args"
           echo 'native lane run'
         }
         '''
@@ -278,9 +297,10 @@ class SwiftRunTests(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     root = Path(directory)
                     self.assertEqual((root / "swift-selected-tests.txt").read_text().splitlines(), matches)
+                    # One run per module: together they select the lane's tests, each exactly once.
                     args = (root / "args").read_text().splitlines()
-                    pattern = args[args.index("--filter") + 1]
-                    self.assertEqual([name for name in ids if re.search(pattern, name)], matches)
+                    patterns = [args[index + 1] for index, arg in enumerate(args) if arg == "--filter"]
+                    self.assertEqual(sorted(name for name in ids for pattern in patterns if re.search(pattern, name)), sorted(matches))
 
     def test_a_failed_log_writer_cannot_turn_a_successful_native_run_green(self):
         fixture = 'swift() { echo "Module.Suite/a()"; }; tee() { command tee "$@"; return 7; };\n'
@@ -289,7 +309,7 @@ class SwiftRunTests(unittest.TestCase):
                                     env={**os.environ, "RUNNER_TEMP": directory,
                                          "SWIFTPM_FLAGS": "", "SWIFT_FILTERS": '["^Module\\\\."]', "SWIFT_LANE": "selected"},
                                     capture_output=True, text=True, timeout=20)
-            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertNotEqual(result.returncode, 0, result.stderr)
             self.assertEqual((Path(directory) / "swift-test.log").read_text(), "Module.Suite/a()\n")
 
 

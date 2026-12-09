@@ -14,12 +14,24 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import ci_flaky
 
 
-def results(path, passed=(), failed=(), skipped=()):
-    """What `swift test --xunit-output` writes: Swift Testing's file is `<name>-swift-testing.xml`."""
-    cases = [f'<testcase classname="{name.split("/")[0]}" name="{name.split("/")[1]}"/>' for name in passed]
-    cases += [f'<testcase classname="{name.split("/")[0]}" name="{name.split("/")[1]}"><failure message="x"/></testcase>' for name in failed]
-    cases += [f'<testcase classname="{name.split("/")[0]}" name="{name.split("/")[1]}"><skipped/></testcase>' for name in skipped]
-    path.with_name(path.stem + "-swift-testing.xml").write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
+def results(folder, passed=(), failed=(), skipped=()):
+    """What a lane's runs write, one `swift test --xunit-output <folder>/<Module>.xml` per module: Swift Testing's
+    file is `<Module>-swift-testing.xml`."""
+    folder.mkdir(exist_ok=True)
+    cases = {}
+    for names, inner in ((passed, ""), (failed, '<failure message="x"/>'), (skipped, "<skipped/>")):
+        for name in names:
+            suite, test = name.split("/")
+            cases.setdefault(suite.split(".")[0], []).append(f'<testcase classname="{suite}" name="{test}">{inner}</testcase>')
+    for module, found in cases.items():
+        (folder / f"{module}-swift-testing.xml").write_text(f"<testsuites><testsuite>{''.join(found)}</testsuite></testsuites>")
+
+
+def crashed(folder, *modules):
+    """A module whose run exited non-zero and wrote nothing."""
+    folder.mkdir(exist_ok=True)
+    with open(folder / "failed-modules", "a") as listed:
+        listed.write("".join(f"{module}\n" for module in modules))
 
 
 A, B, C = "App.Suite/a()", "App.Suite/b(_:)", "Core.Other/c()"
@@ -30,7 +42,7 @@ class SettleTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.dir = Path(directory.name)
-        self.first, self.retry = self.dir / "first.xml", self.dir / "retry.xml"
+        self.first, self.retry = self.dir / "first", self.dir / "retry"
 
     def test_a_failure_that_passes_alone_is_flaky_and_one_that_fails_again_is_a_failure(self):
         results(self.first, passed=[C], failed=[A, B])
@@ -64,6 +76,23 @@ class SettleTests(unittest.TestCase):
         located = [A + "/SuiteTests.swift:12:5", B + "/SuiteTests.swift:20:5", C + "/OtherTests.swift:8:5"]
         self.assertEqual([name for name in located if re.search(pattern, name)], located[:2])
 
+    def test_a_module_that_crashed_is_retried_whole_within_the_lane_and_reported(self):
+        results(self.first, failed=[A])
+        crashed(self.first, "Core")
+        pattern = ci_flaky.retry_filter(*[ci_flaky.read_results(self.first)[1], ci_flaky.crashed(self.first)], r"^(?!Core\.Skip/)")
+        self.assertEqual([name for name in (A, B, C, "Core.Skip/d()") if re.search(pattern, name)], [A, C])
+        # The crash passes alone: flaky. A module whose run failed with failures recorded did not crash.
+        results(self.retry, passed=[A, C])
+        self.assertEqual(ci_flaky.settle(self.first, self.retry, []), {"failed": [], "flaky": [A, "Core (crashed)"], "repeated": []})
+        crashed(self.first, "App")
+        self.assertEqual(ci_flaky.crashed(self.first), {"Core"})
+
+    def test_a_module_that_crashes_again_or_was_never_rerun_fails(self):
+        crashed(self.first, "Core")
+        crashed(self.retry, "Core")
+        self.assertEqual(ci_flaky.settle(self.first, self.retry, [])["failed"], ["Core (crashed)"])
+        self.assertEqual(ci_flaky.settle(self.first, self.dir / "missing", [])["failed"], ["Core (crashed)"])
+
 
 class CommandTests(unittest.TestCase):
     def setUp(self):
@@ -74,13 +103,13 @@ class CommandTests(unittest.TestCase):
     def settle(self, *extra):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            status = ci_flaky.main(["settle", "--first", str(self.dir / "first.xml"), "--retry", str(self.dir / "retry.xml"),
+            status = ci_flaky.main(["settle", "--first", str(self.dir / "first"), "--retry", str(self.dir / "retry"),
                                     "--lane", "app", "--out", str(self.dir / "out"), *extra])
         return status, out.getvalue()
 
     def test_a_flaky_test_passes_the_run_but_is_listed_and_recorded_for_the_next_one(self):
-        results(self.dir / "first.xml", failed=[A])
-        results(self.dir / "retry.xml", passed=[A])
+        results(self.dir / "first", failed=[A])
+        results(self.dir / "retry", passed=[A])
         history = self.dir / "history.json"
         status, text = self.settle("--history", str(history), "--record")
         self.assertEqual(status, 0)
@@ -93,25 +122,25 @@ class CommandTests(unittest.TestCase):
         self.assertIn("flaky in an earlier run too", text)
 
     def test_a_failure_that_repeats_fails_the_run(self):
-        results(self.dir / "first.xml", failed=[A])
-        results(self.dir / "retry.xml", failed=[A])
+        results(self.dir / "first", failed=[A])
+        results(self.dir / "retry", failed=[A])
         status, text = self.settle()
         self.assertEqual(status, 1)
         self.assertIn(f"FAILED (again on retry): `{A}`", text)
 
     def test_without_a_record_of_what_failed_there_is_nothing_to_retry(self):
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(ci_flaky.main(["retry-filter", str(self.dir / "missing.xml")]), 1)
+            self.assertEqual(ci_flaky.main(["retry-filter", str(self.dir / "missing"), "^App\\."]), 1)
 
     def test_a_run_that_crashed_mid_file_has_nothing_to_retry(self):
-        (self.dir / "first-swift-testing.xml").write_text('<testsuites><testsuite><testcase classname="App.Suite" name="a()">')
+        (self.dir / "App-swift-testing.xml").write_text('<testsuites><testsuite><testcase classname="App.Suite" name="a()">')
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(ci_flaky.main(["retry-filter", str(self.dir / "first.xml")]), 1)
+            self.assertEqual(ci_flaky.main(["retry-filter", str(self.dir), "^App\\."]), 1)
 
     def test_a_pull_request_reads_the_record_without_adding_to_it(self):
         history = self.dir / "history.json"
         history.write_text(json.dumps({"runs": [[A]]}))
-        results(self.dir / "first.xml", passed=[A])
+        results(self.dir / "first", passed=[A])
         self.settle("--history", str(history))
         self.assertEqual(json.loads(history.read_text()), {"runs": [[A]]})
 
