@@ -54,7 +54,8 @@ def read_results(base: Path) -> tuple[set[str], set[str]]:
 
 
 def retry_filter(failed: set[str]) -> str:
-    return "^(?:" + "|".join(re.escape(name) for name in sorted(failed)) + ")$"
+    # Swift Testing matches the filter against the ID followed by "/<file>:<line>:<column>".
+    return "^(?:" + "|".join(re.escape(name) for name in sorted(failed)) + ")(?:/|$)"
 
 
 def settle(first: Path, retry: Path, history: list[list[str]]) -> dict:
