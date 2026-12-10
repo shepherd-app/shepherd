@@ -141,7 +141,8 @@ export async function withPi(t, options, body) {
   const extra = typeof extraEnv === "function" ? extraEnv(dir, work) : extraEnv;
   const env = { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: home, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", PI_TELEMETRY: "0", ...extra };
   const launch = (resumeArgs = []) => {
-    const entrypoint = options.entrypoint ?? (process.env.PI_FAKE_BUNDLED_CLI === "1" ? "dist/bundle/cli.js" : "dist/cli.js");
+    // The entry the app launches (BundledPiEngine.entryPath); a test names `dist/cli.js` to check the modular CLI too.
+    const entrypoint = options.entrypoint ?? "dist/bundle/cli.js";
     child = spawn(options.launcher ?? process.execPath, [...(options.launcher ? [] : [path.join(pkg, entrypoint)]), "--mode", "rpc", "--session-dir", path.join(dir, "sessions"),
       "--model", "fixture/fixture", ...args, ...resumeArgs], { cwd: cwd?.(dir, work) ?? work, env, stdio: ["pipe", "pipe", "pipe"] });
     bind();

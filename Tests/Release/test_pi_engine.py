@@ -794,7 +794,7 @@ class VerifyTests(unittest.TestCase):
         self.assertOneProblem(f"{pi_engine.COMPUTER_USE} is missing")
 
     def test_the_pinned_pi_and_its_entry_and_licences_must_be_there(self):
-        for relative, mentioning in (("dist/cli.js", "cli.js is missing"),
+        for relative, mentioning in (("dist/bundle/cli.js", "bundle/cli.js is missing"),
                                      ("NODE-LICENSE", "NODE-LICENSE is missing"),
                                      ("THIRD-PARTY-NOTICES", "THIRD-PARTY-NOTICES is missing")):
             with self.subTest(relative):

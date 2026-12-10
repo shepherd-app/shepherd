@@ -6,11 +6,10 @@
 //
 // Runner controls are inputs a person or a runner (EngineSmokeTests.swift, CI, a shell) passes to the suite on
 // purpose. They are an exact list, not a prefix rule: a prefix such as SHEPHERD_TEST_* would also let through a
-// variable a thread or a later change happens to name that way, and PI_FAKE_BUNDLED_CLI would not match it anyway.
+// variable a thread or a later change happens to name that way, and PI_PACKAGE_DIR would not match it anyway.
 // Adding a control means adding it here, with what it does and who sets it.
 export const runnerControls = [
   "PI_PACKAGE_DIR",              // the installed pi package: fixtures/pi-rpc-harness.mjs needs it (CI, pi_engine.py stage)
-  "PI_FAKE_BUNDLED_CLI",         // "1" runs the bundled dist/bundle/cli.js instead of dist/cli.js (fixtures/pi-rpc-harness.mjs)
   "PI_TEST_KEEP_FIXTURES",       // "1" keeps each withPi temp directory for inspection (fixtures/pi-rpc-harness.mjs)
   "SHEPHERD_TEST_PI_LAUNCHER",   // the real Shepherd launcher to run pi through (EngineSmokeTests; cli-subprocess*.test.mjs)
   "SHEPHERD_TEST_PI_HOME",       // the home that launcher installed (EngineSmokeTests; cli-subprocess*.test.mjs)
