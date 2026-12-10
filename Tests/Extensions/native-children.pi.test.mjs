@@ -308,6 +308,44 @@ test("unchanged children are deduplicated but heartbeat until the list clears", 
   }
 });
 
+test("settled rows the host keeps anyway are not heartbeated; a row it would drop is", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-heartbeat-"));
+  const saved = { ...process.env }, reports = [], handlers = new Map(), bus = new Map();
+  const server = net.createServer((socket) => socket.on("data", mod.jsonLines((data) => reports.push(data.children), assert.fail)));
+  process.env.SHEPHERD_AGENT_ID = "fixture"; process.env.SHEPHERD_SOCKET = path.join(dir, "s.sock");
+  delete process.env.SHEPHERD_CHILD;
+  await new Promise((r) => server.listen(process.env.SHEPHERD_SOCKET, r));
+  // The heartbeat's timer, counted rather than waited for.
+  const armed = new Set();
+  const timers = { setInterval: (fn) => { const timer = { fn, unref() {} }; armed.add(timer); return timer; }, clearInterval: (timer) => armed.delete(timer) };
+  try {
+    const publisher = await jiti.import(path.join(root, "Extensions/shepherd-subagents.ts"));
+    const emit = (name, data) => bus.get(name)?.(data);
+    publisher.default({ on: (name, fn) => handlers.set(name, fn), events: { on: (name, fn) => bus.set(name, fn), emit } }, timers);
+    handlers.get("session_start")({}, { hasUI: true, sessionManager: { getSessionId: () => "owner" } });
+    // Finished helpers with transcripts: ChildRuns.sweep keeps them without a refresh.
+    const settled = ["complete", "failed", "stopped"].map((state, i) => ({ runID: `done-${i}`, state, sessionFile: `/tmp/children/done-${i}/session.jsonl` }));
+    emit("shepherd:children:v1", { owner: "owner", children: settled });
+    await until(() => reports.length === 1);
+    assert.equal(armed.size, 0, "rows the host keeps anyway need no heartbeat");
+    // A settled row that asks for attention, or has no transcript, is one the sweep drops: it is heartbeated.
+    emit("shepherd:children:v1", { owner: "owner", children: [...settled, { runID: "asks", state: "failed", needsAttention: true, sessionFile: "/tmp/x" }] });
+    await until(() => reports.length === 2);
+    assert.equal(armed.size, 1);
+    emit("shepherd:children:v1", { owner: "owner", children: settled });
+    await until(() => reports.length === 3);
+    assert.equal(armed.size, 0, "the heartbeat stops once every row is one the host keeps");
+    emit("shepherd:children:v1", { owner: "owner", children: [...settled, { runID: "live", state: "running" }] });
+    await until(() => reports.length === 4);
+    assert.equal(armed.size, 1, "a running row keeps the heartbeat");
+  } finally {
+    handlers.get("session_shutdown")?.();
+    await new Promise((r) => server.close(r));
+    for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key]; Object.assign(process.env, saved);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pattern to see which)", { timeout: 120000 }, async (t) => {
   watches = [];
   t.after(() => { watches = undefined; });
