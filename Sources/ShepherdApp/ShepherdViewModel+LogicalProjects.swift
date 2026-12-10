@@ -60,6 +60,14 @@ extension ShepherdViewModel {
         }
     }
 
+    /// The summaries an owner pushed instead of its full records (this Mac's own host always pushes full).
+    private func pushedLogicalProjectSummaries(_ home: LogicalProjectHome) -> [LogicalProjectSummary] {
+        switch home {
+        case .local: return state.projectSummaries ?? []
+        case .host(let id): return remoteHosts.allConnections.first { $0.id == id }?.state.projectSummaries ?? []
+        }
+    }
+
     /// A Project action at the revision shown, run by the Project's owning host (the background host for This Mac's) through
     /// `ProjectRuntimeTransport.action`. A host that does not serve it (an older one) says `update_required`, and nothing runs here.
     private func performProjectRuntime(_ ref: LogicalProjectRef, _ revision: UInt64, _ request: ProjectRuntimeRequest) async throws -> Project {
@@ -97,11 +105,12 @@ extension ShepherdViewModel {
             return try await self.sendLogicalProjects(home, request)
         }
         let pushed: LogicalProjectsModel.Pushed = { [weak self] home in self?.pushedLogicalProjects(home) ?? [] }
+        let pushedSummaries: LogicalProjectsModel.PushedSummaries = { [weak self] home in self?.pushedLogicalProjectSummaries(home) ?? [] }
         let runtime: LogicalProjectsModel.Runtime = { [weak self] ref, revision, request in
             guard let self else { throw closing }
             return try await self.performProjectRuntime(ref, revision, request)
         }
-        let model = LogicalProjectsModel(send: send, pushed: pushed, runtime: runtime)
+        let model = LogicalProjectsModel(send: send, pushed: pushed, pushedSummaries: pushedSummaries, runtime: runtime)
         model.answerQuestion = { [weak self] ref, revision, task, request in
             guard let self else { throw closing }
             return try await self.answerProjectQuestion(ref, revision, task, request)
@@ -122,7 +131,9 @@ extension ShepherdViewModel {
         var rows = state.projects.map { (home: LogicalProjectHome.local, hostName: String?.none, project: $0) }
         // The background host on this Mac is This Mac (`state.projects`), never a host of its own.
         for connection in remoteHosts.connections where connection.phase == .connected && connection.supportsLogicalProjects {
-            rows += connection.state.projects.map { (home: LogicalProjectHome.host(connection.id), hostName: connection.config.name, project: $0) }
+            let full = connection.state.projects, ids = Set(full.map(\.id))
+            let stubs = (connection.state.projectSummaries ?? []).filter { !ids.contains($0.id) }.map(Project.init(summary:))
+            rows += (full + stubs).map { (home: LogicalProjectHome.host(connection.id), hostName: connection.config.name, project: $0) }
         }
         return rows
     }

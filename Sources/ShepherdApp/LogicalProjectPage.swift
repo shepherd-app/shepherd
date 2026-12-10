@@ -38,6 +38,8 @@ struct LogicalProjectDestination: View {
             }
         }
         .background(Color.sh.bgWindow)
+        // A summaries owner pushes stubs; opening the page fetches the full record once.
+        .task(id: vm.selectedLogicalProject) { if let ref = vm.selectedLogicalProject { await vm.logicalProjects.ensureFull(ref) } }
     }
 }
 

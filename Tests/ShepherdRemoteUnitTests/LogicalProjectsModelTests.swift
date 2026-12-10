@@ -67,6 +67,40 @@ struct RemoteLogicalProjectsModelTests {
         #expect(model.busy.isEmpty)
     }
 
+    /// An owner that pushes summaries: lists read stubs, and opening the Project fetches the full
+    /// record once (`.get`), after which the answer replaces the stub everywhere.
+    @Test func summariesListAsStubsAndEnsureFullFetchesTheRecordOnce() async throws {
+        var full = Project(name: "Sample", revision: 3)
+        full.memory = [.init(text: "a remembered fact", source: "Task task-0", createdAt: 1)]
+        full.messages = [.init(id: UUID(), text: "hello", phase: .delivered)]
+        full.messages[0].humanSubmitted = true
+        let summary = LogicalProjectSummary(full)
+        let home = LogicalProjectHome.host(UUID())
+        let ref = LogicalProjectRef(home: home, id: full.id)
+        var gets = 0
+        let model = LogicalProjectsModel(send: { _, request in
+            guard case .get(let id) = request, id == full.id else { throw LogicalProjectsError("test", "Unexpected request") }
+            gets += 1
+            return .project(full)
+        }, pushed: { _ in [] }, pushedSummaries: { _ in [summary] })
+        #expect(model.list(home).first?.id == full.id)
+        #expect(model.project(ref)?.memory.isEmpty == true, "a stub carries no memory texts")
+        #expect(model.project(ref)?.messages.isEmpty == true)
+
+        await model.ensureFull(ref)
+        await model.ensureFull(ref)
+        #expect(gets == 1)
+        #expect(model.project(ref)?.memory.map(\.text) == ["a remembered fact"])
+        #expect(model.list(home).first?.messages.count == 1)
+
+        var pushedGets = 0
+        let pushedModel = LogicalProjectsModel(send: { _, _ in pushedGets += 1; throw LogicalProjectsError("test", "Unexpected") },
+                                               pushed: { _ in [full] }, pushedSummaries: { _ in [summary] })
+        await pushedModel.ensureFull(ref)
+        #expect(pushedGets == 0)
+    }
+
+
     @Test func retargetAndForgetDoNotReuseAnotherOwnersRevisionOrUnknownOperation() async {
         let ref = LogicalProjectRef(home: .host(UUID()), id: ProjectID())
         var pushed = Project(id: ref.id, name: "Old owner", revision: 9)

@@ -57,6 +57,9 @@ final class MobileProjects {
         }, pushed: { home in
             guard case .host(let id) = home else { return [] }
             return hosts.host(id)?.state.projects ?? []
+        }, pushedSummaries: { home in
+            guard case .host(let id) = home else { return [] }
+            return hosts.host(id)?.state.projectSummaries ?? []
         }, runtime: { ref, revision, request in
             let reply = try await Self.runtime(hosts, ref: ref, request: .action(projectID: ref.id, expectedRevision: revision, request: request))
             guard case .project(let project) = reply else { throw Self.unexpected }

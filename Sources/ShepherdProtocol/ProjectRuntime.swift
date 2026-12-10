@@ -124,6 +124,10 @@ public extension RemoteProtocol {
     static let projectWorkerCapability = Capability.projectWorker.rawValue
     static let projectResultCapability = Capability.projectResult.rawValue
     static let projectUsageCapability = Capability.projectUsage.rawValue
+    /// Listed by a client (in `clientCapabilities`): a host sends it Project summaries in pushed state
+    /// instead of the full records, which it fetches with `.get` when a page opens. A host that does not
+    /// offer it sends the full workspace as always; a client that does not list it reads summaries never.
+    public static let projectSummariesCapability = Capability.projectSummaries.rawValue
 }
 
 public enum ProjectRuntimeResult: Codable, Hashable, Sendable {

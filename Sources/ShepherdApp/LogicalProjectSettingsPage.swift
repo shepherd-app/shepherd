@@ -54,7 +54,11 @@ struct LogicalProjectSettingsView: View {
                 .foregroundStyle(.clear)
                 .accessibilityHidden(true)
         }
-        .task(id: ref) { models = await vm.ownerModelIDs(of: ref.home) }
+        .task(id: ref) {
+            // A summaries owner's stub has no memory or brief texts; fetch the full record first.
+            await vm.logicalProjects.ensureFull(ref)
+            models = await vm.ownerModelIDs(of: ref.home)
+        }
         .sheet(isPresented: $confirmingDelete) {
             DeleteLogicalProjectDialog(vm: vm, ref: ref, project: project) { confirmingDelete = false }
                 .dialogSheetFrame()

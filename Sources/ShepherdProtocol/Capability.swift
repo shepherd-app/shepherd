@@ -132,6 +132,9 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let projectResources = Capability("projects.resources.v1")
     public static let projectResult = Capability("logicalProjects.result.v1")
     public static let projectUsage = Capability("logicalProjects.usage.v1")
+    /// Listed by a client: pushed state carries Project summaries instead of full Project records
+    /// (`ShepherdState.withProjectSummaries`), and the full record is fetched on demand (`.get`).
+    public static let projectSummaries = Capability("logicalProjects.summaries.v1")
     public static let projectTrust = Capability("projects.trust.v1")
     public static let projectWorker = Capability("logicalProjects.worker.v1")
     public static let projectWorktrees = Capability("logicalProjects.worktrees.v1")

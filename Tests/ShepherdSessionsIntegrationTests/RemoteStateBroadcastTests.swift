@@ -129,6 +129,50 @@ struct RemoteStateBroadcastTests {
         #expect(pushes.last == view(rig.remote.server.state))
     }
 
+    /// A client that lists `logicalProjects.summaries.v1` is pushed summaries instead of the full
+    /// Project records (bytes per push drop accordingly); a client that does not keeps the full record.
+    @Test func aSummariesClientIsPushedSummariesAndAnOlderClientTheFullRecord() async throws {
+        let rig = try await Rig(agents: 2)
+        defer { rig.stop() }
+        // A Project with a heavy conversation and prompts, created through the service and then
+        // given its bulk the way the runtime would leave it in the record.
+        let server = rig.remote.server
+        server.setProjectsEnabled(true)
+        guard case .project(var project) = try await server.logicalProjects(.create(projectID: ProjectID(), name: "Big", goal: "")) else {
+            Issue.record("create did not answer with the Project"); return
+        }
+        project.tasks = [.init(operationID: UUID(), spaceID: SpaceID(), title: "Audit",
+                               prompt: String(repeating: "p", count: 12_000), phase: .running, revision: 2)]
+        project.messages = (0..<50).map { _ in ProjectMessage(id: UUID(), text: String(repeating: "m", count: 2_000), phase: .delivered) }
+        let bulky = project
+        server.queue.async { try? server.mutateState { $0.projects = [bulky] } }
+        try await eventually("the Project to be on the server") { server.state.projects.first?.tasks.first?.title == "Audit" }
+
+        let raw = try RawRemote(port: rig.remote.port)
+        defer { raw.closeConnection() }
+        let offered = try await raw.hello(token: rig.remote.token, capabilities: [RemoteProtocol.projectSummariesCapability])
+        #expect(offered.contains(RemoteProtocol.projectSummariesCapability))
+
+        try rig.reporter.send(.setAgentStatus(agentID: rig.agents[0], status: .working))
+        let frames = try await raw.frames(until: { reply in
+            if case .stateChanged(let state) = reply { return state.agents.contains { $0.id == rig.agents[0] && $0.status == .working } }
+            return false
+        })
+        let summaryState = try #require(frames.compactMap { reply in if case .stateChanged(let state) = reply { return state }; return nil }.last)
+        #expect(summaryState.projects.isEmpty)
+        #expect(summaryState.projectSummaries?.first?.id == project.id)
+        #expect(summaryState.projectSummaries?.first?.tasks.first?.title == "Audit")
+        let summaryBytes = try NDJSON.encode(RemoteReply.stateChanged(state: summaryState)).count
+        let fullBytes = try NDJSON.encode(RemoteReply.stateChanged(state: view(rig.remote.server.state))).count
+        #expect(summaryBytes < fullBytes / 2, "summary push \(summaryBytes) B against full \(fullBytes) B")
+
+        try rig.client.send(.stateFetch(id: 900))
+        let rest = try await rig.client.frames(until: { reply in if case .state(900, _) = reply { return true }; return false })
+        let full = rest.compactMap { reply in if case .state(900, let state) = reply { return state }; return nil }.last
+        #expect(full?.projects.first?.id == project.id)
+        #expect(full?.projectSummaries == nil)
+    }
+
     /// A paired device and this Mac's app are two views of the one workspace: a burst encodes
     /// each once.
     @Test func aBurstEncodesOncePerViewAcrossTheLocalAppAndAPairedDevice() async throws {

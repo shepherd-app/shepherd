@@ -67,6 +67,8 @@ struct ProjectSettingsScreen: View {
         .onAppear { load(project) }
         .onChange(of: project?.revision) { load(project) }
         .task(id: host?.session) {
+            // A summaries host's stub has no memory texts; fetch the full record once.
+            await model.ensureFull(ref)
             if let client = host?.connectedClient, let listing = try? await client.listModels() { models = listing.models } else { models = nil }
             hostOptions = await model.hostOptions(ref.home)
         }

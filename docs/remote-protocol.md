@@ -450,6 +450,15 @@
     Space validation. Delete retains the project directory and all ordinary threads and worktrees.
     Existing `projects.v1` and
     `Project*` directory configuration remain wire-compatible.
+  - `logicalProjects.summaries.v1`: a client that lists it is pushed (and fetches) state with full
+    `Project` records replaced by `ShepherdState.projectSummaries` (`LogicalProjectSummary`: identity,
+    settings, links, task rows, artifacts, open decisions; no messages, memory or brief texts, no
+    settled decisions, no replay receipts). Lists draw from stubs built from the summaries; opening a
+    Project fetches the full record once with `.get`. The local app's whole-workspace view is unchanged.
+    A client that does not list it gets full records as always, and a host that does not offer it never
+    sends summaries. The Project-change frame guard measures this summary view, so a workspace whose
+    full records exceed the 1 MiB remote frame still pushes (the stored records keep their own
+    512 KiB budget).
   - `logicalProjects.conversationThinking.v1`: the owner keeps `settings.conversationThinking`, the
     coordinator's reasoning level, applies it with the conversation model at launch and before each
     delivered message, and keeps it when a settings edit omits it. Advertised with `logicalProjects.v1`.

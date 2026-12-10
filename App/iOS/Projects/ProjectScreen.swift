@@ -130,6 +130,8 @@ private struct ProjectConversation: View {
             if project.coordinatorAgentID != nil { store.offline = offline }
         }
         .task(id: key) {
+            // A summaries host pushes stubs; fetching the full record once fills in the cards and settings.
+            await projects.model.ensureFull(ref)
             guard key.active, key.coordinator != nil, let session = key.session else {
                 thread.viewers.rest(detached: key.session == nil)
                 return
