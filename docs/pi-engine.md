@@ -14,7 +14,7 @@ imported from the bundle's `index.js`) runs on its node. Nothing runs the `pi` o
 | `Helpers/node` | Node for `arm64` only (Shepherd runs on Apple silicon only), Node's release binary as published. Never stripped |
 | `Helpers/ShepherdComputerUse.app` | The computer-use driver for Settings ▸ Experiments ▸ Computer use: the `arm64` slice of the pinned `cua-driver` release (MIT, noticed in `THIRD-PARTY-NOTICES`) in a background app bundle, so the service each thread starts can draw the agent's cursor. Staging signs it ad hoc; the build signs it with Shepherd's identity and no entitlements |
 | `Resources/pi-engine/package.json` | pi's, with its version and config-dir name |
-| `Resources/pi-engine/dist/` | Pi's upstream modular CLI at `cli.js` and SDK at `index.js`; the published bundle remains present but is not a production entry |
+| `Resources/pi-engine/dist/` | Pi's modular CLI at `cli.js` and SDK at `index.js`, and `bundle/`, rebuilt at staging from the patched modular files ([The bundled entry](#the-bundled-entry)) |
 | `Resources/pi-engine/dist/modes/interactive/{theme,assets}/`, `dist/core/export-html/` | the themes, interactive assets and export templates pi finds beside the bundle |
 | `Resources/pi-engine/README.md`, `docs/`, `examples/`, `CHANGELOG.md` | what pi's system prompt points the model at |
 | `Resources/pi-engine/node_modules/` | Pi's pinned SDK dependency tree, retaining nested versions. No esbuild, optional platform packages, TUI native addons or QuickJS side modules |
@@ -32,7 +32,8 @@ the package directory and pi's version.
 
 `scripts/pi-engine-pin.json` pins Node (version, and the SHA-256 of its `darwin-arm64.tar.xz`), the
 computer-use driver (version, and the SHA-256 of its universal release archive) and
-Pi and its SDK modules by install location, version, registry tarball and `sha512` integrity.
+Pi and its SDK modules by install location, version, registry tarball and `sha512` integrity, and
+the bundler that rebuilds pi's bundle (`bundler`: `esbuild-wasm`, the same way).
 
 `python3 scripts/pi_engine.py stage` (stdlib only):
 
@@ -56,9 +57,11 @@ Pi and its SDK modules by install location, version, registry tarball and `sha51
    profile of the same name.
    Shepherd still pins its global agent home, and terminal Pi is unchanged. Verification rejects
    an engine with a different primary project directory or application name.
-5. Keeps the files above (Node's binary as it comes), writes the licences, and swaps the tree
+5. Applies the [pinned patches](#pinned-runtime-patches) and rebuilds `dist/bundle` from the
+   patched files ([The bundled entry](#the-bundled-entry)).
+6. Keeps the files above (Node's binary as it comes), writes the licences, and swaps the tree
    into `.build/pi-engine` whole.
-6. Verifies the result the way `release.py verify-app` does.
+7. Verifies the result the way `release.py verify-app` does.
 
 Downloads are cached in `.build/pi-engine-cache` and reused only while they still match the pin,
 so a second stage is offline (`--offline` insists on it). Each uncached URL gets at most three
@@ -112,12 +115,11 @@ initialization finishes so startup UI answers can get through; all other command
 initialization. MCP's OAuth store keys a server the global `mcp.json` doesn't name by the space in
 `SHEPHERD_MCP_SPACE` (a space's parent when it has one, the owning space for a worktree), so two spaces
 can sign the same server name and URL into different accounts; a space takes over its old unscoped
-sign-in. MCP OAuth (sign-in, code exchange and refresh, in pi-mcp's flow and its bundle twin) refuses a server
+sign-in. MCP OAuth (sign-in, code exchange and refresh, in pi-mcp's flow) refuses a server
 on plain `http://`, or an authorization server advertising an `http://` authorization, token or registration
 endpoint, before it registers, opens a page or sends a token: "<host> uses an insecure http:// address. Sign-in
 needs https://." Loopback (`localhost`, `127.0.0.0/8`, `::1`) is exempt, and servers without sign-in still
-connect over http. `mcp-insecure-sign-in.test.mjs` covers it. pi-mcp's Streamable HTTP transport (and its bundle
-twin) likewise never attaches a credential (a sign-in saved before that refusal, or an `auth.provider` token) to a
+connect over http. `mcp-insecure-sign-in.test.mjs` covers it. pi-mcp's Streamable HTTP transport likewise never attaches a credential (a sign-in saved before that refusal, or an `auth.provider` token) to a
 non-loopback `http://` server: the connection fails with the same words plus "Change the server's address to
 https://, or sign out of it.", which Settings ▸ MCP servers shows on the row and a tool call reports.
 A credential header written into `mcp.json` (`Authorization`, `Proxy-Authorization`, `Cookie`, or any name
@@ -144,6 +146,31 @@ install with `pi_engine.py patch-package`; it accepts an already-patched cache o
 Update the patch hash in the pin and restage whenever the patch changes, so Xcode's
 existing pin stamp cannot reuse an older unpatched engine.
 
+### The bundled entry
+
+The patches edit pi's readable modular files only. Staging then rebuilds `dist/bundle` from them
+(`scripts/pi-engine-bundle.mjs`), which is how pi builds its published bundle: its
+`build-coding-agent-bundle.mjs` bundles the tsc output, with the monorepo's paths moved to the
+installed package layout. It runs on the pinned Node with the pinned `esbuild-wasm` (pi's own esbuild
+version, WebAssembly, so nothing native runs), takes about 5 seconds, and its output is the same
+on every run. esbuild never ships. Built from unpatched files, it matches pi's published bundle but for
+identifier numbering, module path labels and `supports-color`, an optional package the monorepo had installed. So a patch
+needs no twin in a minified chunk, and an engine update ports each edit once.
+
+The bundler reports which package files each output was built from. Staging fails if a patched
+runtime file isn't among them (`engine patch misses the bundle`), so a patch can't reach only the
+modular copy. `patch-package` rebuilds the test install's bundle the same way, on the test's
+`node`. A pin with patches and no bundler is refused.
+
+Under the bundle, pi hands an extension its own modules for `@earendil-works/pi-coding-agent`,
+`pi-ai`, `pi-agent-core`, `pi-tui` and `typebox` (`dist/core/extensions/virtual-modules.js`), so pi
+and Shepherd's extensions share one core. An extension never imports pi's code by a path into its
+package: that would load a second copy of pi's core beside the bundle, with its own settings, package
+and skill state. The patch exports `loadPromptTemplates` and `expandPromptTemplate` from pi's index for
+`shepherd-cli.ts`, which used to import `dist/core/prompt-templates.js`. `one-core.pi.test.mjs` runs a
+thread's extensions in the bundle and fails on any module loaded from pi's modular `dist/` or its own
+packages in `node_modules`, and on an extension that imports pi's code by path.
+
 The patch also adds image references to RPC history (`history-images.js`). `get_messages` with
 `images: "refs"` replaces each saved image's base64 with its SHA-256, byte count and header pixel size,
 and `get_image {sha256}` answers one image's `{ mimeType, data }` from the saved branch. Without the
@@ -159,7 +186,7 @@ an eighth of its record limit and joins them into one history. A 23-hour thread'
 up to the whole answer.
 
 The patch also bounds a model request that goes quiet (`stream-idle.js`, wrapped around the provider stream in
-`sdk.js` for the modular runtime and its bundle twin). pi's `httpIdleTimeoutMs` (default 5 minutes) counts bytes, so a
+`sdk.js`). pi's `httpIdleTimeoutMs` (default 5 minutes) counts bytes, so a
 provider that holds a stalled response open with keep-alives (Anthropic's `ping` events) never tripped it and the turn
 stayed working for hours. The wrapper counts pi's own stream events, and after `retry.provider.timeoutMs` (by default
 `httpIdleTimeoutMs`) without one it aborts the request and ends it with a "timed out" error, which pi's automatic retry

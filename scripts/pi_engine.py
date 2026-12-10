@@ -11,7 +11,9 @@ download against the pin, and writes the tree the app carries:
                                     app bundle so its service can draw the agent's cursor
   Resources/pi-engine/              Pi's package.json, dist (bundle and modular SDK), assets,
                                     docs, examples and locked SDK dependencies, plus LICENSE,
-                                    NODE-LICENSE and THIRD-PARTY-NOTICES
+                                    NODE-LICENSE and THIRD-PARTY-NOTICES. dist/bundle is rebuilt
+                                    here from the patched modular dist (pi-engine-bundle.mjs, on
+                                    the pinned esbuild-wasm), so the patches reach the bundle
   pin.json                          a copy of the pin it was staged from (the Xcode phase's stamp)
   inputs.xcfilelist, outputs.xcfilelist
                                     helper/stamp paths for the sandboxed signing phase. Xcode copies
@@ -28,6 +30,7 @@ usage:
   pi_engine.py verify <App.app|staged dir>
                                    check an app's (or a staged) engine against the pin
   pi_engine.py patch-package DIR  apply verified shipping patches to an isolated test package
+                                   and rebuild its bundle from them
   pi_engine.py check-pin           check the pin file's shape, offline
 """
 from __future__ import annotations
@@ -67,6 +70,9 @@ ENGINE = "Resources/pi-engine"
 ENTRY = "dist/cli.js"
 STAMP = "pin.json"
 LOCK = "pi-engine-lock/package-lock.json"
+# What rebuilds dist/bundle at staging: esbuild's WebAssembly build, at the version pi builds its
+# own bundle with, so no native binary runs. It never ships.
+BUNDLER = "esbuild-wasm"
 INPUTS = "inputs.xcfilelist"
 OUTPUTS = "outputs.xcfilelist"
 STAGED_IN_XCODE = "$(SRCROOT)/.build/pi-engine"
@@ -208,6 +214,14 @@ def pin_problems(pin: dict) -> list[str]:
     if spec := pin.get("patch"):
         if not isinstance(spec, dict) or spec.get("file") != "pi-engine-patches/skills.json" or not re.fullmatch(r"[0-9a-f]{64}", str(spec.get("sha256", ""))):
             problems.append("patch must name pi-engine-patches/skills.json and its SHA-256")
+    if spec := pin.get("bundler"):
+        if not isinstance(spec, dict) or spec.get("name") != BUNDLER:
+            problems.append(f"bundler must be {BUNDLER}")
+        else:
+            problems += _package_problems("bundler", BUNDLER, spec)
+    elif pin.get("patch"):
+        # Without it the patches would reach the modular files but not the bundle pi runs.
+        problems.append(f"a patched engine needs the bundler ({BUNDLER}) to rebuild dist/bundle")
     if spec := pin.get("lock"):
         if not isinstance(spec, dict) or spec.get("file") != LOCK or not re.fullmatch(r"[0-9a-f]{64}", str(spec.get("sha256", ""))):
             problems.append(f"lock must name {LOCK} and its SHA-256")
@@ -355,7 +369,15 @@ def download_all(pin: dict, cache: str, offline: bool = False, opener=urllib.req
             result["pi"] = path
         else:
             result["modules"][name] = path
+    if "bundler" in pin:
+        result["bundler"] = fetch_bundler(pin, downloads, offline, opener)
     return result
+
+
+def fetch_bundler(pin: dict, downloads: str, offline: bool = False, opener=urllib.request.urlopen) -> str:
+    bundler = pin["bundler"]
+    return fetch(bundler["tarball"], os.path.join(downloads, "bundler__" + os.path.basename(bundler["tarball"])),
+                 lambda p: integrity_of(p) == bundler["integrity"], offline, opener)
 
 
 # Unpacking
@@ -559,6 +581,69 @@ def apply_patch(files: dict[str, bytes], pin: dict, *, allow_patched: bool = Fal
         files[path] = result
 
 
+def bundle_problems(inputs: dict[str, list[str]], pin: dict) -> list[str]:
+    """Each patched runtime file the rebuilt bundle doesn't contain. `inputs` is what
+    pi-engine-bundle.mjs reports: each output file and the package files it was built from."""
+    built = {source for sources in inputs.values() for source in sources}
+    problems = []
+    for change in (engine_patch(pin) or {}).get("files", []):
+        path = change["path"]
+        if path.endswith(".js") and path not in built:
+            problems.append(f"engine patch misses the bundle: {path} is not in dist/bundle")
+    return problems
+
+
+def rebuild_bundle(package: str, pin: dict, bundler_archive: str, node: str) -> None:
+    """Replaces `package`'s dist/bundle with one built from its (patched) modular dist, the way pi
+    builds its published bundle, and fails unless every patched file is in it."""
+    with tempfile.TemporaryDirectory(prefix="pi-bundler-") as scratch:
+        for relative, data in package_files(bundler_archive, ("**",)).items():
+            path = os.path.join(scratch, relative)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        script = os.path.join(ROOT, "scripts", "pi-engine-bundle.mjs")
+        # A clean environment, so no NODE_OPTIONS or the like changes what node builds. esbuild-wasm
+        # starts its service as `node` from PATH: this node.
+        run = subprocess.run([node, script, scratch, package], capture_output=True, text=True,
+                             env={"PATH": os.path.dirname(os.path.abspath(node)) + ":/usr/bin:/bin", "HOME": scratch})
+    if run.returncode != 0:
+        raise EngineError(f"rebuilding pi's bundle failed: {run.stderr.strip()[-2000:]}")
+    try:
+        inputs = json.loads(run.stdout)
+    except ValueError as error:
+        raise EngineError(f"the bundler's report is unreadable: {error}") from error
+    problems = bundle_problems(inputs, pin)
+    if problems:
+        raise EngineError("; ".join(problems))
+
+
+def bundle_tree(files: dict[str, bytes], pin: dict, bundler_archive: str, node_binary: bytes) -> None:
+    """`rebuild_bundle` for the staged tree held in memory ({package path: bytes}), on the pinned node."""
+    with tempfile.TemporaryDirectory(prefix="pi-engine-bundle-") as scratch:
+        package = os.path.join(scratch, "package")
+        for relative, data in files.items():
+            if relative.startswith("dist/bundle/"):
+                continue
+            path = os.path.join(package, relative)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        node = os.path.join(scratch, "node")
+        with open(node, "wb") as f:
+            f.write(node_binary)
+        os.chmod(node, 0o755)
+        rebuild_bundle(package, pin, bundler_archive, node)
+        for relative in [r for r in files if r.startswith("dist/bundle/")]:
+            del files[relative]
+        bundle = os.path.join(package, "dist", "bundle")
+        for directory, _, names in os.walk(bundle):
+            for name in names:
+                path = os.path.join(directory, name)
+                with open(path, "rb") as f:
+                    files[os.path.relpath(path, package)] = f.read()
+
+
 def patch_test_package(directory: str, pin: dict) -> None:
     """Patch the isolated npm test install (Linux included), never a user's Pi home.
 
@@ -582,6 +667,14 @@ def patch_test_package(directory: str, pin: dict) -> None:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as output:
             output.write(data)
+    if "bundler" in pin:
+        # The tests run the bundle as the app does, so it is rebuilt from the patched files here too,
+        # on the test's node (`$NODE`, else the one on PATH).
+        node = os.environ.get("NODE") or shutil.which("node")
+        if not node:
+            raise EngineError("rebuilding pi's bundle needs node: set NODE or put it on PATH")
+        archive = fetch_bundler(pin, os.path.join(DEFAULT_CACHE, "downloads"))
+        rebuild_bundle(directory, pin, archive, node)
 
 
 def build_tree(pin: dict, downloads: dict) -> dict[str, bytes]:
@@ -641,8 +734,11 @@ def build_tree(pin: dict, downloads: dict) -> dict[str, bytes]:
     # Runtime patches can also cover a pinned SDK dependency (MCP's stdio transport).
     engine_files = {path.removeprefix(f"{ENGINE}/"): data for path, data in tree.items()}
     apply_patch(engine_files, pin)
+    node, node_licence = node_files(downloads["node"], pin["node"]["version"])
+    if "bundler" in pin:
+        bundle_tree(engine_files, pin, downloads["bundler"], node)
     tree = {f"{ENGINE}/{path}": data for path, data in engine_files.items()}
-    tree[NODE], tree[f"{ENGINE}/NODE-LICENSE"] = node_files(downloads["node"], pin["node"]["version"])
+    tree[NODE], tree[f"{ENGINE}/NODE-LICENSE"] = node, node_licence
     tree[COMPUTER_USE] = computer_use_file(downloads["computerUse"])
     tree[COMPUTER_USE_INFO] = computer_use_info(pin["computerUse"]["version"])
     # pi's tarball carries no LICENSE; package.json says MIT and names the author.

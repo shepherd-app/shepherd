@@ -25,6 +25,12 @@
     "source": "https://pi.dev/api/installer/releases/1.5.1/package-lock.json",
     "sha256": "63f3d80c372cc139b1f23970d50cf613a125f6071041cf778f9ec88d51076e28"
   },
+  "bundler": {
+    "name": "esbuild-wasm",
+    "version": "0.28.2",
+    "tarball": "https://registry.npmjs.org/esbuild-wasm/-/esbuild-wasm-0.28.2.tgz",
+    "integrity": "sha512-GccVwhv3mmOUVQHCQm2Ox/rby8n/EqUwvZxE6Pjfikrq/lWw9g9WX/u9EykWnpot3Ko6j426DgQdea2xWKIAQA=="
+  },
   "modules": {
     "@anthropic-ai/sdk": {
       "version": "0.129.0",
@@ -634,6 +640,6 @@
   },
   "patch": {
     "file": "pi-engine-patches/skills.json",
-    "sha256": "76082f59055dbd28635b6cb7a399b21f86d447120f1709fd3136dac58ee3585a"
+    "sha256": "44767d745afcb1bf634ebd7a45db060d9e1d0d97e666d3fcc30e4e1ea0b5bf29"
   }
 }
