@@ -16,29 +16,20 @@ import Testing
 @Suite("Pane resize and scroll budgets", .mainActorExclusive)
 @MainActor
 struct PaneResizePerformanceTests {
-    /// The drag is a press, moves and a release sent to the off-screen window (`PointerDrag`). On macOS 26 the divider's drag gesture never
-    /// takes them: the divider is drawn where it was for as long as the test waits for it to follow the pointer.
-    static let olderPointer: Comment = "macOS 26's gestures do not take a drag sent to an off-screen window"
-    static var beforeMacOS27: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 }
-
     @Test func draggingTheSidePaneDividerRedrawsOnlyTheTwoSides() async throws {
-        await withKnownIssue(Self.olderPointer, isIntermittent: true) {
-            let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
-                await completingScenario { try await Self.paneDrag() }
-            }
-            Self.echo(result)
-            expectScenarioCompleted(result)
-        } when: { Self.beforeMacOS27 }
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario { try await Self.paneDrag() }
+        }
+        Self.echo(result)
+        expectScenarioCompleted(result)
     }
 
     @Test func draggingTheTerminalDividerRedrawsOnlyTheThreadAndTheTerminal() async throws {
-        await withKnownIssue(Self.olderPointer, isIntermittent: true) {
-            let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
-                await completingScenario { try await Self.terminalDrag() }
-            }
-            Self.echo(result)
-            expectScenarioCompleted(result)
-        } when: { Self.beforeMacOS27 }
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario { try await Self.terminalDrag() }
+        }
+        Self.echo(result)
+        expectScenarioCompleted(result)
     }
 
     @Test(arguments: ["running", "complete"])
@@ -296,7 +287,8 @@ struct PaneResizePerformanceTests {
 }
 
 /// A left-button drag sent to an off-screen window through `NSWindow.sendEvent`, as AppKit routes a click: never posted, so the
-/// user's pointer and focus are never involved. Points are window coordinates (origin bottom left).
+/// user's pointer and focus are never involved. Points are window coordinates (origin bottom left). The window is never the key
+/// one, so the press reaches a layout's controls only where its host takes a first click (`DeckHost.acceptsFirstMouse`).
 @MainActor
 struct PointerDrag {
     let window: NSWindow
