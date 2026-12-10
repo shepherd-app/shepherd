@@ -56,6 +56,20 @@ body:
       required: true
 
   - type: input
+    id: ios_version
+    attributes:
+      label: iPhone or iPad
+      description: If it happened on iPhone or iPad, the device and its iOS or iPadOS version.
+      placeholder: Optional
+
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: The provider and model the thread was using, if relevant to the problem.
+      placeholder: Optional
+
+  - type: input
     id: pi_version
     attributes:
       label: pi version
@@ -73,6 +87,10 @@ body:
         - Automations or subagents
         - Worktrees or Git integration
         - Remote access
+        - iPhone or iPad
+        - Fleet
+        - Projects
+        - Designs
         - Settings, appearance, or keybindings
         - Installation or updates
         - Other

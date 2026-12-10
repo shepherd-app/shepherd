@@ -222,6 +222,17 @@ export default function shepherdStatus(pi: ExtensionAPI) {
       // A missing/revoked Space contributes no resources and never prevents a thread starting.
     }
   });
+  // The slash commands Shepherd ships, such as /issue (`ShippedPrompts`): prompt templates in every thread.
+  // After the Space's own, so a template of the same name there wins, as one in the pi home or the project does.
+  const shippedPrompts = process.env.SHEPHERD_PROMPTS_DIR ?? "";
+  pi.on("resources_discover", () => {
+    try {
+      if (path.isAbsolute(shippedPrompts) && fs.existsSync(shippedPrompts)) return { promptPaths: [shippedPrompts] };
+    } catch {
+      // No shipped command is better than a failed start.
+    }
+    return undefined;
+  });
   // A "$name" skill read as "/skill:name" (skillSigils), and every skill after the leading one expanded the way pi
   // expands the first (expandExtraSkills).
   pi.on("input", (event) => {

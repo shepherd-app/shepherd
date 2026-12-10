@@ -32,6 +32,13 @@ processed resource. SwiftPM flattens the filenames into `Shepherd_ShepherdSessio
 home, for `GoalExtension` and `ServiceTierExtension`) and rewrites it when
 the content differs. Editing a `.ts` file is the whole change.
 
+Slash commands Shepherd ships to every thread (such as `/issue`) are pi prompt templates in `Extensions/shepherd-prompts/`.
+To add one, write `prompt-<name>.md` there (pi's template format: `description` and `argument-hint` frontmatter, `$@` for
+what the person typed) and add `<name>` to `ShippedPrompts.names`. `ShippedPrompts` installs each into
+`<support>/shepherd-prompts/<name>.md`, filling `{{SHEPHERD_APP}}`, `{{SHEPHERD_VERSION}}` and `{{SHEPHERD_BUILD}}` with the host's,
+and removes one a build stops shipping. `shepherd-status.ts` hands the folder to pi (`SHEPHERD_PROMPTS_DIR`), so the command
+is in the thread's command list, and the `/` menu, on the Mac, iPhone and iPad. A template of the same name in the pi home or the project wins.
+
 - Extensions stay dependency-free and inert without their environment variables.
 - They never throw into pi or keep the process alive (unref sockets and timers).
 - The panes extension speaks the request/reply half of `ExtensionMessage`/`ExtensionReply`: extend

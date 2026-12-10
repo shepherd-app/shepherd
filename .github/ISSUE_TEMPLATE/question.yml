@@ -1,0 +1,49 @@
+name: Ask a question
+description: Ask how Shepherd works, or whether something is intended
+labels: ["question"]
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For something broken, use Report a bug instead.
+
+        Remove API keys, remote tokens, credentials, private prompts, repository
+        contents, and other sensitive information before submitting.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched the existing issues for this question.
+          required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: What's your question?
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: What have you tried or read?
+
+  - type: input
+    id: shepherd_version
+    attributes:
+      label: Shepherd version
+      placeholder: Optional
+
+  - type: input
+    id: macos_version
+    attributes:
+      label: macOS version
+      placeholder: Optional
+
+  - type: textarea
+    id: additional
+    attributes:
+      label: Additional context

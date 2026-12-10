@@ -94,6 +94,7 @@ static const char *const agentVariables[] = {
     "SHEPHERD_INSTRUCTIONS_DIR=", "SHEPHERD_SUGGEST_FILES=", "SHEPHERD_PI_EXECUTABLE=", "SHEPHERD_DESIGN_",
     "SHEPHERD_MCP_", "SHEPHERD_RESOURCE_", "SHEPHERD_PARENT_", "SHEPHERD_CLI_", "SHEPHERD_VISION_MODELS=",
     "SHEPHERD_GOALS_ENABLED=", "SHEPHERD_TEXT_GENERATION_MODELS=", "SHEPHERD_DEFER_TOOLS=", "SHEPHERD_HOOKS_DIR=",
+    "SHEPHERD_PROMPTS_DIR=",
     // Git's repository selection, config injection, tracing and external helpers must never
     // escape the scratch process. Install our own config paths after clearing inherited GIT_*.
     "GIT_",
