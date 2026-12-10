@@ -440,6 +440,9 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
     final class Finder: NSView {
         weak var guardian: ThreadTailGuard?
         private weak var observedClip: NSClipView?
+        private weak var observedDocument: NSView?
+        /// How far the visible bottom sat above the end of the document at the last move of the clip view or change of the document.
+        private var gap = CGFloat.infinity
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
         override func viewDidMoveToWindow() {
@@ -450,6 +453,15 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
         /// The clip view moves without SwiftUI's geometry saying so (`ThreadTailGuard.endOutOfView`): every move is a reason to look again.
         func observeClip() {
             let clip = window == nil ? nil : enclosingScrollView?.contentView
+            let document = window == nil ? nil : enclosingScrollView?.documentView
+            if document !== observedDocument {
+                if let observedDocument { NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: observedDocument) }
+                observedDocument = document
+                document?.postsFrameChangedNotifications = true
+                if let document {
+                    NotificationCenter.default.addObserver(self, selector: #selector(documentResized), name: NSView.frameDidChangeNotification, object: document)
+                }
+            }
             guard clip !== observedClip else { return }
             let center = NotificationCenter.default
             if let observedClip { center.removeObserver(self, name: NSView.boundsDidChangeNotification, object: observedClip) }
@@ -458,9 +470,37 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
                 clip.postsBoundsChangedNotifications = true
                 center.addObserver(self, selector: #selector(clipMoved), name: NSView.boundsDidChangeNotification, object: clip)
             }
+            gap = endGap() ?? .infinity
         }
 
-        @objc private func clipMoved() { guardian?.suspect() }
+        private func endGap() -> CGFloat? {
+            guard let scroll = enclosingScrollView, let document = scroll.documentView else { return nil }
+            let clip = scroll.contentView
+            return document.bounds.height - (clip.bounds.origin.y + clip.bounds.height - scroll.contentInsets.bottom)
+        }
+
+        /// macOS 26's scroll view keeps a following thread on its tail only a layout pass late when the document changes height: the
+        /// pass draws the reader hundreds of points above the end (as the history's lazy stack joins above the tail, or the rows
+        /// around it are measured), and the next one puts them back. A document that changes height under a view that was resting on
+        /// its end (within a point), and is following it, takes the view to the end it has now, in that pass. macOS 27's scroll view
+        /// holds the tail itself, so it is left to.
+        @objc private func documentResized() {
+            guard let scroll = enclosingScrollView, let document = scroll.documentView, let now = endGap() else { return }
+            defer { gap = endGap() ?? now }
+            guard #unavailable(macOS 27), gap <= 1, now > 1,
+                  let guardian, guardian.following, !guardian.userScrolling, guardian.active else { return }
+            let clip = scroll.contentView
+            var bounds = clip.bounds
+            bounds.origin.y = document.bounds.height - bounds.height + scroll.contentInsets.bottom
+            ThreadScrollTrace.write("thread.write.M14", "finder.pin", in: scroll)
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+
+        @objc private func clipMoved() {
+            gap = endGap() ?? .infinity
+            guardian?.suspect()
+        }
 
         #if DEBUG
         weak var measuredHistory: ThreadMeasuredHistory?
