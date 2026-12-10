@@ -56,7 +56,9 @@ struct LogicalProjectsTests {
         defer { a.disconnect(); b.disconnect() }
         #expect(a.capabilities.contains(RemoteProtocol.logicalProjectsCapability))
         let pushed = Locked<[Project]>([])
-        a.onStateChanged = { state in pushed.withValue { $0 = state.projects } }
+        // Typed clients list `logicalProjects.summaries.v1`: pushed state carries summaries, read here
+        // as the stubs a list draws (the full record still answers `.get`/`.list` below).
+        a.onStateChanged = { state in pushed.withValue { $0 = state.projectSummaries.map { $0.map(Project.init(summary:)) } ?? state.projects } }
         let id = ProjectID()
         let created = try value(await a.logicalProjects(.create(projectID: id, name: "Shared", goal: "")))
         let edited = try value(await b.logicalProjects(.edit(projectID: id, expectedRevision: created.revision, name: "By B", goal: "New")))
@@ -76,7 +78,10 @@ struct LogicalProjectsTests {
         #expect(try Data(contentsOf: remote.host.stateURL) == before)
         #expect(try await a.logicalProjects(.get(projectID: id)) == .project(edited))
         #expect(try await b.logicalProjects(.list) == .projects([edited]))
-        try await eventually("other client's project edit broadcast") { pushed.current == [edited] }
+        try await eventually("other client's project edit broadcast") {
+            pushed.current.first?.id == edited.id && pushed.current.first?.revision == edited.revision
+        }
+        #expect(pushed.current.map(\.name) == ["By B"], "\(pushed.current)")
         #expect(try await b.logicalProjects(.delete(projectID: id, expectedRevision: edited.revision)) == .deleted(projectID: id))
         #expect(try await a.logicalProjects(.list) == .projects([]))
     }

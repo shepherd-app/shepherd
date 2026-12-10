@@ -1647,6 +1647,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.logicalProjectsCapability, RemoteProtocol.logicalProjectAutomationsCapability, RemoteProtocol.logicalProjectArchiveCapability,
             RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectExecutionCapability, RemoteProtocol.projectWorktreesCapability,
             RemoteProtocol.projectPlacementCapability, RemoteProtocol.logicalProjectFilesCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectUsageCapability, RemoteProtocol.projectPublicationsCapability,
+            RemoteProtocol.projectSummariesCapability,
             RemoteProtocol.nativeThreadCapability, RemoteProtocol.nativeThreadV2Capability,
             RemoteProtocol.nativeThreadRevisionsCapability, RemoteProtocol.nativeFleetDigestCapability,
             RemoteProtocol.nativeThreadStartingCapability, RemoteProtocol.nativeThreadStalledCapability, RemoteProtocol.nativeQueueCapability, RemoteProtocol.nativeStartupDialogsCapability,
@@ -1723,6 +1724,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.fleetMoveCapability == "fleet.move.v1")
         #expect(RemoteProtocol.fleetMoveViewCapability == "fleet.move.view.v1")
         #expect(RemoteProtocol.logicalProjectsCapability == "logicalProjects.v1")
+        #expect(RemoteProtocol.projectSummariesCapability == "logicalProjects.summaries.v1")
         #expect(RemoteProtocol.projectMessageImagesCapability == "logicalProjectRuntime.images.v1")
         #expect(RemoteProtocol.projectConversationThinkingCapability == "logicalProjects.conversationThinking.v1")
         #expect(RemoteProtocol.projectsCapability == "projects.v1")

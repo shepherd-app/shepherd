@@ -91,7 +91,13 @@ final class StateStore: @unchecked Sendable {
         try stage(at: url) {
             let candidate = try ProjectHistoryStore(beside: url).prepare(before: before, candidate: proposed)
             try candidate.validate()
-            guard try NDJSON.encode(RemoteReply.stateChanged(state: candidate)).count <= NDJSON.maxPayloadBytes else {
+            // The frame a summaries client is sent is the binding one: full Project records ride only
+            // the local socket's larger cap and one `.get` at a time, so the workspace may outgrow a
+            // full frame here. Encoding the summary view instead of the whole state is also one full
+            // workspace encode fewer per Project change (validate already sized the records, and the
+            // staged file below writes them).
+            let view = candidate.withoutDesigns.withoutProjectCoordinators.withoutProjectExecutions.withProjectSummaries
+            guard try NDJSON.encode(RemoteReply.stateChanged(state: view)).count <= NDJSON.maxPayloadBytes else {
                 throw LogicalProjectsError("project_limit", "Workspace exceeds the remote state frame budget.")
             }
             return candidate

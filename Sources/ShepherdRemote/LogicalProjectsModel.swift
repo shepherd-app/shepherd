@@ -41,6 +41,9 @@ public final class LogicalProjectsModel {
 
     /// What each owner last pushed in its state snapshot (the server's word, never a client's).
     public typealias Pushed = @MainActor (LogicalProjectHome) -> [Project]
+    /// The summaries an owner pushed instead of full records (a `logicalProjects.summaries.v1` host):
+    /// a list reads stubs from these, and `ensureFull` fetches the record when a page opens.
+    public typealias PushedSummaries = @MainActor (LogicalProjectHome) -> [LogicalProjectSummary]
 
     /// The owner's runtime (`ProjectRuntimeRequest`): resolve, message, assign, decide a Space. Local calls this
     /// Mac's own; a remote one is sent to its OWNER (`ProjectRuntimeTransport.action`), never run on this Mac.
@@ -48,6 +51,9 @@ public final class LogicalProjectsModel {
 
     @ObservationIgnored private let send: Send
     @ObservationIgnored private let pushed: Pushed
+    @ObservationIgnored private let pushedSummaries: PushedSummaries
+    /// Projects whose full record is being fetched (`ensureFull`): one fetch per Project at a time.
+    @ObservationIgnored private var fetching = Set<LogicalProjectRef>()
     @ObservationIgnored private let runtime: Runtime?
     /// A task's question answered in the Project (the worker's own native dialog, fenced by session, generation and
     /// the Project revision). The same dialog cannot also be answered in the worker's ordinary thread.
@@ -67,9 +73,11 @@ public final class LogicalProjectsModel {
     public private(set) var busy: Set<LogicalProjectRef> = []
     @ObservationIgnored private var generations: [LogicalProjectHome: UInt64] = [:]
 
-    public init(send: @escaping Send, pushed: @escaping Pushed, runtime: Runtime? = nil) {
+    public init(send: @escaping Send, pushed: @escaping Pushed, pushedSummaries: @escaping PushedSummaries = { _ in [] },
+                runtime: Runtime? = nil) {
         self.send = send
         self.pushed = pushed
+        self.pushedSummaries = pushedSummaries
         self.runtime = runtime
     }
 
@@ -77,6 +85,7 @@ public final class LogicalProjectsModel {
     public func forget(_ home: LogicalProjectHome) {
         generations[home, default: 0] &+= 1
         busy = busy.filter { $0.home != home }
+        fetching = fetching.filter { $0.home != home }
         answers = answers.filter { $0.key.home != home }
         deleted = deleted.filter { $0.home != home }
         operations = operations.filter { $0.key.home != home }
@@ -84,16 +93,49 @@ public final class LogicalProjectsModel {
 
     // MARK: Reading
 
-    /// Every project an owner holds, in its own order.
+    /// Every project an owner holds, in its own order. An owner that pushes summaries contributes a
+    /// stub per Project (or its fetched full record, once `ensureFull` has answered).
     public func list(_ home: LogicalProjectHome) -> [Project] {
-        let list = pushed(home).filter { !deleted.contains(LogicalProjectRef(home: home, id: $0.id)) }
-        return list.map { newest($0, home) }
+        var rows: [Project] = []
+        var seen = Set<ProjectID>()
+        for project in pushed(home) where !deleted.contains(LogicalProjectRef(home: home, id: project.id)) {
+            seen.insert(project.id)
+            rows.append(newest(project, home))
+        }
+        for summary in pushedSummaries(home) where !seen.contains(summary.id) {
+            let ref = LogicalProjectRef(home: home, id: summary.id)
+            guard !deleted.contains(ref) else { continue }
+            rows.append(answers[ref] ?? Project(summary: summary))
+        }
+        return rows
     }
 
     public func project(_ ref: LogicalProjectRef) -> Project? {
         guard !deleted.contains(ref) else { return nil }
-        guard let pushedOne = pushed(ref.home).first(where: { $0.id == ref.id }) else { return answers[ref] }
-        return newest(pushedOne, ref.home)
+        if let pushedOne = pushed(ref.home).first(where: { $0.id == ref.id }) { return newest(pushedOne, ref.home) }
+        if let answer = answers[ref] { return answer }
+        return pushedSummaries(ref.home).first { $0.id == ref.id }.map(Project.init(summary:))
+    }
+
+    /// Fetches the full record of a Project this owner only summarizes, so its page can draw and edit
+    /// everything. A no-op when the full record is already pushed or fetched at the summary's revision,
+    /// or while one is in flight. One `.get` per Project, never the whole list.
+    public func ensureFull(_ ref: LogicalProjectRef) async {
+        guard !deleted.contains(ref), !fetching.contains(ref) else { return }
+        let pushedFull = pushed(ref.home).contains { $0.id == ref.id }
+        guard !pushedFull,
+              let summary = pushedSummaries(ref.home).first(where: { $0.id == ref.id }),
+              answers[ref].map({ $0.revision < summary.revision }) ?? true else { return }
+        fetching.insert(ref)
+        defer { fetching.remove(ref) }
+        let generation = generations[ref.home, default: 0]
+        do {
+            guard case .project(let project) = try await send(ref.home, .get(projectID: ref.id)),
+                  generations[ref.home, default: 0] == generation else { return }
+            remember(project, in: ref.home)
+        } catch {
+            if generations[ref.home, default: 0] == generation { failure = LogicalProjectFailure(message: Self.message(error)) }
+        }
     }
 
     private func newest(_ project: Project, _ home: LogicalProjectHome) -> Project {

@@ -6059,12 +6059,14 @@ public final class SessionServer: @unchecked Sendable {
             let designs = seesDesigns(client) && !full.designs.isEmpty
             let legacy = client.knowsLegacyThinkingOnly
             let whole = takesWholeWorkspace(client)
-            let view = RemoteStateView(designs: designs, legacy: legacy, whole: whole)
+            let summaries = wantsProjectSummaries(client, whole: whole)
+            let view = RemoteStateView(designs: designs, legacy: legacy, whole: whole, summaries: summaries)
             if payloads[view] == nil {
                 encodedStateFramesLock.withLock { encodedStateFramesCount += 1 }
                 // A thread that moved to another Mac is this host's tombstone, never a thread a client sees.
                 let shown = (designs ? full : full.withoutDesigns).withoutMoved
-                let state = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
+                var state = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
+                if summaries { state = state.withProjectSummaries }
                 payloads[view] = .some(Self.stateChangedPayload(legacy && !state.usesOnlyLegacyThinkingLevels
                     ? state.legacyThinkingLevels() : state))
             }
@@ -6111,11 +6113,21 @@ public final class SessionServer: @unchecked Sendable {
     /// The workspace as `client` is sent it (`seesDesigns`).
     private func remoteState(_ state: ShepherdState, for client: ExtensionConnection) -> ShepherdState {
         let shown = (seesDesigns(client) ? state : state.withoutDesigns).withoutMoved
-        return takesWholeWorkspace(client) ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
+        let whole = takesWholeWorkspace(client)
+        let stripped = whole ? shown : shown.withoutProjectCoordinators.withoutProjectExecutions
+        return wantsProjectSummaries(client, whole: whole) ? stripped.withProjectSummaries : stripped
     }
 
     /// This Mac's app showing the host's threads as its own (`localThreadsCapability`): it draws
     /// Projects, their coordinators and workers from the state.
+    /// Whether `client` is sent Project summaries instead of the full records: it listed
+    /// `logicalProjects.summaries.v1` and is not this Mac's own app reading the whole workspace.
+    /// A client that does not list it (every older client) keeps the full records, as does a host
+    /// too old to offer them (it never sends summaries at all).
+    private func wantsProjectSummaries(_ client: ExtensionConnection, whole: Bool) -> Bool {
+        !whole && client.clientCapabilities.contains(RemoteProtocol.projectSummariesCapability)
+    }
+
     private func takesWholeWorkspace(_ client: ExtensionConnection) -> Bool {
         client.isLocal && client.clientCapabilities.contains(RemoteProtocol.localThreadsCapability)
     }
@@ -12308,6 +12320,8 @@ private struct RemoteStateView: Hashable {
     var designs: Bool
     var legacy: Bool
     var whole: Bool
+    /// Project summaries instead of full records (a client that listed `logicalProjects.summaries.v1`).
+    var summaries: Bool
 }
 
 /// The id of a remote request the host could not decode, so it can refuse it.

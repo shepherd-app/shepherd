@@ -547,6 +547,128 @@ public struct Project: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
+/// One task as a pushed summary carries it: what a list or page row draws, without the prompt, the
+/// execution assignment/receipt or the answer envelope (the owner settles those from the full record).
+public struct LogicalProjectTaskSummary: Codable, Hashable, Sendable, Identifiable {
+    public var id: ProjectTaskID
+    public var operationID: UUID
+    public var previousOperations: [UUID]?
+    public var nativeDeliveryID: UUID?
+    public var workerSessionID: String?
+    public var workerAgentID: AgentID
+    public var spaceID: SpaceID
+    public var host: ProjectHostReference?
+    public var title: String
+    public var model: String?
+    public var thinking: String?
+    public var phase: ProjectTask.Phase
+    public var revision: UInt64
+    public var error: String?
+    public var settledAt: Double?
+    public var question: String?
+    /// Only the phase: the envelope is the owner's to deliver, never a viewer's to read.
+    public var pendingAnswerPhase: ProjectQuestionAnswer.Phase?
+    public var outcomes: [ProjectTaskOutcome]?
+    public var archivedOutcomeCount: Int?
+
+    public init(id: ProjectTaskID, operationID: UUID, previousOperations: [UUID]? = nil, nativeDeliveryID: UUID? = nil,
+                workerSessionID: String? = nil, workerAgentID: AgentID, spaceID: SpaceID, host: ProjectHostReference? = nil,
+                title: String, model: String? = nil, thinking: String? = nil, phase: ProjectTask.Phase, revision: UInt64,
+                error: String? = nil, settledAt: Double? = nil, question: String? = nil,
+                pendingAnswerPhase: ProjectQuestionAnswer.Phase? = nil, outcomes: [ProjectTaskOutcome]? = nil, archivedOutcomeCount: Int? = nil) {
+        self.id = id; self.operationID = operationID; self.previousOperations = previousOperations
+        self.nativeDeliveryID = nativeDeliveryID; self.workerSessionID = workerSessionID
+        self.workerAgentID = workerAgentID; self.spaceID = spaceID; self.host = host
+        self.title = title; self.model = model; self.thinking = thinking; self.phase = phase; self.revision = revision
+        self.error = error; self.settledAt = settledAt; self.question = question
+        self.pendingAnswerPhase = pendingAnswerPhase; self.outcomes = outcomes; self.archivedOutcomeCount = archivedOutcomeCount
+    }
+
+    public init(_ task: ProjectTask) {
+        self.init(id: task.id, operationID: task.operationID, previousOperations: task.previousOperations,
+                  nativeDeliveryID: task.nativeDeliveryID, workerSessionID: task.workerSessionID,
+                  workerAgentID: task.workerAgentID, spaceID: task.spaceID, host: task.host, title: task.title,
+                  model: task.model, thinking: task.thinking, phase: task.phase, revision: task.revision,
+                  error: task.error, settledAt: task.settledAt, question: task.question,
+                  pendingAnswerPhase: task.pendingAnswer?.phase, outcomes: task.outcomes,
+                  archivedOutcomeCount: task.archivedOutcomeCount)
+    }
+}
+
+/// A Project as a pushed state carries it to a client that lists `logicalProjects.summaries.v1`: the
+/// identity, settings, links and task rows a list draws, without the conversation, memory and brief
+/// texts, settled decisions or the owner's replay receipts. Opening the Project fetches the full
+/// record (`.get`); everything a row or a card draws is here, so lists never wait on that fetch.
+public struct LogicalProjectSummary: Codable, Hashable, Sendable, Identifiable {
+    public var id: ProjectID
+    public var ownerID: UUID
+    public var name: String
+    public var goal: String
+    public var coordinatorAgentID: AgentID?
+    public var revision: UInt64
+    public var paused: Bool
+    public var pausedByPerson: Bool
+    public var archived: Bool
+    public var interruptPending: Bool
+    public var settings: LogicalProjectSettings
+    public var linkedSpaces: [ProjectSpaceLink]
+    public var tasks: [LogicalProjectTaskSummary]
+    public var artifacts: [ProjectArtifactReceipt]
+    /// The open decisions only; a settled one comes back with the full record.
+    public var decisions: [ProjectDecision]
+    public var spaceProposals: [ProjectSpaceProposal]
+    public var reminders: [ProjectReminder]
+
+    public init(_ project: Project) {
+        id = project.id; ownerID = project.ownerID; name = project.name; goal = project.goal
+        coordinatorAgentID = project.coordinatorAgentID; revision = project.revision
+        paused = project.paused; pausedByPerson = project.pausedByPerson; archived = project.archived
+        interruptPending = project.interruptPending; settings = project.settings
+        linkedSpaces = project.linkedSpaces; tasks = project.tasks.map(LogicalProjectTaskSummary.init)
+        artifacts = project.artifacts; decisions = project.decisions.filter { $0.phase == .open }
+        spaceProposals = project.spaceProposals; reminders = project.reminders
+    }
+}
+
+public extension Project {
+    /// The record a summary stands for in a list: the same identity and task rows, with the heavy
+    /// bodies empty until the full record is fetched. Settings travel whole, so an edit made from a
+    /// stub cannot clobber instructions it never saw.
+    init(summary: LogicalProjectSummary) {
+        self.init(id: summary.id, name: summary.name, goal: summary.goal, coordinatorAgentID: summary.coordinatorAgentID,
+                  revision: summary.revision, paused: summary.paused, settings: summary.settings, linkedSpaces: summary.linkedSpaces)
+        ownerID = summary.ownerID
+        pausedByPerson = summary.pausedByPerson
+        archived = summary.archived
+        interruptPending = summary.interruptPending
+        tasks = summary.tasks.map(ProjectTask.init(summary:))
+        artifacts = summary.artifacts
+        decisions = summary.decisions
+        spaceProposals = summary.spaceProposals
+        reminders = summary.reminders
+    }
+}
+
+public extension ProjectTask {
+    /// The task a summary stands for: its row facts, with an answer envelope carrying only its phase.
+    init(summary: LogicalProjectTaskSummary) {
+        self.init(id: summary.id, operationID: summary.operationID, workerAgentID: summary.workerAgentID,
+                  spaceID: summary.spaceID, title: summary.title, prompt: "", phase: summary.phase,
+                  revision: summary.revision, host: summary.host, model: summary.model, thinking: summary.thinking)
+        previousOperations = summary.previousOperations
+        nativeDeliveryID = summary.nativeDeliveryID
+        workerSessionID = summary.workerSessionID
+        error = summary.error
+        settledAt = summary.settledAt
+        question = summary.question
+        if let phase = summary.pendingAnswerPhase {
+            pendingAnswer = .init(operationID: summary.operationID, sessionID: "", generation: "", dialogID: "", request: Data(), phase: phase)
+        }
+        outcomes = summary.outcomes
+        archivedOutcomeCount = summary.archivedOutcomeCount
+    }
+}
+
 public struct ProjectValidationError: Error, CustomStringConvertible, Sendable {
     public var description: String
     public init(_ message: String) { description = message }

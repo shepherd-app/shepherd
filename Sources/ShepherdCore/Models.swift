@@ -759,21 +759,27 @@ public struct ShepherdState: Codable, Hashable, Sendable {
     public var automations: [Automation]
     public var designs: [Design]
     public var projects: [Project]
+    /// The summaries of `projects` as a pushed state carries them to a client that lists
+    /// `logicalProjects.summaries.v1` (whose `projects` is then empty). Never persisted: a saved
+    /// state always holds the full records.
+    public var projectSummaries: [LogicalProjectSummary]?
     public var projectExecutions: [ProjectExecutionReceipt]
 
     public init(spaces: [Space] = [], tabs: [Tab] = [], agents: [Agent] = [], automations: [Automation] = [],
-                designs: [Design] = [], projects: [Project] = [], projectExecutions: [ProjectExecutionReceipt] = []) {
+                designs: [Design] = [], projects: [Project] = [], projectSummaries: [LogicalProjectSummary]? = nil,
+                projectExecutions: [ProjectExecutionReceipt] = []) {
         self.spaces = spaces
         self.tabs = tabs
         self.agents = agents
         self.automations = automations
         self.designs = designs
         self.projects = projects
+        self.projectSummaries = projectSummaries
         self.projectExecutions = projectExecutions
     }
 
     private enum CodingKeys: String, CodingKey {
-        case spaces, tabs, agents, automations, designs, projects, projectExecutions
+        case spaces, tabs, agents, automations, designs, projects, projectSummaries, projectExecutions
     }
 
     public init(from decoder: Decoder) throws {
@@ -786,6 +792,7 @@ public struct ShepherdState: Codable, Hashable, Sendable {
         // Absent before the Design tool.
         designs = try c.decodeIfPresent([Design].self, forKey: .designs) ?? []
         projects = try c.decodeIfPresent([Project].self, forKey: .projects) ?? []
+        projectSummaries = try c.decodeIfPresent([LogicalProjectSummary].self, forKey: .projectSummaries)
         projectExecutions = try c.decodeIfPresent([ProjectExecutionReceipt].self, forKey: .projectExecutions) ?? []
         // `missions` in older state.json files is ignored: the Missions feature was removed
         // (preserved on archive/missions); its agents stay as ordinary threads.
@@ -807,8 +814,9 @@ extension ShepherdState {
     public var persisted: ShepherdState {
         let waiting = agents.contains(where: { $0.waitingOn != nil || $0.waitingReason != nil || $0.goalState != nil })
         let counted = designs.contains(where: { $0.boardCount != nil })
-        guard waiting || counted else { return self }
+        guard waiting || counted || projectSummaries != nil else { return self }
         var state = self
+        state.projectSummaries = nil
         for index in state.agents.indices {
             state.agents[index].waitingOn = nil
             state.agents[index].waitingReason = nil
@@ -838,6 +846,16 @@ extension ShepherdState {
 }
 
 extension ShepherdState {
+    /// The state as a summaries client is sent it: full Projects replaced by their summaries, which a
+    /// list or page draws from and the full record is fetched on demand (`.get`). Every summary field
+    /// is a subset of the full record's, so this view is never larger than the workspace it replaces.
+    public var withProjectSummaries: ShepherdState {
+        var copy = self
+        copy.projectSummaries = projects.map(LogicalProjectSummary.init)
+        copy.projects = []
+        return copy
+    }
+
     /// Whether an agent draws one of this workspace's designs. Its thread is that design's chat,
     /// never an ordinary thread.
     public func isDesignAgent(_ agent: Agent) -> Bool {
