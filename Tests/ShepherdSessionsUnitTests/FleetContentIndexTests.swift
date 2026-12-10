@@ -23,6 +23,7 @@ struct FleetContentIndexTests {
         let tracked = Locked<Set<String>>([])
 
         init(files: [String: String] = [:], rules: FleetExclusions = FleetExclusions(), maxFiles: Int = FleetContentIndex.maxFiles,
+             lostEventsInterval: TimeInterval = FleetContentIndex.lostEventsInterval,
              clock: @escaping @Sendable () -> Date = { Date(timeIntervalSince1970: 4_000_000_000) }) throws {
             let base = try makeScratchDirectory("index")
             root = base.appendingPathComponent("acme-web", isDirectory: true)
@@ -41,7 +42,8 @@ struct FleetContentIndexTests {
                 let inGit = tracked.current
                 return .init(tracked: scope.intersection(inGit), untracked: scope.filter { !inGit.contains($0) && !$0.hasSuffix(".log") })
             }
-            index = FleetContentIndex(root: root.path, storage: storage, exclusions: rules, classifier: classifier, maxFiles: maxFiles, clock: clock)
+            index = FleetContentIndex(root: root.path, storage: storage, exclusions: rules, classifier: classifier, maxFiles: maxFiles,
+                                       lostEventsInterval: lostEventsInterval, clock: clock)
             let (added, removed) = (added, removed)
             index.onDelta = { new, gone in added.withValue { $0.append(new) }; removed.withValue { $0.append(gone) } }
             for (path, content) in files { try write(path, content) }
@@ -366,6 +368,26 @@ struct FleetContentIndexTests {
         try checkout.write("src/lib/also-quiet.ts", "this one too\n")
         checkout.event(["src"], flags: kFSEventStreamEventFlagMustScanSubDirs)
         #expect(checkout.entries["src/lib/also-quiet.ts"] != nil)
+    }
+
+    /// A build overflowing the stream loses events batch after batch. The tree is walked once for the first loss and once more for
+    /// the rest (when the interval ends, or at once when a dispatch catches up), never once per batch.
+    @Test func aStormOfLostEventsWalksTheTreeOnceAndACatchUpPaysTheWalkItOwes() throws {
+        let checkout = try Checkout(files: Self.tree, lostEventsInterval: 600)
+        checkout.scan()
+        let before = checkout.index.queue.sync { checkout.index.rescans }
+        for i in 0..<20 {
+            try checkout.write("src/storm-\(i).ts", "written while the stream overflowed\n")
+            checkout.event([""], flags: kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagMustScanSubDirs, id: UInt64(2 + i))
+        }
+        let (storm, lost) = checkout.index.queue.sync { (checkout.index.rescans - before, checkout.index.lostEvents) }
+        #expect(storm == 1, "20 batches of lost events walked the tree \(storm) times")
+        #expect(lost == 20)
+        #expect(checkout.entries["src/storm-19.ts"] == nil, "the walk for the later losses is owed, not made per batch")
+
+        checkout.index.queue.sync { _ = checkout.index.catchUp() }
+        #expect(checkout.index.queue.sync { checkout.index.rescans } - before == 2)
+        #expect((0..<20).allSatisfy { checkout.entries["src/storm-\($0).ts"] != nil })
     }
 
     // MARK: Checking

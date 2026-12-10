@@ -55,6 +55,10 @@ final class FleetContentIndex: @unchecked Sendable {
 
     /// Files one index takes. A checkout past it is left out and says so, rather than taking a gigabyte of memory.
     static let maxFiles = 500_000
+    /// Events that say some were lost walk the tree at most once in this long. A build writing thousands of files overflows the
+    /// stream batch after batch, and each batch walked the whole checkout (and asked git for its classes) again. A loss within it is
+    /// owed: one walk at its end covers every batch until then, and `catchUp` (what a dispatch relies on) walks at once.
+    static let lostEventsInterval: TimeInterval = 5
     /// How long after a write a file's modification time can't yet be trusted to change again.
     private static let racyWindow: Int64 = 2_000_000_000
     /// Scans that walk a whole tree at once, across every index in the process.
@@ -68,6 +72,10 @@ final class FleetContentIndex: @unchecked Sendable {
     private let clock: @Sendable () -> Date
     private let maxFiles: Int
     private let latency: TimeInterval
+    private let lostEventsInterval: TimeInterval
+    /// When events last said they were lost and the tree was walked for it, and whether a loss since is still owed its walk.
+    private var lostEventsRescanAt: DispatchTime?
+    private var rescanOwed = false
     private let buffer = UnsafeMutableRawPointer.allocate(byteCount: 1 << 20, alignment: 16)
 
     private(set) var state: State = .loading {
@@ -128,7 +136,8 @@ final class FleetContentIndex: @unchecked Sendable {
     }
 
     init(root: String, storage: URL, exclusions: FleetExclusions = FleetExclusions(), classifier: FleetGitClassifier = .git,
-         maxFiles: Int = FleetContentIndex.maxFiles, latency: TimeInterval = 0.05, clock: @escaping @Sendable () -> Date = Date.init) {
+         maxFiles: Int = FleetContentIndex.maxFiles, latency: TimeInterval = 0.05, lostEventsInterval: TimeInterval = FleetContentIndex.lostEventsInterval,
+         clock: @escaping @Sendable () -> Date = Date.init) {
         self.root = Self.realPath(root)
         self.storage = FleetIndexStorage(directory: storage)
         self.exclusions = exclusions
@@ -136,6 +145,7 @@ final class FleetContentIndex: @unchecked Sendable {
         self.clock = clock
         self.maxFiles = maxFiles
         self.latency = latency
+        self.lostEventsInterval = lostEventsInterval
         queue = DispatchQueue(label: "shepherd.fleet.index.\(storage.lastPathComponent)", qos: .utility)
     }
 
@@ -565,8 +575,7 @@ final class FleetContentIndex: @unchecked Sendable {
             if event.isDirectory { directories.insert(path) } else { files.insert(path) }
         }
         if rescanAll {
-            onDrift?("events lost")
-            rescan()
+            rescanForLostEvents()
         } else {
             for path in deep { scanAfterEvent(path, deep: true) }
             for path in directories.sorted() { scanAfterEvent(path, deep: false) }
@@ -575,6 +584,30 @@ final class FleetContentIndex: @unchecked Sendable {
             finishBatch(classifyingInBackground: classifyingInBackground)
         }
         if let latest = batch.map(\.id).max() { eventID = max(eventID ?? 0, latest) }
+        persist()
+    }
+
+    /// Walks the tree for events that were lost, or owes the walk to the end of `lostEventsInterval` when one was just made.
+    private func rescanForLostEvents() {
+        guard !rescanOwed else { return }
+        if let last = lostEventsRescanAt, case let due = last + lostEventsInterval, DispatchTime.now() < due {
+            rescanOwed = true
+            queue.asyncAfter(deadline: due) { [weak self] in self?.payOwedRescan() }
+            return
+        }
+        onDrift?("events lost")
+        lostEventsRescanAt = .now()
+        rescan()
+    }
+
+    /// The walk a loss within `lostEventsInterval` was owed, if it still is.
+    private func payOwedRescan() {
+        guard rescanOwed else { return }
+        rescanOwed = false
+        guard state == .ready, !stopped else { return }
+        onDrift?("events lost")
+        lostEventsRescanAt = .now()
+        rescan()
         persist()
     }
 
@@ -677,6 +710,7 @@ final class FleetContentIndex: @unchecked Sendable {
     @discardableResult
     func catchUp() -> Int {
         guard state == .ready, !stopped else { return 0 }
+        payOwedRescan()
         let files = Array(entries), directories = Array(dirStamps)
         let root = self.root
         let stale = OSAllocatedUnfairLock<(files: [String], directories: [String])>(initialState: ([], []))
