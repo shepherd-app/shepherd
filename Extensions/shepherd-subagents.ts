@@ -6,8 +6,11 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 const PUBLISH_DEBOUNCE_MS = 400;
 const REFRESH_MS = 5_000;
 const MAX_CHILDREN = 20;
+// The rows the host's staleness sweep keeps without a refresh (ChildRuns.sweep): settled, asking nothing, with a transcript.
+const TERMINAL = new Set(["complete", "failed", "stopped", "paused", "rejected"]);
+const keptWithoutRefresh = (row: any) => TERMINAL.has(row?.state) && row?.needsAttention !== true && row?.sessionFile != null;
 
-export default function shepherdSubagents(pi: ExtensionAPI) {
+export default function shepherdSubagents(pi: ExtensionAPI, timers = { setInterval, clearInterval }) {
   const agentID = process.env.SHEPHERD_AGENT_ID ?? "";
   const socketPath = process.env.SHEPHERD_SOCKET ?? "";
   if (!agentID || !socketPath) return;
@@ -53,15 +56,17 @@ export default function shepherdSubagents(pi: ExtensionAPI) {
 
   function publish() {
     if (!rootSession) return;
-    report([...children].sort((a, b) =>
+    const rows = [...children].sort((a, b) =>
       Number(b.state === "running" || b.state === "queued") - Number(a.state === "running" || a.state === "queued")
-      || Number(b.needsAttention === true) - Number(a.needsAttention === true)).slice(0, MAX_CHILDREN));
-    // Keep the app's staleness guard fed while rows are visible.
-    if (children.length && !refreshTimer) {
-      refreshTimer = setInterval(publish, REFRESH_MS);
+      || Number(b.needsAttention === true) - Number(a.needsAttention === true)).slice(0, MAX_CHILDREN);
+    report(rows);
+    // Keep the host's staleness guard fed while a row it would drop is visible. Rows it keeps anyway need no refresh: a pi whose
+    // helpers all finished hours ago otherwise reconnected every five seconds for as long as it lived.
+    if (!rows.every(keptWithoutRefresh) && !refreshTimer) {
+      refreshTimer = timers.setInterval(publish, REFRESH_MS);
       refreshTimer.unref?.();
-    } else if (!children.length && refreshTimer) {
-      clearInterval(refreshTimer);
+    } else if (rows.every(keptWithoutRefresh) && refreshTimer) {
+      timers.clearInterval(refreshTimer);
       refreshTimer = undefined;
     }
   }
@@ -85,7 +90,7 @@ export default function shepherdSubagents(pi: ExtensionAPI) {
     children = [];
     childrenKey = "[]";
     if (publishTimer) clearTimeout(publishTimer);
-    if (refreshTimer) clearInterval(refreshTimer);
+    if (refreshTimer) timers.clearInterval(refreshTimer);
     publishTimer = undefined;
     refreshTimer = undefined;
   }
