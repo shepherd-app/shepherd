@@ -16,7 +16,24 @@ extension ShepherdViewModel {
 
     var selectedAgent: Agent? {
         guard let id = selectedAgentID else { return nil }
-        return state.agents.first { $0.id == id }
+        return agent(id: id)
+    }
+
+    /// The agent by ID through `agentIndex`, rebuilt when the index no longer names its position (agents added,
+    /// removed or reordered since it was built). A status report moves none, so lookups stay one dictionary hit.
+    func indexedAgent(_ id: AgentID) -> Agent? {
+        if let position = agentIndex[id], state.agents.indices.contains(position), state.agents[position].id == id {
+            return state.agents[position]
+        }
+        var rebuilt: [AgentID: Int] = [:]
+        rebuilt.reserveCapacity(state.agents.count)
+        for position in state.agents.indices {
+            let agentID = state.agents[position].id
+            if rebuilt[agentID] == nil { rebuilt[agentID] = position }
+        }
+        agentIndex = rebuilt
+        guard let position = agentIndex[id], state.agents.indices.contains(position) else { return nil }
+        return state.agents[position]
     }
 
     var blockedCount: Int {
@@ -62,7 +79,7 @@ extension ShepherdViewModel {
 
     func agent(id: AgentID?) -> Agent? {
         guard let id else { return nil }
-        return state.agents.first { $0.id == id }
+        return indexedAgent(id)
     }
 
     // MARK: Sidebar lists

@@ -53,6 +53,9 @@ final class ShepherdViewModel {
     /// The active Changes review opened from the queue in this window.
     @ObservationIgnored var queuedReview: SidebarRowID?
     /// Activity groups, cached on their source, pins and seen completion generations.
+    /// Where each agent sits in `state.agents`, rebuilt only when a lookup finds it stale (a status report keeps every
+    /// position, so it never rebuilds). Finding the selected agent by scanning copied every agent before it into being.
+    @ObservationIgnored var agentIndex: [AgentID: Int] = [:]
     @ObservationIgnored var sidebarListsCache: (source: SidebarSource, pins: SidebarPins, seen: [SidebarRowID: Int], lists: SidebarLists)?
     @ObservationIgnored var sidebarProjectsCache: (key: SidebarProjectsKey, rows: [SidebarLogicalProject])?
     var sidebarCompletions = SidebarCompletions()

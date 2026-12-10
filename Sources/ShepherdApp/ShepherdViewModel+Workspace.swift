@@ -20,7 +20,8 @@ extension ShepherdViewModel {
             // A Project page left over from before the experiment went off covers nothing.
             destination: projectsEnabled || !isProjectDestination ? destination : nil,
             parkedTabIDs: parkedTabIDs,
-            shownTabIDs: shownTabIDs
+            shownTabIDs: shownTabIDs,
+            agentIndex: agentIndex
         )
     }
 

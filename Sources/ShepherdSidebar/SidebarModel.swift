@@ -503,7 +503,10 @@ public struct SidebarFleet: Equatable {
 }
 
 public enum SidebarDerivation {
-    private typealias Entry = (row: SidebarListRow, pin: PinnedThread?, needsYou: Bool, key: Double, host: Int, index: Int)
+    private typealias Entry = (row: SidebarListRow, pin: PinnedThread?, needsYou: Bool)
+    /// An entry's place in the sort: most recently active first (see `lists`). Kept apart from the entries so sorting moves
+    /// these small keys, never whole rows.
+    private typealias EntryKey = (key: Double, host: Int, index: Int)
 
     /// Exclusive activity groups. The same source, pins and seen generations give the same lists.
     @MainActor public static func lists(_ source: SidebarSource, pins: SidebarPins = SidebarPins(),
@@ -511,13 +514,14 @@ public enum SidebarDerivation {
         SHRenderProbe.tick("sidebar.lists")
         let pinned = Set(pins.threads)
         var entries: [Entry] = []
+        var entryKeys: [EntryKey] = []
         /// Each sent thread's place: where it came from and where it is (`SidebarSent.arrange`).
         var sent: [SidebarRowID: SidebarSentInfo] = [:]
         /// The dispatches a thread is drawn for.
         var sentThreads: Set<UUID> = []
         /// A thread's entry, marked for pinning; `pin` is nil for what is never pinned (an
         /// automation's run, a design). Only a pinned thread keeps its pin on the entry.
-        func entry(_ row: SidebarListRow, _ pin: PinnedThread?, needsYou: Bool, key: Double, host: Int, index: Int) -> Entry {
+        func appendEntry(_ row: SidebarListRow, _ pin: PinnedThread?, needsYou: Bool, key: Double, host: Int, index: Int) {
             var row = row
             if row.completion != nil {
                 let completion = source.completions[row.id]
@@ -543,7 +547,8 @@ public enum SidebarDerivation {
                     kept = pin
                 }
             }
-            return (row, kept, needsYou, key, host, index)
+            entries.append((row, kept, needsYou))
+            entryKeys.append((key, host, index))
         }
         let localRuns = Dictionary(source.local.automations.compactMap { automation in
             automation.agentID.map { ($0, automation) }
@@ -611,8 +616,8 @@ public enum SidebarDerivation {
                 tally(&row, parent, host: PageHost.localID, hostIndex: 0, hostName: nil, agent: agent,
                       running: agent.status != .blocked && (starting || watching), watcher: watching, needsYou: needsYou)
             }
-            entries.append(entry(row, automation == nil && parent == nil ? .local(agent.id) : nil, needsYou: needsYou,
-                                 key: agent.lastActiveAt ?? -1, host: 0, index: index))
+            appendEntry(row, automation == nil && parent == nil ? .local(agent.id) : nil, needsYou: needsYou,
+                                 key: agent.lastActiveAt ?? -1, host: 0, index: index)
         }
         for automation in source.local.automations where automation.activeTrigger {
             let key = AutomationKey(host: PageHost.localID, automation: automation.id)
@@ -622,7 +627,7 @@ public enum SidebarDerivation {
             // A system build opens from its system. Remove from Recents hides a design's
             // sidebar row until it changes again (DesignRecentsMenu).
             for (index, design) in source.local.designs.enumerated() where design.inRecents {
-                entries.append(entry(designRow(design), nil, needsYou: false, key: design.lastActiveAt, host: 0, index: index))
+                appendEntry(designRow(design), nil, needsYou: false, key: design.lastActiveAt, host: 0, index: index)
             }
         }
         for (hostIndex, host) in source.hosts.enumerated() {
@@ -656,7 +661,7 @@ public enum SidebarDerivation {
                           running: agent.status == .working, watcher: live, needsYou: needsYou)
                 }
                 let pin = watcher == nil && parent == nil ? PinnedThread.remote(RemoteAgentRef(hostID: host.id, agentID: agent.id)) : nil
-                entries.append(entry(row, pin, needsYou: needsYou, key: agent.lastActiveAt ?? -1, host: hostIndex + 1, index: index))
+                appendEntry(row, pin, needsYou: needsYou, key: agent.lastActiveAt ?? -1, host: hostIndex + 1, index: index)
             }
             for automation in host.state.automations where !host.offline && automation.activeTrigger {
                 let key = AutomationKey(host: host.id, automation: automation.id)
@@ -677,7 +682,7 @@ public enum SidebarDerivation {
                                          accessibilityLabel: row.accessibilityLabel + (source.namesHosts ? ", on \(host.name)" : ""), worktree: false,
                                          automation: nil, automationLive: false)
                     row.offline = host.offline
-                    entries.append(entry(row, nil, needsYou: false, key: design.lastActiveAt, host: hostIndex + 1, index: index))
+                    appendEntry(row, nil, needsYou: false, key: design.lastActiveAt, host: hostIndex + 1, index: index)
                 }
                 listedDesigns.formUnion(host.state.designs.map(\.id))
             }
@@ -685,21 +690,23 @@ public enum SidebarDerivation {
         // Work this Mac sent that has no thread yet: a row of its own, nested under its sender or standing alone.
         for (offset, pending) in dispatchRows(source, threads: sentThreads).enumerated() {
             sent[pending.row.id] = pending.info
-            entries.append(entry(pending.row, nil, needsYou: false, key: pending.key, host: 0, index: source.local.agents.count + offset))
+            appendEntry(pending.row, nil, needsYou: false, key: pending.key, host: 0, index: source.local.agents.count + offset)
         }
         // Most recently active first. Agents no host has timed (older hosts and state files)
         // follow, newest created first; ties keep This Mac first, then the hosts in order.
-        entries.sort { a, b in
-            if a.key != b.key { return a.key > b.key }
-            if a.host != b.host { return a.host < b.host }
-            return a.index > b.index
+        let order = entryKeys.indices.sorted { a, b in
+            let (x, y) = (entryKeys[a], entryKeys[b])
+            if x.key != y.key { return x.key > y.key }
+            if x.host != y.host { return x.host < y.host }
+            return x.index > y.index
         }
         var lists = SidebarLists()
         var pinnedRows: [PinnedThread: SidebarListRow] = [:]
         var calm: [SidebarListRow] = []
         var groups: [SidebarThreadGroup] = []
         var pinnedGroups: Set<String> = []
-        for entry in entries {
+        for entryIndex in order {
+            let entry = entries[entryIndex]
             if !entry.needsYou, entry.row.id.dispatchID == nil { calm.append(entry.row) }
             // A grouped thread is listed under its group, wherever that is; one asking you is in Needs you too.
             if source.threadGroups, entry.row.pinnable, let group = entry.row.group {
@@ -772,10 +779,10 @@ public enum SidebarDerivation {
         }
         // Each automation's runs sit together under it, most recently active first.
         let position = Dictionary(uniqueKeysWithValues: lists.automationRows.enumerated().map { ($1.key, $0) })
-        lists.automations = lists.automations.enumerated().sorted { a, b in
-            let ka = a.element.foldedUnder.flatMap { position[$0] } ?? .max, kb = b.element.foldedUnder.flatMap { position[$0] } ?? .max
-            return ka != kb ? ka < kb : a.offset < b.offset
-        }.map(\.element)
+        lists.automations = lists.automations.indices.sorted { a, b in
+            let ka = lists.automations[a].foldedUnder.flatMap { position[$0] } ?? .max, kb = lists.automations[b].foldedUnder.flatMap { position[$0] } ?? .max
+            return ka != kb ? ka < kb : a < b
+        }.map { lists.automations[$0] }
         // A Goal loop's step thread under its loop drops the loop's name its title repeats: "Build · Cycle 4".
         lists.automations = lists.automations.map { row in
             guard let key = row.foldedUnder, let loop = tallies[key]?.automation, loop.loop != nil,
@@ -784,12 +791,12 @@ public enum SidebarDerivation {
             row.title = String(row.title.dropFirst(loop.name.count + 3))
             return row
         }
-        lists.done.sort { a, b in
-            let left = source.completions[a.id], right = source.completions[b.id]
+        lists.done = lists.done.indices.sorted { a, b in
+            let left = source.completions[lists.done[a].id], right = source.completions[lists.done[b].id]
             let leftTime = left?.completedAt ?? -1, rightTime = right?.completedAt ?? -1
             return leftTime != rightTime ? leftTime > rightTime : (left?.generation ?? 0) > (right?.generation ?? 0)
-        }
-        lists.activity = entries.filter(\.needsYou).map(\.row) + calm
+        }.map { lists.done[$0] }
+        lists.activity = order.compactMap { index in entries[index].needsYou ? entries[index].row : nil } + calm
         // Next and Review Next read each thread by its own state, before a sent thread is drawn under its starter's group.
         lists.supervisionQueues = supervisionQueues(source, lists: lists, seen: seen)
         // A sent thread under the thread that sent it, in whichever group that is (FleetSubthreads). `activity` and the digits read the rows
