@@ -303,8 +303,9 @@ extension Binding {
     }
 }
 
-/// The scrolling turns. It reads the store's rows, so a streamed chunk redraws only this and the
-/// turn it changed. The context sheet's Largest and Show summary bring an entry into view here.
+/// The scrolling turns. It lists the store's stable rows (`listRows`: the streaming reply as a shell), so a streamed chunk
+/// redraws only the live row's own view, which reads the reply (`LiveTurnRow`) — as on the Mac. The context sheet's Largest
+/// and Show summary bring an entry into view here.
 /// A design's chat (`composerDesignChat`, DesignPad/) shows it in its 360pt pane.
 struct ThreadTranscript: View {
     let ref: AgentRef
@@ -344,7 +345,7 @@ struct ThreadTranscript: View {
 
     var body: some View {
         let presentation = presentation
-        let rows = visibleRows(store.rows)
+        let rows = visibleRows(store.listRows)
         let running = store.running
         let thinking = store.showsThinking
         let liveRow = rows.last(where: \.live)
@@ -387,13 +388,9 @@ struct ThreadTranscript: View {
                         ForEach(rows) { row in
                             // One view per row whatever it holds, so the lazy stack builds only the
                             // rows on screen.
-                            VStack(spacing: 0) {
-                                // Only one thing moves (LiveText): a running call's own line
-                                // (MobileApproval), thinking, or the reply as it is written; between
-                                // tools the live turn ends in "Thinking…".
-                                turn(row, running: running, thinking: row.live && thinking)
-                            }
-                            .turnTransfer(row, thread: ref)
+                            PadTurnRow(store: store, row: row, ref: ref, running: running, thinking: thinking,
+                                       designChat: designChat, projectTranscript: projectTranscript, markupCanvas: markupCanvas,
+                                       hosts: hosts, threads: threads, navigator: navigator)
                             .id(row.id)
                             .background {
                                 #if DEBUG
@@ -663,17 +660,45 @@ struct ThreadTranscript: View {
     }
 
     /// A coordinator's rows as the shared rule draws them (`ProjectWakeups.visible`). Every other transcript is unchanged.
+    /// The streaming row is a shell here, so whether it shows is decided by the live turn it stands for.
     private func visibleRows(_ rows: [NativeThreadRow]) -> [NativeThreadRow] {
         guard projectTranscript else { return rows }
         return rows.compactMap { row in
-            guard let turn = ProjectWakeups.visible(row.turn, operations: projectWakeups) else { return nil }
+            let source = row.live ? (store.liveRow ?? row) : row
+            guard let turn = ProjectWakeups.visible(source.turn, operations: projectWakeups) else { return nil }
             var shown = row
             shown.turn = turn
             return shown
         }
     }
 
-    @ViewBuilder private func turn(_ row: NativeThreadRow, running: Bool, thinking: Bool) -> some View {
+}
+
+/// One turn as the transcript draws it, read from the row it is handed. The transcript lists stable rows and hands the
+/// streaming turn here only through `LiveTurnRow`, so a chunk redraws this for that turn alone. Equatable like the views
+/// inside it: a row whose inputs did not change is not redrawn.
+struct PadTurnContent: View, Equatable {
+    let ref: AgentRef
+    let row: NativeThreadRow
+    let running: Bool
+    let thinking: Bool
+    let designChat: Bool
+    let projectTranscript: Bool
+    let markupCanvas: PadDesignCanvas?
+    let store: NativeThreadStore
+    let hosts: MobileHosts
+    let threads: ThreadStores
+    let navigator: MobileNavigator
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.row == b.row && a.ref == b.ref && a.running == b.running && a.thinking == b.thinking
+            && a.designChat == b.designChat && a.projectTranscript == b.projectTranscript
+            && a.store === b.store && a.hosts === b.hosts && a.threads === b.threads && a.navigator === b.navigator
+            && a.markupCanvas === b.markupCanvas
+    }
+
+    var body: some View {
+        let _ = SHRenderProbe.tick("thread.turn")
         if row.isUser {
             // A design's chat reads Pencil markup as the line the agent read it with (iPadDesign).
             if designChat, let counts = row.designMarkup {
@@ -712,7 +737,7 @@ struct ThreadTranscript: View {
             }
             .equatable()
         }
-    }
+        }
 
     private func actions(_ row: NativeThreadRow, running: Bool) -> AgentTurnActions {
         let ref = ref
@@ -736,6 +761,61 @@ struct ThreadTranscript: View {
             actions.subagents = { navigator.open(SubagentHooks.list(thread: ref)) }
         }
         return actions
+    }
+}
+
+/// One row of the transcript: the streaming turn through `LiveTurnRow`, every other through its content view, equatable
+/// so a chunk leaves it alone. Only one thing moves in it (LiveText): a running call's own line (MobileApproval),
+/// thinking, or the reply as it is written; between tools the live turn ends in "Thinking…".
+struct PadTurnRow: View {
+    let store: NativeThreadStore
+    let row: NativeThreadRow
+    let ref: AgentRef
+    let running: Bool
+    let thinking: Bool
+    let designChat: Bool
+    let projectTranscript: Bool
+    let markupCanvas: PadDesignCanvas?
+    let hosts: MobileHosts
+    let threads: ThreadStores
+    let navigator: MobileNavigator
+
+    var body: some View {
+        if row.live {
+            LiveTurnRow(store: store, shell: row, ref: ref, running: running, thinking: thinking,
+                        designChat: designChat, projectTranscript: projectTranscript, markupCanvas: markupCanvas,
+                        hosts: hosts, threads: threads, navigator: navigator)
+        } else {
+            PadTurnContent(ref: ref, row: row, running: running, thinking: false, designChat: designChat,
+                           projectTranscript: projectTranscript, markupCanvas: markupCanvas, store: store,
+                           hosts: hosts, threads: threads, navigator: navigator)
+                .equatable()
+                .turnTransfer(row, thread: ref)
+        }
+    }
+}
+
+/// The streaming turn: the shell the transcript lists, drawn from the store's live row, so each chunk redraws this view
+/// and the turn in it, never the transcript around it. Its copy/drag text is the live row's, as every other row's is its own.
+struct LiveTurnRow: View {
+    let store: NativeThreadStore
+    let shell: NativeThreadRow
+    let ref: AgentRef
+    let running: Bool
+    let thinking: Bool
+    let designChat: Bool
+    let projectTranscript: Bool
+    let markupCanvas: PadDesignCanvas?
+    let hosts: MobileHosts
+    let threads: ThreadStores
+    let navigator: MobileNavigator
+
+    var body: some View {
+        let shown = store.liveRow ?? shell
+        PadTurnContent(ref: ref, row: shown, running: running, thinking: thinking, designChat: designChat,
+                       projectTranscript: projectTranscript, markupCanvas: markupCanvas, store: store,
+                       hosts: hosts, threads: threads, navigator: navigator)
+            .turnTransfer(shown, thread: ref)
     }
 }
 
