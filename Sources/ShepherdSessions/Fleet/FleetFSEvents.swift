@@ -6,6 +6,13 @@ import Foundation
 /// id after a restart, and every flag that says events were lost or the root moved handed to the index to act
 /// on. The index owns what the events mean; this only delivers them.
 ///
+/// Events inside build folders never reach the handler: a build writes thousands of files a second,
+/// and delivering them (or blocking this stream's queue on the index's work) is what makes the kernel
+/// drop events outright. The callback runs on its own queue and only hops what passes to `queue`, so a
+/// rescan on `queue` never stalls delivery. What was missed inside a build folder is found by the
+/// index's catch-up, which every dispatch runs. FSEvents has no exclusion-paths API, so the folders are
+/// excluded here, where they enter the stream's delivery.
+///
 /// `handler` runs on `queue`. FSEvents reports real paths (`/private/var/...` for a `/var/...` folder), so the
 /// root given is resolved first and `root` is what events are relative to.
 final class FleetFSEvents {
@@ -30,7 +37,11 @@ final class FleetFSEvents {
 
     let root: String
     private let queue: DispatchQueue
+    /// FSEvents calls back here, never on `queue`: filtering and hopping are all it does, so the kernel's
+    /// buffer drains even while `queue` is busy rescanning.
+    private let deliveryQueue = DispatchQueue(label: "shepherd.fleet.fsevents.delivery", qos: .utility)
     private let latency: TimeInterval
+    private let excludedDirectoryNames: Set<String>
     private let handler: ([Event]) -> Void
     private var stream: FSEventStreamRef?
     private var rootTimer: DispatchSourceTimer?
@@ -58,11 +69,27 @@ final class FleetFSEvents {
     private var dropping = false
     private var dropped = 0
 
-    init(root: String, queue: DispatchQueue, latency: TimeInterval = 0.05, handler: @escaping ([Event]) -> Void) {
+    /// Directory names whose events are not delivered: compiler and package-manager output. (Not `.git`:
+    /// the index needs its `index` events to reclassify after a commit, and git writes little there.)
+    /// A name matching a component of the path relative to the root.
+    static let excludedDirectoryNames: Set<String> = [".build", "DerivedData", "build", "node_modules",
+        "target", ".gradle", ".next", ".turbo", ".venv", "venv"]
+
+    /// Whether `path` is inside a build folder under `root`. The root itself, and paths outside it
+    /// (a root-changed event names the root or an ancestor), are never excluded.
+    static func isExcluded(_ path: String, root: String, names: Set<String>) -> Bool {
+        guard path.hasPrefix(root + "/") else { return false }
+        return path.dropFirst(root.count + 1).split(separator: "/").contains { names.contains(String($0)) }
+    }
+
+    init(root: String, queue: DispatchQueue, latency: TimeInterval = 0.05,
+         excludedDirectoryNames: Set<String> = FleetFSEvents.excludedDirectoryNames,
+         handler: @escaping ([Event]) -> Void) {
         self.root = root
         self.identity = RootIdentity(root)
         self.queue = queue
         self.latency = latency
+        self.excludedDirectoryNames = excludedDirectoryNames
         self.handler = handler
     }
 
@@ -97,12 +124,14 @@ final class FleetFSEvents {
             var events: [Event] = []
             events.reserveCapacity(count)
             for index in 0..<min(count, names.count) { events.append(Event(path: names[index], flags: flags[index], id: ids[index])) }
-            owner.deliver(events)
+            let kept = events.filter { !owner.isExcluded($0.path) }
+            guard !kept.isEmpty else { return }
+            owner.queue.async { owner.deliver(kept) }
         }
         let options = kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer | kFSEventStreamCreateFlagUseCFTypes
         guard let stream = FSEventStreamCreate(nil, callback, &context, [root] as CFArray, since ?? FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
                                                latency, FSEventStreamCreateFlags(options)) else { return false }
-        FSEventStreamSetDispatchQueue(stream, queue)
+        FSEventStreamSetDispatchQueue(stream, deliveryQueue)
         guard FSEventStreamStart(stream) else {
             FSEventStreamInvalidate(stream)
             FSEventStreamRelease(stream)
@@ -110,6 +139,10 @@ final class FleetFSEvents {
         }
         self.stream = stream
         return true
+    }
+
+    private func isExcluded(_ path: String) -> Bool {
+        Self.isExcluded(path, root: root, names: excludedDirectoryNames)
     }
 
     private func deliver(_ events: [Event]) {
