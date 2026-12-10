@@ -77,6 +77,15 @@ final class ThreadTailGuard {
     var distance = 0.0 { didSet { readAt = .now } }
     /// When the scroll view last reported (each reading writes `distance`).
     private(set) var readAt = ContinuousClock.now
+    /// When a reading last showed the layout changing (the content, the viewport or an inset).
+    var layoutChangedAt = ContinuousClock.now - .seconds(3600)
+    /// How long after the layout last changed macOS 26's scroll view may still move itself (the readings after a restored thread's
+    /// rows settle came up to about 650 ms later).
+    nonisolated static let settling: Duration = .seconds(2)
+    /// The reader's hands are on the scroll view (`readerMoved`).
+    var handsOn: Bool { ContinuousClock.now < readerUntil }
+    /// The layout changed lately enough that an offset change with the layout unchanged can be the scroll view settling it.
+    var layoutSettling: Bool { ContinuousClock.now - layoutChangedAt < Self.settling }
     /// The scroll target at the end of the thread, and how to scroll there.
     var bottomID = ""
     var land: () -> Void = {}
@@ -497,8 +506,20 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
             scroll.reflectScrolledClipView(clip)
         }
 
+        /// Events whose handling moves the clip view are the reader's: a wheel, a scroller drag or a click in its track, a key.
+        private static let readerEvents: Set<NSEvent.EventType> = [.scrollWheel, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .keyDown]
+        /// The event being handled; a test holds one, as a nested run loop would end the process's main one.
+        static var currentEvent: () -> NSEvent? = { NSApp.currentEvent }
+
         @objc private func clipMoved() {
+            let was = gap
             gap = endGap() ?? .infinity
+            // Away from the end while one of the reader's events is being handled: their hand is on it, whatever phase the scroll
+            // view reports (macOS 26's settles its layout from the run loop, with no event in hand; `ThreadView`'s `settling`).
+            if #unavailable(macOS 27), gap > was, let event = Self.currentEvent(), Self.readerEvents.contains(event.type),
+               ProcessInfo.processInfo.systemUptime - event.timestamp < 0.25 {
+                guardian?.readerMoved()
+            }
             guardian?.suspect()
         }
 
