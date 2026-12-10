@@ -52,12 +52,17 @@ struct BranchCardActionTests {
     @Test func theCardListsTheSpaceAndCommitOpensItsSheet() async throws {
         let app = try AppHarness()
         defer { app.stop() }
+        // Each thread's checkout really is on its branch: the host reads it, and a read that lands
+        // (slow machine) replaces the recorded branch with the checkout's.
         let repo = try makeScratchRepo(files: ["file.txt": "before\n"])
-        defer { try? FileManager.default.removeItem(at: repo) }
+        let otherRepo = try makeScratchRepo(files: ["file.txt": "before\n"])
+        defer { for url in [repo, otherRepo] { try? FileManager.default.removeItem(at: url) } }
+        try git(["switch", "-qc", "agent/refund-events"], in: repo)
+        try git(["switch", "-qc", "agent/webhook-retries"], in: otherRepo)
         let space = Fixture.space("payments", path: repo.path)
         var mine = Fixture.agent("refunds", in: space)
         mine.agent.worktreeBranch = "agent/refund-events"
-        var other = Fixture.agent("webhooks", in: space, order: 1, status: .blocked)
+        var other = Fixture.agent("webhooks", in: space, order: 1, cwd: otherRepo.path, status: .blocked)
         other.agent.worktreeBranch = "agent/webhook-retries"
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: [mine, other]))
         vm.selectAgent(mine.agent.id)
