@@ -93,6 +93,11 @@ struct ProjectArchivedBanner: View {
 }
 
 /// The thread, mounted once per coordinator, with the Project's composer wiring.
+///
+/// It reads the coordinator's rows only for the typed references they hold (`ProjectTranscriptReferences`). The rows change with
+/// every streamed chunk; the references almost never do, so the thread under it (`ConversationThreadContent`, compared by its
+/// values) is left alone and the chunk redraws only the streaming row, as in any thread. It used to rebuild the whole thread and
+/// every turn on screen for each chunk.
 struct ConversationThread: View {
     var vm: ShepherdViewModel
     let ref: LogicalProjectRef
@@ -103,6 +108,48 @@ struct ConversationThread: View {
     /// No coordinator yet: the shared thread over an empty store, so the composer and its empty state are the real ones.
     static func empty(vm: ShepherdViewModel, ref: LogicalProjectRef, project: Project, presentation: ProjectPagePresentation) -> some View {
         ConversationThread(vm: vm, ref: ref, project: project, presentation: presentation, agent: nil)
+    }
+
+    var body: some View {
+        ConversationThreadContent(vm: vm, ref: ref, project: project, presentation: presentation, agent: agent,
+                                  references: ProjectTranscriptReferences(store: ConversationThreadContent.store(vm: vm, ref: ref, agent: agent),
+                                                                          project: project.id))
+    }
+}
+
+/// The typed Project references in the coordinator's transcript (its saved history and its rows, the streaming one included).
+struct ProjectTranscriptReferences: Equatable {
+    /// Each task's first typed reference (`ProjectActionResolver.firstTaskReferences`).
+    var firstTasks: [ProjectTaskID: UUID]
+    /// The task receipts whose own reply links the task (`ProjectActionResolver.namedInReply`).
+    var namedInReply: Set<UUID>
+    /// The proposals the transcript draws a card for.
+    var proposals: Set<UUID>
+    /// Consumed native operations: the thread's own user messages (saved or pending echoes) name the send that became them.
+    var operations: Set<UUID>
+
+    @MainActor init(store: NativeThreadStore, project: ProjectID) {
+        let turns = store.rows.map(\.turn.messages)
+        let messages = turns.flatMap { $0 } + store.messages
+        firstTasks = ProjectActionResolver.firstTaskReferences(messages)
+        namedInReply = ProjectActionResolver.namedInReply(turns, project: project)
+        proposals = Set(messages.compactMap { $0.projectAction?.proposalID })
+        operations = Set((messages + store.pending).compactMap(\.operationID))
+    }
+}
+
+/// The conversation's thread and its Project wiring, redrawn only when one of its values (or what its body observes) changes.
+struct ConversationThreadContent: View, Equatable {
+    var vm: ShepherdViewModel
+    let ref: LogicalProjectRef
+    let project: Project
+    let presentation: ProjectPagePresentation
+    let agent: AgentID?
+    let references: ProjectTranscriptReferences
+
+    static func == (a: Self, b: Self) -> Bool {
+        a.vm === b.vm && a.ref == b.ref && a.agent == b.agent && a.references == b.references && a.presentation == b.presentation
+            && a.project == b.project
     }
 
     var body: some View {
@@ -165,7 +212,9 @@ struct ConversationThread: View {
 
     /// The coordinator's thread: this Mac's own store for a local Project, a store read through the OWNER for a remote one (its
     /// coordinator is not an agent this Mac runs or lists).
-    private var store: NativeThreadStore {
+    private var store: NativeThreadStore { Self.store(vm: vm, ref: ref, agent: agent) }
+
+    static func store(vm: ShepherdViewModel, ref: LogicalProjectRef, agent: AgentID?) -> NativeThreadStore {
         guard let agent else { return vm.emptyProjectConversation }
         switch ref.home {
         case .local: return vm.threadStores.store(for: agent)
@@ -200,9 +249,8 @@ struct ConversationThread: View {
     /// The typed results the transcript draws inline. Each is resolved against the owner's CURRENT project here: the task or the
     /// proposal must still exist, and the reference's own project must be this one. A gone task or a consumed proposal draws nothing.
     private var actionCards: ProjectActionCards {
-        let resolver = ProjectActionResolver(project: project, presentation: presentation, firstReferences:
-            ProjectActionResolver.firstTaskReferences(store.rows.flatMap(\.turn.messages) + store.messages),
-            namedInReply: ProjectActionResolver.namedInReply(store.rows.map(\.turn.messages), project: project.id))
+        let resolver = ProjectActionResolver(project: project, presentation: presentation, firstReferences: references.firstTasks,
+                                             namedInReply: references.namedInReply)
         return ProjectActionCards(resolved: { resolver.resolve($0) }, card: { [vm, ref] card in
             switch card {
             case .task(let row): AnyView(ProjectTaskCard(vm: vm, ref: ref, row: row))
@@ -219,8 +267,7 @@ struct ConversationThread: View {
         // A pending proposal is drawn inline where its typed tool result sits in the transcript. Only one the transcript has no card for
         // (its result is outside the loaded history, or came from a different path) is offered above the composer, so it is never
         // lost and never drawn twice. An accepted or denied proposal is consumed and drawn nowhere.
-        let inline = Set((store.messages + store.rows.flatMap(\.turn.messages)).compactMap { $0.projectAction?.proposalID })
-        let offers = project.spaceProposals.filter { $0.phase == .pending && !inline.contains($0.id) }
+        let offers = project.spaceProposals.filter { $0.phase == .pending && !references.proposals.contains($0.id) }
         // The coordinator's decisions, on the worker question card: open ones, and one it just closed, saying why.
         let decisions = project.decisionCards
         return ProjectComposerSend(
@@ -246,9 +293,7 @@ struct ConversationThread: View {
                     }
                 })
             } : nil,
-            held: { [store, project, paused = presentation.paused] in
-                // Consumed native operations: the thread's own user messages (saved or pending echoes) name the send that became them.
-                let consumed = Set((store.messages + store.pending + store.rows.flatMap(\.turn.messages)).compactMap { $0.operationID })
+            held: { [store, project, paused = presentation.paused, consumed = references.operations] in
                 // The owner hands nothing over while the coordinator is mid-turn or the Project is stopped (by the person or the runtime).
                 return ProjectHeldMessages.held(messages: project.messages, paused: paused, blocked: store.running || project.paused,
                                                 consumed: consumed)
