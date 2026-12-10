@@ -311,7 +311,8 @@ export default function projectContext(pi: ExtensionAPI) {
           else if (name !== "project_read") tasks = tasks.filter(task => task.id === (details.taskID ?? parameters.taskID));
           tasks = tasks.map(task => {
             if (fullResults) return task;
-            const { prompt, executionReceipt, ...state } = task;
+            // briefReceipt is the brief digest a turn carried: owner bookkeeping, never a fact the model acts on.
+            const { prompt, executionReceipt, briefReceipt, ...state } = task;
             if (executionReceipt) {
               const { resultText, ...receipt } = executionReceipt;
               state.executionReceipt = receipt;
@@ -327,9 +328,17 @@ export default function projectContext(pi: ExtensionAPI) {
             || message.humanSubmitted === true || message.source?.taskID === parameters.taskID).map(receipt);
           const historyPage = project.historyPage?.map(entry => ({ ...entry, ...(entry.message ? { message: receipt(entry.message) } : {}) }));
           const { data: omittedResultData, ...resultDescriptor } = project.resultPage ?? {};
-          const { availableModels, availableSpaces, commandReceipt, operationReceipt, ...current } = project;
+          // retiredWakeups, memoryOperations and briefHistory are the owner's replay receipts (up to 128 ids each read), never a
+          // fact the model acts on; pin and unpin answer with their own brief change. A settled decision keeps its question and
+          // answer: its options only mattered while open.
+          const { availableModels, availableSpaces, commandReceipt, operationReceipt, retiredWakeups, memoryOperations, briefHistory, ...current } = project;
           let output;
           if (name === "project_read") output = { ...current, tasks, messages,
+            ...(current.decisions ? { decisions: current.decisions.map(item => {
+              if (item.phase === "open") return item;
+              const { options, recommended, allowsText, ...settled } = item;
+              return settled;
+            }) } : {}),
             ...(parameters.includeModels === true ? { availableModels: availableModels ?? [] } : {}) };
           else output = { id: project.id, ownerID: project.ownerID, coordinatorAgentID: project.coordinatorAgentID,
             revision: project.revision, paused: project.paused, interruptPending: project.interruptPending,
