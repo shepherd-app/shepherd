@@ -877,7 +877,7 @@ struct ListPerformanceTests {
     // MARK: Thread chrome
 
     /// Row bodies counted while `work` runs, with the window settled after it.
-    private func counting(_ window: OffscreenWindow, _ work: () async throws -> Void) async rethrows -> [String: Int] {
+    func counting(_ window: OffscreenWindow, _ work: () async throws -> Void) async rethrows -> [String: Int] {
         SHRenderProbe.start()
         try await work()
         ListPerf.settle(window)
@@ -886,7 +886,7 @@ struct ListPerformanceTests {
 
     /// Waits until the thread has stopped building rows: what a change set off (the tail guard
     /// putting a thread back on its tail, a late layout) has landed, so a count starts from rest.
-    private func atRest(_ window: OffscreenWindow, polls: Int = 30) async throws {
+    func atRest(_ window: OffscreenWindow, polls: Int = 30) async throws {
         SHRenderProbe.start()
         defer { SHRenderProbe.stop() }
         var built = 0, still = 0
