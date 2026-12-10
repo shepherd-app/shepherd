@@ -711,7 +711,14 @@ enum FollowFixture {
             messages.append(F.tool("g2", "edit", args: #"{"path":"README.md","oldText":"a","newText":"a\n# pad"}"#, output: "Edited", at: 603_000))
             messages.append(F.assistant("g3", "pad-done", at: 605_000))
         }
-        var snapshot = F.snapshot(messages, running: stage < 2)
+        var snapshot = F.snapshot(messages, running: stage != 2)
+        if stage >= 3 {
+            // A reply streaming in: each stage's poll carries more of it as provisional.
+            let words = String(repeating: "streamed word ", count: (stage - 2) * 30)
+            snapshot.provisional = [NativeThreadMessage(entryID: "provisional:assistant:1", role: "assistant",
+                                                        blocks: [NativeThreadBlock(kind: .text, text: "Streaming reply. " + words)],
+                                                        status: "streaming", truncated: false)]
+        }
         snapshot.revision = UInt64(stage + 1)
         return snapshot
     }
@@ -845,7 +852,8 @@ enum FollowFixture {
     /// a touch would), then the turn and its reply arrive in two polls. The transcript draws what
     /// the reader's hand does to it only when that changes what it shows: a finger coming down
     /// renders it no time. The drag crosses a row of this short thread every 100 pt or so, and
-    /// each crossing is a new turn kept under the top edge, so its renders are reported, not judged
+    /// each crossing is a new turn kept under the top edge, so its renders are reported, not judged. After the turn and its
+    /// reply, five polls of a streaming reply are counted: only the streaming turn's content draws
     /// (`thread-detach-in-reply` judges a drag inside one row). Where not `ComposerPresentation.nativeTail` (iOS 27.1) the transcript
     /// draws from every change of the follower, so touch-down draws it once and is not judged.
     @MainActor static func jump(_ app: MobileApp) async {
@@ -871,6 +879,19 @@ enum FollowFixture {
             await FixtureWindows.wait(seconds: 10) { store.snapshot?.revision == UInt64(stage + 1) }
             try? await Task.sleep(for: .seconds(1))
         }
+        // Five polls of a growing reply: the transcript lists the stable rows, so only the streaming turn draws its content
+        // (`thread.turn` bodies: one per poll here; every row per poll counted in the dozens before it listed stable rows).
+        SHRenderProbe.start()
+        for stage in 3...7 {
+            state.advance()
+            await FixtureWindows.wait(seconds: 10) { store.snapshot?.revision == UInt64(stage + 1) }
+        }
+        let streamed = await transcriptRendersAtRest()
+        let turnBodies = SHRenderProbe.count("thread.turn")
+        SHRenderProbe.stop()
+        // Budget: the streaming turn per poll, plus the turns a wider column realizes around it (17 on iPad against 13 on
+        // iPhone here; every realized row per poll counted 65 on iPhone before the transcript listed stable rows).
+        FixtureCheck.report("FIXTURE CHECK \(turnBodies <= 25 ? "ok" : "FAILED"): five streamed polls draw \(turnBodies) turn bodies and render the transcript \(streamed) times")
         check("a thread dragged up stays where the reader left it") { $0 > NativeScrollFollower.threshold }
         FixtureCheck.report("FIXTURE CHECK ok: the transcript rendered \(touchDown) times at touch-down and \(dragged) over the whole drag")
         if ComposerPresentation.nativeTail {
