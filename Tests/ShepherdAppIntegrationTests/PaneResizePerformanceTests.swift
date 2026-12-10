@@ -32,6 +32,43 @@ struct PaneResizePerformanceTests {
         expectScenarioCompleted(result)
     }
 
+    /// The host's first-mouse answer: on macOS 26 it takes the press itself (#1198, which the drag tests above rely on in a
+    /// window that is never key); on macOS 27 it answers exactly as the stock hosting view does, so accepting the first
+    /// mouse in `DeckHost` changes no click-through behaviour there. (Measured on macOS 27: the stock hosting view takes
+    /// a first press over a button too, and a divider drag begins under either answer, so the gate below is what keeps
+    /// macOS 27's behaviour the system's own.)
+    @Test func deckHostLeavesTheFirstMouseToTheHostingViewOnMacOS27() throws {
+        func offscreenWindow(_ host: NSView) -> NSWindow {
+            let window = NSWindow(contentRect: NSRect(x: -30_000, y: -30_000, width: 400, height: 300),
+                                  styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            host.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+            window.contentView = host
+            window.orderBack(nil)
+            window.layoutIfNeeded()
+            host.layoutSubtreeIfNeeded()
+            return window
+        }
+        let root = Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+        let deckHost = DeckHost(rootView: root)
+        let deckWindow = offscreenWindow(deckHost)
+        defer { deckWindow.orderOut(nil); deckWindow.contentView = nil }
+        let stock = NSHostingView(rootView: root)
+        let stockWindow = offscreenWindow(stock)
+        defer { stockWindow.orderOut(nil); stockWindow.contentView = nil }
+        let press = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: CGPoint(x: 200, y: 150),
+                                                    modifierFlags: [], timestamp: 0, windowNumber: deckWindow.windowNumber,
+                                                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        if ListPerf.beforeMacOS27 {
+            #expect(deckHost.acceptsFirstMouse(for: press), "macOS 26: the host takes the first press (#1198)")
+            #expect(deckHost.acceptsFirstMouse(for: nil))
+        } else {
+            #expect(deckHost.acceptsFirstMouse(for: press) == stock.acceptsFirstMouse(for: press),
+                    "macOS 27: the host answers as the stock hosting view does")
+            #expect(deckHost.acceptsFirstMouse(for: nil) == stock.acceptsFirstMouse(for: nil))
+        }
+    }
+
     @Test(arguments: ["running", "complete"])
     func scrollingTheInspectorBuildsNoRowItDoesNotShow(state: String) async throws {
         try await Self.inspectorScroll(state: state)
