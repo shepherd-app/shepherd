@@ -39,6 +39,8 @@ extension ListPerformanceTests {
             ListPerf.settle(window)
         }
         #expect(changed["spaceResources.row", default: 0] > 0, "\(changed)")
-        #expect(changed["spaceResources.row", default: 0] <= 2, "\(changed)")
+        withKnownIssue("older SwiftUI redraws every row on screen for one row's change", isIntermittent: true) {
+            #expect(changed["spaceResources.row", default: 0] <= 2, "\(changed)")
+        } when: { ListPerf.olderLazyStacks }
     }
 }
