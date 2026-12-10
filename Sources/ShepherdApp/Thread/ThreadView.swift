@@ -215,210 +215,211 @@ struct ThreadView: View {
             let _ = keepTail(proxy)
             ZStack(alignment: .bottom) {
                 let spacing = leadColumn ? SHLeadMetrics.turnGap : AppLayout.turnSpacing
-                ScrollView {
-                    // Never animated as a whole (rows, their text, and the tail anchor change on
-                    // every streamed chunk): turns that arrive make their own entrance.
-                    // The tail is laid out for real (`eagerCount`); only the history above it is
-                    // lazy, so no row at the end of the thread is a guess the scroll view can be
-                    // left past (the blank thread). A giant reply (`NativeProse.isGiant`) keeps its
-                    // tail real and the chunks before it lazy (`SHProseChunks`); any other is real.
-                    VStack(alignment: .leading, spacing: spacing) {
-                        // Counts the column's content (the rows' wrappers and its environment) being built again.
-                        let _ = SHRenderProbe.tick("thread.column")
-                        notices
-                        if rows.isEmpty {
-                            if let project = projectSend?.emptyState { project() }
-                            else if designGitChat?.opened == true { SHGitDesignIntro() }
-                            else { emptyState }
-                        }
-                        if let day = leadDayTitle(rows) { SHLeadDaySeparator(word: day) }
-                        historyColumn(history, tail: eager, spacing: spacing, dormant: dormant,
-                                      releasing: !active && (rows.isEmpty || restoreStepping), stack: historyStack, running: running,
-                                      catchingUp: catchingUp, arrived: arrived, settled: settled, historyRowID: historyRowID,
-                                      parked: parksHistory)
-                        ForEach(eager) { row in
-                            rowView(row, running: running, catchingUp: catchingUp, arrived: arrived, settled: settled, historyRowID: historyRowID)
-                        }
-                        // A Project's accepted messages the transcript has not taken in: held, in flight, or not delivered.
-                        // On its way ("Sending…", as an ordinary thread's send), or not delivered (unknown, failed): the person's
-                        // words with what became of them. Never retried for them.
-                        // Its note always shows, so it takes its own room below the bubble: an overlaid caption that wraps (a refusal's
-                        // reason, a larger text size) would grow up into the words.
-                        ForEach(held.filter { !$0.waiting }) { message in
-                            UserTurn(bubbles: [.init(text: message.text, images: message.images.count, caption: nil, pending: true)], note: message.note)
-                                .equatable()
-                                .environment(\.shUserBubbleMetrics, { var metrics = bubbleMetrics; metrics.overlaysCaption = false; return metrics }())
-                        }
-                        // Sends captured but not yet accepted: sending, refused (restore or discard) or of unknown outcome.
-                        if projectSend == nil { ThreadSubmissions(store: store, input: input) }
-                        ThreadWaitLine(store: store, hasLiveRow: liveRowID != nil, active: active, parentCatchingUp: catchingUp, drawn: drawnVersion,
-                                       project: projectActionCards != nil || workerStyle != nil)
-                        // Where its last message goes, while the dispatch that started this thread is going (FleetRemote).
-                        if let line = fleetThread?.sentBy?.goesBackLine, fleetThread?.goesBack == true {
-                            FleetGoesBackBanner(line: line).equatable()
-                        }
-                        if let authNotice {
-                            ThreadAuthNoticeView(notice: authNotice, actions: authActions)
-                                .id(ThreadAuthNotice.rowID)
-                        }
-                        if let git = designGitChat, let phase = git.phase {
-                            SHGitMergeCard(phase: phase, review: git.review, retry: git.retry)
-                                .equatable()
-                                .id(DesignGitChat.rowID)
-                        }
-                        Color.clear.frame(height: 1).id(Self.bottomID)
-                    }
-                    .scrollTargetLayout()
-                    .overlay(alignment: .top) {
-                        // With no history the lazy stack is empty and still takes the column's spacing: the first row starts that far below the
-                        // column's top, and the sentinel reaches it, or turning to that row leaves it above the scroll view's margin.
-                        #if DEBUG
-                        if measuredHistory != nil {
-                            // At the AppKit top, the history starts under the reading inset.
-                            // Put the sentinel inside the reading area rather than behind it.
-                            historySentinel(spacing: history.isEmpty ? spacing : 0).padding(.top, threadTopMargin)
-                        } else {
-                            historySentinel(spacing: history.isEmpty ? spacing : 0)
-                        }
-                        #else
-                        historySentinel(spacing: history.isEmpty ? spacing : 0)
-                        #endif
-                    }
-                    .frame(maxWidth: projectSend?.columnWidth ?? AppLayout.threadMaxWidth)
-                    .modifier(ThreadGutterPadding(inset: composerInset, fixedGutter: workerStyle?.gutter))
-                    .frame(maxWidth: .infinity)
-                    .background { ThreadInputBackground(input: input) }
-                    .background {
-                        #if DEBUG
-                        ThreadScrollViewFinder(guardian: tailGuard,
-                                               historyAnchor: measuredHistory != nil ? historyAnchor : nil,
-                                               measuredHistory: measuredHistory)
-                        #else
-                        ThreadScrollViewFinder(guardian: tailGuard)
-                        #endif
-                    }
-                    .environment(\.compactionExpansion, store.compactions)
-                    .environment(\.turnErrorExpansion, store.errors)
-                    // A local agent's images and file links resolve in its folder; a remote agent's files are not here.
-                    .environment(\.shProseFileRoot, workingDirectory.map {
-                        URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
-                    })
-                    .environment(\.shProseFileLinks, .app)
-                    .environment(\.shOpenIn, .app)
-                }
-                .id(transcriptRevision)
-                // A dispatched thread whose Mac stopped answering: its words fade under the banner, the composer and header don't (FleetRemote).
-                .opacity(fleetThread?.offline == true || fleetThread?.move?.phase == .moving ? AppLayout.fleetOfflineOpacity : 1)
-                // A move of this thread, going or waiting or failed, sits above the conversation (FleetMove).
-                .safeAreaInset(edge: .top, spacing: 0) {
+                // The find bar and a move's card sit above the transcript, in the column: as insets over the scroll view each first
+                // asked it for its minimum size, measuring every row of the eager tail again on each streamed chunk.
+                VStack(spacing: 0) {
+                    // ⌘F's bar above the transcript while it shows, so a match brought to the top lands below it, not under it.
+                    ThreadFindBar(find: threadFind, store: store, finder: finder) { rows in rows.filter { !origins.drops($0) } }
+                    // A move of this thread, going or waiting or failed, sits above the conversation (FleetMove).
                     if let move = fleetThread?.move, let actions = fleetThread?.actions {
                         FleetMoveCardView(card: move, cancel: { actions.cancelMove($0) }, dismiss: { actions.dismissMove($0) }).equatable()
                     }
-                }
-                // ⌘F's bar insets the top while it shows, so a match brought to the top lands below it, not under it.
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    ThreadFindBar(find: threadFind, store: store, finder: finder) { rows in rows.filter { !origins.drops($0) } }
-                }
-                #if DEBUG
-                .onChange(of: measuredHistory != nil && (parksHistory || history.isEmpty)) { _, release in
-                    if release { measuredHistory?.release() }
-                }
-                .onChange(of: fleetThread?.move != nil) { _, _ in
-                    SHRenderProbe.scrollEvent("thread.write.L13", "fleet.notice", from: tailGuard, kind: "layout")
-                }
-                #endif
-                .scrollPosition($historyAnchor.position)
-                // The composer floats over the scroll view; inset by its real height so "the
-                // bottom" is the last turn, not the space under the card.
-                .modifier(ComposerInsetPadding(inset: composerInset, gap: leadColumn ? 0 : AppLayout.composerTranscriptGap,
-                                               present: !composerHidden))
-                // A margin rather than padding so scrollTo(.top) keeps the 28pt above a turn.
-                .contentMargins(.top, threadTopMargin, for: .scrollContent)
-                // Target IDs are only candidates: `ThreadTailGuard` also checks native row placement
-                // before accepting cached visibility as proof that the transcript contains content.
-                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0) { tailGuard.targets($0) }
-                .onChange(of: rows.first?.id) { old, first in
-                    if old != nil, historyAnchor.isEngaged {
-                        SHRenderProbe.scrollEvent("thread.write.L6", "history.prepended", from: tailGuard, target: first, kind: "layout")
+                    ScrollView {
+                        // Never animated as a whole (rows, their text, and the tail anchor change on
+                        // every streamed chunk): turns that arrive make their own entrance.
+                        // The tail is laid out for real (`eagerCount`); only the history above it is
+                        // lazy, so no row at the end of the thread is a guess the scroll view can be
+                        // left past (the blank thread). A giant reply (`NativeProse.isGiant`) keeps its
+                        // tail real and the chunks before it lazy (`SHProseChunks`); any other is real.
+                        VStack(alignment: .leading, spacing: spacing) {
+                            // Counts the column's content (the rows' wrappers and its environment) being built again.
+                            let _ = SHRenderProbe.tick("thread.column")
+                            notices
+                            if rows.isEmpty {
+                                if let project = projectSend?.emptyState { project() }
+                                else if designGitChat?.opened == true { SHGitDesignIntro() }
+                                else { emptyState }
+                            }
+                            if let day = leadDayTitle(rows) { SHLeadDaySeparator(word: day) }
+                            historyColumn(history, tail: eager, spacing: spacing, dormant: dormant,
+                                          releasing: !active && (rows.isEmpty || restoreStepping), stack: historyStack, running: running,
+                                          catchingUp: catchingUp, arrived: arrived, settled: settled, historyRowID: historyRowID,
+                                          parked: parksHistory)
+                            ForEach(eager) { row in
+                                rowView(row, running: running, catchingUp: catchingUp, arrived: arrived, settled: settled, historyRowID: historyRowID)
+                            }
+                            // A Project's accepted messages the transcript has not taken in: held, in flight, or not delivered.
+                            // On its way ("Sending…", as an ordinary thread's send), or not delivered (unknown, failed): the person's
+                            // words with what became of them. Never retried for them.
+                            // Its note always shows, so it takes its own room below the bubble: an overlaid caption that wraps (a refusal's
+                            // reason, a larger text size) would grow up into the words.
+                            ForEach(held.filter { !$0.waiting }) { message in
+                                UserTurn(bubbles: [.init(text: message.text, images: message.images.count, caption: nil, pending: true)], note: message.note)
+                                    .equatable()
+                                    .environment(\.shUserBubbleMetrics, { var metrics = bubbleMetrics; metrics.overlaysCaption = false; return metrics }())
+                            }
+                            // Sends captured but not yet accepted: sending, refused (restore or discard) or of unknown outcome.
+                            if projectSend == nil { ThreadSubmissions(store: store, input: input) }
+                            ThreadWaitLine(store: store, hasLiveRow: liveRowID != nil, active: active, parentCatchingUp: catchingUp, drawn: drawnVersion,
+                                           project: projectActionCards != nil || workerStyle != nil)
+                            // Where its last message goes, while the dispatch that started this thread is going (FleetRemote).
+                            if let line = fleetThread?.sentBy?.goesBackLine, fleetThread?.goesBack == true {
+                                FleetGoesBackBanner(line: line).equatable()
+                            }
+                            if let authNotice {
+                                ThreadAuthNoticeView(notice: authNotice, actions: authActions)
+                                    .id(ThreadAuthNotice.rowID)
+                            }
+                            if let git = designGitChat, let phase = git.phase {
+                                SHGitMergeCard(phase: phase, review: git.review, retry: git.retry)
+                                    .equatable()
+                                    .id(DesignGitChat.rowID)
+                            }
+                            Color.clear.frame(height: 1).id(Self.bottomID)
+                        }
+                        .scrollTargetLayout()
+                        .overlay(alignment: .top) {
+                            // With no history the lazy stack is empty and still takes the column's spacing: the first row starts that far below the
+                            // column's top, and the sentinel reaches it, or turning to that row leaves it above the scroll view's margin.
+                            #if DEBUG
+                            if measuredHistory != nil {
+                                // At the AppKit top, the history starts under the reading inset.
+                                // Put the sentinel inside the reading area rather than behind it.
+                                historySentinel(spacing: history.isEmpty ? spacing : 0).padding(.top, threadTopMargin)
+                            } else {
+                                historySentinel(spacing: history.isEmpty ? spacing : 0)
+                            }
+                            #else
+                            historySentinel(spacing: history.isEmpty ? spacing : 0)
+                            #endif
+                        }
+                        .frame(maxWidth: projectSend?.columnWidth ?? AppLayout.threadMaxWidth)
+                        .modifier(ThreadGutterPadding(inset: composerInset, fixedGutter: workerStyle?.gutter))
+                        .frame(maxWidth: .infinity)
+                        .background { ThreadInputBackground(input: input) }
+                        .background {
+                            #if DEBUG
+                            ThreadScrollViewFinder(guardian: tailGuard,
+                                                   historyAnchor: measuredHistory != nil ? historyAnchor : nil,
+                                                   measuredHistory: measuredHistory)
+                            #else
+                            ThreadScrollViewFinder(guardian: tailGuard)
+                            #endif
+                        }
+                        .environment(\.compactionExpansion, store.compactions)
+                        .environment(\.turnErrorExpansion, store.errors)
+                        // A local agent's images and file links resolve in its folder; a remote agent's files are not here.
+                        .environment(\.shProseFileRoot, workingDirectory.map {
+                            URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath, isDirectory: true)
+                        })
+                        .environment(\.shProseFileLinks, .app)
+                        .environment(\.shOpenIn, .app)
                     }
-                    historyAnchor.prepended(firstID: first, session: store.sessionKey, active: active) { [weak historyAnchor] id in
-                        ThreadScrollTrace.write("thread.write.M5", "history.materialize", in: tailGuard.scrollView(), target: id)
-                        historyAnchor?.position.scrollTo(id: id, anchor: .top)
+                    .modifier(ThreadScrollMeasureProbe())
+                    .id(transcriptRevision)
+                    // A dispatched thread whose Mac stopped answering: its words fade under the banner, the composer and header don't (FleetRemote).
+                    .opacity(fleetThread?.offline == true || fleetThread?.move?.phase == .moving ? AppLayout.fleetOfflineOpacity : 1)
+                    #if DEBUG
+                    .onChange(of: measuredHistory != nil && (parksHistory || history.isEmpty)) { _, release in
+                        if release { measuredHistory?.release() }
                     }
-                }
-                .onChange(of: dormant) { _, dormant in
-                    // Its rows gone, a reader left scrolled up would come back at the top of a shrunken scroll view, with nothing
-                    // to anchor it to the bottom: it comes back at its tail, and no longer keeps its history pinned.
-                    SHRenderProbe.scrollEvent("thread.write.L14", "thread.dormant", from: tailGuard, kind: "layout")
-                    guard dormant, !follower.sticky else { return }
-                    historyAnchor.cancel()
-                    follower.jumpToLatest()
-                    readerPins?.unpin(store, owner: storeOwner)
-                }
-                .onChange(of: historyEnabled) { _, _ in loadVisibleHistory() }
-                .onChange(of: running) { _, running in
-                    if !running { tailGuard.turnFinished() }
-                }
-                .onChange(of: store.sessionKey) { _, _ in
-                    historyAnchor.cancel()
-                    loadVisibleHistory()
-                }
-                .modifier(ThreadTailAnchor(sticky: follower.sticky, native: nativeTail, restoring: restored != nil))
-                .onScrollGeometryChange(for: NativeScrollProbe.self, of: Self.probe) { old, new in
-                    if old.container != new.container {
-                        SHRenderProbe.scrollEvent("thread.write.L12", "viewport.resized", from: tailGuard, kind: "layout")
+                    .onChange(of: fleetThread?.move != nil) { _, _ in
+                        SHRenderProbe.scrollEvent("thread.write.L13", "fleet.notice", from: tailGuard, kind: "layout")
                     }
-                    // Intent is a wheel tick (350 ms window) or a live drag phase.
-                    let gesture = input.hasWheelIntent(movingUp: new.distance > old.distance) || follower.userScrolling
-                    // Where nothing anchors the scroll view, every reading is the layout's own:
-                    // growth, a shrinking history, the composer resizing and a send's collapsing
-                    // tray all land back on the tail as they arrive.
-                    // The guard walks the scroll view itself while it repairs one, and is not fought.
-                    if follower.observe(from: old, to: new, gesture: gesture, nativeAnchor: nativeTail), !tailGuard.repairing {
-                        ThreadScrollTrace.write("thread.write.M1", "follower.repin", in: tailGuard.scrollView(), target: Self.bottomID)
-                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    #endif
+                    .scrollPosition($historyAnchor.position)
+                    // The composer floats over the scroll view; inset by its real height so "the
+                    // bottom" is the last turn, not the space under the card.
+                    .modifier(ComposerInsetPadding(inset: composerInset, gap: leadColumn ? 0 : AppLayout.composerTranscriptGap,
+                                                   present: !composerHidden))
+                    // A margin rather than padding so scrollTo(.top) keeps the 28pt above a turn.
+                    .contentMargins(.top, threadTopMargin, for: .scrollContent)
+                    // Target IDs are only candidates: `ThreadTailGuard` also checks native row placement
+                    // before accepting cached visibility as proof that the transcript contains content.
+                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0) { tailGuard.targets($0) }
+                    .onChange(of: rows.first?.id) { old, first in
+                        if old != nil, historyAnchor.isEngaged {
+                            SHRenderProbe.scrollEvent("thread.write.L6", "history.prepended", from: tailGuard, target: first, kind: "layout")
+                        }
+                        historyAnchor.prepended(firstID: first, session: store.sessionKey, active: active) { [weak historyAnchor] id in
+                            ThreadScrollTrace.write("thread.write.M5", "history.materialize", in: tailGuard.scrollView(), target: id)
+                            historyAnchor?.position.scrollTo(id: id, anchor: .top)
+                        }
                     }
-                    tailGuard.distance = new.distance
-                    tailGuard.suspect()
-                    // Every reading that can move the boundary row lands here, so the row itself is not measured per frame.
-                    if historyAnchor.isEngaged { historyAnchor.moved() }
-                }
-                .onScrollPhaseChange { old, phase, context in
-                    scrollPhaseChanged(from: old, to: phase, distance: Self.distanceFromBottom(context.geometry))
-                }
-                .onChange(of: store.sentCount) { _, _ in
-                    // A send that goes in now re-attaches to the tail: the echoed turn is the last
-                    // thing in the thread, and the reply streams in under it. A follow-up that
-                    // waits in Up next leaves the reader where they are, now and when it goes.
-                    let queued = store.lastSendQueued
-                    let wasFollowing = follower.sticky
-                    follower.sent(queued: queued)
-                    if !queued {
+                    .onChange(of: dormant) { _, dormant in
+                        // Its rows gone, a reader left scrolled up would come back at the top of a shrunken scroll view, with nothing
+                        // to anchor it to the bottom: it comes back at its tail, and no longer keeps its history pinned.
+                        SHRenderProbe.scrollEvent("thread.write.L14", "thread.dormant", from: tailGuard, kind: "layout")
+                        guard dormant, !follower.sticky else { return }
                         historyAnchor.cancel()
-                        jumpedTurn = nil
-                        // Already following, the thread's anchoring (`ThreadTailAnchor`) or the
-                        // follower lands the echo and the collapsing tray together as their layout
-                        // arrives, instead of two competing jumps.
-                        if !wasFollowing {
-                            ThreadScrollTrace.write("thread.write.M9", "send", in: tailGuard.scrollView(), target: Self.bottomID)
+                        follower.jumpToLatest()
+                        readerPins?.unpin(store, owner: storeOwner)
+                    }
+                    .onChange(of: historyEnabled) { _, _ in loadVisibleHistory() }
+                    .onChange(of: running) { _, running in
+                        if !running { tailGuard.turnFinished() }
+                    }
+                    .onChange(of: store.sessionKey) { _, _ in
+                        historyAnchor.cancel()
+                        loadVisibleHistory()
+                    }
+                    .modifier(ThreadTailAnchor(sticky: follower.sticky, native: nativeTail, restoring: restored != nil))
+                    .onScrollGeometryChange(for: NativeScrollProbe.self, of: Self.probe) { old, new in
+                        if old.container != new.container {
+                            SHRenderProbe.scrollEvent("thread.write.L12", "viewport.resized", from: tailGuard, kind: "layout")
+                        }
+                        // Intent is a wheel tick (350 ms window) or a live drag phase.
+                        let gesture = input.hasWheelIntent(movingUp: new.distance > old.distance) || follower.userScrolling
+                        // Where nothing anchors the scroll view, every reading is the layout's own:
+                        // growth, a shrinking history, the composer resizing and a send's collapsing
+                        // tray all land back on the tail as they arrive.
+                        // The guard walks the scroll view itself while it repairs one, and is not fought.
+                        if follower.observe(from: old, to: new, gesture: gesture, nativeAnchor: nativeTail), !tailGuard.repairing {
+                            ThreadScrollTrace.write("thread.write.M1", "follower.repin", in: tailGuard.scrollView(), target: Self.bottomID)
                             proxy.scrollTo(Self.bottomID, anchor: .bottom)
                         }
-                        tailGuard.asked()
+                        tailGuard.distance = new.distance
+                        tailGuard.suspect()
+                        // Every reading that can move the boundary row lands here, so the row itself is not measured per frame.
+                        if historyAnchor.isEngaged { historyAnchor.moved() }
                     }
-                }
-                // New output at the tail is what "unseen" means, never the content height.
-                // The version, not the last row's value: comparing a live turn's messages per chunk is a deep string compare.
-                .onChange(of: store.threadVersion) { _, _ in
-                    SHRenderProbe.scrollEvent("thread.write.L7", "thread.version", from: tailGuard, kind: "layout")
-                    follower.contentArrived()
-                    tailGuard.suspect()
-                }
-                .modifier(ThreadCommandHandler(key: commandKey, active: active) { command in
-                    handle(command, proxy: proxy)
-                })
-                .onChange(of: finder.request) { _, request in
-                    guard let request else { return }
-                    Task { await find(request.entryID, proxy: proxy) }
+                    .onScrollPhaseChange { old, phase, context in
+                        scrollPhaseChanged(from: old, to: phase, distance: Self.distanceFromBottom(context.geometry))
+                    }
+                    .onChange(of: store.sentCount) { _, _ in
+                        // A send that goes in now re-attaches to the tail: the echoed turn is the last
+                        // thing in the thread, and the reply streams in under it. A follow-up that
+                        // waits in Up next leaves the reader where they are, now and when it goes.
+                        let queued = store.lastSendQueued
+                        let wasFollowing = follower.sticky
+                        follower.sent(queued: queued)
+                        if !queued {
+                            historyAnchor.cancel()
+                            jumpedTurn = nil
+                            // Already following, the thread's anchoring (`ThreadTailAnchor`) or the
+                            // follower lands the echo and the collapsing tray together as their layout
+                            // arrives, instead of two competing jumps.
+                            if !wasFollowing {
+                                ThreadScrollTrace.write("thread.write.M9", "send", in: tailGuard.scrollView(), target: Self.bottomID)
+                                proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                            }
+                            tailGuard.asked()
+                        }
+                    }
+                    // New output at the tail is what "unseen" means, never the content height.
+                    // The version, not the last row's value: comparing a live turn's messages per chunk is a deep string compare.
+                    .onChange(of: store.threadVersion) { _, _ in
+                        SHRenderProbe.scrollEvent("thread.write.L7", "thread.version", from: tailGuard, kind: "layout")
+                        follower.contentArrived()
+                        tailGuard.suspect()
+                    }
+                    .modifier(ThreadCommandHandler(key: commandKey, active: active) { command in
+                        handle(command, proxy: proxy)
+                    })
+                    .onChange(of: finder.request) { _, request in
+                        guard let request else { return }
+                        Task { await find(request.entryID, proxy: proxy) }
+                    }
                 }
                 // The composer draws "Jump to latest" over the fade it lays on the thread and under
                 // its card and menus, so the pill reads clearly and never covers an open menu.
@@ -1942,6 +1943,33 @@ private struct ThreadGutterPadding: ViewModifier {
     }
 }
 
+/// Counts each measurement of the transcript's scroll view ("layout.threadScrollMeasured"), and the minimum-height ones
+/// ("layout.threadScrollMinimum": an inset over the scroll view asks for its minimum height before its own, measuring the
+/// transcript again). Debug builds only; measuring forwards untouched.
+struct ThreadScrollMeasureProbe: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        Probe { content }
+        #else
+        content
+        #endif
+    }
+
+    #if DEBUG
+    struct Probe: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+            SHRenderProbe.tick("layout.threadScrollMeasured")
+            if proposal.height == nil || proposal.height == 0 { SHRenderProbe.tick("layout.threadScrollMinimum") }
+            return subviews.first?.sizeThatFits(proposal) ?? .zero
+        }
+
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+            subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(bounds.size))
+        }
+    }
+    #endif
+}
+
 /// Reserves the floating composer and the transcript's breathing room above it.
 struct ComposerInsetPadding: ViewModifier {
     let inset: ComposerInset
@@ -1952,7 +1980,9 @@ struct ComposerInsetPadding: ViewModifier {
     var present = true
 
     func body(content: Content) -> some View {
-        content.safeAreaPadding(.bottom, present ? inset.height + gap : 0)
+        // A content margin, not safe-area padding: padding over the scroll view first asked it for its minimum size, measuring
+        // every row of the eager tail again on each streamed chunk. The margin reserves the same room below the last turn.
+        content.contentMargins(.bottom, present ? inset.height + gap : 0, for: .scrollContent)
     }
 }
 
