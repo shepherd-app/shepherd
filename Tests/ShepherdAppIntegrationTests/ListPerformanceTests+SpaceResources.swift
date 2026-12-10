@@ -39,8 +39,8 @@ extension ListPerformanceTests {
             ListPerf.settle(window)
         }
         #expect(changed["spaceResources.row", default: 0] > 0, "\(changed)")
-        withKnownIssue("older SwiftUI redraws every row on screen for one row's change", isIntermittent: true) {
-            #expect(changed["spaceResources.row", default: 0] <= 2, "\(changed)")
-        } when: { ListPerf.olderLazyStacks }
+        // macOS 26 runs the body of every row on screen for one row's change (34 of the 34 here), where macOS 27 runs the toggled row's alone.
+        let budget = ListPerf.olderLazyStacks ? opened["spaceResources.row", default: 0] : 2
+        #expect(changed["spaceResources.row", default: 0] <= budget, "\(changed)")
     }
 }

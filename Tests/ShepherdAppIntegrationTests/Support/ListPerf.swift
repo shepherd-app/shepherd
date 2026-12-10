@@ -39,6 +39,9 @@ enum ListPerf {
         #endif
     }
 
+    /// The text of macOS 26 is drawn with other pixels than macOS 27's (the same glyphs, rasterized again when a view is replaced).
+    static var beforeMacOS27: Bool { ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 }
+
     /// Row bodies counted while `work` runs, by probe key.
     static func counting(_ work: () -> Void) -> [String: Int] {
         SHRenderProbe.start()

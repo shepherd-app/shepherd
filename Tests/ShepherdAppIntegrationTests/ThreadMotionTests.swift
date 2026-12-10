@@ -256,11 +256,12 @@ struct ThreadMotionTests {
         let frames = recording.frames + ended.frames
 
         let proseRows = 0..<16
-        // On macOS 26 the saved reply's text is drawn with other pixels than the streamed one it replaces, in every run.
-        withKnownIssue("macOS 26 redraws the reply's text as the turn ends", isIntermittent: true) {
-            #expect(frames.allSatisfy { frame in !proseRows.contains { frame.differs(from: recording.before, row: $0) } },
-                    "the reply never redrew")
-        } when: { ListPerf.olderLazyStacks }
+        // On macOS 26 the saved reply's text is drawn with other pixels than the streamed one it replaces, in every run: the same words in
+        // the same places, rasterized again. There a row counts as redrawn where it differs by what an eye sees, not by a pixel.
+        let redrawn: (MotionRecording.Frame, Int) -> Bool = ListPerf.beforeMacOS27
+            ? { $0.differs(from: recording.before, row: $1, by: Self.visible) }
+            : { $0.differs(from: recording.before, row: $1) }
+        #expect(frames.allSatisfy { frame in !proseRows.contains { redrawn(frame, $0) } }, "the reply never redrew")
         #expect(frames.allSatisfy { $0.lastRow(differingFrom: recording.before, by: Self.visible) == nil },
                 "nothing shows beneath it until the turn is hovered")
     }
@@ -664,7 +665,7 @@ extension MotionRecording.Frame {
         (0..<bitmap.pixelsWide).contains { x in lightness(x: x, y: y) != other.lightness(x: x, y: y) }
     }
 
-    private func differs(from other: MotionRecording.Frame, row y: Int, by threshold: Double) -> Bool {
+    fileprivate func differs(from other: MotionRecording.Frame, row y: Int, by threshold: Double) -> Bool {
         (0..<bitmap.pixelsWide).contains { x in abs(lightness(x: x, y: y) - other.lightness(x: x, y: y)) > threshold }
     }
 }

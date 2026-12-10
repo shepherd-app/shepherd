@@ -72,10 +72,9 @@ struct ThreadEagerTailTests {
         #expect(allowed >= 4 && allowed < ThreadView.eagerRows / 2 + 4, "\(allowed) rows fit the cap")
         // The lazy stack above the tail builds nothing: the window is at the tail, and the stack is drawn once the tail has its content.
         let ceiling = allowed / 2 * Self.cycles
-        // Older SwiftUI builds a few more rows of a lazy stack than are on screen (120 code fields against 80 here), whatever the machine's speed.
-        withKnownIssue("older SwiftUI builds more rows of the lazy stack above the tail", isIntermittent: true) {
-            #expect(fields <= ceiling, "\(fields) code fields are built, \(ceiling) at most for \(allowed) rows")
-        } when: { ListPerf.olderLazyStacks }
+        // macOS 26's lazy stack builds a screen of rows more than are in view (120 code fields against 80 here), whatever the machine's speed.
+        let built = Self.fieldsAllowed(ceiling)
+        #expect(fields <= built, "\(fields) code fields are built, \(built) at most for \(allowed) rows")
         // Until their parses land the replies cost by their text (a fixture of tables costs more than that, as a reply of fences does
         // less), so the tail drawn first may be a few replies longer than the one the parsed costs allow; it comes down when they land.
         #expect(peak <= 3 * ceiling, "and not many more on the way: \(peak) code fields at most")
@@ -102,12 +101,14 @@ struct ThreadEagerTailTests {
         }
         let allowed = Self.rowsWithin(Self.cap, of: store)
         #expect(allowed >= 4 && allowed < ThreadView.eagerRows / 2 + 4, "\(allowed) rows fit the cap")
-        let ceiling = allowed / 2 * Self.cycles
-        withKnownIssue("older SwiftUI builds more rows of the lazy stack above the tail", isIntermittent: true) {
-            #expect(last <= ceiling, "\(last) code fields are built, \(ceiling) at most for \(allowed) rows")
-        } when: { ListPerf.olderLazyStacks }
+        let built = Self.fieldsAllowed(allowed / 2 * Self.cycles)
+        #expect(last <= built, "\(last) code fields are built, \(built) at most for \(allowed) rows")
         #expect(last >= Self.cycles, "the last reply is built")
     }
+
+    /// The code fields a thread may have built for a `ceiling` of them: macOS 26's lazy stack builds half as many again as the rows in view
+    /// (120 against 80), so it is given twice.
+    private static func fieldsAllowed(_ ceiling: Int) -> Int { ListPerf.olderLazyStacks ? ceiling * 2 : ceiling }
 
     /// The gap between a finished turn and the next with the footer hidden, in points.
     static let turnGap = Int(SHThreadMetrics.footerButton + AppLayout.turnItemSpacing + AppLayout.turnSpacing)
