@@ -90,7 +90,7 @@ extension PreviewTests {
             let connection = try #require(vm.remoteHosts.connections.last)
             let host = server.server
             try await eventuallyOnMain("the host to connect", timeout: .seconds(30)) {
-                connection.phase == .connected && connection.state == host.state
+                connection.phase == .connected && connection.state == host.state.withProjectSummaries
             }
             return connection
         }

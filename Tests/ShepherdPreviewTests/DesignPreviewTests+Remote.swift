@@ -59,7 +59,7 @@ extension DesignPreviewTests {
             let connection = try #require(workspace.vm.remoteHosts.connections.last)
             let host = server.server
             try await eventuallyOnMain("the host to connect with its designs", timeout: .seconds(30)) {
-                connection.phase == .connected && connection.state == host.state && connection.supportsDesigns
+                connection.phase == .connected && connection.state == host.state.withProjectSummaries && connection.supportsDesigns
             }
             return connection
         }

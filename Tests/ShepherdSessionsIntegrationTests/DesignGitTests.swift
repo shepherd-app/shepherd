@@ -377,7 +377,7 @@ struct DesignGitTests {
 
         let s = try await agent.ready()
         _ = try await agent.send("hold-start tools:1", from: s)
-        try await eventually("the turn to start") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true }
+        try await eventually("the turn to start") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true } }
         let a = try DesignPath.validate("A.dc.html")
         let source = try await h.server.designBoard(design.id, path: a).source
         _ = try await h.server.writeDesignBoard(design.id, path: a, source: source + "\n", baseRevision: nil)
@@ -434,7 +434,7 @@ struct DesignGitTests {
         // The tool never finishes: only the limit ends the turn.
         try await eventually("the limit to stop the merge") { (try? await h.server.designGitState(design.id))?.merge?.phase == .stopped }
         #expect(try await h.server.designGitState(design.id)?.merge?.reason?.contains("limit") == true)
-        try await eventually("the turn to stop") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false }
+        try await eventually("the turn to stop") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false } }
         let a = try DesignPath.validate("A.dc.html")
         #expect(try await h.server.designBoard(design.id, path: a).source.contains("<!-- me -->"), "the design is as it was")
         #expect(try git(["log", "-1", "--format=%s", "main"], in: remote).trimmingCharacters(in: .whitespacesAndNewlines) == "Theirs",
@@ -446,10 +446,10 @@ struct DesignGitTests {
         defer { h.stop() }
         try await h.server.resolveDesignMergeWithAgent(design.id)
         _ = try await agent.waitForStdin("prompt")
-        try await eventually("the merge turn to run") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true }
+        try await eventually("the merge turn to run") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true } }
         await h.server.stopDesignMerge(design.id)
         #expect(try await h.server.designGitState(design.id)?.merge?.phase == .stopped)
-        try await eventually("the turn to stop") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false }
+        try await eventually("the turn to stop") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false } }
         // Stopped stays stopped: the settle that follows the abort doesn't make it ready or failed.
         #expect(try await h.server.designGitState(design.id)?.merge?.phase == .stopped)
         // Try again with agent: one more attempt, only on the user's press.
@@ -457,7 +457,7 @@ struct DesignGitTests {
         #expect(try await h.server.designGitState(design.id)?.merge?.phase == .running)
         _ = try await agent.waitForStdin("prompt", count: 2)
         await h.server.stopDesignMerge(design.id)
-        try await eventually("the second turn to stop") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false }
+        try await eventually("the second turn to stop") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false } }
     }
 
     @Test func theComposersStopDuringTheMergeTurnReadsStopped() async throws {
@@ -465,7 +465,7 @@ struct DesignGitTests {
         defer { h.stop() }
         try await h.server.resolveDesignMergeWithAgent(design.id)
         _ = try await agent.waitForStdin("prompt")
-        try await eventually("the merge turn to run") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true }
+        try await eventually("the merge turn to run") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true } }
         // The chat's own Stop (not the merge's): the merge reads Stopped, never Failed or Ready.
         let s = try await agent.snapshot()
         _ = try await agent.request(.abort(expectedSessionID: s.piSessionID, generation: s.generation, operationID: UUID()))
@@ -503,7 +503,7 @@ struct DesignGitTests {
         await h.server.setDesignMergeTimeoutForTests(1)
         try await h.server.resolveDesignMergeWithAgent(design.id)
         _ = try await agent.waitForStdin("prompt")
-        try await eventually("the merge turn to run") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true }
+        try await eventually("the merge turn to run") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true } }
         // The user queues a message while the merge runs: the limit's stop doesn't pause it.
         let s = try await agent.snapshot()
         _ = try await agent.send("after the merge", from: s)
@@ -518,12 +518,12 @@ struct DesignGitTests {
         // A message waits in a paused queue (the user stopped a turn): the merge leaves it theirs.
         let s = try await agent.ready()
         _ = try await agent.send("hold-start tools:1", from: s)
-        try await eventually("the turn to start") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true }
+        try await eventually("the turn to start") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == true } }
         let busy = try await agent.snapshot()
         _ = try await agent.send("waiting for me", from: busy)
         _ = try await agent.request(.abort(expectedSessionID: busy.piSessionID, generation: busy.generation, operationID: UUID()))
         try Data().write(to: h.dir.appendingPathComponent("start"))
-        try await eventually("the turn to stop") { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false }
+        try await eventually("the turn to stop") { await h.server.enqueueValue { h.server.rpcThread(forAgent: agent.agent.id)?.piBusy == false } }
         await #expect(throws: DesignGitError.self) { try await h.server.resolveDesignMergeWithAgent(design.id) }
         #expect(try await h.server.designGitState(design.id)?.merge?.phase == .conflict)
         #expect(!agent.stdin("prompt").contains { ($0["message"] as? String)?.contains("waiting for me") == true })

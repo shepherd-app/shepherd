@@ -25,6 +25,8 @@ struct RemoteListenerTests {
             RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectUsageCapability, RemoteProtocol.projectExecutionCapability, RemoteProtocol.projectWorktreesCapability,
             RemoteProtocol.projectPlacementCapability, RemoteProtocol.projectPublicationsCapability,
             RemoteProtocol.projectResultCapability,
+            // Thread groups start off, as an experiment.
+            RemoteProtocol.threadGroupsCapability,
         ])
         let offered = RemoteProtocol.capabilities.filter { !unavailable.contains($0) }
         guard case .helloOk(7, RemoteProtocol.version, let capabilities, _, let hostID) = try await client.next() else { Issue.record("expected helloOk"); return }
@@ -214,11 +216,11 @@ struct RemoteListenerTests {
         #expect(changed.revision == digest.revision, "the regression must cover the same preview revision")
         #expect(demanded.current.isEmpty, "fleet reads must remain quiet")
 
-        // Acting on the thread starts pi, as before.
+        // Acting on the thread starts pi, as before: the message is held for the pi that is starting, and accepted at once.
+        let operation = UUID()
         try previewing.send(.nativeThread(id: 3, agentID: idle.agent.id, request: .send(expectedSessionID: sessionID, generation: preview.generation,
-                                                                                         operationID: UUID(), text: "go", delivery: .followUp)))
-        guard case .error(3, let code, _) = try await previewing.next() else { Issue.record("expected starting"); return }
-        #expect(code == NativeThreadCode.starting)
+                                                                                         operationID: operation, text: "go", delivery: .followUp)))
+        #expect(try await previewing.next() == .nativeThread(id: 3, result: .accepted(operationID: operation)))
         try await eventually("the non-preview send demands pi on main") { demanded.current == [idle.agent.id] }
 
         // A client that does not list the capability is served as before: pi is demanded.

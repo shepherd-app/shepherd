@@ -106,8 +106,7 @@ struct AgentSettingsContextTests {
         // Compact at is a menu: Default, then each share.
         window.layout()
         let menu = try #require(AccessibilityNode.all(under: window.host).first {
-            $0.role == ControlRole.menuButton
-                && "\(String(describing: $0.object.perform(NSSelectorFromString("accessibilityTitle"))?.takeUnretainedValue()))".contains("Compact at")
+            $0.role == ControlRole.menuButton && ($0.title ?? $0.label ?? "").contains("Compact at")
         }, "Compact at is a menu: \(window.controls())")
         #expect(menu.value == (start.map { "\($0)%" } ?? "Default"), "it shows the current share")
         let offered = try await NativeMenuChoice.choose(title, from: menu)
