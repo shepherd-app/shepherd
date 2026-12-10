@@ -272,11 +272,15 @@ private final class ThreadHarness {
     /// Waits until the scroll position stops changing (an animated jump has landed).
     func settle() async throws {
         var last = distanceFromBottom, still = 0
+        // Pump display as well as layout: a jump's animation completes only when its frames render, and this window is
+        // never on screen to render them. A clip that has not moved for twenty polls (600 ms) is at rest whatever the
+        // phase still says — the phase can stay `animating` indefinitely off-screen at a destination already reached.
         try await eventuallyOnMain("the scroll view to come to rest", timeout: .seconds(10), poll: .milliseconds(30)) {
+            ListPerf.settle(window)
             let now = distanceFromBottom
             still = abs(now - last) < 0.5 ? still + 1 : 0
             last = now
-            return still >= 4 && scrollPhase == .idle
+            return (still >= 4 && scrollPhase == .idle) || still >= 20
         }
     }
 
