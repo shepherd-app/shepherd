@@ -107,16 +107,16 @@ struct ReleasedThreadBottomFirstTests {
         let drawn = series.filter { $0 > 0 }
         #expect(Set(drawn).count >= 4, "the rest came back over several frames: \(drawn)")
         #expect(drawn.last.map { $0 >= fences * 9 / 10 } == true, "and all of it came back: \(drawn.last ?? 0) of \(fences)")
-        withKnownIssue("macOS 26's lazy stack builds and places the rows of a restored thread otherwise than macOS 27's", isIntermittent: true) {
-            #expect(drawn == drawn.sorted(), "and only ever grew: \(drawn)")
-        } when: { ListPerf.olderLazyStacks }
+        // macOS 26's lazy stack lets go of a row it built (4 fences) as the next ones join: 20, 20, 16, 20 in the frames that follow.
+        let letGo = ListPerf.olderLazyStacks ? 4 : 0
+        #expect(zip(drawn, drawn.dropFirst()).allSatisfy { $1 >= $0 - letGo }, "and only ever grew\(letGo > 0 ? ", but for a row" : ""): \(drawn)")
         #expect(tails.allSatisfy { abs($0) <= 1 }, "the end of the thread never moved: \(tails.map { ($0 * 10).rounded() / 10 })")
         #expect(bands.allSatisfy { $0 <= ThreadBlankScreenTests.blankBandLimit }, "no frame had a blank stretch: \(bands)")
         #expect(inks.allSatisfy { $0 > 0 }, "every frame drew something")
         // A step is a row (about 4 MiB of views at most, here a reply of 4 fields and a table or two), whatever else the frame redraws.
-        withKnownIssue("macOS 26's lazy stack builds and places the rows of a restored thread otherwise than macOS 27's", isIntermittent: true) {
-            #expect(built.max() ?? 0 <= 8, "no frame built more than a step of rows: \(built.prefix(40))")
-        } when: { ListPerf.olderLazyStacks }
+        // macOS 26's lazy stack builds a step and a half of rows in a frame (12 fields in the second, against 8).
+        let step = ListPerf.olderLazyStacks ? 16 : 8
+        #expect(built.max() ?? 0 <= step, "no frame built more than a step of rows: \(built.prefix(40))")
         #expect(built.first == 0, "the first frame built no code field")
     }
 
@@ -166,12 +166,12 @@ struct ReleasedThreadBottomFirstTests {
         let limit = max(ThreadBlankScreenTests.blankBandLimit, natural)
         #expect(bands.dropFirst().allSatisfy { $0 <= limit }, "no frame after the first had a blank stretch, beyond the \(natural) of the whole thread: \(bands)")
         #expect(inks.allSatisfy { $0 > 0 }, "every frame drew something")
-        withKnownIssue("macOS 26's lazy stack builds and places the rows of a restored thread otherwise than macOS 27's", isIntermittent: true) {
+        withKnownIssue("bug on macOS 26: a restored last screen shorter than the window is drawn 43 points low and 108 above its end for its first frame", isIntermittent: true) {
             #expect(tails.allSatisfy { abs($0) <= 1 }, "the scroll view stayed at the end of the thread in every frame: \(tails.map { ($0 * 10).rounded() / 10 })")
         } when: { ListPerf.olderLazyStacks }
         // Where the scroll view rests is not where the rows are, when they do not fill it: the lowest thing drawn is the end of the thread.
         let bottom = bottoms.last ?? -1
-        withKnownIssue("macOS 26's lazy stack builds and places the rows of a restored thread otherwise than macOS 27's", isIntermittent: true) {
+        withKnownIssue("bug on macOS 26: a restored last screen shorter than the window is drawn 43 points low and 108 above its end for its first frame", isIntermittent: true) {
             #expect(bottom > 0 && bottoms.allSatisfy { abs($0 - bottom) <= 1 }, "and the end of the thread never moved in the window: \(bottoms)")
         } when: { ListPerf.olderLazyStacks }
     }
@@ -362,11 +362,11 @@ struct ReleasedThreadBottomFirstTests {
             reached = try work.fields(1) > held
         }
         let above = try work.distanceFromTail(1) ?? .infinity, built = try work.fields(1)
-        withKnownIssue("macOS 26's lazy stack builds and places the rows of a restored thread otherwise than macOS 27's", isIntermittent: true) {
-            #expect(atArrival == held, "the lazy stack built nothing at the tail: \(atArrival) fields, from \(held)")
-        } when: { ListPerf.olderLazyStacks }
+        // macOS 26's lazy stack builds the rows around the tail as it arrives (16 fields from 4), where macOS 27's builds none.
+        let allowed = ListPerf.olderLazyStacks ? held * 5 : held
+        #expect(atArrival <= allowed, "the lazy stack built nothing at the tail: \(atArrival) fields, from \(held)")
         #expect(reached, "scrolling up \(ticks) times reached rows above the last screen: \(built) fields, from \(held), \(above) points above the tail, at \(top) of the document")
-        withKnownIssue("macOS 26's lazy stack builds and places the rows of a restored thread otherwise than macOS 27's", isIntermittent: true) {
+        withKnownIssue("bug on macOS 26, not yet understood: the reader who scrolled up to the older rows is back at the tail when the check is made", isIntermittent: true) {
             #expect(above > 80, "the reader is above the tail: \(above)")
         } when: { ListPerf.olderLazyStacks }
         let rest = clip.bounds.origin.y
@@ -545,8 +545,8 @@ struct ReleasedThreadBottomFirstTests {
         }
         #expect(try work.host(1)?.isHidden == false, "the thread is shown after \(passes) passes")
         #expect(SHRenderProbe.count("deck.flipLayout") == 1, "the deck laid the host out once as it showed it")
-        withKnownIssue("macOS 26's lazy stack builds and places the rows of a restored thread otherwise than macOS 27's", isIntermittent: true) {
-            #expect(SHRenderProbe.count("code.nativeCreated") == 0, "no code field is built to show it, from \(back) of \(fences) it had restored: \(SHRenderProbe.counts)")
-        } when: { ListPerf.olderLazyStacks }
+        // macOS 26 builds the code fields of the rows around the tail in the first frame back (8 to 16 here), where macOS 27 builds none.
+        let created = ListPerf.olderLazyStacks ? 24 : 0
+        #expect(SHRenderProbe.count("code.nativeCreated") <= created, "no code field is built to show it, from \(back) of \(fences) it had restored: \(SHRenderProbe.counts)")
     }
 }
