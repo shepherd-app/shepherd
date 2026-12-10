@@ -776,6 +776,8 @@ public final class SessionServer: @unchecked Sendable {
     public let designReferencePayloads: DesignReferencePayloadStore
     /// Each design's @ picker rows as last derived.
     let designMentions = DesignMentionCache()
+    /// Session files as last parsed for Project usage reads: a refresh reads only what grew.
+    let projectUsageCache = ProjectUsageCache()
     /// When each thread left its recent notes back (ms), for `DesignThreadNote.rateLimit`.
     /// Queue-confined.
     private var noteTimes: [AgentID: [Double]] = [:]

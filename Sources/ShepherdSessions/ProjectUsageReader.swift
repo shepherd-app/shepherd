@@ -23,13 +23,23 @@ enum ProjectUsageReader {
         var id: String
         var name: String
         var session: Data?
+        /// The helper file's records, already parsed (`ProjectUsageCache`); parsed from `session` when nil.
+        var records: [Record]?
     }
 
     struct Thread {
         var usage: ProjectUsage.Thread
         /// Every copy of the thread's own session file found (usually one).
         var sessions: [Data]
+        /// Each session file's records, already parsed (`ProjectUsageCache`); parsed from `sessions` when nil.
+        var sessionRecords: [[Record]]?
         var helpers: [Helper]
+    }
+
+    /// One session file parsed: its spend records and the helpers it started.
+    struct ParsedFile {
+        var records: [Record]
+        var helpers: [(id: String, name: String)]
     }
 
     /// Spend that pi records: the entries `AgentSession.getSessionStats` adds up.
@@ -93,9 +103,9 @@ enum ProjectUsageReader {
         for thread in threads {
             var row = thread.usage
             var models: [String: ProjectUsage.Tokens] = [:]
-            func count(_ data: Data) -> ProjectUsage.Tokens {
+            func count(_ list: [Record]) -> ProjectUsage.Tokens {
                 var spent = ProjectUsage.Tokens()
-                for record in records(data) where seen.insert(record.key).inserted {
+                for record in list where seen.insert(record.key).inserted {
                     spent.add(record.tokens)
                     models[record.model, default: .init()].add(record.tokens)
                     projectModels[record.model, default: .init()].add(record.tokens)
@@ -104,9 +114,10 @@ enum ProjectUsageReader {
                 return spent
             }
             if !row.unavailable {
-                for session in thread.sessions { row.tokens.add(count(session)) }
+                for list in thread.sessionRecords ?? thread.sessions.map(records) { row.tokens.add(count(list)) }
                 row.helpers = thread.helpers.map { helper in
-                    ProjectUsage.Helper(id: helper.id, name: helper.name, tokens: helper.session.map(count) ?? .init())
+                    ProjectUsage.Helper(id: helper.id, name: helper.name,
+                                        tokens: helper.records.map(count) ?? helper.session.map { count(records($0)) } ?? .init())
                 }.sorted { $0.tokens.total > $1.tokens.total }
                 for helper in row.helpers { row.tokens.add(helper.tokens) }
             }

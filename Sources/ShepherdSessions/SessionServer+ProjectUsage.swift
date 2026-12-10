@@ -34,36 +34,21 @@ extension SessionServer {
         }
         let sessionsRoot = pi.sessionsRoot
         let helpersRoot = URL(fileURLWithPath: socketPath).deletingLastPathComponent().appendingPathComponent("children", isDirectory: true)
+        let cache = projectUsageCache
         return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                let files = Self.sessionFiles(Set(plans.filter { !$0.usage.unavailable }.map(\.sessionID)), in: sessionsRoot)
+                let files = cache.sessionFiles(ids: Set(plans.filter { !$0.usage.unavailable }.map(\.sessionID)), in: sessionsRoot)
                 let threads = plans.map { plan -> ProjectUsageReader.Thread in
-                    let sessions = (files[plan.sessionID] ?? []).compactMap { try? Data(contentsOf: $0) }
+                    let sessions = (files[plan.sessionID] ?? []).compactMap { cache.parsedFile(at: $0) }
                     var seen = Set<String>()
-                    let helpers = sessions.flatMap(ProjectUsageReader.helpers).filter { seen.insert($0.id).inserted }.map { helper in
-                        ProjectUsageReader.Helper(id: helper.id, name: helper.name, session: try? Data(contentsOf:
-                            helpersRoot.appendingPathComponent(helper.id, isDirectory: true).appendingPathComponent("session.jsonl")))
+                    let helpers = sessions.flatMap(\.helpers).filter { seen.insert($0.id).inserted }.map { helper in
+                        ProjectUsageReader.Helper(id: helper.id, name: helper.name, records: cache.parsedFile(at:
+                            helpersRoot.appendingPathComponent(helper.id, isDirectory: true).appendingPathComponent("session.jsonl"))?.records)
                     }
-                    return .init(usage: plan.usage, sessions: sessions, helpers: helpers)
+                    return .init(usage: plan.usage, sessions: [], sessionRecords: sessions.map(\.records), helpers: helpers)
                 }
                 continuation.resume(returning: ProjectUsageReader.usage(threads, now: Date()))
             }
         }
-    }
-
-    /// Every file pi named for each session ID (`<time>_<id>.jsonl`) in any of its folders: a thread's folder follows its cwd,
-    /// which a moved thread or a removed worktree no longer says.
-    private static func sessionFiles(_ ids: Set<String>, in root: URL) -> [String: [URL]] {
-        guard !ids.isEmpty else { return [:] }
-        let manager = FileManager.default
-        var found: [String: [URL]] = [:]
-        for folder in (try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? [] {
-            for name in (try? manager.contentsOfDirectory(atPath: folder.path)) ?? [] where name.hasSuffix(".jsonl") {
-                guard let underscore = name.firstIndex(of: "_") else { continue }
-                let id = String(name[name.index(after: underscore)...].dropLast(".jsonl".count))
-                if ids.contains(id) { found[id, default: []].append(folder.appendingPathComponent(name)) }
-            }
-        }
-        return found
     }
 }
