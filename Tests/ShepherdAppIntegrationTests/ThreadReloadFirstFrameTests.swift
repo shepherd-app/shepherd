@@ -128,9 +128,7 @@ struct ThreadReloadFirstFrameTests {
         }
         #expect(store.rows.suffix(ids.count).map(\.id) == ids, "the rows it drew are the rows it has, with the same identities")
         #expect(built == built.sorted(), "no row was built again, none went: \(built)")
-        withKnownIssue("an older lazy stack puts the reader above the end of the thread for a frame as the rest joins", isIntermittent: true) {
-            #expect(distances.allSatisfy { abs($0) < 2 }, "the reader stayed at the end of the thread: \(distances)")
-        } when: { ListPerf.olderLazyStacks }
+        #expect(distances.allSatisfy { abs($0) < 2 }, "the reader stayed at the end of the thread: \(distances)")
     }
 
     /// The replies of an ordinary working thread: a few lines of prose, or a few blocks of about two kilobytes.
@@ -253,11 +251,7 @@ struct ThreadReloadFirstFrameTests {
         #expect(Set(built).count >= 2, "the rest came back after the first frame: \(built)")
         #expect(built == built.sorted(), "no row was built again, none went: \(built)")
         #expect(drawings.allSatisfy { $0.covers(like: settled) }, "the window showed what the settled thread does of it, in every frame: \(Set(drawings.map(\.description)).sorted()), settled \(settled)")
-        // On macOS 26 one frame as the rows join shows the reader hundreds of points above the end (and the next shows it back): the
-        // lazy stack placed the joining rows before the anchor followed them.
-        withKnownIssue("an older lazy stack puts the reader above the end of the thread for a frame as the rest joins", isIntermittent: true) {
-            #expect(distances.allSatisfy { abs($0) < 2 }, "the reader stayed at the end of the thread: \(distances), rows built \(built), ink \(drawings.map(\.ink))")
-        } when: { ListPerf.olderLazyStacks }
+        #expect(distances.allSatisfy { abs($0) < 2 }, "the reader stayed at the end of the thread: \(distances), rows built \(built), ink \(drawings.map(\.ink))")
     }
 
     /// A thread of heavy rows, whose eager tail is a few of them with more above: its first frame draws that tail alone, from what it kept,
@@ -302,9 +296,7 @@ struct ThreadReloadFirstFrameTests {
             distances.append(try distanceFromTail(thread))
         }
         #expect(ThreadRowMemory.built(in: store) >= first)
-        withKnownIssue("an older lazy stack puts the reader above the end of the thread for a frame as the rest joins", isIntermittent: true) {
-            #expect(distances.allSatisfy { abs($0) < 2 }, "the end of the thread stayed where it was: \(distances)")
-        } when: { ListPerf.olderLazyStacks }
+        #expect(distances.allSatisfy { abs($0) < 2 }, "the end of the thread stayed where it was: \(distances)")
     }
 
     /// The pull that was to catch a thread that kept only its tail up fails (the host cannot serve it), or pi is held off: nothing is going

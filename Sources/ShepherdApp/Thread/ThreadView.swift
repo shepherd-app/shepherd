@@ -374,7 +374,8 @@ struct ThreadView: View {
                         // growth, a shrinking history, the composer resizing and a send's collapsing
                         // tray all land back on the tail as they arrive.
                         // The guard walks the scroll view itself while it repairs one, and is not fought.
-                        if follower.observe(from: old, to: new, gesture: gesture, nativeAnchor: nativeTail), !tailGuard.repairing {
+                        if follower.observe(from: old, to: new, gesture: gesture, nativeAnchor: nativeTail,
+                                           repinsShift: !historyAnchor.animating && !input.decelerating), !tailGuard.repairing {
                             ThreadScrollTrace.write("thread.write.M1", "follower.repin", in: tailGuard.scrollView(), target: Self.bottomID)
                             proxy.scrollTo(Self.bottomID, anchor: .bottom)
                         }
