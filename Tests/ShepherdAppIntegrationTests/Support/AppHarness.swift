@@ -281,8 +281,9 @@ final class RemoteHostHarness {
         let connection = try #require(store.connections.last)
         let server = host.server
         // Generous: a busy main thread delays the handshake, and a failed attempt backs off.
+        // The app lists `logicalProjects.summaries.v1`, so the host pushes it the Projects as summaries.
         try await eventuallyOnMain("the remote host to connect and publish its workspace", timeout: .seconds(30)) {
-            connection.phase == .connected && connection.state == server.state
+            connection.phase == .connected && connection.state == server.state.withProjectSummaries
         }
         return connection
     }

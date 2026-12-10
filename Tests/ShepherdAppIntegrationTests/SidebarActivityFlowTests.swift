@@ -479,7 +479,10 @@ struct SidebarActivityFlowTests {
         var completed = vm.state
         completed.agents[2].status = .done
         vm.adopt(completed)
-        vm.applyAgentChildren(fixtures[2].agent.id, [ChildRun(runID: "child", label: "worker", state: "running")])
+        // The child is the thread's own extension's to publish: the app asks its host for them every few seconds and drops any it was
+        // handed another way, which a slow machine lets happen before the last press.
+        app.publishChildren(fixtures[2].agent.id, [ChildRun(runID: "child", label: "worker", state: "running")])
+        try await eventuallyOnMain("the app to read the host's child") { !vm.children(of: fixtures[2].agent.id).isEmpty }
         #expect(vm.sidebarActivityItems.contains(.header(.done, count: 1, collapsed: false)))
         let window = OffscreenWindow(size: CGSize(width: 232, height: 650), dark: true, SidebarView(vm: vm).shDensity(density))
         defer { window.close() }
@@ -511,8 +514,8 @@ struct SidebarActivityFlowTests {
                 "folded, Projects still sit above Needs you")
         try window.press("Projects, 0, collapsed")
         #expect(!vm.collapsedActivitySections.contains(.projects))
-        // Every other group has one row in this fixture.
-        for section in SidebarActivitySection.allCases where section != .projects {
+        // Every other group has one row in this fixture, but Groups, which sits behind Settings ▸ Experiments ▸ Thread groups.
+        for section in SidebarActivitySection.allCases where section != .projects && section != .groups {
             try await eventuallyOnMain("\(section.title) disclosure") { window.layout(); return window.controls().contains { $0.label == "\(section.title), 1, expanded" } }
             let control = try window.press("\(section.title), 1, expanded")
             #expect(control.frame.height >= HitArea.desktop.minimum)
@@ -556,7 +559,7 @@ struct SidebarActivityFlowTests {
         try await eventuallyOnMain("Done header disappears") { window.layout(); return !window.controls().contains { $0.label?.hasPrefix("Done,") == true } }
         try window.press("idle, idle")
         #expect(vm.selectedAgentID == fixtures[4].agent.id)
-        vm.applyAgentChildren(fixtures[2].agent.id, [ChildRun(runID: "child", label: "worker", state: "complete")])
+        app.publishChildren(fixtures[2].agent.id, [ChildRun(runID: "child", label: "worker", state: "complete")])
         vm.toggleActivitySection(.done)
         try await eventuallyOnMain("the parent row to enter Done after its child finishes") { window.layout(); return window.controls().contains { $0.label == "working, done" } }
         try window.press("working, done")

@@ -389,7 +389,9 @@ private final class Corpus {
     private func normalize(_ text: String) -> String {
         var text = text
         text = text.replacingOccurrences(of: app.server.hooks.home, with: "<hooks home>")
-        for root in [app.dir.path, app.dir.resolvingSymlinksInPath().path, "/private" + app.dir.path] {
+        // The longest spelling first: `/var/...` is also the tail of `/private/var/...`, which would leave `/private<scratch>` on a Mac
+        // whose temporary folder is a symlink and `<scratch>` on one whose is not.
+        for root in ["/private" + app.dir.path, app.dir.resolvingSymlinksInPath().path, app.dir.path] {
             text = text.replacingOccurrences(of: root, with: "<scratch>")
         }
         let pattern = try! NSRegularExpression(pattern: "[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
