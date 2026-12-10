@@ -16,6 +16,9 @@ The tiers are CI's (docs/testing.md#ci). `fast` is every `*UnitTests` target; `s
 non-zero if any failed; it takes no filter. The Python tests (`Tests/Release`), the Node tests
 (`scripts/node_tests.py`) and the iOS checks (`Tests/ShepherdIOSChecks/run.sh --fast`) are the rest of the fast tier.
 
+Builds with the Xcode CI names for its Swift lanes (the `DEVELOPER_DIR` in ci.yml: the first one installed), not whichever
+`xcode-select` has (Swift 6.3 is not CI's compiler; see ci.yml). A `DEVELOPER_DIR` already set wins.
+
 Previews (with `SHEPHERD_PREVIEW_DIR` set) render light and dark at text scale 1. `--larger-text` adds the
 larger-text pass (`SHEPHERD_PREVIEW_LARGER_TEXT=1`), which CI runs only on a manual run with `larger_text`.
 """
@@ -41,6 +44,18 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 EVENT_START = re.compile("^[\U000F0000-\U0010FFFF]|^\\d{4}-\\d\\d-\\d\\dT")  # or an app log line
 TEST_NOISE = re.compile(r"^\d{4}-\d\d-\d\dT.*\[(DEBUG|INFO)\]|(started|passed after [0-9.]+ seconds?|skipped.*)\.?\s*$|Testing Library Version|Target Platform")
 SOURCE_FRAME = re.compile(r"^ *\d* \| ")
+
+
+def select_xcode():
+    """Point DEVELOPER_DIR at the first Xcode ci.yml's Swift lanes list that is installed (the mini's, then GitHub's)."""
+    if "DEVELOPER_DIR" in os.environ:
+        return
+    for line in (ROOT / ".github/workflows/ci.yml").read_text().splitlines():
+        if line.lstrip().startswith("DEVELOPER_DIR:"):
+            for path in re.findall(r"'(/Applications/[^']+)'", line):
+                if Path(path).is_dir():
+                    os.environ["DEVELOPER_DIR"] = path
+                    return
 
 
 def build(target, verbose):
@@ -105,6 +120,7 @@ def main():
     parser.add_argument("--verbose", action="store_true", help="print every build and test line")
     parser.add_argument("--larger-text", action="store_true", help="previews also render at text scale 1.3")
     args, extra = parser.parse_known_args()
+    select_xcode()
     if args.larger_text:
         os.environ["SHEPHERD_PREVIEW_LARGER_TEXT"] = "1"
     extra = [arg for arg in extra if arg != "--"]
