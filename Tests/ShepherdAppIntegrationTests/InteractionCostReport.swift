@@ -10,7 +10,9 @@ import Testing
 @testable import ShepherdApp
 
 /// What the interactions a person notices cost the main thread: a streamed chunk in a long thread and in a Project's
-/// conversation, switching to a long thread, typing while a reply streams, and ⌘F over a long thread. Printed as
+/// conversation (alone, and as its page draws it), switching threads (a flip, a first show and a switch in a workspace of long
+/// threads), typing while a reply streams, ⌘F over a long thread, and a window over 300 agents (its first layout, a status
+/// report, ⌘K). Threads are hosted as the workspace hosts them (`deckHosting`). Printed as
 /// `PERF | … | … | …` with the body counts each one ran; the budgets that hold on any machine are counts in
 /// `ListPerformanceTests`.
 ///
@@ -104,5 +106,98 @@ struct InteractionCostReport {
             editor.insertText(String("Answer"[String.Index(utf16Offset: index, in: "Answer")]),
                               replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
         })
+    }
+
+    /// The window over a fleet of 300 agents in 40 spaces: its first layout, a status report, and ⌘K.
+    @Test func aFleet() async throws {
+        let label = "window (300 agents, 40 spaces)"
+        let app = try AppHarness()
+        defer { app.stop() }
+        let vm = try await app.start(with: ListFixtures.fleet(in: app.dir))
+        SHRenderProbe.start()
+        let start = ListPerf.threadCPU()
+        let window = OffscreenWindow(size: CGSize(width: 1400, height: 900), dark: true, RootView(vm: vm))
+        ListPerf.settle(window)
+        let first = ListPerf.threadCPU() - start
+        add(label, "first layout", (first, first, SHRenderProbe.stop()))
+        defer { window.close() }
+        try await Task.sleep(for: RenderCostReport.atRest)
+        ListPerf.settle(window)
+        add(label, "status report", try await measure(window, 20) { index in
+            var next = vm.state
+            let agent = index * 7 % next.agents.count
+            next.agents[agent].status = next.agents[agent].status == .working ? .done : .working
+            vm.adopt(next)
+        })
+        add(label, "open ⌘K", try await measure(window, 1) { _ in vm.showCommandPalette = true })
+        add(label, "status report under ⌘K", try await measure(window, 10) { index in
+            var next = vm.state
+            let agent = index * 11 % next.agents.count
+            next.agents[agent].status = next.agents[agent].status == .working ? .done : .working
+            vm.adopt(next)
+        })
+    }
+
+    /// The same conversation as the app draws it: the Project page over the window's column (`RootView`), before its first message.
+    @Test func aProjectPage() async throws {
+        let label = "project page (120 turns)"
+        try StubPi.installAsEngine()
+        let app = try AppHarness()
+        defer { app.stop() }
+        app.settings.projectsEnabled = true
+        let vm = try await app.start()
+        guard case .project(let project) = try await app.server.logicalProjects(
+            .create(projectID: ProjectID(), name: "Sample App", goal: "Build a shared reading list", linkedSpaceIDs: [])) else {
+            Issue.record("no project"); return
+        }
+        try await eventuallyOnMain("the project arrives") { vm.state.projects.count == 1 }
+        let ref = LogicalProjectRef(home: .local, id: project.id)
+        vm.openLogicalProject(ref)
+        let base = ThreadFixture.snapshot(ThreadFixture.history(240))
+        var snapshot = base
+        let store = vm.emptyProjectConversation
+        let window = OffscreenWindow(size: CGSize(width: 1600, height: 900), dark: true, RootView(vm: vm))
+        defer { window.close() }
+        Task { await store.run(request: { value in
+            if case .snapshot = value { return .snapshot(value: snapshot) }
+            return .failure(code: "x", message: "unscripted")
+        }) }
+        try await eventuallyOnMain("the conversation to load") { ListPerf.settle(window); return store.rows.count >= 240 }
+        try await Task.sleep(for: RenderCostReport.atRest)
+        ListPerf.settle(window)
+        add(label, "streamed chunk", try await measure(window, 20) { index in
+            var next = base
+            next.revision += UInt64(index + 1)
+            next.running = true
+            next.provisional = [ThreadFixture.streaming("Streaming" + String(repeating: " more words", count: (index + 1) * 4))]
+            snapshot = next
+            await store.refresh()
+        })
+        // The page's own thread polls too (an empty Project's fixed snapshot): measured only if this fixture's snapshot held throughout.
+        #expect(store.rows.count >= 240, "the thread kept the fixture's turns")
+    }
+
+    /// Four agents on stub pis, each with 150 rich turns (prose, a tool call and its result, a code block): showing each for the first
+    /// time after a launch, then switching between two already shown.
+    @Test func aWorkspaceOfLongThreads() async throws {
+        let label = "workspace (4 agents × 150 rich turns)"
+        let app = try AppHarness()
+        defer { app.stop() }
+        let (vm, window, agents) = try await MountedWorkspace.open(4, in: app, size: CGSize(width: 1400, height: 900),
+                                                                    env: { _ in ["STUB_PI_STRESS": "150,0,0,0"] }, mounting: .launch)
+        defer { window.close() }
+        for agent in agents { _ = try await app.readyThread(agent.agent.id) }
+        try await Task.sleep(for: RenderCostReport.atRest)
+        ListPerf.settle(window)
+        func shown(_ agent: AgentFixture) async throws {
+            try await MountedWorkspace.show(agent, in: vm, window: window)
+            let store = vm.threadStores.store(for: agent.agent.id)
+            try await eventuallyOnMain("\(agent.agent.name)'s thread to draw its turns") {
+                ListPerf.settle(window)
+                return store.ready && store.rows.count >= 10
+            }
+        }
+        add(label, "first show", try await measure(window, 3) { index in try await shown(agents[index + 1]) })
+        add(label, "switch between two shown", try await measure(window, 10) { index in try await shown(agents[index % 2]) })
     }
 }
