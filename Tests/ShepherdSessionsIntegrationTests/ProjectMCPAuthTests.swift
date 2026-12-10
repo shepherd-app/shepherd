@@ -8,7 +8,8 @@ import ShepherdTestSupport
 
 @Suite("Project MCP authentication", .integrationTimeLimit)
 struct ProjectMCPAuthTests {
-    @Test func hostOwnedRunsAreBoundedScopedCancelledAndNeverPersisted() async throws {
+    @Test(.enabled(if: TestNode.url != nil, "needs node 22.6 or later"))
+    func hostOwnedRunsAreBoundedScopedCancelledAndNeverPersisted() async throws {
         let dir = try makeScratchDirectory("mcp-auth")
         defer { try? FileManager.default.removeItem(at: dir) }
         let pi = try fakeSDK(in: dir)
