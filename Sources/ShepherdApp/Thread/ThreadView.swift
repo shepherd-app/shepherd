@@ -98,7 +98,9 @@ struct ThreadView: View {
     /// Whether the scroll view keeps the tail itself (`ThreadTailAnchor.isNative`); a test drives either.
     var nativeTail = ThreadTailAnchor.isNative
     /// macOS 26's scroll view shifts away from the tail with the layout unchanged, and `NativeScrollFollower.observe`'s
-    /// `repinsShift` lands it back. macOS 27's holds the tail itself, so there a shift is the reader or a jump moving the
+    /// `repinsShift` lands it back, while the layout is still settling (`ThreadTailGuard.layoutSettling`): a shift in a thread
+    /// whose layout has been still is the reader's (scroller, keys, accessibility, a drag's autoscroll), whatever input made it.
+    /// macOS 27's holds the tail itself, so there a shift is the reader or a jump moving the
     /// offset, never the scroll view's clamp, and asking for the repin could only pull a reader back.
     static let beforeMacOS27 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27
     @Environment(\.presentImages) private var presentImages
@@ -372,14 +374,23 @@ struct ThreadView: View {
                         if old.container != new.container {
                             SHRenderProbe.scrollEvent("thread.write.L12", "viewport.resized", from: tailGuard, kind: "layout")
                         }
+                        let layoutChanged = new.layoutDiffers(from: old)
+                        if layoutChanged { tailGuard.layoutChangedAt = .now }
+                        // macOS 26's scroll view also moves itself away from the tail with the layout unchanged, but only as it settles
+                        // a layout that changed lately, from the run loop, not while an event of the reader's is handled. The same
+                        // reading in a thread that has been still, or under the reader's hand (a scroller drag, keys, a drag's
+                        // autoscroll, VoiceOver), is the reader's, whatever phase SwiftUI gives it.
+                        let settling = Self.beforeMacOS27 && tailGuard.layoutSettling && !tailGuard.handsOn
+                        let reader = Self.beforeMacOS27 && !layoutChanged && new.distance > old.distance && !settling
+                            && !historyAnchor.animating && !historyAnchor.isEngaged && !input.decelerating && !tailGuard.repairing
                         // Intent is a wheel tick (350 ms window) or a live drag phase.
-                        let gesture = input.hasWheelIntent(movingUp: new.distance > old.distance) || follower.userScrolling
+                        let gesture = input.hasWheelIntent(movingUp: new.distance > old.distance) || follower.userScrolling || reader
                         // Where nothing anchors the scroll view, every reading is the layout's own:
                         // growth, a shrinking history, the composer resizing and a send's collapsing
                         // tray all land back on the tail as they arrive.
                         // The guard walks the scroll view itself while it repairs one, and is not fought.
                         if follower.observe(from: old, to: new, gesture: gesture, nativeAnchor: nativeTail,
-                                           repinsShift: Self.beforeMacOS27 && !historyAnchor.animating && !input.decelerating), !tailGuard.repairing {
+                                           repinsShift: settling && !historyAnchor.animating && !input.decelerating), !tailGuard.repairing {
                             ThreadScrollTrace.write("thread.write.M1", "follower.repin", in: tailGuard.scrollView(), target: Self.bottomID)
                             proxy.scrollTo(Self.bottomID, anchor: .bottom)
                         }

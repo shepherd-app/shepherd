@@ -592,9 +592,12 @@ struct WorkspaceNavigationTests {
         #expect(thread.store.messages.count == 250)
         // Up into the older pages, reading: ⌥⌘↑ from there detaches the thread from its tail.
         let scroll = try #require(thread.scrollView)
-        _ = ListPerf.scroll(thread.window, scroll, step: -600, steps: 20)
-        thread.commands.send(.previousTurn, to: "fake")
+        // A reader's wheel: through a lazy stack that is still building rows, the thread takes a scroll with no wheel for its layout's.
+        _ = ListPerf.scroll(thread.window, scroll, step: -600, steps: 20) { thread.input.readerScrolled(upward: true) }
         let clip = scroll.contentView
+        let end = (scroll.documentView?.bounds.height ?? 0) - (clip.bounds.maxY - scroll.contentInsets.bottom)
+        #expect(end > NativeScrollFollower.threshold, "the reader is up in the older pages: \(end) points above the end")
+        thread.commands.send(.previousTurn, to: "fake")
         var last = clip.bounds.origin.y, still = 0
         try await eventuallyOnMain("the turn jump to come to rest", poll: .milliseconds(30)) {
             ListPerf.settle(thread.window)
