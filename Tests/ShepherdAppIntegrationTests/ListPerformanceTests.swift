@@ -694,9 +694,10 @@ struct ListPerformanceTests {
     @Test func scrollingThroughALongThreadPlaysNoEntrances() async throws {
         let snapshot = ListFixtures.threadSnapshot(turns: 500)
         let store = NativeThreadStore()
+        let input = ThreadInput()
         let window = OffscreenWindow(size: CGSize(width: 900, height: 800), dark: true,
                                      ThreadView(store: store, active: true, isFocused: false, request: { _ in .snapshot(value: snapshot) },
-                                                commandKey: "entrances", listModels: { .empty }))
+                                                commandKey: "entrances", listModels: { .empty }, retainedInput: input))
         defer {
             store.stop()
             window.close()
@@ -705,9 +706,11 @@ struct ListPerformanceTests {
         ListPerf.settle(window)
         let scroll = try #require(ListPerf.scrollView(in: window))
 
+        // A reader's wheel: without its intent, macOS 26's thread takes each step away from the tail for the scroll view's own shift
+        // and puts the tail back (`NativeScrollFollower.observe`'s `repinsShift`).
         let rows = ListPerf.counting {
-            _ = ListPerf.scroll(window, scroll, step: -400, steps: 30)
-            _ = ListPerf.scroll(window, scroll, step: 400, steps: 30)
+            _ = ListPerf.scroll(window, scroll, step: -400, steps: 30) { input.readerScrolled(upward: true) }
+            _ = ListPerf.scroll(window, scroll, step: 400, steps: 30) { input.readerScrolled(upward: false) }
         }
         #expect(rows["thread.agentTurn", default: 0] > 20, "the thread scrolled: \(rows)")
         #expect(rows["arrival.animates", default: 0] == 0, "\(rows)")
