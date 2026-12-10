@@ -131,6 +131,13 @@ public final class SessionServer: @unchecked Sendable {
         /// be read once a peer that wrote and closed has gone. nil for a remote client, and when it
         /// could not be read (the connection then speaks for no agent).
         let peerPID: pid_t?
+        /// When this connection was accepted: a short-lived one (a one-shot publisher that connects,
+        /// sends one line and closes) is not logged, or the 256 KiB host log rotates within minutes.
+        var connectedAt = ContinuousClock.now
+        /// Whether this connection's disconnect is worth a host-log line: it lived long enough to be
+        /// a connection, not a visit. Tests move `connectedAt` rather than wait.
+        var shouldLogDisconnect: Bool { ContinuousClock.now - connectedAt >= Self.disconnectLogThreshold }
+        static let disconnectLogThreshold: Duration = .seconds(30)
         /// A refusal was logged for this connection: the rest are not, so a process that keeps
         /// sending cannot fill the log.
         var loggedRefusal = false
@@ -6140,7 +6147,6 @@ public final class SessionServer: @unchecked Sendable {
             client.readSource = source
             clients[fd] = client
             source.activate()
-            ShepherdLog.info("status extension connected (fd \(fd), process \(peer.map(String.init) ?? "unknown"))")
         }
     }
 
@@ -6320,7 +6326,7 @@ public final class SessionServer: @unchecked Sendable {
         client.pendingReplyOffset = 0
         client.queuedReplyBytes = 0
         releaseHeldOutput(of: client, clientPauses: true)
-        if !client.isRemote { ShepherdLog.info("status extension disconnected (fd \(client.fd)): \(reason)") }
+        if !client.isRemote, client.shouldLogDisconnect { ShepherdLog.info("status extension disconnected (fd \(client.fd), process \(client.peerPID.map(String.init) ?? "unknown")): \(reason)") }
     }
 
     private func handleLine(_ line: Data, from client: ExtensionConnection) {
