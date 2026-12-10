@@ -271,6 +271,38 @@ class SkillPatchTests(unittest.TestCase):
                 pi_engine.patch_test_package(root, pin)
 
 
+class BundleTests(unittest.TestCase):
+    """pi runs dist/bundle, which staging rebuilds from the patched modular files. A patched file the
+    rebuilt bundle doesn't contain would ship its patch only to the modular copy nothing runs."""
+
+    def test_every_patched_runtime_file_must_be_built_into_the_bundle(self):
+        pin = pi_engine.load_pin()
+        patched = [change["path"] for change in pi_engine.engine_patch(pin)["files"]]
+        runtime = [path for path in patched if path.endswith(".js")]
+        self.assertIn("dist/modes/rpc/rpc-mode.js", runtime)
+        self.assertIn("node_modules/@earendil-works/pi-mcp/dist/oauth/flow.js", runtime)
+        self.assertFalse([path for path in patched if path.startswith("dist/bundle/")],
+                         "the bundle is rebuilt from the modular files; a patch on its chunks would be overwritten")
+        inputs = {"dist/bundle/chunks/chunk-A.js": runtime[:-1] + ["dist/core/other.js"], "dist/bundle/index.js": []}
+        self.assertEqual(pi_engine.bundle_problems(inputs, pin),
+                         [f"engine patch misses the bundle: {runtime[-1]} is not in dist/bundle"])
+        inputs["dist/bundle/index.js"] = [runtime[-1]]
+        self.assertEqual(pi_engine.bundle_problems(inputs, pin), [])
+
+    def test_a_failed_or_unreadable_bundle_build_stops_staging(self):
+        pin = pi_engine.load_pin()
+        archive = os.path.join(tempfile.mkdtemp(), "bundler.tgz")
+        self.addCleanup(shutil.rmtree, os.path.dirname(archive))
+        with open(archive, "wb") as f:
+            f.write(targz({"package.json": b"{}"}))
+        for run, message in ((subprocess.CompletedProcess([], 1, "", "Bundle left unexpected external imports: x"), "unexpected external"),
+                             (subprocess.CompletedProcess([], 0, "not json", ""), "unreadable"),
+                             (subprocess.CompletedProcess([], 0, "{}", ""), "misses the bundle")):
+            with self.subTest(message), patch.object(pi_engine.subprocess, "run", return_value=run):
+                with self.assertRaisesRegex(pi_engine.EngineError, message):
+                    pi_engine.rebuild_bundle("/nonexistent", pin, archive, "/usr/bin/false")
+
+
 class PinTests(unittest.TestCase):
     """Node 24 LTS for Apple silicon, Pi and the SDK dependency tree, each by version and hash."""
 
@@ -296,6 +328,9 @@ class PinTests(unittest.TestCase):
             "an extra module": lambda p: p["modules"].update(esbuild=dict(p["modules"]["jiti"])),
             "a missing module": lambda p: p["modules"].pop("jiti"),
             "an escaping module path": lambda p: p["modules"].update({"../bad": dict(p["modules"]["jiti"])}),
+            "patches but no bundler to carry them into the bundle": lambda p: p.pop("bundler"),
+            "native esbuild as the bundler": lambda p: p["bundler"].update(name="esbuild"),
+            "a bundler from another registry": lambda p: p["bundler"].update(tarball="https://example.com/esbuild-wasm.tgz"),
         }
         for name, change in cases.items():
             with self.subTest(name):

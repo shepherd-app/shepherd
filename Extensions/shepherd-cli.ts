@@ -5,8 +5,7 @@ import { textLines } from "./shepherd-lines.mjs";
 import { described } from "./shepherd-bash.mjs";
 import * as path from "node:path";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { pathToFileURL } from "node:url";
-import { createBashTool, DefaultPackageManager, getAgentDir, getPackageDir, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { createBashTool, DefaultPackageManager, expandPromptTemplate, getAgentDir, loadPromptTemplates, SettingsManager } from "@earendil-works/pi-coding-agent";
 
 export const cliLimits = Object.freeze({ milliseconds: 1_800_000, children: 32, turns: 256, tokens: 1_000_000, cost: 10, bytes: 1024 * 1024 });
 const context = new AsyncLocalStorage();
@@ -45,7 +44,6 @@ export async function expandCliPrompt(text, ctx) {
   const agentDir = getAgentDir();
   const settings = SettingsManager.create(ctx.cwd, agentDir, { projectTrusted: true });
   const resources = await new DefaultPackageManager({ cwd: ctx.cwd, agentDir, settingsManager: settings }).resolve(async () => "skip");
-  const { loadPromptTemplates, expandPromptTemplate } = await import(pathToFileURL(path.join(getPackageDir(), "dist/core/prompt-templates.js")).href);
   const { templates } = loadPromptTemplates({ cwd: ctx.cwd, agentDir, includeDefaults: false,
     promptPaths: resources.prompts.filter(p => p.enabled).map(p => p.path) });
   const name = text.slice(1).split(/\s/, 1)[0];

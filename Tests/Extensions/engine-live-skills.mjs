@@ -167,18 +167,16 @@ test("project aliases cover settings, relative packages, extensions, skills, the
     assert.equal(state.system, "PI_SYSTEM_SENTINEL");
     assert.ok(state.effectiveSystem.includes("PI_SYSTEM_SENTINEL"));
     assert.ok(state.append.includes("PI_APPEND_SENTINEL"));
-    if (entrypoint === "dist/cli.js") for (const base of [".pi", ".shepherd"]) assert.ok(state.watch.includes(path.join(pi.work, base, "skills")));
+    for (const base of [".pi", ".shepherd"]) assert.ok(state.watch.includes(path.join(pi.work, base, "skills")), `${entrypoint} watches ${base}`);
     write(path.join(pi.work, ".shepherd/SYSTEM.md"), "SHEPHERD_SYSTEM_SENTINEL");
     write(path.join(pi.work, ".shepherd/settings.json"), JSON.stringify({ quietStartup: false }));
     state = await inspectAliases();
     assert.equal(state.settings.quietStartup, false);
     assert.equal(state.system, "SHEPHERD_SYSTEM_SENTINEL");
     assert.equal(fs.readFileSync(path.join(pi.work, ".pi/SYSTEM.md"), "utf8"), "PI_SYSTEM_SENTINEL");
-    if (entrypoint === "dist/cli.js") {
-      write(path.join(pi.work, ".pi/skills/pi/SKILL.md"), skill("pi", "edited live"));
-      assert.equal(await refresh(pi), true);
-      assert.equal((await inspectAliases()).skills.find(s => s.name === "pi").description, "edited live");
-    }
+    write(path.join(pi.work, ".pi/skills/pi/SKILL.md"), skill("pi", "edited live"));
+    assert.equal(await refresh(pi), true);
+    assert.equal((await inspectAliases()).skills.find(s => s.name === "pi").description, "edited live");
   });
 });
 

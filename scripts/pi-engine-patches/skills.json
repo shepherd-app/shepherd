@@ -13,17 +13,6 @@
       ]
     },
     {
-      "path": "dist/bundle/chunks/chunk-Y55SJART.js",
-      "before": "a89fabee8d170ff09ed3e3c0354eb56e72384a1e142fa08e5686975cbbdbf3e1",
-      "after": "8adfa954f7798467abf015f05ecd5469953c383c7cef3231fd3c0ce8a2fde659",
-      "edits": [
-        {
-          "old": "updatedPath=currentPath.split(delimiter).filter(Boolean).includes(binDir)?currentPath:[binDir,currentPath].filter(Boolean).join(delimiter)",
-          "new": "updatedPath=[binDir,...currentPath.split(delimiter).filter(entry=>entry&&entry!==binDir)].join(delimiter)"
-        }
-      ]
-    },
-    {
       "path": "dist/modes/interactive/components/config-selector.js",
       "before": "ae98e9a863f3b15cab98391d826dfad3ec98a6715506bbfbcfdfef476e25e099",
       "after": "97c851a6ea08cc00b3877b1c9def5a684c5d2783723e2ef4678265eeb3716fe0",
@@ -35,192 +24,6 @@
         {
           "old": "return scope === \"project\" ? join(this.cwd, CONFIG_DIR_NAME) : this.agentDir;",
           "new": "return scope === \"project\" ? dirname(getProjectConfigPath(this.cwd, \"settings.json\")) : this.agentDir;"
-        }
-      ]
-    },
-    {
-      "path": "dist/bundle/chunks/chunk-ZKNSXGL5.js",
-      "before": "e02bd440900e422cab0848686902be6d777dc2222ebe4803d98b272173bc083c",
-      "after": "43d262cf498ab80c2772058d550a3783266f6c6548936e9e2664cdb52751b7bb",
-      "edits": [
-        {
-          "old": "projectBaseDir=join3(this.cwd,CONFIG_DIR_NAME)",
-          "new": "projectBaseDir=dirname3(getProjectConfigPath(this.cwd,\"settings.json\"))"
-        },
-        {
-          "old": "join3(this.cwd,CONFIG_DIR_NAME,\"npm\")",
-          "new": "getProjectConfigPath(this.cwd,\"npm\")"
-        },
-        {
-          "old": "join3(this.cwd,CONFIG_DIR_NAME,\"npm\",\"node_modules\",source.name)",
-          "new": "getProjectConfigPath(this.cwd,\"npm\",\"node_modules\",source.name)"
-        },
-        {
-          "old": "join3(this.cwd,CONFIG_DIR_NAME,\"git\")",
-          "new": "getProjectConfigPath(this.cwd,\"git\")"
-        },
-        {
-          "old": "join3(this.cwd,CONFIG_DIR_NAME)",
-          "new": "dirname3(getProjectConfigPath(this.cwd,\"settings.json\"))"
-        },
-        {
-          "old": "this.projectSettingsPath=join(resolvedCwd,CONFIG_DIR_NAME,\"settings.json\")",
-          "new": "this.projectSettingsPath=getProjectConfigPath(resolvedCwd,\"settings.json\")"
-        },
-        {
-          "old": "project:join(resolvedCwd,CONFIG_DIR_NAME,\"settings.json\")",
-          "new": "project:getProjectConfigPath(resolvedCwd,\"settings.json\")"
-        },
-        {
-          "old": "return this.resolveManagedPath(installRoot,source.host,source.path)",
-          "new": "let installed=this.resolveManagedPath(installRoot,source.host,source.path);return scope===\"project\"?getProjectConfigPath(this.cwd,\"git\",relative(installRoot,installed)):installed"
-        },
-        {
-          "old": "join13(this.cwd,CONFIG_DIR_NAME,\"SYSTEM.md\")",
-          "new": "getProjectConfigPath(this.cwd,\"SYSTEM.md\")"
-        },
-        {
-          "old": "join13(this.cwd,CONFIG_DIR_NAME,\"APPEND_SYSTEM.md\")",
-          "new": "getProjectConfigPath(this.cwd,\"APPEND_SYSTEM.md\")"
-        },
-        {
-          "old": "projectRoots=[join13(this.cwd,CONFIG_DIR_NAME,\"skills\"),join13(this.cwd,CONFIG_DIR_NAME,\"prompts\"),join13(this.cwd,CONFIG_DIR_NAME,\"themes\"),join13(this.cwd,CONFIG_DIR_NAME,\"extensions\")]",
-          "new": "projectRoots=getProjectConfigDirs(this.cwd).flatMap(base=>[\"skills\",\"prompts\",\"themes\",\"extensions\"].map(kind=>join13(base,kind)))"
-        },
-        {
-          "old": "[join13(this.agentDir,\"themes\"),join13(this.cwd,CONFIG_DIR_NAME,\"themes\")]",
-          "new": "[join13(this.agentDir,\"themes\"),...getProjectConfigDirs(this.cwd).map(base=>join13(base,\"themes\"))]"
-        },
-        {
-          "old": "scope===\"project\"?join27(this.cwd,CONFIG_DIR_NAME):this.agentDir",
-          "new": "scope===\"project\"?dirname16(getProjectConfigPath(this.cwd,\"settings.json\")):this.agentDir"
-        },
-        {
-          "old": ",projectDirs={extensions:join3(projectBaseDir,\"extensions\"),skills:join3(projectBaseDir,\"skills\"),prompts:join3(projectBaseDir,\"prompts\"),themes:join3(projectBaseDir,\"themes\")}",
-          "new": ""
-        },
-        {
-          "old": "projectTrusted&&(addResources(\"extensions\",collectAutoExtensionEntries(projectDirs.extensions),projectMetadata,projectOverrides.extensions,projectBaseDir),addResources(\"skills\",collectAutoSkillEntries(projectDirs.skills,\"pi\"),projectMetadata,projectOverrides.skills,projectBaseDir));",
-          "new": "if(projectTrusted)for(let baseDir of getProjectConfigDirs(this.cwd)){let metadata={...projectMetadata,baseDir},extensions=collectAutoExtensionEntries(join3(baseDir,\"extensions\")).filter(file=>getProjectConfigPath(this.cwd,relative(baseDir,file))===file);addResources(\"extensions\",extensions,metadata,projectOverrides.extensions,projectBaseDir);addResources(\"skills\",collectAutoSkillEntries(join3(baseDir,\"skills\"),\"pi\"),metadata,projectOverrides.skills,projectBaseDir);addResources(\"prompts\",collectAutoPromptEntries(join3(baseDir,\"prompts\")),metadata,projectOverrides.prompts,projectBaseDir);addResources(\"themes\",collectAutoThemeEntries(join3(baseDir,\"themes\")),metadata,projectOverrides.themes,projectBaseDir);}"
-        },
-        {
-          "old": "projectTrusted&&(addResources(\"prompts\",collectAutoPromptEntries(projectDirs.prompts),projectMetadata,projectOverrides.prompts,projectBaseDir),addResources(\"themes\",collectAutoThemeEntries(projectDirs.themes),projectMetadata,projectOverrides.themes,projectBaseDir)),addResources",
-          "new": "addResources"
-        },
-        {
-          "old": "addSkills(loadSkillsFromDirInternal(resolve2(resolvedCwd,CONFIG_DIR_NAME,\"skills\"),\"project\",!0))",
-          "new": "getProjectConfigDirs(resolvedCwd).forEach(base=>addSkills(loadSkillsFromDirInternal(resolve2(base,\"skills\"),\"project\",!0)))"
-        },
-        {
-          "old": "projectSkillsDir=resolve2(resolvedCwd,CONFIG_DIR_NAME,\"skills\")",
-          "new": "projectSkillsDirs=getProjectConfigDirs(resolvedCwd).map(base=>resolve2(base,\"skills\"))"
-        },
-        {
-          "old": "if(isPathWithin(projectSkillsDir,resolvedPath))",
-          "new": "if(projectSkillsDirs.some(dir=>isPathWithin(dir,resolvedPath)))"
-        },
-        {
-          "old": ",localExtDir=path3.join(resolvedCwd,CONFIG_DIR_NAME,\"extensions\");addPaths(discoverExtensionsInDir(localExtDir));",
-          "new": ";for(let base of getProjectConfigDirs(resolvedCwd)){let localExtDir=path3.join(base,\"extensions\");addPaths(discoverExtensionsInDir(localExtDir).filter(file=>getProjectConfigPath(resolvedCwd,path3.relative(base,file))===file));}"
-        },
-        {
-          "old": "projectPromptsDir=resolve6(resolvedCwd,CONFIG_DIR_NAME,\"prompts\")",
-          "new": "projectPromptsDirs=getProjectConfigDirs(resolvedCwd).map(base=>resolve6(base,\"prompts\"))"
-        },
-        {
-          "old": "isUnderPath(resolvedPath,projectPromptsDir)?createSyntheticSourceInfo(resolvedPath,{source:\"local\",scope:\"project\",baseDir:projectPromptsDir})",
-          "new": "projectPromptsDirs.some(dir=>isUnderPath(resolvedPath,dir))?createSyntheticSourceInfo(resolvedPath,{source:\"local\",scope:\"project\",baseDir:projectPromptsDirs.find(dir=>isUnderPath(resolvedPath,dir))})"
-        },
-        {
-          "old": "addResult(loadTemplatesFromDir(projectPromptsDir,getSourceInfo))",
-          "new": "projectPromptsDirs.forEach(dir=>addResult(loadTemplatesFromDir(dir,getSourceInfo)))"
-        },
-        {
-          "old": "import { createRequire as __piCreateRequire } from \"node:module\";",
-          "new": "import { acceptRecovery, finishRecovery, invalidateRecoveryGeneration, recordRecoveryCheckpoint, recoveryState, recoveryOperation, recoveryTranscript, restartRecoveryState, resumeSession, normalizeEmptyCompletion, isEmptyCompletionError } from \"../../core/shepherd-checkpoint-recovery.js\";\nimport{getProjectConfigDirs,getProjectConfigPath}from\"../../config.js\";\nimport { createRequire as __piCreateRequire } from \"node:module\";"
-        },
-        {
-          "old": "_handleAgentEvent=async event=>{",
-          "new": "_handleAgentEvent=async event=>{if(event.type===\"message_end\")normalizeEmptyCompletion(event.message);"
-        },
-        {
-          "old": "_isRetryableError(message){return isContextOverflow(message,(this._modelForMessage(message)??this.model)?.contextWindow??0)?!1:isRetryableAssistantError(message)}",
-          "new": "_isRetryableError(message){return isContextOverflow(message,(this._modelForMessage(message)??this.model)?.contextWindow??0)?!1:isEmptyCompletionError(message)||isRetryableAssistantError(message)}"
-        },
-        {
-          "old": "async _startRun(trigger,onStarted){this._isAgentRunActive=!0,this._agentRunAbortRequested=!1;let messages;try{messages=await this._prepareRun(trigger)}",
-          "new": "    getRestartRecoveryState() { return restartRecoveryState(this, this._cwd); }\n    resumeSession(token, operationID) { return resumeSession(this, token, operationID, this._cwd); }\n    getRecoveryState() {\n        return recoveryState(this, this._cwd);\n    }\n    getRecoveryOperation(operationID) { return recoveryOperation(this, operationID); }\n    getRecoveryTranscript() { return recoveryTranscript(this); }\n    recoverCheckpoint(token, operationID) {\n        const accepted = acceptRecovery(this, token, operationID, this._cwd);\n        if (accepted.replay) return accepted.receipt;\n        const failed = this.sessionManager.getEntry(accepted.receipt.failedEntryID).message;\n        try { this._omitRecoveryAttempt(failed); }\n        catch (error) {\n            finishRecovery(this, accepted.receipt, \"unknown\", String(error));\n            throw error;\n        }\n        // This is an SDK-owned run, not an extension mutating Agent.state or inventing input.\n        this._runSystemPromptOptions = accepted.promptOptions;\n        this._startRun(undefined, undefined, failed).then(() => {\n            finishRecovery(this, accepted.receipt, \"settled\");\n        }, error => {\n            finishRecovery(this, accepted.receipt, \"unknown\", String(error));\n            this._emit({ type: \"extension_error\", extensionPath: \"checkpoint-recovery\", event: \"recovery\", error: String(error) });\n        });\n        return accepted.receipt;\n    }\nasync _startRun(trigger,onStarted,recoveredFailure){const recoverySessionID=this.sessionId;this._isAgentRunActive=!0,this._agentRunAbortRequested=!1;let messages;try{trigger!==void 0&&(messages=await this._prepareRun(trigger))}"
-        },
-        {
-          "old": "onStarted?.(),this._failedResponse=void 0,",
-          "new": "onStarted?.(),this._failedResponse=recoveredFailure,"
-        },
-        {
-          "old": "for(await this.agent.prompt(messages);!this._agentRunAbortRequested;)",
-          "new": "for(await(messages===void 0?this.agent.continue():this.agent.prompt(messages));!this._agentRunAbortRequested;)"
-        },
-        {
-          "old": "this._failedResponse=void 0,this._runSystemPromptOptions=void 0,this._flushPendingBashMessages()",
-          "new": "recordRecoveryCheckpoint(this,recoverySessionID,Boolean(this._runSystemPromptOptions?.forceSystemPrompt),this._cwd),this._failedResponse=void 0,this._runSystemPromptOptions=void 0,this._flushPendingBashMessages()"
-        },
-        {
-          "old": "async prompt(text,options){if(this._isEmittingAgentSettled)",
-          "new": "_recoveryPrompts=0;async prompt(text,options){this._recoveryPrompts++;try{return await this._prompt(text,options)}finally{this._recoveryPrompts--}}async _prompt(text,options){if(this._isEmittingAgentSettled)"
-        },
-        {
-          "old": "switch(command.type){case\"prompt\":",
-          "new": "switch(command.type){case\"get_restart_recovery\":return success(id,command.type,pendingExtensionRequests.size?{version:1,refusal:\"recovery_busy\"}:session.getRestartRecoveryState());case\"resume_session\":{if(pendingExtensionRequests.size)return error(id,command.type,\"recovery_busy\");return success(id,command.type,session.resumeSession(command.token,command.operationID))}case\"recover_checkpoint\":{if(pendingExtensionRequests.size)return error(id,command.type,\"recovery_busy\");return success(id,command.type,session.recoverCheckpoint(command.token,command.operationID))}case\"get_recovery_operation\":return success(id,command.type,{receipt:session.getRecoveryOperation(command.operationID)??null});case\"prompt\":"
-        },
-        {
-          "old": "pendingMessageCount:session.pendingMessageCount};return success(id,\"get_state\",state2)",
-          "new": "pendingMessageCount:session.pendingMessageCount,checkpointRecovery:pendingExtensionRequests.size?{version:1,refusal:\"recovery_busy\"}:session.getRecoveryState()};return success(id,\"get_state\",state2)"
-        },
-        {
-          "old": "case\"get_messages\":return success(id,\"get_messages\",{messages:session.messages});",
-          "new": "case\"get_messages\":return success(id,\"get_messages\",{messages:command.history===!0?session.getRecoveryTranscript():session.messages});"
-        },
-        {
-          "old": "this._refreshFinalizedContext(),this._restoreToolsFromTranscript(),this._branchSummaryAbortController=void 0,await this._extensionRunner.emit({type:\"session_tree\"",
-          "new": "invalidateRecoveryGeneration(this),this._refreshFinalizedContext(),this._restoreToolsFromTranscript(),this._branchSummaryAbortController=void 0,await this._extensionRunner.emit({type:\"session_tree\""
-        },
-        {
-          "old": "dispose(){try{this.abortRetry()",
-          "new": "dispose(){invalidateRecoveryGeneration(this,true);try{this.abortRetry()"
-        },
-        {
-          "old": "async setModel(model,options={}){if(!await",
-          "new": "async setModel(model,options={}){invalidateRecoveryGeneration(this);if(!await"
-        },
-        {
-          "old": "setThinkingLevel(level,options={}){let availableLevels=",
-          "new": "setThinkingLevel(level,options={}){invalidateRecoveryGeneration(this);let availableLevels="
-        },
-        {
-          "old": "import { createRequire as __piCreateRequire } from \"node:module\";",
-          "new": "import { withStreamIdleTimeout } from \"./shepherd-stream-idle.js\";\nimport { createRequire as __piCreateRequire } from \"node:module\";"
-        },
-        {
-          "old": "modelRuntime.streamSimple(model2,context,requestOptions)}",
-          "new": "withStreamIdleTimeout(model2,requestOptions,options3=>modelRuntime.streamSimple(model2,context,options3))}"
-        }
-      ]
-    },
-    {
-      "path": "dist/bundle/chunks/chunk-MABPTPMF.js",
-      "before": "5b54c438fd51cc7d0a21aabee083529d629baa636859ed07b4039ee05cfef656",
-      "after": "80c187451f45dd5cd5f283aabd748b2413e78f3d093873b700be4b11719d8132",
-      "edits": [
-        {
-          "old": "import{CONFIG_DIR_NAME,VERSION,canonicalizePath,getAgentDir,getFileRevision,normalizePath,pathsEqual,resolvePath,stripBom}from\"./chunk-36QC74V4.js\";",
-          "new": "import{CONFIG_DIR_NAME,VERSION,canonicalizePath,getAgentDir,getFileRevision,normalizePath,pathsEqual,resolvePath,stripBom}from\"./chunk-36QC74V4.js\";import{getProjectConfigDirs,getProjectConfigPath}from\"../../config.js\";"
-        },
-        {
-          "old": "currentDir=canonicalizePath(resolvePath(cwd)),configDir=join4(currentDir,CONFIG_DIR_NAME);if(TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some(entry=>existsSync2(join4(configDir,entry))))",
-          "new": "currentDir=canonicalizePath(resolvePath(cwd));if(getProjectConfigDirs(currentDir).some(configDir=>TRUST_REQUIRING_PROJECT_CONFIG_RESOURCES.some(entry=>existsSync2(join4(configDir,entry)))))"
-        },
-        {
-          "old": "let projectConfig=options.projectTrusted?join3(options.cwd,CONFIG_DIR_NAME,\"mcp.json\"):void 0;return projectConfig&&readConfigFile(projectConfig,\"project\",state2),",
-          "new": "let projectConfig=options.projectTrusted?getProjectConfigPath(options.cwd,\"mcp.json\"):void 0;return projectConfig&&getProjectConfigDirs(options.cwd).reverse().forEach(base=>readConfigFile(join3(base,\"mcp.json\"),\"project\",state2)),"
         }
       ]
     },
@@ -646,49 +449,6 @@
       ]
     },
     {
-      "path": "dist/bundle/chunks/chunk-4KSTFUIK.js",
-      "before": "474ef4df04023a4b1cd177f1f7a9722a9c78929bbdd8fb98aa26d2ccc286d697",
-      "after": "aff5497610b601f19a76cff24c4f0caf18aa0591d66c8fed4adacbd1a64e4807",
-      "edits": [
-        {
-          "old": "import{execSync,spawnSync}from\"child_process\";var commandResultCache=new Map,",
-          "new": "var "
-        },
-        {
-          "old": "reference.type===\"command\"?executeCommand(reference.config):",
-          "new": "reference.type===\"command\"?void 0:"
-        },
-        {
-          "old": "function executeWithConfiguredShell(command){try{let{shell,args,commandTransport}=getShellConfig(),commandFromStdin=commandTransport===\"stdin\",result=spawnSync(shell,commandFromStdin?args:[...args,command],{encoding:\"utf-8\",input:commandFromStdin?command:void 0,timeout:1e4,stdio:[commandFromStdin?\"pipe\":\"ignore\",\"pipe\",\"ignore\"],shell:!1,windowsHide:!0});return result.error?result.error.code===\"ENOENT\"?{executed:!1,value:void 0}:{executed:!0,value:void 0}:result.status!==0?{executed:!0,value:void 0}:{executed:!0,value:(result.stdout??\"\").trim()||void 0}}catch{return{executed:!1,value:void 0}}}function executeWithDefaultShell(command){try{return execSync(command,{encoding:\"utf-8\",timeout:1e4,stdio:[\"ignore\",\"pipe\",\"ignore\"]}).trim()||void 0}catch{return}}function executeCommandUncached(commandConfig){let command=commandConfig.slice(1);return process.platform===\"win32\"?(()=>{let configuredResult=executeWithConfiguredShell(command);return configuredResult.executed?configuredResult.value:executeWithDefaultShell(command)})():executeWithDefaultShell(command)}function executeCommand(commandConfig){if(commandResultCache.has(commandConfig))return commandResultCache.get(commandConfig);let result=executeCommandUncached(commandConfig);return commandResultCache.set(commandConfig,result),result}",
-          "new": ""
-        },
-        {
-          "old": "reference.type===\"command\"?executeCommandUncached(reference.config):",
-          "new": "reference.type===\"command\"?void 0:"
-        },
-        {
-          "old": "`Failed to resolve ${description} from shell command: ${reference.config.slice(1)}`",
-          "new": "`Command configuration values are not supported for ${description}`"
-        },
-        {
-          "old": "for(let timer of timers)clearTimeout(timer);killProcessTree(child,\"SIGTERM\"),resolve()",
-          "new": "for(let timer of timers)clearTimeout(timer);killProcessTree(child,\"SIGKILL\"),resolve()"
-        },
-        {
-          "old": "var StreamableHttpTransport=class extends TransportEvents{",
-          "new": "// Shepherd: a credential (a saved MCP sign-in or a pi provider's token) never goes to a server on plain http, other than this machine's loopback. Sign-in refuses such servers, but a token saved before it did would still be sent.\nfunction shepherdRefuseInsecureCredentials(url,hint=\"sign out of it\"){let host=url.hostname;if(url.protocol===\"https:\"||host===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(host)||host===\"[::1]\"||host===\"::1\")return;throw new Error(`${url.host || url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://. Change the server's address to https://, or ${hint}.`)}\n// Shepherd: a credential header written into mcp.json (Authorization, Proxy-Authorization, Cookie, or any name with \"token\", \"key\", \"secret\" or \"auth\" in it, such as X-API-Key) is held to the same rule. Values are already resolved from the environment here, so the name decides.\nfunction shepherdCredentialHeader(headers){return Object.keys(headers??{}).find(name=>/^cookie$|token|key|secret|auth/i.test(name))}var StreamableHttpTransport=class extends TransportEvents{"
-        },
-        {
-          "old": "token&&headers.set(\"Authorization\",`Bearer ${token}`),headers}",
-          "new": "token&&(shepherdRefuseInsecureCredentials(this.url),headers.set(\"Authorization\",`Bearer ${token}`)),headers}"
-        },
-        {
-          "old": "buildHeaders(extra,token){let headers=new Headers(this.options.headers);",
-          "new": "buildHeaders(extra,token){let credentialHeader=shepherdCredentialHeader(this.options.headers);credentialHeader&&shepherdRefuseInsecureCredentials(this.url,`remove its ${credentialHeader} header`);let headers=new Headers(this.options.headers);"
-        }
-      ]
-    },
-    {
       "path": "node_modules/@earendil-works/pi-mcp/dist/transports/stdio.js",
       "before": "25186bb2a9d6142928b03cd79ae4f8c881ab7af755e1e4d1425f3aa27d936c42",
       "after": "a026e3b726560c541a3df3c25475103217c4fda3d79e7c64266b7799a2dd9720",
@@ -782,33 +542,6 @@
       ]
     },
     {
-      "path": "dist/bundle/chunks/chunk-FMPAMX2W.js",
-      "before": "4378273f622a17f18ed6db86b71204186109b39afeaee00e34bfa5684bdb21c0",
-      "after": "519ea3ebeded9ac44b92c500354a11143efaccc92853bb183e012d8d1654b54b",
-      "edits": [
-        {
-          "old": "function storeKeys(name,serverUrl){let legacyKey=String(new URL(serverUrl));return{key:`${mcpNamespace(name)}|${legacyKey}`,legacyKey}}",
-          "new": "// Shepherd: a space's MCP server signs in for that space alone (SHEPHERD_MCP_SPACE), so two spaces can name the same server and URL with different accounts. Servers in the agent directory's mcp.json stay shared, and a space takes over the unscoped sign-in it used before.\nfunction shepherdMcpSpace(name) {\n    const space = process.env.SHEPHERD_MCP_SPACE;\n    if (!space) return undefined;\n    try {\n        const file = process.getBuiltinModule(\"node:path\").join(getAgentDir(), \"mcp.json\");\n        const servers = JSON.parse(process.getBuiltinModule(\"node:fs\").readFileSync(file, \"utf8\"))?.mcpServers;\n        if (servers && Object.hasOwn(servers, name)) return undefined;\n    } catch { /* No global mcp.json: the server is the space's. */ }\n    return space;\n}\nfunction storeKeys(name,serverUrl){let legacyKey=String(new URL(serverUrl));let space=shepherdMcpSpace(name);if(space)return{key:`${mcpNamespace(name)}@${space}|${legacyKey}`,legacyKey:`${mcpNamespace(name)}|${legacyKey}`};return{key:`${mcpNamespace(name)}|${legacyKey}`,legacyKey}}"
-        },
-        {
-          "old": "function loopback(hostname){return hostname===\"localhost\"||hostname===\"127.0.0.1\"||hostname===\"[::1]\"||hostname===\"::1\"}",
-          "new": "// Shepherd: all of 127.0.0.0/8 is this machine, as `localhost` and ::1 are.\nfunction loopback(hostname){return hostname===\"localhost\"||/^127\\.\\d+\\.\\d+\\.\\d+$/.test(hostname)||hostname===\"[::1]\"||hostname===\"::1\"}"
-        },
-        {
-          "old": "async function runFlow(provider,options,use={}){let metadataUrl=",
-          "new": "// Shepherd: a server on plain http (not this machine's loopback) would get its access token in the clear; refuse before any request.\nasync function runFlow(provider,options,use={}){secureEndpoint(options.serverUrl);let metadataUrl="
-        },
-        {
-          "old": "metadataUrl||await provider.saveDiscoveryState",
-          "new": "{let advertised=discovered.authorizationServerMetadata;for(let endpoint of[discovered.authorizationServerUrl,advertised?.authorization_endpoint,advertised?.token_endpoint,advertised?.registration_endpoint])endpoint&&secureEndpoint(endpoint)}metadataUrl||await provider.saveDiscoveryState"
-        },
-        {
-          "old": "constructor(endpoint){super(`Refusing to send OAuth credentials to non-HTTPS endpoint ${endpoint}`)",
-          "new": "constructor(endpoint){let url=new URL(endpoint);super(`${url.host||url.href} uses an insecure ${url.protocol}// address. Sign-in needs https://.`)"
-        }
-      ]
-    },
-    {
       "path": "dist/core/sdk.js",
       "before": "c43e4e1d49ac3ec4b9f48465bf2081bc5980b55f23d44040d02e9046dea45725",
       "after": "8ea46bccbd04ff9c3223404043d273eaf85bc53219ca69f7033b125dbb15d635",
@@ -825,12 +558,6 @@
     },
     {
       "path": "dist/core/shepherd-stream-idle.js",
-      "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "after": "af9d2916f8ebdc4b66450d53c8a8c9d9f5877861bba6ba6b9fd526b67705f2aa",
-      "source": "stream-idle.js"
-    },
-    {
-      "path": "dist/bundle/chunks/shepherd-stream-idle.js",
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "after": "af9d2916f8ebdc4b66450d53c8a8c9d9f5877861bba6ba6b9fd526b67705f2aa",
       "source": "stream-idle.js"
@@ -881,6 +608,17 @@
         {
           "old": "        const headers = new Headers(this.options.headers);",
           "new": "        const credentialHeader = shepherdCredentialHeader(this.options.headers);\n        if (credentialHeader)\n            shepherdRefuseInsecureCredentials(this.url, `remove its ${credentialHeader} header`);\n        const headers = new Headers(this.options.headers);"
+        }
+      ]
+    },
+    {
+      "path": "dist/index.js",
+      "before": "4569157e6038be9840fa514db4b00a27fd0be9e3622cc7b49a281de6c027d7ff",
+      "after": "55a11d68ec42b39d0defa9e5889f136beada92f414a89c285eb4b5c5e0910e03",
+      "edits": [
+        {
+          "old": "export { formatSkillsForPrompt, loadSkills, loadSkillsFromDir, } from \"./core/skills.js\";\n",
+          "new": "export { formatSkillsForPrompt, loadSkills, loadSkillsFromDir, } from \"./core/skills.js\";\n// Shepherd: an extension expands prompt templates through the same core pi runs (docs/pi-engine.md \u203a The bundled entry).\nexport { expandPromptTemplate, loadPromptTemplates } from \"./core/prompt-templates.js\";\n"
         }
       ]
     }
