@@ -73,6 +73,8 @@ const httpsProxyAgentNamedExportPlugin = {
 			return {
 				namespace: "https-proxy-agent-named-export",
 				path: args.path,
+				// The importer's own copy (pi-ai pins 9.1.0), wherever npm put it: nested under pi-ai, or hoisted.
+				pluginData: { resolveDir: args.resolveDir },
 			};
 		});
 		build.onLoad(
@@ -80,10 +82,10 @@ const httpsProxyAgentNamedExportPlugin = {
 				filter: /^https-proxy-agent$/,
 				namespace: "https-proxy-agent-named-export",
 			},
-			() => ({
+			(args) => ({
 				contents: 'export { HttpsProxyAgent } from "https-proxy-agent";',
 				loader: "js",
-				resolveDir: repoRoot,
+				resolveDir: args.pluginData.resolveDir,
 			}),
 		);
 	},
