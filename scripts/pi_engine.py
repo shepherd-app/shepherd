@@ -67,7 +67,8 @@ COMPUTER_USE_APP = "Helpers/ShepherdComputerUse.app"
 COMPUTER_USE = f"{COMPUTER_USE_APP}/Contents/MacOS/computer-use"
 COMPUTER_USE_INFO = f"{COMPUTER_USE_APP}/Contents/Info.plist"
 ENGINE = "Resources/pi-engine"
-ENTRY = "dist/cli.js"
+# What the app launches (BundledPiEngine.entryPath): pi's bundled CLI, rebuilt here from the patched modules.
+ENTRY = "dist/bundle/cli.js"
 STAMP = "pin.json"
 LOCK = "pi-engine-lock/package-lock.json"
 # What rebuilds dist/bundle at staging: esbuild's WebAssembly build, at the version pi builds its

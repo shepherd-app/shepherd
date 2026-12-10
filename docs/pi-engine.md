@@ -146,31 +146,6 @@ install with `pi_engine.py patch-package`; it accepts an already-patched cache o
 Update the patch hash in the pin and restage whenever the patch changes, so Xcode's
 existing pin stamp cannot reuse an older unpatched engine.
 
-### The bundled entry
-
-The patches edit pi's readable modular files only. Staging then rebuilds `dist/bundle` from them
-(`scripts/pi-engine-bundle.mjs`), which is how pi builds its published bundle: its
-`build-coding-agent-bundle.mjs` bundles the tsc output, with the monorepo's paths moved to the
-installed package layout. It runs on the pinned Node with the pinned `esbuild-wasm` (pi's own esbuild
-version, WebAssembly, so nothing native runs), takes about 5 seconds, and its output is the same
-on every run. esbuild never ships. Built from unpatched files, it matches pi's published bundle but for
-identifier numbering, module path labels and `supports-color`, an optional package the monorepo had installed. So a patch
-needs no twin in a minified chunk, and an engine update ports each edit once.
-
-The bundler reports which package files each output was built from. Staging fails if a patched
-runtime file isn't among them (`engine patch misses the bundle`), so a patch can't reach only the
-modular copy. `patch-package` rebuilds the test install's bundle the same way, on the test's
-`node`. A pin with patches and no bundler is refused.
-
-Under the bundle, pi hands an extension its own modules for `@earendil-works/pi-coding-agent`,
-`pi-ai`, `pi-agent-core`, `pi-tui` and `typebox` (`dist/core/extensions/virtual-modules.js`), so pi
-and Shepherd's extensions share one core. An extension never imports pi's code by a path into its
-package: that would load a second copy of pi's core beside the bundle, with its own settings, package
-and skill state. The patch exports `loadPromptTemplates` and `expandPromptTemplate` from pi's index for
-`shepherd-cli.ts`, which used to import `dist/core/prompt-templates.js`. `one-core.pi.test.mjs` runs a
-thread's extensions in the bundle and fails on any module loaded from pi's modular `dist/` or its own
-packages in `node_modules`, and on an extension that imports pi's code by path.
-
 The patch also adds image references to RPC history (`history-images.js`). `get_messages` with
 `images: "refs"` replaces each saved image's base64 with its SHA-256, byte count and header pixel size,
 and `get_image {sha256}` answers one image's `{ mimeType, data }` from the saved branch. Without the
@@ -198,17 +173,16 @@ The patch supplies `refresh_skills`, native file observation and the `skills_cha
 idle boundary, without periodic requests. It does not
 reload extensions, tools, providers or settings. The same watcher also reloads the built-in MCP extension's
 `mcp.json` servers in a running session. Host launches go through `PiLaunch` and
-`BundledPiEngine.entryPath`, upstream's `dist/cli.js`: agents, catalog and print launches use the
-patched modular runtime. No dependency was added; the modular SDK and its locked dependencies
-already ship. The checkpoint-recovery helper also exposes `get_restart_recovery` / `resume_session` for
+`BundledPiEngine.entryPath`, the bundled `dist/bundle/cli.js`: agents, catalog, MCP and print launches
+run the bundle staging rebuilt from the patched modules ([The bundled entry](#the-bundled-entry)). The checkpoint-recovery helper also exposes `get_restart_recovery` / `resume_session` for
 host-authorized restart continuation. Both SDK variants continue the existing session without
 synthetic user/custom messages; a durable accepted receipt precedes any provider call. Incomplete
 or unhandled failed tool evidence and unknown accepted operations since the latest explicit user
 input refuse continuation. Old receipts remain unknown after new input; they are never replayed.
 This does not relax manual Continue's failed-turn executable seal.
 
-Native children still launch `dist/bundle/cli.js`, and SDK-only sign-in and
-definition-discovery imports still use `bundle/index.js`. Provider behavior comes from Pi and
+Native children launch `dist/bundle/cli.js` too, and SDK-only sign-in and
+definition-discovery imports use `bundle/index.js`. Provider behavior comes from Pi and
 separately installed provider extensions. Settings sign-in discovers interactive authentication
 methods from the home's enabled providers, without starting a conversation or running session
 event handlers. Sign-out uses Pi's credential store without loading extensions, so a broken
@@ -261,8 +235,59 @@ checks from `Tests/Extensions/engine-live-skills.mjs`, including CLI, loaded loc
 extension-provided paths and their collision precedence against project and global skills,
 native-event delivery for missing/replaced roots and symlink targets, and watcher cleanup.
 `EngineThreadTests` proves a real existing
-thread's menu follows additions, edits and removals. Existing smoke tests also cover modular
+thread's menu follows additions, edits and removals. Existing smoke tests also cover the bundled
 launch, TypeScript extensions, MCP, catalogs, launcher inheritance and hardened signing.
+
+## The bundled entry
+
+The patches edit pi's readable modular files only. Staging then rebuilds `dist/bundle` from them
+(`scripts/pi-engine-bundle.mjs`), which is how pi builds its published bundle: its
+`build-coding-agent-bundle.mjs` bundles the tsc output, with the monorepo's paths moved to the
+installed package layout. It runs on the pinned Node with the pinned `esbuild-wasm` (pi's own esbuild
+version, WebAssembly, so nothing native runs), takes about 5 seconds, and its output is the same
+on every run. esbuild never ships. Built from unpatched files, it matches pi's published bundle but for
+identifier numbering, module path labels and `supports-color`, an optional package the monorepo had installed. So a patch
+needs no twin in a minified chunk, and an engine update ports each edit once.
+
+The bundler reports which package files each output was built from. Staging fails if a patched
+runtime file isn't among them (`engine patch misses the bundle`), so a patch can't reach only the
+modular copy. `patch-package` rebuilds the test install's bundle the same way, on the test's
+`node`. A pin with patches and no bundler is refused.
+
+Under the bundle, pi hands an extension its own modules for `@earendil-works/pi-coding-agent`,
+`pi-ai`, `pi-agent-core`, `pi-tui` and `typebox` (`dist/core/extensions/virtual-modules.js`), so pi
+and Shepherd's extensions share one core. An extension never imports pi's code by a path into its
+package: that would load a second copy of pi's core beside the bundle, with its own settings, package
+and skill state. The patch exports `loadPromptTemplates` and `expandPromptTemplate` from pi's index for
+`shepherd-cli.ts`, which used to import `dist/core/prompt-templates.js`. `one-core.pi.test.mjs` runs a
+thread's extensions in the bundle and fails on any module loaded from pi's modular `dist/` or its own
+packages in `node_modules`, and on an extension that imports pi's code by path.
+
+Every pi Shepherd starts runs the bundled CLI (`BundledPiEngine.entryPath`, `pi_engine.ENTRY`), as pi's
+own `pi` command does. It loads a few large chunks instead of hundreds of modules, and turns on Node's
+compile cache (`module.enableCompileCache()`, in the system temporary folder), so a later start skips
+compiling them. The extension tests' `withPi` runs it too; a test names `entrypoint: "dist/cli.js"` to
+check the modular CLI as well. Measured on an M-series Mac busy with other work (load average 13–23), staged engine, median.
+pi alone, to `get_state` and `get_messages` answered, with four of Shepherd's extensions (9 starts):
+
+| Start | `dist/cli.js` | `dist/bundle/cli.js` |
+| --- | --- | --- |
+| Compile cache empty (the first start after an update) | 432 ms | 216 ms |
+| Compile cache warm | 396 ms | 163 ms |
+| Memory once idle (RSS) | 152 MB | 128 MB |
+
+Through a host on real pi (`HostStartTimingTests`, `SHEPHERD_START_TIMING=1`,
+`SHEPHERD_START_TIMING_ENGINE=.build/pi-engine`, the two entries run back to back):
+
+| From the request | `dist/cli.js` | `dist/bundle/cli.js` |
+| --- | --- | --- |
+| A later new thread: pi ready | 477 ms | 237 ms |
+| The first thread in a host: pi ready | 1009 ms | 740 ms |
+| A worktree thread: first snapshot | 768 ms | 522 ms |
+| A saved thread opened: first snapshot | 479 ms | 239 ms |
+| A saved thread with 200 KB of history woken: pi serves it | 995 ms | 737 ms |
+| A huge thread, 250 MB of history, woken: pi serves it | 3760 ms | 2634 ms |
+| Host restart, 5 of 30 threads recovering: each usable | 1997 ms | 941 ms |
 
 ## The model catalog overlay
 

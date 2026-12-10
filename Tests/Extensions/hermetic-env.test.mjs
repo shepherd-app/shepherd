@@ -22,7 +22,7 @@ test("hermetic-env drops the surrounding thread's PI_ and SHEPHERD_ variables", 
 });
 
 // Pinned here on purpose: the implementation's own list must not be the oracle for what survives.
-const expectedControls = ["PI_PACKAGE_DIR", "PI_FAKE_BUNDLED_CLI", "PI_TEST_KEEP_FIXTURES", "SHEPHERD_TEST_PI_LAUNCHER", "SHEPHERD_TEST_PI_HOME", "SHEPHERD_TEST_SPECKIT_PYTHON"];
+const expectedControls = ["PI_PACKAGE_DIR", "PI_TEST_KEEP_FIXTURES", "SHEPHERD_TEST_PI_LAUNCHER", "SHEPHERD_TEST_PI_HOME", "SHEPHERD_TEST_SPECKIT_PYTHON"];
 
 test("hermetic-env keeps every runner control and nothing else", () => {
   assert.deepEqual([...runnerControls].sort(), [...expectedControls].sort());
