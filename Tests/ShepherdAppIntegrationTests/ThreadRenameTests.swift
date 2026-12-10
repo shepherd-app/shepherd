@@ -220,7 +220,7 @@ struct ThreadRenameTests {
         #expect(connection.state == before, "the host's snapshot is not edited")
 
         try await eventuallyOnMain("the paired host to take the name and the overlay to leave") {
-            remote.host.server.state.agents.first?.name == "Paired name" && connection.state == remote.host.server.state
+            remote.host.server.state.agents.first?.name == "Paired name" && connection.state == remote.host.server.state.withProjectSummaries
                 && !vm.pendingRenames.isPending(row)
         }
         #expect(sidebarTitle(vm, row) == "Paired name")
