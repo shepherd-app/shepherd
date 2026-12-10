@@ -374,7 +374,9 @@ struct FleetSnapshotTransferTests {
         // is read again at every look: the first one is the directory as far as the index had read it, and the target never holds that.
         try await FleetDispatchTests.wait("the sender to hold a manifest of node_modules on the target", timeout: .seconds(120)) {
             let index = a.server.queue.sync { a.server.fleet?.index.index(at: a.folder.path) }
-            guard let hash = index.flatMap({ index in index.queue.sync { index.hash(ofDirectory: "node_modules") } }) else { return false }
+            // node_modules is not in the event stream, so a directory made after an index's first scan is found by a catch-up, as a dispatch does.
+            if let held = b.server.queue.sync(execute: { b.server.fleet?.index.index(at: b.folder.path) }) { held.queue.sync { _ = held.catchUp() } }
+            guard let hash = index.flatMap({ index in index.queue.sync { _ = index.catchUp(); return index.hash(ofDirectory: "node_modules") } }) else { return false }
             return a.server.queue.sync { a.server.fleet?.index.manifest(of: bID, repo: repo)?.contains(hash) } == true
         }
         let canonical = PiHome.canonical(b.folder.path)
