@@ -329,7 +329,9 @@ struct LogicalProjectConversationTests {
         try StubPi.installAsEngine()
         let app = try AppHarness()
         app.settings.projectsEnabled = true  // Projects is an opt-in experiment
-        let folder = app.dir.appendingPathComponent("sample-app-api")
+        // Beside the host's folder, not in it: a worker may not publish from inside the host's own folders, and where the temporary
+        // folder is under /var that refusal never matched, so a test that put it inside passed there and failed under any other TMPDIR.
+        let folder = try makeScratchDirectory("spaces").appendingPathComponent("sample-app-api")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let space = Fixture.space("sample-app-api", path: folder.path)
         let vm = try await app.start(with: Fixture.state(spaces: [space], agents: []))
