@@ -392,7 +392,7 @@ struct SHMentionRowView: View, Equatable {
                   padding: EdgeInsets(top: 0, leading: M.rowPaddingHorizontal, bottom: 0, trailing: M.rowPaddingHorizontal),
                   height: M.rowHeight, radius: M.rowRadius, action: { row.trailing == .drill ? drill(row) : choose(row) }, onHover: hover) {
             if row.kind == .page {
-                Image(systemName: "rectangle.stack")
+                SHGlyph.designPage.image
                     .font(.system(size: M.titleSize))
                     .foregroundStyle(sh.textTertiary)
                     .frame(width: R.rowThumbnail.width, height: R.rowThumbnail.height)

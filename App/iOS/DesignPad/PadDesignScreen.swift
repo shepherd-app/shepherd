@@ -255,7 +255,7 @@ private struct PadDesignHeader: View {
                         }
                     } label: {
                         if pageMenuWidth == nil || wide {
-                            Image(systemName: "rectangle.stack")
+                            SHGlyph.designPage.image
                                 .font(.sh(.headline, weight: .regular))
                                 .foregroundStyle(sh.textSecondary)
                                 .frame(width: MobileLayout.padDesignHeaderButton, height: MobileLayout.padDesignHeaderButton)
