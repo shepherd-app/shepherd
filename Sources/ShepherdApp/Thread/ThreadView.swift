@@ -97,6 +97,10 @@ struct ThreadView: View {
     var retainedTailGuard: ThreadTailGuard? = nil
     /// Whether the scroll view keeps the tail itself (`ThreadTailAnchor.isNative`); a test drives either.
     var nativeTail = ThreadTailAnchor.isNative
+    /// macOS 26's scroll view shifts away from the tail with the layout unchanged, and `NativeScrollFollower.observe`'s
+    /// `repinsShift` lands it back. macOS 27's holds the tail itself, so there a shift is the reader or a jump moving the
+    /// offset, never the scroll view's clamp, and asking for the repin could only pull a reader back.
+    static let beforeMacOS27 = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27
     @Environment(\.presentImages) private var presentImages
     @Environment(\.threadReaderPins) private var readerPins
     @Environment(\.userActivity) private var userActivity
@@ -375,7 +379,7 @@ struct ThreadView: View {
                         // tray all land back on the tail as they arrive.
                         // The guard walks the scroll view itself while it repairs one, and is not fought.
                         if follower.observe(from: old, to: new, gesture: gesture, nativeAnchor: nativeTail,
-                                           repinsShift: !historyAnchor.animating && !input.decelerating), !tailGuard.repairing {
+                                           repinsShift: Self.beforeMacOS27 && !historyAnchor.animating && !input.decelerating), !tailGuard.repairing {
                             ThreadScrollTrace.write("thread.write.M1", "follower.repin", in: tailGuard.scrollView(), target: Self.bottomID)
                             proxy.scrollTo(Self.bottomID, anchor: .bottom)
                         }

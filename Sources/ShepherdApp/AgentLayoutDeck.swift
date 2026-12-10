@@ -230,10 +230,16 @@ final class DeckHost<Root: View>: NSHostingView<Root>, DeckCatchUpHost {
     override var acceptsFirstResponder: Bool { isHidden ? false : super.acceptsFirstResponder }
     override var needsPanelToBecomeKey: Bool { isHidden ? false : super.needsPanelToBecomeKey }
 
-    /// A press in a window that is not the key one reaches the layout's controls (the pane and terminal dividers, the transcript) at once,
-    /// as it does on macOS 27. macOS 26's hosting view answers no while the layout holds a text field or selectable text, and the press
-    /// then only brings the window forward: the first drag of a divider in a window behind another does nothing.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    /// A press in a window that is not the key one reaches the layout's controls (the pane and terminal dividers, the transcript) at once
+    /// on macOS 26, where the hosting view answers no while the layout holds a text field or selectable text and the press then only
+    /// brings the window forward: the first drag of a divider in a window behind another does nothing (#1198). On macOS 27 the
+    /// hosting view takes a first press over its controls itself (a divider drag in a window behind another included, as the pane
+    /// resize tests show), so the answer is left to it there and this host, which covers the window's whole content area, does not
+    /// take every first press on a newer system either.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        if #available(macOS 27, *) { return super.acceptsFirstMouse(for: event) }
+        return true
+    }
 
     override func viewWillStartLiveResize() {
         super.viewWillStartLiveResize()
