@@ -72,4 +72,41 @@ struct ProjectUsageTests {
             Issue.record("A worker read the Project's usage")
         } catch let error as LogicalProjectsError { #expect(error.code == "project_scope") }
     }
+
+    /// A second read finds the first one's files cached: work appended since costs only its own bytes,
+    /// and a file rewritten outright is counted as rewritten, not appended to.
+    @Test func appendedWorkIsReadIncrementallyAndARewriteWholesale() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let project = try await rig.create(), space = try #require(project.linkedSpaces.first?.spaceID)
+        _ = try await rig.perform(project.id, .assign(operationID: UUID(), spaceID: space, title: "Audit tests", prompt: "hello"))
+        try await eventually("turn stopped") { rig.host.server.state.projects[0].tasks.first?.phase == .settled }
+        let task = try #require(rig.host.server.state.projects[0].tasks.first)
+        let sessionID = try #require(task.workerSessionID)
+        let now = Date().timeIntervalSince1970 * 1000
+        let folder = rig.host.server.pi.sessionsRoot.appendingPathComponent("--usage-\(UUID().uuidString)--", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("2027-01-15T08-00-00-000Z_\(sessionID).jsonl")
+        let filler = Array(repeating: "filler line of an ordinary session entry, not spend", count: 200)
+        try (([try call(model: "claude-sonnet", input: 1_000, output: 100, at: now - 60_000)] + filler).joined(separator: "\n") + "\n")
+            .write(to: file, atomically: true, encoding: .utf8)
+
+        func spent() async throws -> Int {
+            let read = try await rig.perform(project.id, .usage)
+            return try #require(read.usage?.threads.first { $0.taskID == task.id }).tokens.total
+        }
+        #expect(try await spent() == 1_100)
+        let before = rig.host.server.projectUsageCache.bytesRead
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data((try call(model: "claude-sonnet", input: 2_000, output: 100, at: now - 30_000) + "\n").utf8))
+        try handle.close()
+        #expect(try await spent() == 3_200)
+        let size = try Data(contentsOf: file).count
+        #expect(rig.host.server.projectUsageCache.bytesRead - before < size / 2, "the append re-read the file")
+
+        try ((try call(model: "claude-sonnet", input: 5_000, output: 100, at: now - 10_000)) + "\n")
+            .write(to: file, atomically: true, encoding: .utf8)
+        #expect(try await spent() == 5_100)
+    }
 }
