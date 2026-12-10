@@ -319,12 +319,19 @@ test('coordinator results scope snapshots without losing native evidence, human 
     linkedSpaces: [{ spaceID: 'space', host: remote, provenance: 'project' }, { spaceID: 'local-space', provenance: 'project' }, { spaceID: 'away-space', host: away, provenance: 'user' }],
     tasks: phases.map((phase, i) => ({ id: `task-${i}`, operationID: `operation-${i}`, previousOperations: [`prior-${i}`], resolutionOperations: [`resolution-${i}`],
       workerAgentID: `worker-${i}`, workerSessionID: `session-${i}`, nativeDeliveryID: `delivery-${i}`, revision: i + 1, spaceID: 'space', host: remote,
+      briefReceipt: { sha256: 'a'.repeat(64), operationID: `operation-${i}` },
       title: `Work ${i}`, prompt: 'Bounded assignment. '.repeat(400), model: 'provider/model-0', thinking: 'high', phase,
       executionReceipt: { key: { ownerID: 'owner', projectID: 'project', operationID: `operation-${i}` }, revision: 3, phase: ({ resolved: 'settled', running: 'sent', queued: 'reserved' })[phase] ?? phase, sessionID: `session-${i}`,
         generation: 'native-generation', resultEntryID: `native-result-${i}`, resultText: nativeText, outcome: 'Not a verification claim',
         ...(i === 0 ? { questionID: 'native-dialog', questionKind: 'select', questionOptions: ['Staging', 'Production'], questionMessage: question.text,
           pendingAnswer: { operationID: 'native-answer', sessionID: 'session-0', generation: 'native-generation', dialogID: 'native-dialog', phase: 'unknown', request: '' } } : {}) } })),
-    artifacts: [{ id: 'file', taskID: 'task-0', state: 'staged' }], spaceProposals: [], messages: [] };
+    artifacts: [{ id: 'file', taskID: 'task-0', state: 'staged' }], spaceProposals: [], messages: [],
+    // The owner's replay receipts, at their caps: what a long-running Project's read carried before they were left out.
+    retiredWakeups: Array.from({ length: 128 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`),
+    memoryOperations: ['memory-operation'], briefHistory: [{ operationID: 'pin', itemID: 'item', action: 'pinned', label: 'Note', sha256: 'digest', at: 1 }],
+    decisions: [{ id: 'open-decision', question: 'Ship now?', options: [{ label: 'Yes', tradeoff: 'Sooner' }, { label: 'No', tradeoff: 'Safer' }], recommended: 'No', phase: 'open', revision: 1 },
+      { id: 'answered-decision', question: 'Which host?', options: [{ label: 'Studio', tradeoff: 'Faster' }, { label: 'Laptop', tradeoff: 'Closer' }], recommended: 'Studio',
+        phase: 'answered', chosenOption: 'Studio', answerMessageID: 'actual-human-reply', revision: 2 }] };
   const events = [{ id: 'previous-result', text: nativeText, phase: 'delivered', source: source('settled', 'prior-0') },
     { id: 'current-result', text: nativeText, phase: 'delivered', source: source('settled', 'operation-0') }, question];
   const models = Array.from({ length: 1200 }, (_, i) => `provider-${i % 20}/model-${i}-long-valid-catalogue-identifier`);
@@ -422,8 +429,11 @@ test('coordinator results scope snapshots without losing native evidence, human 
       assert.deepEqual(read.memory, project.memory);
       assert.deepEqual(read.tasks.map(task => task.phase), phases, 'settled, resolved, failed and unknown are not conflated');
       assert.deepEqual(read.messages, [human], 'only native human proof, no invented worker summary');
+      for (const key of ['retiredWakeups', 'memoryOperations', 'briefHistory']) assert.equal(read[key], undefined, `${key} are the owner's receipts, not model context`);
+      assert.deepEqual(read.decisions, [project.decisions[0], { id: 'answered-decision', question: 'Which host?', phase: 'answered', chosenOption: 'Studio',
+        answerMessageID: 'actual-human-reply', revision: 2 }], 'an open decision keeps its options; a settled one its question and answer');
       for (const [i, task] of read.tasks.entries()) {
-        const { prompt, executionReceipt, ...identity } = project.tasks[i];
+        const { prompt, executionReceipt, briefReceipt, ...identity } = project.tasks[i];
         const { resultText, ...receipt } = executionReceipt;
         assert.deepEqual(task, { ...identity, executionReceipt: receipt }, 'all operation/worker/session/question identities and outcomes survive');
       }
