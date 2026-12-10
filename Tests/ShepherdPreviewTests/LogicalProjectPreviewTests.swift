@@ -26,8 +26,11 @@ struct LogicalProjectPreviewTests {
         world.settings.projectsEnabled = true  // Projects is an opt-in experiment
         let names = ["library", "demo-web", "demo-tools", "sample-app-api"]
         var folders: [Space] = []
+        // Beside the host's folder, not in it: a worker may not publish from inside the host's own folders. (Where the temporary folder is
+        // under /var the host's refusal never matches, so a test that put them inside passed there and failed under any other.)
+        let workspace = try makeScratchDirectory("spaces")
         for name in names.prefix(spaces) {
-            let url = world.dir.appendingPathComponent(name)
+            let url = workspace.appendingPathComponent(name)
             try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             folders.append(Space(name: name, path: url.path))
         }
