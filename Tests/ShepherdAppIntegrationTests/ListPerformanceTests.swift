@@ -2406,9 +2406,17 @@ struct ListPerformanceTests {
         #expect(opened["skills.row", default: 0] > 0, "\(opened)")
         #expect(opened["skills.row", default: 0] <= 80, "\(opened)")
 
-        var snapshot = try #require(vm.skills.state(of: vm.skillsHosts[0]).snapshot)
-        snapshot.skills[0].isOn = false
-        let changed = ListPerf.counting {
+        let snapshot = try #require(vm.skills.state(of: vm.skillsHosts[0]).snapshot)
+        // Which rows the lazy stack builds depends on the OS: the first ones on macOS 27, a run through the middle of the list on macOS 26
+        // (rows 67 to 125 of these 200). Turn off the first of these skills whose row is built.
+        var changed: [String: Int] = [:]
+        for index in [0, snapshot.skills.count / 2] {
+            var edited = snapshot
+            edited.skills[index].isOn = false
+            changed = ListPerf.counting {
+                ListPerf.time(window) { vm.skills.hostChanged(ShepherdViewModel.thisMacSkills, edited) }
+            }
+            if changed["skills.row", default: 0] > 0 { break }
             ListPerf.time(window) { vm.skills.hostChanged(ShepherdViewModel.thisMacSkills, snapshot) }
         }
         #expect(changed["skills.row", default: 0] > 0, "\(changed)")
