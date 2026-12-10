@@ -10,7 +10,7 @@ import Testing
 /// (`ControlPress`, in a process of its own: nothing is posted to the window). In a design's chat
 /// at its real width, with an activity line naming three boards and a compaction, Show summary and
 /// the activity line are in reach (inside the column, where a click lands) and do what they do.
-@Suite("Thread controls at the design chat's width", .integrationTimeLimit)
+@Suite("Thread controls at the design chat's width", .mainActorExclusive)
 struct ThreadFitControlsTests {
     @Test func showSummaryIsInReachAndOpensWhatTheAgentKept() async {
         await #expect(processExitsWith: .success) {

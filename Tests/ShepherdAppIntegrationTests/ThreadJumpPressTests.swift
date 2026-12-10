@@ -4,7 +4,7 @@ import ShepherdTestSupport
 import Testing
 @testable import ShepherdApp
 
-@Suite("Jump to latest control", .integrationTimeLimit)
+@Suite("Jump to latest control", .mainActorExclusive)
 struct ThreadJumpPressTests {
     @Test func jumpingReattachesTheDetachedReaderInEachState() async {
         await #expect(processExitsWith: .success) {
