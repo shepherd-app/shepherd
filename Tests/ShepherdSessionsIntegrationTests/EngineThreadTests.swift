@@ -226,6 +226,26 @@ struct EngineThreadTests {
         #expect(removed.messages == before.messages)
     }
 
+    /// /issue, the slash command Shepherd ships: the thread's one command list, which the Mac, iPhone and iPad `/` menus
+    /// all read, offers it with its description and hint, and sending it gives the model the filing instructions
+    /// wrapped around the person's own words.
+    @Test func theShippedIssueCommandIsListedAndExpandsWithThePersonsWords() async throws {
+        let pi = try await RealPi.launch(engine: #require(EngineSmoke.engine), status: true)
+        defer { pi.stop() }
+        let ready = try await pi.ready()
+        let issue = try #require(ready.commands?.first { $0.name == "issue" }, "listed: \(ready.commands?.map(\.name) ?? [])")
+        #expect(issue.source == "prompt")
+        #expect(issue.description == "File a bug, feature request or question about Shepherd on GitHub")
+        #expect(issue.arguments == "[what happened, or what you'd like]")
+
+        _ = try await pi.send("/issue The sidebar forgets its width", from: ready)
+        let filed = try await pi.settled("the /issue turn") { $0.messages.last?.role == "assistant" }
+        let sent = try #require(filed.messages.first { $0.role == "user" }).blocks.map(\.text).joined()
+        #expect(sent.contains("<report>\nThe sidebar forgets its width\n</report>"), "\(sent.prefix(400))")
+        #expect(sent.contains("always with `-R shepherd-app/shepherd`"))
+        #expect(sent.contains("ask them to confirm before you file"))
+    }
+
     /// A turn, a tool call and a reasoning block, and what the thread offers as commands: pi's
     /// skills and prompt templates and an extension's command, never the built-ins Shepherd's
     /// pi turns off or the terminal-only ones.
@@ -756,6 +776,8 @@ final class RealPi: @unchecked Sendable {
             let agentID = AgentID()
             var env = (status || nativeChildren || namer) ? ["SHEPHERD_AGENT_ID": agentID.rawValue, "SHEPHERD_SOCKET": host.socketPath] : [:]
             var installed = status ? [try StatusExtension.installedPath()] : []
+            // As AgentLaunch starts every agent: the slash commands Shepherd ships, which the status extension hands pi.
+            if status { env["SHEPHERD_PROMPTS_DIR"] = try ShippedPrompts.installedDirectory() }
             if namer {
                 // As AgentLaunch starts a thread whose name is still provisional, titling with the scripted model.
                 installed.append(try NamerExtension.installedPath())

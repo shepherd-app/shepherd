@@ -122,6 +122,7 @@ public enum StatusExtension {
         extensionPath: String,
         panesExtensionPath: String?,
         shepherdSkillDirectory: String? = nil,
+        shippedPromptsDirectory: String? = nil,
         reviewExtensionPath: String?,
         subagentsExtensionPath: String?,
         childrenExtensionPath: String? = nil,
@@ -183,6 +184,8 @@ public enum StatusExtension {
             env["SHEPHERD_RESOURCE_OWNING_SPACE"] = worktreeOwningSpace
             env["SHEPHERD_RESOURCE_WORKTREE_CWD"] = PiHome.canonical(cwd)
         }
+        // The slash commands Shepherd ships (`ShippedPrompts`), which the status extension hands pi.
+        if let shippedPromptsDirectory { env["SHEPHERD_PROMPTS_DIR"] = shippedPromptsDirectory }
         if let instructions { env["SHEPHERD_INSTRUCTIONS_DIR"] = instructions.directory }
         // Settings ▸ Experiments ▸ Suggested instructions, while on for this agent: the files its
         // suggest_instruction may draft a line for.

@@ -1,5 +1,5 @@
 name: Request a feature
-description: Propose a change that helps people supervise agents
+description: Propose a new feature, or an improvement to one Shepherd has
 labels: ["enhancement"]
 
 body:

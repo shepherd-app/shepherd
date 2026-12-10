@@ -71,6 +71,8 @@
     agent start a thread for separate work unasked. Off, the host also refuses agent_spawn in a turn a person didn't start.
   - `SHEPHERD_COMMAND_LIMIT_SECONDS`: a test seam, never set by the app. A bash call with no timeout gets 20 minutes
     (`shepherd-status.ts` for an agent, `shepherd-children.ts` for a helper); this variable replaces that number.
+  - Every agent: `SHEPHERD_PROMPTS_DIR`, the support directory's `shepherd-prompts/`, the slash commands Shepherd ships
+    (`/issue`), which `shepherd-status.ts` hands pi as prompt templates.
   - Per agent: `SHEPHERD_NEEDS_NAME`, `SHEPHERD_AUTOMATION`, `SHEPHERD_MODEL`,
     `SHEPHERD_SUGGEST_FILES` (the files its `suggest_instruction` may draft a line for, while
     Settings ▸ Experiments ▸ Suggested instructions is on for its kind of agent), and, for an

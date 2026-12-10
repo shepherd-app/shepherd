@@ -52,6 +52,36 @@ struct AgentLaunchTests {
         #expect(env["SHEPHERD_DESIGN_ID"] != nil)
     }
 
+    /// The slash commands Shepherd ships (/issue) reach every agent, whatever its settings: a thread with the
+    /// Shepherd tools off, a design's agent and a Project coordinator all list them.
+    @Test func everyAgentGetsTheShippedSlashCommands() throws {
+        var off = AgentLaunchSettings()
+        off.panes = false; off.browser = false; off.trimToolOutput = false; off.deferTools = false
+        var coordinator = agent()
+        coordinator.coordinatorFor = ProjectID()
+        for env in [try command(agent()).env, try command(agent(), off).env, try command(agent(design: DesignID())).env,
+                    try command(coordinator).env] {
+            let directory = try #require(env["SHEPHERD_PROMPTS_DIR"])
+            let issue = try String(contentsOfFile: directory + "/issue.md", encoding: .utf8)
+            #expect(issue.hasPrefix("---\ndescription: "))
+        }
+    }
+
+    /// The host fills in what a model can't reliably read itself, and a command a build stops shipping is removed.
+    @Test func shippedCommandsCarryTheHostsVersionAndOnlyWhatShips() throws {
+        let support = FileManager.default.temporaryDirectory.appendingPathComponent("shipped-prompts-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: support) }
+        let retired = support.appendingPathComponent("shepherd-prompts/retired.md")
+        try FileManager.default.createDirectory(at: retired.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("old".utf8).write(to: retired)
+        let info: [String: Any] = ["CFBundleName": "Shepherd Nightly", "CFBundleShortVersionString": "0.0.0-nightly.1", "CFBundleVersion": "1071"]
+        let directory = try ShippedPrompts.installedDirectory(in: support, info: info)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory) == ["issue.md"])
+        let issue = try String(contentsOfFile: directory + "/issue.md", encoding: .utf8)
+        #expect(issue.contains("Shepherd: Shepherd Nightly 0.0.0-nightly.1 (build 1071)"))
+        #expect(!issue.contains("{{"), "every placeholder is filled")
+    }
+
     @Test func modelFlagsGoOnlyToAFreshSessionUnlessOverridden() throws {
         func line(fresh: Bool, override: String? = nil) throws -> String {
             try command(agent(), fresh: fresh, override: override).argv.joined(separator: " ")
