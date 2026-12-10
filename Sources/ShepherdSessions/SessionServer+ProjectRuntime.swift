@@ -1312,12 +1312,15 @@ extension SessionServer {
         guard let p = store.state.projects.first(where: { $0.coordinatorAgentID == agentID || $0.tasks.contains { $0.workerAgentID == agentID } }) else { return }
         if !retentionRetry, let thread = rpcThread(forAgent: agentID), let task = p.tasks.first(where: { $0.workerAgentID == agentID }),
            !projectChildrenSettled(projectChildScope(p, task: task, thread: thread), thread: thread) { return }
-        if p.coordinatorAgentID == agentID, p.messages.contains(where: { $0.coordinatorTurnOpen == true }) {
+        let op = projectPromptInFlight[agentID], started = projectStartedPrompts.remove(agentID) != nil
+        // The turn's start is still being persisted when a quick turn settles (`store.state` has no open flag yet, and the flag lands
+        // after this settle), so an event's turn clears it behind that write whether or not the state shows it yet.
+        if p.coordinatorAgentID == agentID,
+           p.messages.contains(where: { $0.coordinatorTurnOpen == true || started && $0.id == op && $0.source != nil }) {
             changeRuntimeProject(p.id, { p in
                 for i in p.messages.indices where p.messages[i].coordinatorTurnOpen == true { p.messages[i].coordinatorTurnOpen = nil }
             })
         }
-        let op = projectPromptInFlight[agentID], started = projectStartedPrompts.remove(agentID) != nil
         if started { projectPromptInFlight[agentID] = nil }
         guard started, let task = p.tasks.first(where: { $0.workerAgentID == agentID && $0.operationID == op && ($0.phase.occupiesSlot || retentionRetry && $0.phase == .failed) }) else {
             if p.paused { finishProjectInterruption(p.id) } else { pumpProject(p.id) }; return
