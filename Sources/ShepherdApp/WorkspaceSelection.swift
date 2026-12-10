@@ -44,6 +44,9 @@ struct WorkspaceSelection: Equatable {
     /// Layouts shown at least once this session. They mount, with the active one, until their tab
     /// goes, cold parking takes them or (a Project's worker) another thread is open.
     var shownTabIDs: Set<TabID> = []
+    /// Where each agent sits in `state.agents`, when the owner keeps one (the view model does): finding the selected
+    /// agent is then one hit, not a scan of every agent, checked per pane on every update. Empty scans, as before.
+    var agentIndex: [AgentID: Int] = [:]
 
     /// The space the workspace stands in. With an agent selected, the selected space while it
     /// exists. With none, a hidden space never stands: the reserved automations space holds only
@@ -139,10 +142,18 @@ struct WorkspaceSelection: Equatable {
     /// Just the id, without copying a `Tab` (each carries a whole layout
     /// tree). Visibility is checked per pane on every SwiftUI update, so this
     /// path stays allocation-free.
+    /// The agent by ID through `agentIndex` when it names the position it sits at, else the scan.
+    private func indexedAgent(_ id: AgentID) -> Agent? {
+        if let position = agentIndex[id], state.agents.indices.contains(position), state.agents[position].id == id {
+            return state.agents[position]
+        }
+        return state.agents.first(where: { $0.id == id })
+    }
+
     var activeTabID: TabID? {
         if remoteSelectionActive || destination != nil { return nil }
         guard let id = selectedAgentID,
-              let agent = state.agents.first(where: { $0.id == id }),
+              let agent = indexedAgent(id),
               agent.spaceID == selectedSpaceID,
               state.tabs.contains(where: { $0.id == agent.tabID }) else { return nil }
         return agent.tabID
