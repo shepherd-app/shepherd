@@ -73,6 +73,27 @@ struct ScrollFollowerRepinTests {
         #expect(!repin.stalled)
     }
 
+    // MARK: An offset that moves with the layout unchanged
+
+    /// macOS 26's scroll view clamps to a layout that was short for an instant and does not follow the layout back: the next reading
+    /// is the same layout, hundreds of points above the tail, with nothing the reader did.
+    @Test func aShiftAwayFromTheTailWithTheLayoutUnchangedLandsWhenTheCallerAsksForIt() {
+        func probe(distance: Double) -> NativeScrollProbe {
+            NativeScrollProbe(content: 9_670, offset: 9_670 - distance - 520 - 60, container: 520, insetTop: 60, insetBottom: 120)
+        }
+        let atTail = probe(distance: 0), shifted = probe(distance: 323)
+        func asks(from old: NativeScrollProbe, to new: NativeScrollProbe, sticky: Bool = true, gesture: Bool = false, shift: Bool = true) -> Bool {
+            var follower = NativeScrollFollower(sticky: sticky)
+            return follower.observe(from: old, to: new, gesture: gesture, repinsShift: shift)
+        }
+        #expect(asks(from: atTail, to: shifted))
+        #expect(!asks(from: atTail, to: shifted, shift: false), "not unless asked: iOS, and macOS 27, leave it to the scroll view")
+        #expect(!asks(from: atTail, to: shifted, gesture: true), "a reader scrolling up is not put back")
+        #expect(!asks(from: atTail, to: probe(distance: NativeScrollFollower.repinSlack)), "within the slack it is still at the tail")
+        #expect(!asks(from: shifted, to: atTail), "moving toward the tail needs no help")
+        #expect(!asks(from: atTail, to: shifted, sticky: false), "a reader who left the tail stays where they are")
+    }
+
     // MARK: A layout that settles, or keeps changing for a reason
 
     @Test func aConvergingTailLandsUntilItRests() {

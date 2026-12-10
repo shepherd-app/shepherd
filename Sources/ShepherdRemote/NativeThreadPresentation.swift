@@ -796,8 +796,13 @@ public struct NativeScrollFollower: Equatable, Sendable {
     /// past the end is final, whatever changed with it (history shrinking, the composer
     /// collapsing, a turn settling), and the view lands on its tail at once rather than drawing
     /// blank space past the last row.
+    ///
+    /// `repinsShift` is for a scroll view that moves itself away from the tail with the layout unchanged (macOS 26's, as the rows of a
+    /// restored thread settle: it clamps to a layout that was short for an instant, and its anchor does not follow the layout back).
+    /// With no gesture, and no scroll of its own under way (momentum, an animated scroll: the caller says so), that reading lands on
+    /// the tail again at once, where it would otherwise sit above it until a slower check found it.
     public mutating func observe(from old: NativeScrollProbe, to new: NativeScrollProbe, gesture: Bool,
-                                 nativeAnchor: Bool = true) -> Bool {
+                                 nativeAnchor: Bool = true, repinsShift: Bool = false) -> Bool {
         let layoutChanged = new.layoutDiffers(from: old)
         let intent = gesture && new.distance > old.distance && !layoutChanged
         // Layout and recovery can clamp a detached viewport into the bottom band. A reader
@@ -811,7 +816,8 @@ public struct NativeScrollFollower: Equatable, Sendable {
         // on older systems.
         let pastTail = (!layoutChanged || !nativeAnchor) && new.distance < min(0, new.content - new.container)
             - max(0, new.insetTop) - Self.repinSlack
-        return sticky && !gesture && (pastTail || ((layoutChanged || followingSentTurn) && new.distance > Self.repinSlack))
+        let shifted = repinsShift && !layoutChanged && new.distance > old.distance && new.distance > Self.repinSlack
+        return sticky && !gesture && (pastTail || ((layoutChanged || followingSentTurn) && new.distance > Self.repinSlack) || shifted)
     }
 }
 
