@@ -58,6 +58,8 @@ public enum SHGlyph: CaseIterable, Sendable {
     case journal
     /// A thread group (GroupsB): its row in Groups and Pinned, and Add to Group's groups. Not `square.stack`, which is a Project's.
     case threadGroup
+    /// A design's pages: the page rows in the mention picker, and the iPad design header's page menu.
+    case designPage
 
     /// The SF Symbol that draws it, fill variant included.
     public var symbolName: String {
@@ -81,7 +83,7 @@ public enum SHGlyph: CaseIterable, Sendable {
         case .capture: "arrowtriangle.right.fill"
         case .dictation: "mic"
         case .loops, .resync: "arrow.triangle.2.circlepath"
-        case .threadGroup: "rectangle.stack"
+        case .threadGroup, .designPage: "rectangle.stack"
         }
     }
 
