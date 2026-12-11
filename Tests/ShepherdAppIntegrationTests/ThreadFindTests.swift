@@ -206,7 +206,15 @@ struct ThreadFindScrollTests {
         try await eventuallyOnMain("↩ to bring the match into view", timeout: .seconds(10), poll: .milliseconds(100)) {
             (try? position(of: Self.phrase, in: window)) != nil
         }
-        let top = try #require(try position(of: Self.phrase, in: window))
+        // The jump is animated: where the match reads once it has stopped moving.
+        var top = try #require(try position(of: Self.phrase, in: window))
+        var still = 0
+        try await eventuallyOnMain("the jump to come to rest", timeout: .seconds(10), poll: .milliseconds(100)) {
+            let now = try #require(try position(of: Self.phrase, in: window))
+            still = abs(now - top) < 1 ? still + 1 : 0
+            top = now
+            return still >= 3
+        }
         let bar = 2 * SHThreadFindMetrics.inset + SH.Height.controlL + SH.Space.s
         #expect(top > bar && top < 200, "the match's turn is at the top of the thread, below the bar (at \(top), the bar ends at \(bar))")
     }

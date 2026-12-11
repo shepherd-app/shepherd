@@ -173,7 +173,7 @@ struct ThreadReaderScrollTests {
         if eventInHand {
             #expect(rig.distance > NativeScrollFollower.threshold, "the reader who dragged away stays: \(rig.distance)")
         } else {
-            #expect(abs(rig.distance) <= 1, "a move the scroll view made is landed back on the tail: \(rig.distance)")
+            #expect(abs(rig.distance) <= NativeScrollFollower.repinSlack, "a move the scroll view made is landed back on the tail: \(rig.distance)")
         }
     }
 }
