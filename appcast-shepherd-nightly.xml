@@ -3,37 +3,37 @@
     <channel>
         <title>Shepherd Nightly</title>
         <item>
+            <title>0.0.0-nightly.202612110033</title>
+            <pubDate>Thu, 10 Dec 2026 18:56:22 -0600</pubDate>
+            <link>https://github.com/shepherd-app/shepherd</link>
+            <sparkle:version>1156</sparkle:version>
+            <sparkle:shortVersionString>0.0.0-nightly.202612110033</sparkle:shortVersionString>
+            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
+            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
+            <enclosure url="https://github.com/shepherd-app/shepherd/releases/download/nightly-202612110033/Shepherd-Nightly.dmg" length="203905219" type="application/octet-stream" sparkle:edSignature="KTMBLFhbHehCRq2BN3mnzJAeTcgAGJq8UKL9smB5XMjbHHmgTdlexyynEn3nXQCIkqL6am9AfYQMxaz37W5tBg=="/>
+            <sparkle:deltas>
+                <enclosure url="https://github.com/shepherd-app/shepherd/releases/download/nightly-202612110033/Shepherd-Nightly1156-1155.delta" sparkle:deltaFrom="1155" length="1654386" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="469904" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="/fDZy1RDm3YLl6LD680lEFVlqNj7VWTjC+p8CGxpjQ+VEsoJv7FqagLjEMzWqXpaNOwovod0AWASl4K/oWwhDg=="/>
+            </sparkle:deltas>
+        </item>
+        <item>
             <title>0.0.0-nightly.202612102319</title>
-            <pubDate>Thu, 10 Dec 2026 17:36:31 -0600</pubDate>
+            <pubDate>Thu, 10 Dec 2026 18:56:54 -0600</pubDate>
             <link>https://github.com/shepherd-app/shepherd</link>
             <sparkle:version>1155</sparkle:version>
             <sparkle:shortVersionString>0.0.0-nightly.202612102319</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/shepherd-app/shepherd/releases/download/nightly-202612102319/Shepherd-Nightly.dmg" length="193056820" type="application/octet-stream" sparkle:edSignature="cgamPC5L0/MxQQW2a1U4L3mOYjhTimcJTVeQgSrgy85x5t8chmi6ek6hF1LLQ3nvcr5Ecn3MlTNYUFv10W9MCw=="/>
-            <sparkle:deltas>
-                <enclosure url="https://github.com/shepherd-app/shepherd/releases/download/nightly-202612102319/Shepherd-Nightly1155-1154.delta" sparkle:deltaFrom="1154" length="2500238" type="application/octet-stream" sparkle:deltaFromSparkleExecutableSize="469904" sparkle:deltaFromSparkleLocales="de,he,ar,el,ja,fa,uk" sparkle:edSignature="raHFoNpHIdCRPaTOwcG9pEMT/OYNH0zyWupQlpL00KRsWw7CllJfEImV8llDkqQhvhxIKjn6IEWojll+VwbIDw=="/>
-            </sparkle:deltas>
         </item>
         <item>
             <title>0.0.0-nightly.202612102157</title>
-            <pubDate>Thu, 10 Dec 2026 17:36:36 -0600</pubDate>
+            <pubDate>Thu, 10 Dec 2026 18:57:07 -0600</pubDate>
             <link>https://github.com/shepherd-app/shepherd</link>
             <sparkle:version>1154</sparkle:version>
             <sparkle:shortVersionString>0.0.0-nightly.202612102157</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
             <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
             <enclosure url="https://github.com/shepherd-app/shepherd/releases/download/nightly-202612102157/Shepherd-Nightly.dmg" length="198651632" type="application/octet-stream" sparkle:edSignature="9q/OwO2BY1SgKhLjhDnkNPERdpjWjquQ3TKRu4xtAtMFBobFVgcQXbwyfpaIr2Aub7/UVhbtD8Wen59TaDwEAQ=="/>
-        </item>
-        <item>
-            <title>0.0.0-nightly.202612101956</title>
-            <pubDate>Thu, 10 Dec 2026 17:36:37 -0600</pubDate>
-            <link>https://github.com/shepherd-app/shepherd</link>
-            <sparkle:version>1153</sparkle:version>
-            <sparkle:shortVersionString>0.0.0-nightly.202612101956</sparkle:shortVersionString>
-            <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-            <sparkle:hardwareRequirements>arm64</sparkle:hardwareRequirements>
-            <enclosure url="https://github.com/shepherd-app/shepherd/releases/download/nightly-202612101956/Shepherd-Nightly.dmg" length="201600926" type="application/octet-stream" sparkle:edSignature="LaiR7L/eKUpcvPZ/BFNc1L5HAJA2A2prikF/R7uosgh0P3TYslT2p4DELRB/MJ9Gwedg24fB5KYesUHbTxwQBg=="/>
         </item>
     </channel>
 </rss>
