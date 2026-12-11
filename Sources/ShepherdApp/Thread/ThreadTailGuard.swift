@@ -511,9 +511,28 @@ struct ThreadScrollViewFinder: NSViewRepresentable {
         /// The event being handled; a test holds one, as a nested run loop would end the process's main one.
         static var currentEvent: () -> NSEvent? = { NSApp.currentEvent }
 
+        /// A thread whose rows do not fill the window, bottom-aligned while its rows come back (`ThreadTailAnchor`'s `restoring`), is
+        /// drawn by macOS 26's scroll view with its end the height of the composer's inset below where it rests: it leaves out the
+        /// bottom inset in the alignment. A following thread that rests above its end with room to spare under it goes to the end
+        /// in the pass that placed it, not a repair later. (Rows that fill the window leave no such room; a short thread at the top
+        /// rests below its end, not above.)
+        private func restShortThread() {
+            guard let guardian, guardian.following, !guardian.userScrolling, guardian.active,
+                  let scroll = enclosingScrollView, let document = scroll.documentView, let now = endGap() else { return }
+            let clip = scroll.contentView
+            let inset = scroll.contentInsets.bottom
+            guard document.bounds.height + inset <= clip.bounds.height, now > 1, now <= clip.bounds.height else { return }
+            var bounds = clip.bounds
+            bounds.origin.y = document.bounds.height - bounds.height + inset
+            ThreadScrollTrace.write("thread.write.M14", "finder.restShort", in: scroll)
+            clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+            scroll.reflectScrolledClipView(clip)
+        }
+
         @objc private func clipMoved() {
             let was = gap
             gap = endGap() ?? .infinity
+            restShortThread()
             // Away from the end while one of the reader's events is being handled: their hand is on it, whatever phase the scroll
             // view reports (macOS 26's settles its layout from the run loop, with no event in hand; `ThreadView`'s `settling`).
             if #unavailable(macOS 27), gap > was, let event = Self.currentEvent(), Self.readerEvents.contains(event.type),

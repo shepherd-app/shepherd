@@ -166,14 +166,10 @@ struct ReleasedThreadBottomFirstTests {
         let limit = max(ThreadBlankScreenTests.blankBandLimit, natural)
         #expect(bands.dropFirst().allSatisfy { $0 <= limit }, "no frame after the first had a blank stretch, beyond the \(natural) of the whole thread: \(bands)")
         #expect(inks.allSatisfy { $0 > 0 }, "every frame drew something")
-        withKnownIssue("bug on macOS 26: a restored last screen shorter than the window is drawn 43 points low and 108 above its end for its first frame", isIntermittent: true) {
-            #expect(tails.allSatisfy { abs($0) <= 1 }, "the scroll view stayed at the end of the thread in every frame: \(tails.map { ($0 * 10).rounded() / 10 })")
-        } when: { ListPerf.olderLazyStacks }
+        #expect(tails.allSatisfy { abs($0) <= 1 }, "the scroll view stayed at the end of the thread in every frame: \(tails.map { ($0 * 10).rounded() / 10 })")
         // Where the scroll view rests is not where the rows are, when they do not fill it: the lowest thing drawn is the end of the thread.
         let bottom = bottoms.last ?? -1
-        withKnownIssue("bug on macOS 26: a restored last screen shorter than the window is drawn 43 points low and 108 above its end for its first frame", isIntermittent: true) {
-            #expect(bottom > 0 && bottoms.allSatisfy { abs($0 - bottom) <= 1 }, "and the end of the thread never moved in the window: \(bottoms)")
-        } when: { ListPerf.olderLazyStacks }
+        #expect(bottom > 0 && bottoms.allSatisfy { abs($0 - bottom) <= 1 }, "and the end of the thread never moved in the window: \(bottoms)")
     }
 
     /// A reader who scrolls up while the rest is coming back keeps the place they scrolled to: the rows stop joining the tail above
@@ -366,7 +362,11 @@ struct ReleasedThreadBottomFirstTests {
         let allowed = ListPerf.olderLazyStacks ? held * 5 : held
         #expect(atArrival <= allowed, "the lazy stack built nothing at the tail: \(atArrival) fields, from \(held)")
         #expect(reached, "scrolling up \(ticks) times reached rows above the last screen: \(built) fields, from \(held), \(above) points above the tail, at \(top) of the document")
-        withKnownIssue("bug on macOS 26, not yet understood: the reader who scrolled up to the older rows is back at the tail when the check is made", isIntermittent: true) {
+        // The test moves the clip view by code, behind SwiftUI's back: the thread had been landed on its tail with a `scrollTo`, and SwiftUI
+        // applies that last target again (`HostingScrollView.updateAnimationTarget`, from its main-queue update) when the stack joins above
+        // the reader, whatever `sticky` and the anchors say. A reader's own input (the wheel) gives SwiftUI a scroll of its own; the
+        // test cannot make one, so this stays a known issue of the test's scroll, not shown with a real input.
+        withKnownIssue("macOS 26's scroll view takes a reader whose clip view was moved by code back to its last scroll target when the stack joins above", isIntermittent: true) {
             #expect(above > 80, "the reader is above the tail: \(above)")
         } when: { ListPerf.olderLazyStacks }
         let rest = clip.bounds.origin.y
