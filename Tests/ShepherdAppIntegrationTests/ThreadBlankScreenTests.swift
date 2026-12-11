@@ -291,7 +291,8 @@ struct ThreadBlankScreenTests {
     /// In the 1200x900 window macOS 26's lazy stack leaves this thread thousands of points short of its tail at its opening, for longer than
     /// `expectTail` waits, in a different test of the suite each run. The other windows and macOS 27's stack are not affected, so only that
     /// case is a known issue, and only there. It has not been seen since on macOS 26.7 (a mini, three runs of the suite, one under load, and eighty
-    /// openings in a loop) and only once on the mini's CI runner, so it is kept, not explained.
+    /// openings in a loop; three more full runs under the runner's own conditions, its LaunchAgent environment at `nice` 5 with `TMPDIR` on the
+    /// Storage volume, one with six cores busy) and only once on the mini's CI runner, so it is kept, not explained.
     static func withRig(size: CGSize, messages: [NativeThreadMessage]? = nil, entrances: Bool = false,
                         _ body: (Rig) async throws -> Void) async throws {
         SHRenderProbe.entrancesOff = !entrances
