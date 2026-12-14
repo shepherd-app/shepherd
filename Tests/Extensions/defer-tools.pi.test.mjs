@@ -77,7 +77,8 @@ test("a thread's first request carries none of the deferred tools or their lines
   assert.match(lines[0], /agent_\* \[shepherd_agents\] \(other agent threads, only when the user explicitly asks you to\); fleet_\* \[\w+\] \(send separate work to another Mac\); automation_\* \[\w+\] \(Shepherd automations, the saved watch tasks\); loop_\* \[shepherd_loops\] \(Shepherd loops: .*\); review_diff \[\w+\] \(.*\); shepherd_\* \[\w+\] \(more native helper tools.*\); browser_\* \[shepherd_browser\] \(this thread's Browser page/);
   assert.match(lines[0], /read its rules with describeNamespace/, "and where a family's rules are");
   assert.ok(!system.includes("Shepherd tools you load with tool_search"), "nothing says to search");
-  assert.match(system, /mcp__docs \(codemode\)/, "pi lists the servers on Search as called from scripts");
+  // pi 1.10 lists a codemode server's namespace in the `codemode` section (1.5 put it in `mcp_servers`).
+  assert.match(system, /- mcp__docs\b/, "pi lists the servers on Search as called from scripts");
   assert.ok(system.includes("Make independent tool calls in the same response"), "the batching rule is in the prompt");
   assert.equal(system.split("A message that begins with [from: <name>]").length, 2);
   assert.ok(!system.includes("Use agent_send, agent_steer"), "the rule about using the tools joins when they load");

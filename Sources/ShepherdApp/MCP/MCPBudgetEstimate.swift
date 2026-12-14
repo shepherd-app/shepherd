@@ -4,7 +4,8 @@ import Foundation
 /// measured figures per server, not a sum over the tools' schemas: a server that is searched adds
 /// a line to the system prompt, and a server set to Direct declares each of its tools.
 enum MCPBudgetEstimate {
-    /// A searched server's line in the system prompt's `mcp_servers` section.
+    /// A searched server's listing line in the system prompt (`codemode` section on pi 1.10,
+    /// `mcp_servers` before it; either way one line naming the server).
     static let searchServerTokens = 15
     /// One declared tool, its name, description and schema: 211 tokens on the stand-in catalog the
     /// tests measure (845 characters), and real servers' tools run larger or smaller.
