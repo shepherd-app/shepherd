@@ -237,6 +237,10 @@ struct EngineThreadTests {
         #expect(issue.source == "prompt")
         #expect(issue.description == "File a bug, feature request or question about Shepherd on GitHub")
         #expect(issue.arguments == "[what happened, or what you'd like]")
+        // Exactly the intended templates register on a real thread: the pi home's own and the shipped one,
+        // and no stray documentation file (the README.md/LICENSE.md planted beside greet.md) as a command.
+        #expect(ready.commands?.filter { $0.source == "prompt" }.map(\.name) == ["greet", "issue"],
+                "prompt commands: \(ready.commands?.map(\.name) ?? [])")
 
         _ = try await pi.send("/issue The sidebar forgets its width", from: ready)
         let filed = try await pi.settled("the /issue turn") { $0.messages.last?.role == "assistant" }
@@ -760,6 +764,13 @@ final class RealPi: @unchecked Sendable {
             try files.createDirectory(at: home.directory.appendingPathComponent("prompts"), withIntermediateDirectories: true)
             try "---\ndescription: Greet someone\n---\nGreet $1 warmly.\n"
                 .write(to: home.directory.appendingPathComponent("prompts/greet.md"), atomically: true, encoding: .utf8)
+            // The inventory doc a real prompts folder carries, and a doc file a bundle can drop beside the
+            // templates: pi loads every `.md` as a template, so both would offer `/README` and `/LICENSE`
+            // unless the thread's command list leaves documentation files out.
+            try "# Prompt Templates\n\nPi loads prompt templates from `prompts/*.md`.\n"
+                .write(to: home.directory.appendingPathComponent("prompts/README.md"), atomically: true, encoding: .utf8)
+            try "MIT License\n"
+                .write(to: home.directory.appendingPathComponent("prompts/LICENSE.md"), atomically: true, encoding: .utf8)
             let fixture = directory.appendingPathComponent("commands.ts")
             try extensionSource.write(to: fixture, atomically: true, encoding: .utf8)
 

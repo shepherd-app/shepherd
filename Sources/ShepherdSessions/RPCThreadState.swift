@@ -2551,6 +2551,14 @@ final class RPCThreadState {
     /// the same name is kept.
     static let terminalOnlyBuiltIns: Set<String> = ["llama"]
 
+    /// Documentation files pi loads as prompt templates: it takes every `.md` in a prompts folder, so the
+    /// inventory `README.md` a user's pi home carries (copied in by `YourPiImport`), and the `LICENSE.md` /
+    /// `AGENTS.md` / `CHANGELOG.md` a bundle can drop beside the templates, would otherwise offer `/readme`
+    /// in every thread's menu. These basenames (lowercased) document a folder; they are not commands. Only
+    /// prompt templates are filtered: an extension command of the same name is its author's, and stays.
+    static let documentationTemplateNames: Set<String> = ["readme", "license", "licence", "changelog", "agents",
+                                                          "claude", "contributing", "security", "copying", "notice"]
+
     /// Whether `path`, the `sourceInfo.path` pi lists a command under, is one of pi's own
     /// built-in extensions rather than a file.
     static func isBuiltInExtension(path: String?) -> Bool {
@@ -2565,9 +2573,10 @@ final class RPCThreadState {
     }
 
     /// get_commands → capped, byte-limited list. Over-long names are dropped, descriptions clipped.
-    /// A command no thread can run is left out: the host's own `/shepherd-retry`, and pi's
-    /// terminal-only built-ins. An `argumentHint` pi sends is kept (pi 1.0 sends none;
-    /// `readArgumentHints` reads a prompt template's from its file).
+    /// A command no thread can run is left out: the host's own `/shepherd-retry`, pi's
+    /// terminal-only built-ins, and documentation files pi listed as prompt templates.
+    /// An `argumentHint` pi sends is kept (pi 1.0 sends none; `readArgumentHints` reads
+    /// a prompt template's from its file).
     static func projectCommands(_ value: JSONValue?) -> [NativeCommand] {
         guard let items = value?.arrayValue else { return [] }
         var result: [NativeCommand] = []
@@ -2575,6 +2584,7 @@ final class RPCThreadState {
             guard let name = item["name"]?.stringValue, !name.isEmpty, name.utf8.count <= NativeCommand.maxNameBytes,
                   name != retryCommand, name != "shepherd-goal" else { continue }
             if terminalOnlyBuiltIns.contains(name), isBuiltInExtension(path: item["sourceInfo"]?["path"]?.stringValue) { continue }
+            if item["source"]?.stringValue == "prompt", documentationTemplateNames.contains(name.lowercased()) { continue }
             var description = item["description"]?.stringValue
             if let text = description, text.utf8.count > NativeCommand.maxDescriptionBytes {
                 description = String(decoding: Array(text.utf8.prefix(NativeCommand.maxDescriptionBytes)), as: UTF8.self)
