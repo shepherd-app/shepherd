@@ -56,7 +56,7 @@ extension ShepherdViewModel {
             let tasks = ProjectPagePresentation.memoized(record).rows.filter { $0.group != .resolved }
             return [.leadProject(project)] + tasks.map { .leadTask(project.ref, $0) }
         } + (list.showsToggle ? [.leadArchivedToggle(count: list.archivedCount, shown: showsArchivedProjects)] : [])
-        return lead + sidebarTree.items(collapsed: collapsedProjects, selected: selectedSidebarRow, shortcuts: showAgentShortcutBadges,
+        return lead + sidebarTree.items(collapsed: collapsedProjects, selected: listFocused ? (listCursorRow ?? selectedSidebarRow) : selectedSidebarRow, shortcuts: showAgentShortcutBadges,
                                         connected: connectedHostIDs)
     }
 

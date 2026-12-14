@@ -116,6 +116,15 @@ private struct SidebarListsView: View {
                     withSHAnimation(.scroll) { proxy.scrollTo(AnyHashable(target)) }
                 }
             }
+            // List-navigation moves (j/k) scroll their cursor row into view the same way.
+            .onChange(of: vm.listRevealRequest) {
+                guard vm.listFocused, let target = vm.listCursorRow else { return }
+                vm.openProjectHoldingSelection()
+                vm.openActivitySectionHoldingSelection()
+                DispatchQueue.main.async {
+                    withSHAnimation(.scroll) { proxy.scrollTo(AnyHashable(target)) }
+                }
+            }
         }
     }
 }
@@ -179,7 +188,7 @@ private struct SidebarItemView: View, Equatable {
                              fold: row.fold.map { fold in SHSidebarRow.Fold(open: fold.open) { vm.toggleRunGroup(fold.key) } },
                              unseen: row.section == .done)
                     .help(row.help)
-                    .sidebarTapRow { vm.selectSidebarRow(row.id) }
+                    .sidebarTapRow { vm.focusList(on: row.id); vm.selectSidebarRow(row.id) }
                     .accessibilityLabel(row.accessibilityLabel)
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
                     .modifier(SentFoldAction(vm: vm, fold: row.fold))
