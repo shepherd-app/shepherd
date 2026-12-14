@@ -2,6 +2,7 @@ import ShepherdSessions
 import SwiftUI
 import ShepherdUI
 import ShepherdCore
+import ShepherdSidebar
 
 /// Every sheet and dialog the main window presents: creation sheets, the directory pickers,
 /// renames, confirmations, and the failed-action dialog. Each is `sheet(item:)` on a view
@@ -137,64 +138,7 @@ struct AppDialogs: ViewModifier {
                     ]
                 )
             }
-            .sheet(item: $vm.automationDeleteAutomation, onDismiss: vm.runAfterDialogDismiss) { automation in
-                DialogSheet(
-                    title: "Delete loop",
-                    subtitle: "Deletes “\(automation.name)” with its prompt, schedule and settings. A run in progress stops.",
-                    actions: [
-                        DialogAction("Cancel", kind: .cancel) { vm.automationDeleteTarget = nil },
-                        DialogAction("Delete", kind: .destructive) {
-                            let id = automation.id
-                            vm.afterDialogDismiss = { vm.deleteAutomation(id) }
-                            vm.automationDeleteTarget = nil
-                        },
-                    ]
-                )
-            }
-            .sheet(item: $vm.spaceDeleteSpace, onDismiss: vm.runAfterDialogDismiss) { space in
-                SpaceDeleteDialog(vm: vm, space: space)
-            }
-            .sheet(item: $vm.designDeleteRequest) { request in
-                DeleteDesignDialog(words: request.words, delete: { vm.confirmDesignDelete(request) },
-                                   cancel: { vm.designDeleteRequest = nil })
-            }
-            .sheet(item: $vm.designSystemDeleteRequest) { request in
-                DeleteSystemDialog(words: request.words, delete: { vm.confirmDesignSystemDelete(request) },
-                                   cancel: { vm.designSystemDeleteRequest = nil })
-            }
-            .sheet(item: $vm.designImportPrompt, onDismiss: { vm.designImportPromptDismissed() }) { prompt in
-                DesignImportDialog(prompt: prompt, dismiss: { vm.cancelDesignImport(prompt) }, resolve: { vm.resolveDesignImport(prompt) },
-                                   openExisting: { vm.resolveDesignImport(prompt, openExisting: true) })
-            }
-            .sheet(item: $vm.designRename) { request in
-                let system: Bool = switch request.subject { case .system, .remoteSystem: true; case .design: false }
-                RenameDialog(title: system ? "Rename design system" : "Rename design", name: request.name) { name in
-                    vm.commitDesignRename(request, to: name)
-                } onCancel: {
-                    vm.designRename = nil
-                }
-            }
-            .sheet(item: Binding(get: { vm.stopAllConfirm.map(SheetItem.init) }, set: { vm.stopAllConfirm = $0?.value })) { item in
-                StopWorkingDialog(targets: item.value, stop: { vm.confirmStopAll(item.value) }, cancel: { vm.stopAllConfirm = nil })
-            }
-            // `.` in a focused list: the row's context menu, as a sheet (a context menu cannot be
-            // presented on demand), holding exactly the row menu's items.
-            .sheet(item: Binding(get: { vm.listRowMenuRow.map(SheetItem.init) }, set: { vm.listRowMenuRow = $0?.value })) { item in
-                if let row = vm.sidebarLists.all.first(where: { $0.id == item.value }) {
-                    DialogSheet(title: row.title, actions: [DialogAction("Done", kind: .prominent) { vm.listRowMenuRow = nil }]) {
-                        VStack(alignment: .leading, spacing: SH.Space.s) {
-                            SidebarRowMenu(vm: vm, row: row)
-                        }
-                        .padding(.horizontal, SHDialogMetrics.inset)
-                    }
-                }
-            }
-            .sheet(item: $vm.actionErrorItem) { item in
-                ActionErrorDialog(error: item.value) { vm.actionError = nil }
-            }
-            .sheet(isPresented: $vm.showKeyboardShortcutsHelp) {
-                KeyboardShortcutsHelp(vm: vm)
-            }
+            .modifier(TrailingDialogSheets(vm: vm))
     }
 
     @ViewBuilder
@@ -255,6 +199,84 @@ struct AppDialogs: ViewModifier {
                     },
                     cancel: { vm.spacePickerTarget = nil }
                 )
+            }
+        }
+    }
+}
+
+/// The trailing sheets of `AppDialogs`, split out so each modifier chain type-checks on its
+/// own. Order is presentation order, as before.
+private struct TrailingDialogSheets: ViewModifier {
+    @Bindable var vm: ShepherdViewModel
+
+    func body(content: Content) -> some View {
+        content
+            .sheet(item: $vm.automationDeleteAutomation, onDismiss: vm.runAfterDialogDismiss) { automation in
+                automationDeleteSheet(automation)
+            }
+            .sheet(item: $vm.spaceDeleteSpace, onDismiss: vm.runAfterDialogDismiss) { space in
+                SpaceDeleteDialog(vm: vm, space: space)
+            }
+            .sheet(item: $vm.designDeleteRequest) { request in
+                DeleteDesignDialog(words: request.words, delete: { vm.confirmDesignDelete(request) },
+                                   cancel: { vm.designDeleteRequest = nil })
+            }
+            .sheet(item: $vm.designSystemDeleteRequest) { request in
+                DeleteSystemDialog(words: request.words, delete: { vm.confirmDesignSystemDelete(request) },
+                                   cancel: { vm.designSystemDeleteRequest = nil })
+            }
+            .sheet(item: $vm.designImportPrompt, onDismiss: { vm.designImportPromptDismissed() }) { prompt in
+                DesignImportDialog(prompt: prompt, dismiss: { vm.cancelDesignImport(prompt) }, resolve: { vm.resolveDesignImport(prompt) },
+                                   openExisting: { vm.resolveDesignImport(prompt, openExisting: true) })
+            }
+            .sheet(item: $vm.designRename) { request in
+                let system: Bool = switch request.subject { case .system, .remoteSystem: true; case .design: false }
+                RenameDialog(title: system ? "Rename design system" : "Rename design", name: request.name) { name in
+                    vm.commitDesignRename(request, to: name)
+                } onCancel: {
+                    vm.designRename = nil
+                }
+            }
+            .sheet(item: Binding(get: { vm.stopAllConfirm.map(SheetItem.init) }, set: { vm.stopAllConfirm = $0?.value })) { item in
+                StopWorkingDialog(request: item.value, hostName: { vm.stopAllHostName($0) },
+                                  stop: { vm.confirmStopAll($0) }, cancel: { vm.stopAllConfirm = nil })
+            }
+            // `.` in a focused list: the row's context menu, as a sheet (a context menu cannot be
+            // presented on demand), holding exactly the row menu's items.
+            .sheet(item: Binding(get: { vm.listRowMenuRow.map(SheetItem.init) }, set: { vm.listRowMenuRow = $0?.value })) { item in
+                listRowMenuSheet(item.value)
+            }
+            .sheet(item: $vm.actionErrorItem) { item in
+                ActionErrorDialog(error: item.value) { vm.actionError = nil }
+            }
+            .sheet(isPresented: $vm.showKeyboardShortcutsHelp) {
+                KeyboardShortcutsHelp(vm: vm)
+            }
+    }
+
+    private func automationDeleteSheet(_ automation: Automation) -> some View {
+        DialogSheet(
+            title: "Delete loop",
+            subtitle: "Deletes “\(automation.name)” with its prompt, schedule and settings. A run in progress stops.",
+            actions: [
+                DialogAction("Cancel", kind: .cancel) { vm.automationDeleteTarget = nil },
+                DialogAction("Delete", kind: .destructive) {
+                    let id = automation.id
+                    vm.afterDialogDismiss = { vm.deleteAutomation(id) }
+                    vm.automationDeleteTarget = nil
+                },
+            ]
+        )
+    }
+
+    @ViewBuilder
+    private func listRowMenuSheet(_ id: SidebarRowID) -> some View {
+        if let row = vm.sidebarListRow(id) {
+            DialogSheet(title: row.title, actions: [DialogAction("Done", kind: .prominent) { vm.listRowMenuRow = nil }]) {
+                VStack(alignment: .leading, spacing: SH.Space.s) {
+                    SidebarRowMenu(vm: vm, row: row)
+                }
+                .padding(.horizontal, SHDialogMetrics.inset)
             }
         }
     }

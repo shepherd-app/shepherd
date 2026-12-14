@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import ShepherdApp
+import ShepherdRemote
 
 /// Single-key list navigation: every plain key works in a focused list, and none of them works
 /// while a text field, a terminal or a Browser page holds the keyboard — typing keeps its keys.

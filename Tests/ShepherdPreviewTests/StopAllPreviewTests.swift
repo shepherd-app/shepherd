@@ -21,10 +21,16 @@ struct StopAllPreviewTests {
         return names.enumerated().map { .init(host: host, agent: .init(rawValue: "agent-\($0.offset)"), name: $0.element) }
     }
 
+    static var request: ShepherdViewModel.StopAllRequest {
+        var withProjects = Self.targets
+        withProjects[5].kind = .projectWorker
+        withProjects[6].kind = .projectCoordinator
+        return .init(threads: Array(Self.targets.prefix(5)), withProjects: withProjects, refusedHosts: ["Studio Mac"])
+    }
+
     func theConfirmNamesTheCountAndTheFirstFewThreads() async throws {
-        let targets = Self.targets
         try await Preview.renderMatrix("stop-all-confirm", size: Self.size) {
-            StopWorkingDialog(targets: targets, stop: {}, cancel: {}).shPopover().frame(width: Self.size.width, height: Self.size.height)
+            StopWorkingDialog(request: Self.request, hostName: { _ in "This Mac" }, stop: {}, cancel: {}).shPopover().frame(width: Self.size.width, height: Self.size.height)
                 .background(Color.sh.bgWindow)
         }
     }

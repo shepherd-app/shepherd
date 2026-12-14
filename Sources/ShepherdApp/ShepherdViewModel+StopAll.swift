@@ -1,25 +1,65 @@
 import AppKit
+import ShepherdCore
+import ShepherdProtocol
 import ShepherdRemote
 
-/// Stop all working threads: the Agent menu's item and the palette's command. Every thread whose
-/// turn is working, on this Mac and on each connected host, stops through its own Stop
-/// (`StopAllWorking`).
+/// Stop all working threads: the Agent menu's item, its ⌥⌘. chord and the palette's command.
+/// Every thread whose turn is working, on this Mac and on each connected host, stops through its
+/// own Stop (`StopAllWorking`). The confirm names the count and the hosts; Project workers and
+/// coordinators join only when the confirm's checkbox is ticked (threads only by default); a
+/// host too old to be asked is refused by name in the confirm, never sent requests.
 @MainActor
 extension ShepherdViewModel {
-    /// The threads working now: this Mac's, then each connected host's.
-    var workingThreads: [StopAllWorking.Target] {
-        var targets = remoteHosts.localHost.map { StopAllWorking.targets(host: $0.id, in: state) } ?? []
-        for connection in remoteHosts.connections where connection.phase == .connected {
-            targets += StopAllWorking.targets(host: connection.id, in: connection.state)
-        }
-        return targets
+    /// What the confirm asks, as one snapshot: the threads-only set, the set with Projects
+    /// included, and the hosts refused either way (their names), for `StopWorkingDialog`.
+    struct StopAllRequest: Hashable {
+        var threads: [StopAllWorking.Target]
+        var withProjects: [StopAllWorking.Target]
+        var refusedHosts: [String]
     }
 
-    /// Asks first, naming the count; nothing working beeps like the other menu commands.
+    /// The threads working now (the default, threads-only set): this Mac's, then each
+    /// connected host's that can be asked. The Agent menu's count reads this.
+    var workingThreads: [StopAllWorking.Target] {
+        stopAllTargets(includeProjects: false).targets
+    }
+
+    /// Every running agent Stop all would stop with `includeProjects`, across the fleet, minus
+    /// the hosts too old to ask — whose names come back as refusals instead.
+    func stopAllTargets(includeProjects: Bool) -> (targets: [StopAllWorking.Target], refusedHosts: [String]) {
+        var targets: [StopAllWorking.Target] = []
+        var refusedHosts: [String] = []
+        func add(host: UUID, name: String, state: ShepherdState, supports: Bool) {
+            let found = StopAllWorking.targets(host: host, in: state, includeProjects: includeProjects)
+            if supports {
+                targets += found
+            } else if !found.isEmpty, !refusedHosts.contains(name) {
+                refusedHosts.append(name)
+            }
+        }
+        if let local = remoteHosts.localHost {
+            add(host: local.id, name: stopAllHostName(local.id) ?? "This Mac", state: state, supports: true)
+        }
+        for connection in remoteHosts.connections where connection.phase == .connected {
+            add(host: connection.id, name: connection.config.name, state: connection.state,
+                supports: connection.supportsNativeThread)
+        }
+        return (targets, refusedHosts)
+    }
+
+    /// A host's name for the confirm's hosts line: This Mac here, each Mac's own name abroad.
+    func stopAllHostName(_ host: UUID) -> String? {
+        if let local = remoteHosts.localHost, local.id == host { return "This Mac" }
+        return remoteHosts.connections.first { $0.id == host }?.config.name
+    }
+
+    /// Asks first, naming the count and hosts; nothing working beeps like the other menu commands.
     func requestStopAll() {
-        let targets = workingThreads
-        guard !targets.isEmpty else { NSSound.beep(); return }
-        stopAllConfirm = targets
+        let threads = stopAllTargets(includeProjects: false)
+        let withProjects = stopAllTargets(includeProjects: true)
+        guard !threads.targets.isEmpty || !withProjects.targets.isEmpty else { NSSound.beep(); return }
+        stopAllConfirm = .init(threads: threads.targets, withProjects: withProjects.targets,
+                                refusedHosts: withProjects.refusedHosts)
     }
 
     func confirmStopAll(_ targets: [StopAllWorking.Target]) {
