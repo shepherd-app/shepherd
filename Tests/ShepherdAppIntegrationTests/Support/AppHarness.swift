@@ -33,7 +33,7 @@ final class AppHarness {
         _ = NSApplication.shared
         let directory = try existing ?? makeScratchDirectory("srv")
         let setup = pi ?? PiSetup(engine: PiSetup.app.engine, home: directory.appendingPathComponent("pi"),
-                                  yourPi: PiSetup.app.yourPi, userHome: PiSetup.app.userHome)
+                                  userHome: PiSetup.app.userHome)
         scratch = try ScratchServer(dir: directory, modelCatalog: modelCatalog, pi: setup, triggerSource: triggerSource,
                                     forgeRunner: forgeRunner)
         settings = AppSettings(store: defaults)
@@ -58,7 +58,7 @@ final class AppHarness {
             pi: server.pi, settings: settings, keybindings: keybindings, themeManager: themeManager,
             remoteHosts: remoteHosts, sidebarDefaults: defaults, themeInstaller: { _ in },
             mcp: mcp,
-            welcomesYourPi: welcomingYourPi,
+            firstLaunchWelcome: welcomingYourPi,
             yourPi: yourPi,
             piAuth: piAuth,
             // Hooks read the scratch folder's home, never this machine's.

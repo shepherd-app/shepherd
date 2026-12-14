@@ -4,21 +4,20 @@ import ShepherdUI
 import Testing
 @testable import ShepherdApp
 
-/// Settings ▸ Pi ▸ Sign-in's rows from Shepherd's pi and the user's (PiAuthStates' `ProviderRow`
+/// Settings ▸ Pi ▸ Sign-in's rows from Shepherd's own pi (PiAuthStates' `ProviderRow`
 /// states), and what pi's words say about sign-ins.
 @Suite("Sign-in rows")
 struct PiAuthRowsTests {
     typealias Login = YourPiSurvey.Login
 
     static let survey: YourPiSurvey = {
-        var survey = YourPiSurvey(folder: "/Users/you/.pi/agent")
+        var survey = YourPiSurvey()
         survey.logins = [
-            Login(provider: "anthropic", shepherd: .subscription, yours: .subscription),
-            Login(provider: "openai-codex", shepherd: .subscription, yours: .subscription),
-            Login(provider: "kimi-coding", yours: .subscription),
-            Login(provider: "openai", shepherd: .apiKey(.literal), yours: .apiKey(.literal)),
+            Login(provider: "anthropic", shepherd: .subscription),
+            Login(provider: "openai-codex", shepherd: .subscription),
+            Login(provider: "kimi-coding"),
+            Login(provider: "openai", shepherd: .apiKey(.literal)),
             Login(provider: "deepseek", shepherd: .apiKey(.environment(["DEEPSEEK_API_KEY"]))),
-            Login(provider: "openrouter", environment: ["OPENROUTER_API_KEY"]),
             Login(provider: "northwind-gateway", shepherd: .apiKey(.command)),
         ]
         survey.keys = ["openai": PiKeyDisplay(masked: "sk-proj-••••3kQz"), "deepseek": PiKeyDisplay(variables: ["DEEPSEEK_API_KEY"]),
@@ -26,7 +25,6 @@ struct PiAuthRowsTests {
         survey.copiedLogins = ["openai", "anthropic"]
         survey.customProviderDetails = [PiCustomProvider(id: "northwind-gateway", key: PiKeyDisplay(command: "op read op://Dev/northwind/api-key")),
                                         PiCustomProvider(id: "ollama", baseURL: "http://localhost:11434")]
-        survey.freshness = ["login:anthropic": .sameAsYourPi, "login:openai-codex": .newerInYourPi, "login:openai": .sameAsYourPi]
         return survey
     }()
 
@@ -47,7 +45,6 @@ struct PiAuthRowsTests {
         State(provider: "github-copilot", auth: .signingIn(plan: "Copilot Pro or Business")),
         State(provider: "openai", auth: .key(PiKeyDisplay(masked: "sk-proj-••••3kQz"), copied: true)),
         State(provider: "deepseek", auth: .key(PiKeyDisplay(variables: ["DEEPSEEK_API_KEY"]), copied: false)),
-        State(provider: "openrouter", auth: .environment(variable: "OPENROUTER_API_KEY")),
         State(provider: "northwind-gateway", auth: .key(PiKeyDisplay(runsCommand: true), copied: false)),
         State(provider: "ollama", auth: .noKey(baseURL: "http://localhost:11434")),
     ])
@@ -69,13 +66,12 @@ struct PiAuthRowsTests {
         let page = PiSignInPage.make(survey: Self.survey)
         let subscriptions = Set(page.subscriptions.map(\.id)), keys = Set(page.apiKeys.map(\.id)), custom = Set(page.customProviders.map(\.id))
         #expect(subscriptions.isSuperset(of: ["anthropic", "openai-codex", "github-copilot", "xai", "kimi-coding", "radius"]))
-        #expect(keys.isSuperset(of: ["deepseek", "openai", "openrouter"]))
+        #expect(keys.isSuperset(of: ["deepseek", "openai"]))
         #expect(custom == ["northwind-gateway", "ollama"] && page.customProviders.allSatisfy(\.custom))
         #expect(subscriptions.isDisjoint(with: keys) && subscriptions.isDisjoint(with: custom) && keys.isDisjoint(with: custom),
                 "a provider is in one group")
         #expect(Set(page.subscriptions.filter(\.sharedLoginNote).map(\.id)) == ["anthropic", "openai-codex", "kimi-coding", "radius"])
         #expect(!page.addable.contains("openai") && page.addable.contains("groq") && !page.addable.contains("northwind-gateway"))
-        #expect(Self.row(page, "openai-codex")?.freshness == .newerInYourPi && Self.row(page, "xai")?.freshness == nil)
     }
 
     @Test func anOldReadingShowsItsAgeAndAPassedResetAsZero() {
@@ -97,7 +93,7 @@ struct PiAuthRowsTests {
         #expect(!PiSignInPage.make(survey: Self.survey).needsAttention)
         #expect(PiSignInPage.make(survey: Self.survey, expired: ["anthropic"]).needsAttention)
         #expect(PiSignInPage.make(survey: Self.survey, needed: ["kimi-coding"]).needsAttention)
-        #expect(!PiSignInPage.make(survey: Self.survey, needed: ["anthropic", "openrouter"]).needsAttention, "those are signed in")
+        #expect(!PiSignInPage.make(survey: Self.survey, needed: ["anthropic", "openai"]).needsAttention, "those are signed in")
     }
 
     @Test func runtimeProvidersSupplyNativeRowsAndKeyChoicesWithoutStaticEntries() throws {

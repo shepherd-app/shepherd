@@ -55,7 +55,7 @@ struct ThreadView: View {
     /// Retry in the composer's Can't start banner (true: start a new conversation); nil for a
     /// remote agent, whose pi only its host starts.
     var restartPi: ((Bool) -> Void)? = nil
-    /// Waiting for the first launch's copy, or not signed in (local agents): the line or card at
+    /// Not signed in (local agents): the line or card at
     /// the thread's end, and what its buttons do.
     var authNotice: ThreadAuthNotice? = nil
     var authActions: ThreadAuthActions? = nil

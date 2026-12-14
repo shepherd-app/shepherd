@@ -80,7 +80,7 @@ struct ExtensionSignInEngineTests {
         let user = root.appendingPathComponent("user", isDirectory: true)
         try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
         let pi = PiSetup(engine: .bundled(engine), home: root.appendingPathComponent("support/pi", isDirectory: true),
-                         yourPi: YourPiLocator(.fixed(nil)), userHome: user.path)
+                         userHome: user.path)
         #expect(pi.prepare() == nil)
 
         // Added in Settings ▸ Tools ▸ Extensions, as the Add… menu's File or folder does.

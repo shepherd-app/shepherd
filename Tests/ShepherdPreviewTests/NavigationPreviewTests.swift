@@ -324,8 +324,7 @@ extension PreviewTests {
         let vm = workspace.vm
         vm.notSignedIn = [agents[0].id: NotSignedIn(provider: "anthropic", at: Date())]
         vm.cannotStart = [agents[0].id]
-        vm.waitingForImport = [agents[1].id]
-        try await Preview.render("sidebar-waiting-and-sign-in", size: CGSize(width: AppLayout.sidebarDefaultWidth, height: 460)) {
+        try await Preview.render("sidebar-sign-in", size: CGSize(width: AppLayout.sidebarDefaultWidth, height: 460)) {
             SidebarView(vm: vm)
         }
     }

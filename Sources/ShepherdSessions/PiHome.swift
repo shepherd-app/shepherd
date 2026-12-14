@@ -47,8 +47,8 @@ public struct PiHome: Equatable, Sendable {
     public func sessionDirectory(forCwd cwd: String) -> URL {
         sessions.appendingPathComponent(PiSessionFolder.name(forCwd: cwd), isDirectory: true)
     }
-    /// Names this folder as Shepherd's pi home. Found in "your pi", it means the two are one
-    /// folder, and Shepherd starts no pi (`PiSetup.check`).
+    /// Names this folder as Shepherd's pi home, so anyone finding it knows Shepherd writes it
+    /// and standalone pi never reads it.
     public var marker: URL { directory.appendingPathComponent(Self.markerName) }
     public static let markerName = ".shepherd-pi-home"
 

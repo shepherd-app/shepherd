@@ -155,16 +155,25 @@ enum ExtensionsText {
         return lines.isEmpty ? "Everything it registered works in Shepherd." : lines.joined(separator: "\n")
     }
 
-    /// "Added from ~/code/acme-login · Signs in to Acme", "From your pi · extensions/x.ts".
+    /// "Added from ~/code/acme-login · Signs in to Acme", or the path a kept copy came from.
     static func origin(_ item: YourPiExtensionRow) -> String {
         let origin: String
         if YourPiImport.isAdded(item.copy.destination) {
             let source = item.copy.source.hasPrefix("/") ? (item.copy.source as NSString).abbreviatingWithTildeInPath : item.copy.source
             origin = source.isEmpty ? "Added" : "Added from \(source)"
         } else {
-            let source = YourPiText.extensionPath(item)
-            origin = source.isEmpty ? "From your pi" : "From your pi · \(source)"
+            origin = Self.extensionPath(item.copy.source)
         }
         return [origin, item.summary].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    /// Where a kept copy came from, short: "extensions/web-search/" for a file or folder once in
+    /// an `extensions/` folder, else the recorded path with `~`, or a package's source.
+    static func extensionPath(_ source: String) -> String {
+        if let range = source.range(of: "/extensions/") {
+            let rest = String(source[range.lowerBound...].dropFirst())
+            return (rest as NSString).pathExtension.isEmpty && !rest.hasSuffix("/") ? rest + "/" : rest
+        }
+        return (source as NSString).abbreviatingWithTildeInPath
     }
 }

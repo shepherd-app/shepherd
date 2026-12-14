@@ -125,7 +125,6 @@ struct TestIsolationTests {
         #expect(PiSetup.app.engine.command == [TestProcess.piEngine.path])
         #expect(PiSetup.app.home.path == TestProcess.piHome.standardizedFileURL.path)
         #expect(PiSetup.app.home.path != TestProcess.piAgentDirectory.standardizedFileURL.path)
-        #expect(PiSetup.app.yourPi.resolve()?.agentDirectory.path == TestProcess.piAgentDirectory.standardizedFileURL.path)
         let result = try run(PiLaunch.Line(script: "exec '\(TestProcess.binDirectory.appendingPathComponent("pi").path)' --version"))
         #expect(result.status == 127)
     }

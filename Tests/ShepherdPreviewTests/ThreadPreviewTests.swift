@@ -421,18 +421,7 @@ struct ThreadPreviewTests {
         try await Preview.render("thread-not-signed-in", size: CGSize(width: 1180, height: 900), ready: {
             fixture.store.startProblem != nil && !fixture.store.rows.isEmpty
         }) {
-            fixture.thread(authNotice: .notSignedIn(provider: "anthropic", model: "claude-opus", at: at, skipped: true))
-        }
-    }
-
-    /// A restored agent the first launch's copy holds (PiImportProgress): its history from disk,
-    /// and Waiting to continue at the end.
-    func threadWaitingForYourPi() async throws {
-        let fixture = ThreadFixture(ActivityThreads.idle)
-        defer { fixture.store.stop() }
-        let restored = Calendar.current.date(bySettingHour: 9, minute: 41, second: 0, of: Date())!
-        try await Preview.render("thread-waiting-for-your-pi", size: CGSize(width: 1180, height: 900), ready: { !fixture.store.rows.isEmpty }) {
-            fixture.thread(authNotice: .waiting(restoredAt: restored))
+            fixture.thread(authNotice: .notSignedIn(provider: "anthropic", model: "claude-opus", at: at))
         }
     }
 

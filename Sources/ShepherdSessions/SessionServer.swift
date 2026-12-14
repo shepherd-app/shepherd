@@ -950,10 +950,6 @@ public final class SessionServer: @unchecked Sendable {
     /// Main actor: threads agent_spawn is starting now, by the thread that asked (the per-thread cap counts them).
     @MainActor var spawning: [AgentID: Int] = [:]
     @MainActor var readingPeerCheckouts = false
-    /// Main actor: what every agent's pi start waits for first (`holdStartsForFirstCopy`), and
-    /// how many wait for it now.
-    @MainActor var firstCopy: Task<Void, Never>?
-    @MainActor var waitingForFirstCopy = 0
     /// Designs whose agent is starting, and spaces whose system build is, by this Mac or for a client.
     @MainActor public var startingDesignAgents = Set<DesignID>()
     @MainActor public var startingSystemBuilds = Set<SpaceID>()
@@ -1609,7 +1605,7 @@ public final class SessionServer: @unchecked Sendable {
         self.dictationVocabulary = DictationVocabularyStore(url: stateURL.deletingLastPathComponent().appendingPathComponent("dictation-vocabulary.json"))
         self.suggestions = SuggestionsStore(url: instructions.directory.appendingPathComponent("suggestions.json"), instructions: instructions)
         let skillsState = stateURL.deletingLastPathComponent().appendingPathComponent("skills", isDirectory: true)
-        let imports = YourPiImport(home: pi.files, yourPi: nil, userHome: pi.userHome,
+        let imports = YourPiImport(home: pi.files, userHome: pi.userHome,
                                    offSkills: skillsState.appendingPathComponent("off", isDirectory: true))
         self.skills = SkillsStore(directory: skillsDirectory ?? pi.home.appendingPathComponent("skills", isDirectory: true),
                                   stateDirectory: skillsState,

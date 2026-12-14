@@ -104,7 +104,7 @@ public struct ShepherdMacApp: App {
                 let service = status.map { _ in BackgroundService.app(bundleIdentifier: Bundle.main.bundleIdentifier ?? "") }
                 // App-side diagnostics only; the host's server metrics aren't reported to the app (#561 Q5).
                 ShepherdDiagnostics.shared.start(settings: .shared)
-                let vm = ShepherdViewModel(welcomesYourPi: true, browserData: .persistent)
+                let vm = ShepherdViewModel(firstLaunchWelcome: true, browserData: .persistent)
                 vm.connectLocalHost(socket: BackgroundHostClient.socketPath())
                 vm.backgroundService = service
                 vm.backgroundServiceStatus = status

@@ -3,19 +3,19 @@ import Observation
 import ShepherdCore
 import ShepherdProtocol
 
-/// First-run setup (the Onboarding boards): Welcome, Your pi, Sign in, A space, Your Macs, Ready. The steps use what the app
-/// already does: the first launch's copy of the person's pi, the provider sign-ins, adding a space, pairing a Mac and starting a thread.
+/// First-run setup (the Onboarding boards): Welcome, Sign in, A space, Your Macs, Ready. The steps use what the app
+/// already does: the provider sign-ins, adding a space, pairing a Mac and starting a thread. Shepherd is isolated from
+/// standalone pi, so there is no step that brings a pi over.
 @MainActor @Observable
 final class OnboardingModel {
     enum Step: Int, CaseIterable, Comparable {
-        case welcome, pi, signIn, space, fleet, ready
+        case welcome, signIn, space, fleet, ready
 
         static func < (a: Step, b: Step) -> Bool { a.rawValue < b.rawValue }
 
         var title: String {
             switch self {
             case .welcome: "Welcome"
-            case .pi: "Your pi"
             case .signIn: "Sign in"
             case .space: "A space"
             case .fleet: "Your Macs"
@@ -27,8 +27,6 @@ final class OnboardingModel {
     /// Shown over the window until the flow ends.
     private(set) var isActive = false
     private(set) var step = Step.welcome
-    /// A pi of the person's came over on this launch: its step shows, else it is skipped.
-    var hasPi = false
     /// The repos found in the first folder that has any.
     private(set) var candidates: [OnboardingScan.Candidate] = []
     private(set) var scanRoot: String?
@@ -52,7 +50,7 @@ final class OnboardingModel {
     var finishedBefore: Bool { marker.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
 
     /// The steps this run shows, in order.
-    var steps: [Step] { Step.allCases.filter { $0 != .pi || hasPi } }
+    var steps: [Step] { Step.allCases }
     var position: Int { steps.firstIndex(of: step) ?? 0 }
     var isFirst: Bool { position == 0 }
 

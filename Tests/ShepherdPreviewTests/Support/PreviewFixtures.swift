@@ -469,35 +469,27 @@ enum PreviewYourPi {
                    destination: "your-extensions/added/acme-login", entries: ["index.ts"]),
     ]
 
-    /// After the first copy, as SettingsPiSignIn and SettingsPiFromPi draw it: subscriptions signed
-    /// in and not, keys copied, by variable and by command, one from the environment, two custom
-    /// providers, and the files in `copies`.
+    /// As SettingsPiSignIn draws it: subscriptions signed in and not, keys by variable and by
+    /// command, two custom providers, and the files in `copies`.
     static let imported: YourPiSurvey = {
-        var survey = YourPiSurvey(folder: "/Users/you/.pi/agent")
+        var survey = YourPiSurvey()
         survey.copied = true
         survey.copiedAt = Calendar.current.date(bySettingHour: 9, minute: 41, second: 0, of: Date())
         survey.logins = [
-            Login(provider: "anthropic", shepherd: .subscription, yours: .subscription),
+            Login(provider: "anthropic", shepherd: .subscription),
             Login(provider: "deepseek", shepherd: .apiKey(.environment(["DEEPSEEK_API_KEY"]))),
             Login(provider: "github-copilot", shepherd: .subscription),
-            Login(provider: "kimi-coding", shepherd: .subscription, yours: .subscription),
-            Login(provider: "openai", shepherd: .apiKey(.literal), yours: .apiKey(.literal)),
-            Login(provider: "openai-codex", shepherd: .subscription, yours: .subscription),
-            Login(provider: "openrouter", environment: ["OPENROUTER_API_KEY"]),
+            Login(provider: "kimi-coding", shepherd: .subscription),
+            Login(provider: "openai", shepherd: .apiKey(.literal)),
+            Login(provider: "openai-codex", shepherd: .subscription),
         ]
         survey.keys = ["openai": PiKeyDisplay(masked: "sk-proj-••••3kQz"), "deepseek": PiKeyDisplay(variables: ["DEEPSEEK_API_KEY"]),
                        "northwind-gateway": PiKeyDisplay(runsCommand: true)]
-        survey.yourKeys = ["openai": PiKeyDisplay(masked: "sk-proj-••••3kQz")]
         survey.copiedLogins = ["anthropic", "openai", "kimi-coding"]
-        survey.customProviders = ["northwind-gateway", "ollama"]
         survey.shepherdCustomProviders = ["northwind-gateway", "ollama"]
         survey.customProviderDetails = [PiCustomProvider(id: "northwind-gateway", key: PiKeyDisplay(command: "op read op://Dev/northwind/api-key")),
                                         PiCustomProvider(id: "ollama", baseURL: "http://localhost:11434")]
-        survey.defaultModel = "openai-codex/gpt-5.3-codex"
         survey.shepherdDefaultModel = "anthropic/claude-opus"
-        survey.freshness = ["login:anthropic": .sameAsYourPi, "login:openai-codex": .newerInYourPi, "login:kimi-coding": .changedHere,
-                            "login:openai": .sameAsYourPi, "customProviders": .sameAsYourPi, "defaultModel": .newerInYourPi]
-        survey.yourSignInsChanged = Calendar.current.date(from: DateComponents(year: 2026, month: 9, day: 24))
         survey.copies = copies
         survey.instructionLines = 38
         survey.extensions = [
@@ -541,75 +533,6 @@ enum PreviewYourPi {
         return survey
     }()
 
-    /// The first copy from `imported`, as the sheet's summary shows it.
-    static let report: YourPiImportReport = {
-        var report = YourPiImportReport()
-        report.first = true
-        report.from = "/Users/you/.pi/agent"
-        report.logins = [PiLogin(provider: "anthropic", kind: .subscription), PiLogin(provider: "openai-codex", kind: .subscription),
-                         PiLogin(provider: "kimi-coding", kind: .subscription), PiLogin(provider: "openai", kind: .apiKey(.literal)),
-                         PiLogin(provider: "openrouter", kind: .apiKey(.environment(["OPENROUTER_API_KEY"])))]
-        report.customProviders = ["northwind-gateway", "ollama"]
-        report.copied = copies + (0..<10).map { YourPiCopy(kind: .skills, name: "s\($0)", source: "/s\($0)", destination: "skills/s\($0)") }
-            + ["explain", "tidy"].map { YourPiCopy(kind: .prompts, name: $0, source: "/\($0).md", destination: "prompts/\($0).md") }
-        report.defaultModel = "anthropic/claude-opus"
-        return report
-    }()
-
-    static let allDone = Dictionary(uniqueKeysWithValues: YourPiImportStep.allCases.map { ($0, PiImportSheetState.StepState.done) })
-
-    /// PiImportProgress: logins, keys and providers over, the default model under way.
-    static let importProgress: PiImportSheetState = {
-        var sheet = PiImportSheetState(from: report.from)
-        sheet.report = report
-        sheet.steps = [.logins: .done, .apiKeys: .done, .customProviders: .done, .defaultModel: .running]
-        return sheet
-    }()
-
-    /// PiImportDone.
-    static let importDone: PiImportSheetState = {
-        var sheet = importProgress
-        sheet.steps = allDone
-        sheet.stage = .done
-        sheet.survey = imported
-        return sheet
-    }()
-
-    /// PiImportMissing: two providers the agents use that nothing covers, one signed in since.
-    static let importMissing: PiImportSheetState = {
-        var sheet = importDone
-        sheet.stage = .missing
-        sheet.report.logins = [PiLogin(provider: "anthropic", kind: .subscription), PiLogin(provider: "openai", kind: .apiKey(.literal)),
-                               PiLogin(provider: "openrouter", kind: .apiKey(.environment(["OPENROUTER_API_KEY"])))]
-        sheet.missing = [.init(id: "openai-codex", detail: "Your pi’s sign-in couldn’t be copied"),
-                         .init(id: "kimi-coding", detail: "Your pi isn’t signed in to it")]
-        var survey = imported
-        survey.logins.removeAll { $0.provider == "openai-codex" || $0.provider == "kimi-coding" }
-        sheet.survey = survey
-        // A default model pi has no provider for, and what the copy passed over.
-        sheet.unresolvedDefault = "cpa/gpt-6-astra"
-        sheet.catalog = ["openai-codex/gpt-6-astra", "anthropic/claude-opus-4-5"]
-        sheet.report.skipped = ["The skill pdf from ~/.pi/agent/skills/pdf wasn't copied: ~/.pi/agent/skills/tools/pdf has the same name."]
-        return sheet
-    }()
-
-    /// PiImportNew: no pi on this Mac.
-    static let importNew: PiImportSheetState = {
-        var sheet = PiImportSheetState(from: nil)
-        sheet.stage = .newUser
-        sheet.survey = none
-        return sheet
-    }()
-
-    /// PiImportFailed: auth.json isn't valid JSON; everything else came over.
-    static let importFailed: PiImportSheetState = {
-        var sheet = importDone
-        sheet.stage = .failed
-        sheet.report.logins = []
-        sheet.report.signInsUnreadable = ("/Users/you/.pi/agent/auth.json", "Unexpected character around line 31, column 5.")
-        sheet.steps[.logins] = .failed
-        return sheet
-    }()
 }
 
 @MainActor

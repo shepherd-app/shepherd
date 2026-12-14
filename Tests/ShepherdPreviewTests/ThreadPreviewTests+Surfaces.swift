@@ -105,7 +105,6 @@ extension ThreadPreviewTests {
         case threadRestoring
         case threadStartingAgain
         case threadNotSignedIn
-        case threadWaitingForYourPi
         case threadCannotStartExtension
         case threadCannotStartResumedAsNew
         case threadCannotStartRemote
@@ -240,7 +239,6 @@ extension ThreadPreviewTests {
         case .threadRestoring: try await threadRestoring()
         case .threadStartingAgain: try await threadStartingAgain()
         case .threadNotSignedIn: try await threadNotSignedIn()
-        case .threadWaitingForYourPi: try await threadWaitingForYourPi()
         case .threadCannotStartExtension: try await threadCannotStartExtension()
         case .threadCannotStartResumedAsNew: try await threadCannotStartResumedAsNew()
         case .threadCannotStartRemote: try await threadCannotStartRemote()

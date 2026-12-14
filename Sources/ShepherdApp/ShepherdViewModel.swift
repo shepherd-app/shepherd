@@ -395,17 +395,12 @@ final class ShepherdViewModel {
     let skills: ClientSkills
     /// Settings ▸ MCP servers: this Mac's servers, their sign-ins, and the credentials agents ask for.
     let mcp: MCPStore
-    /// Settings ▸ Pi's sign-ins and From your pi, and the first launch's copy and welcome step.
+    /// Settings ▸ Pi's sign-ins and Shepherd's own pi home.
     let yourPi: YourPiModel
     /// Shepherd's pi's sign-ins: the sign-in sheet, sign-outs, what expired, what agents wait on.
     let piAuth: PiAuthStore
-    /// Restored agents wait for the first launch's copy from the user's pi, and for its welcome
-    /// step when no provider can start them.
+    /// Restored agents' automations wait until first-launch welcome ends.
     @ObservationIgnored private(set) var holdsForWelcome = false
-    /// This Mac's restored agents the first launch's copy holds (the sidebar's "waiting", the
-    /// thread's Waiting to continue), and when they were restored.
-    var waitingForImport: Set<AgentID> = []
-    @ObservationIgnored private(set) var restoredAt = Date()
     /// The workspace has been adopted at least once.
     @ObservationIgnored private(set) var didAdopt = false
     /// What the membership prunes last ran for (`adopt`).
@@ -762,7 +757,7 @@ final class ShepherdViewModel {
             try ShepherdThemeMarker.install(for: theme)
         },
         mcp: MCPStore? = nil,
-        welcomesYourPi: Bool = false,
+        firstLaunchWelcome: Bool = false,
         yourPi: YourPiModel? = nil,
         piAuth: PiAuthStore? = nil,
         browserData: BrowserDataStores = .ephemeral,
@@ -850,12 +845,6 @@ final class ShepherdViewModel {
             Task { await yourPi?.refresh() }
         }
         self.piAuth.onSignedIn = { [weak self] provider in self?.signInLanded(provider) ?? 0 }
-        // The first launch checks what came over against Shepherd's own pi: its default model and its logins.
-        self.yourPi.settingsDefaultModel = { [weak self] in self?.settings.agentDefaults.model }
-        self.yourPi.onDefaultChosen = { [weak self] model in self?.settings.defaultModel = model }
-        self.yourPi.checkLogins = { [weak piAuth = self.piAuth] providers in await piAuth?.checkLogins(providers) ?? [:] }
-        // Logins re-imported from your pi: agents waiting on a sign-in try again.
-        self.yourPi.onSignInsChanged = { [weak self] in _ = self?.retrySignedOutAgents(nil) }
         // An extension added, removed or switched: Sign-in lists the providers it registers.
         self.yourPi.onExtensionsChanged = { [weak piAuth = self.piAuth] in Task { await piAuth?.refreshProviders() } }
         // A host that comes back takes the skill changes it is owed (instructions sync underneath, over the fleet).
@@ -993,79 +982,23 @@ final class ShepherdViewModel {
         self.apps.spaces = { [weak self] in self?.state.spaces.filter { !$0.hidden } ?? [] }
         self.apps.currentSpace = { [weak self] in self?.selectedRemoteAgent == nil ? self?.selectedAgent?.spaceID : nil }
         installApps()
-        // The first launch of a build with Shepherd's own pi: restored agents (and automations)
-        // wait until the copy from the user's pi is over, and, when no provider can start them,
-        // until the welcome step closes.
-        runsOnboarding = welcomesYourPi
-        if welcomesYourPi {
-            holdsForWelcome = true
-            Task { [weak self] in
-                guard let self else { return }
-                self.applyFirstLaunchHold(await self.yourPi.runFirstLaunch(models: { [weak self] in self?.firstLaunchModels ?? [] }))
-            }
-        }
+        // First-launch welcome: restored agents' automations wait until it closes. Shepherd is
+        // isolated from standalone pi, so there is no copy to wait for and no import sheet.
+        runsOnboarding = firstLaunchWelcome
+        if firstLaunchWelcome { holdsForWelcome = true }
     }
 
-    /// The first launch's sheet is over (closed, skipped, or never shown): it goes, and restored
-    /// agents start if they still wait.
-    func finishImport() {
-        yourPi.importSheet = nil
+    /// First-launch welcome is over (finished or skipped): restored agents' automations start.
+    func finishFirstLaunch() {
         piAuth.closeSheet()
         releaseStarts()
-        if !waitingForImport.isEmpty { waitingForImport = [] }
-        // The copy (or a default chosen on the sheet) changed what a new thread starts on: the open page's chip names it.
         if destination == .newThread { newThread.prepare(for: self) }
     }
 
-    /// Who waits for the first launch's sheet: nobody, everyone, or the agents whose model's
-    /// provider it asks for (the rest start at once).
-    func applyFirstLaunchHold(_ hold: YourPiModel.Hold) {
-        switch hold {
-        case .none:
-            releaseStarts()
-            if !waitingForImport.isEmpty { waitingForImport = [] }
-        case .all:
-            let all = Set(state.agents.map(\.id))
-            if waitingForImport != all { waitingForImport = all }
-        case .agents(let providers):
-            let held = agentIDs(using: providers)
-            releaseStarts()
-            if waitingForImport != held { waitingForImport = held }
-        }
-    }
-
-    /// This Mac's agents whose model (or, with none, the default model) is one of `providers`'.
-    func agentIDs(using providers: Set<String>) -> Set<AgentID> {
-        let fallback = settings.agentDefaults.model ?? yourPi.survey?.shepherdDefaultModel
-        return Set(state.agents.filter { agent in
-            guard let model = agent.model ?? fallback, let slash = model.firstIndex(of: "/") else { return false }
-            return providers.contains(String(model[..<slash]))
-        }.map(\.id))
-    }
-
-    /// Retry, on a first launch's sheet that couldn't read your pi's sign-ins: once they come over
-    /// and nothing more is asked, restored agents start.
-    func retryImportSignIns() {
-        Task { applyFirstLaunchHold(await yourPi.retrySignIns()) }
-    }
-
-    /// A sign-in landed in Shepherd's pi. The first launch's sheet shows it signed in, or, for a
-    /// new user, closes. Returns how many waiting agents started again.
+    /// A sign-in landed in Shepherd's pi: agents that were waiting on it try again.
+    /// Returns how many waiting agents started again.
     func signInLanded(_ provider: String) -> Int {
-        if let sheet = yourPi.importSheet {
-            if sheet.stage == .newUser {
-                finishImport()
-            } else {
-                Task { await yourPi.signInLanded(provider) }
-            }
-        }
-        return retrySignedOutAgents(provider)
-    }
-
-    /// The models restored agents use, and Shepherd's default: their providers are what the first
-    /// launch's sheet asks for when nothing covers them.
-    var firstLaunchModels: [String] {
-        state.agents.compactMap(\.model) + [settings.agentDefaults.model].compactMap { $0 }
+        retrySignedOutAgents(provider)
     }
 
     /// The first launch's hold is over: restored agents start, the one on screen first, and so do

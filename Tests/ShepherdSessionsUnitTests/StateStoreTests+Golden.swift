@@ -166,7 +166,7 @@ extension StateStoreTests {
         case "pi/.shepherd-imports.json":
             let engine = PiEngine(command: [], packageDirectory: nil, version: nil, node: .executable("/usr/bin/false"))
             let home = PiHome(directory: url.deletingLastPathComponent(), engine: engine, userHome: root.path)
-            let store = YourPiImport(home: home, yourPi: nil, userHome: root.path)
+            let store = YourPiImport(home: home, userHome: root.path)
             let state = try #require(store.state())
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .iso8601

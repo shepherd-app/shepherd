@@ -55,8 +55,8 @@ public enum AgentLaunch {
                 }
                 return (false, nil)
             }
-            // Its conversation from before Shepherd ran its own pi, copied in before any seeding.
-            _ = PiSessionFile.adopt(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot, yourPi: pi.yourPi.resolve())
+            // Its own session file, detached from any link, before any seeding.
+            _ = PiSessionFile.adopt(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot)
             return (PiSessionFile.prepareForLaunch(sessionID: sessionID, cwd: cwd, sessionsRoot: pi.sessionsRoot), nil)
         }.value
     }

@@ -2,24 +2,14 @@ import SwiftUI
 import ShepherdUI
 import ShepherdSessions
 
-/// What the end of a local agent's thread says about signing in (PiAuthStates, PiImportProgress,
-/// AgentNotSignedIn): waiting for the first launch's copy, or not signed in.
+/// What the end of a local agent's thread says about signing in (PiAuthStates,
+/// AgentNotSignedIn): not signed in.
 enum ThreadAuthNotice: Equatable {
-    /// Held while the first launch's copy runs (or its sheet asks for a sign-in).
-    case waiting(restoredAt: Date)
     /// pi can't start: nothing signs in for `provider` (nil when pi names none). `model` is the
-    /// one it uses, short; `skipped` when the user's pi had a sign-in for it that didn't come over.
-    case notSignedIn(provider: String?, model: String?, at: Date, skipped: Bool)
+    /// one it uses, short.
+    case notSignedIn(provider: String?, model: String?, at: Date)
 
     static let rowID = "thread.authNotice"
-
-    /// The waiting line's words.
-    static let waitingMessage = "It picks up once your pi is brought over."
-
-    /// "restored 9:41 AM".
-    static func restored(_ date: Date) -> String {
-        "restored \(date.formatted(date: .omitted, time: .shortened))"
-    }
 
     /// The card's title name ("Anthropic", or "a provider").
     static func providerName(_ provider: String?) -> String {
@@ -28,14 +18,13 @@ enum ThreadAuthNotice: Equatable {
 
     /// What follows "This agent uses `model`.". A provider Shepherd's pi doesn't know at all (one
     /// an extension registers, switched off) is no sign-in's fault: pick another model.
-    static func reason(provider: String?, skipped: Bool, available: Bool? = nil) -> String {
+    static func reason(provider: String?, available: Bool? = nil) -> String {
         let name = providerName(provider)
         if let provider, !(available ?? known(provider)) {
-            return "Shepherd’s pi has no provider named \(provider); one of your extensions, which came over switched off, may add it. "
+            return "Shepherd’s pi has no provider named \(provider); one of your extensions, switched off, may add it. "
                 + "Use another model, or switch the extension on in Settings ▸ Pi. Your message is kept."
         }
-        let why = skipped ? "\(name)’s sign-in was skipped when your pi came over"
-            : provider == nil ? "Shepherd’s pi isn’t signed in to a provider for it" : "Shepherd’s pi isn’t signed in to \(name)"
+        let why = provider == nil ? "Shepherd’s pi isn’t signed in to a provider for it" : "Shepherd’s pi isn’t signed in to \(name)"
         return "\(why), so the agent is waiting for you. Your message is kept."
     }
 
@@ -64,12 +53,10 @@ struct ThreadAuthNoticeView: View {
 
     var body: some View {
         switch notice {
-        case .waiting(let restoredAt):
-            SHAgentWaitingLine(message: ThreadAuthNotice.waitingMessage, trailing: ThreadAuthNotice.restored(restoredAt))
-        case .notSignedIn(let provider, let model, let at, let skipped):
+        case .notSignedIn(let provider, let model, let at):
             let usable = models.filter { provider == nil || !$0.hasPrefix(provider! + "/") }
             SHAgentNotSignedInCard(provider: ThreadAuthNotice.providerName(provider), model: model,
-                                   reason: ThreadAuthNotice.reason(provider: provider, skipped: skipped, available: provider.map { actions?.providerKnown($0) ?? ThreadAuthNotice.known($0) }),
+                                   reason: ThreadAuthNotice.reason(provider: provider, available: provider.map { actions?.providerKnown($0) ?? ThreadAuthNotice.known($0) }),
                                    time: at.formatted(date: .omitted, time: .shortened), signIn: { actions?.signIn(provider) }) {
                 if usable.isEmpty {
                     Text("No other model is signed in")

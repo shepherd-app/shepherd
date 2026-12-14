@@ -175,25 +175,6 @@ public struct PiCustomProvider: Equatable, Sendable, Identifiable {
     }
 }
 
-/// How Shepherd's copy of something stands against the user's pi.
-public enum PiFreshness: String, Equatable, Sendable {
-    case sameAsYourPi
-    case newerInYourPi
-    case changedHere
-
-    /// Compares by digests taken when Shepherd copied it (`copied`), never by values: unchanged
-    /// here and changed there is newer in your pi; anything else that differs changed here.
-    /// `theirsNewer` breaks a tie where both changed (a subscription's later expiry).
-    public static func compare(ours: String?, theirs: String?, copied: String?, theirsNewer: Bool = false) -> PiFreshness? {
-        guard let theirs else { return nil }
-        guard let ours else { return .newerInYourPi }
-        if ours == theirs { return .sameAsYourPi }
-        if let copied, ours == copied { return .newerInYourPi }
-        if let copied, theirs == copied { return .changedHere }
-        return theirsNewer ? .newerInYourPi : .changedHere
-    }
-}
-
 /// A short digest of a JSON value (a credential, a file), for telling copies apart without keeping
 /// them: never a value.
 public enum PiDigest {

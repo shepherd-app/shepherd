@@ -459,7 +459,7 @@ private struct TreeBuilder {
             let live = automation != nil && AutomationRow.isLive(agent, run: run)
             var row = SidebarDerivation.localRow(agent, automation: automation, run: run, needsYou: waiting,
                                                  failed: source.failedTurns.contains(agent.id), cannotStart: source.cannotStart.contains(agent.id),
-                                                 notSignedIn: notSignedIn, waiting: source.waiting.contains(agent.id),
+                                                 notSignedIn: notSignedIn,
                                                  since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             if let dispatch = agent.dispatchedFrom?.dispatchID { sentThreads.insert(dispatch) }

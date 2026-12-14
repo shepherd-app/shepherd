@@ -97,7 +97,6 @@ struct OnboardingView: View {
             ZStack {
                 switch model.step {
                 case .welcome: welcome
-                case .pi: pi
                 case .signIn: signIn
                 case .space: space
                 case .fleet: fleet
@@ -179,7 +178,6 @@ struct OnboardingView: View {
 
     private var primaryEnabled: Bool {
         switch model.step {
-        case .pi: vm.yourPi.importSheet?.stage != .progress
         case .space: model.selection != nil && !model.adding
         case .ready: !model.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.addedSpace != nil
         default: true
@@ -216,10 +214,10 @@ struct OnboardingView: View {
         vm.newThread.send(vm)
     }
 
-    /// Ends setup: the window shows what is there, and the copy's hold on restored agents is over.
+    /// Ends setup: the window shows what is there, and the first-launch hold on restored agents is over.
     private func finish() {
         model.finish()
-        vm.finishImport()
+        vm.finishFirstLaunch()
         vm.fleet.stopFinding()
     }
 
@@ -263,34 +261,6 @@ struct OnboardingView: View {
         }
     }
 
-    /// "Bringing over your pi": what the first launch's copy does, from `PiImportSheetState`.
-    private var pi: some View {
-        let state = vm.yourPi.importSheet
-        let rows = state?.rows ?? []
-        return VStack(spacing: 0) {
-            heading("Bringing over your pi", Text("Once, from ") + Text((state?.from).map { ($0 as NSString).abbreviatingWithTildeInPath } ?? "~/.pi/agent").font(.shMono(AppLayout.onboardingLeadSize - 3))
-                .foregroundColor(Color.sh.textTertiary) + Text(". The pi in your terminal is untouched."))
-            ProgressRule(done: state?.stage != .progress).padding(.top, SH.Space.xl)
-            VStack(spacing: SH.Space.xs) {
-                ForEach(rows) { row in
-                    OnboardingRow(title: row.title, detail: row.detail) {
-                        OnboardingTick(state: row.state)
-                    } trailing: {
-                        if let count = row.count { Text(count).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).lineLimit(1) }
-                    }
-                }
-            }.padding(.top, SH.Space.l).frame(maxWidth: AppLayout.onboardingListWidth)
-            if let state, state.stage == .failed || state.report.signInsUnreadable != nil {
-                HStack(spacing: SH.Space.l) {
-                    Text(state.report.signInsUnreadable?.reason ?? "Your pi’s sign-ins couldn’t be copied.").font(.sh(.caption))
-                        .foregroundStyle(Color.sh.failed).lineLimit(2)
-                    Button(state.retrying ? "Trying…" : "Try again") { vm.retryImportSignIns() }.buttonStyle(SpaceLinkStyle(tone: .strong, caption: true))
-                        .disabled(state.retrying)
-                }.padding(.top, SH.Space.l)
-            }
-        }
-    }
-
     private var providers: [(id: String, title: String, detail: String)] {
         [("anthropic", "Claude Pro or Max", "With your Claude Pro or Max subscription"),
          ("openai-codex", "ChatGPT Plus or Pro", "With your ChatGPT subscription"),
@@ -314,7 +284,7 @@ struct OnboardingView: View {
                         if ok {
                             Text("Signed in").font(.sh(.ui)).foregroundStyle(Color.sh.textTertiary)
                         } else {
-                            Button("Sign in") { vm.piAuth.signIn(provider.id, origin: .firstLaunch) }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                            Button("Sign in") { vm.piAuth.signIn(provider.id) }.buttonStyle(SpaceLinkStyle(tone: .strong))
                                 .accessibilityLabel("Sign in to \(provider.title)")
                         }
                     }

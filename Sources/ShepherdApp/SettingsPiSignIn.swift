@@ -32,13 +32,9 @@ struct PiSignInSettings: View {
             VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
                 if let problem = auth.providersProblem { SHInlineProblem(problem) }
                 SettingsGroup(title: "Subscriptions", footnote: PiSignInWords.sharedLoginNote(page.subscriptions.filter(\.sharedLoginNote).map(\.name)),
-                              links: [SettingsLink("Re-import from pi",
-                                                   enabled: yourPi.survey?.folder != nil && !yourPi.busy.contains(YourPiModel.rowID(.logins)),
-                                                   help: yourPi.survey?.folder == nil ? "Shepherd found no pi of yours." : "Copies every sign-in from your pi again.") {
-                                  Task { await yourPi.reimport(.logins) }
-                              }] + (openExtensions.map { open in
+                              links: openExtensions.map { open in
                                   [SettingsLink("Add a provider", help: "Providers come from extensions, added in Settings ▸ Tools.", action: open)]
-                              } ?? [])) {
+                              } ?? []) {
                     ForEach(page.subscriptions) { row in
                         providerRow(row).id(row.id)
                     }
@@ -56,9 +52,6 @@ struct PiSignInSettings: View {
                             providerRow(row).id(row.id)
                         }
                     }
-                }
-                if let problem = yourPi.problems[YourPiModel.rowID(.logins)] {
-                    SHInlineProblem(problem)
                 }
             }
             .shControlScale(.settings)
@@ -212,7 +205,6 @@ struct PiSignInSettings: View {
             if canAddAccount(row) {
                 Button("Add another account…") { Task { await auth.addAccount(row.id, key: true) } }
             }
-            reimportItem(row)
             extensionItem(row)
             Divider()
             Button("Remove key", role: .destructive) { Task { await auth.signOut(row.id) } }
@@ -222,7 +214,6 @@ struct PiSignInSettings: View {
             if canAddAccount(row) {
                 Button("Add another account…") { Task { await auth.addAccount(row.id) } }
             }
-            reimportItem(row)
             extensionItem(row)
             if row.auth.isSignedIn || { if case .expired = row.auth { true } else { false } }() {
                 Divider()
@@ -238,14 +229,6 @@ struct PiSignInSettings: View {
         }
     }
 
-    /// Re-import from pi, with how it stands as the item's second line.
-    private func reimportItem(_ row: ProviderRowModel) -> some View {
-        Button { Task { await yourPi.reimport(.login(row.id)) } } label: {
-            Text("Re-import from pi")
-            if let word = PiSignInWords.freshness(row.freshness) { Text(word) }
-        }
-        .disabled(row.freshness == nil)
-    }
 }
 
 /// Add an API key: a row whose menu lists the providers with no key yet.
@@ -342,26 +325,5 @@ enum PiSignInWords {
         return parts
     }
 
-    /// How a copy stands, in the menu's words: "same as here", "newer in your pi", "changed here".
-    static func freshness(_ freshness: PiFreshness?) -> String? {
-        switch freshness {
-        case .sameAsYourPi?: "same as here"
-        case .newerInYourPi?: "newer in your pi"
-        case .changedHere?: "changed here"
-        case nil: nil
-        }
-    }
 }
 
-/// Models' header button: copies every sign-in from the user's pi again.
-struct PiReimportLoginsButton: View {
-    let yourPi: YourPiModel
-
-    var body: some View {
-        Button("Re-import from pi") { Task { await yourPi.reimport(.logins) } }
-            .buttonStyle(.sh(.secondary, size: .s))
-            .shControlScale(.settings)
-            .disabled(yourPi.survey?.folder == nil || yourPi.busy.contains(YourPiModel.rowID(.logins)))
-            .help(yourPi.survey?.folder == nil ? "Shepherd found no pi of yours." : "Copies every sign-in from your pi again.")
-    }
-}

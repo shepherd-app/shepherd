@@ -41,11 +41,6 @@ struct OnboardingFlowTests {
         #expect(model.step == .welcome)
         try await press("Get started")
         try await eventuallyOnMain("the step after Welcome") { model.step != .welcome }
-        // A pi of theirs, when there is one, is brought over first; Continue waits for the copy.
-        if model.step == .pi {
-            try await eventuallyOnMain("the copy to end") { vm.yourPi.importSheet?.stage != .progress }
-            try await press("Continue")
-        }
         try await eventuallyOnMain("Sign in") { model.step == .signIn }
         try await press("Continue")
         try await eventuallyOnMain("A space") { model.step == .space }
