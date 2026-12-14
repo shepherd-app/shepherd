@@ -43,7 +43,7 @@ final class SpaceResourcesModel {
         var context = "fresh"
         var promptMode = "append"
         var inheritContext = true
-        /// An extension's file chosen on this Mac, copied to the space's `.pi/extensions`.
+        /// An extension's file chosen on this Mac, copied to the space's `.shepherd/extensions`.
         var file = ""
         var fileText: String?
         var error: String?
@@ -52,10 +52,10 @@ final class SpaceResourcesModel {
         var destination: String {
             if let path { return path }
             switch kind {
-            case .skill: return ".pi/skills/\(name.isEmpty ? "<name>" : name)/SKILL.md"
-            case .prompt: return ".pi/prompts/\(name.isEmpty ? "<command>" : name).md"
-            case .agent: return ".pi/agents/\(name.isEmpty ? "<name>" : name).md"
-            case .extension: return ".pi/" + (file.isEmpty ? "extensions/<file>.ts" : file)
+            case .skill: return ".shepherd/skills/\(name.isEmpty ? "<name>" : name)/SKILL.md"
+            case .prompt: return ".shepherd/prompts/\(name.isEmpty ? "<command>" : name).md"
+            case .agent: return ".shepherd/agents/\(name.isEmpty ? "<name>" : name).md"
+            case .extension: return ".shepherd/" + (file.isEmpty ? "extensions/<file>.ts" : file)
             }
         }
     }
@@ -119,7 +119,7 @@ final class SpaceResourcesModel {
     // MARK: Loading
 
     /// Reads the resources and the space settings file pi uses (`settingsPath`: the first of
-    /// `.shepherd/settings.json` and `.pi/settings.json` that exists). `keep` keeps the draft.
+    /// `.shepherd/settings.json` that exists). `keep` keeps the draft.
     func load(directory: String, settingsPath: String, parent: (name: String, directory: String)? = nil, keep: Bool = false, send: @escaping Send) async {
         self.send = send; self.directory = directory; self.settingsPath = settingsPath; self.parent = parent
         if !keep { writes = [:]; saved = [:]; editor = nil; removing = nil; install = nil; confirmingDiscard = false }
@@ -193,10 +193,10 @@ final class SpaceResourcesModel {
     /// Where Override here puts a copy of an inherited resource in this space.
     static func overridePath(_ resource: ProjectResource) -> String {
         switch resource.kind {
-        case .skill: ".pi/skills/\(inheritanceName(resource))/SKILL.md"
-        case .prompt: ".pi/prompts/\(inheritanceName(resource)).md"
-        case .agent: ".pi/agents/\(inheritanceName(resource))"
-        case .extension: ".pi/extensions/\(inheritanceName(resource))"
+        case .skill: ".shepherd/skills/\(inheritanceName(resource))/SKILL.md"
+        case .prompt: ".shepherd/prompts/\(inheritanceName(resource)).md"
+        case .agent: ".shepherd/agents/\(inheritanceName(resource))"
+        case .extension: ".shepherd/extensions/\(inheritanceName(resource))"
         }
     }
 
@@ -363,9 +363,9 @@ final class SpaceResourcesModel {
             let name = (editor.file as NSString).lastPathComponent
             guard editor.file == "extensions/" + name, ["ts", "js"].contains((name as NSString).pathExtension),
                   name.range(of: #"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$"#, options: .regularExpression) != nil, let text = editor.fileText else {
-                return fail("Choose a .ts or .js file inside .pi/extensions.")
+                return fail("Choose a .ts or .js file inside .shepherd/extensions.")
             }
-            return .success((".pi/" + editor.file, text))
+            return .success((".shepherd/" + editor.file, text))
         }
         guard SkillsText.isValidName(editor.name) else { return fail("Use a name of up to 64 lowercase letters, numbers and single hyphens.") }
         guard !editor.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return fail("Add instructions before saving.") }

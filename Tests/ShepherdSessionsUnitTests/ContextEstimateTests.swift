@@ -118,11 +118,14 @@ struct ContextEstimateTests {
             try? FileManager.default.removeItem(at: repo)
         }
         if let global { try Data(global.utf8).write(to: agent.appendingPathComponent("settings.json")) }
-        for base in [".pi", ".shepherd"] {
+        // Only .shepherd is a project folder Shepherd reads; an invalid .pi/settings.json beside it
+        // must not affect the result (it is standalone pi's, never read).
+        for base in [".shepherd"] {
             if let project {
                 try FileManager.default.createDirectory(at: repo.appendingPathComponent(base), withIntermediateDirectories: true)
                 try Data(project.utf8).write(to: repo.appendingPathComponent(base + "/settings.json"))
-                if base == ".shepherd" { try Data("not json".utf8).write(to: repo.appendingPathComponent(".pi/settings.json")) }
+                try FileManager.default.createDirectory(at: repo.appendingPathComponent(".pi"), withIntermediateDirectories: true)
+                try Data("not json".utf8).write(to: repo.appendingPathComponent(".pi/settings.json"))
             }
             #expect(PiConfig.compactionSettings(model: "anthropic/opus", cwd: repo.path, in: agent) == expected)
         }

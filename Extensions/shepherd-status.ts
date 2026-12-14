@@ -215,7 +215,7 @@ export default function shepherdStatus(pi: ExtensionAPI) {
     try {
       const root = fs.realpathSync(owner), here = fs.realpathSync(ctx.cwd), home = fs.realpathSync(os.homedir());
       if (here !== fs.realpathSync(checkout) || here === root || here === home || root === home || root === path.parse(root).root) return;
-      const directories = [".shepherd", ".pi"].map(base => path.join(root, base));
+      const directories = [".shepherd"].map(base => path.join(root, base));
       return { skillPaths: directories.map(base => path.join(base, "skills")),
         promptPaths: directories.map(base => path.join(base, "prompts")) };
     } catch {

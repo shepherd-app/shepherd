@@ -74,12 +74,12 @@ struct RemoteSpaceInheritanceTests {
             try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try Data(text.utf8).write(to: url)
         }
-        try write(acme, ".pi/prompts/ship.md", "Ship it.\n")
-        try write(acme, ".pi/prompts/triage.md", "Triage.\n")
-        try write(acme, ".pi/extensions/ledger-guard.ts", "// Guards ledgers.\n")
+        try write(acme, ".shepherd/prompts/ship.md", "Ship it.\n")
+        try write(acme, ".shepherd/prompts/triage.md", "Triage.\n")
+        try write(acme, ".shepherd/extensions/ledger-guard.ts", "// Guards ledgers.\n")
         try write(acme, ".shepherd/extensions/audit.ts", "// Audits.\n")
-        try write(acme, ".pi/extensions/lint.ts", "// Parent lint.\n")
-        try write(web, ".pi/extensions/lint.ts", "// Web lint.\n")
+        try write(acme, ".shepherd/extensions/lint.ts", "// Parent lint.\n")
+        try write(web, ".shepherd/extensions/lint.ts", "// Web lint.\n")
         let state = ShepherdState(spaces: [Space(name: "acme", path: acme.path), Space(name: "web", path: web.path)])
         try await r.server.putState(state)
         let client = try await r.typed()
@@ -95,18 +95,18 @@ struct RemoteSpaceInheritanceTests {
 
         let launch = try #require(await r.server.projects.inheritance(of: web.path, state: state))
         #expect(launch.excluded.prompts == ["triage"], "the extension leaves the turned-off command out")
-        #expect(launch.extensions == [acme.path + "/.pi/extensions/ledger-guard.ts"],
+        #expect(launch.extensions == [acme.path + "/.shepherd/extensions/ledger-guard.ts"],
                 "audit.ts is off and the child's own lint.ts wins over the parent's")
         let env = MCPLaunch(extensions: [], environment: [:]).sharingParent(launch.parent, install: { "/ext/parent.ts" })
             .excluding(launch.excluded).loadingParentExtensions(launch.extensions)
-        #expect(env.extensions == ["/ext/parent.ts", acme.path + "/.pi/extensions/ledger-guard.ts"])
+        #expect(env.extensions == ["/ext/parent.ts", acme.path + "/.shepherd/extensions/ledger-guard.ts"])
         #expect(env.environment["SHEPHERD_PARENT_EXCLUDE"]?.contains("triage") == true)
         #expect(MCPLaunch(extensions: [], environment: [:]).loadingParentExtensions(launch.extensions).extensions.isEmpty, "only a launch that shares a parent")
 
         // Override here: the child's own copy, saved in its folder, wins by name at the next launch.
-        _ = try await client.projects(.save(directory: web.path, file: ".pi/extensions/ledger-guard.ts", text: "// Web guard.\n", expected: nil))
+        _ = try await client.projects(.save(directory: web.path, file: ".shepherd/extensions/ledger-guard.ts", text: "// Web guard.\n", expected: nil))
         #expect(await r.server.projects.inheritance(of: web.path, state: state)?.extensions == [])
-        #expect(try String(contentsOf: acme.appendingPathComponent(".pi/extensions/ledger-guard.ts"), encoding: .utf8) == "// Guards ledgers.\n",
+        #expect(try String(contentsOf: acme.appendingPathComponent(".shepherd/extensions/ledger-guard.ts"), encoding: .utf8) == "// Guards ledgers.\n",
                 "the parent's file is never written")
     }
 }

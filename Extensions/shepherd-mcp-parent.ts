@@ -33,7 +33,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function projectServers(root: string): Record<string, unknown> {
   const servers: Record<string, unknown> = {};
-  for (const base of [".pi", ".shepherd"]) {
+  for (const base of [".shepherd"]) {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(root, base, "mcp.json"), "utf8"));
       if (isObject(parsed) && isObject(parsed.mcpServers)) Object.assign(servers, parsed.mcpServers);
@@ -61,7 +61,7 @@ export function parentSkills(parent: string | undefined, cwd: string, excluded: 
   const root = parentRoot(parent, cwd);
   if (!root) return [];
   const found: string[] = [];
-  for (const base of [".shepherd", ".pi", ".agents"]) {
+  for (const base of [".shepherd", ".agents"]) {
     const folder = path.join(root, base, "skills");
     let names: string[] = [];
     try {
@@ -79,12 +79,12 @@ export function parentSkills(parent: string | undefined, cwd: string, excluded: 
   return found;
 }
 
-/** The parent's prompt templates (slash commands), `<name>.md` directly in its `.shepherd` and `.pi` prompt folders, minus `excluded` names. */
+/** The parent's prompt templates (slash commands), `<name>.md` directly in its `.shepherd` prompt folder, minus `excluded` names. */
 export function parentPrompts(parent: string | undefined, cwd: string, excluded: string[] = []): string[] {
   const root = parentRoot(parent, cwd);
   if (!root) return [];
   const found: string[] = [];
-  for (const base of [".shepherd", ".pi"]) {
+  for (const base of [".shepherd"]) {
     const folder = path.join(root, base, "prompts");
     let names: string[] = [];
     try {

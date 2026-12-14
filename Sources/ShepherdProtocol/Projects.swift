@@ -24,7 +24,7 @@ public enum RemoteProjectsRequest: Codable, Hashable, Sendable {
     /// Removes one space resource file while it still holds `expected` (a skill's folder goes too
     /// once it is empty).
     case delete(directory: String, file: String, expected: String)
-    /// Copies skills from a repository into the space's `.pi/skills`, on the host.
+    /// Copies skills from a repository into the space's `.shepherd/skills`, on the host.
     case installSkills(directory: String, repo: String, paths: [String], commit: String?)
     public var requiresResources: Bool {
         switch self { case .resources, .delete, .installSkills, .inheritance: true; default: false }

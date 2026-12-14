@@ -38,7 +38,9 @@ struct SpecKitLiveTests {
         let setup = try EngineSmoke.runTool(python, [fixture.path, "setup", project.path], environment: environment)
         try #require(setup.status == 0, "Upstream Spec Kit setup failed: \(setup.output)")
         try JSONSerialization.data(withJSONObject: [PiHome.canonical(project.path): true]).write(to: home.directory.appendingPathComponent("trust.json"))
-        let hook = project.appendingPathComponent(".pi/prompts/speckit.fixture.record.md")
+        // Shepherd never reads a project's .pi/, so the acceptance hook lives in .shepherd/prompts.
+        let hook = project.appendingPathComponent(".shepherd/prompts/speckit.fixture.record.md")
+        try files.createDirectory(at: hook.deletingLastPathComponent(), withIntermediateDirectories: true)
         try """
             ---
             description: Registered acceptance hook

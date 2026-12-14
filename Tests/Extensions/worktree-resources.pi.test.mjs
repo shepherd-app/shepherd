@@ -84,13 +84,16 @@ test("inherited prompt and skill folders created later update the slash catalog 
       const commands = await pi.commands();
       return commands.find(c => c.name === "nightly-pr")?.description === "UPDATED_OWNER"
         && commands.find(c => c.name === "skill:owner-skill")?.description === "UPDATED_OWNER"
-        && commands.some(c => c.name === "pi-only");
+        && !commands.some(c => c.name === "pi-only");
     });
     const removed = pi.events.length;
     fs.unlinkSync(path.join(pi.work, ".shepherd/prompts/nightly-pr.md"));
     await until("inherited removal invalidates", () => pi.events.slice(removed).some(e => e.type === "skills_changed"));
     assert.equal((await pi.request({ type: "refresh_skills" })).success, true);
-    await until("the Pi alias is used after Shepherd template removal", async () =>
-      (await pi.commands()).find(c => c.name === "nightly-pr")?.description === "PI_OWNER");
+    // There is no .pi alias fallback: the command is simply gone, as is the .pi-only one.
+    await until("the Shepherd template removal sticks", async () => {
+      const commands = await pi.commands();
+      return !commands.some(c => c.name === "nightly-pr") && !commands.some(c => c.name === "pi-only");
+    });
   });
 });

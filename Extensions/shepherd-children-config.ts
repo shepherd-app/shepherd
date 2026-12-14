@@ -149,7 +149,7 @@ export function ensureChildAgents() {
   return dir;
 }
 
-/// A space's own subagents (`.shepherd/agents`, then `.pi/agents`) load beside Shepherd's, and a
+/// A space's own subagents (`.shepherd/agents`) load beside Shepherd's, and a
 /// space profile overrides Shepherd's of the same name for that space. Adding a space is the
 /// decision to run its configuration; there is no separate trust step.
 export function projectAgentFolders(cwd) {
@@ -157,7 +157,7 @@ export function projectAgentFolders(cwd) {
   let real;
   try { real = fs.realpathSync(cwd); } catch { return []; }
   if (real === fs.realpathSync(os.homedir())) return []; // the home folder is pi's global config, not a space
-  return [".shepherd", ".pi"].map((dir) => path.join(real, dir, "agents")).filter(directory);
+  return [".shepherd"].map((dir) => path.join(real, dir, "agents")).filter(directory);
 }
 
 function scanAgents(root, source, extraCheck = () => {}) {

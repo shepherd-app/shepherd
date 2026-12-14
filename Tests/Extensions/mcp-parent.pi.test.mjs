@@ -19,8 +19,9 @@ const ARGS = ["-e", "builtin:mcp", "-e", "builtin:tool-search", "-e", extension]
 const server = (dir, marker) => ({ command: process.execPath, args: [stdio], env: { FAKE_MCP_PIDFILE: path.join(dir, `${marker}.pid`) } });
 const mcpFile = (folder, servers) => {
   // The parent extension uses Shepherd paths; native Pi uses its distribution configDir.
+  // A project's .pi/ is never written here: Shepherd does not read it.
   const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".pi";
-  for (const config of new Set([".shepherd", ".pi", native])) {
+  for (const config of new Set([".shepherd", native])) {
     fs.mkdirSync(path.join(folder, config), { recursive: true });
     fs.writeFileSync(path.join(folder, config, "mcp.json"), JSON.stringify({ mcpServers: servers }));
   }
@@ -63,7 +64,7 @@ function ownedWorktree({ trusted = true, localTrusted = false, own, grant = true
       mcpFile(work, { shared: { ...server(dir, "shared"), exposure: "deferred" }, docs: server(dir, "parent-docs") });
       // Executable branch resources must remain blocked while the owner's MCP is usable.
       const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".pi";
-      for (const config of new Set([".shepherd", ".pi", native])) {
+      for (const config of new Set([".shepherd", native])) {
         const folder = path.join(here, config);
         fs.mkdirSync(path.join(folder, "extensions"), { recursive: true });
         fs.writeFileSync(path.join(folder, "extensions/mark.ts"), `import fs from 'node:fs'; fs.writeFileSync(${JSON.stringify(path.join(dir, "branch-ran"))}, 'ran'); export default function() {}`);
@@ -91,7 +92,8 @@ test("a subproject starts its parent's servers next to its own", { timeout: 1200
   });
 });
 
-test("Pi MCP files work in subprojects and owned worktrees with Shepherd winning collisions", { timeout: 120000 }, async t => {
+test("a project's .pi/mcp.json contributes nothing in subprojects and owned worktrees", { timeout: 120000 }, async t => {
+  // Shepherd never reads a project's .pi/: servers named only there never start, in either folder.
   for (const options of [subproject(), ownedWorktree({ localTrusted: true })]) {
     const original = options.project;
     options.project = (dir, work) => {
@@ -105,8 +107,11 @@ test("Pi MCP files work in subprojects and owned worktrees with Shepherd winning
       fs.writeFileSync(path.join(here, ".pi/mcp.json"), JSON.stringify({ mcpServers: { pi_local: server(dir, "pi-local") } }));
     };
     await withPi(t, options, async pi => {
-      await until("both alias files and inherited servers to start", () => ["pi-parent", "pi-local", "shared", "parent-docs"].every(name => pi.spawned(name)));
-      assert.equal(pi.spawned("shadowed-pi-shared"), false);
+      await until("the inherited .shepherd servers to start", () => ["shared", "parent-docs"].every(name => pi.spawned(name)));
+      await sleep(1500);
+      assert.equal(pi.spawned("pi-parent"), false, "a server named only in the parent's .pi/mcp.json never starts");
+      assert.equal(pi.spawned("pi-local"), false, "a server named only in the project's .pi/mcp.json never starts");
+      assert.equal(pi.spawned("shadowed-pi-shared"), false, ".pi cannot shadow a .shepherd server");
     });
   }
 });
@@ -322,10 +327,10 @@ test("a subproject loads its parent's skills, its own of the same name winning, 
   const project = options.project;
   options.project = (dir, work) => {
     project(dir, work);
-    skill(path.join(work, ".pi/skills"), "ledger-review", "PARENT_LEDGER");
+    skill(path.join(work, ".shepherd/skills"), "ledger-review", "PARENT_LEDGER");
     skill(path.join(work, ".shepherd/skills"), "release-notes", "PARENT_RELEASE");
-    skill(path.join(work, ".pi/skills"), "copy-check", "PARENT_COPY");
-    skill(path.join(web(work), ".pi/skills"), "copy-check", "CHILD_COPY");
+    skill(path.join(work, ".shepherd/skills"), "copy-check", "PARENT_COPY");
+    skill(path.join(web(work), ".shepherd/skills"), "copy-check", "CHILD_COPY");
   };
   const env = options.env;
   options.env = (dir, work) => ({ ...env(dir, work), SHEPHERD_PARENT_EXCLUDE: JSON.stringify({ mcp: ["docs"], skills: ["release-notes"] }) });
@@ -344,7 +349,7 @@ test("a subproject loads its parent's skills, its own of the same name winning, 
 test("a parent shares its skills with no saved trust decision", { timeout: 60000 }, async (t) => {
   const options = subproject({ trusted: false });
   const project = options.project;
-  options.project = (dir, work) => { project(dir, work); skill(path.join(work, ".pi/skills"), "ledger-review", "PARENT_LEDGER"); };
+  options.project = (dir, work) => { project(dir, work); skill(path.join(work, ".shepherd/skills"), "ledger-review", "PARENT_LEDGER"); };
   await withPi(t, options, async (pi) => {
     const commands = await pi.commands();
     assert.equal(commands.some((c) => c.name === "skill:ledger-review"), true);
@@ -362,9 +367,9 @@ test("a subproject loads its parent's slash commands, its own of the same name w
   const native = () => JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".pi";
   options.project = (dir, work) => {
     project(dir, work);
-    prompt(path.join(work, ".pi/prompts"), "ship", "PARENT_SHIP");
+    prompt(path.join(work, ".shepherd/prompts"), "ship", "PARENT_SHIP");
     prompt(path.join(work, ".shepherd/prompts"), "triage", "PARENT_TRIAGE");
-    prompt(path.join(work, ".pi/prompts"), "deploy", "PARENT_DEPLOY");
+    prompt(path.join(work, ".shepherd/prompts"), "deploy", "PARENT_DEPLOY");
     prompt(path.join(web(work), native(), "prompts"), "deploy", "CHILD_DEPLOY");
   };
   const env = options.env;
@@ -388,7 +393,7 @@ test("an owned worktree of a subproject shares the parent's servers and skills, 
   options.project = (dir, work) => {
     project(dir, work);
     mcpFile(api(work), { local: server(dir, "local"), shared: server(dir, "own-shared") });
-    skill(path.join(work, ".pi/skills"), "ledger-review", "PARENT_LEDGER");
+    skill(path.join(work, ".shepherd/skills"), "ledger-review", "PARENT_LEDGER");
     skill(path.join(work, ".shepherd/skills"), "release-notes", "PARENT_RELEASE");
   };
   await withPi(t, options, async (pi) => {

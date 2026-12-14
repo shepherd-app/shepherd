@@ -72,7 +72,7 @@ struct ProjectSettingsTests {
     func legacyClientsCannotReadMigrateEditOrApproveProjectsButKeepOtherRemoteFeatures(_ capabilities: [String]?) async throws {
         let root = try makeScratchDirectory("pgate"), fm = FileManager.default
         let support = root.appendingPathComponent("support"), project = root.appendingPathComponent("project")
-        let config = project.appendingPathComponent(".pi")
+        let config = project.appendingPathComponent(".shepherd")
         try fm.createDirectory(at: config, withIntermediateDirectories: true)
         try fm.createDirectory(at: support.appendingPathComponent("pi"), withIntermediateDirectories: true)
         let original = #"{"mcpServers":{"tools":{"command":"tools","enabled":false,"future":"keep"}}}"#
@@ -99,13 +99,13 @@ struct ProjectSettingsTests {
         try pending.write(to: ledger)
         let requests: [RemoteProjectsRequest] = [
             .list(), .files(directory: project.path), .context(directory: project.path),
-            .read(directory: project.path, file: ".pi/mcp.json"),
+            .read(directory: project.path, file: ".shepherd/mcp.json"),
             .read(directory: project.path, file: ".shepherd/mcp.json"), .open(directory: project.path, file: ".shepherd/SYSTEM.md"),
             .save(directory: project.path, file: "AGENTS.md", text: "wrong", expected: "instructions"),
-            .save(directory: project.path, file: ".pi/mcp.json", text: "{}", expected: original),
+            .save(directory: project.path, file: ".shepherd/mcp.json", text: "{}", expected: original),
             .save(directory: project.path, file: ".shepherd/mcp.json", text: "{}", expected: nil),
             .mcp(directory: project.path, file: ".shepherd/mcp.json", action: .credentials),
-            .mcp(directory: project.path, file: ".pi/mcp.json", action: .approveProject),
+            .mcp(directory: project.path, file: ".shepherd/mcp.json", action: .approveProject),
             .mcp(directory: project.path, file: ".shepherd/mcp.json", action: .approveProject),
             .mcp(directory: project.path, file: ".shepherd/mcp.json", action: .login(server: "tools")),
         ]
@@ -117,17 +117,17 @@ struct ProjectSettingsTests {
         #expect(try Data(contentsOf: ledger) == pending)
         #expect(try String(contentsOf: config.appendingPathComponent("mcp.json"), encoding: .utf8) == original)
         #expect(try String(contentsOf: project.appendingPathComponent("AGENTS.md"), encoding: .utf8) == "instructions")
-        #expect(!fm.fileExists(atPath: project.appendingPathComponent(".shepherd").path))
+        #expect(!fm.fileExists(atPath: project.appendingPathComponent(".pi").path), "an old client creates no .pi folder either")
         try old.send(.stateFetch(id: 100))
         #expect(try await old.next() == .state(id: 100, state: host.server.state))
         guard case .files(let files) = try await current.projects(.files(directory: project.path)) else { Issue.record("Current client could not open project"); return }
-        #expect(files.contains { $0.path == ".shepherd/mcp.json" && !$0.exists } && files.contains { $0.path == ".pi/mcp.json" && $0.exists })
-        _ = try await current.projects(.save(directory: project.path, file: ".shepherd/mcp.json", text: "{}", expected: nil))
+        #expect(files.contains { $0.path == ".shepherd/mcp.json" && $0.exists } && !files.contains { $0.path.hasPrefix(".pi/") })
+        _ = try await current.projects(.save(directory: project.path, file: ".shepherd/mcp.json", text: "{}", expected: original))
         #expect(try String(contentsOf: project.appendingPathComponent(".shepherd/mcp.json"), encoding: .utf8) == "{}")
         // An editor opened by an older client stays fenced after a current client prepares the project.
         try old.send(.projects(id: 101, request: .mcp(directory: project.path, file: ".shepherd/mcp.json", action: .approveProject)))
         guard case .error(101, "update_required", _) = try await old.next() else { Issue.record("Old editor bypassed the fence"); return }
-        #expect(try String(contentsOf: config.appendingPathComponent("mcp.json"), encoding: .utf8) == original)
+        #expect(try String(contentsOf: config.appendingPathComponent("mcp.json"), encoding: .utf8) == "{}", "only the current client's save landed")
     }
 
 }

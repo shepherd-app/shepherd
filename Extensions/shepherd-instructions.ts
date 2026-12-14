@@ -31,10 +31,11 @@ function readText(file: string): string {
   }
 }
 
-// pi's agent directory, where its own root AGENTS.md lives.
+// Shepherd's pi home (PI_CODING_AGENT_DIR, pinned by the launcher on every Shepherd launch),
+// where Shepherd's pi keeps its root AGENTS.md. No fallback: standalone pi's home is never read.
 function piAgentDirectory(): string {
   const configured = process.env.PI_CODING_AGENT_DIR ?? "";
-  if (!configured) return path.join(os.homedir(), ".pi", "agent");
+  if (!configured) return "";
   return path.resolve(configured.replace(/^~(?=$|\/)/, os.homedir()));
 }
 

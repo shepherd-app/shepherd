@@ -30,11 +30,11 @@
     {
       "path": "dist/config.js",
       "before": "08a766271736065c0f0dc978766bc93fbcea5f44dfc58020fafb50c2084c5713",
-      "after": "aa4f77c37f5d535345d6513c76a2c9f7ae108ec8575c11d8c0b32c985d8e4ac7",
+      "after": "088c1bc146dbf44d09da1506542b2ff25da9c7d5ba3c4a3e56cf07102e671ba4",
       "edits": [
         {
           "old": "export const CONFIG_DIR_NAME = pkg.piConfig?.configDir || \".pi\";",
-          "new": "export const CONFIG_DIR_NAME = pkg.piConfig?.configDir || \".pi\";\n// Project aliases only. The global agent directory remains pinned by Shepherd.\nexport function getProjectConfigDirs(cwd) {\n    return [...new Set([\".shepherd\", \".pi\", CONFIG_DIR_NAME])].map(name => join(cwd, name));\n}\nexport function getProjectConfigPath(cwd, ...parts) {\n    return getProjectConfigDirs(cwd).map(base => join(base, ...parts)).find(path => existsSync(path))\n        ?? join(cwd, CONFIG_DIR_NAME, ...parts);\n}"
+          "new": "export const CONFIG_DIR_NAME = pkg.piConfig?.configDir || \".pi\";\n// Project aliases only. The global agent directory remains pinned by Shepherd.\nexport function getProjectConfigDirs(cwd) {\n    return [...new Set([\".shepherd\", CONFIG_DIR_NAME])].map(name => join(cwd, name));\n}\nexport function getProjectConfigPath(cwd, ...parts) {\n    return getProjectConfigDirs(cwd).map(base => join(base, ...parts)).find(path => existsSync(path))\n        ?? join(cwd, CONFIG_DIR_NAME, ...parts);\n}"
         }
       ]
     },

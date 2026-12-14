@@ -95,9 +95,9 @@ public final class ProjectSettingsStore: @unchecked Sendable {
                     continuation.resume(with: Result {
                         try load()
                         let root = try root(directory)
-                        // Create .pi/skills without following a link, so the copy lands in the space.
-                        try withParent(root: root, file: ".pi/skills/skill", create: true) { _, _ in }
-                        return root.appendingPathComponent(".pi/skills", isDirectory: true)
+                        // Create .shepherd/skills without following a link, so the copy lands in the space.
+                        try withParent(root: root, file: ".shepherd/skills/skill", create: true) { _, _ in }
+                        return root.appendingPathComponent(".shepherd/skills", isDirectory: true)
                     })
                 }
             }
@@ -483,7 +483,9 @@ public final class ProjectSettingsStore: @unchecked Sendable {
     private func context(root: URL) throws -> ProjectContext {
         let fm = FileManager.default
         var contexts: [ProjectContext.File] = []
-        let globals = globalDirectories() + [home.appendingPathComponent(".pi/agent"), historyURL.deletingLastPathComponent().appendingPathComponent("instructions")]
+        // Shepherd's own homes only: its pi home (injected) and its Instructions folder.
+        // Standalone pi's ~/.pi/agent is never read.
+        let globals = globalDirectories() + [historyURL.deletingLastPathComponent().appendingPathComponent("instructions")]
         for directory in globals {
             if let file = YourPiFiles.contextFile(in: directory), !contexts.contains(where: { $0.path == file.path }) {
                 let display = file.path.hasPrefix(home.path + "/") ? "~" + file.path.dropFirst(home.path.count) : file.path
