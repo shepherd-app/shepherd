@@ -44,8 +44,10 @@ struct StopAllWorkingAppTests {
 
         vm.requestStopAll()
         let asked = try #require(vm.stopAllConfirm)
-        #expect(asked.map(\.agent) == [busy.agent.id, finished.agent.id], "the idle thread is not named")
-        vm.confirmStopAll(asked)
+        #expect(asked.threads.map(\.agent) == [busy.agent.id, finished.agent.id], "the idle thread is not named")
+        #expect(asked.withProjects.map(\.agent) == asked.threads.map(\.agent), "no Project threads are working")
+        #expect(asked.refusedHosts.isEmpty, "this Mac can always be asked")
+        vm.confirmStopAll(asked.threads)
 
         try await eventuallyOnMain("the result") { vm.actionError != nil }
         #expect(vm.actionError?.title == "Stopped 1 thread")

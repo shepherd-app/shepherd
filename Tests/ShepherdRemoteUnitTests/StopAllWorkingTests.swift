@@ -150,6 +150,47 @@ struct StopAllWorkingTests {
         #expect(outcome.message.hasPrefix("thread a: The session changed.\nthread b: It can’t be stopped right now.\nthread c: "))
     }
 
+    /// Project workers and coordinators join only when asked for; ordinary threads are the
+    /// default either way, and an automation's run never joins.
+    @Test func projectsAreIncludedOnlyWhenAsked() {
+        var worker = Self.agent("worker", .working)
+        worker.executionFor = ProjectExecutionKey(ownerID: UUID(), projectID: ProjectID(), operationID: UUID())
+        var coordinator = Self.agent("coordinator", .working)
+        coordinator.coordinatorFor = ProjectID(rawValue: "acme-project")
+        var run = Self.agent("run", .working)
+        run.automationOrigin = AutomationOrigin(automationID: AutomationID(rawValue: "on-push"))
+        let state = ShepherdState(agents: [worker, coordinator, run, Self.agent("plain", .working)])
+        #expect(StopAllWorking.targets(host: Self.host, in: state) == [Self.target("plain")])
+        #expect(StopAllWorking.targets(host: Self.host, in: state, includeProjects: true) == [
+            .init(host: Self.host, agent: AgentID(rawValue: "worker"), name: "thread worker", kind: .projectWorker),
+            .init(host: Self.host, agent: AgentID(rawValue: "coordinator"), name: "thread coordinator", kind: .projectCoordinator),
+            Self.target("plain"),
+        ])
+    }
+
+    @Test func hostsLineNamesEachHostWithItsCount() {
+        let other = UUID()
+        let targets = [Self.target("a"), .init(host: other, agent: AgentID(rawValue: "b"), name: "thread b"), Self.target("c")]
+        #expect(StopAllWorking.hostCounts(targets).map(\.host) == [Self.host, other])
+        #expect(StopAllWorking.hostCounts(targets).map(\.count) == [2, 1])
+        #expect(StopAllWorking.hostsLine(targets) { $0 == Self.host ? "This Mac" : "Studio" } == "This Mac (2) · Studio (1)")
+        #expect(StopAllWorking.hostsLine(targets) { _ in nil } == "Another Mac (2) · Another Mac (1)")
+        #expect(StopAllWorking.hostsLine([], hostName: { _ in "x" }) == nil)
+    }
+
+    /// A host too old to be asked is refused up front and never sent a request.
+    @Test func oldHostsAreRefusedUpFrontAndNeverAsked() async {
+        let old = UUID()
+        let targets = [Self.target("a"), .init(host: old, agent: AgentID(rawValue: "b"), name: "thread b")]
+        let split = StopAllWorking.runnable(targets) { $0 == Self.host }
+        #expect(split.targets == [Self.target("a")])
+        #expect(split.refusedHosts == [old])
+        let host = FakeHost(running: ["a": true])
+        let outcome = await StopAllWorking.run(split.targets) { try host.answer($0, $1) }
+        #expect(outcome.stopped == 1)
+        #expect(host.aborted.map(\.agent) == ["a"])
+    }
+
     @Test func titlesCountAndConfirmNamesTheCount() {
         #expect(StopAllWorking.Outcome().title == "Nothing was working")
         #expect(StopAllWorking.Outcome(failures: [.init(name: "a", message: "m")]).title == "Couldn’t stop 1 thread")

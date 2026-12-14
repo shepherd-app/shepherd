@@ -528,7 +528,7 @@ final class ShepherdViewModel {
     /// thread from the sidebar with nothing to bring it back, so it always confirms.
     var agentDeleteTarget: AgentID?
     /// The threads Stop all working threads waits to stop (sheet in AppDialogs): it names how many, and nothing stops until confirmed.
-    var stopAllConfirm: [StopAllWorking.Target]?
+    var stopAllConfirm: StopAllRequest?
     /// The last `WorkspaceSelection` and its mounted layouts (`resolvedMountedTabs`).
     @ObservationIgnored var mountedTabsCache: (selection: WorkspaceSelection, tabs: [Tab])?
     /// A confirmed deletion runs after its sheet has dismissed (`sheet(item:onDismiss:)`):

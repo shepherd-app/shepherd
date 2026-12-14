@@ -168,6 +168,8 @@ final class RemoteHostStore {
         var supportsDesigns: Bool { designs.available }
 
         var supportsInspection: Bool { client?.supports(.agentInspection) == true }
+        /// The host answers native-thread requests (Stop all stops each thread through its own).
+        var supportsNativeThread: Bool { client?.supports(.nativeThread) == true }
         var supportsThreadMove: Bool { client?.supports(.moveThread) == true }
         var supportsPushMute: Bool { client?.supports(.pushMute) == true }
         /// The host moves its threads to another Mac of its fleet when asked (`fleet.move.view.v1`).
