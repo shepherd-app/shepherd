@@ -135,6 +135,8 @@ public enum ActionAvailability: Sendable {
     case visibleThreadOrNewThread
     /// A terminal panel is showing.
     case terminalPanel
+    /// A list (sidebar, Project tasks) has keyboard focus and no text field, terminal or Browser does.
+    case inList
     /// While an experiment is on; the text names it.
     case experiment(String)
 
@@ -150,6 +152,7 @@ public enum ActionAvailability: Sendable {
         case .newThreadPage: "On the New thread page"
         case .visibleThreadOrNewThread: "In a thread or on the New thread page"
         case .terminalPanel: "While the terminal panel shows"
+        case .inList: "In a list, no text field focused"
         case .experiment(let name): name
         }
     }
@@ -157,7 +160,7 @@ public enum ActionAvailability: Sendable {
 
 /// The help sheet's and Settings ▸ Keyboard's sections, in display order.
 public enum ActionGroup: CaseIterable, Sendable {
-    case agents, navigation, thread, window, terminal, browser, designs, files, capture, dictation
+    case agents, navigation, thread, window, terminal, browser, designs, files, capture, dictation, lists
 
     public var title: String {
         switch self {
@@ -171,6 +174,7 @@ public enum ActionGroup: CaseIterable, Sendable {
         case .files: "Files"
         case .capture: "Screen capture"
         case .dictation: "Dictation"
+        case .lists: "Lists"
         }
     }
 }
@@ -224,7 +228,9 @@ public struct ActionDefinition: Identifiable, Sendable {
     }
 
     public func display(for platform: ActionPlatforms) -> String? {
-        chord(for: platform)?.display ?? fixedDisplay
+        // A fixed spelling ("j ↓", "⌫") wins over the single chord it stands with, so the help
+        // sheet reads as the boards spell plain keys.
+        fixedDisplay ?? chord(for: platform)?.display
     }
 }
 
@@ -349,6 +355,28 @@ public enum ActionRegistry {
         .init(id: "dictate", title: "Hold to Talk", group: .dictation, platforms: [.macOS],
               availability: .composer, scope: .composer,
               mac: ChordSpec(key: "rightCommand", command: true)),
+        // Lists: plain keys (no modifiers), answered only while a list has focus and no text
+        // field, terminal or Browser does (`ListNavigation` on the Mac). Fixed on every platform.
+        .init(id: "listNext", title: "Next in List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("j", []), fixedDisplay: "j ↓"),
+        .init(id: "listPrevious", title: "Previous in List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("k", []), fixedDisplay: "k ↑"),
+        .init(id: "listOpen", title: "Open in List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("return", []), fixedDisplay: "↩"),
+        .init(id: "listFilter", title: "Search from List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("/", []), fixedDisplay: "/"),
+        .init(id: "listArchive", title: "Archive Thread", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("x", []), fixedDisplay: "x"),
+        .init(id: "listArchiveConfirm", title: "Archive Thread with Confirmation", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("delete", []), fixedDisplay: "⌫"),
+        .init(id: "listRename", title: "Rename in List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("r", []), fixedDisplay: "r"),
+        .init(id: "listPin", title: "Pin in List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("p", []), fixedDisplay: "p"),
+        .init(id: "listContextMenu", title: "Row Menu in List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c(".", []), fixedDisplay: "."),
+        .init(id: "listReturn", title: "Return Focus to List", group: .lists, platforms: [.macOS],
+              availability: .inList, mac: c("escape", []), fixedDisplay: "Esc", inSettings: false),
     ]
 
     public static func definition(id: String) -> ActionDefinition? {

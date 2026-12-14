@@ -214,6 +214,7 @@ private struct ProjectTaskListRow: View {
             ?? vm.workerStarted(row.workerAgentID, home: home, polled: polled).map(LogicalProjectPane.age)
         SHLeadThreadRow(title: row.title, lead: row.lead, detail: detail, tone: row.tone, age: age) {
             vm.logicalProjectPaneTask = row.id
+            vm.focusProjectList()
         }
         .equatable()
     }

@@ -632,6 +632,17 @@ final class ShepherdViewModel {
     /// The Keyboard Shortcuts help sheet (Help menu and ⇧⌘/): every command in the registry,
     /// generated from it (`KeyboardShortcutsHelp`).
     var showKeyboardShortcutsHelp = false
+    /// Single-key list navigation (Lists in the registry): whether the sidebar list has keyboard
+    /// focus, and the row the plain keys draw and act on. Engaged by a row click or Esc from the
+    /// thread; Return (open) and Esc again hand the keys back (`ShepherdViewModel+ListNavigation`).
+    var listFocused = false
+    var listCursorRow: SidebarRowID?
+    /// The same, for a Project pane's task list.
+    var projectListFocused = false
+    /// The sidebar row `.` asked for its menu (sheet in AppDialogs).
+    var listRowMenuRow: SidebarRowID?
+    /// Scrolls the sidebar list to the cursor row (SidebarListsView).
+    var listRevealRequest = 0
     /// The scope the palette opens in: All (⌘K and the sidebar's search), or Go to (⌘P).
     var commandPaletteScope: PaletteItem.Scope = .all
     /// An image open full size (ThreadImageOpen); nil when none is.
@@ -1136,6 +1147,9 @@ final class ShepherdViewModel {
             text.interpretKeyEvents([event])
             return true
         }
+        // Plain list keys (j/k, /, x, …) while a list holds focus: gated so typing, a terminal
+        // and a Browser page keep every key (ListNavigation).
+        if handleListKeyDown(event) { return true }
         switch action {
         case .agentDigit(let digit):
             // Mirrors the Agent menu's digit rows: live only for an existing row.
