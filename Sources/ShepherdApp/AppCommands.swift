@@ -165,6 +165,7 @@ struct WorkspaceCommands: Commands {
         PaneCommands(launch: launch, keys: keys, bindings: keys.overrides)
         SpaceCommands(launch: launch, keys: keys, bindings: keys.overrides)
         AgentCommands(launch: launch, keys: keys, bindings: keys.overrides)
+        HelpCommands(launch: launch)
     }
 }
 
@@ -207,17 +208,17 @@ struct FileCreationMenuItems: View {
 
     var body: some View {
         Group {
-            Button("New Thread") { later { vm?.openNewThread() } }
+            Button(ShortcutAction.newAgent.title) { later { vm?.openNewThread() } }
                 .keyboardShortcut(keys.shortcut(.newAgent))
-            Button("New Space…") { later { vm?.addSpaceFromPanel() } }
+            Button(ShortcutAction.newSpace.title) { later { vm?.addSpaceFromPanel() } }
                 .keyboardShortcut(keys.shortcut(.newSpace))
             if vm?.projectsEnabled == true {
-                Button("New Project…") { later { vm?.showNewProject() } }
+                Button(ShortcutAction.newProject.title) { later { vm?.showNewProject() } }
                     .keyboardShortcut(keys.shortcut(.newProject))
             }
             if vm?.designToolEnabled == true {
                 Divider()
-                Button("Import Claude Design Project…") { later { vm?.chooseDesignProject() } }
+                Button(ShortcutAction.importDesign.title) { later { vm?.chooseDesignProject() } }
                     .keyboardShortcut(keys.shortcut(.importDesign))
             }
         }
@@ -278,6 +279,20 @@ struct EditCommands: Commands {
     }
 }
 
+/// Help ▸ Keyboard Shortcuts (⇧⌘/): the registry's commands, generated (`KeyboardShortcutsHelp`).
+struct HelpCommands: Commands {
+    let launch: ShepherdLaunch<ShepherdViewModel>
+    private var vm: ShepherdViewModel? { launch.model }
+
+    var body: some Commands {
+        CommandGroup(after: .help) {
+            Button("Keyboard Shortcuts") { later { vm?.showKeyboardShortcutsHelp = true } }
+                .keyboardShortcut("/", modifiers: [.command, .shift])
+                .disabled(vm == nil)
+        }
+    }
+}
+
 /// View ▸ Command Palette, sidebar, right pane, Appearance (and the Debug component gallery).
 struct ViewCommands: Commands {
     let launch: ShepherdLaunch<ShepherdViewModel>
@@ -290,9 +305,9 @@ struct ViewCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .toolbar) {
             Group {
-                Button("Command Palette") { later { vm?.toggleCommandPalette() } }
+                Button(ShortcutAction.commandPalette.title) { later { vm?.toggleCommandPalette() } }
                     .keyboardShortcut(keys.shortcut(.commandPalette))
-                Button("Go to…") { later { vm?.toggleQuickOpen() } }
+                Button(ShortcutAction.quickOpen.title) { later { vm?.toggleQuickOpen() } }
                     .keyboardShortcut(keys.shortcut(.quickOpen))
                 Button(ShortcutAction.focusComposer.title) { later { vm?.focusComposer() } }
                     .keyboardShortcut(keys.shortcut(.focusComposer))
@@ -344,17 +359,17 @@ struct PaneCommands: Commands {
     var body: some Commands {
         CommandMenu("Terminal") {
             Group {
-                Button("New Terminal") { later { vm?.newTerminalTab() } }
+                Button(ShortcutAction.newTerminal.title) { later { vm?.newTerminalTab() } }
                     .keyboardShortcut(keys.shortcut(.newTerminal))
                 Divider()
-                Button("Show or Hide Terminal") { later { vm?.toggleTerminalPanel() } }
+                Button(ShortcutAction.toggleTerminal.title) { later { vm?.toggleTerminalPanel() } }
                     .keyboardShortcut(keys.shortcut(.toggleTerminal))
-                Button("Maximize or Restore Terminal") { later { vm?.toggleTerminalMaximized() } }
+                Button(ShortcutAction.maximizeTerminal.title) { later { vm?.toggleTerminalMaximized() } }
                     .keyboardShortcut(keys.shortcut(.maximizeTerminal))
                 Divider()
-                Button("Next Terminal") { later { vm?.selectAdjacentTerminal(1) } }
+                Button(ShortcutAction.nextTerminal.title) { later { vm?.selectAdjacentTerminal(1) } }
                     .keyboardShortcut(keys.shortcut(.nextTerminal))
-                Button("Previous Terminal") { later { vm?.selectAdjacentTerminal(-1) } }
+                Button(ShortcutAction.previousTerminal.title) { later { vm?.selectAdjacentTerminal(-1) } }
                     .keyboardShortcut(keys.shortcut(.previousTerminal))
             }
             .disabled(vm == nil)
@@ -414,24 +429,25 @@ struct AgentCommands: Commands {
                     .keyboardShortcut(keys.shortcut(.stopAgent))
                     .disabled(!menu.hasVisibleThread)
                 Button(menu.stopAllTitle) { later { vm?.requestStopAll() } }
+                    .keyboardShortcut(keys.shortcut(.stopAllWorking))
                     .disabled(!menu.canStopAll)
-                Button("Choose Model…") { later { vm?.chooseModel() } }
+                Button(ShortcutAction.modelPicker.title) { later { vm?.chooseModel() } }
                     .keyboardShortcut(keys.shortcut(.modelPicker))
                     .disabled(!menu.hasVisibleThread && !menu.showsNewThread)
-                Button("Inspect Subagent") { later { vm?.sendThreadCommand(.inspectSubagent) } }
+                Button(ShortcutAction.inspectSubagent.title) { later { vm?.sendThreadCommand(.inspectSubagent) } }
                     .keyboardShortcut(keys.shortcut(.inspectSubagent))
                     .disabled(!menu.hasVisibleThread)
-                Button("Previous Turn") { later { vm?.sendThreadCommand(.previousTurn) } }
+                Button(ShortcutAction.previousTurn.title) { later { vm?.sendThreadCommand(.previousTurn) } }
                     .keyboardShortcut(keys.shortcut(.previousTurn))
                     .disabled(!menu.hasVisibleThread)
-                Button("Next Turn") { later { vm?.sendThreadCommand(.nextTurn) } }
+                Button(ShortcutAction.nextTurn.title) { later { vm?.sendThreadCommand(.nextTurn) } }
                     .keyboardShortcut(keys.shortcut(.nextTurn))
                     .disabled(!menu.hasVisibleThread)
                 Divider()
-                Button("Next Agent") { later { vm?.selectAdjacentAgent(1) } }
+                Button(ShortcutAction.nextAgent.title) { later { vm?.selectAdjacentAgent(1) } }
                     .keyboardShortcut(keys.shortcut(.nextAgent))
                     .disabled(!menu.hasMachineAgents)
-                Button("Previous Agent") { later { vm?.selectAdjacentAgent(-1) } }
+                Button(ShortcutAction.previousAgent.title) { later { vm?.selectAdjacentAgent(-1) } }
                     .keyboardShortcut(keys.shortcut(.previousAgent))
                     .disabled(!menu.hasMachineAgents)
                 Divider()

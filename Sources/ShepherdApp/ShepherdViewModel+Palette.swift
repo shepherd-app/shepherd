@@ -28,7 +28,8 @@ extension ShepherdViewModel {
         let working = workingThreads.count
         if working > 0 {
             items.append(PaletteItem(id: "action.stopAll", kind: .action("stopAll"), section: .commands,
-                                     title: "Stop all working threads…", subtitle: "\(working) working", icon: "stop.circle"))
+                                     title: "Stop all working threads…", subtitle: "\(working) working",
+                                     shortcut: keys.display(.stopAllWorking), icon: "stop.circle"))
         }
         // The New thread page's project: what the sidebar's space rows offered.
         if shownDestination == .newThread, let place = newThread.place, place.host == nil,

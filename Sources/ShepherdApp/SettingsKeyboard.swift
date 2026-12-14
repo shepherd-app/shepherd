@@ -1,6 +1,7 @@
 import SwiftUI
 import ShepherdUI
 import AppKit
+import ShepherdRemote
 import ShepherdSpeech
 
 // MARK: Keyboard
@@ -16,22 +17,20 @@ struct KeyboardSettings: View {
     @State private var errorText: String?
     @State private var errorAction: ShortcutAction?
 
-    private static let groups: [(title: String, actions: [ShortcutAction])] = [
-        ("Agents", [.newAgent, .chooseSpace, .newSpace, .newProject, .renameAgent, .nextAgent, .previousAgent, .nextNeedingYou, .previousNeedingYou, .reviewNext, .deleteAgent, .commandPalette, .quitAndStopAgents]),
-        ("Navigation", [.quickOpen, .focusComposer, .findInThread]),
-        ("Thread", [.stopAgent, .modelPicker, .cycleThinkingLevel, .previousTurn, .nextTurn, .inspectSubagent]),
-        ("Window", [.toggleSidebar, .toggleRightPane]),
-        ("Terminal", [.newTerminal, .closeTerminal, .nextTerminal, .previousTerminal,
-                      .toggleTerminal, .maximizeTerminal]),
-        ("Browser", [.focusAddressBar, .selectElement, .browserNewTab]),
-        ("Designs", [.importDesign, .designJump, .implementInThread, .copyDesignReference, .designJumpBack]),
-        // Answered in every app while Settings ▸ Experiments ▸ Screen capture is on.
-        ("Screen capture", [.screenCapture]),
-    ]
+    /// Every rebindable command, grouped as the registry groups it (`ActionRegistry`): this page
+    /// lists exactly the registry's Mac actions that opt in, in registry order. Save (⌘S) and the
+    /// alternate send keep their own rows elsewhere.
+    static let registryGroups: [(group: ActionGroup, title: String, actions: [ShortcutAction])] =
+        ActionGroup.allCases.compactMap { group in
+            let actions = ActionRegistry.definitions(in: group)
+                .filter { $0.inSettings && $0.platforms.contains(.macOS) }
+                .compactMap { ShortcutAction(rawValue: $0.id) }
+            return actions.isEmpty ? nil : (group, group.title, actions)
+        }
 
     /// Dictation's hold-to-talk key, while its experiment is on (Settings ▸ Experiments ▸ Dictation).
-    private var groups: [(title: String, actions: [ShortcutAction])] {
-        Self.groups + (DictationPreferences.shared.settings.enabled ? [("Dictation", [.dictate])] : [])
+    private var groups: [(group: ActionGroup, title: String, actions: [ShortcutAction])] {
+        Self.registryGroups.filter { $0.group != .dictation || DictationPreferences.shared.settings.enabled }
     }
 
     var body: some View {

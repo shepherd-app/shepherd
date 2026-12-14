@@ -2,6 +2,7 @@ import Foundation
 import AppKit
 import SwiftUI
 import ShepherdUI
+import ShepherdRemote
 import ShepherdSpeech
 
 /// The app shortcuts a user may rebind (`newAgent` keeps its stored name; it opens the New thread
@@ -66,76 +67,34 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     case dictate
     /// Edit ▸ Find…: the find bar over the thread on screen. A focused terminal or Browser page keeps the chord.
     case findInThread
+    /// Agent ▸ Stop All Working Threads… (⌥⌘.): every thread whose turn is working, on this Mac
+    /// and each connected host, stops through its own Stop (`StopAllWorking`). The per-thread
+    /// ⌘. Stop stays as it is.
+    case stopAllWorking
 
     var id: String { rawValue }
 
+    /// The title from the action registry, where every command is defined once. This case's
+    /// stored name is the registry id, so a saved chord keeps its meaning when the words move.
     var title: String {
-        switch self {
-        case .newAgent: return "New Thread"
-        case .newSpace: return "New Space…"
-        case .renameAgent: return "Rename Agent…"
-        case .commandPalette: return "Command Palette"
-        case .nextAgent: return "Next Agent"
-        case .previousAgent: return "Previous Agent"
-        case .nextNeedingYou: return "Next Needing You"
-        case .previousNeedingYou: return "Previous Needing You"
-        case .reviewNext: return "Review Next"
-        case .newTerminal: return "New Terminal"
-        case .closeTerminal: return "Close Terminal"
-        case .deleteAgent: return "Delete Agent"
-        case .nextTerminal: return "Next Terminal"
-        case .previousTerminal: return "Previous Terminal"
-        case .toggleSidebar: return "Show or Hide Sidebar"
-        case .toggleRightPane: return "Show or Hide Side Pane"
-        case .modelPicker: return "Choose Model…"
-        case .stopAgent: return "Stop Agent"
-        case .previousTurn: return "Previous Turn"
-        case .nextTurn: return "Next Turn"
-        case .inspectSubagent: return "Inspect Subagent"
-        case .toggleTerminal: return "Show or Hide Terminal"
-        case .maximizeTerminal: return "Maximize or Restore Terminal"
-        case .importDesign: return "Import Claude Design Project…"
-        case .newProject: return "New Project…"
-        case .alternateSend: return "Send and Steer Now"
-        case .cycleThinkingLevel: return "Cycle Thinking Level"
-        case .implementInThread: return "Implement in a Thread…"
-        case .copyDesignReference: return "Copy Design Reference"
-        case .designJumpBack: return "Back After a Jump"
-        case .designJump: return "Jump to a Board…"
-        case .quickOpen: return "Go to…"
-        case .focusAddressBar: return "Focus Address Bar"
-        case .selectElement: return "Select an Element"
-        case .browserNewTab: return "New Browser Tab"
-        case .saveProjectFile: return "Save Space File"
-        case .quitAndStopAgents: return "Quit and Stop Agents"
-        case .chooseSpace: return "Choose Space…"
-        case .screenCapture: return "Start or Finish Screen Capture"
-        case .dictate: return "Hold to Talk"
-        case .focusComposer: return "Focus Composer"
-        case .findInThread: return "Find in Thread"
+        guard let definition = ActionRegistry.definition(id: rawValue) else {
+            fatalError("ShortcutAction \(rawValue) has no registry definition")
         }
+        return definition.title
     }
 
     /// The title in sentence case, for Settings rows ("Show or hide sidebar").
     var sentenceTitle: String { title.prefix(1) + title.dropFirst().lowercased() }
 
-    /// Where a chord is answered: everywhere in the app, only in the composer (and a focused
-    /// queued message), only on a design's canvas, only while a thread's Browser shows, in
-    /// every app (the system hands it to Shepherd before any window sees it), or anywhere in the
-    /// window but a focused terminal or Browser page, which keep it (⌘F, their own find).
-    enum Scope: Hashable {
-        case app, composer, canvas, browser, global, thread
-    }
+    /// Where a chord is answered (the registry's `ActionScope` cases): everywhere in the app,
+    /// only in the composer (and a focused queued message), only on a design's canvas, only
+    /// while a thread's Browser shows, in every app (the system hands it to Shepherd before any
+    /// window sees it), or anywhere in the window but a focused terminal or Browser page, which
+    /// keep it (⌘F, their own find).
+    typealias Scope = ActionScope
 
     var scope: Scope {
-        switch self {
-        case .alternateSend, .cycleThinkingLevel, .dictate: .composer
-        case .implementInThread, .copyDesignReference, .designJumpBack: .canvas
-        case .focusAddressBar, .selectElement, .browserNewTab: .browser
-        case .screenCapture: .global
-        case .findInThread: .thread
-        default: .app
-        }
+        ActionRegistry.definition(id: rawValue)?.scope ?? .app
     }
 
     /// Only the composer (and a focused queued message) answers it, never a terminal: a custom
@@ -146,72 +105,20 @@ enum ShortcutAction: String, CaseIterable, Codable, Identifiable {
     /// action meets every other; the canvas meets no other scope. The Browser sits beside a
     /// thread's composer, so those two meet.
     func sharesScope(with other: ShortcutAction) -> Bool {
-        if scope == .global || other.scope == .global || scope == .thread || other.scope == .thread { return true }
-        if scope == .app || other.scope == .app || scope == other.scope { return true }
-        return Set([scope, other.scope]) == [.composer, .browser]
+        scope.sharesScope(with: other.scope)
     }
 
     /// A focused terminal must let it through: the app's own chords, and the Browser's, which
     /// sit beside a thread's terminal panel. Never Find in Thread's: a terminal finds in its own scrollback.
     var reachesPastTerminals: Bool { scope == .app || scope == .browser }
 
+    /// The default chord from the registry. Both ⌘ keys (Screen capture) and a held modifier
+    /// alone (Dictation) ride along as their stored key tokens, so they round-trip like any chord.
     var defaultChord: KeyChord {
-        switch self {
-        case .newAgent: return KeyChord(key: "n", command: true)
-        case .newSpace: return KeyChord(key: "n", command: true, shift: true)
-        case .renameAgent: return KeyChord(key: "r", command: true)
-        case .commandPalette: return KeyChord(key: "k", command: true)
-        case .nextAgent: return KeyChord(key: "down", command: true)
-        case .previousAgent: return KeyChord(key: "up", command: true)
-        case .nextNeedingYou: return KeyChord(key: "down", command: true, shift: true)
-        case .previousNeedingYou: return KeyChord(key: "up", command: true, shift: true)
-        case .reviewNext: return KeyChord(key: "r", command: true, shift: true, option: true)
-        case .newTerminal: return KeyChord(key: "d", command: true)
-        case .closeTerminal: return KeyChord(key: "w", command: true)
-        case .deleteAgent: return KeyChord(key: "w", command: true, shift: true)
-        // The macOS chords for the next and previous tab, which the Keyboard board draws too.
-        case .nextTerminal: return KeyChord(key: "]", command: true, shift: true)
-        case .previousTerminal: return KeyChord(key: "[", command: true, shift: true)
-        case .toggleSidebar: return KeyChord(key: "s", command: true, shift: true)
-        case .toggleRightPane: return KeyChord(key: "b", command: true, shift: true)
-        // The spec's ⌘M is the system Minimize chord (reserved), so the picker takes ⇧⌘M.
-        case .modelPicker: return KeyChord(key: "m", command: true, shift: true)
-        case .stopAgent: return KeyChord(key: ".", command: true)
-        case .previousTurn: return KeyChord(key: "up", command: true, option: true)
-        case .nextTurn: return KeyChord(key: "down", command: true, option: true)
-        case .inspectSubagent: return KeyChord(key: "i", command: true)
-        // The boards' ⌃` has no ⌘, which every chord here needs; ⌘J is the panel toggle editors use.
-        case .toggleTerminal: return KeyChord(key: "j", command: true)
-        case .maximizeTerminal: return KeyChord(key: "return", command: true, shift: true)
-        case .importDesign: return KeyChord(key: "i", command: true, shift: true)
-        // Beside ⌘N (New Thread) and ⇧⌘N (New Space…).
-        case .newProject: return KeyChord(key: "n", command: true, option: true)
-        case .alternateSend: return KeyChord(key: "return", command: true)
-        case .cycleThinkingLevel: return KeyChord(key: "tab", shift: true)
-        // The boards' ⌘↩ and ⇧⌘C (RefImplementMenu), on the canvas only.
-        case .implementInThread: return KeyChord(key: "return", command: true)
-        case .copyDesignReference: return KeyChord(key: "c", command: true, shift: true)
-        // JumpLanded's toast: ⌘[, the system's Back.
-        case .designJumpBack: return KeyChord(key: "[", command: true)
-        // ⌘P is Go to, as quick open is in editors, so the board jump takes ⇧⌘P; the toolbar's field reads the store.
-        case .designJump: return KeyChord(key: "p", command: true, shift: true)
-        case .quickOpen: return KeyChord(key: "p", command: true)
-        // PaneStates › Keyboard: ⌘L the address bar, ⇧⌘C select an element.
-        case .focusAddressBar: return KeyChord(key: "l", command: true)
-        case .selectElement: return KeyChord(key: "c", command: true, shift: true)
-        // BrowserTabs boards: the New tab button's ⌘T.
-        case .browserNewTab: return KeyChord(key: "t", command: true)
-        case .saveProjectFile: return KeyChord(key: "s", command: true)
-        case .quitAndStopAgents: return KeyChord(key: "q", command: true, option: true)
-        // ⇧⌘P is Jump to a Board…, so the place menu takes ⌥⌘P.
-        case .chooseSpace: return KeyChord(key: "p", command: true, option: true)
-        // The user's choice over the boards' ⌥⇧C: both ⌘ keys together.
-        case .screenCapture: return .bothCommand
-        case .dictate: return KeyChord(holdKey: .rightCommand)
-        // VS Code's "focus this surface" shape; free in macOS and Ghostty.
-        case .focusComposer: return KeyChord(key: "/", command: true)
-        case .findInThread: return KeyChord(key: "f", command: true)
+        guard let spec = ActionRegistry.definition(id: rawValue)?.mac else {
+            fatalError("ShortcutAction \(rawValue) has no registry chord")
         }
+        return KeyChord(spec)
     }
 }
 
@@ -276,6 +183,11 @@ struct KeyChord: Codable, Hashable {
         self.shift = shift
         self.option = option
         self.control = control
+    }
+
+    /// A registry chord (`ActionRegistry`), field for field.
+    init(_ spec: ChordSpec) {
+        self.init(key: spec.key, command: spec.command, shift: spec.shift, option: spec.option, control: spec.control)
     }
 
     /// Both ⌘ keys pressed together: a gesture, not a key, so it has no menu key equivalent and
