@@ -200,6 +200,9 @@ struct AppDialogs: ViewModifier {
             .sheet(item: $vm.actionErrorItem) { item in
                 ActionErrorDialog(error: item.value) { vm.actionError = nil }
             }
+            .sheet(isPresented: $vm.showKeyboardShortcutsHelp) {
+                KeyboardShortcutsHelp(vm: vm)
+            }
     }
 
     @ViewBuilder

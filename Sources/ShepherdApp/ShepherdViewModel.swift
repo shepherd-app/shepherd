@@ -629,6 +629,9 @@ final class ShepherdViewModel {
     var showComponentGallery = false
     /// ⌘K command palette visibility.
     var showCommandPalette = false
+    /// The Keyboard Shortcuts help sheet (Help menu and ⇧⌘/): every command in the registry,
+    /// generated from it (`KeyboardShortcutsHelp`).
+    var showKeyboardShortcutsHelp = false
     /// The scope the palette opens in: All (⌘K and the sidebar's search), or Go to (⌘P).
     var commandPaletteScope: PaletteItem.Scope = .all
     /// An image open full size (ThreadImageOpen); nil when none is.

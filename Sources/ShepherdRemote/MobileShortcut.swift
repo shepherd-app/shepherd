@@ -6,33 +6,42 @@ public enum MobileShortcut: CaseIterable, Sendable {
     case toggleSidebar, toggleSidePane, chooseModel, chooseSpace, toggleTerminal
     case saveFile, alternateSend, find
 
-    public var shortcut: KeyboardShortcut {
+    /// The registry command this shortcut presses (`ActionRegistry`); the Mac's store keeps the
+    /// same ids, so one definition serves both platforms.
+    public var actionID: String {
         switch self {
-        case .search: KeyboardShortcut("k")
-        // The palette in its Go to scope, as the Mac's ⌘P. The app prints nothing, so no Print takes it.
-        case .goTo: KeyboardShortcut("p")
-        case .newThread: KeyboardShortcut("n")
-        case .newWindow: KeyboardShortcut("n", modifiers: [.command, .option])
-        // iPadOS uses ⌘. to cancel and ⌘↑/↓ to move the insertion point.
-        case .stop: KeyboardShortcut("x", modifiers: [.command, .shift])
-        case .rename: KeyboardShortcut("r")
-        case .previousThread: KeyboardShortcut(.upArrow, modifiers: [.command, .control])
-        case .nextThread: KeyboardShortcut(.downArrow, modifiers: [.command, .control])
-        // The Mac's ⇧⌘↑/↓, with ⌃ as the thread walk has it: iPadOS's ⇧⌘↑/↓ select to the start or end of a field.
-        case .previousNeedingYou: KeyboardShortcut(.upArrow, modifiers: [.command, .control, .shift])
-        case .nextNeedingYou: KeyboardShortcut(.downArrow, modifiers: [.command, .control, .shift])
-        case .focusComposer: KeyboardShortcut("/")
-        case .toggleSidebar: KeyboardShortcut("s", modifiers: [.command, .shift])
-        case .toggleSidePane: KeyboardShortcut("b", modifiers: [.command, .shift])
-        case .chooseModel: KeyboardShortcut("m", modifiers: [.command, .shift])
-        // New thread's repo, as the Mac's Choose Space… (⇧⌘P is the Mac's Jump to a Board…).
-        case .chooseSpace: KeyboardShortcut("p", modifiers: [.command, .option])
-        case .toggleTerminal: KeyboardShortcut("j")
-        case .saveFile: KeyboardShortcut("s")
-        case .alternateSend: KeyboardShortcut(.return)
-        // The thread's find bar, over the system's Find (as the Mac's Edit ▸ Find…).
-        case .find: KeyboardShortcut("f")
+        case .search: "commandPalette"
+        case .goTo: "quickOpen"
+        case .newThread: "newAgent"
+        case .newWindow: "newWindow"
+        case .stop: "stopAgent"
+        case .rename: "renameAgent"
+        case .previousThread: "previousAgent"
+        case .nextThread: "nextAgent"
+        case .previousNeedingYou: "previousNeedingYou"
+        case .nextNeedingYou: "nextNeedingYou"
+        case .focusComposer: "focusComposer"
+        case .toggleSidebar: "toggleSidebar"
+        case .toggleSidePane: "toggleRightPane"
+        case .chooseModel: "modelPicker"
+        case .chooseSpace: "chooseSpace"
+        case .toggleTerminal: "toggleTerminal"
+        case .saveFile: "saveProjectFile"
+        case .alternateSend: "alternateSend"
+        case .find: "findInThread"
         }
+    }
+
+    public var definition: ActionDefinition? { ActionRegistry.definition(id: actionID) }
+
+    /// The registry's iOS chord for this command. iPadOS uses ⌘. to cancel and ⌘↑/↓ to move the
+    /// insertion point, so Stop is ⇧⌘X and the thread walks take ⌃; the palette in its Go to
+    /// scope is ⌘P, as the app prints nothing for Print to take it.
+    public var shortcut: KeyboardShortcut {
+        guard let spec = definition?.ios else {
+            fatalError("MobileShortcut \(actionID) has no registry chord")
+        }
+        return spec.shortcut
     }
 
     /// A letter shortcut as the Mac shows it ("⌘N", "⇧⌘S"): the sidebar's New thread row names its chord this way.

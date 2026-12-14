@@ -620,8 +620,8 @@ extension TerminalConfiguration {
         "shift+cmd+down", "shift+cmd+up", "alt+shift+cmd+r",
         // ⌘/ Focus Composer.
         "cmd+slash",
-        // ⇧⌘S sidebar · ⇧⌘B side pane · ⇧⌘M model picker · ⌘. stop · ⌘I inspect.
-        "shift+cmd+s", "shift+cmd+b", "shift+cmd+m", "cmd+period", "cmd+i",
+        // ⇧⌘S sidebar · ⇧⌘B side pane · ⇧⌘M model picker · ⌘. stop · ⌥⌘. stop all · ⌘I inspect.
+        "shift+cmd+s", "shift+cmd+b", "shift+cmd+m", "cmd+period", "alt+cmd+period", "cmd+i",
         // ⇧⌘I Import Claude Design Project….
         "shift+cmd+i",
         // ⌃1–5: the side pane's Changes, Browser, Pull request, Subagents and Files tabs.
