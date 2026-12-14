@@ -9,32 +9,94 @@ import ShepherdProtocol
 public enum StopAllWorking {
     /// One working thread: where it runs and what to call it.
     public struct Target: Equatable, Hashable, Sendable {
+        /// What the thread is to its person: an ordinary thread, or a Project's worker or
+        /// coordinator (included only when Stop all is asked to include them).
+        public enum Kind: Sendable {
+            case thread, projectWorker, projectCoordinator
+
+            /// As a dialog row names it; nil for an ordinary thread.
+            public var suffix: String? {
+                switch self {
+                case .thread: nil
+                case .projectWorker: "Project worker"
+                case .projectCoordinator: "Project coordinator"
+                }
+            }
+        }
+
         public var host: UUID
         public var agent: AgentID
         public var name: String
+        public var kind: Kind = .thread
 
-        public init(host: UUID, agent: AgentID, name: String) {
+        public init(host: UUID, agent: AgentID, name: String, kind: Kind = .thread) {
             self.host = host
             self.agent = agent
             self.name = name
+            self.kind = kind
         }
     }
 
     /// The threads on `state` that Stop all stops: the sidebar's own threads whose turn is working. A
     /// thread waiting on you, idle or done is left alone, and so is what runs under something else: a
-    /// design's agent, a Project's coordinator or worker (Pause is the Project's stop), an
-    /// automation's own thread or a run a trigger made (their Stop is on Automations) and a thread in
-    /// a space Fleet hides from the iPhone and iPad client.
-    public static func targets(host: UUID, in state: ShepherdState) -> [Target] {
+    /// design's agent, an automation's own thread or a run a trigger made (their Stop is on
+    /// Automations) and a thread in a space Fleet hides from the iPhone and iPad client. A Project's
+    /// workers and coordinators join only when `includeProjects` is asked for (their Pause remains
+    /// the Project's stop); automations and design agents are never included either way.
+    public static func targets(host: UUID, in state: ShepherdState, includeProjects: Bool = false) -> [Target] {
         let workers = state.projectWorkerIDs
         let automationThreads = Set(state.automations.compactMap(\.agentID))
         let hiddenSpaces = Set(state.spaces.filter { !$0.showsThreads }.map(\.id))
         return state.agents.compactMap { agent in
-            guard agent.status == .working, state.isSidebarThread(agent, workers: workers),
+            guard agent.status == .working,
                   !automationThreads.contains(agent.id), agent.automationOrigin == nil,
                   !hiddenSpaces.contains(agent.spaceID) else { return nil }
-            return Target(host: host, agent: agent.id, name: agent.name)
+            let kind: Target.Kind
+            if workers.contains(agent.id) {
+                guard includeProjects else { return nil }
+                kind = .projectWorker
+            } else if state.isProjectCoordinator(agent) {
+                guard includeProjects else { return nil }
+                kind = .projectCoordinator
+            } else if state.isSidebarThread(agent, workers: workers) {
+                kind = .thread
+            } else {
+                return nil
+            }
+            return Target(host: host, agent: agent.id, name: agent.name, kind: kind)
         }
+    }
+
+    /// How many targets sit on each host, in first-appearance order: the confirm's hosts line.
+    public static func hostCounts(_ targets: [Target]) -> [(host: UUID, count: Int)] {
+        var order: [UUID] = []
+        var counts: [UUID: Int] = [:]
+        for target in targets {
+            if counts[target.host] == nil { order.append(target.host) }
+            counts[target.host, default: 0] += 1
+        }
+        return order.map { ($0, counts[$0] ?? 0) }
+    }
+
+    /// The hosts the targets run on, with counts: "This Mac (2) · Studio (1)", or nil when
+    /// nothing will stop. `hostName` names a host (nil falls back to "Another Mac").
+    public static func hostsLine(_ targets: [Target], hostName: (UUID) -> String?) -> String? {
+        let counts = hostCounts(targets)
+        guard !counts.isEmpty else { return nil }
+        return counts.map { "\(hostName($0.host) ?? "Another Mac") (\($0.count))" }.joined(separator: " · ")
+    }
+
+    /// Splits targets by whether their host can be asked at all: a host that predates native
+    /// threads is refused up front — named in the confirm, never sent requests it cannot
+    /// answer — instead of failing one thread at a time (or hanging).
+    public static func runnable(_ targets: [Target], supports: (UUID) -> Bool) -> (targets: [Target], refusedHosts: [UUID]) {
+        var refused: [UUID] = []
+        let kept = targets.filter { target in
+            if supports(target.host) { return true }
+            if !refused.contains(target.host) { refused.append(target.host) }
+            return false
+        }
+        return (kept, refused)
     }
 
     // MARK: Words

@@ -83,6 +83,11 @@ extension ShepherdViewModel {
         listRevealRequest += 1
     }
 
+    /// The sidebar row with this id, for the `.` row-menu sheet (AppDialogs).
+    func sidebarListRow(_ id: SidebarRowID) -> SidebarListRow? {
+        sidebarLists.all.first { $0.id == id }
+    }
+
     /// A Project pane task row was clicked: the pane's list holds focus now.
     func focusProjectList() {
         projectListFocused = true
