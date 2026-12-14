@@ -429,7 +429,7 @@
   - `projects.resources.v1`: adds `resources` (a space's skills, prompt templates, subagents and
     extensions with the host's global ones, by name and description), `delete` (one space
     resource file, only while it holds the text the client read) and `installSkills` (copies
-    skills from a repository into the space's `.pi/skills` on the host). `save` also takes those
+    skills from a repository into the space's `.shepherd/skills` on the host). `save` also takes those
     resource paths. Both clients refuse these before sending to a host without the capability.
   - `projects.inheritance.resources.v1`: a child space also inherits its parent's slash commands
     (through `shepherd-mcp-parent.ts`) and extensions (`-e` at launch), and `inheritance` records

@@ -164,7 +164,8 @@ extension's output, a formatter), not strings copied from a design.
 
 **Process-wide state is set once, never by a test.** No `setenv`, `unsetenv`, `signal`, `chdir`
 or `umask`. `Tests/ShepherdTestIsolation` (linked through `ShepherdTestKit`) points the support
-directory, Shepherd's pi home, "your pi", `ZDOTDIR` and git's global config at a scratch root
+directory, Shepherd's pi home, a decoy standalone pi home (`SHEPHERD_YOUR_PI`, which Shepherd
+never reads), `ZDOTDIR` and git's global config at a scratch root
 before any test runs, puts stand-ins for `gh` and `pi` that refuse to run first on `PATH`, and sets
 `SHEPHERD_PI_ENGINE` to a stub that refuses until a test installs over it. A target depends on
 `ShepherdTestKit` whenever the code it tests can reach the support directory, pi's directory,

@@ -49,13 +49,17 @@ the bundler that rebuilds pi's bundle (`bundler`: `esbuild-wasm`, the same way).
 4. Sets the staged package's `piConfig` to `name: "pi", configDir: ".shepherd"`. Pi reads this
    manifest at runtime for project resource discovery; keeping `name` preserves `PI_*` environment
    names. Projects discover settings, skills, prompts, themes, extensions, system prompts
-   and MCP in both `.shepherd/` and `.pi/`. `.shepherd` wins collisions; settings and system prompts
-   fall back per file, while MCP merges server names. Relative settings paths use the selected
-   settings file's folder. Both SDK and bundled child CLI use the same precedence. There is no
-   trust step: every launch passes `--approve` (the home folder `--no-approve`), and a space's
-   `.shepherd/agents` and `.pi/agents` subagent profiles load beside Shepherd's own, overriding a
-   profile of the same name.
-   Shepherd still pins its global agent home, and terminal Pi is unchanged. Verification rejects
+   and MCP in `.shepherd/` only: the pinned patches make `getProjectConfigDirs` return
+   `.shepherd` alone, so a project's `.pi/` (standalone pi's folder) is never read, and
+   Shepherd's own extensions hand pi only the space's `.shepherd/` resources. Relative settings
+   paths use the selected settings file's folder. Both SDK and bundled child CLI use the same
+   discovery. There is no trust step: every launch passes `--approve` (the home folder
+   `--no-approve`), and a space's `.shepherd/agents` subagent profiles load beside Shepherd's
+   own, overriding a profile of the same name.
+   Shepherd is isolated from standalone pi: its global agent home is always `<support>/pi`
+   (`PI_CODING_AGENT_DIR` is pinned there on every launch, terminals blank it), it never reads
+   `~/.pi/agent` or a project's `.pi/`, and nothing is copied from either; what is already in
+   Shepherd's home is its own. Terminal pi is unchanged. Verification rejects
    an engine with a different primary project directory or application name.
 5. Applies the [pinned patches](#pinned-runtime-patches) and rebuilds `dist/bundle` from the
    patched files ([The bundled entry](#the-bundled-entry)).
@@ -374,10 +378,10 @@ what pi does with them, measured).
 
 What pi's MCP adds to a launch is `/mcp` (over RPC it answers with this thread's servers, `name: connected, 9 tools
 (codemode)`), a server section in the system prompt, `tool_search` where codemode is off, and `<home>/mcp-auth.json` for
-sign-ins. A space's `.shepherd/mcp.json` and `.pi/mcp.json` are read too. `llama.cpp`, the
+sign-ins. A space's `.shepherd/mcp.json` is read too (a project's `.pi/mcp.json` never is). `llama.cpp`, the
 fourth built-in, is a provider pi has always shipped and stays; `/llama` still does nothing over RPC and
 the thread's command menu leaves it out. `PiConfig.installedExtensions` (Settings ▸ Tools on the phone, a host's
-`hostSettings`) and the first copy from "your pi" ignore the `builtin:` entries.
+`hostSettings`) ignore the `builtin:` entries.
 `Tests/Extensions/builtin-extensions.canary.test.mjs` pins pi's side of the home's switch, so a pi that renames
 it or loads the built-ins anyway fails before a release, and
 `EngineSmokeTests.piRunsTheDerivedMCPFileOnlyWhenAnAgentsLaunchSwitchesItOn` runs the whole thing against

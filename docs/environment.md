@@ -102,9 +102,9 @@
 - **`SHEPHERD_HOOKS_HOME`** (Debug builds only) names the home folder whose This Mac hooks files
   (`.shepherd/hooks.json`, `.claude/settings.json`, `.codex/…`) Settings › Hooks reads and writes,
   instead of `HOME`. The test isolation sets it.
-- **`SHEPHERD_YOUR_PI`** (Debug builds only) names "your pi", the user's own pi folder Shepherd
-  reads (adoption, Settings ▸ Skills), instead of the one a login shell finds. The test isolation
-  sets it; under `SHEPHERD_PI_ENGINE` without it there is no "your pi" at all.
+- **`SHEPHERD_YOUR_PI`** (Debug builds only) names a decoy standalone pi folder in tests: what a
+  user's `~/.pi/agent` would be, planted to prove Shepherd never reads it. Shepherd sets no home
+  from it and copies nothing from it; the test isolation points it at a scratch folder.
 - **`SHEPHERD_PREVIEW_DIR`**, **`SHEPHERD_LIVE_MODEL`**, and **`SHEPHERD_PERF_REPORT`** switch on
   the preview renders, the live-model run, and the long-list timing report (see Testing).
   **`SHEPHERD_PREVIEW_ONLY`** (comma-separated words) limits a suite's `everySurfaceRenders` to the surfaces whose name has one.
@@ -133,9 +133,8 @@
 - **`SHEPHERD_TIMING_TESTS=0`** skips the timing-sensitive tests, which run everywhere else, CI included
   (see Testing).
 - **`PI_CODING_AGENT_DIR`** is pi's own: it moves pi's config and sessions away from
-  `~/.pi/agent`. Shepherd never takes its own home from it (a Shepherd started from an agent's
-  shell inherits one): its home is always `<support>/pi`. It is how "your pi" is found: a login
-  shell with the app's own value removed prints the one the user's startup files set
-  (`YourPiLocator`), else `~/.pi/agent`. Terminals blank it, with
+  `~/.pi/agent`. Shepherd is isolated from standalone pi: every launch pins it to Shepherd's
+  home (`<support>/pi`, never inherited from an agent shell's value), and Shepherd never reads
+  the folder it names in the environment, nor `~/.pi/agent`. Terminals blank it, with
   `PI_CODING_AGENT_SESSION_DIR`, `PI_PACKAGE_DIR` and `PI_OFFLINE`, so a
   terminal's pi takes them from the user's startup files only.
