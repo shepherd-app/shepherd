@@ -6,71 +6,11 @@ import ShepherdRemote
 import ShepherdSidebar
 import TerminalSurfaceKit
 
-/// Single-key list navigation (Lists in the registry): while a list has keyboard focus — the
-/// sidebar's threads, or a Project's task pane — plain keys move, open and act on rows. They are
+/// Single-key list navigation on the Mac: plain keys while a list has focus (the sidebar's
+/// threads, or a Project's task pane), classified by `ListNavigation` in ShepherdRemote and
 /// answered only when no text field, terminal or Browser page has focus, so typing keeps every
-/// key; VoiceOver and Full Keyboard Access keep theirs, because nothing here fires until the
-/// person has engaged the list (a row click, or Esc from the thread) or is in one already.
-enum ListNavigation {
-    enum Action: Equatable {
-        case moveNext, movePrevious, open, focusFilter, archive, archiveConfirm, rename, pin, contextMenu, returnToList
-    }
-
-    /// Where the keyboard is, as the gate reads it. `listEngaged` is the view model's list-focus
-    /// flags; the rest is the first responder and what is presented over the window.
-    struct Focus {
-        var textFocused = false
-        var terminalFocused = false
-        var browserFocused = false
-        var modalPresented = false
-        var listEngaged = false
-        var threadVisible = false
-        var listAvailable = false
-        var paneDetailOpen = false
-    }
-
-    /// Key event → list action, or nil to let the event fall through. Pure, so the gating — the
-    /// part that could swallow a keystroke meant for typing — is directly testable. Plain keys
-    /// only: any ⌘/⌥/⌃ chord is the app's or the text field's; ⇧ is allowed on letters (caps),
-    /// never on arrows, Return or ⌫.
-    static func action(
-        keyCode: UInt16, characters: String?,
-        command: Bool, shift: Bool, option: Bool, control: Bool,
-        focus: Focus
-    ) -> Action? {
-        guard !focus.textFocused, !focus.terminalFocused, !focus.browserFocused, !focus.modalPresented else { return nil }
-        if keyCode == 53 { // ⎋: into the list from the thread, back out again from the list.
-            guard !command, !shift, !option, !control else { return nil }
-            if focus.listEngaged { return .returnToList }
-            guard focus.listAvailable, focus.threadVisible || focus.paneDetailOpen else { return nil }
-            return .returnToList
-        }
-        guard focus.listEngaged, !command, !option, !control else { return nil }
-        if keyCode == 51 { return shift ? nil : .archiveConfirm } // ⌫
-        guard let token = KeyChord.token(keyCode: keyCode, characters: characters) else { return nil }
-        switch token {
-        case "down": return shift ? nil : .moveNext
-        case "up": return shift ? nil : .movePrevious
-        case "j": return .moveNext
-        case "k": return .movePrevious
-        case "return": return shift ? nil : .open
-        case "/": return .focusFilter
-        case "x": return .archive
-        case "r": return .rename
-        case "p": return .pin
-        case ".": return .contextMenu
-        default: return nil
-        }
-    }
-
-    /// Cursor motion: clamped at both ends (a list is not a ring), entering at the near end
-    /// when nothing is current yet.
-    static func movedIndex(count: Int, current: Int?, delta: Int) -> Int? {
-        guard count > 0 else { return nil }
-        let start = current ?? (delta > 0 ? -1 : count)
-        return min(max(start + delta, 0), count - 1)
-    }
-}
+/// key. VoiceOver and Full Keyboard Access keep theirs, because nothing fires until the person
+/// has engaged the list (a row click, or Esc from the thread) or is in one already.
 
 @MainActor
 extension ShepherdViewModel {

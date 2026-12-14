@@ -29,6 +29,16 @@ final class StopAllWorkingModel {
     /// What the last run did, until the person has read it.
     var outcome: StopAllWorking.Outcome?
 
+    /// Asks, with the threads-only set, the Project-inclusive set when it asks for more,
+    /// and the hosts too old to ask — the menu button and the ⌥⌘. command ask the same way.
+    func ask(hosts: MobileHosts) {
+        let threads = hosts.stopAllTargets(includeProjects: false)
+        let projects = hosts.stopAllTargets(includeProjects: true)
+        confirming = threads.targets
+        confirmingProjects = projects.targets.count != threads.targets.count ? projects.targets : nil
+        refusedHosts = projects.refusedHosts
+    }
+
     func stop(_ targets: [StopAllWorking.Target], hosts: MobileHosts) {
         confirming = nil
         confirmingProjects = nil
@@ -53,9 +63,7 @@ struct StopAllWorkingMenu: View {
         let projects = hosts.stopAllTargets(includeProjects: true)
         Menu {
             Button(StopAllWorking.menuTitle(count: threads.targets.count), systemImage: "stop.circle", role: .destructive) {
-                navigator.stopAll.confirming = threads.targets
-                navigator.stopAll.confirmingProjects = projects.targets.count != threads.targets.count ? projects.targets : nil
-                navigator.stopAll.refusedHosts = projects.refusedHosts
+                navigator.stopAll.ask(hosts: hosts)
             }
             .disabled(threads.targets.isEmpty && projects.targets.isEmpty)
         } label: {

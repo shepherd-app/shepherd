@@ -99,7 +99,7 @@ struct ActionRegistryTests {
         Copy Design Reference — ⇧⌘C (Over a design)
         Back After a Jump — ⌘[ (Over a design)
         == Files ==
-        Save Space File — ⌘S (In Settings ▸ Spaces and ▸ Subagents)
+        Save Space File — ⌘S (When a space file is open)
         == Screen capture ==
         Start or Finish Screen Capture — ⌘ ⌘ (While Screen capture is on)
         == Dictation ==
@@ -127,7 +127,9 @@ struct ActionRegistryTests {
         #expect(text.contains("Next Agent — ⌃⌘↓"))
         #expect(text.contains("Next Needing You — ⌃⇧⌘↓"))
         #expect(text.contains("New Window — ⌥⌘N"))
+        #expect(text.contains("Stop All Working Threads — ⌥⌘."))
+        #expect(text.contains("Keyboard Shortcuts — ⇧⌘/"))
+        #expect(text.contains("Next in List — j ↓"))
         #expect(!text.contains("New Terminal"))
-        #expect(!text.contains("Keyboard Shortcuts"))
     }
 }

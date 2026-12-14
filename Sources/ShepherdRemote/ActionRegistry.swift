@@ -73,6 +73,8 @@ public struct ChordSpec: Equatable, Hashable, Sendable {
         case "down": return .downArrow
         case "return": return .return
         case "tab": return .tab
+        case "delete": return .delete
+        case "escape": return .escape
         default: return KeyEquivalent(key.first ?? " ")
         }
     }
@@ -282,13 +284,14 @@ public enum ActionRegistry {
               availability: .visibleThread, mac: c("/"), ios: c("/")),
         .init(id: "findInThread", title: "Find in Thread", group: .navigation, platforms: [.macOS, .iOS],
               availability: .visibleThread, scope: .thread, mac: c("f"), ios: c("f")),
-        .init(id: "keyboardShortcuts", title: "Keyboard Shortcuts", group: .navigation, platforms: [.macOS],
-              mac: c("/", [.command, .shift]), inSettings: false),
+        .init(id: "keyboardShortcuts", title: "Keyboard Shortcuts", group: .navigation, platforms: [.macOS, .iOS],
+              mac: c("/", [.command, .shift]), ios: c("/", [.command, .shift]), inSettings: false),
         // Thread.
         .init(id: "stopAgent", title: "Stop Agent", group: .thread, platforms: [.macOS, .iOS],
               availability: .visibleThread, mac: c("."), ios: c("x", [.command, .shift])),
-        .init(id: "stopAllWorking", title: "Stop All Working Threads", group: .thread, platforms: [.macOS],
-              availability: .experiment("While a thread is working"), mac: c(".", [.command, .option])),
+        .init(id: "stopAllWorking", title: "Stop All Working Threads", group: .thread, platforms: [.macOS, .iOS],
+              availability: .experiment("While a thread is working"), mac: c(".", [.command, .option]),
+              ios: c(".", [.command, .option])),
         .init(id: "modelPicker", title: "Choose Model…", group: .thread, platforms: [.macOS, .iOS],
               availability: .visibleThreadOrNewThread, mac: c("m", [.command, .shift]), ios: c("m", [.command, .shift])),
         .init(id: "alternateSend", title: "Send and Steer Now", group: .thread, platforms: [.macOS, .iOS],
@@ -346,7 +349,7 @@ public enum ActionRegistry {
               availability: .canvas, scope: .canvas, mac: c("[", [.command])),
         // Files (Save keeps its standard chord and its own surfaces, so Settings does not list it).
         .init(id: "saveProjectFile", title: "Save Space File", group: .files, platforms: [.macOS, .iOS],
-              availability: .experiment("In Settings ▸ Spaces and ▸ Subagents"), mac: c("s"), ios: c("s"),
+              availability: .experiment("When a space file is open"), mac: c("s"), ios: c("s"),
               inSettings: false),
         // Screen capture and dictation (each behind its experiment).
         .init(id: "screenCapture", title: "Start or Finish Screen Capture", group: .capture, platforms: [.macOS],
@@ -356,27 +359,27 @@ public enum ActionRegistry {
               availability: .composer, scope: .composer,
               mac: ChordSpec(key: "rightCommand", command: true)),
         // Lists: plain keys (no modifiers), answered only while a list has focus and no text
-        // field, terminal or Browser does (`ListNavigation` on the Mac). Fixed on every platform.
-        .init(id: "listNext", title: "Next in List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("j", []), fixedDisplay: "j ↓"),
-        .init(id: "listPrevious", title: "Previous in List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("k", []), fixedDisplay: "k ↑"),
-        .init(id: "listOpen", title: "Open in List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("return", []), fixedDisplay: "↩"),
-        .init(id: "listFilter", title: "Search from List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("/", []), fixedDisplay: "/"),
-        .init(id: "listArchive", title: "Archive Thread", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("x", []), fixedDisplay: "x"),
-        .init(id: "listArchiveConfirm", title: "Archive Thread with Confirmation", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("delete", []), fixedDisplay: "⌫"),
-        .init(id: "listRename", title: "Rename in List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("r", []), fixedDisplay: "r"),
-        .init(id: "listPin", title: "Pin in List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("p", []), fixedDisplay: "p"),
-        .init(id: "listContextMenu", title: "Row Menu in List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c(".", []), fixedDisplay: "."),
-        .init(id: "listReturn", title: "Return Focus to List", group: .lists, platforms: [.macOS],
-              availability: .inList, mac: c("escape", []), fixedDisplay: "Esc", inSettings: false),
+        // field, terminal or Browser does (`ListNavigation` on both platforms). Fixed everywhere.
+        .init(id: "listNext", title: "Next in List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("j", []), ios: c("j", []), fixedDisplay: "j ↓"),
+        .init(id: "listPrevious", title: "Previous in List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("k", []), ios: c("k", []), fixedDisplay: "k ↑"),
+        .init(id: "listOpen", title: "Open in List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("return", []), ios: c("return", []), fixedDisplay: "↩"),
+        .init(id: "listFilter", title: "Search from List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("/", []), ios: c("/", []), fixedDisplay: "/"),
+        .init(id: "listArchive", title: "Archive Thread", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("x", []), ios: c("x", []), fixedDisplay: "x"),
+        .init(id: "listArchiveConfirm", title: "Archive Thread with Confirmation", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("delete", []), ios: c("delete", []), fixedDisplay: "⌫"),
+        .init(id: "listRename", title: "Rename in List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("r", []), ios: c("r", []), fixedDisplay: "r"),
+        .init(id: "listPin", title: "Pin in List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("p", []), ios: c("p", []), fixedDisplay: "p"),
+        .init(id: "listContextMenu", title: "Row Menu in List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c(".", []), ios: c(".", []), fixedDisplay: "."),
+        .init(id: "listReturn", title: "Return Focus to List", group: .lists, platforms: [.macOS, .iOS],
+              availability: .inList, mac: c("escape", []), ios: c("escape", []), fixedDisplay: "Esc", inSettings: false),
     ]
 
     public static func definition(id: String) -> ActionDefinition? {
