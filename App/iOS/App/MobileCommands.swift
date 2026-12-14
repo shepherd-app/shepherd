@@ -39,6 +39,16 @@ struct MobileCommandTarget {
         return host.agent(ref.agent) != nil && host.phase.isConnected && host.supports(RemoteProtocol.agentActionsCapability)
     }
 
+    /// Every running agent Stop all would stop (threads only), across the fleet.
+    var stopAllTargets: [StopAllWorking.Target] {
+        app.hosts.stopAllTargets(includeProjects: false).targets
+    }
+
+    func requestStopAll() {
+        guard available else { return }
+        navigator.stopAll.ask(hosts: app.hosts)
+    }
+
     var stoppableThread: NativeThreadStore? {
         guard let store = liveThread, store.supports("abort"), store.running || !store.dialogs.isEmpty else { return nil }
         return store
@@ -164,6 +174,7 @@ struct MobileCommandFocus: ViewModifier {
         let canWalkNeedingYou: Bool
         let canToggleSidebar: Bool
         let canToggleThreadPanes: Bool
+        let canStopAll: Bool
     }
 }
 
@@ -176,7 +187,8 @@ extension MobileCommandTarget {
                                                                tallWindow: navigator.padSidebarOverlays)
         return .init(canStart: canStart, canStop: stoppableThread != nil,
                      canRename: canRename, canChooseModel: canChooseModel, canOpenWindows: canOpenWindows,
-                     canWalk: canWalk, canWalkNeedingYou: canWalkNeedingYou, canToggleSidebar: canToggleSidebar, canToggleThreadPanes: canToggleThreadPanes)
+                     canWalk: canWalk, canWalkNeedingYou: canWalkNeedingYou, canToggleSidebar: canToggleSidebar, canToggleThreadPanes: canToggleThreadPanes,
+                     canStopAll: !stopAllTargets.isEmpty)
     }
 }
 
@@ -205,6 +217,9 @@ struct MobileCommands: Commands {
                 }
                 .keyboardShortcut(MobileShortcut.stop.shortcut)
                 .disabled(!menu.canStop)
+                Button(StopAllWorking.menuTitle(count: target.stopAllTargets.count)) { target.requestStopAll() }
+                    .keyboardShortcut(MobileShortcut.stopAll.shortcut)
+                    .disabled(!menu.canStopAll)
                 Button("Rename…") {
                     if target.canRename, let ref = target.visibleThread { target.navigator.present(.search(.rename(ref))) }
                 }
