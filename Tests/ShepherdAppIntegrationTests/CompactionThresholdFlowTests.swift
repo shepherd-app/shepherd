@@ -17,7 +17,7 @@ struct CompactionThresholdFlowTests {
         let user = dir.appendingPathComponent("user", isDirectory: true)
         try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
         let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("support/pi", isDirectory: true),
-                         yourPi: YourPiLocator(.fixed(nil)), userHome: user.path)
+                         userHome: user.path)
         return (dir, pi)
     }
 

@@ -125,21 +125,18 @@ struct SidebarRecentsTests {
         #expect(rows["Nightly"]?.accessory == .text("can't start", tone: .failed))
     }
 
-    /// PiAuthStates' `SHSidebarRow(agent) · .waiting, .notSignedIn`: a restored agent the first
-    /// launch's copy holds says "waiting" with a clock; one that isn't signed in moves to Needs you
-    /// with "sign in", ahead of its "can't start".
-    @Test func anAgentWaitingForYourPiOrNotSignedInSaysSo() {
+    /// PiAuthStates' `SHSidebarRow(agent) · .notSignedIn`: an agent that isn't signed in moves to
+    /// Needs you with "sign in", ahead of its "can't start"; no agent is ever held for an import.
+    @Test func anAgentNotSignedInSaysSo() {
         let waiting = agent("waiting", at: 2)
         let signIn = agent("sign in", at: 1)
         let state = ShepherdState(spaces: [space], agents: [waiting, signIn])
-        let lists = SidebarDerivation.lists(SidebarSource(local: state, cannotStart: [signIn.id], notSignedIn: [signIn.id],
-                                                          waiting: [waiting.id]))
+        let lists = SidebarDerivation.lists(SidebarSource(local: state, cannotStart: [signIn.id], notSignedIn: [signIn.id]))
         #expect(lists.needsYou.map(\.title) == ["sign in"])
         #expect(lists.needsYou.first?.leading == .dot(.attention) && lists.needsYou.first?.accessory == .reason("sign in"))
         #expect(lists.needsYou.first?.accessibilityLabel == "sign in, not signed in")
         #expect(lists.recents.map(\.title) == ["waiting"])
-        #expect(lists.recents.first?.leading == .waiting && lists.recents.first?.accessory == .text("waiting"))
-        #expect(lists.recents.first?.accessibilityLabel == "waiting, waiting")
+        #expect(lists.recents.first?.accessibilityLabel == "waiting, idle")
     }
 
     /// A host that dropped keeps its threads in Recents as it last sent them, dimmed and tagged

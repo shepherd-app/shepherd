@@ -483,8 +483,7 @@ struct HostStartTimingTests {
             try FileManager.default.createDirectory(at: fleet, withIntermediateDirectories: true)
             let peer = ["hostID": UUID().uuidString, "name": "Mac mini", "kind": "mac", "pairedAt": 1_700_000_000_000.0] as [String: Any]
             if pairedMac { try JSONSerialization.data(withJSONObject: ["peers": [peer]]).write(to: fleet.appendingPathComponent("peers.json")) }
-            // The app's first launch has copied the user's pi in (`YourPiModel.runFirstLaunch`): a host that finds that not done holds
-            // every thread's pi for up to thirty seconds. The host the test runs itself does the copy; a built app's finds this.
+            // A state file from an older Shepherd sits in the pi home; the host reads it as its own.
             let home = dir.appendingPathComponent("pi", isDirectory: true)
             try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
             try Data(#"{"version":2,"copied":true,"copiedAt":"2024-01-01T00:00:00Z"}"#.utf8).write(to: home.appendingPathComponent(".shepherd-imports.json"))
@@ -606,15 +605,14 @@ struct HostStartTimingTests {
         // The stub pi, which this process's `SHEPHERD_PI_ENGINE` names, unless the real engine is asked for.
         if engine == nil { do { try StubPi.installAsEngine() } catch { _exit(78) } }
         if let engine, let bundled = BundledPiEngine(contents: URL(fileURLWithPath: engine, isDirectory: true)) {
-            let pi = PiSetup(engine: .bundled(bundled), home: url.appendingPathComponent("pi", isDirectory: true), yourPi: YourPiLocator(.fixed(nil)))
+            let pi = PiSetup(engine: .bundled(bundled), home: url.appendingPathComponent("pi", isDirectory: true))
             server = SessionServer(socketPath: socket, stateURL: state, pi: pi)
         } else {
             server = SessionServer(socketPath: socket, stateURL: state)
         }
         server.configureFleet(name: "Timing", advertises: false)
-        // The app's first launch copies the user's pi in before any pi starts (`YourPiModel.runFirstLaunch`); a host that finds that
-        // not done holds every thread's pi for up to thirty seconds.
-        _ = server.pi.copyYourPiOnce()
+        // Ready Shepherd's pi home before the host serves.
+        _ = server.pi.prepare()
         let pieces = await MainActor.run { () -> Pieces in
             let settings = AppSettings(store: ScratchDefaults())
             settings.remoteListenerPort = Int(blocked)

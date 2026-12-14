@@ -408,7 +408,7 @@ final class PiAuthStore {
 final class PiSignInSession: Identifiable {
     /// Where the sheet was opened from: one opened from `/login` or an agent's card closes by
     /// itself a beat after it lands.
-    enum Origin: Equatable { case settings, slash, agentCard, firstLaunch }
+    enum Origin: Equatable { case settings, slash, agentCard }
 
     enum Flow: Equatable { case browser, device, paste, key }
 

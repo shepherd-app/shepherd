@@ -50,7 +50,7 @@ struct SettingsLinkScrollTests {
         let user = dir.appendingPathComponent("user", isDirectory: true)
         try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
         let pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("support/pi", isDirectory: true),
-                         yourPi: YourPiLocator(.fixed(nil)), userHome: user.path)
+                         userHome: user.path)
         let source = dir.appendingPathComponent("acme-login.ts")
         try Data("export default pi => {};\n".utf8).write(to: source)
         let copy = try pi.importedState().addExtension(from: source)

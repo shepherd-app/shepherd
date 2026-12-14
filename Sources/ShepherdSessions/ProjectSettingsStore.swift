@@ -382,7 +382,9 @@ public final class ProjectSettingsStore: @unchecked Sendable {
               url.resolvingSymlinksInPath().path == directory else { throw ProjectFileError("missing", "The project directory is no longer available.") }
         let homePath = home.resolvingSymlinksInPath().path
         let managed = historyURL.deletingLastPathComponent().resolvingSymlinksInPath().path
-        let protectedRoots = YourPiLocator.supportFolders(including: home.appendingPathComponent("Library/Application Support/Shepherd"))
+        let supportBase = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let protectedRoots = [home.appendingPathComponent("Library/Application Support/Shepherd")]
+            + ["Shepherd", "Shepherd Nightly", "Shepherd-dev"].map { supportBase.appendingPathComponent($0, isDirectory: true) }
             + [home.appendingPathComponent(".pi"), home.appendingPathComponent(".shepherd"), home.appendingPathComponent(".agents"),
                               home.appendingPathComponent(".config")]
             + ["instructions", "pi", "skills", "designs", "design-systems", "logical-projects"].map {

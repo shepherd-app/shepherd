@@ -18,7 +18,7 @@ struct SettingsBoardPreviewTests {
         case .keyboard: 1900
         case .models, .tools: 1200
         case .agents, .fleet: 1040
-        case .appearance, .experiments, .fromYourPi: 860
+        case .appearance, .experiments: 860
         default: 680
         }
     }

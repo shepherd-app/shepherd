@@ -38,8 +38,6 @@ struct ProviderRowModel: Equatable, Identifiable {
     var auth: ProviderAuth
     /// "Signing in here and in your terminal pi can sign one of them out."
     var sharedLoginNote = false
-    /// How its Re-import stands; nil when the user's pi has no sign-in for it.
-    var freshness: PiFreshness?
     var problem: String?
     /// Its saved accounts, when it has any (`PiAccounts`).
     var accounts: PiAccountList?
@@ -98,7 +96,7 @@ struct PiSignInPage: Equatable {
             page.subscriptions.append(ProviderRowModel(
                 id: subscription.id, name: subscription.name, badge: PiSignInCatalog.badge(subscription.id),
                 signInAvailable: available, auth: auth,
-                sharedLoginNote: subscription.sharedLogin, freshness: survey.freshness["login:\(subscription.id)"],
+                sharedLoginNote: subscription.sharedLogin,
                 problem: problems[subscription.id] ?? (available ? nil : "This provider is unavailable. Enable its extension to sign in."),
                 accounts: accounts[subscription.id]))
         }
@@ -109,15 +107,13 @@ struct PiSignInPage: Equatable {
                 auth = .signingIn(plan: nil)
             } else if case .apiKey? = login.shepherd {
                 auth = .key(survey.keys[login.provider] ?? PiKeyDisplay(masked: "••••"), copied: survey.copiedLogins.contains(login.provider))
-            } else if login.shepherd == nil, let variable = login.environment.first {
-                auth = .environment(variable: variable)
             } else {
                 continue
             }
             page.apiKeys.append(ProviderRowModel(
                 id: login.provider, name: page.providerNames[login.provider] ?? PiSignInCatalog.name(login.provider), badge: PiSignInCatalog.badge(login.provider),
                 signInAvailable: providers?.contains { $0.id == login.provider && $0.apiKey != nil } ?? true,
-                auth: auth, freshness: survey.freshness["login:\(login.provider)"], problem: problems[login.provider],
+                auth: auth, problem: problems[login.provider],
                 accounts: accounts[login.provider]))
         }
         // A key being added shows as signing in until it lands.

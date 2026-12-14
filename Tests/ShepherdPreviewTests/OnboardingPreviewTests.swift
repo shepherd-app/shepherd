@@ -6,7 +6,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-/// First-run setup, one render per step (OnboardingWelcome, OnboardingImport, OnboardingSignIn, OnboardingSpace, OnboardingFleet,
+/// First-run setup, one render per step (OnboardingWelcome, OnboardingSignIn, OnboardingSpace, OnboardingFleet,
 /// OnboardingReady), light and dark, over the desktop the boards draw.
 @Suite("Onboarding previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled))
 @MainActor
@@ -19,9 +19,7 @@ struct OnboardingPreviewTests {
         let space = Space(name: "payments-api", path: world.dir.appendingPathComponent("payments-api").path)
         try FileManager.default.createDirectory(atPath: space.path, withIntermediateDirectories: true)
         try await world.seed(ShepherdState(spaces: [space], tabs: [], agents: []))
-        vm.yourPi.importSheet = PreviewYourPi.importDone
         let model = vm.onboarding
-        model.hasPi = true
         let developer = ["payments-api", "dashboard-web", "shepherd"].enumerated().map { index, name in
             OnboardingScan.Candidate(path: "/Users/demo/Developer/\(name)", name: name, display: "~/Developer/\(name)", branch: index == 2 ? "nightly" : "main")
         }

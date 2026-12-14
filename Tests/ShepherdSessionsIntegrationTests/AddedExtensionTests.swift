@@ -19,7 +19,7 @@ struct AddedExtensionTests {
             try FileManager.default.createDirectory(at: home.directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         }
 
-        var importer: YourPiImport { YourPiImport(home: home, yourPi: nil, userHome: dir.path, log: { _ in }) }
+        var importer: YourPiImport { YourPiImport(home: home, userHome: dir.path, log: { _ in }) }
 
         func settingsExtensions() throws -> [String] {
             let data = try Data(contentsOf: home.settings)

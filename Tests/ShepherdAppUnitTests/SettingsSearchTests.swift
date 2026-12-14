@@ -8,19 +8,17 @@ struct SettingsSearchTests {
 
     /// Sub-pages open from a page and highlight it in the nav.
     @Test func subPagesHighlightTheirParent() {
-        #expect(SettingsSection.allCases.filter { $0.parent != nil } == [.subagents, .piSlashCommands, .fromYourPi])
+        #expect(SettingsSection.allCases.filter { $0.parent != nil } == [.subagents, .piSlashCommands])
         #expect(SettingsSection.subagents.navSelection == .agents)
         #expect(SettingsSection.piSlashCommands.navSelection == .tools)
-        #expect(SettingsSection.fromYourPi.navSelection == .models)
-        #expect(SettingsSection.groups.flatMap(\.sections).count + 3 == SettingsSection.allCases.count)
+        #expect(SettingsSection.groups.flatMap(\.sections).count + 2 == SettingsSection.allCases.count)
     }
 
     /// A hit is named by its page and its title, so one title on two pages is two hits.
     @Test func hitsAreKeyedBySectionAndTitle() {
-        let hits = SettingsSection.hits(for: "re-import")
+        let hits = SettingsSection.hits(for: "model")
         #expect(Set(hits.map(\.id)).count == hits.count)
-        #expect(hits.contains(SettingsSearchHit(section: .fromYourPi, item: "Logins")))
-        #expect(SettingsSearchHit(section: .models, item: "Instructions").id != SettingsSearchHit(section: .fromYourPi, item: "Instructions").id)
+        #expect(SettingsSearchHit(section: .models, item: "Instructions").id != SettingsSearchHit(section: .agents, item: "Instructions").id)
     }
 
     /// A server named like a toggle on its page ("Browser") is a hit of its own, and only it opens the server.
@@ -83,10 +81,10 @@ struct SettingsSearchTests {
 
 
 
-    /// "theme" finds only the themes copied from your pi, never a theme-sync switch.
+    /// There is no theme-sync setting anywhere: "theme" finds the Appearance row only.
     @Test func piThemeSyncIsNotASetting() {
-        #expect(SettingsSection.fromYourPi.matches(for: "theme") == ["Themes"])
-        #expect(!SettingsSection.fromYourPi.items.contains("Sync pi theme"))
+        #expect(SettingsSection.allCases.allSatisfy { !$0.items.contains("Sync pi theme") })
+        #expect(SettingsSection.appearance.matches(for: "theme") == ["Mode"])
     }
 
     @Test(arguments: ["", "   ", "zzzz-no-such-setting"])

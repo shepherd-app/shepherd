@@ -327,14 +327,13 @@ struct PiSessionAdoptionTests {
 
         func remove() { for dir in [cwd, ours, theirs, outside] { try? FileManager.default.removeItem(at: dir) } }
 
-        var yourPi: YourPi { YourPi(agentDirectory: theirs) }
         var theirFolder: URL { theirs.appendingPathComponent("sessions/\(PiSessionFolder.name(forCwd: cwd.path))", isDirectory: true) }
         var ourFolder: URL { PiSessionFile.projectDirectory(forCwd: cwd.path, sessionsRoot: ours) }
 
         func header(version: Int = 3) -> String { #"{"type":"session","version":\#(version),"id":"\#(id)","cwd":"\#(cwd.path)"}"# + "\n" }
         var conversation: String { header() + #"{"type":"message","message":{"role":"user","content":"hello"}}"# + "\n" }
 
-        /// Writes what `side` holds into "your pi", and returns its bytes.
+        /// Writes what `side` holds into standalone pi's folder, and returns its bytes.
         @discardableResult
         func put(_ side: Side) throws -> Data? {
             let file = theirFolder.appendingPathComponent("2026-01-01T00-00-00-000Z_\(id).jsonl")
@@ -352,7 +351,7 @@ struct PiSessionAdoptionTests {
             return try Data(contentsOf: file)
         }
 
-        /// Every path under "your pi", with its bytes: what must never change.
+        /// Every path under standalone pi's folder, with its bytes: what must never change.
         func theirTree() throws -> [String: Data] {
             var tree: [String: Data] = [:]
             for path in try FileManager.default.subpathsOfDirectory(atPath: theirs.path) {
@@ -362,35 +361,23 @@ struct PiSessionAdoptionTests {
         }
     }
 
+    /// Shepherd never reads standalone pi's sessions: whatever only theirs holds, nothing is
+    /// adopted into Shepherd's home, and their folder stays byte-identical.
     @Test(arguments: Side.allCases)
-    func shepherdsHomeWithNothingAdoptsOnlyAConversationItCanRead(_ theirs: Side) throws {
+    func aConversationOnlyInStandalonePiIsNeverAdopted(_ theirs: Side) throws {
         let scratch = try Scratch()
         defer { scratch.remove() }
-        let bytes = try scratch.put(theirs)
+        _ = try scratch.put(theirs)
         let before = try scratch.theirTree()
 
-        let outcome = PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours, yourPi: scratch.yourPi)
+        let outcome = PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours)
 
-        let copied = PiSessionFile.file(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours)
-        switch theirs {
-        case .conversation, .linked:
-            guard case .copied = outcome else { Issue.record("expected a copy, got \(outcome)"); return }
-            let copy = try #require(copied)
-            #expect(try Data(contentsOf: copy) == Data(scratch.conversation.utf8))
-            var info = stat()
-            #expect(lstat(copy.path, &info) == 0 && (info.st_mode & S_IFMT) == S_IFREG && info.st_nlink == 1, "bytes, never a link")
-            _ = bytes
-        case .newer:
-            #expect(outcome == .newerFormat(scratch.theirFolder.appendingPathComponent("2026-01-01T00-00-00-000Z_\(scratch.id).jsonl").path))
-            #expect(copied == nil)
-        case .nothing, .header:
-            #expect(outcome == .nothing && copied == nil)
-        }
-        #expect(try scratch.theirTree() == before, "your pi is byte-identical")
-        #expect(!(try scratch.theirTree().keys.contains { $0.hasSuffix(".lock") }))
+        #expect(outcome == .nothing)
+        #expect(PiSessionFile.file(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours) == nil)
+        #expect(try scratch.theirTree() == before, "standalone pi's folder is byte-identical")
     }
 
-    /// A conversation already in Shepherd's home wins, whatever "your pi" holds.
+    /// A conversation already in Shepherd's home wins, whatever standalone pi holds.
     @Test func aConversationAlreadyHereIsKept() throws {
         let scratch = try Scratch()
         defer { scratch.remove() }
@@ -400,31 +387,19 @@ struct PiSessionAdoptionTests {
         let mine = scratch.header() + #"{"type":"message","message":{"role":"user","content":"mine"}}"# + "\n"
         try Data(mine.utf8).write(to: ours)
 
-        #expect(PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours, yourPi: scratch.yourPi) == .alreadyHere)
+        #expect(PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours) == .alreadyHere)
         #expect(try String(contentsOf: ours, encoding: .utf8) == mine)
     }
 
-    /// A header Shepherd seeded before is replaced by the conversation: one file for the id.
-    @Test func aSeededHeaderGivesWayToTheConversation() throws {
+    /// A header Shepherd seeded stays a header: standalone pi's conversation is never copied over it.
+    @Test func aSeededHeaderStaysWhenOnlyStandalonePiHasTheConversation() throws {
         let scratch = try Scratch()
         defer { scratch.remove() }
         try scratch.put(.conversation)
         PiSessionFile.seedIfMissing(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours)
 
-        guard case .copied = PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours, yourPi: scratch.yourPi) else {
-            Issue.record("expected a copy"); return
-        }
-        let names = try FileManager.default.contentsOfDirectory(atPath: scratch.ourFolder.path).filter { $0.hasSuffix("_\(scratch.id).jsonl") }
-        #expect(names == ["2026-01-01T00-00-00-000Z_\(scratch.id).jsonl"])
-        #expect(PiSessionFile.hasRuntimeState(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours))
-    }
-
-    /// With no "your pi" there is nothing to read.
-    @Test func withoutYourPiNothingIsAdopted() throws {
-        let scratch = try Scratch()
-        defer { scratch.remove() }
-        try scratch.put(.conversation)
-        #expect(PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours, yourPi: nil) == .nothing)
+        #expect(PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours) == .nothing)
+        #expect(!PiSessionFile.hasRuntimeState(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours))
     }
 
     /// A session file in Shepherd's home that links to the user's (a symlink or a hard link) is
@@ -444,7 +419,7 @@ struct PiSessionAdoptionTests {
         }
         let before = try scratch.theirTree()
 
-        #expect(PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours, yourPi: nil) == .alreadyHere)
+        #expect(PiSessionFile.adopt(sessionID: scratch.id, cwd: scratch.cwd.path, sessionsRoot: scratch.ours) == .alreadyHere)
         #expect(PiSessionFile.isOwnFile(ours), "a file of Shepherd's own")
         #expect(try Data(contentsOf: ours) == theirs)
         try Data("appended by pi\n".utf8).append(to: ours)
@@ -462,7 +437,7 @@ struct PiSessionAdoptionTests {
         let source = scratch.theirFolder.appendingPathComponent("2026-01-01T00-00-00-000Z_\(scratch.id).jsonl")
         let before = try scratch.theirTree()
 
-        #expect(PiSessionFile.adopt(sessionID: "other-id", cwd: scratch.cwd.path, sessionsRoot: scratch.ours, yourPi: scratch.yourPi) == .nothing)
+        #expect(PiSessionFile.adopt(sessionID: "other-id", cwd: scratch.cwd.path, sessionsRoot: scratch.ours) == .nothing)
         #expect(!PiSessionFile.seedIfMissing(sessionID: "other-id", cwd: scratch.cwd.path, sessionsRoot: scratch.ours))
         #expect(throws: PiSessionFile.ForkFailure.self) {
             try PiSessionFile.fork(sessionFile: source.path, cwd: scratch.cwd.path, sessionsRoot: scratch.ours)

@@ -4,30 +4,8 @@ import Foundation
 /// so the host side can answer a remote client's model listing with the same
 /// logic the local New thread page uses.
 public enum PiConfig {
-    /// pi's own override for its agent directory (config and sessions).
-    public static let agentDirectoryEnvKey = "PI_CODING_AGENT_DIR"
-
-    /// `~/.pi/agent`, or wherever `PI_CODING_AGENT_DIR` moves it, the same way pi resolves it.
-    /// A blank value is ignored and `~` is expanded.
-    public static func agentDirectory(environment: [String: String]) -> URL {
-        agentDirectory(environment: environment,
-                       otherwise: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".pi/agent", isDirectory: true))
-    }
-
-    /// The directory `environment`'s `PI_CODING_AGENT_DIR` names, else `fallback`.
-    public static func agentDirectory(environment: [String: String], otherwise fallback: URL) -> URL {
-        if let override = environment[agentDirectoryEnvKey],
-           !override.trimmingCharacters(in: .whitespaces).isEmpty {
-            return URL(fileURLWithPath: (override as NSString).expandingTildeInPath, isDirectory: true)
-                .standardizedFileURL
-        }
-        return fallback
-    }
-
-    /// Where pi keeps its session files: `<agent directory>/sessions`.
-    public static func sessionsDirectory(environment: [String: String]) -> URL {
-        agentDirectory(environment: environment).appendingPathComponent("sessions", isDirectory: true)
-    }
+    // Shepherd is isolated from standalone pi: there is deliberately no "the user's pi agent
+    // directory" reader here. Every directory passed in is Shepherd's own pi home.
 
     /// The thinking levels models.json configures, per "provider/id": a model's own
     /// `thinkingLevelMap` (`providers.<name>.models[]`), with a `modelOverrides.<id>` map laid

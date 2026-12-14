@@ -354,8 +354,6 @@ public struct SidebarSource: Equatable {
     public var cannotStart: Set<AgentID> = []
     /// Of those, the ones that stopped because nothing signs in for their model: Needs you.
     public var notSignedIn: Set<AgentID> = []
-    /// This Mac's restored agents the first launch's copy from your pi holds.
-    public var waiting: Set<AgentID> = []
     /// When each of This Mac's agents entered its status: a running row's elapsed time.
     public var statusSince: [AgentID: Date] = [:]
     /// Each automation's latest run while it is open, or ended unsettled with its agent kept (`AutomationRun.isLive`).
@@ -394,7 +392,7 @@ public struct SidebarSource: Equatable {
 
     public init(local: ShepherdState, localFleetID: UUID? = nil, openingTurns: Set<AgentID> = [],
                 completions: [SidebarRowID: SidebarCompletions.Record] = [:], failedTurns: Set<AgentID> = [],
-                cannotStart: Set<AgentID> = [], notSignedIn: Set<AgentID> = [], waiting: Set<AgentID> = [],
+                cannotStart: Set<AgentID> = [], notSignedIn: Set<AgentID> = [],
                 statusSince: [AgentID: Date] = [:], openRuns: [AutomationID: AutomationRun] = [:], unreadRuns: Set<AgentID> = [],
                 pausedAutomations: Set<AutomationID> = [], triggerStatuses: [AutomationKey: AutomationTriggerStatus] = [:],
                 triggersAllPaused: Bool = false, unreadRunCounts: [AutomationKey: Int] = [:],
@@ -407,7 +405,6 @@ public struct SidebarSource: Equatable {
         self.failedTurns = failedTurns
         self.cannotStart = cannotStart
         self.notSignedIn = notSignedIn
-        self.waiting = waiting
         self.statusSince = statusSince
         self.openRuns = openRuns
         self.unreadRuns = unreadRuns
@@ -591,7 +588,7 @@ public enum SidebarDerivation {
             let run = automation.flatMap { source.openRuns[$0.id] }.flatMap { $0.agentID == agent.id ? $0 : nil }
             var row = localRow(agent, automation: automation, run: run, needsYou: needsYou,
                                failed: source.failedTurns.contains(agent.id), cannotStart: source.cannotStart.contains(agent.id),
-                               notSignedIn: notSignedIn, waiting: source.waiting.contains(agent.id),
+                               notSignedIn: notSignedIn,
                                opening: source.openingTurns.contains(agent.id), since: source.statusSince[agent.id])
             if let pull = source.pullRequests[agent.id] { row.attach(pull) }
             row.group = agent.group
@@ -602,7 +599,7 @@ public enum SidebarDerivation {
             // folds under its automation while that is on (as in the space tree). One waiting on you stays in Needs you;
             // a run of an automation that isn't active is a thread like any other.
             let origin = automation == nil ? agent.automationOrigin.flatMap { localAutomations[$0.automationID] } : nil
-            // A watcher that can't start, or waits for the first launch's copy, isn't running: it stays in Recents.
+            // A watcher that can't start isn't running: it stays in Recents.
             let watching = automation != nil && row.automationLive && row.section != .recents
             var parent: Automation?
             if let automation {
@@ -856,7 +853,7 @@ public enum SidebarDerivation {
     }
 
     public static func localRow(_ agent: Agent, automation: Automation?, run: AutomationRun?,
-                         needsYou: Bool, failed: Bool, cannotStart: Bool = false, notSignedIn: Bool = false, waiting: Bool = false,
+                         needsYou: Bool, failed: Bool, cannotStart: Bool = false, notSignedIn: Bool = false,
                          opening: Bool = false, since: Date?) -> SidebarListRow {
         var agent = agent
         if opening, agent.status == .idle { agent.status = .working }
@@ -871,11 +868,6 @@ public enum SidebarDerivation {
             leading = automation == nil ? .dot(.attention) : .glyph("bolt", attention: true)
             accessory = .reason("sign in")
             word = "not signed in"
-        } else if waiting {
-            // PiAuthStates' `.waiting`: held while the first launch's copy runs.
-            leading = .waiting
-            accessory = .text("waiting")
-            word = "waiting"
         } else if needsYou {
             leading = automation == nil ? .dot(.attention) : .glyph("bolt", attention: true)
             accessory = .reason(reason(question: agent.waitingOn, short: agent.waitingReason))
@@ -901,9 +893,9 @@ public enum SidebarDerivation {
             word = AgentRow.statusWord(agent.status, turnFailed: failed)
         }
         // A completion the host says was opened, here or on another device, is no longer Done.
-        let finished = !needsYou && !cannotStart && !waiting && agent.completionSeen != true
+        let finished = !needsYou && !cannotStart && agent.completionSeen != true
             && (agent.status == .done || failed || (automation != nil && !live && run?.settledAt != nil))
-        let section: SidebarActivitySection = needsYou ? .needsYou : waiting || cannotStart ? .recents
+        let section: SidebarActivitySection = needsYou ? .needsYou : cannotStart ? .recents
             : automation != nil ? .automations : live || agent.status == .working ? .working : finished ? .done : .recents
         return SidebarListRow(
             id: .local(agent.id), title: agent.name, leading: leading,

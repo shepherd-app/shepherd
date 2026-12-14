@@ -645,24 +645,23 @@ enum EngineSmoke {
             try "---\nname: \(name)\ndescription: The \(name) fixture skill.\n---\nDo nothing.\n"
                 .write(to: folder.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
         }
-        // The user's pi, and a skill in ~/.agents/skills, both copied once into Shepherd's home.
+        // Standalone pi's home and ~/.agents/skills hold skills Shepherd must never load; the
+        // copies already in Shepherd's home (brought over long ago) are its own and do load.
         let yourPi = userHome.appendingPathComponent(".pi/agent", isDirectory: true)
         try skill(yourPi.appendingPathComponent("skills/yours"), "yours")
-        try skill(userHome.appendingPathComponent(".agents/skills/agents-copied"), "agents-copied")
         let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine),
                           userHome: userHome.path)
         try home.install()
         try models.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
         try skill(home.directory.appendingPathComponent("skills/shepherds-own"), "shepherds-own")
-        let report = YourPiImport(home: home, yourPi: YourPi(agentDirectory: yourPi), userHome: userHome.path, log: { _ in }).copyOnce()
-        #expect(report.copied(.skills).map(\.name) == ["yours", "agents-copied"], "\(report.problems)")
-        // Skills that reach ~/.agents/skills after the copy stay the user's.
+        try skill(home.directory.appendingPathComponent("skills/agents-copied"), "agents-copied")
         try skill(userHome.appendingPathComponent(".agents/skills/agents-only"), "agents-only")
         try skill(userHome.appendingPathComponent(".agents/skills/group/nested-agents"), "nested-agents")
 
         let names = try await skillNames(home: home, userHome: userHome, temporary: temporary, project: project)
-        #expect(names == ["skill:agents-copied", "skill:shepherds-own", "skill:yours"],
-                "Shepherd's own skills and the copies load, from its home: \(names)")
+        #expect(names == ["skill:agents-copied", "skill:shepherds-own"],
+                "Shepherd-home skills load and standalone pi's do not: \(names)")
+        #expect(!names.contains("skill:yours"), "nothing loads from ~/.pi/agent: \(names)")
         #expect(!names.contains("skill:agents-only") && !names.contains("skill:nested-agents"),
                 "no skill in $HOME/.agents/skills loads: \(names)")
 
@@ -693,19 +692,27 @@ enum EngineSmoke {
         let userHome = scratch.appendingPathComponent("home", isDirectory: true)
         let temporary = scratch.appendingPathComponent("tmp", isDirectory: true)
         let project = scratch.appendingPathComponent("project", isDirectory: true)
-        let yourPi = userHome.appendingPathComponent(".pi/agent", isDirectory: true)
-        for folder in [temporary, project, yourPi.appendingPathComponent("extensions/works")] {
-            try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        }
-        try "throw new Error(\"fixture refuses to load\");\nexport default function () {}\n"
-            .write(to: yourPi.appendingPathComponent("extensions/breaks.ts"), atomically: true, encoding: .utf8)
-        try fixtureExtension.write(to: yourPi.appendingPathComponent("extensions/works/index.ts"), atomically: true, encoding: .utf8)
         let home = PiHome(directory: scratch.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine),
                           userHome: userHome.path)
         try home.install()
         try models.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
-        let imports = YourPiImport(home: home, yourPi: YourPi(agentDirectory: yourPi), userHome: userHome.path, log: { _ in })
-        let copies = imports.copyOnce().copied(.extensions)
+        // The copies already in Shepherd's home, recorded in its state, switched on.
+        let keptFolder = home.directory.appendingPathComponent("your-extensions/files", isDirectory: true)
+        for folder in [temporary, project, keptFolder.appendingPathComponent("works")] {
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        }
+        try "throw new Error(\"fixture refuses to load\");\nexport default function () {}\n"
+            .write(to: keptFolder.appendingPathComponent("breaks.ts"), atomically: true, encoding: .utf8)
+        try fixtureExtension.write(to: keptFolder.appendingPathComponent("works/index.ts"), atomically: true, encoding: .utf8)
+        let imports = YourPiImport(home: home, userHome: userHome.path, log: { _ in })
+        try imports.updateState { state in
+            state.copied = true
+            state.copies = [
+                YourPiCopy(kind: .extensions, name: "breaks", source: "/elsewhere/breaks.ts", destination: "your-extensions/files/breaks.ts", entries: [""]),
+                YourPiCopy(kind: .extensions, name: "works", source: "/elsewhere/works", destination: "your-extensions/files/works", entries: ["index.ts"]),
+            ]
+        }
+        let copies = imports.state()?.copies(.extensions) ?? []
         #expect(copies.map(\.name) == ["breaks", "works"])
         for copy in copies { try imports.setExtension(copy.destination, on: true) }
         let environment = ["HOME": userHome.path, "TMPDIR": temporary.path + "/", "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]

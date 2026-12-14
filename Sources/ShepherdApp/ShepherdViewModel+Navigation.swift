@@ -102,7 +102,7 @@ extension ShepherdViewModel {
         var source = SidebarSource(
             local: sidebarLocalPresentation.presentationState(state, children: childRuns.rows), localFleetID: thisFleetID,
             openingTurns: sidebarOpeningTurns, completions: sidebarCompletions.records, failedTurns: failedTurns, cannotStart: cannotStart,
-            notSignedIn: Set(notSignedIn.keys), waiting: waitingForImport, statusSince: statusSince,
+            notSignedIn: Set(notSignedIn.keys), statusSince: statusSince,
             openRuns: openAutomationRuns,
             unreadRuns: Set(localAutomationRuns.values.joined().filter(\.unread).compactMap(\.agentID)),
             pausedAutomations: Set(automationTriggerStatuses.filter { automationTriggersAllPaused || $0.value.state == .paused }.keys),

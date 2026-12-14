@@ -39,7 +39,7 @@ struct ThreadStartCostTests {
     @Test func warmingUpDoesTheFirstThreadsReadSoTheFirstThreadDoesNone() async throws {
         let dir = try makeScratchDirectory("start-warm")
         let setup = PiSetup(engine: PiEngine(command: ["/bin/true"], packageDirectory: "/engine/package", version: "1.0.0", node: .onPath("node")),
-                            home: dir.appendingPathComponent("pi", isDirectory: true), yourPi: YourPiLocator(.fixed(nil)))
+                            home: dir.appendingPathComponent("pi", isDirectory: true))
         let reads = Reads()
         let original = PiHome.readKeychainCertificates
         PiHome.readKeychainCertificates = counting(setup.files, reads)

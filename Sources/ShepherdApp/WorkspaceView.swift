@@ -126,7 +126,7 @@ struct AgentLayoutModel: Equatable {
         /// The agent's status, for the folded terminal line to read itself while the panel is maximized. The
         /// box is the agent's own for its life, so a status report is no change of the model and reruns no layout.
         let live: AgentLive
-        /// Waiting for the first launch's copy, or not signed in: the line or card at its end.
+        /// Not signed in: the line or card at its end.
         var authNotice: ThreadAuthNotice? = nil
         /// The branch the card beside the transcript names; nil outside a git checkout and for a
         /// design's chat. Deliberately not the checkout's changed-file count: a checkout read
@@ -186,10 +186,7 @@ struct AgentLayoutModel: Equatable {
         private let terminals: TerminalPanels
         /// Each design, and whether it builds a system.
         private let designs: [DesignID: Bool]
-        private let waiting: Set<AgentID>
-        private let restoredAt: Date
         private let notSignedIn: [AgentID: NotSignedIn]
-        private let yourLogins: Set<String>
         private let defaultModel: String?
         private let fleet: (Agent) -> FleetThreadSurface?
 
@@ -205,10 +202,7 @@ struct AgentLayoutModel: Equatable {
             runs = vm.subagentInspector.runByAgent
             panes = vm.subagentInspector
             reviews = Dictionary(vm.reviewSessions.values.map { ($0.agentID, $0) }, uniquingKeysWith: { first, _ in first })
-            waiting = vm.waitingForImport
-            restoredAt = vm.restoredAt
             notSignedIn = vm.notSignedIn
-            yourLogins = Set(vm.yourPi.survey?.logins.filter { $0.yours != nil }.map(\.provider) ?? [])
             defaultModel = vm.settings.agentDefaults.model ?? vm.yourPi.survey?.shepherdDefaultModel
         }
 
@@ -216,9 +210,9 @@ struct AgentLayoutModel: Equatable {
         private func notice(_ agent: Agent) -> ThreadAuthNotice? {
             if let stopped = notSignedIn[agent.id] {
                 return .notSignedIn(provider: stopped.provider, model: (agent.model ?? defaultModel).map(NativeModelChoices.shortName),
-                                    at: stopped.at, skipped: stopped.provider.map(yourLogins.contains) ?? false)
+                                    at: stopped.at)
             }
-            return waiting.contains(agent.id) ? .waiting(restoredAt: restoredAt) : nil
+            return nil
         }
 
         func model(for tab: Tab) -> AgentLayoutModel {

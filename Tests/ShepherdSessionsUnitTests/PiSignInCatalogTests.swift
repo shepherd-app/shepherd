@@ -60,25 +60,6 @@ struct PiSignInCatalogTests {
         ])
     }
 
-    struct Freshness: CustomTestStringConvertible, Sendable {
-        let ours: String?, theirs: String?, copied: String?, theirsNewer: Bool
-        let expected: PiFreshness?
-        var testDescription: String { "ours \(ours ?? "-") theirs \(theirs ?? "-") copied \(copied ?? "-") → \(expected.map(\.rawValue) ?? "nil")" }
-    }
-
-    @Test(arguments: [
-        Freshness(ours: "a", theirs: "a", copied: "a", theirsNewer: false, expected: .sameAsYourPi),
-        Freshness(ours: "a", theirs: "b", copied: "a", theirsNewer: false, expected: .newerInYourPi),
-        Freshness(ours: "b", theirs: "a", copied: "a", theirsNewer: false, expected: .changedHere),
-        Freshness(ours: "b", theirs: "c", copied: "a", theirsNewer: false, expected: .changedHere),
-        Freshness(ours: "b", theirs: "c", copied: "a", theirsNewer: true, expected: .newerInYourPi),
-        Freshness(ours: nil, theirs: "a", copied: nil, theirsNewer: false, expected: .newerInYourPi),
-        Freshness(ours: "a", theirs: nil, copied: "a", theirsNewer: false, expected: nil),
-    ])
-    func aCopyIsComparedByDigestsNeverValues(row: Freshness) {
-        #expect(PiFreshness.compare(ours: row.ours, theirs: row.theirs, copied: row.copied, theirsNewer: row.theirsNewer) == row.expected)
-    }
-
     @Test func aDigestIsShortStableAndNotTheValue() throws {
         let credential: [String: Any] = ["type": "api_key", "key": "sk-secret-value"]
         let digest = try #require(PiDigest.of(credential))

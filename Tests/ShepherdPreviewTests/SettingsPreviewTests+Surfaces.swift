@@ -37,7 +37,6 @@ extension SettingsPreviewTests {
         case remoteWorktreeSheetWithoutHost
         case settingsPiWithNoPiOfYours
         case settingsPiModelsRow
-        case importSheet
         case settingsPiSignIn
         case signInSheet
         case renameDialog
@@ -97,7 +96,6 @@ extension SettingsPreviewTests {
         case .remoteWorktreeSheetWithoutHost: try await remoteWorktreeSheetWithoutHost()
         case .settingsPiWithNoPiOfYours: try await settingsPiWithNoPiOfYours()
         case .settingsPiModelsRow: try await settingsPiModelsRow()
-        case .importSheet: try await importSheet()
         case .settingsPiSignIn: try await settingsPiSignIn()
         case .signInSheet: try await signInSheet()
         case .renameDialog: try await renameDialog()

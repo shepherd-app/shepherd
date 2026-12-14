@@ -6,10 +6,9 @@ import Testing
 @Suite("Onboarding")
 @MainActor
 struct OnboardingModelTests {
-    private func model(hasPi: Bool = false) throws -> (OnboardingModel, URL) {
+    private func model() throws -> (OnboardingModel, URL) {
         let dir = try makeScratchDirectory("onboarding")
         let model = OnboardingModel(marker: dir.appendingPathComponent("onboarding-finished"), home: dir)
-        model.hasPi = hasPi
         return (model, dir)
     }
 
@@ -19,11 +18,9 @@ struct OnboardingModelTests {
         try Data("ref: refs/heads/\(branch)\n".utf8).write(to: git.appendingPathComponent("HEAD"))
     }
 
-    @Test func theStepsSkipYourPiWhenThereIsNoPiToBringOver() throws {
+    @Test func theStepsAreWelcomesSignInSpaceFleetAndReady() throws {
         let (model, _) = try model()
         #expect(model.steps == [.welcome, .signIn, .space, .fleet, .ready])
-        model.hasPi = true
-        #expect(model.steps == OnboardingModel.Step.allCases)
     }
 
     @Test func nextAndBackWalkTheStepsAndNeverLeaveThem() throws {
@@ -40,11 +37,11 @@ struct OnboardingModelTests {
     }
 
     @Test func aDotOnlyGoesBackToAStepAlreadyPassed() throws {
-        let (model, _) = try model(hasPi: true)
+        let (model, _) = try model()
         model.begin()
         model.next(); model.next()
         model.go(to: .fleet)
-        #expect(model.step == .signIn)
+        #expect(model.step == .space)
         model.go(to: .welcome)
         #expect(model.step == .welcome)
     }

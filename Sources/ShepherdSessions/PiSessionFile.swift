@@ -239,64 +239,24 @@ public enum PiSessionFile {
     public enum Adoption: Equatable {
         /// Shepherd's home already holds the conversation.
         case alreadyHere
-        /// Copied from "your pi" (the source it read).
-        case copied(from: String)
-        /// "Your pi" holds it in a newer format than Shepherd's pi reads: it starts fresh.
-        case newerFormat(String)
         /// Nothing to adopt: the agent starts fresh under its id.
         case nothing
     }
 
-    /// Before any seeding or launch, an agent whose conversation Shepherd's home doesn't hold
-    /// yet takes a copy of it from "your pi", where Shepherd's agents kept it before they ran
-    /// their own pi. Plain reads only: pi repairs and appends to any file it loads, so Shepherd
-    /// never lets pi open the user's file, and copies bytes (never a link) under the same name
-    /// into the agent's session folder in its home. A copy already there wins; a header alone on
-    /// either side is nothing to adopt; a header newer than Shepherd's pi reads is left alone.
-    ///
-    /// A session file in Shepherd's home that is a link (a symlink, or a hard link the user's pi
-    /// shares) is first replaced with a copy of its bytes, so pi never appends through it; a
-    /// project folder that resolves outside the home gets nothing.
-    public static func adopt(sessionID: String, cwd: String, sessionsRoot: URL, yourPi: YourPi?) -> Adoption {
-        guard let directory = writableProjectDirectory(forCwd: cwd, sessionsRoot: sessionsRoot) else { return .nothing }
+    /// Before any seeding or launch, make sure a session file Shepherd's home already holds is
+    /// Shepherd's own single-link file: a link (a symlink, or a hard link left there by an older
+    /// Shepherd) is first replaced with a copy of its bytes, so pi never appends through it to
+    /// anything outside the home. Shepherd never reads standalone pi's sessions: a conversation
+    /// that exists only there is not adopted. A project folder that resolves outside the home
+    /// gets nothing.
+    public static func adopt(sessionID: String, cwd: String, sessionsRoot: URL) -> Adoption {
+        guard writableProjectDirectory(forCwd: cwd, sessionsRoot: sessionsRoot) != nil else { return .nothing }
         var ours = file(sessionID: sessionID, cwd: cwd, sessionsRoot: sessionsRoot)
         if let linked = ours, !isOwnFile(linked) {
             ours = detach(linked) ? linked : nil
         }
         if let ours, hasRuntimeState(at: ours) { return .alreadyHere }
-        guard let yourPi else { return .nothing }
-        var candidates: [URL] = []
-        for folder in yourPi.sessionFolders(forCwd: cwd) {
-            guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { continue }
-            for name in names.sorted() where name.hasSuffix("_\(sessionID).jsonl") { candidates.append(folder.appendingPathComponent(name)) }
-        }
-        guard let source = candidates.first(where: { hasRuntimeState(at: $0) }) else { return .nothing }
-        let real = URL(fileURLWithPath: realPath(source.path))
-        var info = stat()
-        guard lstat(real.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, let data = try? Data(contentsOf: real) else { return .nothing }
-        if let version = headerVersion(data), version > Self.version {
-            ShepherdLog.info("session \(sessionID) in your pi (\(source.path)) is format \(version), newer than Shepherd's pi reads; starting fresh")
-            return .newerFormat(source.path)
-        }
-        let target = directory.appendingPathComponent(source.lastPathComponent)
-        let temporary = directory.appendingPathComponent(".\(source.lastPathComponent).\(UUID().uuidString)")
-        do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            try data.write(to: temporary)
-            guard rename(temporary.path, target.path) == 0 else { throw ForkFailure(message: String(cString: strerror(errno))) }
-        } catch {
-            try? FileManager.default.removeItem(at: temporary)
-            ShepherdLog.info("couldn't adopt session \(sessionID) from \(source.path): \(error)")
-            return .nothing
-        }
-        // A single-link regular file of Shepherd's own: pi appends here, never to the user's.
-        guard lstat(target.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, info.st_nlink == 1 else {
-            try? FileManager.default.removeItem(at: target)
-            return .nothing
-        }
-        // The header Shepherd seeded earlier, under another name, would be a second file for the id.
-        if let ours, ours.lastPathComponent != target.lastPathComponent { try? FileManager.default.removeItem(at: ours) }
-        return .copied(from: source.path)
+        return .nothing
     }
 
     /// Replaces the link at `url` with a regular file holding the bytes it reached, by temp file

@@ -27,7 +27,7 @@ struct PiSignInFlowTests {
             try FileManager.default.createDirectory(at: control, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: user, withIntermediateDirectories: true)
             pi = PiSetup(engine: PiSetup.app.engine, home: dir.appendingPathComponent("support/pi", isDirectory: true),
-                         yourPi: YourPiLocator(.fixed(nil)), userHome: user.path)
+                         userHome: user.path)
         }
 
         /// The store the app uses, on the fake SDK.

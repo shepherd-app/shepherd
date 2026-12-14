@@ -207,14 +207,13 @@ struct SettingsView: View {
         case .appearance: AppearanceSettings(vm: vm)
         case .keyboard: KeyboardSettings(vm: vm)
         case .models: ModelsSettings(pi: vm.pi, yourPi: vm.yourPi, auth: vm.piAuth, settings: vm.settings,
-                                     openYourPi: { vm.settingsSection = .fromYourPi }, openExtensions: {
+                                     openExtensions: {
                                          vm.settingsSection = .tools
                                          vm.settingsScrollTarget = ExtensionsSettingsGroup.scrollID
                                      }, openExtension: { destination in
                                          vm.settingsSection = .tools
                                          vm.settingsScrollTarget = ExtensionsSettingsGroup.rowScrollID(destination)
                                      })
-        case .fromYourPi: FromYourPiSettings(model: vm.yourPi) { vm.settingsSection = .tools }
         case .agents: AgentSettings(pi: vm.pi, settings: vm.settings, profiles: vm.subagentDefinitions.definitions.map(\.name)) { vm.settingsSection = .subagents }
         case .subagents: SubagentsSettings(model: vm.subagentDefinitions, settings: vm.settings)
         case .instructions: InstructionsSettings(model: vm.instructions)
@@ -442,7 +441,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     case models, agents, instructions, skills, tools, hooks
     case projects, worktrees, apps, fleet
     case advanced, experiments
-    case subagents, piSlashCommands, fromYourPi
+    case subagents, piSlashCommands
 
     var id: String { rawValue }
 
@@ -459,7 +458,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .subagents: .agents
         case .piSlashCommands: .tools
-        case .fromYourPi: .models
         default: nil
         }
     }
@@ -486,7 +484,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .experiments: return "Experiments"
         case .subagents: return "Subagents"
         case .piSlashCommands: return "Slash commands"
-        case .fromYourPi: return "Your pi"
         }
     }
 
@@ -496,18 +493,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: ["Keep agents running", "Turn finished", "Open files in", "By file type", "Channel", "Check automatically", "Version"]
         case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads",
                            "Font", "Size", "Shell"]
-        case .models: ["Re-import from pi", "Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius",
+        case .models: ["Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius",
                        "API keys", "Add an API key", "Add a provider", "Custom providers",
                        "Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for",
-                       "Shepherd's pi", "Models", "Your pi"]
+                       "Shepherd's pi", "Models"]
         case .agents: ["Send queued messages", "Threads can start threads", "Where they work", "Compact at",
                        "Trim old tool output", "Load rarely used tools on demand", "Codemode",
                        "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context", "Profiles"]
         case .worktrees: ["Branch from", "Fetch first", "Draft commit messages", "Close the thread when its PR merges", "Worktree"]
         case .subagents: ["New profile", "Restore defaults", "Where they live"]
         case .projects: ["Add space", "Instructions", "Pi settings", "Skills", "Extensions", "MCP servers"]
-        case .fromYourPi: ["Last brought over", "Re-import all", "Logins", "Custom providers", "Default model",
-                           "Instructions", "Skills", "Prompts", "Themes", "Extensions"]
         case .tools: ["Add server", "Import…", "Also use a repo’s .mcp.json",
                       "Terminals and agent tools", "Diff review", "MCP servers", "Browser", "Subscription usage", "Design references",
                       "Extensions", "Commands in the / menu"]
@@ -547,9 +542,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "API keys": ["api key", "key", "environment", "variable", "auth.json", "sign out"],
                        "Add an API key": ["groq", "mistral", "openrouter", "deepseek"],
                        "Custom providers": ["models.json", "ollama", "gateway"],
-                       "Re-import from pi": ["import", "copy", "your pi"],
-                       "Shepherd's pi": ["version", "engine", "home", "folder", "pi"],
-                       "Your pi": ["~/.pi/agent", "terminal pi", "from pi", "import"]]
+                       "Shepherd's pi": ["version", "engine", "home", "folder", "pi"]]
         case .agents: ["Send queued messages": ["queue", "follow-up", "one per turn", "all at once"],
                        "Threads can start threads": ["sub-threads", "subthreads", "agent_spawn", "spawn", "nested", "depth"],
                        "Where they work": ["sub-threads", "worktree", "checkout", "branch", "agent_spawn"],
@@ -566,12 +559,6 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                           "Worktree": ["deleting", "keep", "remove", "ask", "delete"]]
         case .subagents: ["New profile": ["children", "helpers", "profiles", "agents", "Markdown", "subagent"], "Restore defaults": ["scout", "reviewer", "planner", "worker"]]
         case .projects: ["Add space": ["folders", "directory", "space settings"], "Instructions": ["AGENTS.md", "APPEND_SYSTEM.md"], "Pi settings": [".shepherd", "settings.json"]]
-        case .fromYourPi: ["Re-import all": ["import", "re-import", "copy", "~/.pi/agent", "terminal pi", "your pi", "from pi"],
-                           "Logins": ["re-import", "auth.json", "sign-ins"],
-                           "Custom providers": ["models.json", "re-import"], "Default model": ["re-import", "provider"],
-                           "Instructions": ["AGENTS.md", "CLAUDE.md", "SYSTEM.md", "APPEND_SYSTEM.md", "context", "re-import"],
-                           "Skills": ["SKILL.md", "re-import"], "Prompts": ["prompt templates", "re-import"], "Themes": ["re-import"],
-                           "Extensions": ["packages", "npm", "re-import"]]
         case .tools: ["Extensions": ["sign-in extension", "provider extension", "oauth", "git", "add extension", "full access", "switch on", "didn't load"],
                       "Add server": ["remote", "local", "url", "command", "stdio", "http", "sse", "mcp", "servers", "connectors"],
                       "Import…": ["claude desktop", "cursor", "vs code", "paste json", "mcpServers"],

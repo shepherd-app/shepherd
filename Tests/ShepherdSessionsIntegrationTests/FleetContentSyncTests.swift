@@ -187,31 +187,23 @@ struct FleetContentSyncTests {
 
     // MARK: Extensions
 
-    /// The user's own pi, with an extension folder of theirs on this Mac that its settings.json lists by absolute path.
+    /// An extension folder on this Mac that a person adds in Shepherd (Settings ▸ Tools), switched on.
     struct YourPiFixture {
         let userHome: URL
-        let agent: URL
         let dev: URL
 
         init() throws {
             userHome = try makeScratchDirectory("yourpi")
-            agent = userHome.appendingPathComponent("agent", isDirectory: true)
             dev = userHome.appendingPathComponent("dev/acme-tool", isDirectory: true)
-            try FileManager.default.createDirectory(at: agent, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: dev.appendingPathComponent("lib"), withIntermediateDirectories: true)
             try "export default function acme() {}\n".write(to: dev.appendingPathComponent("index.ts"), atomically: true, encoding: .utf8)
             try "export const helper = 1\n".write(to: dev.appendingPathComponent("lib/helper.ts"), atomically: true, encoding: .utf8)
-            let settings = ["extensions": [dev.path]]
-            try JSONSerialization.data(withJSONObject: settings).write(to: agent.appendingPathComponent("settings.json"))
         }
 
-        /// What Settings ▸ Pi ▸ From your pi does: copy the extensions, then switch this one on.
+        /// Adds the folder in Shepherd and switches it on, as Settings ▸ Tools ▸ Extensions does.
         func importAndSwitchOn(on mac: Mac) throws -> String {
-            let imports = YourPiImport(home: mac.server.pi.files, yourPi: YourPi(agentDirectory: agent), userHome: userHome.path, log: { _ in })
-            _ = try imports.reimport(.files(.extensions))
-            let copy = try #require(imports.state()?.copies(.extensions).first { $0.name == "acme-tool" })
-            try imports.setExtension(copy.destination, on: true)
-            return copy.destination
+            let imports = YourPiImport(home: mac.server.pi.files, userHome: userHome.path, log: { _ in })
+            return try imports.addExtension(from: dev).destination
         }
     }
 
@@ -224,9 +216,9 @@ struct FleetContentSyncTests {
         defer { a.stop(); b.stop() }
         let theirs = try YourPiFixture()
         let destination = try theirs.importAndSwitchOn(on: a)
-        #expect(destination == "your-extensions/paths/acme-tool")
+        #expect(destination == "your-extensions/added/acme-tool")
 
-        let copied = Self.extensionFile(b, "paths/acme-tool/index.ts")
+        let copied = Self.extensionFile(b, "added/acme-tool/index.ts")
         let entry = copied.standardizedFileURL.path
         let wholeFiles = ["index.ts": "export default function acme() {}\n", "lib/helper.ts": "export const helper = 1\n"]
         // Files arrive in any order, but pi is only ever told about the extension once they are all there.
@@ -234,12 +226,12 @@ struct FleetContentSyncTests {
             let listed = ((try b.piJSON())["extensions"] as? [String])?.contains(entry) == true
             if listed {
                 for (path, text) in wholeFiles {
-                    #expect(Self.text(Self.extensionFile(b, "paths/acme-tool/" + path)) == text, "listed with \(path) missing or partial")
+                    #expect(Self.text(Self.extensionFile(b, "added/acme-tool/" + path)) == text, "listed with \(path) missing or partial")
                 }
             }
             return listed
         }
-        for (path, text) in wholeFiles { #expect(Self.text(Self.extensionFile(b, "paths/acme-tool/" + path)) == text) }
+        for (path, text) in wholeFiles { #expect(Self.text(Self.extensionFile(b, "added/acme-tool/" + path)) == text) }
 
         // B loads it by its own absolute path, not A's or the folder on A.
         let listed = (try b.piJSON()["extensions"] as? [String]) ?? []
@@ -256,21 +248,21 @@ struct FleetContentSyncTests {
         defer { a.stop(); b.stop() }
         let theirs = try YourPiFixture()
         _ = try theirs.importAndSwitchOn(on: a)
-        try await eventually("B to hold the first version") { Self.text(Self.extensionFile(b, "paths/acme-tool/index.ts")) == "export default function acme() {}\n" }
+        try await eventually("B to hold the first version") { Self.text(Self.extensionFile(b, "added/acme-tool/index.ts")) == "export default function acme() {}\n" }
 
         // A person saves in the folder on A: no command, no button.
         let started = ContinuousClock.now
         try "export default function acme() { return 2 }\n".write(to: theirs.dev.appendingPathComponent("index.ts"), atomically: true, encoding: .utf8)
-        try await eventually("B to hold the saved file") { Self.text(Self.extensionFile(b, "paths/acme-tool/index.ts")) == "export default function acme() { return 2 }\n" }
+        try await eventually("B to hold the saved file") { Self.text(Self.extensionFile(b, "added/acme-tool/index.ts")) == "export default function acme() { return 2 }\n" }
         #expect(ContinuousClock.now - started < .seconds(10), "within the watcher's latency, not a poll of minutes")
-        #expect(Self.text(Self.extensionFile(a, "paths/acme-tool/index.ts")) == "export default function acme() { return 2 }\n", "A's own copy follows its folder")
+        #expect(Self.text(Self.extensionFile(a, "added/acme-tool/index.ts")) == "export default function acme() { return 2 }\n", "A's own copy follows its folder")
 
         // A new file and a deleted one travel too, and the folder itself is never touched.
         try "export const more = 3\n".write(to: theirs.dev.appendingPathComponent("lib/more.ts"), atomically: true, encoding: .utf8)
         try FileManager.default.removeItem(at: theirs.dev.appendingPathComponent("lib/helper.ts"))
         try await eventually("B to add and drop a file") {
-            Self.text(Self.extensionFile(b, "paths/acme-tool/lib/more.ts")) == "export const more = 3\n"
-                && !FileManager.default.fileExists(atPath: Self.extensionFile(b, "paths/acme-tool/lib/helper.ts").path)
+            Self.text(Self.extensionFile(b, "added/acme-tool/lib/more.ts")) == "export const more = 3\n"
+                && !FileManager.default.fileExists(atPath: Self.extensionFile(b, "added/acme-tool/lib/helper.ts").path)
         }
         #expect(Self.text(theirs.dev.appendingPathComponent("index.ts")) == "export default function acme() { return 2 }\n")
         try await eventually("both Macs to settle") { try await [a.syncStatus(), b.syncStatus()].allSatisfy { $0.peers.allSatisfy { $0.state == .inSync } } }
@@ -281,7 +273,7 @@ struct FleetContentSyncTests {
         defer { a.stop(); b.stop() }
         let theirs = try YourPiFixture()
         let destination = try theirs.importAndSwitchOn(on: a)
-        let entry = Self.extensionFile(b, "paths/acme-tool/index.ts").standardizedFileURL.path
+        let entry = Self.extensionFile(b, "added/acme-tool/index.ts").standardizedFileURL.path
         try await eventually("B to load it") { ((try b.piJSON())["extensions"] as? [String])?.contains(entry) == true }
 
         try a.server.pi.importedState().setExtension(destination, on: false)
@@ -298,7 +290,7 @@ struct FleetContentSyncTests {
         defer { a.stop(); b.stop() }
         let theirs = try YourPiFixture()
         _ = try theirs.importAndSwitchOn(on: a)
-        try await eventually("B to hold the extension") { Self.text(Self.extensionFile(b, "paths/acme-tool/index.ts")) != nil }
+        try await eventually("B to hold the extension") { Self.text(Self.extensionFile(b, "added/acme-tool/index.ts")) != nil }
 
         let token = FleetProtocol.makeToken()
         let intro = FleetDeviceIntroduction(deviceID: UUID(), name: "iPhone", kind: .iphone, tokenHash: FleetProtocol.hash(token))

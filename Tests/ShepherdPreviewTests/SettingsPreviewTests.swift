@@ -23,7 +23,7 @@ struct SettingsPreviewTests {
         workspace.vm.settingsSection = section
         // Tall enough for the whole page.
         let height: CGFloat = switch section {
-        case .models, .fromYourPi: 3000
+        case .models: 3000
         case .keyboard: 2400
         case .general, .agents, .tools: 1400
         case .worktrees: 1000
@@ -65,11 +65,11 @@ struct SettingsPreviewTests {
         let dir = try makeScratchDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let home = PiHome(directory: dir, engine: .missing(app: dir))
-        let imports = YourPiImport(home: home, yourPi: nil)
+        let imports = YourPiImport(home: home)
         try Data(#"{"copies":42}"#.utf8).write(to: imports.stateURL)
         let workspace = try PreviewWorkspace(yourPi: imports.survey())
         defer { workspace.stop() }
-        for section in [SettingsSection.models, .fromYourPi] {
+        for section in [SettingsSection.models] {
             workspace.vm.settingsSection = section
             try await Preview.render("settings-\(section.rawValue)-damaged-import", size: CGSize(width: 1280, height: 1200)) {
                 SettingsView(vm: workspace.vm)
@@ -740,24 +740,6 @@ struct SettingsPreviewTests {
 
     // MARK: Dialogs
 
-    /// The first launch's sheet, each way it ends (PiImportProgress, PiImportDone, PiImportMissing,
-    /// PiImportNew, PiImportFailed).
-    func importSheet() async throws {
-        let cases: [(String, PiImportSheetState, CGFloat)] = [
-            ("sheet-pi-import-progress", PreviewYourPi.importProgress, 520),
-            ("sheet-pi-import-done", PreviewYourPi.importDone, 380),
-            ("sheet-pi-import-missing", PreviewYourPi.importMissing, 520),
-            ("sheet-pi-import-new", PreviewYourPi.importNew, 480),
-            ("sheet-pi-import-failed", PreviewYourPi.importFailed, 700),
-        ]
-        for (name, state, height) in cases {
-            let width = state.stage == .newUser ? SHPiSignInMetrics.importWideWidth : SHPiSignInMetrics.importWidth
-            try await Preview.render(name, size: CGSize(width: width, height: height)) {
-                PiImportSheet(state: state, signIn: { _, _ in }, retry: {}, reviewExtensions: {}, close: {})
-            }
-        }
-    }
-
     /// Settings ▸ Pi ▸ Sign-in as SettingsPiSignIn draws it: OpenAI Codex expired, a sign-in under
     /// way for Kimi, keys copied, by variable and by command, and two custom providers.
     func settingsPiSignIn() async throws {
@@ -822,9 +804,8 @@ struct SettingsPreviewTests {
             survey.customProviderDetails = try PiCustomProvider.parse(JSONSerialization.data(withJSONObject: [
                 "providers": [provider: ["apiKey": command]]
             ]))
-            survey.logins.append(.init(provider: provider, shepherd: .apiKey(.command), yours: .apiKey(.command)))
+            survey.logins.append(.init(provider: provider, shepherd: .apiKey(.command)))
             survey.keys[provider] = PiKeyDisplay.of(command)
-            survey.yourKeys[provider] = PiKeyDisplay.of(command)
         }
         let workspace = try PreviewWorkspace(yourPi: survey)
         defer { workspace.stop() }

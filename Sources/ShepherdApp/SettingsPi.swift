@@ -3,26 +3,19 @@ import ShepherdCore
 import ShepherdUI
 import ShepherdSessions
 
-/// Settings ▸ Models: sign-in, the model defaults, Shepherd's own pi, and a way into the pi in
-/// your terminal. The bundled extensions are on Settings ▸ Tools, native subagents on Settings ▸ Agents.
+/// Settings ▸ Models: sign-in, the model defaults and Shepherd's own pi. Shepherd is isolated
+/// from standalone pi: there is no Your-pi page and nothing is imported from the terminal pi.
+/// The bundled extensions are on Settings ▸ Tools, native subagents on Settings ▸ Agents.
 struct ModelsSettings: View {
     /// Shepherd's pi on this Mac: its version and home.
     let pi: PiSetup
     let yourPi: YourPiModel
     let auth: PiAuthStore
     var settings: AppSettings? = nil
-    /// Opens Settings ▸ Your pi.
-    var openYourPi: () -> Void = {}
     /// Opens Settings ▸ Tools' extensions (Sign-in's Add a provider).
     var openExtensions: (() -> Void)? = nil
     /// Opens Settings ▸ Tools at one extension (a provider's Show the extension).
     var openExtension: ((String) -> Void)? = nil
-
-    private var yourPiHint: String {
-        if yourPi.survey?.stateProblem != nil { return "Import history unavailable" }
-        guard let survey = yourPi.survey, survey.folder != nil else { return "No pi of yours found" }
-        return survey.copiedAt.map { "Imported \(FromYourPiSettings.day($0))" } ?? "Not imported yet"
-    }
 
     var body: some View {
         SettingsPage(title: "Models") {
@@ -32,8 +25,6 @@ struct ModelsSettings: View {
                 PathRow(title: pi.engine.version.map { "pi \($0)" } ?? "pi",
                         subtitle: "Included with Shepherd, updated with it", url: pi.home)
                 PiModelsRow(catalog: pi.catalog)
-                SettingsDrillRow(title: "Your pi", subtitle: yourPiHint,
-                                 value: yourPi.survey?.folder.map { ($0 as NSString).abbreviatingWithTildeInPath }, action: openYourPi)
             }
         }
     }

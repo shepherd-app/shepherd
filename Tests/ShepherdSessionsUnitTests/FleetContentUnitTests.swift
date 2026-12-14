@@ -238,7 +238,7 @@ struct FleetContentUnitTests {
             home = PiHome(directory: dir.appendingPathComponent("pi"),
                           engine: PiEngine(command: ["/usr/bin/false"], packageDirectory: nil, version: nil, node: .executable("/usr/bin/false")))
             try FileManager.default.createDirectory(at: home.directory, withIntermediateDirectories: true)
-            imports = YourPiImport(home: home, yourPi: nil, userHome: dir.path, log: { _ in })
+            imports = YourPiImport(home: home, userHome: dir.path, log: { _ in })
             skills = SkillsStore(directory: dir.appendingPathComponent("skills"), stateDirectory: dir.appendingPathComponent("skills-state"))
             materializer.add(FleetExtensionsSource(imports))
             materializer.add(FleetSkillsSource(skills))

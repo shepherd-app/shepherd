@@ -89,19 +89,6 @@ extension SessionServer {
         return info
     }
 
-    /// Holds every agent's pi start until the first launch's copy from the user's pi has run (the
-    /// app's, `YourPiModel.runFirstLaunch`), so none starts before its sign-ins come over. Past
-    /// `deadline` they start anyway, as the app's restored agents did; once it ran nothing waits.
-    @MainActor
-    public func holdStartsForFirstCopy(deadline: Duration = .seconds(30), poll: Duration = .milliseconds(100)) {
-        let imports = pi.importedState()
-        firstCopy = Task.detached(priority: .userInitiated) {
-            let end = ContinuousClock.now + deadline
-            // ponytail: polls the copy's state file; a file watch if the wait ever matters.
-            while !imports.copiedOnce, ContinuousClock.now < end { try? await Task.sleep(for: poll) }
-        }
-    }
-
     /// Startup respawn with no app: every agent whose unfinished work may be recovered
     /// (`agentsNeedingStartupRecovery`), in workspace order, one at a time. Recovery resumes each
     /// turn once its pi serves. Other agents wait for demand. A failed respawn is logged.
@@ -129,12 +116,6 @@ extension SessionServer {
         spawningAgents += 1
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
-        if let firstCopy {
-            waitingForFirstCopy += 1
-            await firstCopy.value
-            waitingForFirstCopy -= 1
-        }
-        StartTimeline.mark("spawn.first-copy", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
