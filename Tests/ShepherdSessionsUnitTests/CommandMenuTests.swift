@@ -41,6 +41,23 @@ struct CommandMenuTests {
         #expect(RPCThreadState.projectCommands(value).map(\.name) == ["mcp"])
     }
 
+    /// pi loads every `.md` in a prompts folder as a template, documentation files included, so a
+    /// prompts folder carrying its inventory `README.md` (and any `LICENSE.md`/`AGENTS.md` a bundle
+    /// drops beside the templates) would offer `/readme` in every thread's menu. Documentation files
+    /// are not commands: they leave the menu, while a real template and a same-named extension command stay.
+    @Test func documentationFilesInAPromptsFolderAreNotCommands() throws {
+        let value: JSONValue = try JSONDecoder().decode(JSONValue.self, from: Data(#"""
+        [{"name":"README","description":"# Prompt Templates","source":"prompt","sourceInfo":{"path":"/pi/prompts/README.md"}},
+         {"name":"LICENSE","source":"prompt","sourceInfo":{"path":"/pi/prompts/LICENSE.md"}},
+         {"name":"agents","source":"prompt","sourceInfo":{"path":"/pi/prompts/agents.md"}},
+         {"name":"Changelog","source":"prompt","sourceInfo":{"path":"/pi/prompts/Changelog.md"}},
+         {"name":"yeet","source":"prompt","sourceInfo":{"path":"/pi/prompts/yeet.md"}},
+         {"name":"issue","source":"prompt","sourceInfo":{"path":"/support/shepherd-prompts/issue.md"}},
+         {"name":"readme","description":"Mine","source":"extension","sourceInfo":{"path":"/me/readme.ts"}}]
+        """#.utf8))
+        #expect(RPCThreadState.projectCommands(value).map(\.name) == ["yeet", "issue", "readme"])
+    }
+
     @Test func theHostsOwnRetryIsLeftOut() throws {
         let value: JSONValue = try JSONDecoder().decode(JSONValue.self, from: Data(#"""
         [{"name":"shepherd-retry","source":"extension"},{"name":"session-name","source":"extension"}]
