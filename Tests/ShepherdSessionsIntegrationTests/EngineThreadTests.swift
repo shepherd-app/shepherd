@@ -250,6 +250,18 @@ struct EngineThreadTests {
         #expect(sent.contains("ask them to confirm before you file"))
     }
 
+    /// Shepherd is isolated from standalone pi: a real thread sees none of the templates, skills or
+    /// extension planted in a fake `~/.pi/agent` or in the project's `.pi/`, while Shepherd's own
+    /// home (`greet`, `issue`) and the project's `.shepherd/` still register.
+    @Test func aThreadSeesNothingFromStandalonePiOrAProjectsPiFolder() async throws {
+        let pi = try await RealPi.launch(engine: #require(EngineSmoke.engine), status: true, standalonePiSentinels: true)
+        defer { pi.stop() }
+        let ready = try await pi.ready()
+        let names = ready.commands?.map(\.name) ?? []
+        #expect(Set(names).isSuperset(of: ["greet", "issue", "shepherd-prompt", "skill:shepherd-skill", "skill:hello"]), "Shepherd-home and .shepherd items: \(names)")
+        #expect(Set(names).isDisjoint(with: ["global-sentinel", "project-sentinel", "project-sentinel-ext", "skill:global-sentinel", "skill:project-sentinel"]), "standalone-pi sentinels: \(names)")
+    }
+
     /// A turn, a tool call and a reasoning block, and what the thread offers as commands: pi's
     /// skills and prompt templates and an extension's command, never the built-ins Shepherd's
     /// pi turns off or the terminal-only ones.
@@ -721,7 +733,7 @@ final class RealPi: @unchecked Sendable {
         """
 
     /// `history`: session entries (`{"type":"message",...}`) saved after the header, as a resumed thread's.
-    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, namer: Bool = false, on sharedHost: ScratchServer? = nil) async throws -> RealPi {
+    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, namer: Bool = false, standalonePiSentinels: Bool = false, on sharedHost: ScratchServer? = nil) async throws -> RealPi {
         let directory = try sharedHost?.dir.appendingPathComponent("pi-\(UUID())") ?? makeScratchDirectory("real-pi")
         let setup = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("support/pi"),
                             userHome: directory.appendingPathComponent("home").path)
@@ -771,6 +783,24 @@ final class RealPi: @unchecked Sendable {
                 .write(to: home.directory.appendingPathComponent("prompts/README.md"), atomically: true, encoding: .utf8)
             try "MIT License\n"
                 .write(to: home.directory.appendingPathComponent("prompts/LICENSE.md"), atomically: true, encoding: .utf8)
+            if standalonePiSentinels {
+                // Standalone pi's folders, in a fake HOME and in the project: Shepherd's pi must see none
+                // of them. The `.shepherd` controls must stay visible.
+                func plant(_ relative: String, _ text: String, in base: URL) throws {
+                    let url = base.appendingPathComponent(relative)
+                    try files.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try text.write(to: url, atomically: true, encoding: .utf8)
+                }
+                let template = "---\ndescription: Sentinel\n---\nSentinel.\n"
+                let skill = "---\nname: %s\ndescription: Sentinel skill\n---\nSentinel.\n"
+                try plant(".pi/agent/prompts/global-sentinel.md", template, in: userHome)
+                try plant(".pi/agent/skills/global-sentinel/SKILL.md", String(format: skill, "global-sentinel"), in: userHome)
+                try plant(".pi/prompts/project-sentinel.md", template, in: project)
+                try plant(".pi/skills/project-sentinel/SKILL.md", String(format: skill, "project-sentinel"), in: project)
+                try plant(".pi/extensions/project-sentinel.ts", "export default function (pi: any): void { pi.registerCommand(\"project-sentinel-ext\", { description: \"Sentinel\", handler: async () => {} }); }\n", in: project)
+                try plant(".shepherd/prompts/shepherd-prompt.md", template, in: project)
+                try plant(".shepherd/skills/shepherd-skill/SKILL.md", String(format: skill, "shepherd-skill"), in: project)
+            }
             let fixture = directory.appendingPathComponent("commands.ts")
             try extensionSource.write(to: fixture, atomically: true, encoding: .utf8)
 
