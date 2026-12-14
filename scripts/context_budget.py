@@ -65,6 +65,10 @@ PRESENTED = [
     ("tools.design", "Shepherd tools: design_get, design_show, design_note", "shepherd"),
     ("tools.design_agent", "Shepherd tools: a design agent's (design_read, board_write, ...)", "shepherd"),
     ("tools.other", "Other tools", "shepherd"),
+    # pi 1.10's `codemode` prompt section: the namespaces and tools scripts can call (incl. MCP
+    # servers on Search, which 1.5 listed in `mcp_servers`). Measured as the `other.<section>` row
+    # the section loop assigns it; presented here so the guard lists and ceilings it.
+    ("other.codemode", "Prompt section `codemode`: namespaces and tools scripts can call", "shepherd"),
     ("skills", "Skills list", "skills"),
     ("ctx.append_system", "Instructions: APPEND_SYSTEM.md", "context"),
     ("ctx.global_agents", "Instructions: Settings ▸ Instructions' AGENTS.md", "context"),

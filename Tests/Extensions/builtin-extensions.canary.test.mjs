@@ -104,7 +104,8 @@ test("the switch is pi's own: without it the same files start the server, offer 
     await until("pi's MCP to start the server", () => pi.spawned("home"));
     const sent = await pi.promptSent();
     assert.ok(sent.tools.includes("codemode"), `codemode is declared once a server needs it: ${sent.tools}`);
-    assert.match(sent.system, /mcp_servers/);
+    // pi 1.10 lists a codemode server's namespace in the `codemode` section, not `mcp_servers`.
+    assert.match(sent.system, /<codemode>[\s\S]*- mcp__probe/, "the server's namespace is listed for codemode scripts");
   });
 });
 

@@ -104,7 +104,7 @@ with `ERR_MODULE_NOT_FOUND`.
 
 ## Pinned runtime patches
 
-`scripts/pi-engine-patches/skills.json` is a narrowly scoped, tracked patch to pi 1.5.1's readable
+`scripts/pi-engine-patches/skills.json` is a narrowly scoped, tracked patch to pi 1.10.0's readable
 modular resource loader, package discovery, agent session and RPC mode, plus the small native
 watcher source `skill-watch.js`. It also removes command-based configuration value resolution
 from the modular runtime and SDK bundle, and finishes MCP's owned process group when its server

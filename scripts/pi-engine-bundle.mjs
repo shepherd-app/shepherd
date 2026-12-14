@@ -1,6 +1,6 @@
 // Rebuilds pi's `dist/bundle` from the staged, patched modular `dist/` (pi_engine.py stage runs it
-// on the engine's own node). It is pi 1.5.1's scripts/build-coding-agent-bundle.mjs
-// (https://github.com/earendil-works/pi/blob/v1.5.1/scripts/build-coding-agent-bundle.mjs, MIT),
+// on the engine's own node). It is pi 1.10.0's scripts/build-coding-agent-bundle.mjs
+// (https://github.com/earendil-works/pi/blob/v1.10.0/scripts/build-coding-agent-bundle.mjs, MIT),
 // with the monorepo's paths moved to the installed package layout: `packages/ai/dist` is
 // `node_modules/@earendil-works/pi-ai/dist`. pi builds its published bundle the same way, from the
 // tsc output, so Shepherd's patches to the modular files reach the bundle without a second copy.
@@ -179,6 +179,7 @@ const lazyEntryPoints = {
 	anthropic: join(aiDistDir, "auth", "oauth", "anthropic.js"),
 	"bedrock-converse-stream": join(aiDistDir, "api", "bedrock-converse-stream.js"),
 	"github-copilot": join(aiDistDir, "auth", "oauth", "github-copilot.js"),
+	"google-ai-ultra": join(aiDistDir, "auth", "oauth", "google-ai-ultra.js"),
 	"image-resize-worker": join(codingAgentDistDir, "utils", "image-resize-worker.js"),
 	"kimi-coding": join(aiDistDir, "auth", "oauth", "kimi-coding.js"),
 	meta: join(aiDistDir, "auth", "oauth", "meta.js"),

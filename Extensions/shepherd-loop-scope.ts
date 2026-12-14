@@ -3,7 +3,8 @@
 // after Pick, by default). Loaded after pi's MCP (`-e builtin:mcp`) for step threads alone, with the
 // scope in SHEPHERD_LOOP_MCP; inert anywhere else. Nothing here knows a service. Dependency-free.
 //
-// - The `mcp_servers` section of the system prompt lists only the loop's servers.
+// - The `mcp_servers` and `codemode` sections of the system prompt list only the loop's servers
+//   (pi 1.10 lists codemode servers' namespaces in the latter, the rest in the former).
 // - A call to another server's tool, or a resource tool aimed at one, is refused, codemode's included.
 // - A write tool outside the allowed steps is refused. A write is a tool the loop names in
 //   `writes.tools` (server/tool patterns); with none named, any tool its server doesn't mark read-only.
@@ -50,19 +51,37 @@ export default function (pi) {
     });
     return lines.some((line) => /^- mcp__/.test(line)) ? lines.join("\n") : undefined;
   };
+  // The `codemode` section's lines for another server's namespace, and the tool declarations under
+  // them, go too; Shepherd's own namespaces and the section's other lines stay.
+  const filteredCodemode = (section: unknown) => {
+    if (typeof section !== "string") return undefined;
+    const lines = [];
+    let skipping = false;
+    for (const line of section.split("\n")) {
+      const head = /^- (\S+)/.exec(line);
+      if (head && !line.startsWith("- …")) {
+        const name = head[1].replace(/:$/, "");
+        skipping = name.startsWith("mcp__") && !allowed.has(name);
+      }
+      if (!skipping) lines.push(line);
+    }
+    return lines.join("\n");
+  };
   pi.on("before_agent_start", (event) => {
     try {
       const sections = event?.systemPromptOptions?.sections;
       if (!sections || typeof sections !== "object") return;
       // pi's MCP writes the section in its own before_agent_start, which may run before or after this one
       // (built-ins don't load in -e order). Whatever it writes this turn goes through the filter.
-      let value = filtered(sections.mcp_servers);
-      Object.defineProperty(sections, "mcp_servers", {
-        configurable: true,
-        get: () => value,
-        set: (next) => { value = filtered(next); },
-        enumerable: true,
-      });
+      for (const [name, filter] of [["mcp_servers", filtered], ["codemode", filteredCodemode]]) {
+        let value = filter(sections[name]);
+        Object.defineProperty(sections, name, {
+          configurable: true,
+          get: () => value,
+          set: (next) => { value = filter(next); },
+          enumerable: true,
+        });
+      }
     } catch {
       // A section left whole is no reason to fail a turn; calls are still refused below.
     }
