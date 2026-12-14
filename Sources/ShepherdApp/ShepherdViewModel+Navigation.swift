@@ -156,7 +156,8 @@ extension ShepherdViewModel {
     /// The lists as the sidebar draws them: the row on screen marked, and ⌘-digits while ⌘ is
     /// held.
     var presentedSidebarLists: SidebarLists {
-        sidebarLists.presented(selected: selectedSidebarRow, shortcuts: showAgentShortcutBadges,
+        // While the list holds keyboard focus, its cursor row is the one drawn selected.
+        sidebarLists.presented(selected: listFocused ? (listCursorRow ?? selectedSidebarRow) : selectedSidebarRow, shortcuts: showAgentShortcutBadges,
                                collapsed: collapsedActivitySections, openFolds: collapsedProjects)
     }
 

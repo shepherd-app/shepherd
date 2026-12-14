@@ -104,6 +104,17 @@ struct ActionRegistryTests {
         Start or Finish Screen Capture — ⌘ ⌘ (While Screen capture is on)
         == Dictation ==
         Hold to Talk — right ⌘ (In the composer)
+        == Lists ==
+        Next in List — j ↓ (In a list, no text field focused)
+        Previous in List — k ↑ (In a list, no text field focused)
+        Open in List — ↩ (In a list, no text field focused)
+        Search from List — / (In a list, no text field focused)
+        Archive Thread — x (In a list, no text field focused)
+        Archive Thread with Confirmation — ⌫ (In a list, no text field focused)
+        Rename in List — r (In a list, no text field focused)
+        Pin in List — p (In a list, no text field focused)
+        Row Menu in List — . (In a list, no text field focused)
+        Return Focus to List — Esc (In a list, no text field focused)
         """
         #expect(ActionRegistry.helpText(platform: [.macOS]) == expected)
     }

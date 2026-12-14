@@ -197,6 +197,18 @@ struct AppDialogs: ViewModifier {
             .sheet(item: Binding(get: { vm.stopAllConfirm.map(SheetItem.init) }, set: { vm.stopAllConfirm = $0?.value })) { item in
                 StopWorkingDialog(targets: item.value, stop: { vm.confirmStopAll(item.value) }, cancel: { vm.stopAllConfirm = nil })
             }
+            // `.` in a focused list: the row's context menu, as a sheet (a context menu cannot be
+            // presented on demand), holding exactly the row menu's items.
+            .sheet(item: Binding(get: { vm.listRowMenuRow.map(SheetItem.init) }, set: { vm.listRowMenuRow = $0?.value })) { item in
+                if let row = vm.sidebarLists.all.first(where: { $0.id == item.value }) {
+                    DialogSheet(title: row.title, actions: [DialogAction("Done", kind: .prominent) { vm.listRowMenuRow = nil }]) {
+                        VStack(alignment: .leading, spacing: SH.Space.s) {
+                            SidebarRowMenu(vm: vm, row: row)
+                        }
+                        .padding(.horizontal, SHDialogMetrics.inset)
+                    }
+                }
+            }
             .sheet(item: $vm.actionErrorItem) { item in
                 ActionErrorDialog(error: item.value) { vm.actionError = nil }
             }
