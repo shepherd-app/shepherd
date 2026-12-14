@@ -30,7 +30,7 @@ struct StopAllPreviewTests {
 
     func theConfirmNamesTheCountAndTheFirstFewThreads() async throws {
         try await Preview.renderMatrix("stop-all-confirm", size: Self.size) {
-            StopWorkingDialog(request: Self.request, hostName: { _ in "This Mac" }, stop: {}, cancel: {}).shPopover().frame(width: Self.size.width, height: Self.size.height)
+            StopWorkingDialog(request: Self.request, hostName: { _ in "This Mac" }, stop: { _ in }, cancel: {}).shPopover().frame(width: Self.size.width, height: Self.size.height)
                 .background(Color.sh.bgWindow)
         }
     }
