@@ -15,7 +15,7 @@ struct SpaceSettingsFormView: View {
     var body: some View {
         SpacePageFrame {
             SpacePageHeader(up: up, title: "Settings", subtitle: project.project.name, intro: scopeCopy, disabled: model.saving) {
-                Text(model.selectedFile?.path ?? ".pi/settings.json").font(.sh(.mono)).foregroundStyle(Color.sh.textTertiary)
+                Text(model.selectedFile?.path ?? ".shepherd/settings.json").font(.sh(.mono)).foregroundStyle(Color.sh.textTertiary)
                 // The form shows only its keys; every other key is edited as JSON, over the same draft.
                 Button("Edit JSON…") { model.showingSettingsJSON = true }.buttonStyle(SpaceLinkStyle())
                     .disabled(!model.fileLoaded || model.saving)

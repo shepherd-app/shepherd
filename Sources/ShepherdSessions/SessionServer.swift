@@ -1592,7 +1592,7 @@ public final class SessionServer: @unchecked Sendable {
         self.projects = ProjectSettingsStore(historyURL: stateURL.deletingLastPathComponent().appendingPathComponent("projects.json"),
                                              home: URL(fileURLWithPath: pi.userHome, isDirectory: true), sessions: pi.sessionsRoot,
                                              systems: stateURL.deletingLastPathComponent().appendingPathComponent("design-systems"),
-                                             globalDirectories: { [pi.home] + [pi.yourPi.resolve()?.agentDirectory].compactMap { $0 } }, pi: pi)
+                                             globalDirectories: { [pi.home] }, pi: pi)
         self.modelCatalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
         self.refreshesModelCatalog = refreshesModelCatalog
         self.originStore = ThreadOriginStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true))

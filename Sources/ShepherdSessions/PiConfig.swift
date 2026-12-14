@@ -146,7 +146,7 @@ public enum PiConfig {
     }
 
     /// pi's compaction settings for `model` ("provider/id"), as pi resolves them: the project's
-    /// `.shepherd/settings.json` (or `.pi/settings.json`) over the agent directory's, a model override for the
+    /// `.shepherd/settings.json` over the agent directory's, a model override for the
     /// model over the ordinary values, each field falling back on its own to pi's default. Read
     /// only; a value pi would reject reads as the default.
     public static func compactionSettings(model: String?, cwd: String?, in directory: URL) -> PiCompactionSettings {

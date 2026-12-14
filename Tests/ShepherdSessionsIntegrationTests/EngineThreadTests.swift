@@ -792,14 +792,14 @@ final class RealPi: @unchecked Sendable {
                     try text.write(to: url, atomically: true, encoding: .utf8)
                 }
                 let template = "---\ndescription: Sentinel\n---\nSentinel.\n"
-                let skill = "---\nname: %s\ndescription: Sentinel skill\n---\nSentinel.\n"
+                func skill(_ name: String) -> String { "---\nname: \(name)\ndescription: Sentinel skill\n---\nSentinel.\n" }
                 try plant(".pi/agent/prompts/global-sentinel.md", template, in: userHome)
-                try plant(".pi/agent/skills/global-sentinel/SKILL.md", String(format: skill, "global-sentinel"), in: userHome)
+                try plant(".pi/agent/skills/global-sentinel/SKILL.md", skill("global-sentinel"), in: userHome)
                 try plant(".pi/prompts/project-sentinel.md", template, in: project)
-                try plant(".pi/skills/project-sentinel/SKILL.md", String(format: skill, "project-sentinel"), in: project)
+                try plant(".pi/skills/project-sentinel/SKILL.md", skill("project-sentinel"), in: project)
                 try plant(".pi/extensions/project-sentinel.ts", "export default function (pi: any): void { pi.registerCommand(\"project-sentinel-ext\", { description: \"Sentinel\", handler: async () => {} }); }\n", in: project)
                 try plant(".shepherd/prompts/shepherd-prompt.md", template, in: project)
-                try plant(".shepherd/skills/shepherd-skill/SKILL.md", String(format: skill, "shepherd-skill"), in: project)
+                try plant(".shepherd/skills/shepherd-skill/SKILL.md", skill("shepherd-skill"), in: project)
             }
             let fixture = directory.appendingPathComponent("commands.ts")
             try extensionSource.write(to: fixture, atomically: true, encoding: .utf8)

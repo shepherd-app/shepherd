@@ -2,9 +2,10 @@ import Foundation
 import Darwin
 import ShepherdProtocol
 
-/// Project aliases only. Global Pi configuration stays in Shepherd's private agent home.
+/// Shepherd's own project folder only: a project's `.pi/` is standalone pi's, and Shepherd never
+/// reads it. Global configuration stays in Shepherd's private agent home.
 enum ProjectConfiguration {
-    static let directories = [".shepherd", ".pi"]
+    static let directories = [".shepherd"]
 
     /// A same-named file in .shepherd wins; edits still target the concrete path selected by the caller.
     static func file(_ name: String, in root: URL) -> String {

@@ -230,7 +230,7 @@ struct SpaceResourceDropdown: View {
     }
 }
 
-/// Add from repo (ProjectSkillAdd): look the repository up, tick skills, copy them into `.pi/skills`.
+/// Add from repo (ProjectSkillAdd): look the repository up, tick skills, copy them into `.shepherd/skills`.
 struct SpaceSkillInstallView: View {
     @Bindable var model: SpaceResourcesModel
     let project: ProjectsRow
@@ -272,7 +272,7 @@ struct SpaceSkillInstallView: View {
                         .overlay { RoundedRectangle(cornerRadius: SH.Radius.m).strokeBorder(Color.sh.lineSubtle) }
                 }
                 if let error = state.error { SpaceSheetNote(text: error, failed: true) }
-                Text("Destination · \(project.project.displayPath)/.pi/skills").font(.shMono(SHTextStyle.caption.size)).foregroundStyle(Color.sh.textTertiary)
+                Text("Destination · \(project.project.displayPath)/.shepherd/skills").font(.shMono(SHTextStyle.caption.size)).foregroundStyle(Color.sh.textTertiary)
                     .padding(.top, SH.Space.xl)
             } actions: {
                 Button("Cancel") { model.install = nil }.buttonStyle(SpaceBarStyle()).keyboardShortcut(.cancelAction)

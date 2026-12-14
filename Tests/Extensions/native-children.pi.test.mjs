@@ -396,19 +396,20 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
     let broken; // the first stage that failed: the rest are skipped, not run into the wreckage
     const stage = (name, body) => t.test(name, { skip: broken ? `after "${broken}" failed` : false }, async () => { try { await body(); } catch (error) { broken = name; throw error; } });
     let alternate, migrated, migratedRun, pair, doneCard, stateOf, consumed, boundary, background, yieldedWorkflow, firstFile, resumed, limited, partial, ask, asked, queued, askDir, askStatus, shell, shellCard, cancelled, busy, rpc, workflow, siblings, siblingStatus;
-    await stage("an alternate target reads live pi config directly and is never copied", async () => {
-      // Alternate targets read live Pi config directly; the compatibility host never copies it.
+    await stage("an alternate target reads live Shepherd project config directly and is never copied", async () => {
+      // Alternate targets read live Shepherd project config directly; nothing is ever copied. A project's
+      // .pi/ is standalone pi's and is never read, so the fixture skill lives in .shepherd/skills.
       alternate = path.join(dir, "alternate");
-      fs.mkdirSync(path.join(alternate, ".pi", "skills", "migrated"), { recursive: true });
-      fs.writeFileSync(path.join(alternate, ".pi", "skills", "migrated", "SKILL.md"), "---\nname: migrated\ndescription: migration fixture\n---\nMIGRATED_SKILL_SENTINEL\n");
+      fs.mkdirSync(path.join(alternate, ".shepherd", "skills", "migrated"), { recursive: true });
+      fs.writeFileSync(path.join(alternate, ".shepherd", "skills", "migrated", "SKILL.md"), "---\nname: migrated\ndescription: migration fixture\n---\nMIGRATED_SKILL_SENTINEL\n");
       new ProjectTrustStore(process.env.PI_CODING_AGENT_DIR).set(fs.realpathSync(alternate), true);
       fs.mkdirSync(path.join(process.env.PI_CODING_AGENT_DIR, "agents"), { recursive: true });
       fs.writeFileSync(path.join(process.env.PI_CODING_AGENT_DIR, "agents", "migration.md"), "---\nname: migration\ndescription: migration fixture\ntools: read\nskills: migrated\n---\nRead only.\n");
       migrated = await h.call("start", { agent: "migration", cwd: alternate, task: "migrated skill" });
       assert.equal((await h.settled(migrated.id)).state, "complete");
       migratedRun = h.entries.find((entry) => entry.customType === "shepherd-child" && entry.data.id === migrated.id).data;
-      assert.deepEqual(migratedRun.skills, [path.join(fs.realpathSync(alternate), ".pi", "skills", "migrated", "SKILL.md")], "Pi skills must be discovered without a migration copy");
-      assert(!fs.existsSync(path.join(alternate, ".shepherd")));
+      assert.deepEqual(migratedRun.skills, [path.join(fs.realpathSync(alternate), ".shepherd", "skills", "migrated", "SKILL.md")], "Project skills must be discovered without a migration copy");
+      assert(!fs.existsSync(path.join(alternate, ".pi")), "no .pi folder is created or read");
       fs.unlinkSync(path.join(process.env.PI_CODING_AGENT_DIR, "agents", "migration.md"));
     });
     await stage("child skill discovery shares the parent's collision, relative-path, exclusion and trust rules", async () => {
@@ -419,7 +420,7 @@ test("real Pi RPC lifecycle, one stage per behavior (run it with --test-name-pat
       }
       fs.mkdirSync(path.join(alternate, "custom"), { recursive: true });
       fs.writeFileSync(path.join(alternate, "custom", "SKILL.md"), "---\nname: configured\ndescription: configured\n---\nconfigured\n");
-      fs.writeFileSync(path.join(alternate, ".pi/settings.json"), JSON.stringify({ skills: ["../custom", "!skills/migrated"] }));
+      fs.writeFileSync(path.join(alternate, ".shepherd/settings.json"), JSON.stringify({ skills: ["../custom", "!skills/migrated"] }));
       const { childSkills } = await jiti.import(path.join(root, "Extensions/shepherd-children-config.ts"));
       const selected = await childSkills({ inheritSkills: true }, { cwd: fs.realpathSync(alternate), isProjectTrusted: () => true });
       assert(selected.includes(path.join(fs.realpathSync(alternate), ".shepherd/skills/shared/SKILL.md")));

@@ -160,7 +160,8 @@ struct ProjectMCPAuthTests {
         }
     }
 
-    @Test(arguments: [".shepherd/mcp.json", ".pi/mcp.json", ".mcp.json"])
+    // A project's .pi/mcp.json is standalone pi's and is never approved or read here.
+    @Test(arguments: [".shepherd/mcp.json", ".mcp.json"])
     func aRemoteProjectCompletesNativeOAuthAndRetainsTokensOnlyOnItsHost(_ file: String) async throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let engineRoot = root.appendingPathComponent(".build/pi-engine")

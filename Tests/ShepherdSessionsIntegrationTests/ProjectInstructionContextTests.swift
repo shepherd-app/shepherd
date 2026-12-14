@@ -27,10 +27,15 @@ struct ProjectInstructionContextTests {
         let home = scratch.dir.appendingPathComponent("home")
         let root = home.appendingPathComponent("dev/repo")
         let agents = root.appendingPathComponent("AGENTS.md")
-        let global = home.appendingPathComponent(".pi/agent/AGENTS.md")
+        // Shepherd's global instructions live in its Instructions folder beside the history file;
+        // standalone pi's ~/.pi/agent/AGENTS.md beside them must never be listed or read.
+        let global = scratch.dir.appendingPathComponent("instructions/AGENTS.md")
+        let standalone = home.appendingPathComponent(".pi/agent/AGENTS.md")
         try FileManager.default.createDirectory(at: root.appendingPathComponent(".shepherd/skills/test"), withIntermediateDirectories: true)
-        try FileManager.default.createDirectory(at: global.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try Data("global".utf8).write(to: global)
+        for file in [global, standalone] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("global".utf8).write(to: file)
+        }
         try Data("project".utf8).write(to: agents)
         try Data("skill".utf8).write(to: root.appendingPathComponent(".shepherd/skills/test/SKILL.md"))
         try Data("{\"mcpServers\":{\"docs\":{}}}".utf8).write(to: root.appendingPathComponent(".shepherd/mcp.json"))
@@ -40,7 +45,8 @@ struct ProjectInstructionContextTests {
         let state = ShepherdState(spaces: [Space(name: "repo", path: root.path)])
         let result = try await store.request(.context(directory: root.path), state: state)
         guard case .context(let context) = result else { Issue.record("Missing project context"); return }
-        #expect(context.files.contains { $0.displayPath == "~/.pi/agent/AGENTS.md" && $0.isGlobal == true })
+        #expect(context.files.contains { $0.path == global.path && $0.isGlobal == true })
+        #expect(!context.files.contains { $0.path == standalone.path }, "standalone pi's global AGENTS.md is never listed")
         #expect(context.files.last?.displayPath == "~/dev/repo/AGENTS.md")
         #expect(context.resources == 1 && context.mcpServers == 1)
         let text = try await store.request(.read(directory: root.path, file: "AGENTS.md"), state: state)
@@ -81,12 +87,12 @@ struct ProjectInstructionContextTests {
         let home = scratch.dir.appendingPathComponent("home")
         let parent = home.appendingPathComponent("code/shepherd"), child = parent.appendingPathComponent("landing")
         let unrelated = home.appendingPathComponent("code/elsewhere")
-        for folder in [child.appendingPathComponent(".pi"), parent.appendingPathComponent(".pi"), unrelated] {
+        for folder in [child.appendingPathComponent(".shepherd"), parent.appendingPathComponent(".shepherd"), unrelated] {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         }
         try Data(#"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6","defaultThinkingLevel":"high"}"#.utf8)
-            .write(to: parent.appendingPathComponent(".pi/settings.json"))
-        try Data(#"{"defaultThinkingLevel":"low"}"#.utf8).write(to: child.appendingPathComponent(".pi/settings.json"))
+            .write(to: parent.appendingPathComponent(".shepherd/settings.json"))
+        try Data(#"{"defaultThinkingLevel":"low"}"#.utf8).write(to: child.appendingPathComponent(".shepherd/settings.json"))
         let store = ProjectSettingsStore(historyURL: scratch.dir.appendingPathComponent("history.json"), home: home,
                                         sessions: scratch.dir.appendingPathComponent("sessions"))
         var landing = Space(name: "shepherd-landing", path: child.path), other = Space(name: "elsewhere", path: unrelated.path)

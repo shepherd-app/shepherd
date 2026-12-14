@@ -576,7 +576,7 @@ private struct SpaceSkillInstall: View {
                     SettingsFootnote("Enter repository-relative folders separated by commas. Preview is available for the default branch only.")
                 }
                 if let problem { SettingsFootnote(problem, tone: .failed) }
-                SettingsFootnote("Destination · \(model.directory)/.pi/skills")
+                SettingsFootnote("Destination · \(model.directory)/.shepherd/skills")
                 SettingsFootnote("Global Skills stays unchanged.")
                 Button(selectedPaths.count == 1 ? "Add 1 skill" : "Add \(selectedPaths.count) skills") { Task { await install() } }
                     .buttonStyle(.settingsPrimary)

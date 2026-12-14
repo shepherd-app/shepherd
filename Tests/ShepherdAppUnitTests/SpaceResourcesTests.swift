@@ -9,25 +9,25 @@ import ShepherdRemote
 @MainActor
 struct SpaceResourcesTests {
     @Test func eachKindReadsItsNameAndDescriptionFromItsOwnFile() {
-        let skill = ProjectResource(kind: .skill, path: ".pi/skills/ledger-review/SKILL.md",
+        let skill = ProjectResource(kind: .skill, path: ".shepherd/skills/ledger-review/SKILL.md",
                                     text: "---\nname: ledger-review\ndescription: Review ledgers.\n---\n\nCheck.\n")
         #expect(skill.name == "ledger-review" && skill.description == "Review ledgers.")
-        let prompt = ProjectResource(kind: .prompt, path: ".pi/prompts/review.md", text: "---\nargument-hint: \"[focus]\"\n---\nReview the changes.\n")
+        let prompt = ProjectResource(kind: .prompt, path: ".shepherd/prompts/review.md", text: "---\nargument-hint: \"[focus]\"\n---\nReview the changes.\n")
         #expect(prompt.name == "review" && prompt.description == "Review the changes." && prompt.detail == "[focus]")
-        let agent = ProjectResource(kind: .agent, path: ".pi/agents/scout.md", text: "---\nname: scout\ndescription: Find code.\ntools: [read, grep]\ndisabled: true\n---\n\nFind.\n")
+        let agent = ProjectResource(kind: .agent, path: ".shepherd/agents/scout.md", text: "---\nname: scout\ndescription: Find code.\ntools: [read, grep]\ndisabled: true\n---\n\nFind.\n")
         #expect(agent.detail == "read · grep" && !agent.enabled)
-        let ext = ProjectResource(kind: .extension, path: ".pi/extensions/outbox-guard.ts", text: "// Check ledger writes before tools run.\nexport default function () {}\n")
+        let ext = ProjectResource(kind: .extension, path: ".shepherd/extensions/outbox-guard.ts", text: "// Check ledger writes before tools run.\nexport default function () {}\n")
         #expect(ext.name == "outbox-guard.ts" && ext.description == "Check ledger writes before tools run.")
     }
 
     @Test func theEditorRewritesOnlyItsKeysAndKeepsTheRestOfTheFile() throws {
         let text = "---\nname: ledger-review\ndescription: Old.\nlicense: MIT\n---\n\nCheck.\n"
-        var editor = SpaceResourcesModel.editor(.skill, path: ".pi/skills/ledger-review/SKILL.md", text: text)
+        var editor = SpaceResourcesModel.editor(.skill, path: ".shepherd/skills/ledger-review/SKILL.md", text: text)
         #expect(editor.name == "ledger-review" && editor.body == "Check." && editor.automatic)
         editor.description = "Review ledger changes."
         editor.automatic = false
         let (path, written) = try SpaceResourcesModel.text(editor).get()
-        #expect(path == ".pi/skills/ledger-review/SKILL.md")
+        #expect(path == ".shepherd/skills/ledger-review/SKILL.md")
         #expect(written == "---\nname: ledger-review\ndescription: \"Review ledger changes.\"\nlicense: MIT\ndisable-model-invocation: true\n---\n\nCheck.\n")
         #expect(SkillsText.frontmatter(written).disableModelInvocation)
     }
@@ -37,14 +37,14 @@ struct SpaceResourcesTests {
         agent.name = "ledger-reviewer"; agent.description = "Check ledger invariants."; agent.body = "Inspect ledger changes."
         agent.thinking = "high"
         let (agentPath, agentText) = try SpaceResourcesModel.text(agent).get()
-        #expect(agentPath == ".pi/agents/ledger-reviewer.md")
+        #expect(agentPath == ".shepherd/agents/ledger-reviewer.md")
         let profile = SubagentProfileText(agentText)
         #expect(profile.list("tools") == ["read", "grep", "find", "ls"] && profile.scalar("thinking") == "high")
         #expect(profile.scalar("defaultContext") == "fresh" && profile.scalar("systemPromptMode") == "append" && profile.bool("inheritProjectContext") == true)
         var command = SpaceResourcesModel.Editor(kind: .prompt)
         command.name = "review"; command.arguments = "[focus]"; command.body = "Review. Focus on ${1:-correctness}."
         let (commandPath, commandText) = try SpaceResourcesModel.text(command).get()
-        #expect(commandPath == ".pi/prompts/review.md")
+        #expect(commandPath == ".shepherd/prompts/review.md")
         #expect(commandText == "---\nargument-hint: \"[focus]\"\n---\n\nReview. Focus on ${1:-correctness}.\n")
     }
 
@@ -58,14 +58,14 @@ struct SpaceResourcesTests {
     @Test func togglesRemovalsAndEditsStayInTheDraftUntilSave() async throws {
         let space = "/code/payments"
         var requests: [RemoteProjectsRequest] = []
-        let files: [String: String] = [".pi/prompts/review.md": "Review.\n", ".pi/agents/scout.md": "---\nname: scout\ndescription: Find.\n---\n\nFind.\n"]
+        let files: [String: String] = [".shepherd/prompts/review.md": "Review.\n", ".shepherd/agents/scout.md": "---\nname: scout\ndescription: Find.\n---\n\nFind.\n"]
         let model = SpaceResourcesModel()
-        await model.load(directory: space, settingsPath: ".pi/settings.json") { request in
+        await model.load(directory: space, settingsPath: ".shepherd/settings.json") { request in
             requests.append(request)
             switch request {
             case .resources:
-                return .resources([ProjectResource(kind: .prompt, path: ".pi/prompts/review.md", text: files[".pi/prompts/review.md"]!),
-                                   ProjectResource(kind: .agent, path: ".pi/agents/scout.md", text: files[".pi/agents/scout.md"]!),
+                return .resources([ProjectResource(kind: .prompt, path: ".shepherd/prompts/review.md", text: files[".shepherd/prompts/review.md"]!),
+                                   ProjectResource(kind: .agent, path: ".shepherd/agents/scout.md", text: files[".shepherd/agents/scout.md"]!),
                                    ProjectResource(kind: .prompt, name: "explain", path: "/support/pi/prompts/explain.md", global: true)])
             case .read(_, let file):
                 return .text(ProjectFileText(file: ProjectFile(path: file, category: .skills, exists: true), text: file.hasSuffix("settings.json") ? "{\"theme\":\"dark\"}" : files[file]))
@@ -82,7 +82,7 @@ struct SpaceResourcesTests {
         #expect(model.settingsDraft == "{\"theme\":\"dark\"}" && !model.dirty, "turning it back on returns the file's own text")
         model.kind = .agent
         await model.toggle(model.rows[0], on: false)
-        #expect(SubagentProfileText(model.writes[".pi/agents/scout.md"]!!).bool("disabled") == true)
+        #expect(SubagentProfileText(model.writes[".shepherd/agents/scout.md"]!!).bool("disabled") == true)
         model.kind = .prompt
         await model.askRemove(model.rows[0])
         model.confirmRemove()
@@ -100,13 +100,13 @@ struct SpaceResourcesTests {
         let model = SpaceResourcesModel()
         model.canExcludeInherited = true
         model.setInherited = { _, skill, on in turnedOff.append((skill, on)) }
-        await model.load(directory: "/code/payments/web", settingsPath: ".pi/settings.json", parent: ("payments", "/code/payments")) { request in
+        await model.load(directory: "/code/payments/web", settingsPath: ".shepherd/settings.json", parent: ("payments", "/code/payments")) { request in
             switch request {
             case .resources("/code/payments"):
-                return .resources([ProjectResource(kind: .skill, path: ".pi/skills/ledger-review/SKILL.md", text: parentText),
-                                   ProjectResource(kind: .prompt, path: ".pi/prompts/release.md", text: "Release.\n")])
+                return .resources([ProjectResource(kind: .skill, path: ".shepherd/skills/ledger-review/SKILL.md", text: parentText),
+                                   ProjectResource(kind: .prompt, path: ".shepherd/prompts/release.md", text: "Release.\n")])
             case .resources:
-                return .resources([ProjectResource(kind: .skill, path: ".pi/skills/web-copy/SKILL.md", text: "---\nname: web-copy\ndescription: Copy.\n---\n\nRead.\n"),
+                return .resources([ProjectResource(kind: .skill, path: ".shepherd/skills/web-copy/SKILL.md", text: "---\nname: web-copy\ndescription: Copy.\n---\n\nRead.\n"),
                                    ProjectResource(kind: .skill, name: "useful-tests", path: "/support/pi/skills/useful-tests/SKILL.md", global: true)])
             case .read("/code/payments", let file):
                 return .text(ProjectFileText(file: ProjectFile(path: file, category: .skills, exists: true), text: parentText))
@@ -125,7 +125,7 @@ struct SpaceResourcesTests {
         #expect(model.rows.first { $0.inheritedFrom != nil }?.enabled == false)
 
         await model.overrideInherited(inherited)
-        #expect(model.writes[".pi/skills/ledger-review/SKILL.md"] == .some(parentText))
+        #expect(model.writes[".shepherd/skills/ledger-review/SKILL.md"] == .some(parentText))
         let override = try #require(model.rows.first { $0.overrides == "payments" })
         #expect(override.local && !model.rows.contains { $0.inheritedFrom != nil })
         await model.resetToInherited(override)
@@ -140,17 +140,17 @@ struct SpaceResourcesTests {
         model.canExcludeInherited = true
         model.inheritedKinds = [.skill, .prompt, .extension]
         model.setInherited = { kind, name, on in turnedOff.append((kind, name, on)) }
-        await model.load(directory: "/code/payments/web", settingsPath: ".pi/settings.json", parent: ("payments", "/code/payments")) { request in
+        await model.load(directory: "/code/payments/web", settingsPath: ".shepherd/settings.json", parent: ("payments", "/code/payments")) { request in
             switch request {
             case .resources("/code/payments"):
-                return .resources([ProjectResource(kind: .prompt, path: ".pi/prompts/ship.md", text: "Ship it.\n"),
+                return .resources([ProjectResource(kind: .prompt, path: ".shepherd/prompts/ship.md", text: "Ship it.\n"),
                                    ProjectResource(kind: .prompt, path: ".shepherd/prompts/triage.md", text: "Triage.\n"),
-                                   ProjectResource(kind: .extension, path: ".pi/extensions/ledger-guard.ts", text: "// Guards ledgers.\n"),
-                                   ProjectResource(kind: .agent, path: ".pi/agents/reviewer.md", text: "---\nname: reviewer\ndescription: Reviews.\n---\nReview.\n")])
+                                   ProjectResource(kind: .extension, path: ".shepherd/extensions/ledger-guard.ts", text: "// Guards ledgers.\n"),
+                                   ProjectResource(kind: .agent, path: ".shepherd/agents/reviewer.md", text: "---\nname: reviewer\ndescription: Reviews.\n---\nReview.\n")])
             case .resources:
-                return .resources([ProjectResource(kind: .prompt, path: ".pi/prompts/triage.md", text: "Web triage.\n")])
-            case .read("/code/payments", ".pi/extensions/ledger-guard.ts"):
-                return .text(ProjectFileText(file: ProjectFile(path: ".pi/extensions/ledger-guard.ts", category: .extensions, exists: true), text: "// Guards ledgers.\n"))
+                return .resources([ProjectResource(kind: .prompt, path: ".shepherd/prompts/triage.md", text: "Web triage.\n")])
+            case .read("/code/payments", ".shepherd/extensions/ledger-guard.ts"):
+                return .text(ProjectFileText(file: ProjectFile(path: ".shepherd/extensions/ledger-guard.ts", category: .extensions, exists: true), text: "// Guards ledgers.\n"))
             case .read(_, let file):
                 return .text(ProjectFileText(file: ProjectFile(path: file, category: .skills, exists: false), text: nil))
             default: throw ProjectFileError("unexpected", "Not in this test.")
@@ -171,7 +171,7 @@ struct SpaceResourcesTests {
         let guardRow = try #require(model.rows.first)
         #expect(guardRow.inheritedFrom == "payments" && guardRow.displayName == "ledger-guard.ts")
         await model.overrideInherited(guardRow)
-        #expect(model.writes[".pi/extensions/ledger-guard.ts"] == .some("// Guards ledgers.\n"))
+        #expect(model.writes[".shepherd/extensions/ledger-guard.ts"] == .some("// Guards ledgers.\n"))
         let override = try #require(model.rows.first)
         #expect(override.local && override.overrides == "payments")
         await model.resetToInherited(override)
