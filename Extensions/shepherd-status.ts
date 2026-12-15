@@ -7,6 +7,7 @@ import { textLines } from "./shepherd-lines.mjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as os from "node:os";
+import { execFileSync } from "node:child_process";
 import { createCodemodeExtension, getAgentDir, type ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 type Status = "working" | "blocked" | "idle" | "done";
@@ -200,6 +201,108 @@ export function boundedCodemodeSource(code: string): string {
   options.timeout_ms = Math.min(timeout, 300_000);
   const source = hasOptions ? (newline < 0 ? "" : code.slice(newline + 1)) : code;
   return `// @options: ${JSON.stringify(options)}\n${source}`;
+}
+
+// Loops never merge. A loop step's thread (SHEPHERD_LOOP_STEP) can open a pull request, but not merge one or push to a branch
+// people ship from: nightly, master, main and the repo's default. The Build prompt says so; this refuses it in code, for bash
+// (and codemode's nested bash) and for merge tools. A person merging the loop's PR is outside the thread, so unaffected.
+const PROTECTED_BRANCHES = ["nightly", "master", "main"];
+
+function git(cwd: string, args: string[]): string {
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim();
+  } catch {
+    return "";
+  }
+}
+
+/** Shell words of each simple command in `command`: split at `; & | newline`, quotes and backslashes honoured. */
+function shellCommands(command: string): string[][] {
+  const commands: string[][] = [];
+  let words: string[] = [];
+  let word = "";
+  let inWord = false;
+  let quote = "";
+  const endWord = () => { if (inWord) words.push(word); word = ""; inWord = false; };
+  const endCommand = () => { endWord(); if (words.length) commands.push(words); words = []; };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) quote = "";
+      else if (c === "\\" && quote === '"' && i + 1 < command.length) word += command[++i];
+      else word += c;
+    } else if (c === "'" || c === '"') { quote = c; inWord = true; }
+    else if (c === "\\" && i + 1 < command.length) { word += command[++i]; inWord = true; }
+    else if (/\s/.test(c) && c !== "\n") endWord();
+    else if (";&|\n()".includes(c)) endCommand();
+    else { word += c; inWord = true; }
+  }
+  endCommand();
+  return commands;
+}
+
+/**
+ * Why a loop step's tool call is refused, or undefined when it is allowed. `cwd` is the thread's folder, where a `git push`
+ * with no branch named pushes the checked-out one.
+ */
+export function loopRefusal(toolName: string, input: any, cwd: string): string | undefined {
+  const rule = "Loops never merge: a loop opens a pull request and leaves merging it to a person. ";
+  if (/merge[_-]?pull|pull[_-]?request[_-]?merge|merge[_-]?pr\b|auto[_-]?merge/i.test(toolName)) {
+    return `${rule}${toolName} would merge a pull request. Leave this PR open for the user's review.`;
+  }
+  const command = toolName === "bash" && typeof input?.command === "string" ? input.command : "";
+  if (!command) return undefined;
+  if (/\bgh\b[^\n;&|]*\bpr\s+merge\b|\/pulls\/\d+\/merge\b|\brepos\/[^\s"']+\/merges\b|mergePullRequest|enablePullRequestAutoMerge/.test(command)) {
+    return `${rule}Don't merge a pull request or enable auto-merge; leave this PR open for the user's review.`;
+  }
+  let at = cwd;
+  const protectedNames = (dir: string) => {
+    const fallback = git(dir, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]).replace(/^[^/]+\//, "");
+    return new Set([...PROTECTED_BRANCHES, ...(fallback ? [fallback] : [])]);
+  };
+  const refuse = (names: Set<string>, what: string) => `${rule}${what} Push your own branch and open a pull request instead (protected: ${[...names].join(", ")}).`;
+  const check = (words: string[]): string | undefined => {
+    let i = 0;
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++; // FOO=1 git push
+    const [program, ...rest] = words.slice(i);
+    if (program === "cd" && rest[0]) at = path.resolve(at, rest[0].replace(/^~(?=$|\/)/, os.homedir()));
+    // bash -c '…': the script is one word
+    if (/^(?:ba|z)?sh$/.test(program ?? "") && rest.includes("-c")) {
+      const script = rest[rest.indexOf("-c") + 1];
+      if (script) for (const inner of shellCommands(script)) { const why = check(inner); if (why) return why; }
+    }
+    if (program !== "git") return undefined;
+    let dir = at;
+    let j = 0;
+    for (; j < rest.length && rest[j].startsWith("-"); j++) { // git -C dir -c k=v push
+      if (rest[j] === "-C" && rest[j + 1]) dir = path.resolve(dir, rest[++j]);
+      else if (rest[j] === "-c" || rest[j] === "--git-dir" || rest[j] === "--work-tree") j++;
+    }
+    if (rest[j] !== "push") return undefined;
+    const names = protectedNames(dir);
+    const current = git(dir, ["symbolic-ref", "--short", "HEAD"]);
+    const flags = rest.slice(j + 1).filter((w) => w.startsWith("-"));
+    if (flags.some((w) => ["--all", "--mirror", "--branches"].includes(w))) return refuse(names, "`git push` with --all, --mirror or --branches would update protected branches.");
+    const args: string[] = [];
+    for (let k = j + 1; k < rest.length; k++) {
+      if (rest[k] === "-o" || rest[k] === "--push-option" || rest[k] === "--repo" || rest[k] === "--receive-pack" || rest[k] === "--exec") k++;
+      else if (!rest[k].startsWith("-")) args.push(rest[k]);
+    }
+    // args[0] is the remote; the rest are refspecs. None: the checked-out branch.
+    const refspecs = args.slice(1);
+    const targets = refspecs.length ? refspecs.map((spec) => {
+      const target = spec.replace(/^\+/, "");
+      const destination = target.includes(":") ? target.slice(target.indexOf(":") + 1) : target;
+      return destination === "HEAD" ? current : destination.replace(/^refs\/heads\//, "");
+    }) : [current];
+    const hit = targets.find((name) => names.has(name) || name.includes("*"));
+    return hit === undefined ? undefined : refuse(names, `\`git push\` to ${hit.includes("*") ? "every branch" : hit} is refused.`);
+  };
+  for (const words of shellCommands(command)) {
+    const why = check(words);
+    if (why) return why;
+  }
+  return undefined;
 }
 
 export default function shepherdStatus(pi: ExtensionAPI) {
@@ -720,8 +823,12 @@ export default function shepherdStatus(pi: ExtensionAPI) {
     }
   });
 
-  pi.on("tool_call", (event) => {
+  pi.on("tool_call", (event, ctx) => {
     if (event.toolName === "codemode" && !codemodeEnabled) return { block: true, reason: "Codemode is disabled for this project." };
+    if (process.env.SHEPHERD_LOOP_STEP) {
+      const reason = loopRefusal(event.toolName, event.input, ctx?.cwd ?? process.cwd());
+      if (reason) return { block: true, reason };
+    }
     try {
       // pi's bash tool has no timeout of its own: a watcher, a dev server or a deadlocked test would hold the call open for hours.
       // A timeout the model passes stays; pi kills the process group at the limit and says "Command timed out after N seconds".
