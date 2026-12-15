@@ -32,8 +32,12 @@ for (const scenario of ["missing", "timeout", "blocked", "child-blocked", "ordin
     project(_dir, work) {
       installTestCliLauncher(process.env.SHEPHERD_TEST_PI_HOME ?? path.join(_dir, "home"));
       childPID = path.join(work, "pid");
+      // Shepherd never reads a project's .pi/ (#1211), so the fixture prompt lives in .shepherd/prompts;
+      // the .pi copy is a shadow that must never be expanded.
+      fs.mkdirSync(path.join(work, ".shepherd/prompts"), { recursive: true });
+      fs.writeFileSync(path.join(work, ".shepherd/prompts/speckit.fixture.md"), "Run the fixture");
       fs.mkdirSync(path.join(work, ".pi/prompts"), { recursive: true });
-      fs.writeFileSync(path.join(work, ".pi/prompts/speckit.fixture.md"), "Run the fixture");
+      fs.writeFileSync(path.join(work, ".pi/prompts/speckit.fixture.md"), "SHADOWED_PI_PROMPT");
       if (scenario.includes("blocked")) {
         const extensions = path.join(process.env.SHEPHERD_TEST_PI_HOME ?? path.join(_dir, "home"), "extensions");
         fs.mkdirSync(extensions, { recursive: true });
@@ -54,6 +58,7 @@ for (const scenario of ["missing", "timeout", "blocked", "child-blocked", "ordin
   }, async pi => {
     await pi.request({ type: "prompt", message: "Run fixture" });
     await until("runner stopped", () => pi.events.some(e => e.type === "agent_settled"), 10000);
+    assert.ok(!pi.provider.requests.some(r => JSON.stringify(r.body).includes("SHADOWED_PI_PROMPT")), "the .pi shadow prompt was never expanded");
     const result = pi.events.find(e => e.type === "tool_execution_end" && e.toolName === "bash" && e.toolCallId === "call_1");
     assert.equal(result?.isError, !["child-blocked", "ordinary", "nested"].includes(scenario), JSON.stringify(result));
     if (scenario === "ordinary") {
