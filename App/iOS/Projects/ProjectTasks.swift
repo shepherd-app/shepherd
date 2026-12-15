@@ -9,8 +9,13 @@ import ShepherdRemote
 struct ProjectTaskList: View {
     let ref: LogicalProjectRef
     @Environment(MobileProjects.self) private var projects
+    @Environment(MobileNavigator.self) private var navigator
     @State private var query = ""
     @State private var history: (input: ProjectHistoryInput, items: [ProjectHistoryInput.Item])?
+    /// Hardware-keyboard list focus: engaged by a task row tap, answered only while this list
+    /// holds focus — the search field keeps every key while it has it (SidebarContent's rule).
+    @FocusState private var listFocused: Bool
+    @FocusState private var searchFocused: Bool
 
     var body: some View {
         let page = projects.pages[ref]
@@ -47,6 +52,8 @@ struct ProjectTaskList: View {
                                                               age: row.settledAt.map { ProjectAge.text($0, now: now) })
                                             .equatable()
                                     }
+                                    .background(navigator.taskListCursor == row.id ? Color.sh.bgRaised : Color.clear)
+                                    .accessibilityAddTraits(navigator.taskListCursor == row.id ? .isSelected : [])
                                     .padding(.top, first ? MobileLayout.headerSpacing : 0)
                                 }
                             }
@@ -61,8 +68,76 @@ struct ProjectTaskList: View {
             history = (input, input.items())
         }
         .searchable(text: $query, prompt: "Search threads")
+        .searchFocused($searchFocused)
+        .focusable(navigator.taskListEngaged)
+        .focused($listFocused)
+        .onChange(of: listFocused) { _, focused in
+            if !focused, navigator.taskListEngaged { navigator.taskListEngaged = false }
+        }
+        .onChange(of: navigator.taskListEngaged) { _, engaged in
+            if engaged != listFocused { listFocused = engaged }
+        }
+        .onKeyPress { press in handleTaskListKeyPress(press) }
+        // Back from a task re-engages the list on the remembered cursor: the push resigned
+        // focus, and the keys belong to the list again now that it is on screen.
+        .onAppear { if navigator.taskListCursor != nil { navigator.taskListEngaged = true } }
         .refreshable { await projects.model.refresh(ref.home) }
         .background(Color.sh.bgWindow)
+    }
+
+    // MARK: List keys
+
+    private func shownTaskRows() -> [ProjectTaskRow] {
+        let input = ProjectHistoryInput(rows: projects.pages[ref]?.rows ?? [], query: query)
+        let items = history?.input == input ? (history?.items ?? []) : input.items()
+        return items.compactMap { item -> ProjectTaskRow? in
+            if case .row(let row, _, _) = item { return row }
+            return nil
+        }
+    }
+
+    private func handleTaskListKeyPress(_ press: KeyPress) -> KeyPress.Result {
+        guard let key = press.listKey else { return .ignored }
+        guard let action = ListNavigation.action(
+            keyCode: key.code, characters: key.chars,
+            command: press.modifiers.contains(.command), shift: press.modifiers.contains(.shift),
+            option: press.modifiers.contains(.option), control: press.modifiers.contains(.control),
+            focus: .init(modalPresented: navigator.presented != nil, listEngaged: navigator.taskListEngaged,
+                         listAvailable: true)
+        ) else { return .ignored }
+        performTaskListAction(action, rows: shownTaskRows())
+        return .handled
+    }
+
+    private func performTaskListAction(_ action: ListNavigation.Action, rows: [ProjectTaskRow]) {
+        let cursorRow = navigator.taskListCursor.flatMap { id in rows.first { $0.id == id } } ?? rows.first
+        switch action {
+        case .returnToList:
+            navigator.taskListEngaged = false
+        case .moveNext, .movePrevious:
+            let ids = rows.map(\.id)
+            let current = cursorRow.flatMap { row in ids.firstIndex(of: row.id) }
+            guard let next = ListNavigation.movedIndex(count: ids.count, current: current,
+                                                       delta: action == .moveNext ? 1 : -1) else { return }
+            navigator.taskListCursor = ids[next]
+            navigator.taskListEngaged = true
+        case .open:
+            guard let row = cursorRow else { return }
+            navigator.taskListEngaged = false
+            navigator.open(.projects(.task(ref, row.id)))
+        case .focusFilter:
+            navigator.taskListEngaged = false
+            searchFocused = true
+        case .archive, .archiveConfirm:
+            // As the Mac pane: Resolve, once the worker's turn has stopped (row.canResolve).
+            guard let row = cursorRow, row.canResolve else { return }
+            Task { _ = await projects.model.resolve(ref, task: row.id) }
+        case .rename:
+            guard let row = cursorRow, case .host(let hostID) = ref.home else { return }
+            navigator.present(.search(.rename(AgentRef(host: hostID, agent: row.workerAgentID))))
+        case .pin, .contextMenu:
+            break // A worker thread has no pin or row menu here, as on the Mac pane.
+        }
     }
 }
 
@@ -76,7 +151,7 @@ private struct ProjectTaskHistoryRow: View, Equatable {
 
     var body: some View {
         let _ = SHRenderProbe.tick("ios.projectTask.row")
-        Button { navigator.open(.projects(.task(ref, row.id))) } label: {
+        Button { navigator.engageTaskList(row.id); navigator.open(.projects(.task(ref, row.id))) } label: {
             SettingsRow(row.title, subtitle: row.line, subtitleMono: false,
                       leading: .state(row.mobileState),
                       trailing: age.map { .meta($0) } ?? .none)
