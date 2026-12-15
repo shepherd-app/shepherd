@@ -41,7 +41,7 @@ a folder. `app_list` first, then `app_run` or `app_stop`, which work only for ap
 ## MCP
 
 - Servers for every thread: Settings ▸ MCP servers. A space's own: Settings ▸ Projects ▸ the space ▸ MCP servers, saved in
-  `<space>/.shepherd/mcp.json` or `.pi/mcp.json`. A repo's `.mcp.json` loads only with Also use a repo's .mcp.json on.
+  `<space>/.shepherd/mcp.json`. A project's `.pi/mcp.json` is standalone pi's and is never read. A repo's `.mcp.json` loads only with Also use a repo's .mcp.json on.
   Child spaces inherit their parents' servers; their own entry of the same name wins.
 - Most servers are on Search: codemode scripts call their tools (`tool_search` loads them where codemode is off). One set
   to Direct lists `mcp__<server>__<tool>` up front.
@@ -51,7 +51,7 @@ a folder. `app_list` first, then `app_run` or `app_stop`, which work only for ap
 
 - Shared skills: `<support>/pi/skills`, managed in Settings ▸ Skills (its state is in `<support>/skills`, which is not a
   skill folder).
-- A space's own: `.shepherd/skills`, `.pi/skills` and `.agents/skills`. Child spaces inherit parents' skills; a worktree
+- A space's own: `.shepherd/skills` and `.agents/skills` (a project's `.pi/skills` is standalone pi's and is never read). Child spaces inherit parents' skills; a worktree
   gets its owning space's.
 - To add one when the user asks, write it into the space's `.shepherd/skills/<name>/SKILL.md` or point them to Settings ▸
   Skills. Never write into the shared store directly.

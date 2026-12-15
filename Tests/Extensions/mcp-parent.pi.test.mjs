@@ -20,7 +20,7 @@ const server = (dir, marker) => ({ command: process.execPath, args: [stdio], env
 const mcpFile = (folder, servers) => {
   // The parent extension uses Shepherd paths; native Pi uses its distribution configDir.
   // A project's .pi/ is never written here: Shepherd does not read it.
-  const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".pi";
+  const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
   for (const config of new Set([".shepherd", native])) {
     fs.mkdirSync(path.join(folder, config), { recursive: true });
     fs.writeFileSync(path.join(folder, config, "mcp.json"), JSON.stringify({ mcpServers: servers }));
@@ -63,7 +63,7 @@ function ownedWorktree({ trusted = true, localTrusted = false, own, grant = true
       fs.mkdirSync(here, { recursive: true });
       mcpFile(work, { shared: { ...server(dir, "shared"), exposure: "deferred" }, docs: server(dir, "parent-docs") });
       // Executable branch resources must remain blocked while the owner's MCP is usable.
-      const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".pi";
+      const native = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
       for (const config of new Set([".shepherd", native])) {
         const folder = path.join(here, config);
         fs.mkdirSync(path.join(folder, "extensions"), { recursive: true });
@@ -364,7 +364,7 @@ const prompt = (folder, name, description) => {
 test("a subproject loads its parent's slash commands, its own of the same name winning, and nothing it turned off", { timeout: 60000 }, async (t) => {
   const options = subproject();
   const project = options.project;
-  const native = () => JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".pi";
+  const native = () => JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
   options.project = (dir, work) => {
     project(dir, work);
     prompt(path.join(work, ".shepherd/prompts"), "ship", "PARENT_SHIP");

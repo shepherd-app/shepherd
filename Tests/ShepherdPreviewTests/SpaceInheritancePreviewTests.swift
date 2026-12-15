@@ -37,18 +37,18 @@ struct SpaceInheritancePreviewTests {
         func skill(_ name: String, _ description: String) -> String { "---\nname: \(name)\ndescription: \(description)\n---\n\n# \(name)\n" }
         try? fm.removeItem(at: root.appendingPathComponent(".shepherd/skills"))
         try write(root, ".shepherd/mcp.json", #"{"mcpServers":{"github":{"command":"npx","args":["@modelcontextprotocol/server-github"],"env":{"GITHUB_TOKEN":"$GITHUB_TOKEN"}},"docs":{"url":"https://docs.example.invalid/mcp"}}}"#)
-        try write(root, ".pi/skills/payments-review/SKILL.md", skill("payments-review", "Review changes against the payments space rules."))
+        try write(root, ".shepherd/skills/payments-review/SKILL.md", skill("payments-review", "Review changes against the payments space rules."))
         try write(world.local.dir, "pi/skills/useful-tests/SKILL.md", skill("useful-tests", "Choose useful checks for observable behavior."))
         let landing = root.appendingPathComponent("landing"), testing = root.appendingPathComponent("testing")
         try write(landing, ".shepherd/mcp.json", state == "child-mcp-override"
                   ? #"{"mcpServers":{"docs":{"url":"https://landing.example.invalid/mcp"},"playwright":{"command":"npx","args":["@playwright/mcp"]}}}"#
                   : #"{"mcpServers":{"playwright":{"command":"npx","args":["@playwright/mcp"]}}}"#)
-        try write(landing, ".pi/skills/landing-copy/SKILL.md", skill("landing-copy", "Review landing-page copy and links."))
+        try write(landing, ".shepherd/skills/landing-copy/SKILL.md", skill("landing-copy", "Review landing-page copy and links."))
         try fm.createDirectory(at: testing, withIntermediateDirectories: true)
-        try write(root, ".pi/prompts/ship.md", "---\ndescription: Cut a payments release.\n---\nShip $1.\n")
-        try write(root, ".pi/prompts/refund-check.md", "---\ndescription: Check a refund against the ledger.\n---\nCheck.\n")
-        try write(landing, ".pi/prompts/landing-copy.md", "---\ndescription: Review the landing page copy.\n---\nReview.\n")
-        try write(landing, ".pi/extensions/analytics.ts", "// Sends page events to the landing dashboard.\nexport default function analytics() {}\n")
+        try write(root, ".shepherd/prompts/ship.md", "---\ndescription: Cut a payments release.\n---\nShip $1.\n")
+        try write(root, ".shepherd/prompts/refund-check.md", "---\ndescription: Check a refund against the ledger.\n---\nCheck.\n")
+        try write(landing, ".shepherd/prompts/landing-copy.md", "---\ndescription: Review the landing page copy.\n---\nReview.\n")
+        try write(landing, ".shepherd/extensions/analytics.ts", "// Sends page events to the landing dashboard.\nexport default function analytics() {}\n")
         _ = try await vm.handleProjectRequest(.register(path: landing.path, name: "payments-landing"))
         _ = try await vm.handleProjectRequest(.register(path: testing.path, name: "payments-testing"))
         let name = state.hasPrefix("parent") ? "payments" : state.hasPrefix("testing") ? "payments-testing" : "payments-landing"

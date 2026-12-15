@@ -10,8 +10,9 @@
 // names SHEPHERD_MCP_OWNING_SPACE and binds it to the exact SHEPHERD_MCP_WORKTREE_CWD; the worktree stands in the owning
 // space's folder, so a parent that holds the owning space shares with it as it would with the space itself.
 //
-// A subproject also loads the parent's skills (its `.shepherd`, `.pi` and `.agents` skill folders) and prompt templates (its
-// `.shepherd` and `.pi` prompt folders) through resources_discover, after its own, so the subproject's own of the same name wins.
+// A subproject also loads the parent's skills (its `.shepherd` and `.agents` skill folders) and prompt templates (its
+// `.shepherd` prompt folder) through resources_discover, after its own, so the subproject's own of the same name wins.
+// A project's `.pi` folders are standalone pi's and are never read here.
 // SHEPHERD_PARENT_EXCLUDE, JSON `{"mcp":[…],"skills":[…],"prompts":[…]}`, names the parent servers, skills and templates the
 // subproject turned off for itself (Settings ▸ Spaces); they are never registered. The parent's extensions can't load this
 // late: Shepherd passes them to pi with `-e` at launch (`ProjectSettingsStore.inheritance`).
@@ -42,7 +43,7 @@ function projectServers(root: string): Record<string, unknown> {
   return servers;
 }
 
-/** Both parent MCP files, with Shepherd winning duplicate server names. */
+/** The parent's `.shepherd/mcp.json` servers. */
 export function parentServers(parent: string | undefined, cwd: string): Record<string, unknown> {
   const root = parentRoot(parent, cwd);
   return root ? projectServers(root) : {};

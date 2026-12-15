@@ -181,8 +181,8 @@ public final class ClientSpaceConfiguration {
             signedIn = credentials
             var inherited: [String: Server] = [:]
             if let parent = context?.inheritsFrom {
-                // Legacy first; .shepherd wins. The shared .mcp.json is not inherited.
-                for path in [".pi/mcp.json", ".shepherd/mcp.json"] {
+                // .shepherd only; a project's .pi/mcp.json is standalone pi's. The shared .mcp.json is not inherited.
+                for path in [".shepherd/mcp.json"] {
                     for server in Self.servers(in: try await read(path, in: parent)) {
                         inherited[server.name] = server
                     }

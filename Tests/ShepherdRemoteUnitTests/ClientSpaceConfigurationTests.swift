@@ -113,7 +113,7 @@ struct ClientSpaceConfigurationTests {
     }
 
     @Test func resourcesUseTheReviewedVersionForDeletionAndRefreshAfterInstall() async {
-        let path = ".pi/skills/review/SKILL.md"
+        let path = ".shepherd/skills/review/SKILL.md"
         let resource = ProjectResource(kind: .skill, name: "review", path: path)
         let file = ProjectFile(path: path, category: .skills, exists: true)
         var installed = false

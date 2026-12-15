@@ -9,22 +9,22 @@ import ShepherdTestSupport
 
 /// The space Resources tab (ProjectResources, ProjectSkills, ProjectSlashCommands, ProjectSubagents,
 /// ProjectExtensions, ProjectSkillAdd, ProjectSkillEdit, ProjectCommandEdit, ProjectSubagentEdit)
-/// over a real space's `.pi` files and the host's global ones in Shepherd's pi home; and the
+/// over a real space's `.shepherd` files and the host's global ones in Shepherd's pi home; and the
 /// Settings tab's raw JSON view (Edit JSON…).
 @Suite("Space resources previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled))
 @MainActor
 struct SpaceResourcesPreviewTests {
     static let files: [String: String] = [
-        ".pi/skills/ledger-review/SKILL.md": "---\nname: ledger-review\ndescription: Review ledger changes against double-entry rules.\n---\n\nCheck every ledger write for balanced entries.\nReport findings with file paths and evidence.\n",
-        ".pi/skills/payments-tests/SKILL.md": "---\nname: payments-tests\ndescription: Run the payments test suite and report realistic regressions.\n---\n\nRun make test. Check refund events and idempotency.\n",
-        ".pi/skills/pdf-tools/SKILL.md": "---\nname: pdf-tools\ndescription: Read and fill payment-related PDFs.\n---\n\nExtract invoice tables and check amounts.\n",
-        ".pi/prompts/review.md": "---\ndescription: Review ledger changes against the space rules.\nargument-hint: \"[focus]\"\n---\n\nReview the changes. Focus on ${1:-correctness}.\n",
-        ".pi/prompts/fix-tests.md": "---\ndescription: Run the tests, fix failures and rerun.\nargument-hint: \"[suite]\"\n---\n\nRun $@. Diagnose failures before changing expectations.\n",
-        ".pi/agents/ledger-reviewer.md": "---\nname: ledger-reviewer\ndescription: Check ledger invariants without editing files.\ntools: [read, grep, find, ls]\nthinking: high\ndefaultContext: fresh\nsystemPromptMode: append\ninheritProjectContext: true\n---\n\nInspect ledger changes. Check balanced entries, minor units and idempotency.\nReturn findings with paths and evidence. Never edit files.\n",
-        ".pi/agents/refund-worker.md": "---\nname: refund-worker\ndescription: Implement bounded refund tasks and run focused tests.\ntools: [read, grep, find, ls, bash, edit, write]\n---\n\nImplement the assigned refund task. Run make test. Never commit or push.\n",
-        ".pi/extensions/outbox-guard.ts": "// Check ledger writes before tools run.\nexport default function () {}\n",
-        ".pi/extensions/project-checks.ts": "// Add the space validation commands.\nexport default function () {}\n",
-        ".pi/settings.json": "{\n  \"extensions\": [\"-extensions/project-checks.ts\"],\n  \"prompts\": [\"-prompts/fix-tests.md\"],\n  \"skills\": [\"-skills/pdf-tools/SKILL.md\"]\n}\n",
+        ".shepherd/skills/ledger-review/SKILL.md": "---\nname: ledger-review\ndescription: Review ledger changes against double-entry rules.\n---\n\nCheck every ledger write for balanced entries.\nReport findings with file paths and evidence.\n",
+        ".shepherd/skills/payments-tests/SKILL.md": "---\nname: payments-tests\ndescription: Run the payments test suite and report realistic regressions.\n---\n\nRun make test. Check refund events and idempotency.\n",
+        ".shepherd/skills/pdf-tools/SKILL.md": "---\nname: pdf-tools\ndescription: Read and fill payment-related PDFs.\n---\n\nExtract invoice tables and check amounts.\n",
+        ".shepherd/prompts/review.md": "---\ndescription: Review ledger changes against the space rules.\nargument-hint: \"[focus]\"\n---\n\nReview the changes. Focus on ${1:-correctness}.\n",
+        ".shepherd/prompts/fix-tests.md": "---\ndescription: Run the tests, fix failures and rerun.\nargument-hint: \"[suite]\"\n---\n\nRun $@. Diagnose failures before changing expectations.\n",
+        ".shepherd/agents/ledger-reviewer.md": "---\nname: ledger-reviewer\ndescription: Check ledger invariants without editing files.\ntools: [read, grep, find, ls]\nthinking: high\ndefaultContext: fresh\nsystemPromptMode: append\ninheritProjectContext: true\n---\n\nInspect ledger changes. Check balanced entries, minor units and idempotency.\nReturn findings with paths and evidence. Never edit files.\n",
+        ".shepherd/agents/refund-worker.md": "---\nname: refund-worker\ndescription: Implement bounded refund tasks and run focused tests.\ntools: [read, grep, find, ls, bash, edit, write]\n---\n\nImplement the assigned refund task. Run make test. Never commit or push.\n",
+        ".shepherd/extensions/outbox-guard.ts": "// Check ledger writes before tools run.\nexport default function () {}\n",
+        ".shepherd/extensions/project-checks.ts": "// Add the space validation commands.\nexport default function () {}\n",
+        ".shepherd/settings.json": "{\n  \"extensions\": [\"-extensions/project-checks.ts\"],\n  \"prompts\": [\"-prompts/fix-tests.md\"],\n  \"skills\": [\"-skills/pdf-tools/SKILL.md\"]\n}\n",
     ]
     static let globals: [String: String] = [
         "skills/useful-tests/SKILL.md": "---\nname: useful-tests\ndescription: Choose stable tests that protect observable behavior.\n---\n\nFocus tests on public contracts.\n",
@@ -57,7 +57,7 @@ struct SpaceResourcesPreviewTests {
         try write(world.local.server.pi.home, Self.globals)
         await model.open(project)
         if state == "settings-json" {
-            try write(root, [".pi/settings.json": "{\n  \"defaultThinkingLevel\": \"high\",\n  \"enabledModels\": [\"claude-*\"],\n  \"packages\": [\"npm:demo-tools\"]\n}\n"])
+            try write(root, [".shepherd/settings.json": "{\n  \"defaultThinkingLevel\": \"high\",\n  \"enabledModels\": [\"claude-*\"],\n  \"packages\": [\"npm:demo-tools\"]\n}\n"])
             await model.open(project)
             await model.navigate(.category(.pi))
             try await eventuallyOnMain("the form") { model.fileLoaded }
