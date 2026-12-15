@@ -1,5 +1,7 @@
 import SwiftUI
+import ShepherdCore
 import ShepherdRemote
+import ShepherdSidebar
 
 /// Where the app is: one model for iPhone (five tabs, each a stack) and iPad (a sidebar, the
 /// selected thread as the detail, and a stack pushed over it). Screens never touch paths
@@ -22,6 +24,24 @@ final class MobileNavigator {
 
     /// What this window's Stop all working threads asks and has done (`StopAllWorkingMenu`).
     let stopAll = StopAllWorkingModel()
+
+    /// Single-key list navigation (hardware keyboard): whether the sidebar list or a Project's
+    /// task list has keyboard focus, and the row the plain keys draw. Engaged by a row tap;
+    /// Return (open) and Esc hand the keys back (`SidebarContent`, `ProjectTaskList`).
+    var padListEngaged = false
+    var padListCursor: SidebarRowID?
+    var taskListEngaged = false
+    var taskListCursor: ProjectTaskID?
+
+    func engagePadList(_ row: SidebarRowID) {
+        padListCursor = row
+        padListEngaged = true
+    }
+
+    func engageTaskList(_ task: ProjectTaskID) {
+        taskListCursor = task
+        taskListEngaged = true
+    }
 
     // iPhone
     var tab: Tab = .home {
