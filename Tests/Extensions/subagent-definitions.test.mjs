@@ -28,19 +28,23 @@ function fixture(run) {
   }
 }
 
-test('a space\'s own subagents load and override Shepherd\'s; deleting defaults survives discovery', () => fixture((dir, owned) => {
+test('a space\'s own subagents load and override Shepherd\'s; a project\'s .pi/agents is never read; deleting defaults survives discovery', () => fixture((dir, owned) => {
   const cwd = path.join(dir,'project');
-  put(path.join(cwd,'.pi/agents/scout.md'),profile('scout'));
-  put(path.join(cwd,'.pi/agents/helper.md'),profile('helper'));
+  put(path.join(cwd,'.shepherd/agents/scout.md'),profile('scout'));
   put(path.join(cwd,'.shepherd/agents/helper.md'),profile('helper'));
+  put(path.join(cwd,'.pi/agents/helper.md'),profile('helper'));
+  put(path.join(cwd,'.pi/agents/pi-only.md'),profile('pi-only'));
   put(path.join(cwd,'.agents/outside.md'),profile('outside'));
   put(path.join(dir,'extra/extra.md'),profile('extra'));
   let catalog = config.discoverChildAgents({cwd},'both');
   assert.deepEqual(catalog.agents.map(a=>a.name).sort(),['helper','planner','reviewer','scout','worker']);
   const real = fs.realpathSync(cwd);
-  assert.equal(catalog.agents.find(a=>a.name==='scout').filePath, path.join(real,'.pi/agents/scout.md'), "the space's scout overrides Shepherd's");
+  assert.deepEqual(config.projectAgentFolders(cwd),[path.join(real,'.shepherd','agents')], 'only .shepherd/agents is a project folder');
+  assert.equal(catalog.agents.find(a=>a.name==='scout').filePath, path.join(real,'.shepherd/agents/scout.md'), "the space's scout overrides Shepherd's");
   assert.equal(catalog.agents.find(a=>a.name==='scout').source,'project');
-  assert.equal(catalog.agents.find(a=>a.name==='helper').filePath, path.join(real,'.shepherd/agents/helper.md'), '.shepherd wins over .pi');
+  assert.equal(catalog.agents.find(a=>a.name==='helper').filePath, path.join(real,'.shepherd/agents/helper.md'), '.shepherd helper is the one read');
+  assert(!catalog.agents.some(a=>a.name==='pi-only'), 'a sentinel in .pi/agents is invisible');
+  assert(!catalog.diagnostics.some(d=>String(d.filePath||'').includes(`${path.sep}.pi${path.sep}`)), 'nothing under .pi is even diagnosed');
   assert(catalog.agents.filter(a=>!['scout','helper'].includes(a.name)).every(a=>a.source==='shepherd' && a.filePath.startsWith(owned + path.sep)));
   assert.equal(catalog.diagnostics.length,0);
   // The home folder is pi's global config, never a space.
@@ -51,9 +55,11 @@ test('a space\'s own subagents load and override Shepherd\'s; deleting defaults 
   put(path.join(owned,'reviewer.md'),profile('reviewer','runner: forbidden\n'));
   catalog = config.discoverChildAgents({cwd:dir},'user');
   assert.match(catalog.agents.find(a=>a.name==='reviewer').error,/Unsupported agent fields: runner/);
-  put(path.join(cwd,'.pi/agents/bad.md'),profile('bad','runner: forbidden\n'));
+  put(path.join(cwd,'.pi/agents/bad-pi.md'),profile('bad-pi','runner: forbidden\n'));
+  put(path.join(cwd,'.shepherd/agents/bad.md'),profile('bad','runner: forbidden\n'));
   catalog = config.discoverChildAgents({cwd},'both');
   assert.match(catalog.agents.find(a=>a.name==='bad').error,/Unsupported agent fields: runner/, "a space's invalid profile is refused, not skipped");
+  assert(!catalog.agents.some(a=>a.name==='bad-pi'), 'an invalid profile in .pi/agents is invisible, not refused');
   assert.equal(config.childDefaults({SHEPHERD_CHILD_SCOPE:'project'}).scope,'shepherd');
 }));
 
