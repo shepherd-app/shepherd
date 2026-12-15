@@ -8349,6 +8349,7 @@ public final class SessionServer: @unchecked Sendable {
             let bound = Set(state.tabs.flatMap { $0.layout.leaves.compactMap(\.sessionID) })
             retiredRPCSessions = retiredRPCSessions.filter { bound.contains($0.key) }
         }
+        retireUnownedDeadSessions()
         let oldWatchers = Set(before.automations.filter { $0.projectID != nil }.compactMap(\.agentID))
         for agent in before.agents where oldWatchers.contains(agent.id) && !state.agents.contains(where: { $0.id == agent.id }) {
             for tab in before.tabs where tab.id == agent.tabID || tab.inspectorFor == agent.id {
@@ -11410,25 +11411,55 @@ public final class SessionServer: @unchecked Sendable {
     /// callback. Late attach remains possible until this method runs.
     public func retireSession(sessionID: SessionID) async {
         await enqueueValue {
-            guard let session = self.sessions[sessionID] else { return }
-            guard !session.isAlive else {
+            if !self.retireOnQueue(sessionID), self.sessions[sessionID] != nil {
                 ShepherdLog.warning("session \(sessionID) retirement ignored while it is still alive")
-                return
             }
-            if session.thread != nil { self.retiredRPCSessions.updateValue(session.exitCode, forKey: sessionID) }
-            // A kept start outlives its session only while an agent's pane is bound to it.
-            if self.keptStarts[sessionID] != nil, self.agentID(forSession: sessionID) == nil {
-                self.keptStarts.removeValue(forKey: sessionID)
-            }
-            self.unannouncedServable.remove(sessionID)
-            self.sessions.removeValue(forKey: sessionID)
-            self.attachedSessions.remove(sessionID)
-            self.outputStates[sessionID]?.delivery?.cancel()
-            self.outputStates.removeValue(forKey: sessionID)
-            self.remoteViewports.removeValue(forKey: sessionID)
-            self.localViewports.removeValue(forKey: sessionID)
-            ShepherdLog.info("session \(sessionID) retired")
         }
+    }
+
+    /// Server queue: drop a dead session and everything retained with it (its thread's whole
+    /// history, its terminal's screen). False when there is no such session, or it still runs.
+    @discardableResult
+    private func retireOnQueue(_ sessionID: SessionID) -> Bool {
+        guard let session = sessions[sessionID], !session.isAlive else { return false }
+        if session.thread != nil { retiredRPCSessions.updateValue(session.exitCode, forKey: sessionID) }
+        // A kept start outlives its session only while an agent's pane is bound to it.
+        if keptStarts[sessionID] != nil, agentID(forSession: sessionID) == nil {
+            keptStarts.removeValue(forKey: sessionID)
+        }
+        unannouncedServable.remove(sessionID)
+        sessions.removeValue(forKey: sessionID)
+        attachedSessions.remove(sessionID)
+        outputStates[sessionID]?.delivery?.cancel()
+        outputStates.removeValue(forKey: sessionID)
+        remoteViewports.removeValue(forKey: sessionID)
+        localViewports.removeValue(forKey: sessionID)
+        ShepherdLog.info("session \(sessionID) retired")
+        return true
+    }
+
+    /// Server queue: retire a dead session nothing can reach again: no pane binds it, no living
+    /// agent's kept start holds its opening prompts, and no terminal output is still delivering
+    /// to the app (`deliverPendingExitIfReady` ordering). Bound dead sessions stay attachable
+    /// until their pane goes, and unbound ones stay until a state commit sweeps them (a pane
+    /// closing or an agent's deletion is such a commit), so a just-exited session can still be
+    /// attached for its last output until then. The headless host has no app-side consumer to
+    /// retire the rest, so without this sweep every exited session's history leaked for the
+    /// host's life.
+    private func retireIfUnowned(_ sessionID: SessionID, bound: Set<SessionID>) {
+        guard let session = sessions[sessionID], !session.isAlive, !bound.contains(sessionID) else { return }
+        if let output = outputStates[sessionID],
+           output.delivery != nil || !output.pending.isEmpty || output.exitPending { return }
+        if keptStarts[sessionID] != nil, let agent = recoveryAgentID(sessionID: sessionID),
+           store.state.agents.contains(where: { $0.id == agent }) { return }
+        retireOnQueue(sessionID)
+    }
+
+    /// Server queue: the sweep `stateDidCommit` runs: dead sessions no pane binds.
+    private func retireUnownedDeadSessions() {
+        guard sessions.values.contains(where: { !$0.isAlive }) else { return }
+        let bound = Set(store.state.tabs.flatMap { $0.layout.leaves.compactMap(\.sessionID) })
+        for sessionID in sessions.keys { retireIfUnowned(sessionID, bound: bound) }
     }
 
     /// Queue PTY output for the GUI without letting a stalled renderer grow
@@ -11611,8 +11642,9 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     /// Keep the exit callback behind all output that was read before the
-    /// process died. The app retires a session from that callback, so sending
-    /// it first would discard the tail of a large command.
+    /// process died: the next state commit may retire the session (see
+    /// `retireIfUnowned`), and sending the callback first keeps the tail of a
+    /// large command from being discarded with it.
     private func deliverPendingExitIfReady(sessionID: SessionID) {
         guard let output = outputStates[sessionID],
               output.exitPending,
