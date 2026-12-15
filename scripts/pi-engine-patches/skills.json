@@ -190,7 +190,7 @@
     {
       "path": "dist/core/agent-session.js",
       "before": "a0468f1cd0ac56c235df4b88d57771c24b44f0088aca2b4c5c1ba7ec1a30496f",
-      "after": "549a3cd2b971a1605348af5f0ea785905670ccb765f11e5543ed3f15a1ded88d",
+      "after": "8d60df52c7def4e8a666bc9ed5c58bb7477df032e3c304792fed5aa908a99ce7",
       "edits": [
         {
           "old": "    async reload(options) {",
@@ -243,13 +243,29 @@
         {
           "old": "    setThinkingLevel(level, options = {}) {\n",
           "new": "    setThinkingLevel(level, options = {}) {\n        invalidateRecoveryGeneration(this);\n"
+        },
+        {
+          "old": "        const { entries: entriesToSummarize, commonAncestorId } = collectEntriesForBranchSummary(this.sessionManager, oldLeafId, newLeafId);",
+          "new": "        const { entries: collectedEntries, commonAncestorId } = collectEntriesForBranchSummary(this.sessionManager, oldLeafId, newLeafId);\n        // Summarized entries are skeletons in memory; a branch summary is generated from their full payloads.\n        const entriesToSummarize = this.sessionManager.getHydratedEntries?.(collectedEntries) ?? collectedEntries;"
+        },
+        {
+          "old": "        const targetEntry = this.sessionManager.getEntry(targetId);",
+          "new": "        this.sessionManager._installHydratedPath?.(targetId);\n        const targetEntry = this.sessionManager.getEntry(targetId);"
+        },
+        {
+          "old": "        finally {\n            // A navigation started from session_tree owns the controller now; do not clear it.",
+          "new": "        finally {\n            this.sessionManager._stripSummarizedPayloads?.();\n            // A navigation started from session_tree owns the controller now; do not clear it."
+        },
+        {
+          "old": "    getUserMessagesForForking() {\n        const entries = this.sessionManager.getEntries();",
+          "new": "    getUserMessagesForForking() {\n        const entries = this.sessionManager.getHydratedEntries?.(this.sessionManager.getEntries()) ?? this.sessionManager.getEntries();"
         }
       ]
     },
     {
       "path": "dist/modes/rpc/rpc-mode.js",
       "before": "ac22c3fc51f351427a575a703706bc72a191271d736fdd213c55a7e4ca50e20e",
-      "after": "80ea88dcd0504d5c6c7a627c83438581079e7042b995bb1519571d731ff2e891",
+      "after": "67321df0bd4b9b5fcfd2aa11b0e202fffbdcb8981ee2aab0db5ca04db2198064",
       "edits": [
         {
           "old": "    // Handle a single command",
@@ -318,6 +334,18 @@
         {
           "old": "                return success(id, \"get_messages\", { messages: command.history === true ? session.getRecoveryTranscript() : session.messages });\n            }\n",
           "new": "                const prepare = messages => command.images === \"refs\" ? historyImageRefs(messages) : messages;\n                if (command.history === true && typeof command.maxBytes === \"number\") {\n                    const page = historyPage(session.sessionManager.getBranch(), sessionEntryToContextMessages,\n                        { after: command.after, maxBytes: command.maxBytes, prepare });\n                    return page ? success(id, \"get_messages\", page) : error(id, \"get_messages\", \"history_changed\");\n                }\n                return success(id, \"get_messages\", { messages: prepare(command.history === true ? session.getRecoveryTranscript() : session.messages) });\n            }\n            case \"get_image\": {\n                const image = typeof command.sha256 === \"string\" ? findHistoryImage(session.getRecoveryTranscript(), command.sha256) : undefined;\n                return image ? success(id, \"get_image\", image) : error(id, \"get_image\", \"image_not_found\");\n            }\n"
+        },
+        {
+          "old": "                return success(id, \"get_entries\", { entries, leafId: sessionManager.getLeafId() });",
+          "new": "                return success(id, \"get_entries\", { entries: sessionManager.getHydratedEntries?.(entries) ?? entries, leafId: sessionManager.getLeafId() });"
+        },
+        {
+          "old": "                    const page = historyPage(session.sessionManager.getBranch(), sessionEntryToContextMessages,\n                        { after: command.after, maxBytes: command.maxBytes, prepare });",
+          "new": "                    const page = historyPage(session.sessionManager.getBranch(), sessionEntryToContextMessages,\n                        { after: command.after, maxBytes: command.maxBytes, prepare, hydrate: session.sessionManager.hydratedEntryResolver?.() });"
+        },
+        {
+          "old": "                const image = typeof command.sha256 === \"string\" ? findHistoryImage(session.getRecoveryTranscript(), command.sha256) : undefined;",
+          "new": "                const localImage = typeof command.sha256 === \"string\" ? findHistoryImage(session.sessionManager.getBranch().flatMap(sessionEntryToContextMessages), command.sha256) : undefined;\n                const image = localImage ?? (typeof command.sha256 === \"string\" ? findHistoryImage(session.getRecoveryTranscript(), command.sha256) : undefined);"
         }
       ]
     },
@@ -477,7 +505,7 @@
     {
       "path": "dist/core/shepherd-checkpoint-recovery.js",
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "after": "246e432eec409dbaef6815ddd72c966255e60787064281dd292be0daa9462cf2",
+      "after": "8e1915eb593531896f1f58e5b4c0bf831f45c28680500d73df650a3536185dca",
       "source": "checkpoint-recovery.js"
     },
     {
@@ -531,7 +559,7 @@
     {
       "path": "dist/core/shepherd-history-images.js",
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "after": "ae67dec701c02a73c0cc664075d897c178c86ab0b5db13ae703c05caf2e1c157",
+      "after": "dde805c4b88042d543d11056eebcca40ede02daf08984bb7029bfa5a33a94f5b",
       "source": "history-images.js"
     },
     {
@@ -625,6 +653,123 @@
           "new": "export { formatSkillsForPrompt, loadSkills, loadSkillsFromDir, } from \"./core/skills.js\";\n// Shepherd: an extension expands prompt templates through the same core pi runs (docs/pi-engine.md \u203a The bundled entry).\nexport { expandPromptTemplate, loadPromptTemplates } from \"./core/prompt-templates.js\";\n"
         }
       ]
+    },
+    {
+      "path": "dist/core/session-manager.js",
+      "before": "df73493eb63a0309db2bb1a080c5e8ccd6ab1196db787de058bc9bf2c575cef8",
+      "after": "283a8d339ed1e2498caeac2ff645baa285d7fe6e6e00b4fedc0375051da03de7",
+      "edits": [
+        {
+          "old": "import { getCurrentSystemMessage, uuidv7, } from \"@earendil-works/pi-ai\";",
+          "new": "import { getCurrentSystemMessage, uuidv7, } from \"@earendil-works/pi-ai\";\nimport { latestCompactionOnPath, loadEntriesById, payloadSkeleton, summarizedIdsOnPath } from \"./shepherd-compaction-memory.js\";"
+        },
+        {
+          "old": "    byId = new Map();\n    labelsById = new Map();",
+          "new": "    byId = new Map();\n    // Skeletons of entries a compaction summarized (compaction-memory): their payloads live only in the session file.\n    _strippedPayloads = new WeakSet();\n    labelsById = new Map();"
+        },
+        {
+          "old": "        this._buildIndex();\n    }\n    _buildIndex() {",
+          "new": "        this._buildIndex();\n        this._stripSummarizedPayloads();\n    }\n    _buildIndex() {"
+        },
+        {
+          "old": "    _rewriteFile() {\n        if (!this.persist || !this.sessionFile)\n            return;\n        mkdirSync(dirname(this.sessionFile), { recursive: true });\n        const fd = openSync(this.sessionFile, \"w\");\n        try {\n            for (const entry of this.fileEntries) {\n                writeFileSync(fd, `${JSON.stringify(entry)}\\n`);\n            }\n        }",
+          "new": "    _rewriteFile() {\n        if (!this.persist || !this.sessionFile)\n            return;\n        // Hydrate before truncating the file the payloads are read back from.\n        const entries = this._hydratedEntriesStrict(this.fileEntries);\n        mkdirSync(dirname(this.sessionFile), { recursive: true });\n        const fd = openSync(this.sessionFile, \"w\");\n        try {\n            for (const entry of entries) {\n                writeFileSync(fd, `${JSON.stringify(entry)}\\n`);\n            }\n        }"
+        },
+        {
+          "old": "            mkdirSync(dirname(this.sessionFile), { recursive: true });\n            const fd = openSync(this.sessionFile, \"wx\");\n            try {\n                for (const e of this.fileEntries) {\n                    writeFileSync(fd, `${JSON.stringify(e)}\\n`);\n                }",
+          "new": "            const entries = this._hydratedEntriesStrict(this.fileEntries);\n            mkdirSync(dirname(this.sessionFile), { recursive: true });\n            const fd = openSync(this.sessionFile, \"wx\");\n            try {\n                for (const e of entries) {\n                    writeFileSync(fd, `${JSON.stringify(e)}\\n`);\n                }"
+        },
+        {
+          "old": "        this._appendEntry(entry);\n        return entry.id;\n    }\n    /** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */",
+          "new": "        this._appendEntry(entry);\n        this._stripSummarizedPayloads();\n        return entry.id;\n    }\n    /** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */"
+        },
+        {
+          "old": "    getLeafEntry() {\n        return this.leafId ? this.byId.get(this.leafId) : undefined;\n    }",
+          "new": "    getLeafEntry() {\n        return this.leafId ? this.byId.get(this.leafId) : undefined;\n    }\n    /**\n     * Shepherd (compaction-memory): replace every entry the latest compaction on the current\n     * branch summarized with its skeleton. Persisted sessions only, and only once the session\n     * file exists to reload from: in-memory sessions and a not-yet-flushed file keep their\n     * payloads, because there would be nothing to reload them from.\n     */\n    _stripSummarizedPayloads() {\n        if (!this.persist || !this.sessionFile || !existsSync(this.sessionFile))\n            return;\n        const path = this.getBranch();\n        const compaction = latestCompactionOnPath(path);\n        if (!compaction)\n            return;\n        const summarized = summarizedIdsOnPath(path, compaction);\n        if (summarized.size === 0)\n            return;\n        const indexById = new Map(this.fileEntries.map((entry, index) => [entry.id, index]));\n        for (const entry of path) {\n            if (!summarized.has(entry.id) || this._strippedPayloads.has(entry))\n                continue;\n            const skeleton = payloadSkeleton(entry);\n            if (skeleton === entry)\n                continue;\n            const index = indexById.get(entry.id);\n            if (index !== undefined)\n                this.fileEntries[index] = skeleton;\n            this.byId.set(entry.id, skeleton);\n            this._strippedPayloads.add(skeleton);\n        }\n    }\n    /** Full copies of `entries`, reading stripped payloads back from the session file. Whole entries are returned as they are; a payload the file no longer holds stays a skeleton (reads degrade, writes refuse: _hydratedEntriesStrict). */\n    getHydratedEntries(entries) {\n        const stripped = entries.filter((entry) => this._strippedPayloads.has(entry));\n        if (stripped.length === 0)\n            return entries;\n        const loaded = loadEntriesById(this.sessionFile, stripped.map((entry) => entry.id));\n        return entries.map((entry) => this._strippedPayloads.has(entry) ? (loaded.get(entry.id) ?? entry) : entry);\n    }\n    /** getHydratedEntries() for the current branch (or the branch ending at `fromId`). */\n    getHydratedBranch(fromId) {\n        return this.getHydratedEntries(this.getBranch(fromId));\n    }\n    /** A resolver for paging callers: the first stripped entry it meets loads every stripped payload once, and the copies live only in the resolver, never in this manager. */\n    hydratedEntryResolver() {\n        let loaded;\n        return (entry) => {\n            if (!this._strippedPayloads.has(entry))\n                return entry;\n            loaded ??= loadEntriesById(this.sessionFile, this._strippedIds());\n            return loaded.get(entry.id) ?? entry;\n        };\n    }\n    _strippedIds() {\n        const ids = [];\n        for (const entry of this.fileEntries) {\n            if (this._strippedPayloads.has(entry))\n                ids.push(entry.id);\n        }\n        return ids;\n    }\n    /** getHydratedEntries() that refuses rather than write a skeleton to a session file. */\n    _hydratedEntriesStrict(entries) {\n        const stripped = entries.filter((entry) => this._strippedPayloads.has(entry));\n        if (stripped.length === 0)\n            return entries;\n        const loaded = loadEntriesById(this.sessionFile, stripped.map((entry) => entry.id));\n        for (const entry of stripped) {\n            if (!loaded.has(entry.id)) {\n                throw new Error(`Entry ${entry.id} was summarized by a compaction and its payload is not in ${this.sessionFile}; refusing to write a stripped entry`);\n            }\n        }\n        return entries.map((entry) => this._strippedPayloads.has(entry) ? loaded.get(entry.id) : entry);\n    }\n    /** Reinstall, from the session file, the payloads a navigation to `fromId` makes live context again. Entries the target branch's latest compaction summarizes stay skeletons. */\n    _installHydratedPath(fromId) {\n        const path = this.getBranch(fromId);\n        if (!path.some((entry) => this._strippedPayloads.has(entry)))\n            return;\n        const summarized = summarizedIdsOnPath(path, latestCompactionOnPath(path));\n        const reinstall = path.filter((entry) => this._strippedPayloads.has(entry) && !summarized.has(entry.id));\n        if (reinstall.length === 0)\n            return;\n        const loaded = loadEntriesById(this.sessionFile, reinstall.map((entry) => entry.id));\n        const indexById = new Map(this.fileEntries.map((entry, index) => [entry.id, index]));\n        for (const entry of reinstall) {\n            const full = loaded.get(entry.id);\n            if (!full) {\n                throw new Error(`Entry ${entry.id} payload is unavailable in ${this.sessionFile}; cannot navigate to it`);\n            }\n            const index = indexById.get(entry.id);\n            if (index !== undefined)\n                this.fileEntries[index] = full;\n            this.byId.set(entry.id, full);\n        }\n    }"
+        },
+        {
+          "old": "    branch(branchFromId) {\n        if (!this.byId.has(branchFromId)) {\n            throw new Error(`Entry ${branchFromId} not found`);\n        }\n        this.leafId = branchFromId;",
+          "new": "    branch(branchFromId) {\n        if (!this.byId.has(branchFromId)) {\n            throw new Error(`Entry ${branchFromId} not found`);\n        }\n        this._installHydratedPath(branchFromId);\n        this.leafId = branchFromId;\n        this._stripSummarizedPayloads();"
+        },
+        {
+          "old": "    branchWithSummary(branchFromId, summary, details, fromHook, usage) {\n        if (branchFromId !== null && !this.byId.has(branchFromId)) {\n            throw new Error(`Entry ${branchFromId} not found`);\n        }\n        const fromId = this.leafId ?? \"root\";",
+          "new": "    branchWithSummary(branchFromId, summary, details, fromHook, usage) {\n        if (branchFromId !== null && !this.byId.has(branchFromId)) {\n            throw new Error(`Entry ${branchFromId} not found`);\n        }\n        if (branchFromId)\n            this._installHydratedPath(branchFromId);\n        const fromId = this.leafId ?? \"root\";"
+        },
+        {
+          "old": "        this._appendEntry(entry);\n        return entry.id;\n    }\n    /**\n     * Create a new session file containing only the path from root to the specified leaf.",
+          "new": "        this._appendEntry(entry);\n        this._stripSummarizedPayloads();\n        return entry.id;\n    }\n    /**\n     * Create a new session file containing only the path from root to the specified leaf."
+        },
+        {
+          "old": "    getTree() {\n        const entries = this.getEntries();",
+          "new": "    getTree() {\n        const entries = this.getHydratedEntries(this.getEntries());"
+        },
+        {
+          "old": "        const path = this.getBranch(leafId);",
+          "new": "        const path = this._hydratedEntriesStrict(this.getBranch(leafId));"
+        },
+        {
+          "old": "            if (this._hasConversation()) {\n                this._rewriteFile();\n                this.flushed = true;\n            }",
+          "new": "            if (this._hasConversation()) {\n                this._rewriteFile();\n                this.flushed = true;\n                this._stripSummarizedPayloads();\n            }"
+        }
+      ]
+    },
+    {
+      "path": "dist/core/session-manager.d.ts",
+      "before": "fc74c73c4463f5351bb002e30e9d5be8f9c0787ea8ea007743f7b7380e2c2f01",
+      "after": "9fc92f4656db291e3ddfbf0326949b09c63749525279261c98220b172c4e2664",
+      "edits": [
+        {
+          "old": "    getBranch(fromId?: string): SessionEntry[];",
+          "new": "    getBranch(fromId?: string): SessionEntry[];\n    /** Shepherd: full entries with summarized payloads read back from the session file (compaction-memory). */\n    getHydratedEntries(entries: SessionEntry[]): SessionEntry[];\n    getHydratedBranch(fromId?: string): SessionEntry[];\n    hydratedEntryResolver(): (entry: SessionEntry) => SessionEntry;"
+        },
+        {
+          "old": "\"getBranch\" | \"buildContextEntries\"",
+          "new": "\"getBranch\" | \"getHydratedEntries\" | \"getHydratedBranch\" | \"buildContextEntries\""
+        }
+      ]
+    },
+    {
+      "path": "dist/core/agent-session-runtime.js",
+      "before": "d80e3db0cb1b9d51f49ea1a0e6409c2608082c2c1973fc5bd8834ff660732107",
+      "after": "c1b123a83e5533a06ce7b10e3846415410af4011452f0687e5098fc97a26058a",
+      "edits": [
+        {
+          "old": "        const selectedEntry = this.session.sessionManager.getEntry(entryId);",
+          "new": "        const storedEntry = this.session.sessionManager.getEntry(entryId);\n        const selectedEntry = storedEntry ? (this.session.sessionManager.getHydratedEntries?.([storedEntry])?.[0] ?? storedEntry) : storedEntry;"
+        }
+      ]
+    },
+    {
+      "path": "dist/core/session-export.js",
+      "before": "cb5debe26dbad9fb650bffc70e2c5fb81fb773ae5e8d6ac5bb6a3d2179c6b47d",
+      "after": "f03624cc2b1250d604a0bc96ecf675de58171241a0746a390ebe4c13ffd1d4ee",
+      "edits": [
+        {
+          "old": "    for (const entry of sessionManager.getBranch()) {",
+          "new": "    for (const entry of sessionManager.getHydratedBranch?.() ?? sessionManager.getBranch()) {"
+        }
+      ]
+    },
+    {
+      "path": "dist/core/export-html/index.js",
+      "before": "86f78311909f9a6b5580f0ab92dc1c6f37daaa564d26b80424ec07ea9ab10fb7",
+      "after": "6809c15a155bcffb8991ba84bfb5a56e2df287d28c584b81d8a98bbcd4360245",
+      "edits": [
+        {
+          "old": "    const entries = sm.getEntries();\n    // Pre-render custom tools if a tool renderer is provided",
+          "new": "    const entries = sm.getHydratedEntries?.(sm.getEntries()) ?? sm.getEntries();\n    // Pre-render custom tools if a tool renderer is provided"
+        },
+        {
+          "old": "        entries: sm.getEntries(),\n        leafId: sm.getLeafId(),\n        systemPrompt: undefined,",
+          "new": "        entries: sm.getHydratedEntries?.(sm.getEntries()) ?? sm.getEntries(),\n        leafId: sm.getLeafId(),\n        systemPrompt: undefined,"
+        }
+      ]
+    },
+    {
+      "path": "dist/core/shepherd-compaction-memory.js",
+      "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "after": "d1ca414960c76d99375fd1816b4257f89a4a57293a3d608e35180bb58abab26e",
+      "source": "compaction-memory.js"
     }
   ]
 }

@@ -342,7 +342,8 @@ export default function shepherdNamer(pi: ExtensionAPI) {
   // reply says what the work turned out to be.
   function resumedConversation(ctx: ExtensionContext): { prompt?: string; reply?: string } {
     try {
-      const messages = ctx.sessionManager.getEntries()
+      // Summarized entries are skeletons in memory; a resumed session's opening prompt may be one of them.
+      const messages = ((ctx.sessionManager as any).getHydratedEntries?.(ctx.sessionManager.getEntries()) ?? ctx.sessionManager.getEntries())
         .filter((entry) => entry.type === "message")
         .map((entry) => entry.message);
       const prompt = messages.filter((m) => m?.role === "user").map(messageText).find((t) => t);
@@ -415,7 +416,7 @@ export default function shepherdNamer(pi: ExtensionAPI) {
   let turns = 0;
 
   function sessionMessages(ctx: ExtensionContext) {
-    return ctx.sessionManager.getEntries()
+    return ((ctx.sessionManager as any).getHydratedEntries?.(ctx.sessionManager.getEntries()) ?? ctx.sessionManager.getEntries())
       .filter((entry) => entry.type === "message")
       .map((entry) => entry.message);
   }

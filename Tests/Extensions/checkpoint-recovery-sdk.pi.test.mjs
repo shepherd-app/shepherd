@@ -16,7 +16,10 @@ for (const key of Object.keys(process.env)) if (!["PATH", "TMPDIR", "NODE_TEST_C
 Object.assign(process.env, { HOME: root, PI_CODING_AGENT_DIR: path.join(root, "home"), PI_OFFLINE: "1", PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
 const { createAssistantMessageEventStream } = await import(pathToFileURL(path.join(pkg, "node_modules/@earendil-works/pi-ai/dist/utils/event-stream.js")));
 const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
-const userEntries = manager => manager.getEntries().filter(e => e.type === "message" && e.message.role === "user");
+// Summarized entries are skeletons in memory after a compaction (compaction-memory); these
+// comparisons are about the logical entries, so they read the hydrated form.
+const userEntries = manager => (manager.getHydratedEntries?.(manager.getEntries()) ?? manager.getEntries()).filter(e => e.type === "message" && e.message.role === "user");
+const entryOf = (manager, id) => manager.getHydratedEntries?.([manager.getEntry(id)])?.[0] ?? manager.getEntry(id);
 
 for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: tool replacements revoke a failed checkpoint without redelivery`, { timeout: 30000 }, async t => {
   const sdk = await import(pathToFileURL(path.join(pkg, entry)));
@@ -135,7 +138,7 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: d
   try {
     assert.equal(oldSession.getRecoveryState().refusal, "recovery_checkpoint_unavailable");
     assert.throws(() => oldSession.recoverCheckpoint(stale.token, randomUUID()), /recovery_checkpoint_unavailable/);
-    assert.deepEqual(oldSession.sessionManager.getEntry(failure.id), failure);
+    assert.deepEqual(entryOf(oldSession.sessionManager, failure.id), failure);
   } finally { oldSession.dispose(); }
   const movedCwd = path.join(dir, "different-working-directory"); fs.mkdirSync(movedCwd);
   const moved = await make(sdk.SessionManager.open(manager.getSessionFile(), sessions), movedCwd);
@@ -154,7 +157,7 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: d
   assert.equal(requests.length, 4, "compaction summarizes history and the split-turn prefix separately");
   assert.equal(manager.getEntries().filter(e => e.type === "compaction").length, 1);
   assert.deepEqual(userEntries(manager), originalUsers);
-  assert.deepEqual(manager.getEntry(failure.id), failure);
+  assert.deepEqual(entryOf(manager, failure.id), failure);
   const file = manager.getSessionFile();
   const beforeDispose = fs.readFileSync(file, "utf8");
   session.dispose();
@@ -180,7 +183,7 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: d
   assert.equal(session.recoverCheckpoint(checkpoint.token, operationID.toUpperCase()).state, "settled");
   assert.equal(requests.length, 5, "two turns, two explicit summaries, one manual recovery");
   assert.deepEqual(userEntries(manager), originalUsers);
-  assert.deepEqual(manager.getEntry(failure.id), failure);
+  assert.deepEqual(entryOf(manager, failure.id), failure);
   assert(session.getRecoveryTranscript().some(m => m.errorMessage === "FAKE stream disconnected"));
   assert(session.getRecoveryTranscript().some(m => m.content?.some?.(p => p.text === "partial checkpoint")));
   assert(!requests[4].messages.some(m => m.stopReason === "error"), "only provider context omits the error");
@@ -189,7 +192,7 @@ for (const entry of ["dist/index.js", "dist/bundle/index.js"]) test(`${entry}: d
   session = await make();
   assert.equal(session.getRecoveryOperation(operationID).state, "settled");
   assert.deepEqual(userEntries(manager), originalUsers);
-  assert.deepEqual(manager.getEntry(failure.id), failure);
+  assert.deepEqual(entryOf(manager, failure.id), failure);
   const fork = await make(sdk.SessionManager.forkFrom(file, dir, sessions));
   try {
     assert.notEqual(fork.sessionId, receipt.sessionID);

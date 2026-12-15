@@ -164,6 +164,27 @@ an eighth of its record limit and joins them into one history. A 23-hour thread'
 (OpenAI's encrypted reasoning was half of it), so it never became ready. `history-images.test.mjs` checks pages join
 up to the whole answer.
 
+The patch also releases summarized payloads after a compaction (`compaction-memory.js`, wired into
+`session-manager.js`). Upstream keeps every entry of a session in memory for the life of the process, so a
+multi-day thread's image bytes, tool output and thinking signatures grow pi to about 1.2 GB even after
+compactions have summarized them away from model context, and restarting reloads the same file whole. Once a
+compaction lands, and on load after the latest one, the entries it summarized are replaced in memory by
+skeletons: identity, tree links, role, provider/model, usage and tool-call ids and names stay; message
+content, images, thinking blocks and older summaries go. The session file is untouched and stays the source of
+the full entries. Readers that need a payload read hydrated copies back from the file (`getHydratedEntries` /
+`getHydratedBranch` on the manager, never installed in place of the skeletons): RPC history whole and paged
+(the page resolver loads each stripped payload once per page), `get_image`, `get_entries`, `get_tree`, the
+recovery transcript and the restart-recovery fence, fork selection, and Shepherd's own
+`shepherd-children` snapshot, `shepherd-panes` read and namer. Tree navigation installs the target branch's
+payloads back from disk (except what its own latest compaction summarizes) and re-releases them on the way
+back, and a branch summary is generated from hydrated copies. Session files are written only from hydrated
+entries: `_rewriteFile`, the first-flush write and `createBranchedSession` refuse rather than write a
+skeleton. In-memory sessions are never stripped, because there is no file to reload from. State entries
+(custom records, labels, model/thinking changes, usage, context edits) are never stripped, so the
+`shepherd-children` and goal restore scans are unaffected. `compaction-memory.pi.test.mjs` covers the guard
+(retained entry payload bytes stay bounded after repeated compactions; it fails on unpatched pi) and the
+flows above on both the modular and bundled entrypoints.
+
 The patch also bounds a model request that goes quiet (`stream-idle.js`, wrapped around the provider stream in
 `sdk.js`). pi's `httpIdleTimeoutMs` (default 5 minutes) counts bytes, so a
 provider that holds a stalled response open with keep-alives (Anthropic's `ping` events) never tripped it and the turn
