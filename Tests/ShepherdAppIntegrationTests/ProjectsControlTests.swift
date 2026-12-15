@@ -140,7 +140,7 @@ struct ProjectsControlTests {
                 try ControlPress.press("Create command", under: window.host)
                 try await eventuallyOnMain("the new command in the draft") { resources.editor == nil && resources.dirty }
                 try await saveResources("the command saved")
-                #expect(try String(contentsOf: root.appendingPathComponent(".pi/prompts/review.md"), encoding: .utf8) == "Review the changes.\n")
+                #expect(try String(contentsOf: root.appendingPathComponent(".shepherd/prompts/review.md"), encoding: .utf8) == "Review the changes.\n")
             }
             if category != .instructions {
                 window.layout()

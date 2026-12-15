@@ -32,13 +32,12 @@ extension ProjectsModel {
         selected?.host.supportsInheritance == true && selected?.unavailable == nil && context.excluded != nil && !saving
     }
 
-    /// The parent's servers, from both of its MCP files with `.shepherd` winning, as
-    /// `shepherd-mcp-parent.ts` reads them.
+    /// The parent's servers, from its `.shepherd/mcp.json`, as `shepherd-mcp-parent.ts` reads it.
     func loadParentMCP() async {
         guard let selected, let parent = context.inheritsFrom else { parentMCP = nil; return }
         var servers: [String: JSONValue] = [:]
         var order: [String] = []
-        for file in [".pi/mcp.json", ".shepherd/mcp.json"] {
+        for file in [".shepherd/mcp.json"] {
             guard case .text(let value)? = try? await request(selected.host, .read(directory: parent, file: file)), let text = value.text else { continue }
             for entry in ProjectMCPConfiguration(text: text, path: file).entries {
                 if servers[entry.name] == nil { order.append(entry.name) }

@@ -7,7 +7,7 @@ import ShepherdTestSupport
 @testable import ShepherdApp
 
 /// The space Settings form (ProjectSettings, ProjectUnsaved boards) over a real space's
-/// `.pi/settings.json`, with the host's global settings in Shepherd's pi home.
+/// `.shepherd/settings.json`, with the host's global settings in Shepherd's pi home.
 @Suite("Space settings form previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled))
 @MainActor
 struct SpaceSettingsFormPreviewTests {
@@ -23,7 +23,7 @@ struct SpaceSettingsFormPreviewTests {
         let project = try #require(model.rows.first { $0.project.name == "payments" && $0.host.id == "local" })
         let root = URL(fileURLWithPath: project.project.directory)
         try? FileManager.default.removeItem(at: root.appendingPathComponent(".shepherd/settings.json"))
-        let file = root.appendingPathComponent(".pi/settings.json")
+        let file = root.appendingPathComponent(".shepherd/settings.json")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data((state == "invalid" ? "{ \"defaultModel\": " : #"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6","defaultThinkingLevel":"high","packages":["npm:demo-tools"]}"#).utf8).write(to: file)
         await model.open(project)
@@ -73,12 +73,11 @@ struct SpaceSettingsFormPreviewTests {
         model.loadModels = { _ in ["anthropic/claude-sonnet-4-6", "anthropic/claude-opus-4-6"] }
         let payments = try #require(model.rows.first { $0.project.name == "payments" && $0.host.id == "local" })
         let root = URL(fileURLWithPath: payments.project.directory)
-        try? FileManager.default.removeItem(at: root.appendingPathComponent(".shepherd/settings.json"))
-        try FileManager.default.createDirectory(at: root.appendingPathComponent(".pi"), withIntermediateDirectories: true)
-        try Data(#"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6","defaultThinkingLevel":"high"}"#.utf8).write(to: root.appendingPathComponent(".pi/settings.json"))
+        try FileManager.default.createDirectory(at: root.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        try Data(#"{"defaultProvider":"anthropic","defaultModel":"claude-opus-4-6","defaultThinkingLevel":"high"}"#.utf8).write(to: root.appendingPathComponent(".shepherd/settings.json"))
         let child = root.appendingPathComponent("refunds")
-        try FileManager.default.createDirectory(at: child.appendingPathComponent(".pi"), withIntermediateDirectories: true)
-        try Data(#"{"defaultThinkingLevel":"low"}"#.utf8).write(to: child.appendingPathComponent(".pi/settings.json"))
+        try FileManager.default.createDirectory(at: child.appendingPathComponent(".shepherd"), withIntermediateDirectories: true)
+        try Data(#"{"defaultThinkingLevel":"low"}"#.utf8).write(to: child.appendingPathComponent(".shepherd/settings.json"))
         _ = try await vm.handleProjectRequest(.register(path: child.path, name: "payments-refunds"))
         let row = try #require(model.rows.first { $0.project.name == (state == "child" ? "payments-refunds" : "payments") && $0.host.id == "local" })
         await model.open(row)

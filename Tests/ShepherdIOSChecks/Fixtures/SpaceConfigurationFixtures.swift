@@ -13,8 +13,8 @@ extension FixtureCatalog {
         let agents = ProjectFile(path: "AGENTS.md", category: .instructions, exists: true)
         let settings = ProjectFile(path: ".shepherd/settings.json", category: .pi, exists: true)
         let mcp = ProjectFile(path: ".shepherd/mcp.json", category: .mcp, exists: true)
-        let skill = ProjectResource(kind: .skill, name: "checkout-review", description: "Review checkout changes.", path: ".pi/skills/checkout-review/SKILL.md")
-        let inherited = ProjectResource(kind: .skill, name: "release-notes", description: "Draft notes from the changelog.", path: ".pi/skills/release-notes/SKILL.md")
+        let skill = ProjectResource(kind: .skill, name: "checkout-review", description: "Review checkout changes.", path: ".shepherd/skills/checkout-review/SKILL.md")
+        let inherited = ProjectResource(kind: .skill, name: "release-notes", description: "Draft notes from the changelog.", path: ".shepherd/skills/release-notes/SKILL.md")
         let host = FixtureHostData(id: FixtureData.studio, name: "acme-studio", state: ShepherdState(spaces: [space]), reply: { request in
             guard case .projects(let id, let action) = request else { return nil }
             let result: RemoteProjectsResult

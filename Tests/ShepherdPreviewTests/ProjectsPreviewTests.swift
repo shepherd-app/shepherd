@@ -179,12 +179,8 @@ struct ProjectsPreviewTests {
         let model = world.vm.projects
         let project = try #require(model.rows.first { $0.project.name == "payments" && $0.host.id == "local" })
         let root = URL(fileURLWithPath: project.project.directory)
-        let path = state == "pi" ? ".pi/settings.json" : ".shepherd/settings.json"
+        let path = ".shepherd/settings.json"
         let settings = root.appendingPathComponent(path)
-        if state == "pi" {
-            try FileManager.default.removeItem(at: root.appendingPathComponent(".shepherd/settings.json"))
-            try FileManager.default.createDirectory(at: settings.deletingLastPathComponent(), withIntermediateDirectories: true)
-        }
         if state == "missing" { try FileManager.default.removeItem(at: settings) }
         else if state == "invalid" { try "{ broken".write(to: settings, atomically: true, encoding: .utf8) }
         else {

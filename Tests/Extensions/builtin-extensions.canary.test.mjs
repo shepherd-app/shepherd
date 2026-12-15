@@ -119,9 +119,9 @@ test("+builtin:mcp, the documented way to turn it back on, is kept by the switch
   });
 });
 
-test("a trusted project's .pi/mcp.json starts a server only while the built-in is on", { timeout: 180000 }, async (t) => {
+test("a trusted project's .shepherd/mcp.json starts a server only while the built-in is on", { timeout: 180000 }, async (t) => {
   const project = (dir, work) => {
-    const config = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".pi";
+    const config = JSON.parse(fs.readFileSync(path.join(process.env.PI_PACKAGE_DIR, "package.json"))).piConfig?.configDir ?? ".shepherd";
     fs.mkdirSync(path.join(work, config), { recursive: true });
     fs.writeFileSync(path.join(work, config, "mcp.json"), JSON.stringify({ mcpServers: { project: server(dir, "project") } }));
   };

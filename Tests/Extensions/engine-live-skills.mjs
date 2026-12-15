@@ -33,23 +33,27 @@ async function refresh(pi) {
   return result.data.changed;
 }
 
-test("trusted projects load Pi and Shepherd prompts with Shepherd winning duplicate names", { timeout: 30000 }, async t => {
+test("trusted projects load .shepherd prompts and never load a .pi shadow copy", { timeout: 30000 }, async t => {
   await withPi(t, {
     settings: { extensions: OFF },
     files: (_dir, work) => ({ "trust.json": { [work]: true } }),
     project: (dir, work) => {
-      write(path.join(work, ".pi/prompts/speckit.specify.md"), [
+      write(path.join(work, ".shepherd/prompts/speckit.specify.md"), [
         "---", "description: Create a feature specification.", "handoffs:",
         "  - label: Build Technical Plan", "    agent: speckit.plan", "    prompt: Create a plan", "    send: true",
         "tools: ['github/github-mcp-server/list_issues']", "---",
-        "Pi specification: $ARGUMENTS", "Read .specify/memory/constitution.md.", "Context: $ARGUMENTS",
+        "Shepherd specification: $ARGUMENTS", "Read .specify/memory/constitution.md.", "Context: $ARGUMENTS",
       ].join("\n"));
+      write(path.join(work, ".pi/prompts/speckit.specify.md"), "Pi specification: $ARGUMENTS");
       write(path.join(work, ".pi/prompts/shared.md"), "Pi duplicate");
       write(path.join(work, ".shepherd/prompts/shared.md"), "Shepherd duplicate: $ARGUMENTS");
       write(path.join(work, ".shepherd/prompts/local.md"), "Shepherd local");
       write(path.join(dir, ".pi/agent/prompts/global-pi.md"), "Must stay isolated");
-      write(path.join(work, ".pi/settings.json"), JSON.stringify({ prompts: ["extra"] }));
-      write(path.join(work, ".pi/extra/not-loaded.md"), "Must not load Pi settings");
+      write(path.join(work, ".shepherd/settings.json"), JSON.stringify({ prompts: ["extra"] }));
+      write(path.join(work, ".shepherd/extra/loaded.md"), "Loaded from Shepherd settings");
+      write(path.join(work, ".pi/settings.json"), JSON.stringify({ prompts: ["pi-extra"] }));
+      write(path.join(work, ".pi/pi-extra/pi-not-loaded.md"), "Must not load Pi settings");
+      write(path.join(work, ".shepherd/extensions/probe.ts"), `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(path.join(dir, "shepherd-extension-ran"))}, "ran"); export default function() {}`);
       write(path.join(work, ".pi/extensions/probe.ts"), `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(path.join(dir, "pi-extension-ran"))}, "ran"); export default function() {}`);
     },
   }, async pi => {
@@ -58,24 +62,32 @@ test("trusted projects load Pi and Shepherd prompts with Shepherd winning duplic
     assert.ok(commands.some(c => c.name === "local"));
     assert.equal(commands.filter(c => c.name === "shared").length, 1);
     assert.ok(!commands.some(c => c.name === "global-pi"));
-    assert.ok(commands.some(c => c.name === "not-loaded"));
-    assert.equal(fs.existsSync(path.join(pi.dir, "pi-extension-ran")), true);
+    assert.ok(commands.some(c => c.name === "loaded"), ".shepherd/settings.json prompts load");
+    assert.ok(!commands.some(c => c.name === "pi-not-loaded"), "a .pi/settings.json is never read");
+    assert.equal(fs.existsSync(path.join(pi.dir, "shepherd-extension-ran")), true);
+    assert.equal(fs.existsSync(path.join(pi.dir, "pi-extension-ran")), false, "a .pi extension never runs");
     const specify = await pi.promptSent('/speckit.specify "I\'m Groot" preserve-$1');
     const specification = specify.messages.filter(m => m.role === "user").at(-1);
-    assert.deepEqual(specification.content, [{ type: "text", text: "Pi specification: I'm Groot preserve-$1\nRead .specify/memory/constitution.md.\nContext: I'm Groot preserve-$1" }]);
+    assert.deepEqual(specification.content, [{ type: "text", text: "Shepherd specification: I'm Groot preserve-$1\nRead .specify/memory/constitution.md.\nContext: I'm Groot preserve-$1" }]);
     const shared = await pi.promptSent("/shared test");
     assert.ok(shared.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("Shepherd duplicate: test")));
     assert.ok(!shared.messages.some(m => JSON.stringify(m.content).includes("Pi duplicate")));
   });
 });
 
-test("Pi-only projects require approval and respect saved trust denials", { timeout: 30000 }, async t => {
+test(".shepherd projects require approval and respect saved trust denials; a .pi twin never loads", { timeout: 30000 }, async t => {
   for (const entrypoint of ["dist/cli.js", "dist/bundle/cli.js"]) for (const decision of [null, false, true]) {
     await withPi(t, {
       entrypoint,
       settings: { extensions: [...OFF, "./probe.ts"] },
       files: (_dir, work) => ({ "probe.ts": probe, ...(decision === null ? {} : { "trust.json": { [work]: decision } }) }),
       project: (dir, work) => {
+        write(path.join(work, ".shepherd/prompts/speckit.specify.md"), "Shepherd specification");
+        write(path.join(work, ".shepherd/skills/shepherd-only/SKILL.md"), skill("shepherd-only"));
+        write(path.join(work, ".shepherd/settings.json"), JSON.stringify({ defaultProjectTrust: "always" }));
+        write(path.join(work, ".shepherd/SYSTEM.md"), "SHEPHERD_TRUST_SENTINEL");
+        write(path.join(work, ".shepherd/extensions/trust.ts"), `import fs from "node:fs"; export default () => fs.writeFileSync(${JSON.stringify(path.join(dir, "shepherd-executed"))}, "ran");`);
+        // The .pi shadow copy: same names, different sentinels. It must never load, trusted or not.
         write(path.join(work, ".pi/prompts/speckit.specify.md"), "Pi specification");
         write(path.join(work, ".pi/skills/pi-only/SKILL.md"), skill("pi-only"));
         write(path.join(work, ".pi/settings.json"), JSON.stringify({ defaultProjectTrust: "always" }));
@@ -84,35 +96,41 @@ test("Pi-only projects require approval and respect saved trust denials", { time
       },
     }, async pi => {
       const names = (await pi.commands()).map(c => c.name);
-      for (const name of ["speckit.specify", "skill:pi-only"]) assert.equal(names.includes(name), decision === true, `trust: ${decision}`);
-      assert.equal(fs.existsSync(path.join(pi.dir, "pi-executed")), decision === true);
-      assert.equal((await inspect(pi)).prompt.includes("PI_TRUST_SENTINEL"), decision === true);
+      for (const name of ["speckit.specify", "skill:shepherd-only"]) assert.equal(names.includes(name), decision === true, `trust: ${decision}`);
+      assert.ok(!names.includes("skill:pi-only"), `a .pi skill never loads, trust: ${decision}`);
+      assert.equal(fs.existsSync(path.join(pi.dir, "shepherd-executed")), decision === true);
+      assert.equal(fs.existsSync(path.join(pi.dir, "pi-executed")), false, "a .pi extension never runs");
+      const prompt = (await inspect(pi)).prompt;
+      assert.equal(prompt.includes("SHEPHERD_TRUST_SENTINEL"), decision === true);
+      assert.ok(!prompt.includes("PI_TRUST_SENTINEL"), "a .pi SYSTEM.md is never read");
     });
   }
 });
 
-test("Pi prompts obey project trust, no-prompt-templates and Shepherd exclusions", { timeout: 30000 }, async t => {
+test("Shepherd prompts obey project trust, no-prompt-templates and Shepherd exclusions; .pi prompts never load", { timeout: 30000 }, async t => {
   for (const mode of ["untrusted", "disabled", "excluded"]) {
     await withPi(t, {
       settings: { extensions: OFF },
       args: mode === "untrusted" ? ["--no-approve"] : mode === "disabled" ? ["--no-prompt-templates"] : [],
       files: (_dir, work) => mode === "untrusted" ? {} : { "trust.json": { [work]: true } },
       project: (_dir, work) => {
-        write(path.join(work, ".pi/prompts/speckit.specify.md"), "Pi specification");
+        write(path.join(work, ".shepherd/prompts/speckit.specify.md"), "Shepherd specification");
         write(path.join(work, ".shepherd/prompts/local.md"), "Shepherd local");
+        write(path.join(work, ".pi/prompts/pi-shadow.md"), "Pi shadow");
         if (mode === "excluded") {
-          write(path.join(work, ".shepherd/settings.json"), JSON.stringify({ prompts: ["!../.pi/prompts/**"] }));
+          write(path.join(work, ".shepherd/settings.json"), JSON.stringify({ prompts: ["!prompts/speckit.specify.md"] }));
         }
       },
     }, async pi => {
       const names = (await pi.commands()).map(c => c.name);
       assert.ok(!names.includes("speckit.specify"), mode);
+      assert.ok(!names.includes("pi-shadow"), `.pi prompts never load (${mode})`);
       assert.equal(names.includes("local"), mode === "excluded", mode);
     });
   }
 });
 
-test("project aliases cover settings, relative packages, extensions, skills, themes and system prompts", { timeout: 30000 }, async t => {
+test("project .shepherd config covers settings, relative packages, extensions, skills, themes and system prompts; a .pi twin never loads", { timeout: 30000 }, async t => {
   for (const entrypoint of ["dist/cli.js", "dist/bundle/cli.js"]) await withPi(t, {
     entrypoint,
     settings: { extensions: [...OFF, "./probe.ts"] },
@@ -129,25 +147,36 @@ test("project aliases cover settings, relative packages, extensions, skills, the
         }}); }`,
     }),
     project: (dir, work) => {
-      write(path.join(work, ".pi/settings.json"), JSON.stringify({ quietStartup: true, extensions: ["./configured.ts"], packages: ["./local-package"] }));
-      write(path.join(work, ".pi/configured.ts"), `export default pi => pi.registerCommand("configured-extension", { handler: async () => {} });`);
-      write(path.join(work, ".pi/local-package/package.json"), JSON.stringify({ name: "alias-local", pi: { prompts: ["prompts"] } }));
-      write(path.join(work, ".pi/local-package/prompts/package-alias.md"), "Local Pi package prompt.");
+      write(path.join(work, ".shepherd/settings.json"), JSON.stringify({ quietStartup: true, extensions: ["./configured.ts"], packages: ["./local-package"] }));
+      write(path.join(work, ".shepherd/configured.ts"), `export default pi => pi.registerCommand("configured-extension", { handler: async () => {} });`);
+      write(path.join(work, ".shepherd/local-package/package.json"), JSON.stringify({ name: "alias-local", pi: { prompts: ["prompts"] } }));
+      write(path.join(work, ".shepherd/local-package/prompts/package-alias.md"), "Local Shepherd package prompt.");
+      // The .pi shadow copy of each of these: same names, different sentinels. None of it may load.
+      write(path.join(work, ".pi/settings.json"), JSON.stringify({ quietStartup: false, extensions: ["./pi-configured.ts"], packages: ["./pi-local-package"] }));
+      write(path.join(work, ".pi/configured.ts"), `export default pi => pi.registerCommand("pi-configured-extension", { handler: async () => {} });`);
+      write(path.join(work, ".pi/local-package/package.json"), JSON.stringify({ name: "pi-alias-local", pi: { prompts: ["prompts"] } }));
+      write(path.join(work, ".pi/local-package/prompts/pi-package-alias.md"), "Local Pi package prompt.");
       for (const base of [".pi", ".shepherd"]) {
         write(path.join(work, base, "skills/shared/SKILL.md"), skill("shared", base));
         write(path.join(work, base, "skills", base.slice(1), "SKILL.md"), skill(base.slice(1)));
         write(path.join(work, base, "extensions/collision.ts"), `import fs from "node:fs"; export default () => fs.appendFileSync(${JSON.stringify(path.join(dir, "loaded-extensions"))}, ${JSON.stringify(base + "\n")});`);
       }
+      write(path.join(work, ".shepherd/extensions/shepherd-only.ts"), `export default pi => pi.registerCommand("shepherd-only-extension", { handler: async () => {} });`);
       write(path.join(work, ".pi/extensions/pi-only.ts"), `export default pi => pi.registerCommand("pi-only-extension", { handler: async () => {} });`);
       const theme = JSON.parse(fs.readFileSync(path.join(pkg, "dist/modes/interactive/theme/dark.json"), "utf8"));
       theme.name = "alias-theme";
-      write(path.join(work, ".pi/themes/alias-theme.json"), JSON.stringify(theme));
+      write(path.join(work, ".shepherd/themes/alias-theme.json"), JSON.stringify(theme));
+      const piTheme = { ...theme, name: "pi-theme" };
+      write(path.join(work, ".pi/themes/pi-theme.json"), JSON.stringify(piTheme));
+      write(path.join(work, ".shepherd/SYSTEM.md"), "SHEPHERD_SYSTEM_SENTINEL");
+      write(path.join(work, ".shepherd/APPEND_SYSTEM.md"), "SHEPHERD_APPEND_SENTINEL");
       write(path.join(work, ".pi/SYSTEM.md"), "PI_SYSTEM_SENTINEL");
       write(path.join(work, ".pi/APPEND_SYSTEM.md"), "PI_APPEND_SENTINEL");
     },
   }, async pi => {
     const names = (await pi.commands()).map(c => c.name);
-    for (const name of ["configured-extension", "pi-only-extension", "package-alias"]) assert.ok(names.includes(name), name);
+    for (const name of ["configured-extension", "shepherd-only-extension", "package-alias"]) assert.ok(names.includes(name), name);
+    for (const name of ["pi-only-extension", "pi-package-alias"]) assert.ok(!names.includes(name), `a .pi ${name} never loads`);
     assert.equal(fs.readFileSync(path.join(pi.dir, "loaded-extensions"), "utf8"), ".shepherd\n");
     const inspectAliases = async () => {
       const mark = pi.events.length;
@@ -162,45 +191,55 @@ test("project aliases cover settings, relative packages, extensions, skills, the
     let state = await inspectAliases();
     assert.equal(state.settings.quietStartup, true);
     assert.equal(state.skills.find(s => s.name === "shared").description, ".shepherd");
-    for (const name of ["pi", "shepherd"]) assert.ok(state.skills.some(s => s.name === name));
+    assert.ok(state.skills.some(s => s.name === "shepherd"));
+    assert.ok(!state.skills.some(s => s.name === "pi"), "a .pi skill never loads");
     assert.ok(state.themes.includes("alias-theme"));
-    assert.equal(state.system, "PI_SYSTEM_SENTINEL");
-    assert.ok(state.effectiveSystem.includes("PI_SYSTEM_SENTINEL"));
-    assert.ok(state.append.includes("PI_APPEND_SENTINEL"));
-    for (const base of [".pi", ".shepherd"]) assert.ok(state.watch.includes(path.join(pi.work, base, "skills")), `${entrypoint} watches ${base}`);
-    write(path.join(pi.work, ".shepherd/SYSTEM.md"), "SHEPHERD_SYSTEM_SENTINEL");
+    assert.ok(!state.themes.includes("pi-theme"), "a .pi theme never loads");
+    assert.equal(state.system, "SHEPHERD_SYSTEM_SENTINEL");
+    assert.ok(state.effectiveSystem.includes("SHEPHERD_SYSTEM_SENTINEL"));
+    assert.ok(!state.effectiveSystem.includes("PI_SYSTEM_SENTINEL"));
+    assert.ok(state.append.includes("SHEPHERD_APPEND_SENTINEL"));
+    assert.ok(!state.append.includes("PI_APPEND_SENTINEL"));
+    assert.ok(state.watch.includes(path.join(pi.work, ".shepherd", "skills")), `${entrypoint} watches .shepherd`);
+    assert.ok(!state.watch.includes(path.join(pi.work, ".pi", "skills")), `${entrypoint} never watches .pi`);
+    write(path.join(pi.work, ".shepherd/SYSTEM.md"), "SHEPHERD_SYSTEM_SENTINEL_UPDATED");
     write(path.join(pi.work, ".shepherd/settings.json"), JSON.stringify({ quietStartup: false }));
     state = await inspectAliases();
     assert.equal(state.settings.quietStartup, false);
-    assert.equal(state.system, "SHEPHERD_SYSTEM_SENTINEL");
-    assert.equal(fs.readFileSync(path.join(pi.work, ".pi/SYSTEM.md"), "utf8"), "PI_SYSTEM_SENTINEL");
-    write(path.join(pi.work, ".pi/skills/pi/SKILL.md"), skill("pi", "edited live"));
+    assert.equal(state.system, "SHEPHERD_SYSTEM_SENTINEL_UPDATED");
+    assert.ok(!state.system.includes("PI_SYSTEM_SENTINEL"));
+    write(path.join(pi.work, ".shepherd/skills/shepherd/SKILL.md"), skill("shepherd", "edited live"));
+    write(path.join(pi.work, ".pi/skills/shared/SKILL.md"), skill("shared", "pi edited live"));
     assert.equal(await refresh(pi), true);
-    assert.equal((await inspectAliases()).skills.find(s => s.name === "pi").description, "edited live");
+    state = await inspectAliases();
+    assert.equal(state.skills.find(s => s.name === "shepherd").description, "edited live");
+    assert.equal(state.skills.find(s => s.name === "shared").description, ".shepherd", "a .pi skill edit is never picked up");
   });
 });
 
-test("every executable or instructional alias resource requires project approval", async t => {
+test("every executable or instructional .shepherd resource requires project approval; a .pi twin never does", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-trust-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const { hasTrustRequiringProjectResources } = await import(pathToFileURL(path.join(pkg, "dist/core/trust-manager.js")));
-  for (const base of [".pi", ".shepherd"]) {
-    for (const resource of ["settings.json", "mcp.json", "extensions", "skills", "prompts", "themes", "SYSTEM.md", "APPEND_SYSTEM.md"]) {
-      const cwd = fs.mkdtempSync(path.join(dir, "project-"));
-      assert.equal(hasTrustRequiringProjectResources(cwd), false);
-      write(path.join(cwd, base, resource), "fixture");
-      assert.equal(hasTrustRequiringProjectResources(cwd), true, `${base}/${resource}`);
-    }
+  for (const resource of ["settings.json", "mcp.json", "extensions", "skills", "prompts", "themes", "SYSTEM.md", "APPEND_SYSTEM.md"]) {
+    const shepherd = fs.mkdtempSync(path.join(dir, "project-"));
+    assert.equal(hasTrustRequiringProjectResources(shepherd), false);
+    write(path.join(shepherd, ".shepherd", resource), "fixture");
+    assert.equal(hasTrustRequiringProjectResources(shepherd), true, `.shepherd/${resource}`);
+    const pi = fs.mkdtempSync(path.join(dir, "project-"));
+    write(path.join(pi, ".pi", resource), "fixture");
+    assert.equal(hasTrustRequiringProjectResources(pi), false, `.pi/${resource} is never Shepherd config`);
   }
 });
 
-test("MCP aliases merge server names with Shepherd precedence and the same trust boundary", async t => {
+test("MCP config reads .shepherd only, with the same trust boundary; a .pi/mcp.json contributes nothing", async t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shepherd-config-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cwd = path.join(dir, "project"), agentDir = path.join(dir, "agent");
   write(path.join(agentDir, "mcp.json"), JSON.stringify({ mcpServers: { global: { command: "global-fixture" } } }));
-  write(path.join(cwd, ".pi/mcp.json"), JSON.stringify({ mcpServers: { pi: { command: "pi-fixture" }, shared: { command: "pi-shared" }, forbidden: { url: "https://fixture.invalid/mcp", auth: { provider: "fixture" } } } }));
-  write(path.join(cwd, ".shepherd/mcp.json"), JSON.stringify({ mcpServers: { shepherd: { command: "shepherd-fixture" }, shared: { command: "shepherd-shared" } } }));
+  // The .pi shadow copy: its servers must never appear, trusted or not.
+  write(path.join(cwd, ".pi/mcp.json"), JSON.stringify({ mcpServers: { pi: { command: "pi-fixture" }, shared: { command: "pi-shared" } } }));
+  write(path.join(cwd, ".shepherd/mcp.json"), JSON.stringify({ mcpServers: { shepherd: { command: "shepherd-fixture" }, shared: { command: "shepherd-shared" }, forbidden: { url: "https://fixture.invalid/mcp", auth: { provider: "fixture" } } } }));
   // The bundle's chunk names are content hashes; find the one that defines the loader.
   const chunks = path.join(pkg, "dist/bundle/chunks");
   const chunk = fs.readdirSync(chunks).filter(f => f.endsWith(".js")).find(f => fs.readFileSync(path.join(chunks, f), "utf8").includes("function loadMcpConfig("));
@@ -208,7 +247,7 @@ test("MCP aliases merge server names with Shepherd precedence and the same trust
   for (const entrypoint of ["dist/extensions/mcp/config.js", `dist/bundle/chunks/${chunk}`]) {
     const { loadMcpConfig } = await import(pathToFileURL(path.join(pkg, entrypoint)));
     const trusted = loadMcpConfig({ cwd, agentDir, projectTrusted: true });
-    assert.deepEqual(trusted.servers.map(s => s.name).sort(), ["global", "pi", "shared", "shepherd"]);
+    assert.deepEqual(trusted.servers.map(s => s.name).sort(), ["global", "shared", "shepherd"]);
     assert.equal(trusted.servers.find(s => s.name === "shared").config.command, "shepherd-shared");
     assert.ok(trusted.errors.some(e => e.includes("auth is only allowed")));
     assert.deepEqual(loadMcpConfig({ cwd, agentDir, projectTrusted: false }).servers.map(s => s.name), ["global"]);
@@ -255,7 +294,7 @@ test("refresh reparses global, trusted project and linked skills without replaci
   });
 });
 
-test("native events and refresh pick up prompt templates added to a trusted project's .pi and .shepherd", { timeout: 30000 }, async t => {
+test("native events and refresh pick up prompt templates added to a trusted project's .shepherd; a .pi twin is never picked up", { timeout: 30000 }, async t => {
   await withPi(t, { settings: { extensions: OFF }, files: (_dir, work) => ({ "trust.json": { [work]: true } }) }, async pi => {
     await pi.commands();
     const observe = async mutate => {
@@ -264,10 +303,17 @@ test("native events and refresh pick up prompt templates added to a trusted proj
       await until("a native prompt invalidation", () => pi.events.slice(mark).some(e => e.type === "skills_changed"), 3000);
       assert.equal(await refresh(pi), true);
     };
+    // A .pi shadow template is never picked up, by a native event or a manual refresh.
+    write(path.join(pi.work, ".pi/prompts/pulled.md"), "---\ndescription: Pi shadow\n---\nPi shadow $ARGUMENTS");
+    assert.equal(await refresh(pi), false, "a .pi prompt changes nothing");
+    assert.ok(!(await pi.commands()).some(c => c.name === "pulled"), "a .pi prompt never loads");
     // A git pull creates the folder and its templates after pi started.
-    await observe(() => write(path.join(pi.work, ".pi/prompts/pulled.md"), "---\ndescription: Pulled\n---\nPulled $ARGUMENTS"));
+    await observe(() => write(path.join(pi.work, ".shepherd/prompts/pulled.md"), "---\ndescription: Pulled\n---\nPulled $ARGUMENTS"));
     let commands = await pi.commands();
     assert.equal(commands.find(c => c.name === "pulled")?.description, "Pulled");
+    write(path.join(pi.work, ".pi/prompts/pulled.md"), "---\ndescription: Pi shadow\n---\nPi shadow $ARGUMENTS");
+    assert.equal(await refresh(pi), false, "editing the .pi shadow changes nothing");
+    assert.equal((await pi.commands()).find(c => c.name === "pulled")?.description, "Pulled");
     await observe(() => write(path.join(pi.work, ".shepherd/prompts/pulled.md"), "---\ndescription: Shepherd wins\n---\nShepherd"));
     commands = await pi.commands();
     assert.equal(commands.filter(c => c.name === "pulled").length, 1);
@@ -277,7 +323,7 @@ test("native events and refresh pick up prompt templates added to a trusted proj
     const sent = await pi.promptSent("/global");
     assert.ok(sent.messages.some(m => m.role === "user" && JSON.stringify(m.content).includes("Global")));
     await observe(() => fs.rmSync(path.join(pi.work, ".shepherd/prompts"), { recursive: true }));
-    assert.equal((await pi.commands()).find(c => c.name === "pulled")?.description, "Pulled");
+    assert.ok(!(await pi.commands()).some(c => c.name === "pulled"), "removing .shepherd/prompts never falls back to the .pi shadow");
   });
 });
 
@@ -454,7 +500,7 @@ test("shallow missing-source anchors ignore unrelated repository edits", { timeo
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let changes = 0;
   const errors = [];
-  const close = watchSkillPaths([path.join(directory, ".pi/skills")], () => { changes++; }, error => errors.push(error));
+  const close = watchSkillPaths([path.join(directory, ".shepherd/skills")], () => { changes++; }, error => errors.push(error));
   t.after(close);
   const delivered = new Promise(resolve => {
     const control = fs.watch(directory, () => { control.close(); resolve(); });
@@ -464,7 +510,7 @@ test("shallow missing-source anchors ignore unrelated repository edits", { timeo
   await delivered;
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(changes, 0);
-  write(path.join(directory, ".pi/skills/new/SKILL.md"), skill("in-scope"));
+  write(path.join(directory, ".shepherd/skills/new/SKILL.md"), skill("in-scope"));
   await until("the selected source event", () => changes > 0, 3000);
   assert.deepEqual(errors, []);
 });
