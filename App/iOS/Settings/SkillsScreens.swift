@@ -854,7 +854,8 @@ struct AddSkillsScreen: View {
     /// "3 of 13 new skills" with Select all new, then each skill to tick.
     @ViewBuilder
     private func picker(_ found: RepoSkills, model: ClientSkills, hosts: [SkillsHost]) -> some View {
-        let newPaths = found.skills.filter { model.row($0.name, in: hosts) == nil }.map(\.path)
+        let states = found.skills.map { model.state(of: $0, in: found.repo, hosts: hosts) }
+        let newPaths = found.skills.indices.filter { states[$0] == .install }.map { found.skills[$0].path }
         VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
             SettingsCaption(SkillsPresentation.selection(picked.count, new: newPaths.count)) {
                 Button("Select all new") { picked = Set(newPaths) }
@@ -863,9 +864,8 @@ struct AddSkillsScreen: View {
             }
             LazyVStack(spacing: 0) {
                 ForEach(Array(found.skills.enumerated()), id: \.element.id) { index, skill in
-                    let installed = model.row(skill.name, in: hosts)
-                    SkillPickLine(skill: skill, picked: installed != nil || picked.contains(skill.path),
-                                  installed: installed.map { $0.skill.update == nil ? "Installed" : "Installed · update" },
+                    SkillPickLine(skill: skill, picked: states[index] != .install || picked.contains(skill.path),
+                                  installed: states[index].label,
                                   first: index == 0) {
                         picked.formSymmetricDifference([skill.path])
                     }
@@ -874,6 +874,9 @@ struct AddSkillsScreen: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: SHListMetrics.cardRadius))
             .shCard(radius: SHListMetrics.cardRadius)
+            ForEach(states.compactMap { state -> InstalledSkill? in if case .nameTaken(let taken) = state { taken } else { nil } }) { taken in
+                SettingsFootnote(SkillsPresentation.nameTaken(taken))
+            }
             SettingsFootnote(SkillsPresentation.repoLine(found))
         }
     }
@@ -914,7 +917,7 @@ struct AddSkillsScreen: View {
         installKey = nil
         do {
             let result = try await model.lookUp(text, in: hosts)
-            let fresh = result.skills.filter { model.row($0.name, in: hosts) == nil }
+            let fresh = result.skills.filter { model.state(of: $0, in: result.repo, hosts: hosts) == .install }
             let reference = SkillsText.reference(text)
             if let pointed = fresh.first(where: { $0.path == reference?.path || $0.name == reference?.skill }) {
                 picked = [pointed.path]
@@ -974,7 +977,7 @@ private struct SkillPickLine: View, Equatable {
                         if let installed {
                             Text(installed)
                                 .font(.sh(.caption))
-                                .foregroundStyle(installed == "Installed" ? sh.textTertiary : sh.lanternText)
+                                .foregroundStyle(installed == "Installed · update" ? sh.lanternText : sh.textTertiary)
                                 .lineLimit(1)
                         }
                     }

@@ -64,7 +64,8 @@ struct SkillsBrowsePreviewTests {
         }
     }
 
-    /// Add skills from a repo (SettingsSkillsAddRepo): a folder of skills on this Mac, three of them already installed.
+    /// Add skills from a repo (SettingsSkillsAddRepo): a folder of skills on this Mac, two of them already installed and one
+    /// (pdf) whose name another repository's skill has taken.
     @Test(.needsTextRecognition) func addRepo() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
@@ -87,7 +88,9 @@ struct SkillsBrowsePreviewTests {
         }
         defer { try? FileManager.default.removeItem(at: root) }
         let store = workspace.server.skills
-        for name in ["frontend-design", "skill-creator", "pdf"] {
+        let other = try makeScratchRepo(files: ["skills/pdf/SKILL.md": "---\nname: pdf\ndescription: Acme's PDFs\n---\n"])
+        try store.install(repo: "file://" + other.path, paths: ["skills/pdf"], commit: nil, invocation: .automatic)
+        for name in ["frontend-design", "skill-creator"] {
             let text = "---\nname: \(name)\ndescription: x\n---\n"
             try store.installFiles(name: name, files: [SkillFile(path: "SKILL.md", contents: Data(text.utf8))], invocation: .automatic)
         }

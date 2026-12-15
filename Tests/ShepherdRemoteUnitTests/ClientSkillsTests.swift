@@ -367,6 +367,29 @@ struct ClientSkillsTests {
         #expect(SkillsPresentation.nameTaken(Self.skill("notes")) == "Local notes is installed. Remove it to install this one.")
     }
 
+    /// Add from repo matches an installed skill by repository and folder, not by name: acme/skills' pdf is not the
+    /// installed anthropics/skills pdf (and not a Local one), so it reads Name taken instead of Installed or Update.
+    @Test func aRepoSkillIsTheInstalledOneOnlyFromTheSameRepositoryAndFolder() async {
+        let first = FakeSkillsClient([Self.skill("pdf", source: Self.anthropic, update: SkillUpdate(commit: "new", filesChanged: 1)),
+                                      Self.skill("docx", source: SkillSource(repo: "Anthropics/Skills", path: "skills/docx", commit: "c")),
+                                      Self.skill("notes")])
+        let hosts = [Self.host("This Mac", first)]
+        let model = ClientSkills()
+        await model.refresh(hosts)
+        func state(_ name: String, _ path: String, in repo: String, folder: Bool = false) -> RepoSkillState {
+            model.state(of: RepoSkill(path: path, name: name, summary: ""), in: repo, fromFolder: folder, hosts: hosts)
+        }
+        #expect(state("pdf", "skills/pdf", in: "anthropics/skills") == .update)
+        #expect(state("docx", "skills/docx", in: "anthropics/skills") == .installed, "the repository matches in any case")
+        #expect(state("xlsx", "skills/xlsx", in: "anthropics/skills") == .install)
+        #expect(state("pdf", "skills/pdf", in: "acme/skills") == .nameTaken(Self.skill("pdf", source: Self.anthropic, update: SkillUpdate(commit: "new", filesChanged: 1))))
+        #expect(state("pdf", "pdf", in: "anthropics/skills").label == "Name taken", "another folder of the same repository is another skill")
+        #expect(state("notes", "notes", in: "acme/skills") == .nameTaken(Self.skill("notes")), "a Local skill has taken the name")
+        // A folder on this Mac installs as a Local skill: the Local one of its name is the match it has; a repository's is not.
+        #expect(state("notes", "notes", in: "~/skills", folder: true) == .installed)
+        #expect(state("pdf", "skills/pdf", in: "~/skills", folder: true).label == "Name taken")
+    }
+
     @Test func aHostThatRefusesAnInstallSaysWhy() async throws {
         let first = FakeSkillsClient()
         first.refusesInstalls = true
