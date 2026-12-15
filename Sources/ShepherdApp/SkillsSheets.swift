@@ -548,7 +548,7 @@ struct AddSkillsSheet: View {
     @ViewBuilder private func picker(_ hosts: [SkillsHost]) -> some View {
         let sh = Color.sh
         if let found {
-            let newPaths = found.skills.filter { model.row($0.name, in: hosts) == nil }.map(\.path)
+            let newPaths = found.skills.filter { model.state(of: $0, in: found.repo, fromFolder: folder != nil, hosts: hosts) == .install }.map(\.path)
             VStack(spacing: 0) {
                 HStack(spacing: SH.Space.l) {
                     Toggle(sources: newPaths.map { binding(for: $0) }, isOn: \.self) { EmptyView() }
@@ -570,13 +570,13 @@ struct AddSkillsSheet: View {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(found.skills.enumerated()), id: \.element.id) { index, skill in
-                            let installed = model.row(skill.name, in: hosts)
-                            SkillPickRow(skill: skill, picked: installed != nil || picked.contains(skill.path),
-                                         installed: installed.map { $0.skill.update == nil ? "Installed" : "Installed · update" },
+                            let state = model.state(of: skill, in: found.repo, fromFolder: folder != nil, hosts: hosts)
+                            SkillPickRow(skill: skill, picked: state != .install || picked.contains(skill.path),
+                                         installed: state.label,
                                          selected: preview?.skill.path == skill.path, first: index == 0) {
                                 if preview?.skill.path != skill.path { select(skill) }
                             } toggle: {
-                                guard installed == nil else { return }
+                                guard state == .install else { return }
                                 if picked.contains(skill.path) { picked.remove(skill.path) } else { picked.insert(skill.path) }
                             }
                             .equatable()
@@ -615,6 +615,11 @@ struct AddSkillsSheet: View {
                         Text(skill.summary)
                             .shText(size: AppLayout.skillsSummarySize + 0.5, lineHeight: AppLayout.skillsSummaryLine)
                             .foregroundStyle(Color.sh.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if case .nameTaken(let taken) = model.state(of: skill, in: found.repo, fromFolder: folder != nil, hosts: vm.skillsHosts) {
+                        Text(SkillsPresentation.nameTaken(taken))
+                            .font(.shSans(AppLayout.skillsSheetTextSize)).foregroundStyle(Color.sh.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     SkillPreviewCard(lines: preview.lines, tokens: preview.tokens,
@@ -685,10 +690,11 @@ struct AddSkillsSheet: View {
         found = result
         let reference = SkillsText.reference(text)
         let hosts = vm.skillsHosts
-        let fresh = result.skills.filter { model.row($0.name, in: hosts) == nil }
+        let isNew = { (skill: RepoSkill) in model.state(of: skill, in: result.repo, fromFolder: folder != nil, hosts: hosts) == .install }
+        let fresh = result.skills.filter(isNew)
         let pointed = result.skills.first { $0.path == reference?.path || $0.name == reference?.skill }
         if let first = pointed ?? fresh.first ?? result.skills.first { select(first) }
-        if let pointed, model.row(pointed.name, in: hosts) == nil { picked = [pointed.path] }
+        if let pointed, isNew(pointed) { picked = [pointed.path] }
         // One new skill: nothing to pick from.
         if result.skills.count == 1, let only = fresh.first {
             picked = [only.path]
@@ -768,8 +774,8 @@ private struct SkillPickRow: View, Equatable {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if let installed {
                 Text(installed)
-                    .font(.shSans(AppLayout.skillsNoteSize, installed == "Installed" ? .regular : .medium))
-                    .foregroundStyle(installed == "Installed" ? sh.textTertiary : sh.lanternText)
+                    .font(.shSans(AppLayout.skillsNoteSize, installed == "Installed · update" ? .medium : .regular))
+                    .foregroundStyle(installed == "Installed · update" ? sh.lanternText : sh.textTertiary)
                     .lineLimit(1)
             }
         }

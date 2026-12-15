@@ -169,6 +169,26 @@ public enum SkillResultState: Equatable, Sendable {
     }
 }
 
+/// Where a skill found in a repository (Add from repo) stands against the installed ones: new,
+/// installed (with a newer commit waiting: update), or its name is taken by a skill from somewhere
+/// else, which installing it would replace.
+public enum RepoSkillState: Equatable, Sendable {
+    case install
+    case installed
+    case update
+    case nameTaken(InstalledSkill)
+
+    /// The row's word for a skill that isn't new; nil for one that is.
+    public var label: String? {
+        switch self {
+        case .install: nil
+        case .installed: "Installed"
+        case .update: "Installed · update"
+        case .nameTaken: "Name taken"
+        }
+    }
+}
+
 /// Settings ▸ Skills' model. Skills are the fleet's: the page reads and changes one copy, on the
 /// first connected host, and the fleet carries every change to the other Macs by itself.
 @MainActor
@@ -304,6 +324,15 @@ public final class ClientSkills {
         let fromRepo = rows(in: hosts).filter { $0.skill.source.map { Self.sameRepo($0.repo, skill.source) } ?? false }
         return fromRepo.first { $0.name == skill.slug }
             ?? fromRepo.first { $0.skill.source?.path.split(separator: "/").last.map(String.init) == skill.slug }
+    }
+
+    /// Where `skill`, found in `repo`, stands: it is the installed skill of its name only when that one came from the same
+    /// repository and folder. Another source's skill of the same name, or a Local one, has taken the name. A folder on this
+    /// Mac installs as a Local skill, which records no source, so a Local skill of the name is the best match it has.
+    public func state(of skill: RepoSkill, in repo: String, fromFolder: Bool = false, hosts: [SkillsHost]) -> RepoSkillState {
+        guard let row = row(skill.name, in: hosts) else { return .install }
+        let same = row.skill.source.map { !fromFolder && Self.sameRepo($0.repo, repo) && $0.path == skill.path } ?? fromFolder
+        return same ? (row.hasUpdate ? .update : .installed) : .nameTaken(row.skill)
     }
 
     /// GitHub's owner/repo names ignore case.
