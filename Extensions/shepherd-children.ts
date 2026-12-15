@@ -97,6 +97,12 @@ export function summarize(text, limit = 240) {
   const out = sentences.slice(0, 2).map((s) => s.trim()).join(" ");
   return out.length > limit ? out.slice(0, limit - 1).trimEnd() + "…" : out;
 }
+// Drop a collection's oldest entries past `limit` (insertion order): fences and dropped-run
+// notes for scopes and helpers long finished, which a pi running for weeks would otherwise
+// keep one of for every activation it ever served.
+export function trimOldest(collection, limit) {
+  while (collection.size > limit) collection.delete(collection.keys().next().value);
+}
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== "ESRCH"; } };
 const signalPID = (pid, signal) => { try { process.kill(pid, signal); } catch (e) { if (e.code !== "ESRCH") throw e; } };
 
@@ -859,6 +865,9 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
     if (stopping) {
       if (!closedScopes.has(key)) scopeStops.set(scopeKey({ ...scope, epoch: 0 }), ++admissionVersion);
       closedScopes.add(key); // Synchronous admission fence, before any await.
+      // Fences for activations long over go oldest-first; the host's own scope fence still
+      // refuses a stale admission whose key was trimmed here.
+      trimOldest(closedScopes, 512); trimOldest(scopeStops, 512);
       for (const value of [...runs.values(), ...workflows.values()].filter(matches)) pendingNotices.delete(value.id);
       continuationScopes.delete(key); wakeSettlements();
       clearTimeout(scopeTimers.get(key)?.timer); scopeTimers.delete(key);
@@ -1361,7 +1370,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
   const finished = (run) => ["complete", "failed", "stopped"].includes(run.state) && (!run.proc || run.exited) && !run.needsReply && !pendingNotices.has(run.id);
   const oldest = (items) => items.sort((a, b) => (a.endedAt ?? a.startedAt) - (b.endedAt ?? b.startedAt))[0];
   function dropRun(run) {
-    runs.delete(run.id); cliRuns.delete(run.id); dropped.set(run.id, run.sessionFile);
+    runs.delete(run.id); cliRuns.delete(run.id); dropped.set(run.id, run.sessionFile); trimOldest(dropped, 512);
     controlWatchers.get(run.id)?.close(); controlWatchers.delete(run.id);
     clearTimeout(saveTimers.get(run.id)); saveTimers.delete(run.id);
     // The restore loop reads this marker, so a relaunch doesn't bring the helper back.
@@ -1539,6 +1548,7 @@ export default function shepherdChildren(pi, timers = { setInterval, clearInterv
       const data = entry.data;
       if (entry.type === "custom" && entry.customType === "shepherd-child-dropped" && data?.owner === owner && typeof data.id === "string") dropped.set(data.id, data.sessionFile);
     }
+    trimOldest(dropped, 512);
     for (const entry of ctx.sessionManager.getEntries()) {
       if (entry.type !== "custom" || entry.customType !== "shepherd-child" || entry.data?.owner !== owner || runs.size >= MAX_RUNS || dropped.has(entry.data?.id)) continue;
       const data = entry.data;

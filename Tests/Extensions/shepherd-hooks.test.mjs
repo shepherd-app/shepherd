@@ -710,6 +710,34 @@ test("SubagentStart and SubagentStop fire once per native subagent run, matched 
   assert.match(pi.sent.find((r) => r.details.kind === "sentBack").content, /check the diff/);
 });
 
+test("ended subagent runs are forgotten past the cap, so the diff map stays bounded", async () => {
+  const { project, hooksDir, macFile } = fixture();
+  writeJSON(macFile, { hooks: {
+    SubagentStart: [{ matcher: "worker", hooks: [{ type: "command", command: "cat >> starts.jsonl" }] }],
+  } });
+  const pi = load(hooksDir);
+  const ctx = context(project);
+  await pi.emit("session_start", { type: "session_start", reason: "reload" }, ctx);
+  const publish = (children) => pi.events["shepherd:children:v1"].forEach((fn) => fn({ owner: "session-1", children }));
+  const run = (runID, state) => ({ runID, role: "worker", task: "t", state });
+  const fired = (runID) => {
+    try { return fs.readFileSync(path.join(project, "starts.jsonl"), "utf8").split(`"agent_id":"${runID}"`).length - 1; } catch { return 0; }
+  };
+  const untilFired = async (runID, times) => {
+    for (let i = 0; i < 1000; i++) { if (fired(runID) >= times) return true; await new Promise((r) => setTimeout(r, 10)); }
+    return false;
+  };
+  publish([run("old", "running")]);
+  assert.ok(await untilFired("old", 1), "the first run's start fires");
+  publish([run("old", "complete")]);
+  const fillers = Array.from({ length: 520 }, (_, i) => `f${i}`);
+  publish(fillers.map((id) => run(id, "running")));
+  assert.ok(await untilFired("f519", 1), "every filler's start fires");
+  publish(fillers.map((id) => run(id, "complete")));
+  publish([run("old", "running")]);
+  assert.ok(await untilFired("old", 2), "the oldest ended run was forgotten past the cap and starts again");
+});
+
 test("the space root is the nearest .git folder below the home folder, else the cwd; the home folder never counts", async () => {
   const { project, hooksDir } = fixture();
   const sub = path.join(project, "a/b");
