@@ -177,7 +177,8 @@ function atomic(file, data) {
 // A fork is the active branch through the last complete tool batch. In-flight
 // tool calls and their partial results are omitted, including the spawning call.
 export function forkSession(manager, cwd, file) {
-  const branch = structuredClone(manager.getBranch());
+  // Entries a compaction summarized are skeletons in memory; the child's session file gets their full payloads from disk.
+  const branch = structuredClone((manager as any).getHydratedBranch?.() ?? manager.getBranch());
   let cut = branch.length;
   const pending = new Map();
   for (let i = 0; i < branch.length; i++) {

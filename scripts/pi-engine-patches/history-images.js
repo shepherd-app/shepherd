@@ -78,8 +78,10 @@ export function findHistoryImage(messages, sha256) {
  * `after` names (from the start without it), as `prepare` gives them, up to about `maxBytes` of JSON and at least one
  * entry. A long session's history as one answer ran past the host's 256 MiB record limit (encrypted reasoning alone was
  * half of one), so the thread never became ready. `next` names the last entry sent while more remain. The branch only
- * grows at its end, so pages read while pi appends still join up; undefined when `after` is no longer on the branch. */
-export function historyPage(entries, toMessages, { after, maxBytes, prepare = messages => messages }) {
+ * grows at its end, so pages read while pi appends still join up; undefined when `after` is no longer on the branch.
+ * `hydrate` (compaction-memory) replaces an entry the loop reaches with its full payload read back from the session
+ * file, so entries a compaction summarized still page out byte for byte without ever being kept in memory whole. */
+export function historyPage(entries, toMessages, { after, maxBytes, prepare = messages => messages, hydrate }) {
     let start = 0;
     if (typeof after === "string") {
         start = entries.findIndex(entry => entry.id === after) + 1;
@@ -88,7 +90,7 @@ export function historyPage(entries, toMessages, { after, maxBytes, prepare = me
     const messages = [];
     let bytes = 0, end = start;
     for (; end < entries.length; end++) {
-        const page = prepare(toMessages(entries[end]));
+        const page = prepare(toMessages(hydrate ? hydrate(entries[end]) : entries[end]));
         const size = page.reduce((sum, message) => sum + Buffer.byteLength(JSON.stringify(message)), 0);
         if (end > start && bytes + size > maxBytes) break;
         messages.push(...page);

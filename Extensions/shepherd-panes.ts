@@ -225,9 +225,11 @@ export default function shepherdPanes(pi: ExtensionAPI) {
                         e.type === "compaction" || e.type === "branch_summary"
                       );
                       const selected = req.after === undefined ? visible.slice(-limit) : visible.slice(0, limit);
+                      // Summarized entries are skeletons in memory; only the rows being read reload their payloads from disk.
+                      const readable = (ctx.sessionManager as any).getHydratedEntries?.(selected) ?? selected;
                       const messages = [];
                       let bytes = 0;
-                      for (const entry of selected) {
+                      for (const entry of readable) {
                         const message = entry.type === "message" ? entry.message : entry;
                         const content = message.content;
                         // Only text blocks are copied. Never serialize thinking, image data, or tool arguments.

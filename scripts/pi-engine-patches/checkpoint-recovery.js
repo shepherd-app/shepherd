@@ -49,6 +49,13 @@ const receipts = session => session.sessionManager.getEntries().filter(e => e.ty
     e.data?.sessionID === session.sessionId && typeof e.data.operationID === "string" && (typeof e.data.failedEntryID === "string" ||
         e.data.state === "refused" && typeof e.data.error === "string"));
 
+// Summarized entries are skeletons in memory (compaction-memory): recovery reasons over the
+// actual branch, so it reads the full entries back from the session file as copies. The fence
+// below hashes those copies, which keeps it identical whether pi computed it from live entries
+// or from a reopened session whose summarized payloads were never materialized.
+const hydratedBranch = session => typeof session.sessionManager.getHydratedBranch === "function"
+    ? session.sessionManager.getHydratedBranch() : session.sessionManager.getBranch();
+
 export function recoveryOperation(session, operationID) {
     operationID = operationKey(operationID);
     if (!operationID) return undefined;
@@ -201,7 +208,7 @@ export function restartRecoveryState(session, cwd) {
         if (!session.isIdle || session.isBashRunning || session.pendingMessageCount || session._recoveryPrompts ||
             session._isEmittingAgentSettled || session._pendingNextTurnMessages.length || session._pendingCustomMessages.length ||
             session._pendingBashMessages.length || session._branchSummaryAbortController) throw Error("recovery_busy");
-        const branch = session.sessionManager.getBranch();
+        const branch = hydratedBranch(session);
         // Fresh user input supersedes old recovery intent, not the old operation's receipt.
         // Otherwise one interrupted recovery permanently blocks every later turn in this session.
         const lastInput = branch.findLastIndex(e => e.type === "message" && e.message.role === "user");
@@ -282,5 +289,5 @@ export function resumeSession(session, token, operationID, cwd) {
 
 export function recoveryTranscript(session) {
     // Provider omission/compaction affects context, not the inspectable branch transcript.
-    return session.sessionManager.getBranch().flatMap(sessionEntryToContextMessages);
+    return hydratedBranch(session).flatMap(sessionEntryToContextMessages);
 }
