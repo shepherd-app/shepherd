@@ -140,6 +140,17 @@ test("worker deadlines cover synchronous, async and microtask loops and stalled 
 
 const ui = await jiti.import(path.join(root, "Extensions/shepherd-children.ts"));
 
+test("trimOldest keeps only the newest entries of a fence or dropped-run map", () => {
+  const fences = new Set(["a", "b", "c", "d"]);
+  ui.trimOldest(fences, 4);
+  assert.deepEqual([...fences], ["a", "b", "c", "d"], "at the limit, nothing goes");
+  ui.trimOldest(fences, 2);
+  assert.deepEqual([...fences], ["c", "d"], "oldest first, newest kept");
+  const dropped = new Map([["x", 1], ["y", 2], ["z", 3]]);
+  ui.trimOldest(dropped, 1);
+  assert.deepEqual([...dropped], [["z", 3]]);
+});
+
 test("native slash parsing strips trailing flags only, quotes scripts safely, rejects unsupported config, and names collisions", () => {
   const plain = ui.parseRunCommand('worker fix --bg in task --fork --bg --fork');
   assert.equal(plain.async, true);

@@ -779,6 +779,12 @@ export default function shepherdHooks(pi) {
           }).catch(() => {});
         }
       }
+      // Ended runs the diff will never revisit go oldest-first past the cap, so a pi that
+      // spawns helpers for weeks does not keep one entry per helper it ever ran.
+      if (subagents.size > 512) for (const [id, state] of subagents) {
+        if (subagents.size <= 512) break;
+        if (state === "ended") subagents.delete(id);
+      }
     } catch {}
   });
 
