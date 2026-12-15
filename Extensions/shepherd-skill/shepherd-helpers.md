@@ -22,7 +22,7 @@ search, a long log, a review, a parallel lane. Only its answer comes back, which
 - Helpers can't start helpers or create worktrees. Their `cwd` is not a sandbox, and their tools are a subset of yours.
   Keep one writer per checkout. Helpers stop when your thread stops and are not replayed.
 - Profiles are Markdown agent files in `<support>/pi/agents` (Settings ▸ Subagents), overridden by a project's
-  `.shepherd/agents` or `.pi/agents`.
+  `.shepherd/agents`. A project's `.pi/agents` is never read.
 
 ## Scripted workflows (`shepherd_workflow`)
 

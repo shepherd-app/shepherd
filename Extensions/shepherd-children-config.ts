@@ -225,7 +225,7 @@ export function discoverChildAgents(ctx, _scope) {
   let owned;
   try { owned = scanAgents(root, "shepherd", homeCheck); }
   catch (error) { return { agents: [], diagnostics: [{ source: "shepherd", error: error.message }] }; }
-  // `.shepherd` wins over `.pi`, and either wins over Shepherd's own profile of the same name.
+  // Only `.shepherd` is read from a space; it wins over Shepherd's own profile of the same name.
   const agents = [], diagnostics = [], taken = new Set();
   for (const folder of projectAgentFolders(ctx?.cwd)) {
     let found;
