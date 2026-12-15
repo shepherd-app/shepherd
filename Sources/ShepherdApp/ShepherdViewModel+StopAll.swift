@@ -53,11 +53,13 @@ extension ShepherdViewModel {
         return remoteHosts.connections.first { $0.id == host }?.config.name
     }
 
-    /// Asks first, naming the count and hosts; nothing working beeps like the other menu commands.
+    /// Asks first, naming the count and hosts; nothing working beeps like the other menu
+    /// commands, but a fleet whose working threads all sit on hosts too old to ask still asks —
+    /// so the refusal is shown by name instead of leaving a beep to guess at.
     func requestStopAll() {
         let threads = stopAllTargets(includeProjects: false)
         let withProjects = stopAllTargets(includeProjects: true)
-        guard !threads.targets.isEmpty || !withProjects.targets.isEmpty else { NSSound.beep(); return }
+        guard !threads.targets.isEmpty || !withProjects.targets.isEmpty || !withProjects.refusedHosts.isEmpty else { NSSound.beep(); return }
         stopAllConfirm = .init(threads: threads.targets, withProjects: withProjects.targets,
                                 refusedHosts: withProjects.refusedHosts)
     }

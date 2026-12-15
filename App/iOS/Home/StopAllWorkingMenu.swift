@@ -65,7 +65,7 @@ struct StopAllWorkingMenu: View {
             Button(StopAllWorking.menuTitle(count: threads.targets.count), systemImage: "stop.circle", role: .destructive) {
                 navigator.stopAll.ask(hosts: hosts)
             }
-            .disabled(threads.targets.isEmpty && projects.targets.isEmpty)
+            .disabled(threads.targets.isEmpty && projects.targets.isEmpty && projects.refusedHosts.isEmpty)
         } label: {
             DuoStripLabel("More", systemImage: "ellipsis")
         }
@@ -84,6 +84,7 @@ struct StopAllWorkingDialogs: ViewModifier {
                                 isPresented: Binding(get: { model.confirming != nil }, set: { if !$0 { model.confirming = nil; model.confirmingProjects = nil; model.refusedHosts = [] } }),
                                 titleVisibility: .visible, presenting: model.confirming) { targets in
                 Button(StopAllWorking.confirmButton, role: .destructive) { model.stop(targets, hosts: hosts) }
+                    .disabled(targets.isEmpty)
                 if let projects = model.confirmingProjects {
                     Button("Stop All and Project Workers…", role: .destructive) { model.stop(projects, hosts: hosts) }
                 }

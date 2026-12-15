@@ -272,12 +272,23 @@ private struct TrailingDialogSheets: ViewModifier {
     @ViewBuilder
     private func listRowMenuSheet(_ id: SidebarRowID) -> some View {
         if let row = vm.sidebarListRow(id) {
-            DialogSheet(title: row.title, actions: [DialogAction("Done", kind: .prominent) { vm.listRowMenuRow = nil }]) {
-                VStack(alignment: .leading, spacing: SH.Space.s) {
-                    SidebarRowMenu(vm: vm, row: row)
-                }
-                .padding(.horizontal, SHDialogMetrics.inset)
+            ListRowMenuSheet(vm: vm, row: row)
+        }
+    }
+}
+
+/// `.` in a focused list: one sidebar row's context menu, as a sheet — the same items the
+/// row's context menu offers, under the row's name.
+struct ListRowMenuSheet: View {
+    var vm: ShepherdViewModel
+    let row: SidebarListRow
+
+    var body: some View {
+        DialogSheet(title: row.title, actions: [DialogAction("Done", kind: .prominent) { vm.listRowMenuRow = nil }]) {
+            VStack(alignment: .leading, spacing: SH.Space.s) {
+                SidebarRowMenu(vm: vm, row: row)
             }
+            .padding(.horizontal, SHDialogMetrics.inset)
         }
     }
 }
