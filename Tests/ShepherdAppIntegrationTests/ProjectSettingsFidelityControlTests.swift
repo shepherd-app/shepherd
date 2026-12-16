@@ -124,7 +124,11 @@ struct ProjectSettingsFidelityControlTests {
             for sub in view.subviews { if let found = first(type, sub, where: match) { return found } }
             return nil
         }
-        if field.role == "AXTextArea", let text = first(NSTextView.self, host, where: { _ in true }) {
+        // The labelled editor's own text view, not the first in the window: other editors (the composer's,
+        // a file's) mount behind the modal as the app settles, and typing into one of those leaves this
+        // editor's text set by AX above but its binding untouched, so Save never enables (seen on CI).
+        let editor = field.object as? NSTextView ?? first(NSTextView.self, host, where: { $0.accessibilityLabel() == label })
+        if field.role == "AXTextArea", let text = editor ?? first(NSTextView.self, host, where: { _ in true }) {
             text.string = value
             text.delegate?.textDidChange?(Notification(name: NSText.didChangeNotification, object: text))
         } else if let text = first(NSTextField.self, host, where: { $0.stringValue == value }) {
