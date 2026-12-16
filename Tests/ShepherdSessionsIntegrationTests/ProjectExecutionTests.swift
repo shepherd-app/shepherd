@@ -178,6 +178,162 @@ struct ProjectExecutionTests {
         #expect(task()?.error?.contains("Update Shepherd on both Macs") == true)
     }
 
+    /// An owner project whose one remote task has settled its first turn on the executor.
+    private func ownerWithSettledTask(_ rig: Rig) async throws -> (id: ProjectID, assignment: ProjectExecutionAssignment, host: ProjectHostReference) {
+        var assignment = try await rig.assignment("hello")
+        guard case .project(let project) = try await rig.owner.server.logicalProjects(.create(projectID: assignment.key.projectID, name: "Owner", goal: "")) else { throw WireError("owner") }
+        assignment.key.ownerID = project.ownerID
+        _ = try await rig.host.server.projectExecution(.execute(assignment))
+        try await eventually("first turn settled on executor") { rig.receipt(assignment)?.phase == .settled }
+        let firstReceipt = try #require(rig.receipt(assignment))
+        let host = ProjectHostReference.remote(hostID: UUID(), bindingID: UUID())
+        let space = try #require(rig.host.server.state.spaces.first { $0.id == assignment.executorSpaceID })
+        let assigned = assignment
+        _ = try await rig.owner.server.updateRuntimeProject(project.id) { owner in
+            owner.settings.threadModel = "anthropic/claude-opus-4-5"
+            owner.settings.allowedHosts = [host]
+            owner.linkedSpaces = [.init(spaceID: space.id, linkedAt: 0, host: host)]
+            var task = ProjectTask(id: assigned.taskID, operationID: assigned.key.operationID, workerAgentID: assigned.reservedWorkerID,
+                spaceID: space.id, title: assigned.title, prompt: assigned.prompt, phase: .settled, host: host)
+            task.executionAssignment = assigned
+            task.executionReceipt = firstReceipt
+            owner.tasks = [task]
+        }
+        rig.owner.server.setProjectExecutionSpaces([host: [space]])
+        rig.owner.server.onProjectRuntimeLaunch = { _, done in done(.failure(WireError("No owner model turn expected"))) }
+        return (project.id, assignment, host)
+    }
+
+    func ownerTask(_ rig: Rig, _ projectID: ProjectID) -> ProjectTask? {
+        rig.owner.server.state.projects.first { $0.id == projectID }?.tasks.first
+    }
+
+    /// A follow-up may change the worker's model and thinking: the executor applies them to the
+    /// idle thread before sending, as a local follow-up does. A model pi does not have fails the
+    /// receipt before any prompt is sent.
+    @Test func aFollowupCanChangeTheWorkersModelAndThinking() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let client = try await rig.remote.typed(); defer { client.disconnect() }
+        let first = try await rig.assignment("hello")
+        _ = try await client.projectExecution(.execute(first))
+        let pi = try await rig.pi(first)
+        try await eventually("first turn settled") { rig.receipt(first)?.phase == .settled }
+        var second = first; second.key.operationID = UUID(); second.prompt = "hello again"
+        second.model = "anthropic/claude-opus-4-5"; second.thinking = "high"
+        _ = try await client.projectExecution(.execute(second))
+        try await eventually("follow-up settled on the new model") { rig.receipt(second)?.phase == .settled }
+        #expect(rig.receipt(second)?.previousOperationID == first.key.operationID)
+        try await eventually("worker took the new model and thinking") {
+            try await rig.host.server.enqueue { rig.host.server.rpcThread(forAgent: first.reservedWorkerID)?.model == "anthropic/claude-opus-4-5" }
+        }
+        #expect(pi.stdin("prompt").count == 2)
+    }
+
+    /// A stub executor that definitely refuses a follow-up (the pre-fix model refusal): the task
+    /// returns to its prior settled turn with the refusal readable, then a later follow-up runs
+    /// on the real executor and the task resolves.
+    @Test func aRefusedFollowupReturnsToItsPriorSettledTurnAndCanBeRetriedAndResolved() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let (projectID, assignment, host) = try await ownerWithSettledTask(rig)
+        let client = try await rig.remote.typed(); defer { client.disconnect() }
+        let refusedOp = UUID(), refuse = Locked(true)
+        rig.owner.server.onProjectPlacement = { _, request, completion in
+            if refuse.current, case .execute = request {
+                completion(.failure(LogicalProjectsError("execution_model", "Follow-ups preserve the worker's current model. Change it in the ordinary thread first, or omit the requested model.")))
+                return
+            }
+            Task {
+                do { completion(.success(try await client.projectExecution(request))) }
+                catch { completion(.failure(error)) }
+            }
+        }
+        func perform(_ request: ProjectRuntimeRequest) async throws {
+            try await eventually("owner action admitted") {
+                do {
+                    _ = try await rig.owner.server.projectRuntime(projectID, expectedRevision: rig.owner.server.state.projects.first { $0.id == projectID }!.revision, request: request)
+                    return true
+                } catch let error as LogicalProjectsError where error.code == "stale_project" { return false }
+            }
+        }
+        try await perform(.followUp(taskID: assignment.taskID, operationID: refusedOp, text: "hello again", model: "stub/model-b"))
+        try await eventually("refused follow-up settled back on the prior turn") {
+            ownerTask(rig, projectID)?.phase == .settled && ownerTask(rig, projectID)?.operationID == assignment.key.operationID
+        }
+        let refused = try #require(ownerTask(rig, projectID))
+        #expect(refused.error?.contains("Follow-ups preserve the worker's current model") == true, "\(refused.error ?? "nil")")
+        #expect(refused.executionAssignment?.key.operationID == assignment.key.operationID, "the prior activation is restored whole")
+        #expect(refused.prompt == "hello", "the prior turn's prompt is restored")
+        #expect(refused.model == nil, "the refused model choice is not kept")
+        #expect(rig.receipt(assignment)?.phase == .settled)
+        refuse.withValue { $0 = false }
+        // The refusal wake tried to launch this owner stub's coordinator and failed, pausing the
+        // Project as a failed launch does; a real coordinator launch would have kept it running.
+        try await perform(.resume)
+        try await perform(.followUp(taskID: assignment.taskID, operationID: UUID(), text: "hello again"))
+        // The executor settles the retry; this harness has no app hint for it, so reconcile as
+        // a reconnect hint would.
+        try await eventually("retried follow-up settled on the real executor") {
+            rig.owner.server.reconcileProjectExecutions(host: host)
+            return ownerTask(rig, projectID)?.phase == .settled && ownerTask(rig, projectID)?.executionReceipt?.previousOperationID == assignment.key.operationID
+        }
+        let pi = try await rig.pi(assignment)
+        #expect(pi.stdin("prompt").count == 2)
+        try await perform(.resolve(taskID: assignment.taskID, operationID: UUID()))
+        try await eventually("task resolved") { ownerTask(rig, projectID)?.phase == .resolved }
+    }
+
+    /// A task left reserved/unknown by an older refusal, with no receipt ever reaching this
+    /// owner, recovers when the executor answers a snapshot that it holds no receipt for the
+    /// key: it returns to its prior settled turn with the original refusal.
+    @Test func aStuckReservationRecoversWhenTheExecutorReportsNoReceipt() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let (projectID, assignment, host) = try await ownerWithSettledTask(rig)
+        let refusedOp = UUID()
+        var refused = assignment; refused.key.operationID = refusedOp; refused.prompt = "hello again"; refused.model = "stub/model-b"
+        let refusedAssignment = refused
+        _ = try await rig.owner.server.updateRuntimeProject(projectID) { owner in
+            guard let i = owner.tasks.firstIndex(where: { $0.id == assignment.taskID }) else { return }
+            owner.tasks[i].operationID = refusedOp
+            owner.tasks[i].previousOperations = [assignment.key.operationID]
+            owner.tasks[i].prompt = "hello again"; owner.tasks[i].model = "stub/model-b"
+            owner.tasks[i].phase = .unknown
+            owner.tasks[i].executionAssignment = refusedAssignment
+            owner.tasks[i].executionReceipt = nil
+            owner.tasks[i].error = "Executor outcome unavailable; original reservation retained. Follow-ups preserve the worker's current model."
+            owner.tasks[i].revision += 1
+        }
+        rig.owner.server.onProjectPlacement = { _, request, completion in
+            switch request {
+            case .snapshot: completion(.failure(LogicalProjectsError("no_such_execution", "No execution receipt exists.")))
+            case .execute: completion(.failure(LogicalProjectsError("execution_model", "Follow-ups preserve the worker's current model.")))
+            default: completion(.failure(LogicalProjectsError("no_such_execution", "No execution receipt exists.")))
+            }
+        }
+        rig.owner.server.reconcileProjectExecutions(host: host)
+        try await eventually("stuck task settled back on the prior turn") {
+            ownerTask(rig, projectID)?.phase == .settled && ownerTask(rig, projectID)?.operationID == assignment.key.operationID
+        }
+        let recovered = try #require(ownerTask(rig, projectID))
+        #expect(recovered.error?.contains("Follow-ups preserve the worker's current model") == true, "\(recovered.error ?? "nil")")
+        #expect(recovered.prompt == "hello")
+        #expect(rig.launches.current == 1, "nothing was replayed on the executor")
+    }
+
+    /// A placement whose outcome never arrives at all (transport failures only) becomes a
+    /// definite refusal once the bounded wait lapses, if no receipt ever reached this owner.
+    @Test func anUnreachableExecutorOutcomeBecomesDefiniteAfterTheBound() async throws {
+        let rig = try Rig(); defer { rig.stop() }
+        let (projectID, assignment, _) = try await ownerWithSettledTask(rig)
+        try await rig.owner.server.enqueue { rig.owner.server.projectPlacementOutcomeBound = 0.2 }
+        rig.owner.server.onProjectPlacement = { _, _, completion in completion(.failure(RemoteHostClientError.timeout)) }
+        _ = try await rig.owner.server.projectRuntime(projectID, expectedRevision: rig.owner.server.state.projects.first { $0.id == projectID }!.revision,
+            request: .followUp(taskID: assignment.taskID, operationID: UUID(), text: "hello again"))
+        try await eventually("unreachable outcome settled back on the prior turn") {
+            ownerTask(rig, projectID)?.phase == .settled && ownerTask(rig, projectID)?.operationID == assignment.key.operationID
+        }
+        #expect(ownerTask(rig, projectID)?.error?.contains("timed out") == true, "\(ownerTask(rig, projectID)?.error ?? "nil")")
+    }
+
     @Test func pausedNativeQuestionSurvivesItsOldDeadlineAndExplicitResumeHasANewBound() async throws {
         let rig = try Rig(); defer { rig.stop() }
         try await rig.host.server.enqueue { rig.host.server.executionDuration = 1 }
@@ -306,8 +462,13 @@ struct ProjectExecutionTests {
         #expect(pi.stdin("prompt").count == 2 && pi.stdin("abort").isEmpty)
         var wrongTask = second; wrongTask.key.operationID = UUID(); wrongTask.taskID = ProjectTaskID()
         await #expect(throws: RemoteHostClientError.self) { try await client.projectExecution(.execute(wrongTask)) }
+        // A follow-up naming a model this executor's pi does not have is applied, refused by pi,
+        // and recorded as a failed receipt before any prompt is sent (see the next test).
         var wrongModel = second; wrongModel.key.operationID = UUID(); wrongModel.model = "other/provider"
-        await #expect(throws: RemoteHostClientError.self) { try await client.projectExecution(.execute(wrongModel)) }
+        _ = try await client.projectExecution(.execute(wrongModel))
+        try await eventually("unknown model refused before sending") { rig.receipt(wrongModel)?.phase == .failed }
+        #expect(rig.receipt(wrongModel)?.matchedUserEntryID == nil)
+        #expect(pi.stdin("prompt").count == 2)
     }
 
     @Test func aCleanEndedWorkerRestoresOnlyItsProvenHistoryAndNeverAnEmptyReplacement() async throws {

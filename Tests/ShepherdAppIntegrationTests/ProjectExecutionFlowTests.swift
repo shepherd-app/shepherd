@@ -55,9 +55,13 @@ struct ProjectExecutionFlowTests {
         let continued = try #require(app.server.state.projectExecutions.first { $0.key == second.key })
         try #require(continued.phase == .settled, "\(continued.outcome ?? "No outcome")")
         #expect(app.server.state.agents.count == 1)
-        #expect(StubPi.launches().filter { $0.argv.contains(first.reservedWorkerID.rawValue) || $0.argv.contains(session) }.count == 2)
+        // Scope by this worker: the stub names every session `stub-session`, so counting by that id alone
+        // also counts other tests' relaunches recorded earlier in this process (CI saw 4, never 2).
+        let workerLaunches = StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == first.reservedWorkerID.rawValue }
+        #expect(workerLaunches.count == 2, "launches for this worker: \(workerLaunches.map(\.argv))")
         #expect(vm.selectedAgentID == nil)
-        let lastLaunch = try #require(StubPi.launches().last { $0.argv.contains(session) })
+        let lastLaunch = try #require(workerLaunches.last)
+        #expect(lastLaunch.argv.contains(session), "the follow-up resumed the first session: \(lastLaunch.argv)")
         #expect(!lastLaunch.argv.contains("--model"))
         app.server.stop()
         try FileManager.default.removeItem(at: file)

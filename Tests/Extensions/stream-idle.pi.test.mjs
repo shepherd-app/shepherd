@@ -6,6 +6,7 @@ import "./hermetic-env.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as path from "node:path";
 import { withPi, until } from "./fixtures/pi-rpc-harness.mjs";
 
@@ -60,6 +61,52 @@ test("a stream that keeps producing content is never timed out", { timeout: 6000
   await withPi(t, { ...piOptions("dist/cli.js", false, { httpIdleTimeoutMs: 500 }), onRequest: () => ({}) }, async pi => {
     const turn = await pi.prompt("hello", 20000);
     assert.equal(turn.events.findLast(e => e.type === "message_end" && e.message.role === "assistant").message.stopReason, "stop");
+  });
+});
+
+// A stub endpoint that resets every connection, or accepts one and never sends headers back.
+async function stubEndpoint(t, hang) {
+  const sockets = new Set();
+  const server = net.createServer((socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+    if (!hang) socket.destroy();
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => { for (const socket of sockets) socket.destroy(); server.close(); });
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+const unreachableOptions = (entrypoint, baseUrl) => ({
+  entrypoint, api: "anthropic-messages",
+  settings: { httpIdleTimeoutMs: "disabled", retry: { enabled: false, provider: { timeoutMs: 1500, maxRetries: 0 } } },
+  args: ["-ne", "-ns", "-np", "--model", "fixture/fixture"],
+  project(dir) {
+    const file = path.join(dir, "home/models.json");
+    const models = JSON.parse(fs.readFileSync(file));
+    models.providers.fixture.baseUrl = baseUrl;
+    fs.writeFileSync(file, JSON.stringify(models));
+  },
+});
+
+test("a connection reset before any response names the cause, the host and the elapsed time", { timeout: 60000 }, async t => {
+  const baseUrl = await stubEndpoint(t, false);
+  await withPi(t, { ...unreachableOptions("dist/cli.js", baseUrl) }, async pi => {
+    const turn = await pi.prompt("hello", 30000);
+    const error = turn.events.findLast(e => e.type === "message_end" && e.message.role === "assistant");
+    assert.equal(error.message.stopReason, "error");
+    assert.match(error.message.errorMessage, /ECONNRESET/);
+    assert.match(error.message.errorMessage, /couldn't reach 127\.0\.0\.1:\d+ after \d+s/);
+  });
+});
+
+test("a request that never gets headers names where it was headed and how long it waited", { timeout: 60000 }, async t => {
+  const baseUrl = await stubEndpoint(t, true);
+  await withPi(t, { ...unreachableOptions("dist/cli.js", baseUrl) }, async pi => {
+    const turn = await pi.prompt("hello", 30000);
+    const error = turn.events.findLast(e => e.type === "message_end" && e.message.role === "assistant");
+    assert.equal(error.message.stopReason, "error");
+    assert.match(error.message.errorMessage, /^Request timed out: the model sent nothing for \d+s \(couldn't reach 127\.0\.0\.1:\d+ after \d+s/);
   });
 });
 

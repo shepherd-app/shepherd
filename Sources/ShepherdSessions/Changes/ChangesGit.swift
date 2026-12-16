@@ -74,7 +74,8 @@ struct ChangesGit {
                         input: Data? = nil, allowed: Set<Int32> = [0], timeout: TimeInterval = 10) throws -> Result {
         let result = try run(arguments, in: directory, index: index, literalPaths: literalPaths, input: input, timeout: timeout)
         guard allowed.contains(result.status) else {
-            let detail = result.stderr.isEmpty ? "exit \(result.status)" : result.stderr
+            let cleaned = GitOutputText.failure(result.stderr)
+            let detail = cleaned.isEmpty ? "exit \(result.status)" : cleaned
             throw ChangesError(ChangesError.gitFailed, "git \(arguments.first ?? "") failed: \(detail)")
         }
         return result

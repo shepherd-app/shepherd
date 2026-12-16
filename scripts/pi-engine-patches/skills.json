@@ -591,7 +591,7 @@
     {
       "path": "dist/core/shepherd-stream-idle.js",
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "after": "af9d2916f8ebdc4b66450d53c8a8c9d9f5877861bba6ba6b9fd526b67705f2aa",
+      "after": "48bb4c64ba0170ddd25de9fa2e822c50e61f357acdbd2ec9ffa7da1c86e64f88",
       "source": "stream-idle.js"
     },
     {

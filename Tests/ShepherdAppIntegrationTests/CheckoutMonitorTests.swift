@@ -34,7 +34,10 @@ struct CheckoutMonitorTests {
         try await eventuallyOnMain("the changed files") {
             server.state.agents.first?.checkout == AgentCheckout(branch: "main", changedFiles: 2)
         }
-        #expect(vm.state.agents.first?.checkout == AgentCheckout(branch: "main", changedFiles: 2))
+        // The server publishes before the app adopts its push, so the workspace side waits too.
+        try await eventuallyOnMain("the workspace to show the changed files") {
+            vm.state.agents.first?.checkout == AgentCheckout(branch: "main", changedFiles: 2)
+        }
     }
 
     /// A file a subagent wrote counts on its parent's chip within about a second, with no tool call
@@ -63,7 +66,9 @@ struct CheckoutMonitorTests {
         try await eventuallyOnMain("the child's file on the parent's chip") {
             server.state.agents.first?.checkout == AgentCheckout(branch: "main", changedFiles: 1)
         }
-        #expect(vm.state.agents.first?.checkout == AgentCheckout(branch: "main", changedFiles: 1))
+        try await eventuallyOnMain("the workspace to show the child's file") {
+            vm.state.agents.first?.checkout == AgentCheckout(branch: "main", changedFiles: 1)
+        }
     }
 
     /// A branch card's switch (git run by the app) and a review's load (read by the host) move the

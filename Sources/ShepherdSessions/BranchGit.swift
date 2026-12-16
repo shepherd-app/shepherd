@@ -95,7 +95,7 @@ public enum BranchGit {
     public static func push(cwd: String, branch: String) throws {
         try checkName(branch, cwd: cwd)
         do {
-            try git(["push", "--set-upstream", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
+            try git(["push", "--no-progress", "--set-upstream", "origin", "refs/heads/\(branch):refs/heads/\(branch)"], cwd: cwd, timeout: 120)
         } catch {
             guard rewrittenAfterPush(cwd: cwd, branch: branch) else { throw error }
             throw Failure(message: "\(branch) was amended after it was pushed; push with --force-with-lease in a terminal if you mean to replace it.")
@@ -168,21 +168,21 @@ public enum BranchGit {
             let local = String(name.dropFirst("origin/".count))
             try checkName(local, cwd: cwd)
             if (try? git(["rev-parse", "--verify", "--quiet", "refs/heads/\(local)"], cwd: cwd)) == nil {
-                try git(["switch", "--create", local, "--track", "refs/remotes/\(name)"], cwd: cwd)
+                try git(["switch", "--no-progress", "--create", local, "--track", "refs/remotes/\(name)"], cwd: cwd)
                 return local
             }
-            try git(["switch", local], cwd: cwd)
+            try git(["switch", "--no-progress", local], cwd: cwd)
             return local
         }
         try checkName(name, cwd: cwd)
-        try git(["switch", name], cwd: cwd)
+        try git(["switch", "--no-progress", name], cwd: cwd)
         return name
     }
 
     /// `git switch -c <name>` from HEAD, carrying uncommitted changes along.
     public static func createBranch(cwd: String, name: String) throws {
         if let problem = invalidName(name, cwd: cwd) { throw Failure(message: problem) }
-        try git(["switch", "--create", name.trimmingCharacters(in: .whitespacesAndNewlines)], cwd: cwd)
+        try git(["switch", "--no-progress", "--create", name.trimmingCharacters(in: .whitespacesAndNewlines)], cwd: cwd)
     }
 
     /// `git branch -m <old> <new>`: the local branch only; a pushed one keeps its remote name.
@@ -194,7 +194,7 @@ public enum BranchGit {
 
     /// `git fetch origin`: the picker's Fetch from origin. Remote-tracking refs only.
     public static func fetchAll(cwd: String) throws {
-        try git(["fetch", "--quiet", "origin"], cwd: cwd, timeout: GitWorktree.networkTimeout * 3)
+        try git(["fetch", "--quiet", "--no-progress", "origin"], cwd: cwd, timeout: GitWorktree.networkTimeout * 3)
     }
 
     // MARK: Running
@@ -219,8 +219,8 @@ public enum BranchGit {
             throw Failure(message: "git stopped: \(error)")
         }
         guard result.status == 0 else {
-            let errors = String(decoding: result.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            let output = String(decoding: result.output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            let errors = GitOutputText.failure(String(decoding: result.errors, as: UTF8.self))
+            let output = GitOutputText.failure(String(decoding: result.output, as: UTF8.self))
             let text = errors.isEmpty ? output : errors
             throw Failure(message: text.isEmpty ? "git \(arguments.first ?? "") failed (exit \(result.status))." : text)
         }

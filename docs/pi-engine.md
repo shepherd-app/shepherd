@@ -193,6 +193,18 @@ stayed working for hours. The wrapper counts pi's own stream events, and after `
 and the thread's failed-turn state already handle. `disabled` turns it off; Stop still ends as aborted.
 `stream-idle.pi.test.mjs` covers both entrypoints, API key and subscription streams.
 
+The same wrapper wraps the request's fetch. When a connection fails before any response, the provider SDKs
+replace the reason with a bare "Request timed out." or "Connection error." (the Anthropic SDK drops the undici
+cause entirely on its timeout path), leaving connect timeouts, DNS failures, resets and header stalls
+indistinguishable in the session file and the logs. The wrapped fetch keeps the deepest cause, and a
+pre-response failure's message gains the endpoint host, the elapsed time and that cause — "Request timed out.:
+couldn't reach api.anthropic.com after 60s (UND_ERR_CONNECT_TIMEOUT: …)" — with the original generic words
+first, so retry classification is unchanged. A request the idle timer ends is named the same way once its
+aborted fetch lands. Only a failure before the first stream event is enriched; HTTP errors and mid-stream
+failures stand as they are. The host logs these failures beside the thread's error, and the error card reads
+the suffix into its "Couldn't reach …" line. `provider-failure.test.mjs` covers the wrapper over stub
+servers; `stream-idle.pi.test.mjs` covers it through a real provider stream.
+
 The patch supplies `refresh_skills`, native file observation and the `skills_changed` /
 `skills_watch_error` RPC events, covering prompt templates as well as skills. The host coalesces dirty state and refreshes immediately at an
 idle boundary, without periodic requests. It does not
