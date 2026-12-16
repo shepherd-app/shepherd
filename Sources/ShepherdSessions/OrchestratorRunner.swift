@@ -1,0 +1,289 @@
+import Darwin
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+
+/// Why an Orchestrator turn produced no answer.
+enum OrchestratorTurnFailure: Error, Equatable, CustomStringConvertible {
+    /// A turn for this agent is still running (or draining): one subprocess per agent.
+    case busy
+    /// `OrchestratorRunner.stop` ended the turn.
+    case stopped
+    /// pi asked a question only a person can answer. Nobody can here, so the turn is cancelled.
+    case consentRequested(String)
+    /// The model's provider reported this instead of an answer.
+    case provider(String)
+    /// pi refused or never took the prompt.
+    case rejected(String)
+    /// pi never acknowledged the prompt.
+    case timeout
+    /// pi exited without finishing the turn. `detail` is the end of its stderr.
+    case exited(code: Int32?, detail: String)
+
+    var description: String {
+        switch self {
+        case .busy: "This agent's previous turn is still finishing."
+        case .stopped: "The turn was stopped."
+        case .consentRequested(let title): "The agent asked for a decision no person can give a background turn: \(title)"
+        case .provider(let message): message
+        case .rejected(let message): "pi did not take the prompt: \(message)"
+        case .timeout: "pi did not acknowledge the prompt in time."
+        case .exited(let code, let detail):
+            "pi exited (\(code.map(String.init) ?? "signal")) before the turn finished" + (detail.isEmpty ? "." : ": \(detail)")
+        }
+    }
+}
+
+/// What an Orchestrator turn starts and reads, with no process involved.
+enum OrchestratorTurn {
+    static let leadRole = "lead"
+    static let engineerRole = "engineer"
+    static let roleKey = "SHEPHERD_ORCHESTRATOR_ROLE"
+
+    /// pi's dialog methods: each waits for an `extension_ui_response`. Everything else
+    /// (`notify`, `setStatus`, `setWidget`, `setTitle`, `set_editor_text`) is one-way.
+    static func isDialog(_ request: RPCExtensionUIRequest) -> Bool {
+        ["select", "confirm", "input", "editor"].contains(request.method)
+    }
+
+    /// The line and environment of one turn: Shepherd's pi resuming `session` in `cwd`, with the
+    /// Orchestrator extension at `extensionPath` as the only extension and no pi MCP.
+    ///
+    /// A lead has no built-in tools, so it acts only through the extension's tools (the
+    /// Project coordinator's launch, which also leaves out context files and project
+    /// configuration). An engineer has pi's coding tools and a space's own configuration
+    /// (the user's home folder excepted), as any thread does.
+    static func command(home: PiHome, agent: AgentID, session: String, cwd: String, model: String?, lead: Bool,
+                        socket: String, extensionPath: String) throws -> SessionCommand {
+        var line = try PiLaunch.agent(home: home, cwd: cwd, sessionID: session, model: model, thinking: nil, extensions: [],
+                                      untrustedProject: PiLaunch.isHomeFolder(cwd, userHome: home.userHome), coordinator: lead)
+        // `coordinator` already says `--no-extensions`; an engineer's launch must too, so nothing
+        // pi discovers (the pi home's extensions, a project's) loads beside the one it is given.
+        if !lead { line.script += " --no-extensions" }
+        line.script += " --no-mcp -e \(PiLaunch.quoted(extensionPath))"
+        let env = [
+            "SHEPHERD_AGENT_ID": agent.rawValue,
+            "SHEPHERD_SOCKET": socket,
+            roleKey: lead ? leadRole : engineerRole,
+        ]
+        return SessionCommand(argv: line.argv, env: env)
+    }
+
+    /// The turn's answer: the text of the last assistant message `agent_end` carried (or, when it carried
+    /// none, the last one seen finishing). A provider error or an aborted reply is a failure, not text.
+    static func answer(messages: [RPCMessage], fallback: RPCMessage?) -> Result<String, OrchestratorTurnFailure> {
+        guard let message = messages.last(where: { $0.role == "assistant" }) ?? fallback else { return .success("") }
+        switch message.stopReason {
+        case "error":
+            let reason = message.errorMessage.flatMap { $0.isEmpty ? nil : $0 } ?? "The provider returned an error."
+            return .failure(.provider(reason))
+        case "aborted":
+            return .failure(.stopped)
+        default:
+            let text = message.content.compactMap { block -> String? in
+                if case .text(let text) = block { return text }
+                return nil
+            }.joined()
+            return .success(text)
+        }
+    }
+}
+
+/// Runs one Orchestrator turn at a time per agent, each in a fresh `pi --mode rpc` that resumes the
+/// agent's session and exits when the turn has settled. Either role loads only the Orchestrator
+/// extension (`OrchestratorExtension`), which speaks for the agent from this subprocess (`owns`).
+///
+/// Confined to `queue`, the server's: `start`, `stop` and `owns` run on it, and every `completion`
+/// is called on it, once, and only after the subprocess has exited (or was abandoned after its
+/// kill timed out), so the next turn never resumes a session file a leftover pi still writes.
+///
+/// The session lives where every Shepherd pi session does: `setup.sessionDirectory(forCwd: cwd)`,
+/// in `<timestamp>_<session>.jsonl`, with `session` as pi's `--session-id`.
+final class OrchestratorRunner: @unchecked Sendable {
+    private final class Run: @unchecked Sendable {
+        let agent: AgentID
+        let session: RPCSession
+        let completion: @Sendable (Result<String, Error>) -> Void
+        var result: Result<String, Error>?
+        var lastAssistant: RPCMessage?
+        var turnEnded = false
+        var settled = false
+        var concluding = false
+        var terminated = false
+        var delivered = false
+        var stderrTail: [String] = []
+
+        init(agent: AgentID, session: RPCSession, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+            self.agent = agent
+            self.session = session
+            self.completion = completion
+        }
+    }
+
+    private let queue: DispatchQueue
+    private let setup: PiSetup
+    private let socket: String
+    private let extensionPath: () throws -> String
+    private var runs: [AgentID: Run] = [:]
+
+    /// How long pi may take to acknowledge the prompt: its start-up counts.
+    var promptTimeout: TimeInterval = 120
+    /// How long a turn that has ended, been cancelled or been stopped may take to settle before pi is killed.
+    var settleGrace: DispatchTimeInterval = .seconds(5)
+    /// After the kill, how long to wait for the exit before abandoning the process (`RPCSession.shutdown`).
+    var exitGrace: DispatchTimeInterval = .seconds(10)
+
+    init(queue: DispatchQueue, setup: PiSetup, socket: String,
+         extensionPath: @escaping () throws -> String = { try OrchestratorExtension.installedPath() }) {
+        self.queue = queue
+        self.setup = setup
+        self.socket = socket
+        self.extensionPath = extensionPath
+    }
+
+    /// Starts `prompt` as the agent's next turn and reports its final assistant text, or why there is none.
+    /// Throws, with nothing started, when the agent's previous turn has not completed, the session folder
+    /// is outside the pi home, the extension is not installed or pi cannot be spawned. Call after
+    /// `PiSetup.prepare()` has succeeded. Server queue.
+    func start(agent: AgentID, session: String, cwd: String, model: String?, lead: Bool, prompt: String,
+               completion: @escaping @Sendable (Result<String, Error>) -> Void) throws {
+        guard runs[agent] == nil else { throw OrchestratorTurnFailure.busy }
+        let command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
+                                                   lead: lead, socket: socket, extensionPath: try extensionPath())
+        let rpc = try RPCSession(params: CreateSessionParams(cwd: cwd, command: command.argv, env: command.env, runtime: .rpc), queue: queue)
+        let run = Run(agent: agent, session: rpc, completion: completion)
+        runs[agent] = run
+        rpc.onEvent = { [weak self, weak run] event in
+            guard let self, let run else { return }
+            self.handle(event, run)
+        }
+        rpc.onStderr = { [weak run] line in
+            guard let run else { return }
+            run.stderrTail.append(String(line.prefix(500)))
+            if run.stderrTail.count > 6 { run.stderrTail.removeFirst() }
+        }
+        rpc.onExit = { [weak self, weak run] code in
+            guard let self, let run else { return }
+            self.exited(run, code: code)
+        }
+        rpc.start()
+        rpc.request(.prompt(message: prompt), timeout: promptTimeout) { [weak self, weak run] result in
+            guard let self, let run else { return }
+            switch result {
+            case .success(let response) where response.success:
+                break
+            case .success(let response):
+                self.conclude(run, .failure(OrchestratorTurnFailure.rejected(response.error ?? "no reason given")), turnMayRun: false)
+            case .failure(.timeout):
+                self.conclude(run, .failure(OrchestratorTurnFailure.timeout), turnMayRun: true)
+            case .failure(.exited):
+                break // `exited` reports it, with what pi wrote last
+            case .failure(let error):
+                self.conclude(run, .failure(OrchestratorTurnFailure.rejected(error.description)), turnMayRun: false)
+            }
+        }
+    }
+
+    /// Ends this agent's running turn, if any, as `.stopped`: pi is told to abort, given `settleGrace` to
+    /// settle, then killed. Another agent's turn is untouched. The agent's completion reports the result
+    /// (an answer already captured keeps; the process is then killed without waiting). Server queue.
+    func stop(_ agent: AgentID) {
+        guard let run = runs[agent], !run.delivered else { return }
+        if run.concluding {
+            terminate(run)
+        } else {
+            conclude(run, .failure(OrchestratorTurnFailure.stopped), turnMayRun: !run.turnEnded)
+        }
+    }
+
+    /// Whether `pid` is the live pi this runner started for `agent`: the only process the agent's
+    /// extension may speak from. True until the process is reaped. Server queue.
+    func owns(_ agent: AgentID, pid: pid_t) -> Bool {
+        guard let run = runs[agent], run.session.isAlive else { return false }
+        return run.session.processIdentifier == pid
+    }
+
+    /// The running (or draining) turn's pi, for diagnostics and tests. Server queue.
+    func processIdentifier(of agent: AgentID) -> pid_t? {
+        runs[agent].map { $0.session.processIdentifier }
+    }
+
+    // MARK: Server queue
+
+    private func current(_ run: Run) -> Bool { runs[run.agent] === run && !run.delivered }
+
+    private func handle(_ event: RPCEvent, _ run: Run) {
+        guard current(run) else { return }
+        switch event {
+        case .messageEnd(let message) where message.role == "assistant":
+            run.lastAssistant = message
+        case .agentEnd(let messages, let willRetry):
+            guard !willRetry else { return }
+            run.turnEnded = true
+            let answer = OrchestratorTurn.answer(messages: messages, fallback: run.lastAssistant)
+            conclude(run, answer.mapError { $0 as Error }, turnMayRun: false)
+        case .agentSettled:
+            run.settled = true
+            if run.concluding { terminate(run) }
+        case .extensionUIRequest(let request) where OrchestratorTurn.isDialog(request):
+            // Fail closed: a decision (a permission, a choice) belongs to a person, and a background turn has none.
+            run.session.send(.extensionUIResponse(id: request.id, cancelled: true))
+            conclude(run, .failure(OrchestratorTurnFailure.consentRequested(request.title ?? request.method)), turnMayRun: !run.turnEnded)
+        default:
+            break
+        }
+    }
+
+    /// Records `result` (the first one decided stays), then lets pi finish: `turnMayRun` aborts a turn
+    /// in flight and waits for it to settle (at most `settleGrace`); otherwise it is done and pi is
+    /// stopped once it has settled.
+    private func conclude(_ run: Run, _ result: Result<String, Error>, turnMayRun: Bool) {
+        guard current(run) else { return }
+        if run.result == nil { run.result = result }
+        guard !run.concluding else { return }
+        run.concluding = true
+        if turnMayRun { run.session.send(.abort) }
+        if run.settled || (!turnMayRun && !run.turnEnded) {
+            // Settled, or never took a turn: nothing left to wait for.
+            terminate(run)
+        } else {
+            queue.asyncAfter(deadline: .now() + settleGrace) { [weak self, weak run] in
+                guard let self, let run, self.current(run) else { return }
+                self.terminate(run)
+            }
+        }
+    }
+
+    /// SIGTERM to pi's process group (SIGKILL after `RPCSession.killGrace`); a process that outlives that
+    /// is abandoned after `exitGrace` and reported anyway.
+    private func terminate(_ run: Run) {
+        guard current(run), !run.terminated else { return }
+        run.terminated = true
+        run.session.kill()
+        let deadline = DispatchTime.now() + RPCSession.killGrace + exitGrace
+        queue.asyncAfter(deadline: deadline) { [weak self, weak run] in
+            guard let self, let run, self.current(run) else { return }
+            ShepherdLog.warning("orchestrator turn for \(run.agent.rawValue): pi did not exit after being killed; abandoning it")
+            run.session.shutdown()
+            self.deliver(run)
+        }
+    }
+
+    private func exited(_ run: Run, code: Int32?) {
+        guard current(run) else { return }
+        if run.result == nil {
+            run.result = .failure(OrchestratorTurnFailure.exited(code: code, detail: run.stderrTail.joined(separator: "\n")))
+        }
+        deliver(run)
+    }
+
+    private func deliver(_ run: Run) {
+        guard current(run) else { return }
+        run.delivered = true
+        runs[run.agent] = nil
+        // Whatever handed us the process must not outlive the turn.
+        run.session.onEvent = nil
+        run.completion(run.result ?? .failure(OrchestratorTurnFailure.exited(code: nil, detail: "")))
+    }
+}

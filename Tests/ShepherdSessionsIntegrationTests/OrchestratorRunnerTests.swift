@@ -1,0 +1,185 @@
+import Darwin
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdTestSupport
+import Testing
+@testable import ShepherdSessions
+
+/// `OrchestratorRunner` against the scripted stub pi, launched the way the app does: one fresh pi
+/// per turn, the final answer captured, a person's decision refused, a stop that reaches only its
+/// own agent, and no process left behind.
+@Suite("Orchestrator runner", .integrationTimeLimit)
+struct OrchestratorRunnerTests {
+    final class Fixture: @unchecked Sendable {
+        let root: URL
+        let queue = DispatchQueue(label: "test.orchestrator")
+        let runner: OrchestratorRunner
+        let extensionPath: String
+
+        init() throws {
+            try StubPi.installAsEngine()
+            root = try makeScratchDirectory("orchestrator")
+            let pi = PiSetup(engine: PiSetup.app.engine, home: root.appendingPathComponent("support/pi"), userHome: root.path)
+            try #require(pi.prepare() == nil)
+            extensionPath = root.appendingPathComponent("orchestrator.ts").path
+            try Data("// stand-in\n".utf8).write(to: URL(fileURLWithPath: extensionPath))
+            let path = extensionPath
+            runner = OrchestratorRunner(queue: queue, setup: pi, socket: root.appendingPathComponent("s.sock").path, extensionPath: { path })
+        }
+
+        func cwd(_ name: String) throws -> String {
+            let url = root.appendingPathComponent(name, isDirectory: true)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url.path
+        }
+
+        /// One turn's result, once the runner reports it.
+        func turn(_ agent: AgentID, cwd: String, lead: Bool = true, prompt: String) async -> Result<String, Error> {
+            await withCheckedContinuation { continuation in
+                queue.async {
+                    do {
+                        try self.runner.start(agent: agent, session: "session-\(agent.rawValue)", cwd: cwd, model: nil, lead: lead, prompt: prompt) {
+                            continuation.resume(returning: $0)
+                        }
+                    } catch {
+                        continuation.resume(returning: .failure(error))
+                    }
+                }
+            }
+        }
+
+        func pid(_ agent: AgentID) -> pid_t? { queue.sync { runner.processIdentifier(of: agent) } }
+        func owns(_ agent: AgentID, _ pid: pid_t) -> Bool { queue.sync { runner.owns(agent, pid: pid) } }
+        func stop(_ agent: AgentID) { queue.async { self.runner.stop(agent) } }
+
+        func launch(of agent: AgentID) throws -> StubPi.Launch {
+            try #require(StubPi.launches().last { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue })
+        }
+
+        func isGone(_ pid: pid_t) -> Bool { kill(pid, 0) != 0 && errno == ESRCH }
+
+        deinit { try? FileManager.default.removeItem(at: root) }
+    }
+
+    @Test func aLeadTurnReportsItsFinalAnswerAndLeavesNoProcess() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let cwd = try fixture.cwd("lead")
+        let result = await fixture.turn(agent, cwd: cwd, prompt: "hello")
+        #expect(try result.get() == "Hello line\u{2028}sep world")
+        #expect(fixture.pid(agent) == nil, "the turn is over and the agent may start another")
+
+        let launch = try fixture.launch(of: agent)
+        #expect(launch.env["SHEPHERD_ORCHESTRATOR_ROLE"] == "lead")
+        #expect(launch.env["SHEPHERD_SOCKET"] == fixture.root.appendingPathComponent("s.sock").path)
+        #expect(launch.argv.contains("--no-builtin-tools"))
+        #expect(launch.argv.contains("--no-extensions"))
+        #expect(launch.argv.contains("--no-mcp"))
+        #expect(launch.argv.contains("session-\(agent.rawValue)"))
+        let loaded = launch.argv.enumerated().filter { $0.element == "-e" }.map { launch.argv[$0.offset + 1] }
+        #expect(loaded == [fixture.extensionPath], "no extension but the Orchestrator's")
+    }
+
+    @Test func eachTurnIsAFreshPiResumingTheSameSession() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let cwd = try fixture.cwd("again")
+        _ = try await fixture.turn(agent, cwd: cwd, prompt: "hello").get()
+        _ = try await fixture.turn(agent, cwd: cwd, prompt: "hello").get()
+        let launches = StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }
+        #expect(launches.count == 2)
+        let ids = launches.map { $0.argv.drop { $0 != "--session-id" }.dropFirst().first }
+        #expect(ids == ["session-\(agent.rawValue)", "session-\(agent.rawValue)"])
+    }
+
+    @Test func anEngineerKeepsItsCodingTools() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let cwd = try fixture.cwd("engineer")
+        _ = try await fixture.turn(agent, cwd: cwd, lead: false, prompt: "hello").get()
+        let launch = try fixture.launch(of: agent)
+        #expect(launch.env["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer")
+        #expect(!launch.argv.contains("--no-builtin-tools"))
+        #expect(launch.argv.contains("--no-extensions"))
+        #expect(launch.argv.filter { $0 == "-e" }.count == 1)
+    }
+
+    @Test func aRequestForADecisionFailsTheTurnClosed() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let result = await fixture.turn(agent, cwd: try fixture.cwd("consent"), prompt: "ask")
+        guard case .failure(let error) = result, case .consentRequested(let title)? = error as? OrchestratorTurnFailure else {
+            Issue.record("expected a consent failure, got \(result)")
+            return
+        }
+        #expect(title == "Clear session?")
+        #expect(fixture.pid(agent) == nil)
+    }
+
+    @Test func aProviderErrorIsAFailureNotText() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let cwd = try fixture.cwd("provider")
+        try Data().write(to: URL(fileURLWithPath: cwd).appendingPathComponent("fail-turn"))
+        let result = await fixture.turn(agent, cwd: cwd, prompt: "provider-error")
+        #expect(throws: OrchestratorTurnFailure.provider("529 overloaded")) { try result.get() }
+    }
+
+    @Test func piExitingMidTurnFailsWithItsExit() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let result = await fixture.turn(agent, cwd: try fixture.cwd("die"), prompt: "die")
+        guard case .failure(let error) = result, case .exited(let code, _)? = error as? OrchestratorTurnFailure else {
+            Issue.record("expected an exit failure, got \(result)")
+            return
+        }
+        #expect(code == 3)
+    }
+
+    @Test func aSecondTurnWhileOneRunsIsRefusedAndStartsNothing() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let cwd = try fixture.cwd("busy")
+        async let first = fixture.turn(agent, cwd: cwd, prompt: "stall")
+        try await eventually("the first turn's pi") { fixture.pid(agent) != nil }
+        let second = await fixture.turn(agent, cwd: cwd, prompt: "hello")
+        #expect(throws: OrchestratorTurnFailure.busy) { try second.get() }
+        #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }.count == 1)
+        fixture.stop(agent)
+        _ = await first
+    }
+
+    @Test func stopInterruptsOnlyItsAgentAndDrainsItsProcess() async throws {
+        let fixture = try Fixture()
+        let stalled = AgentID(), working = AgentID()
+        let stalledCwd = try fixture.cwd("stalled"), workingCwd = try fixture.cwd("working")
+        async let stoppedTurn = fixture.turn(stalled, cwd: stalledCwd, prompt: "stall")
+        async let otherTurn = fixture.turn(working, cwd: workingCwd, prompt: "slow")
+        try await eventually("both pis") { fixture.pid(stalled) != nil && fixture.pid(working) != nil }
+        let stalledPID = try #require(fixture.pid(stalled)), workingPID = try #require(fixture.pid(working))
+        #expect(fixture.owns(stalled, stalledPID))
+        #expect(!fixture.owns(working, stalledPID), "a pid speaks only for its own agent")
+        #expect(!fixture.owns(stalled, stalledPID + 1))
+
+        fixture.stop(stalled)
+        let stopped = await stoppedTurn
+        #expect(throws: OrchestratorTurnFailure.stopped) { try stopped.get() }
+        try await eventually("the stopped pi to be gone") { fixture.isGone(stalledPID) }
+        #expect(!fixture.owns(stalled, stalledPID))
+        #expect(fixture.owns(working, workingPID), "the other agent's turn is untouched")
+
+        for name in ["continue-1", "continue-2"] {
+            try Data().write(to: URL(fileURLWithPath: workingCwd).appendingPathComponent(name))
+        }
+        #expect(try await otherTurn.get() == "Hello line\u{2028}sep world")
+        try await eventually("the finished pi to be gone") { fixture.isGone(workingPID) }
+    }
+
+    @Test func aStopThatPiIgnoresStillEndsTheProcess() async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        fixture.runner.settleGrace = .milliseconds(200)
+        let cwd = try fixture.cwd("ignore")
+        try Data().write(to: URL(fileURLWithPath: cwd).appendingPathComponent("ignore-abort"))
+        async let turn = fixture.turn(agent, cwd: cwd, prompt: "stall")
+        try await eventually("the pi") { fixture.pid(agent) != nil }
+        let pid = try #require(fixture.pid(agent))
+        fixture.stop(agent)
+        let result = await turn
+        #expect(throws: OrchestratorTurnFailure.stopped) { try result.get() }
+        #expect(fixture.isGone(pid), "completion reports only once the process has exited")
+    }
+}
