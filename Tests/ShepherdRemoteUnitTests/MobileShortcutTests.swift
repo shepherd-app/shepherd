@@ -3,9 +3,13 @@ import Testing
 import ShepherdRemote
 
 struct MobileShortcutTests {
+    /// Every chord is one action's alone, save ⌘F: Find in Thread and Find in Page share it by
+    /// focus (the thread's bar behind, the page's when the page has the keyboard), as their
+    /// registry pair does.
     @Test func appChordsAreUnique() {
-        let chords = MobileShortcut.allCases.map(\.shortcut)
+        let chords = MobileShortcut.allCases.filter { $0 != .findInBrowser }.map(\.shortcut)
         #expect(Set(chords).count == chords.count)
+        #expect(MobileShortcut.findInBrowser.shortcut == MobileShortcut.find.shortcut)
     }
 
     @Test(arguments: MobileShortcut.allCases)
@@ -32,8 +36,9 @@ struct MobileShortcutTests {
         } else if action == .goTo {
             // The app has no Print command, so ⌘P is Go to, as on the Mac.
             #expect(action.shortcut == KeyboardShortcut("p"))
-        } else if action == .find {
-            // Over a thread, its find bar takes the system's Find chord, as the Mac's Edit ▸ Find… does.
+        } else if action == .find || action == .findInBrowser {
+            // Over a thread, its find bar takes the system's Find chord, as the Mac's Edit ▸ Find… does;
+            // over a focused page, Find in Page takes it the same way.
             #expect(action.shortcut == KeyboardShortcut("f"))
         } else {
             #expect(!reserved.contains(action.shortcut))

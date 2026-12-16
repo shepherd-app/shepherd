@@ -397,11 +397,16 @@ extension ShepherdViewModel {
 
     /// ⌘F, Edit ▸ Find…: the find bar over the thread on screen, from wherever the keyboard is in the window (the composer
     /// too). Settings answers ⌘F with its own search before the menu sees it. A focused terminal keeps ⌘F for its scrollback (Ghostty
-    /// takes the key before the menu), and a focused Browser page for find in page: the menu leaves both alone.
+    /// takes the key before the menu); a focused Browser page keeps it for find in page, and the menu opens that page's
+    /// bar instead (`BrowserKeys` takes the chord first when it can, so this is the path for a press the menu wins).
     func findInThread(from responder: NSResponder?) {
         guard !showSettings else { return }
         var view = responder as? NSView
         while let current = view {
+            if let container = current as? BrowserPageView.Container, let session = container.browserSession {
+                session.openFind()
+                return
+            }
             if current is WKWebView || TerminalSurfaceView.isSurface(current) { return }
             view = current.superview
         }

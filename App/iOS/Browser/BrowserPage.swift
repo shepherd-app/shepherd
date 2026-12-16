@@ -46,6 +46,9 @@ final class BrowserPage {
     /// The element the user picked, and where it is in the page's viewport (CSS pixels, points here).
     private(set) var picked: BrowserElement?
     private(set) var pickedRect: CGRect?
+    /// Find in page (⌘F with a hardware keyboard): the bar's query and the page's answers, as on
+    /// the Mac (`BrowserFind` in ShepherdRemote).
+    @ObservationIgnored let find = BrowserFind()
 
     @ObservationIgnored weak var host: MobileHost?
     @ObservationIgnored private weak var tabs: MobileBrowserTabs?
@@ -206,6 +209,70 @@ final class BrowserPage {
 
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
+
+    // MARK: Find in page
+
+    /// ⌘F over this page: the bar opens (or takes the keyboard again if it is already open).
+    /// No page, no bar.
+    func openFind() {
+        guard !closed, url != nil, webView != nil else { return }
+        find.open()
+    }
+
+    /// Esc in the bar: it closes, the highlights go, and the keyboard returns to the page.
+    func closeFind() {
+        find.close()
+        clearFindHighlights()
+        webView?.becomeFirstResponder()
+    }
+
+    /// A new query: find it from the selection, forward.
+    func searchFind() async { await runFind(backwards: false) }
+
+    /// ⌘G (forward) and ⇧⌘G (back), or the bar's chevrons: step through the matches, wrapping.
+    func stepFind(forward: Bool) async { await runFind(backwards: !forward) }
+
+    private func runFind(backwards: Bool) async {
+        guard let webView, !closed else { return }
+        let query = find.query
+        guard !query.isEmpty else {
+            find.resetForNewQuery()
+            clearFindHighlights()
+            return
+        }
+        let configuration = WKFindConfiguration()
+        configuration.backwards = backwards
+        configuration.wraps = true
+        configuration.caseSensitive = false
+        let result = try? await webView.find(query, configuration: configuration)
+        guard find.query == query, !closed else { return }
+        guard let result else {
+            find.record(found: false, total: 0, current: nil)
+            return
+        }
+        var total: Int?
+        var current: Int?
+        if let counts = try? await webView.callAsyncJavaScript(BrowserScripts.findCount, arguments: ["q": query],
+                                                               in: nil, contentWorld: .page),
+           let pair = counts as? [NSNumber], pair.count == 2, pair[0].intValue > 0 {
+            total = pair[0].intValue
+            if pair[1].intValue > 0 { current = pair[1].intValue }
+        }
+        guard find.query == query else { return }
+        find.record(found: result.matchFound, total: total, current: current)
+    }
+
+    /// An empty find takes the highlights off the page (there is no clearer API), and the
+    /// selection the find made is taken off with them.
+    private func clearFindHighlights() {
+        guard let webView else { return }
+        let configuration = WKFindConfiguration()
+        configuration.wraps = true
+        Task {
+            _ = try? await webView.find("", configuration: configuration)
+            _ = try? await webView.callAsyncJavaScript(BrowserScripts.clearSelection, arguments: [:], in: nil, contentWorld: .page)
+        }
+    }
 
     // MARK: Dev servers
 
@@ -387,6 +454,11 @@ final class BrowserPage {
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             page?.console.clear()
             page?.notice = nil
+            // A new document: an open find bar keeps its query and searches it anew.
+            page?.find.pageChanged()
+            if let page, page.find.isOpen, !page.find.query.isEmpty {
+                Task { await page.searchFind() }
+            }
             // A new document: nothing is picked or being picked in it.
             if page?.selecting == true || page?.picked != nil { page?.setSelecting(false) }
         }

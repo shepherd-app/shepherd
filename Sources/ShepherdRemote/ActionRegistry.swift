@@ -329,7 +329,16 @@ public enum ActionRegistry {
               mac: c("j"), ios: c("j")),
         .init(id: "maximizeTerminal", title: "Maximize or Restore Terminal", group: .terminal, platforms: [.macOS],
               mac: c("return", [.command, .shift])),
-        // Browser.
+        // Browser. Find in Page shares ⌘F with Find in Thread: focus routes it (a focused page
+        // takes this, everywhere else the thread's), so the pair never answers the same press
+        // (`clashes` below). Find Next/Previous are fixed ⌘G/⇧⌘G, as in Safari's menus.
+        .init(id: "findInBrowser", title: "Find in Page", group: .browser, platforms: [.macOS, .iOS],
+              availability: .browser, scope: .browser, mac: c("f"), ios: c("f")),
+        .init(id: "findNextInBrowser", title: "Find Next", group: .browser, platforms: [.macOS, .iOS],
+              availability: .browser, scope: .browser, mac: c("g"), ios: c("g"), inSettings: false),
+        .init(id: "findPreviousInBrowser", title: "Find Previous", group: .browser, platforms: [.macOS, .iOS],
+              availability: .browser, scope: .browser, mac: c("g", [.command, .shift]), ios: c("g", [.command, .shift]),
+              inSettings: false),
         .init(id: "focusAddressBar", title: "Focus Address Bar", group: .browser, platforms: [.macOS],
               availability: .browser, scope: .browser, mac: c("l")),
         .init(id: "selectElement", title: "Select an Element", group: .browser, platforms: [.macOS],
@@ -442,6 +451,9 @@ public enum ActionRegistry {
     public static func clashes(_ a: ActionDefinition, _ b: ActionDefinition, on platform: ActionPlatforms) -> Bool {
         guard a.id != b.id, let chordA = a.chord(for: platform), let chordB = b.chord(for: platform),
               chordA == chordB else { return false }
+        // Find in Thread and Find in Page share ⌘F by routing, not by scope: a focused page
+        // answers the second, everywhere else the first, so no press is ever claimed by both.
+        if Set([a.id, b.id]) == ["findInThread", "findInBrowser"] { return false }
         if platform.contains(.iOS) { return true }
         return a.scope.sharesScope(with: b.scope)
     }

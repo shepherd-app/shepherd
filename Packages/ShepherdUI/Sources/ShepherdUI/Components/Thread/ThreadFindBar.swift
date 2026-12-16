@@ -11,6 +11,8 @@ public enum SHThreadFindMetrics {
 /// transcript as a popover does. ↩ goes to the next match and ⇧↩ to the previous one; Esc closes (on iOS the caller adds ⇧↩). The caller owns the field's focus, so it can give the field the keyboard as the bar opens and hand it back as it closes.
 public struct SHThreadFindBar: View {
     @Binding var query: String
+    /// What the field and the bar are called: "Find in thread" here, "Find in Page" over a web page.
+    let prompt: String
     /// "3 of 12", "No matches"; empty while there is no query.
     let count: String
     let focus: FocusState<Bool>.Binding
@@ -19,8 +21,10 @@ public struct SHThreadFindBar: View {
     let close: () -> Void
 
     public init(query: Binding<String>, count: String, focus: FocusState<Bool>.Binding,
-                next: @escaping () -> Void, previous: @escaping () -> Void, close: @escaping () -> Void) {
+                next: @escaping () -> Void, previous: @escaping () -> Void, close: @escaping () -> Void,
+                prompt: String = "Find in thread") {
         _query = query
+        self.prompt = prompt
         self.count = count
         self.focus = focus
         self.next = next
@@ -36,13 +40,13 @@ public struct SHThreadFindBar: View {
                 .font(.sh(.ui))
                 .foregroundStyle(sh.textTertiary)
                 .accessibilityHidden(true)
-            TextField("", text: $query, prompt: Text("Find in thread").foregroundStyle(sh.textTertiary))
+            TextField("", text: $query, prompt: Text(prompt).foregroundStyle(sh.textTertiary))
                 .textFieldStyle(.plain)
                 .font(.sh(.body))
                 .foregroundStyle(sh.textPrimary)
                 .tint(sh.lantern)
                 .focused(focus)
-                .accessibilityLabel("Find in thread")
+                .accessibilityLabel(prompt)
                 #if os(macOS)
                 .onKeyPress(.return, phases: .down) { press in
                     if press.modifiers.contains(.shift) { previous() } else { next() }
@@ -80,7 +84,7 @@ public struct SHThreadFindBar: View {
         .frame(width: SHThreadFindMetrics.width, height: SH.Height.controlL + SH.Space.s)
         .shPopover()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Find in thread")
+        .accessibilityLabel(prompt)
     }
 }
 

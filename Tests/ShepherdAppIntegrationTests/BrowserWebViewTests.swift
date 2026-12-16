@@ -190,6 +190,62 @@ struct BrowserWebViewTests {
         #expect(kept as? Bool == true, "clearing cookies keeps local storage and Cache Storage")
     }
 
+    /// Find in page (⌘F over the focused page): the query counts the page's matches (script text
+    /// never counts, and a word glued to itself counts twice), stepping wraps at both ends with
+    /// the selection on the match, and closing takes the highlights off.
+    @Test func findInPageCountsStepsAndCloses() async throws {
+        let (session, window) = try await page("""
+            <html><body><p>otter one</p><p>An OTTER two</p><p>otterotter three</p>
+            <script>const s = 'otter in script';</script></body></html>
+            """)
+        defer { window.close() }
+        let view = try #require(session.webView)
+        func selected() async -> String {
+            let text = try? await view.callAsyncJavaScript("return String(window.getSelection())", arguments: [:], in: nil, contentWorld: .page)
+            return (text as? String)?.lowercased() ?? "<none>"
+        }
+
+        session.openFind()
+        #expect(session.find.isOpen && session.find.openRequests == 1)
+        session.find.query = "otter"
+        await session.searchFind()
+        #expect(session.find.found)
+        #expect(session.find.total == 4, "one, one, and two glued together; the script's otter never counts")
+        #expect(session.find.countText == "1 of 4")
+        #expect(await selected() == "otter")
+
+        await session.stepFind(forward: true)
+        #expect(session.find.countText == "2 of 4")
+        #expect(await selected() == "otter", "stepping selects the OTTER, case and all")
+        await session.stepFind(forward: true)
+        await session.stepFind(forward: true)
+        #expect(session.find.countText == "4 of 4")
+        await session.stepFind(forward: true)
+        #expect(session.find.countText == "1 of 4", "stepping past the last match wraps to the first")
+        await session.stepFind(forward: false)
+        #expect(session.find.countText == "4 of 4", "and back from the first wraps to the last")
+
+        session.find.query = "walrus"
+        session.find.resetForNewQuery()
+        await session.searchFind()
+        #expect(!session.find.found && session.find.total == 0)
+        #expect(session.find.countText == "No matches")
+
+        session.find.query = "otter"
+        session.find.resetForNewQuery()
+        await session.searchFind()
+        #expect(session.find.found)
+        session.closeFind()
+        #expect(!session.find.isOpen)
+        // The close clears asynchronously (an empty find); poll for it, as `eventually` would,
+        // but on this actor, where the web view lives.
+        let cleared = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < cleared, await selected() != "" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await selected() == "", "the highlights cleared on close")
+    }
+
     /// A project's logins outlive its last thread, but go when the project is removed.
     /// No page is loaded here: the persistent store test never parks a window on screen.
     @Test(.enabled(if: persistentTestsEnabled, "run scripts/test-browser-persistence.py on macOS 27+"))

@@ -194,6 +194,29 @@ extension PreviewTests {
         }
     }
 
+    /// Find in page over an open page (⌘F): the thread find bar's look in the page's top corner,
+    /// "3 of 12" beside the query. The page itself renders blank in a capture.
+    func browserFind() async throws {
+        let workspace = try PreviewWorkspace()
+        let session = BrowserSession(agentID: AgentID(), dataStores: .ephemeral)
+        session.load(try #require(URL(string: "about:blank#find")))
+        let store = NativeThreadStore()
+        final class Seeded { var done = false }
+        let seeded = Seeded()
+        try await Preview.render("browser-find", size: Self.paneSize, ready: {
+            guard !session.isLoading else { return false }
+            if !seeded.done {
+                seeded.done = true
+                session.find.query = "otter"
+                session.find.record(found: true, total: 12, current: 3)
+                session.find.open()
+            }
+            return true
+        }) {
+            browserPane(workspace, session, store: store)
+        }
+    }
+
     /// The viewport menu open over a page at Laptop's width, shrunk to fit the pane, in the dark
     /// appearance; the console hidden.
     func browserViewportMenu() async throws {

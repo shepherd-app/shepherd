@@ -285,6 +285,71 @@ public enum BrowserScripts {
     })();
     """#
 
+    /// Counts a find query in the page's text, for the find bar's count: `[total, current]`, where
+    /// current is the 1-based match the selection sits on (0 when it sits on none). Run with
+    /// `WKWebView.find` just before it, in the page world, with the query as `q`. Text under a
+    /// script, style or textarea never counts, as find never lands there; a shadow tree or a
+    /// cross-origin frame it cannot walk reports 0, and the caller falls back to found-only.
+    /// A `callAsyncJavaScript` body, hence the `return` (an unreturned IIFE evaluates to undefined).
+    public static let findCount = #"""
+    return (() => {
+      const needle = String(q || '').toLowerCase();
+      if (!needle || !document.body) return [0, 0];
+      let anchor = null;
+      let anchorOffset = -1;
+      const selection = window.getSelection();
+      if (selection && selection.rangeCount && !selection.isCollapsed) {
+        const range = selection.getRangeAt(0);
+        if (range.toString().toLowerCase() === needle) {
+          anchor = range.startContainer;
+          anchorOffset = range.startOffset;
+        }
+      }
+      let total = 0;
+      let before = 0;
+      let current = 0;
+      let passedAnchor = false;
+      const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+        acceptNode(node) {
+          const parent = node.parentElement;
+          if (!parent) return NodeFilter.FILTER_REJECT;
+          const tag = parent.tagName;
+          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA' || tag === 'NOSCRIPT') return NodeFilter.FILTER_REJECT;
+          return NodeFilter.FILTER_ACCEPT;
+        }
+      });
+      let node;
+      while ((node = walker.nextNode())) {
+        const text = node.nodeValue.toLowerCase();
+        const positions = [];
+        let from = 0;
+        for (;;) {
+          const at = text.indexOf(needle, from);
+          if (at < 0) break;
+          positions.push(at);
+          from = at + needle.length;
+        }
+        if (node === anchor) {
+          const at = positions.indexOf(anchorOffset);
+          if (at >= 0) current = before + at + 1;
+          passedAnchor = true;
+        } else if (!passedAnchor) {
+          before += positions.length;
+        }
+        total += positions.length;
+      }
+      return [total, current];
+    })();
+    """#
+
+    /// Takes the selection off the page (a `callAsyncJavaScript` body): closing find leaves no
+    /// word selected that the user never chose.
+    public static let clearSelection = #"""
+    const selection = window.getSelection();
+    if (selection) selection.removeAllRanges();
+    return true;
+    """#
+
     /// A pick the picker posted (`kind: "pick"`): the element on `page`, and where it is (CSS pixels in the page's
     /// viewport). Nil for anything malformed.
     public static func pick(_ body: [String: Any], page: String) -> (element: BrowserElement, rect: CGRect)? {

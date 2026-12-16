@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WebKit
 import ShepherdProtocol
 import ShepherdRemote
 import ShepherdUI
@@ -20,6 +21,7 @@ struct BrowserPane: View {
     /// ⌘T or New tab made a page that has no address yet: focus its field once it is the one shown.
     @State private var focusNewTab = false
     @FocusState private var addressFocused: Bool
+    @FocusState private var findFocused: Bool
 
     init(vm: ShepherdViewModel, session: BrowserSession, store: NativeThreadStore, active: Bool, listOpen: Bool = false) {
         self.vm = vm
@@ -65,6 +67,9 @@ struct BrowserPane: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                         .shTransition(.overlay, edge: .top)
                 }
+                if page.find.isOpen {
+                    findBar(page)
+                }
                 // The agent works in a tab that is not the one shown.
                 if let other = tabs.agentPage, other !== page {
                     SHAgentElsewhere(title: other.tabTitle) { tabs.select(other.tabID) }
@@ -89,7 +94,11 @@ struct BrowserPane: View {
         }
         .shAnimation(.overlay, value: page.agentOverlay != nil)
         .background {
-            BrowserKeys(active: active, focusAddress: { page.focusAddress() }, select: { page.toggleSelecting() }, newTab: { newTab() })
+            BrowserKeys(active: active, focusAddress: { page.focusAddress() }, select: { page.toggleSelecting() }, newTab: { newTab() },
+                        find: { page.openFind() },
+                        findNext: { Task { await page.stepFind(forward: true) } },
+                        findPrevious: { Task { await page.stepFind(forward: false) } },
+                        findIsOpen: { page.find.isOpen })
         }
         // A remote thread's dev servers come from its host, so they are asked for again when it connects.
         .task(id: TabLoad(tab: page.tabID, connected: session.remote?.isConnected)) { vm.loadDevServers(page) }
@@ -108,6 +117,7 @@ struct BrowserPane: View {
             // already being edited keeps its focus through the change, so its text is set here.
             listOpen = false
             addressFocused = false
+            findFocused = false
             address = BrowserAddress.editingText(page.url)
             if focusNewTab {
                 focusNewTab = false
@@ -208,6 +218,22 @@ struct BrowserPane: View {
                                   vm.startDevServer(server, in: page)
                               },
                               openURL: { page.focusAddress() })
+    }
+
+    /// ⌘F over the page: the thread find bar's look over the page's top corner, its matches the
+    /// page's own (`BrowserSession`'s find). ↩/⇧↩, ⌘G/⇧⌘G and the chevrons step; Esc closes and
+    /// gives the keyboard back to the page.
+    private func findBar(_ page: BrowserSession) -> some View {
+        SHThreadFindBar(query: Bindable(page.find).query, count: page.find.countText, focus: $findFocused,
+                        next: { Task { await page.stepFind(forward: true) } },
+                        previous: { Task { await page.stepFind(forward: false) } },
+                        close: { page.closeFind() }, prompt: "Find in Page")
+            .padding(SHThreadFindMetrics.inset)
+            .task(id: "\(page.tabID)-\(page.find.openRequests)") { findFocused = true }
+            .onChange(of: page.find.query) {
+                page.find.resetForNewQuery()
+                Task { await page.searchFind() }
+            }
     }
 
     private func viewportMenu(_ page: BrowserSession) -> some View {
@@ -385,13 +411,19 @@ struct BrowserConsoleLines: View, Equatable {
     }
 }
 
-/// ⌘L, ⇧⌘C and ⌘T while the Browser shows on screen, whatever has the keyboard in the window (the
-/// composer, the page, a terminal): the Browser's scope in `KeybindingsStore`.
+/// ⌘L, ⇧⌘C, ⌘T and the find chords while the Browser shows on screen, whatever has the keyboard
+/// in the window (the composer, the page, a terminal): the Browser's scope in `KeybindingsStore`.
+/// Find is the exception in one way only: ⌘F (and ⌘G/⇧⌘G) are the page's solely while the page
+/// has the keyboard or its find bar is open — from the composer they stay the thread's.
 struct BrowserKeys: NSViewRepresentable {
     let active: Bool
     let focusAddress: () -> Void
     let select: () -> Void
     let newTab: () -> Void
+    let find: () -> Void
+    let findNext: () -> Void
+    let findPrevious: () -> Void
+    let findIsOpen: () -> Bool
 
     func makeNSView(context: Context) -> Watcher { Watcher() }
 
@@ -400,6 +432,10 @@ struct BrowserKeys: NSViewRepresentable {
         view.focusAddress = focusAddress
         view.select = select
         view.newTab = newTab
+        view.find = find
+        view.findNext = findNext
+        view.findPrevious = findPrevious
+        view.findIsOpen = findIsOpen
     }
 
     static func dismantleNSView(_ view: Watcher, coordinator: ()) {
@@ -411,6 +447,10 @@ struct BrowserKeys: NSViewRepresentable {
         var focusAddress: () -> Void = {}
         var select: () -> Void = {}
         var newTab: () -> Void = {}
+        var find: () -> Void = {}
+        var findNext: () -> Void = {}
+        var findPrevious: () -> Void = {}
+        var findIsOpen: () -> Bool = { false }
         private var monitor: Any?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -447,6 +487,35 @@ struct BrowserKeys: NSViewRepresentable {
             if keys.chord(for: .browserNewTab).matches(event) {
                 newTab()
                 return true
+            }
+            // Find in page: ⌘F from the focused page (or the open bar), ⌘G/⇧⌘G to step — the
+            // registry's fixed chords (`findNextInBrowser`/`findPreviousInBrowser`).
+            if keys.chord(for: .findInBrowser).matches(event) {
+                guard findIsOpen() || pageHasKeyboard() else { return false }
+                find()
+                return true
+            }
+            if Self.findNextChord.matches(event) || Self.findPreviousChord.matches(event) {
+                guard findIsOpen() || pageHasKeyboard() else { return false }
+                if Self.findNextChord.matches(event) { findNext() } else { findPrevious() }
+                return true
+            }
+            return false
+        }
+
+        static let findNextChord = KeyChord(key: "g", command: true)
+        static let findPreviousChord = KeyChord(key: "g", command: true, shift: true)
+
+        /// Whether the keyboard is in this pane's page: the first responder is the page's web
+        /// view, or a field editor standing in for it.
+        private func pageHasKeyboard() -> Bool {
+            var view = window?.firstResponder as? NSView
+            if let editor = view as? NSTextView, editor.isFieldEditor {
+                view = editor.delegate as? NSView
+            }
+            while let current = view {
+                if current is WKWebView { return true }
+                view = current.superview
             }
             return false
         }

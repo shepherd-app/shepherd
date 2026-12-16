@@ -94,11 +94,15 @@ struct KeybindingsTests {
     }
 
     /// ⌘F finds in the thread from anywhere in the window but a focused terminal, which keeps it for its scrollback: no other
-    /// action may share it, and neither the default nor a rebound chord is unbound from Ghostty.
+    /// action may share it, and neither the default nor a rebound chord is unbound from Ghostty. Find in Page is the one
+    /// exception: it shares ⌘F by routing (a focused page answers it, everywhere else the thread's), so the two never
+    /// meet and neither blocks the other's default.
     @Test func findInThreadSharesNoChordAndStaysWithFocusedTerminals() {
         let keys = KeybindingsStore(store: Fixture.defaults())
-        #expect(ShortcutAction.allCases.filter { $0.defaultChord == ShortcutAction.findInThread.defaultChord } == [.findInThread])
-        #expect(ShortcutAction.allCases.allSatisfy { $0 == .findInThread || ShortcutAction.findInThread.sharesScope(with: $0) })
+        #expect(ShortcutAction.allCases.filter { $0.defaultChord == ShortcutAction.findInThread.defaultChord } == [.findInBrowser, .findInThread])
+        #expect(ShortcutAction.allCases.allSatisfy { $0 == .findInThread || $0 == .findInBrowser || ShortcutAction.findInThread.sharesScope(with: $0) })
+        #expect(!ShortcutAction.findInThread.sharesScope(with: .findInBrowser))
+        #expect(keys.validate(ShortcutAction.findInBrowser.defaultChord, for: .findInBrowser) == nil)
         #expect(keys.validate(ShortcutAction.findInThread.defaultChord, for: .copyDesignReference) == .conflict(.findInThread))
         #expect(!ShortcutAction.findInThread.reachesPastTerminals)
         #expect(keys.assign(KeyChord(key: "f", command: true, option: true), to: .findInThread) == nil)
