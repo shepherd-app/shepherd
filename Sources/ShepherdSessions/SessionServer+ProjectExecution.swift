@@ -339,9 +339,9 @@ extension SessionServer {
                 throw LogicalProjectsError("execution_history", "This restored conversation contains later manual work without an executor settlement receipt. Continue it manually first.")
             }
         }
-        guard assignment.model == nil || assignment.model == thread.model else {
-            throw LogicalProjectsError("execution_model", "Follow-ups preserve the worker's current model. Change it in the ordinary thread first, or omit the requested model.")
-        }
+        // The requested model/thinking are applied to the idle thread before the send
+        // (`executionReady`), as a local follow-up's are (`dispatchProjectInput`): a
+        // model-changing follow-up continues this worker instead of being refused.
     }
 
     private func executionPredecessor(of receipt: ProjectExecutionReceipt) -> ProjectExecutionPredecessor? {
@@ -465,24 +465,43 @@ extension SessionServer {
                     return
                 }
             }
-            guard assignment.model == nil || assignment.model == thread.model else {
-                self.executionEvent(receipt.key) { r in
-                    r.phase = .failed; r.outcome = "The executor's active model differs from the owner's selected model. No Project prompt was sent."
-                }
-                return
-            }
-            self.executionInvoked.insert(receipt.key)
-            thread.handle(.send(expectedSessionID: session, generation: generation, operationID: receipt.key.operationID,
-                                text: assignment.nativePrompt, delivery: .followUp), isolateSend: true) { result in
-                // accepted can mean queued. Only the matched native user entry proves delivery.
-                if case .failure(let code, let message) = result {
+            // A follow-up may name a new model/thinking level: apply them to this idle thread before
+            // sending, as a local follow-up does (`dispatchProjectInput`). A refusal here fails the
+            // receipt before any prompt was sent, so the owner settles the task with that refusal.
+            let failConfiguration: (NativeThreadResult) -> Void = { result in
+                if case .failure(_, let message) = result {
                     self.executionEvent(receipt.key) { r in
                         guard r.phase == .sendReserved else { return }
-                        r.phase = code == "send_cancelled" ? .cancelled : .unknown
-                        r.outcome = Self.executionText(message)
+                        r.phase = .failed; r.outcome = Self.executionText(message)
                     }
                 }
             }
+            let send = {
+                self.executionInvoked.insert(receipt.key)
+                thread.handle(.send(expectedSessionID: session, generation: generation, operationID: receipt.key.operationID,
+                                    text: assignment.nativePrompt, delivery: .followUp), isolateSend: true) { result in
+                    // accepted can mean queued. Only the matched native user entry proves delivery.
+                    if case .failure(let code, let message) = result {
+                        self.executionEvent(receipt.key) { r in
+                            guard r.phase == .sendReserved else { return }
+                            r.phase = code == "send_cancelled" ? .cancelled : .unknown
+                            r.outcome = Self.executionText(message)
+                        }
+                    }
+                }
+            }
+            let withThinking = {
+                if let thinking = assignment.thinking, thinking != thread.thinking {
+                    thread.handle(.setThinking(expectedSessionID: session, generation: generation, operationID: UUID(), level: thinking)) { result in
+                        if case .accepted = result { send() } else { failConfiguration(result) }
+                    }
+                } else { send() }
+            }
+            if let model = assignment.model, model != thread.model {
+                thread.handle(.setModel(expectedSessionID: session, generation: generation, operationID: UUID(), model: model)) { result in
+                    if case .accepted = result { withThinking() } else { failConfiguration(result) }
+                }
+            } else { withThinking() }
         }
     }
 

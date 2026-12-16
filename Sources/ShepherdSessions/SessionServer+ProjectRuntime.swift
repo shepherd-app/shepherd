@@ -1004,9 +1004,13 @@ extension SessionServer {
                     self.projectRunStarts[launch.projectID] = nil
                 }
                 // Keep the launch fence until the asynchronous failure write revokes durable admission.
+                // A follow-up whose worker could not be relaunched returns to its prior settled
+                // turn with the refusal (below), as a refused delivery does.
+                let refused = self.store.state.projects.first(where: { $0.id == launch.projectID })?.tasks.first(where: { $0.workerAgentID == launch.agentID })
+                    .flatMap { task in task.previousOperations?.last.map { (taskID: task.id, operation: task.operationID, predecessor: $0) } }
                 self.changeRuntimeProject(launch.projectID, { p in
                     if launch.coordinator, p.coordinatorAgentID != launch.agentID { return }
-                    if let i = p.tasks.firstIndex(where: { $0.workerAgentID == launch.agentID }) { p.tasks[i].phase = .failed; p.tasks[i].error = String(describing: error); p.tasks[i].revision += 1 }
+                    if (refused == nil || p.paused), let i = p.tasks.firstIndex(where: { $0.workerAgentID == launch.agentID }) { p.tasks[i].phase = .failed; p.tasks[i].error = String(describing: error); p.tasks[i].revision += 1 }
                     if launch.coordinator {
                         p.paused = true; p.interruptPending = true
                         // Keep existing history after a session failure, but retire an uncreated reservation.
@@ -1017,6 +1021,11 @@ extension SessionServer {
                     }
                 }, failed: { _ in self.projectLaunches.remove(launch.agentID) }) { p in
                     self.projectLaunches.remove(launch.agentID)
+                    if let refused, !p.paused {
+                        self.revertRefusedProjectFollowUp(.init(ownerID: p.ownerID, projectID: p.id, operationID: refused.operation),
+                            taskID: refused.taskID, predecessor: refused.predecessor, error: String(describing: error))
+                        return
+                    }
                     if p.paused { self.interruptProject(p.id) } else { self.pumpProject(p.id) }
                 }
             } else {
@@ -1069,6 +1078,15 @@ extension SessionServer {
                 let completed: (NativeThreadResult) -> Void = { result in
                     if case .failure(let code, let message) = result {
                         if code != "outcome_unknown" { self.projectPromptInFlight[agentID] = nil }
+                        // A follow-up refused before its prompt started (a model/thinking change this
+                        // thread will not take) returns to its prior settled turn with the refusal,
+                        // as a placed task's does, instead of failing terminally.
+                        if code != "send_cancelled", code != "outcome_unknown",
+                           !self.projectStartedPrompts.contains(agentID), let predecessor = task.previousOperations?.last {
+                            self.revertRefusedProjectFollowUp(.init(ownerID: p.ownerID, projectID: p.id, operationID: task.operationID),
+                                taskID: task.id, predecessor: predecessor, error: message)
+                            return
+                        }
                         let nextDelivery = UUID()
                         self.changeRuntimeProject(p.id, { project in
                             if let i = project.tasks.firstIndex(where: { $0.id == task.id && $0.phase.occupiesSlot }) {
