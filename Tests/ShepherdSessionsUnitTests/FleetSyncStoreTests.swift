@@ -231,4 +231,166 @@ struct FleetSyncStoreTests {
         let entries = try FileManager.default.contentsOfDirectory(atPath: folder.path)
         #expect(entries.count == 1 && mode(folder.appendingPathComponent(entries[0])) == 0o600)
     }
+
+    // MARK: Compaction
+
+    static func logBytes(_ store: FleetStore) -> Int {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: store.directory.path)) ?? []
+        return names.filter { $0.hasPrefix("ops-") }.reduce(0) { total, name in
+            total + ((try? FileManager.default.attributesOfItem(atPath: store.directory.appendingPathComponent(name).path)[.size] as? NSNumber)?.intValue ?? 0)
+        }
+    }
+
+    @Test func compactionFoldsAckedOpsIntoTheSnapshotAndBoundsTheLog() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = Clock()
+        let store = try Self.store(dir, mac: Self.macA, clock: clock)
+        for index in 1...50 { store.appendLocal(unit: Self.unit, change: .value("\(index)"), seed: false, name: "A") }
+        #expect(store.retainedOpCount == 50 && Self.logBytes(store) > 1024)
+        store.setKnownPeers([Self.macB])
+        store.notePeerCapability(Self.macB, compactCapable: true)
+        store.noteAck(Self.macB, FleetVersionVector([Self.macA: 50]))
+        #expect(store.compact(now: clock.now))
+        #expect(store.base[Self.macA] == 50 && store.retainedOpCount == 1, "fifty writes of one unit fold to its winner")
+        #expect(store.winner(of: Self.unit)?.change == .value("50"))
+        #expect(Self.logBytes(store) < 1024, "the log file is the empty tail, not the history")
+        #expect(store.ops(after: FleetVersionVector([Self.macA: 50])).isEmpty)
+        #expect(store.isBehindBase(FleetVersionVector([Self.macA: 49])))
+
+        // A restart keeps the fold, the vector and where numbering continues; acks survived too.
+        let again = try Self.store(dir, mac: Self.macA, clock: clock)
+        #expect(again.base == store.base && again.vector == store.vector && again.retainedOpCount == 1)
+        #expect(again.winner(of: Self.unit)?.change == .value("50"))
+        again.setKnownPeers([Self.macB])
+        #expect(!again.compact(now: clock.now), "nothing new acked, nothing to fold")
+        #expect(again.appendLocal(unit: Self.unit, change: .value("51"), seed: false, name: "A")?.seq == 51)
+        #expect(again.ops(after: FleetVersionVector([Self.macA: 50])).map(\.seq) == [51])
+    }
+
+    @Test func compactionStopsAtAnUnackedPeerButFoldsAgedOpsPastASilentCapablePeer() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = Clock()
+        let store = try Self.store(dir, mac: Self.macA, clock: clock)
+        for index in 1...10 { store.appendLocal(unit: Self.unit, change: .value("\(index)"), seed: false, name: "A") }
+        store.setKnownPeers([Self.macB])
+        store.notePeerCapability(Self.macB, compactCapable: true)
+        store.noteAck(Self.macB, FleetVersionVector([Self.macA: 4]))
+        #expect(store.compact(now: clock.now))
+        #expect(store.base[Self.macA] == 4, "the fold stops at what the peer acked")
+        clock.tick(FleetStore.compactionStaleAge + 1)
+        #expect(store.compact(now: clock.now))
+        #expect(store.base[Self.macA] == 10, "past the bound the silent peer resyncs from the snapshot instead")
+    }
+
+    @Test func anOldPeerAckBoundsCompactionHoweverOldTheOpsAre() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = Clock()
+        let store = try Self.store(dir, mac: Self.macA, clock: clock)
+        for index in 1...10 { store.appendLocal(unit: Self.unit, change: .value("\(index)"), seed: false, name: "A") }
+        store.setKnownPeers([Self.macB])
+        store.notePeerCapability(Self.macB, compactCapable: false)
+        store.noteAck(Self.macB, FleetVersionVector([Self.macA: 4]))
+        clock.tick(FleetStore.compactionStaleAge + 1)
+        _ = store.compact(now: clock.now)
+        #expect(store.base[Self.macA] == 4, "a Mac that cannot take a snapshot is never folded past: it resyncs from the log")
+        #expect(store.ops(after: FleetVersionVector([Self.macA: 4])).count == 6)
+    }
+
+    @Test func nothingFoldsWithoutAKnownPeer() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = Clock()
+        let store = try Self.store(dir, mac: Self.macA, clock: clock)
+        for index in 1...5 { store.appendLocal(unit: Self.unit, change: .value("\(index)"), seed: false, name: "A") }
+        #expect(!store.compact(now: clock.now))
+        #expect(store.base[Self.macA] == 0 && store.retainedOpCount == 5)
+    }
+
+    @Test func aTombstoneStaysUntilEveryPeerAckedPastIt() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = Clock()
+        let store = try Self.store(dir, mac: Self.macA, clock: clock)
+        store.appendLocal(unit: Self.unit, change: .value("here"), seed: false, name: "A")
+        store.appendLocal(unit: Self.unit, change: .deletion, seed: false, name: "A")
+        store.setKnownPeers([Self.macB])
+        store.notePeerCapability(Self.macB, compactCapable: true)
+        store.noteAck(Self.macB, FleetVersionVector([Self.macA: 1]))
+        _ = store.compact(now: clock.now)
+        #expect(store.base[Self.macA] == 1)
+        #expect(store.foldedOps.map(\.change) == [.value("here")], "the deletion itself is in the tail a lagging peer still gets")
+        store.noteAck(Self.macB, FleetVersionVector([Self.macA: 2]))
+        _ = store.compact(now: clock.now)
+        #expect(store.base[Self.macA] == 2 && store.foldedOps.isEmpty, "every peer holds the deletion, so the tombstone goes")
+    }
+
+    @Test func installingASnapshotConvergesALaggingPeerWithoutLosingItsTailOrResurrectingDeletions() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = Clock()
+        let a = try Self.store(dir.appendingPathComponent("a"), mac: Self.macA, clock: clock)
+        let b = try Self.store(dir.appendingPathComponent("b"), mac: Self.macB, clock: clock)
+        let u2 = "setting:host.u2"
+        let first = try #require(a.appendLocal(unit: Self.unit, change: .value("a1"), seed: false, name: "A"))
+        let gone = try #require(a.appendLocal(unit: u2, change: .value("gone"), seed: false, name: "A"))
+        _ = b.receive(first); _ = b.receive(gone)
+        _ = a.appendLocal(unit: Self.unit, change: .value("a2"), seed: false, name: "A")
+        _ = a.appendLocal(unit: u2, change: .deletion, seed: false, name: "A")
+        clock.tick()
+        // B, still on the old copies, writes the unit later than A did, while behind.
+        let divergent = try #require(b.appendLocal(unit: Self.unit, change: .value("b1"), seed: false, name: "B"))
+        a.setKnownPeers([Self.macB])
+        a.notePeerCapability(Self.macB, compactCapable: true)
+        a.noteAck(Self.macB, FleetVersionVector([Self.macA: 4]))
+        clock.tick(FleetStore.compactionStaleAge + 1)
+        #expect(a.compact(now: clock.now), "B silent past the bound, its ack no longer bounds the fold")
+        #expect(a.foldedOps.map(\.unit) == [Self.unit], "the dropped tombstone is not in the snapshot")
+
+        #expect(b.installSnapshot(base: a.base, ops: a.foldedOps))
+        #expect(b.winner(of: Self.unit) == divergent, "B's later write still decides, the snapshot's lost to it")
+        #expect(b.winner(of: u2) == nil, "the deleted unit does not come back on B")
+        #expect(b.history(of: u2).map(\.change) == [.value("gone")], "B's copy of it is in B's history")
+        #expect(b.history(of: Self.unit).contains { $0.change == .value("a2") }, "the snapshot winner B outvoted is kept too")
+        #expect(b.vector[Self.macA] == 4 && b.base[Self.macA] == 4)
+
+        // The next op after the fold arrives with no gap, and B's divergent op lands on A: convergence.
+        let next = try #require(a.appendLocal(unit: "setting:host.u3", change: .value("new"), seed: false, name: "A"))
+        #expect(b.receive(next) == .stored(won: true))
+        #expect(a.receive(divergent) == .stored(won: true))
+        #expect(a.winner(of: Self.unit) == b.winner(of: Self.unit))
+        #expect(a.winner(of: u2)?.change == .deletion && b.winner(of: u2) == nil, "both deleted: A keeps the tombstone, B dropped it with the fold")
+
+        // Reopened, B is the same store: fold, tail and vector all survived, nothing resurrects.
+        let again = try Self.store(dir.appendingPathComponent("b"), mac: Self.macB, clock: clock)
+        #expect(again.winner(of: Self.unit) == divergent && again.winner(of: u2) == nil)
+        #expect(again.vector == b.vector && again.base == b.base)
+        // An older snapshot arriving late changes nothing.
+        #expect(again.installSnapshot(base: FleetVersionVector([Self.macA: 2]), ops: [first, gone]))
+        #expect(again.winner(of: u2) == nil && again.winner(of: Self.unit) == divergent)
+    }
+
+    @Test func aTornTailAfterCompactionIsStillDroppedAndTheLogContinues() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let clock = Clock()
+        let store = try Self.store(dir, mac: Self.macA, clock: clock)
+        for index in 1...3 { store.appendLocal(unit: Self.unit, change: .value("\(index)"), seed: false, name: "A") }
+        store.setKnownPeers([Self.macB])
+        store.notePeerCapability(Self.macB, compactCapable: true)
+        store.noteAck(Self.macB, FleetVersionVector([Self.macA: 3]))
+        _ = store.compact(now: clock.now)
+        store.appendLocal(unit: Self.unit, change: .value("4"), seed: false, name: "A")
+        let log = store.directory.appendingPathComponent("ops-\(Self.macA.uuidString).ndjson")
+        let handle = try FileHandle(forWritingTo: log)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: Data("{\"mac\":".utf8))
+        try handle.close()
+        let again = try Self.store(dir, mac: Self.macA, clock: clock)
+        #expect(again.vector[Self.macA] == 4 && again.winner(of: Self.unit)?.change == .value("4"))
+        #expect(again.appendLocal(unit: Self.unit, change: .value("5"), seed: false, name: "A")?.seq == 5)
+        #expect(try Self.store(dir, mac: Self.macA, clock: clock).vector[Self.macA] == 5)
+    }
 }

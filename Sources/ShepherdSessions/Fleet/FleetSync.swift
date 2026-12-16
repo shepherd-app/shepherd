@@ -31,6 +31,8 @@ final class FleetSync: @unchecked Sendable {
     private let clock: @Sendable () -> Date
     private var watcher: FleetWatcher?
     private var sessions: [UUID: Session] = [:]
+    /// Snapshot chunks received from a peer, held until the final chunk installs them whole.
+    private var snapshotBuffers: [UUID: (base: FleetVersionVector, ops: [FleetOp])] = [:]
     private var fetching: Set<String> = []
     private var started = false
     private var stopped = false
@@ -118,6 +120,7 @@ final class FleetSync: @unchecked Sendable {
         watcher?.stop()
         watcher = nil
         sessions = [:]
+        snapshotBuffers = [:]
     }
 
     // MARK: Local changes (server queue)
@@ -204,6 +207,7 @@ final class FleetSync: @unchecked Sendable {
     }
 
     func linkDown(peer: UUID) {
+        snapshotBuffers[peer] = nil
         guard sessions.removeValue(forKey: peer) != nil else { return }
         onChange?()
     }
@@ -365,12 +369,37 @@ final class FleetSync: @unchecked Sendable {
         case .op(let op):
             take([op], from: peer)
             return .success(.state(vector: store.vector))
+        case .snapshotChunk(let chunkBase, let ops, let final):
+            return receiveSnapshotChunk(base: chunkBase, ops: ops, final: final, from: peer)
         case .blob(let hash, let offset):
             guard let chunk = store.blobChunk(hash, offset: offset, length: FleetSyncProtocol.blobChunkBytes) else {
                 return .failure(FleetSyncRefusal(code: FleetSyncProtocol.Code.notFound, message: "That blob isn't here."))
             }
             return .success(.blob(hash: hash, offset: offset, total: chunk.total, data: chunk.data))
         }
+    }
+
+    /// One chunk of a peer's snapshot. Chunks are held whole until `final`: a link that drops
+    /// mid-snapshot installs nothing, and the peer sends it again from the next hello.
+    private func receiveSnapshotChunk(base: FleetVersionVector, ops: [FleetOp], final: Bool, from peer: UUID) -> Result<FleetSyncReply, FleetSyncRefusal> {
+        let invalid = { FleetSyncRefusal(code: FleetSyncProtocol.Code.invalid, message: "That snapshot chunk isn't valid.") }
+        guard ops.count <= FleetSyncProtocol.maxBatchOps,
+              ops.allSatisfy({ $0.isWellFormed && $0.seq <= base[$0.mac] }) else { return .failure(invalid()) }
+        var buffer = snapshotBuffers[peer]
+        if buffer?.base != base { buffer = (base: base, ops: []) }
+        buffer?.ops.append(contentsOf: ops)
+        guard buffer != nil, buffer!.ops.count <= 250_000 else { return .failure(invalid()) }
+        snapshotBuffers[peer] = buffer
+        if final {
+            snapshotBuffers[peer] = nil
+            let held = buffer!
+            guard store.installSnapshot(base: held.base, ops: held.ops) else { return .failure(invalid()) }
+            applyStore()
+            pumpAll(except: peer)
+            fetchMissing()
+            onChange?()
+        }
+        return .success(.state(vector: store.vector))
     }
 
     private func take(_ ops: [FleetOp], from peer: UUID) {
