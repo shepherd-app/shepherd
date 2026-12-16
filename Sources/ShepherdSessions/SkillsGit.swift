@@ -36,14 +36,14 @@ struct SkillsGit {
     func refresh() throws -> (branch: String, commit: String) {
         let fileManager = FileManager.default
         if fileManager.fileExists(atPath: directory.appendingPathComponent(".git").path) {
-            try run(["fetch", "--quiet", "--prune", "--no-tags", "origin"], timeout: Self.networkTimeout)
+            try run(["fetch", "--quiet", "--no-progress", "--prune", "--no-tags", "origin"], timeout: Self.networkTimeout)
             // The default branch may have moved; a failure leaves the one it had.
             _ = try? run(["remote", "set-head", "origin", "--auto"], timeout: Self.networkTimeout)
         } else {
             try fileManager.createDirectory(at: directory.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? fileManager.removeItem(at: directory)
             do {
-                try Self.run(["clone", "--quiet", "--no-checkout", "--no-tags", "--filter=blob:none", cloneURL, directory.path],
+                try Self.run(["clone", "--quiet", "--no-progress", "--no-checkout", "--no-tags", "--filter=blob:none", cloneURL, directory.path],
                              in: nil, timeout: Self.networkTimeout)
             } catch {
                 try? fileManager.removeItem(at: directory)
@@ -58,7 +58,7 @@ struct SkillsGit {
     /// seen it.
     func commit(_ name: String) throws -> String {
         if let commit = try? resolve(name) { return commit }
-        try run(["fetch", "--quiet", "--no-tags", "origin"], timeout: Self.networkTimeout)
+        try run(["fetch", "--quiet", "--no-progress", "--no-tags", "origin"], timeout: Self.networkTimeout)
         return try resolve(name)
     }
 
@@ -143,7 +143,7 @@ struct SkillsGit {
     private func prefetch(_ objects: [String]) {
         guard let promisor = try? run(["config", "--get", "remote.origin.promisor"]),
               String(decoding: promisor, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) == "true" else { return }
-        _ = try? run(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+        _ = try? run(["-c", "fetch.negotiationAlgorithm=noop", "fetch", "--quiet", "--no-progress", "--no-tags", "--no-write-fetch-head",
                       "--recurse-submodules=no", "--filter=blob:none", "--stdin", "origin"],
                      input: Data((objects.joined(separator: "\n") + "\n").utf8), timeout: Self.networkTimeout)
     }
@@ -174,7 +174,7 @@ struct SkillsGit {
             throw Failure(message: "Couldn't run git: \(error)")
         }
         guard result.status == 0 else {
-            let message = String(decoding: result.errors, as: UTF8.self)
+            let message = GitOutputText.failure(String(decoding: result.errors, as: UTF8.self))
                 .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
                 .last { !$0.isEmpty && !$0.hasPrefix("hint:") } ?? "git exited with status \(result.status)."
             throw Failure(message: message.hasPrefix("fatal: ") ? String(message.dropFirst("fatal: ".count)) : message)

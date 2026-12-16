@@ -335,6 +335,9 @@ struct NativeProviderError {
     var message: String
     var errno: String?
     var apiHost: String?
+    /// The engine patch's pre-response failure suffix ("couldn't reach api.anthropic.com after 60s"):
+    /// the seconds the request had already burned when it failed (the endpoint host rides `apiHost`).
+    var reachSeconds: Int?
     var kind: NativeTurnError.Kind
     var body: [NativeTurnError.BodyToken]
 
@@ -347,6 +350,25 @@ struct NativeProviderError {
 
     /// "connection reset", from the network error.
     var networkReason: String {
+        if let reachSeconds {
+            // The engine named the failure it caught at the fetch: its words, with the time it took.
+            let code = errno?.uppercased() ?? ""
+            let mapped: String
+            switch code {
+            case "ECONNRESET": mapped = "connection reset"
+            case "ECONNREFUSED": mapped = "connection refused"
+            case "ENOTFOUND", "EAI_AGAIN": mapped = "its address didn’t resolve"
+            case "ETIMEDOUT": mapped = "timed out"
+            case "EPIPE": mapped = "connection closed"
+            case "EHOSTUNREACH", "ENETUNREACH": mapped = "no route to it"
+            case "UND_ERR_CONNECT_TIMEOUT": mapped = "connection timed out"
+            case "UND_ERR_HEADERS_TIMEOUT": mapped = "response headers timed out"
+            case "UND_ERR_SOCKET": mapped = "socket error"
+            default: mapped = code.hasPrefix("UND_ERR_") ? "connection failed"
+                : message.lowercased().contains("timed out") ? "timed out" : "connection failed"
+            }
+            return reachSeconds > 0 ? mapped + " after " + NativeTurnError.spanText(Double(reachSeconds)) : mapped
+        }
         switch errno?.uppercased() {
         case "ECONNRESET": return "connection reset"
         case "ECONNREFUSED": return "connection refused"
@@ -413,6 +435,10 @@ struct NativeProviderError {
         let haystack = [message, type ?? "", code ?? "", text].joined(separator: " ").lowercased()
         errno = Self.firstMatch(Self.errnoPattern, in: text).map { $0[1].uppercased() }
         apiHost = Self.firstMatch(Self.hostPattern, in: text).map { $0[1] }
+        if let reach = Self.firstMatch(Self.reachPattern, in: text) {
+            reachSeconds = Int(reach[2])
+            if apiHost == nil { apiHost = Self.reachHostName(reach[1]) }
+        }
 
         let labels = [type ?? "", code ?? ""].map { $0.lowercased() }
         func has(_ pattern: NSRegularExpression) -> Bool { Self.firstMatch(pattern, in: haystack) != nil }
@@ -425,9 +451,9 @@ struct NativeProviderError {
             kind = .rateLimit
         } else if status == 529 || labels.contains("overloaded_error") || has(Self.overloadedPattern) {
             kind = .overloaded
-        } else if status == 408 || status == 504 || (status == nil && has(Self.timeoutPattern)) {
+        } else if status == 408 || status == 504 || (status == nil && reachSeconds == nil && has(Self.timeoutPattern)) {
             kind = .timeout
-        } else if status == nil, errno != nil || has(Self.networkPattern) {
+        } else if status == nil, reachSeconds != nil || errno != nil || has(Self.networkPattern) {
             kind = .network
         } else if status == 500 || labels.contains(where: { ["server_error", "api_error", "internal_server_error", "internal_error"].contains($0) })
                     || has(Self.serverPattern) {
@@ -446,8 +472,17 @@ struct NativeProviderError {
     /// "status code 429", "HTTP 503".
     static let namedStatus = try! NSRegularExpression(pattern: #"\b(?:status(?: code)?|http)[ :=]*(\d{3})\b"#, options: [.caseInsensitive])
     static let errnoPattern = try! NSRegularExpression(
-        pattern: #"\b(ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ECONNABORTED)\b"#,
+        pattern: #"\b(ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|EHOSTUNREACH|ENETUNREACH|ECONNABORTED|UND_ERR_[A-Z_]+)\b"#,
         options: [.caseInsensitive])
+    /// The engine patch's suffix on a pre-response failure: "couldn't reach api.anthropic.com after 60s".
+    static let reachPattern = try! NSRegularExpression(
+        pattern: #"couldn.t reach (\S+) after (\d+)s"#)
+
+    /// A reach host without its port ("127.0.0.1:8443" reads as "127.0.0.1").
+    static func reachHostName(_ host: String) -> String {
+        guard let colon = host.lastIndex(of: ":"), host[host.index(after: colon)...].allSatisfy(\.isNumber) else { return host }
+        return String(host[..<colon])
+    }
     /// A host named by a failed lookup or connection ("getaddrinfo ENOTFOUND api.openai.com",
     /// "connect ECONNREFUSED api.deepseek.com:443"), or in an address.
     static let hostPattern = try! NSRegularExpression(

@@ -233,7 +233,7 @@ public enum GitWorktree {
         let repoPath = (repo as NSString).expandingTildeInPath
         let ref = "refs/heads/\(branch)"
         guard (try? run(["-C", repoPath, "check-ref-format", ref])) != nil else { return false }
-        return (try? run(["-C", repoPath, "fetch", "--quiet", "--", "origin", ref], timeout: networkTimeout)) != nil
+        return (try? run(["-C", repoPath, "fetch", "--quiet", "--no-progress", "--", "origin", ref], timeout: networkTimeout)) != nil
     }
 
     /// A branch the user picked as the base honours Settings ▸ Worktrees ▸ Fetch before creating
@@ -442,7 +442,9 @@ public enum GitWorktree {
             throw Failure(message: "git stopped: \(error)")
         }
         guard result.status == 0 else {
-            let detail = String(decoding: result.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            // Progress first, the failure last: keep the tail git actually failed with, not 4,096 bytes
+            // of "Updating files: NN%" redraws (the record this lands in clips at 4,096 bytes).
+            let detail = GitOutputText.failure(String(decoding: result.errors, as: UTF8.self))
             throw Failure(message: detail.isEmpty ? "git \(arguments.joined(separator: " ")) failed" : detail)
         }
         return String(decoding: result.output, as: UTF8.self)
