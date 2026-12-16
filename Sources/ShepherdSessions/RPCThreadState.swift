@@ -1035,7 +1035,14 @@ final class RPCThreadState {
             requestEnded(message)
             runFailed = message.stopReason == "error"
             runError = runFailed ? message.errorMessage : nil
-            if runFailed, !stopRequested { diagnosticActivity("model.failed", details: failureDetails(message.errorMessage)) }
+            if runFailed, !stopRequested {
+                diagnosticActivity("model.failed", details: failureDetails(message.errorMessage))
+                if let errorMessage = message.errorMessage, [.timeout, .network].contains(providerErrorKind(errorMessage)) {
+                    // The bare SDK words are in the thread; the host log keeps the cause the engine named
+                    // (the connection code, the endpoint host, how long it took) beside them.
+                    ShepherdLog.warning("rpc session \(session.id) model request failed: \(NativeRedaction.projectData(errorMessage))")
+                }
+            }
             var ended = message
             if runFailed, stopRequested {
                 ended.stopReason = "aborted"
@@ -1163,9 +1170,12 @@ final class RPCThreadState {
 
     private func failureDetails(_ error: String?) -> DiagnosticFailureDetails {
         guard onDiagnosticActivityDetails != nil else { return .init() }
-        // Reuse the thread's provider-error classifier; only its fixed kind leaves this queue.
-        let kind = NativeTurnError(text: String((error ?? "").prefix(Self.textLimit))).kind
-        return .init(category: DiagnosticFailureDetails.Category(rawValue: kind.rawValue) ?? .other)
+        return .init(category: DiagnosticFailureDetails.Category(rawValue: providerErrorKind(error).rawValue) ?? .other)
+    }
+
+    /// The thread's provider-error classifier over pi's error words; only its fixed kind leaves this queue.
+    private func providerErrorKind(_ error: String?) -> NativeTurnError.Kind {
+        NativeTurnError(text: String((error ?? "").prefix(Self.textLimit))).kind
     }
 
     private func beginDiagnostic(_ key: String, operation: String) {

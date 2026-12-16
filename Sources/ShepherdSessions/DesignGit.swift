@@ -265,7 +265,7 @@ enum DesignGit {
             try git.run(["add", "-A", "--"] + tracked.filter { FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path) })
             guard hasIdentity(git) else { throw DesignGitError.noIdentity }
             try git.run(["commit", "-q", "--no-verify", "-m", message])
-            do { try git.run(["push", "-q", "-u", "origin", "main"], network: true) } catch DesignGitError.git(let why) {
+            do { try git.run(["push", "-q", "--no-progress", "-u", "origin", "main"], network: true) } catch DesignGitError.git(let why) {
                 throw DesignGitError.shareFailed(why)
             }
         } catch {
@@ -295,7 +295,7 @@ enum DesignGit {
             let git = DesignGitRunner(folder: staging, gitDirectory: repository)
             // A bare clone is only the repository: nothing is checked out until the tree is checked.
             do {
-                try DesignGitRunner.run(["clone", "-q", "--bare", "--no-tags", "--", url, git.gitDirectory.path], in: nil, network: true)
+                try DesignGitRunner.run(["clone", "-q", "--no-progress", "--bare", "--no-tags", "--", url, git.gitDirectory.path], in: nil, network: true)
             } catch DesignGitError.git(let why) {
                 throw DesignGitError.unavailable(why)
             }
@@ -491,7 +491,7 @@ enum DesignGit {
     static func pushBranch(_ git: DesignGitRunner) -> String? {
         let branch = (try? git.text(["symbolic-ref", "--short", "-q", "HEAD"])) ?? "main"
         do {
-            try git.run(["push", "-q", "origin", "HEAD:refs/heads/\(branch)"], network: true)
+            try git.run(["push", "-q", "--no-progress", "origin", "HEAD:refs/heads/\(branch)"], network: true)
             try? git.run(["branch", "-q", "--set-upstream-to=origin/\(branch)"])
             return nil
         } catch let error as DesignGitError {

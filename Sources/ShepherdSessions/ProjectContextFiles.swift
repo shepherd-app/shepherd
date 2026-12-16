@@ -62,7 +62,7 @@ enum ProjectContextFiles {
 
     static func git(_ arguments: [String], in directory: String, input: Data? = nil) throws -> ChangesGit.Result {
         let result = try ChangesGit.run(arguments, in: directory, input: input, timeout: 15)
-        guard result.status == 0 else { throw failure("git_failed", "git \(arguments.first ?? "") failed: \(result.stderr.prefix(200))") }
+        guard result.status == 0 else { throw failure("git_failed", "git \(arguments.first ?? "") failed: \(GitOutputText.failure(result.stderr, byteLimit: 200))") }
         return result
     }
 

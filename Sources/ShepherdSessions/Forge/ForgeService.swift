@@ -139,7 +139,7 @@ public final class ForgeService: @unchecked Sendable {
             do {
                 let result = try BoundedCommand.run(argv, directory: URL(fileURLWithPath: "/", isDirectory: true), environment: environment,
                                                     input: input, timeout: ForgeService.timeout, outputLimit: 32 << 20)
-                return ForgeOutput(output: result.output, errors: String(decoding: result.errors.prefix(8192), as: UTF8.self),
+                return ForgeOutput(output: result.output, errors: GitOutputText.failure(String(decoding: result.errors, as: UTF8.self), byteLimit: 8192),
                                    status: result.status)
             } catch BoundedCommand.Failure.timedOut {
                 return ForgeOutput(errors: "timed out", status: -2)

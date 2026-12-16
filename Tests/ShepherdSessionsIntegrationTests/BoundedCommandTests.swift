@@ -149,6 +149,26 @@ struct BoundedCommandTests {
         expectScenarioCompleted(result)
     }
 
+    /// A fake git that redraws 10 KB of checkout progress and then dies: the failure a person is
+    /// shown is the `fatal:` line, not the progress (a full disk in `worktree add` looked like this).
+    @Test func gitFailureSurfacesItsFatalLinePastTheProgress() throws {
+        let dir = try makeScratchDirectory()
+        defer { cleanup(dir) }
+        let file = dir.appendingPathComponent("fake-git.sh")
+        try """
+        #!/bin/bash
+        for i in $(seq 1 200); do printf 'Updating files:  %s%% (%s/4000)\r' "$i" "$i" >&2; done
+        printf 'fatal: No space left on device\n' >&2
+        exit 128
+        """.write(to: file, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: file.path)
+
+        let failure = #expect(throws: SkillsGit.Failure.self) {
+            try SkillsGit.run(["-c", "alias.fixture=!exec '\(file.path)'", "fixture"], in: dir, timeout: 5)
+        }
+        #expect(failure?.message == "No space left on device")
+    }
+
     @Test func commandsStreamLargeInputAndPreserveExitErrors() throws {
         let input = Data(repeating: 65, count: 1 << 20)
         let echoed = try BoundedCommand.run(["/bin/cat"], input: input, timeout: 2)

@@ -59,7 +59,7 @@ public enum GitDiff {
             return
         }
         if !paths.isEmpty {
-            let result = try runGit(["checkout", "HEAD", "--"] + paths, cwd: cwd)
+            let result = try runGit(["checkout", "--no-progress", "HEAD", "--"] + paths, cwd: cwd)
             guard result.status == 0 else {
                 throw GitDiffError.commandFailed(command: commandDescription(["checkout", "HEAD", "--"] + paths), status: result.status, stderr: result.stderr)
             }
@@ -203,7 +203,7 @@ public enum GitDiff {
         do {
             let result = try BoundedCommand.run(argv, directory: URL(fileURLWithPath: cwd), environment: environment, timeout: 600)
             return GitResult(status: result.status, stdout: String(decoding: result.output, as: UTF8.self),
-                             stderr: String(decoding: result.errors, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+                             stderr: GitOutputText.failure(String(decoding: result.errors, as: UTF8.self)))
         } catch { throw GitDiffError.couldNotStart("Review command stopped in \(cwd): \(error)") }
     }
 
