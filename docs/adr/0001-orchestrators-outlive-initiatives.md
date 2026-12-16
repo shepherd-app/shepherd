@@ -1,0 +1,5 @@
+# Keep the Orchestrator when an initiative ends
+
+Shepherd will support several long-lived [Orchestrators](../../GLOSSARY.md#orchestration), each with one conversation and zero or more initiatives. New Orchestrator opens a blank thread; a name, goal, Space and team are all optional. The lead can use registered Spaces as needed without a linking step or an Orchestrator-specific permission prompt. Access to the same files does not grant access to another team's conversation. A new lead per initiative would make the person carry decisions between efforts and coordinate competing priorities themselves. One lead for all of Shepherd would instead force unrelated teams to share a conversation.
+
+The lead decides whether a conversational suggestion warrants action. It answers directly when discussion is enough and prefers delegation for actual work, even a small edit. If an engineer cannot start, the lead can do the work itself only when already authorized. A failed delegation grants no additional access.
