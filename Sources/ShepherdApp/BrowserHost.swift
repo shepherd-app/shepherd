@@ -375,6 +375,9 @@ final class BrowserSession {
     var consoleOpen = false
     /// ⌘L asks the address field for the keyboard; it counts, so each press asks again.
     private(set) var addressFocusRequests = 0
+    /// Find in page (⌘F over the focused page): the bar's query and the page's answers. Observed
+    /// on its own (`BrowserFind`), so typing in the bar never redraws the page's chrome.
+    @ObservationIgnored let find = BrowserFind()
     /// Start ran a dev server that isn't answering yet.
     private(set) var waitingFor: URL?
     /// The dev servers the thread's repository offers, once read.
@@ -525,6 +528,70 @@ final class BrowserSession {
     }
 
     func focusAddress() { addressFocusRequests &+= 1 }
+
+    // MARK: Find in page
+
+    /// ⌘F over this page: the bar opens (or takes the keyboard again if it is already open).
+    /// No page, no bar.
+    func openFind() {
+        guard hasPage, webView != nil else { return }
+        find.open()
+    }
+
+    /// Esc in the bar: it closes, the highlights go, and the keyboard returns to the page.
+    func closeFind() {
+        find.close()
+        clearFindHighlights()
+        if let webView, let window = webView.window { window.makeFirstResponder(webView) }
+    }
+
+    /// A new query: find it from the selection, forward.
+    func searchFind() async { await runFind(backwards: false) }
+
+    /// ⌘G (forward) and ⇧⌘G (back), or the bar's chevrons: step through the matches, wrapping.
+    func stepFind(forward: Bool) async { await runFind(backwards: !forward) }
+
+    private func runFind(backwards: Bool) async {
+        guard let webView else { return }
+        let query = find.query
+        guard !query.isEmpty else {
+            find.resetForNewQuery()
+            clearFindHighlights()
+            return
+        }
+        let configuration = WKFindConfiguration()
+        configuration.backwards = backwards
+        configuration.wraps = true
+        configuration.caseSensitive = false
+        let result = try? await webView.find(query, configuration: configuration)
+        guard find.query == query else { return }
+        guard let result else {
+            find.record(found: false, total: 0, current: nil)
+            return
+        }
+        var total: Int?
+        var current: Int?
+        if let counts = try? await webView.callAsyncJavaScript(BrowserScripts.findCount, arguments: ["q": query],
+                                                               in: nil, contentWorld: .page),
+           let pair = counts as? [NSNumber], pair.count == 2, pair[0].intValue > 0 {
+            total = pair[0].intValue
+            if pair[1].intValue > 0 { current = pair[1].intValue }
+        }
+        guard find.query == query else { return }
+        find.record(found: result.matchFound, total: total, current: current)
+    }
+
+    /// An empty find takes the highlights off the page (there is no clearer API), and the
+    /// selection the find made is taken off with them.
+    private func clearFindHighlights() {
+        guard let webView else { return }
+        let configuration = WKFindConfiguration()
+        configuration.wraps = true
+        Task {
+            _ = try? await webView.find("", configuration: configuration)
+            _ = try? await webView.callAsyncJavaScript(BrowserScripts.clearSelection, arguments: [:], in: nil, contentWorld: .page)
+        }
+    }
 
     /// Opens `server`'s page once it answers, trying every half second for a minute and a half.
     func wait(for server: DevServer) {
@@ -997,10 +1064,13 @@ final class BrowserSession {
         if isLoading != view.isLoading { isLoading = view.isLoading }
     }
 
-    /// A new document: its console, network count, pick and selecting start over.
+    /// A new document: its console, network count, pick and selecting start over. An open find
+    /// bar keeps its query and searches the new page.
     fileprivate func committed() {
         console.clear()
         clearPick()
+        find.pageChanged()
+        if find.isOpen, !find.query.isEmpty { Task { await searchFind() } }
         if selecting { selecting = false }
         events.navigations += 1
         presence.documentChanged()
@@ -1263,6 +1333,9 @@ struct BrowserPageView: NSViewRepresentable {
     final class Container: NSView {
         private weak var page: WKWebView?
         private weak var session: BrowserSession?
+
+        /// The page this container shows, for routing a focused page's ⌘F to its find bar.
+        var browserSession: BrowserSession? { session }
 
         init(session: BrowserSession) {
             self.session = session

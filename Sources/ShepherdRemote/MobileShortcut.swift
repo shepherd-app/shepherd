@@ -4,7 +4,7 @@ import SwiftUI
 public enum MobileShortcut: CaseIterable, Sendable {
     case search, goTo, newThread, newWindow, stop, rename, previousThread, nextThread, previousNeedingYou, nextNeedingYou, focusComposer
     case toggleSidebar, toggleSidePane, chooseModel, chooseSpace, toggleTerminal
-    case saveFile, alternateSend, find, stopAll
+    case saveFile, alternateSend, find, findInBrowser, stopAll
 
     /// The registry command this shortcut presses (`ActionRegistry`); the Mac's store keeps the
     /// same ids, so one definition serves both platforms.
@@ -29,6 +29,7 @@ public enum MobileShortcut: CaseIterable, Sendable {
         case .saveFile: "saveProjectFile"
         case .alternateSend: "alternateSend"
         case .find: "findInThread"
+        case .findInBrowser: "findInBrowser"
         case .stopAll: "stopAllWorking"
         }
     }

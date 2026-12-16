@@ -158,6 +158,7 @@ private struct BrowserPageView: View {
     let regular: Bool
     @Environment(ThreadStores.self) private var threads
     @FocusState private var editing: Bool
+    @FocusState private var findFocused: Bool
     @State private var address = ""
 
     private struct LoadKey: Equatable {
@@ -214,6 +215,21 @@ private struct BrowserPageView: View {
         .task(id: LoadKey(session: host.session, served: served)) { await page.loadDevServers() }
         .onChange(of: editing) { _, now in
             if now { address = page.url.map(BrowserAddress.editingText) ?? "" }
+        }
+        // The page's find chords (the registry's `findInBrowser` family): ⌘F opens the bar,
+        // ⌘G/⇧⌘G step. Hidden buttons, as the thread's own find commands are on iPad.
+        .background {
+            Group {
+                Button("Find in Page") { page.openFind() }
+                    .keyboardShortcut(MobileShortcut.findInBrowser.shortcut)
+                Button("Find Next") { step(forward: true) }
+                    .keyboardShortcut("g", modifiers: .command)
+                Button("Find Previous") { step(forward: false) }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
+            .disabled(page.url == nil)
+            .hidden()
+            .accessibilityHidden(true)
         }
     }
 
@@ -364,6 +380,9 @@ private struct BrowserPageView: View {
         case .page:
             BrowserWebView(page: page, allowsPopupTabs: regular)
                 .overlay { BrowserPickOverlay(page: page, add: addPicked) }
+                .overlay(alignment: .topTrailing) {
+                    if page.find.isOpen { findBar }
+                }
         case .nothingOpen:
             BrowserNothingOpen(page: page) { editing = true }
         }
@@ -371,6 +390,39 @@ private struct BrowserPageView: View {
 }
 
 extension BrowserPageView {
+    /// ⌘F over the page: the thread find bar's look over the page's top corner, its matches the
+    /// page's own (`BrowserPage`'s find). ↩/⇧↩, ⌘G/⇧⌘G and the chevrons step; Esc closes and
+    /// gives the keyboard back to the page. A hardware keyboard's ⌘F is this pane's own key
+    /// command, so it comes before the thread's behind it — focus routes the chord, as on the Mac.
+    private var findBar: some View {
+        SHThreadFindBar(query: Bindable(page.find).query, count: page.find.countText, focus: $findFocused,
+                        next: { step(forward: true) }, previous: { step(forward: false) },
+                        close: { page.closeFind() }, prompt: "Find in Page")
+            .padding(SHThreadFindMetrics.inset)
+            .task(id: "\(page.id)-\(page.find.openRequests)") { findFocused = true }
+            .onChange(of: page.find.query) {
+                page.find.resetForNewQuery()
+                Task { await page.searchFind() }
+            }
+            // A text field takes plain keys first: ⇧↩ and Esc come as the bar's key commands.
+            .background {
+                Button("Previous Match") { step(forward: false) }
+                    .keyboardShortcut(.return, modifiers: .shift)
+                    .hidden()
+                    .accessibilityHidden(true)
+                Button("Close Find") { page.closeFind() }
+                    .keyboardShortcut(.cancelAction)
+                    .hidden()
+                    .accessibilityHidden(true)
+            }
+    }
+
+    private func step(forward: Bool) {
+        // Return ends the field's editing; the bar keeps the keyboard for the next ↩.
+        findFocused = true
+        Task { await page.stepFind(forward: forward) }
+    }
+
     /// Add to message: the picked element joins the thread's composer as a chip, at most five a message.
     func addPicked() {
         guard let element = page.picked else { return }

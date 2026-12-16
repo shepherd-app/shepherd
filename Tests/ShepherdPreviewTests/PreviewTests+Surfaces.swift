@@ -26,6 +26,7 @@ extension PreviewTests {
         case browserRemoteAgentIsUsingIt
         case browserRemoteSuperseded
         case browserPage
+        case browserFind
         case browserViewportMenu
         case browserAgentIsUsingIt
         case browserAgentIsUsingItAtAPhonesWidth
@@ -105,6 +106,7 @@ extension PreviewTests {
         case .browserRemoteAgentIsUsingIt: try await browserRemoteAgentIsUsingIt()
         case .browserRemoteSuperseded: try await browserRemoteSuperseded()
         case .browserPage: try await browserPage()
+        case .browserFind: try await browserFind()
         case .browserViewportMenu: try await browserViewportMenu()
         case .browserAgentIsUsingIt: try await browserAgentIsUsingIt()
         case .browserAgentIsUsingItAtAPhonesWidth: try await browserAgentIsUsingItAtAPhonesWidth()

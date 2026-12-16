@@ -33,6 +33,33 @@ struct ActionRegistryTests {
         #expect(stopAll?.title == "Stop All Working Threads")
     }
 
+    /// Find in a page is a Browser command on both platforms (⌘F, with ⌘G/⇧⌘G to step), and it
+    /// does not clash with Find in Thread's ⌘F: focus routes the chord — a focused page takes
+    /// Find in Page, everywhere else takes Find in Thread, so they never answer the same press.
+    @Test func findInPageIsRegisteredInTheBrowserGroup() throws {
+        let find = try #require(ActionRegistry.definition(id: "findInBrowser"))
+        #expect(find.title == "Find in Page")
+        #expect(find.group == .browser)
+        #expect(find.scope == .browser)
+        #expect(find.availability.text == "In a thread's Browser")
+        #expect(find.mac == ChordSpec(key: "f", command: true))
+        #expect(find.ios == ChordSpec(key: "f", command: true))
+        #expect(find.platforms.contains(.macOS) && find.platforms.contains(.iOS))
+        let next = try #require(ActionRegistry.definition(id: "findNextInBrowser"))
+        #expect(next.title == "Find Next")
+        #expect(next.mac == ChordSpec(key: "g", command: true))
+        #expect(next.ios == ChordSpec(key: "g", command: true))
+        let previous = try #require(ActionRegistry.definition(id: "findPreviousInBrowser"))
+        #expect(previous.title == "Find Previous")
+        #expect(previous.mac == ChordSpec(key: "g", command: true, shift: true))
+        #expect(previous.ios == ChordSpec(key: "g", command: true, shift: true))
+        let threadFind = try #require(ActionRegistry.definition(id: "findInThread"))
+        #expect(!ActionRegistry.clashes(threadFind, find, on: [.macOS]))
+        #expect(!ActionRegistry.clashes(threadFind, find, on: [.iOS]))
+        #expect(ActionRegistry.helpText(platform: [.macOS]).contains("Find in Page — ⌘F (In a thread's Browser)"))
+        #expect(ActionRegistry.helpText(platform: [.iOS]).contains("Find in Page — ⌘F (In a thread's Browser)"))
+    }
+
     /// Every iPhone/iPad hardware shortcut resolves to a registry command with an iOS chord.
     @Test func everyMobileShortcutIsRegistered() {
         for shortcut in MobileShortcut.allCases {
@@ -89,6 +116,9 @@ struct ActionRegistryTests {
         Show or Hide Terminal — ⌘J
         Maximize or Restore Terminal — ⇧⌘↩
         == Browser ==
+        Find in Page — ⌘F (In a thread's Browser)
+        Find Next — ⌘G (In a thread's Browser)
+        Find Previous — ⇧⌘G (In a thread's Browser)
         Focus Address Bar — ⌘L (In a thread's Browser)
         Select an Element — ⇧⌘C (In a thread's Browser)
         New Browser Tab — ⌘T (In a thread's Browser)
