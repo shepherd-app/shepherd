@@ -391,6 +391,9 @@ struct DesignTweakTests {
         try await eventuallyReading("the padding to be written") { try await self.padding(opened) == "var(--space-4)" }
         let agent = Self.board("A", note: " · agent")
         _ = try await opened.app.server.writeDesignBoard(opened.design.id, path: Self.a, source: agent)
+        // The padding is written (above) before the commit registers its undo; pressing Undo in that
+        // gap is a no-op, so wait until Undo is offered, as the sibling test above asserts.
+        try await eventuallyOnMain("Undo to be offered") { undo.canUndo }
         undo.undo()
         try await eventuallyOnMain("Undo to say it couldn't") { opened.tweak.presentation.problem != nil }
         #expect(try await source(opened) == agent)

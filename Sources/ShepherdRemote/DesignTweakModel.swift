@@ -630,10 +630,15 @@ public final class DesignTweakModel {
             }
         }
         undoManager?.setActionName(name)
+        // A commit registers its undo before its tail (snapshot, report, rebuild) finishes. Queue behind
+        // that tail too: otherwise the tail's `report(nil)` can land after this undo's problem and clear
+        // it, and the person is never told the undo refused (seen on CI).
+        let committing = self.committing
         pending.task = Task {
             // UndoManager exposes Redo before the asynchronous write has returned. Queue it,
             // rather than consuming the action while its inverse is still unknown.
             await previous?.task?.value
+            await committing?.value
             guard let step = step ?? previous?.step else { return }
             do {
                 switch step {
