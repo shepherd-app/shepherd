@@ -167,42 +167,173 @@ extension SessionServer {
             self.queue.async {
                 guard self.logicalProjectEpoch == epoch else { return }
                 if case .snapshot = request { self.projectPlacementReads.remove(key) }
-                let outdated: Bool
-                if case .failure(let error as LogicalProjectsError) = result, error.code == Self.executorOutdatedCode { outdated = true } else { outdated = false }
+                let refusal: (code: String, message: String)?
+                if case .failure(let error) = result { refusal = Self.placementRefusal(error) } else { refusal = nil }
                 if case .answer = request {
                     self.changeRuntimeProject(key.projectID, { p in
                         guard let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == key.operationID }) else { return }
                         switch result {
                         case .success: p.tasks[i].pendingAnswer?.phase = .delivered
-                        case .failure(let error): p.tasks[i].pendingAnswer?.phase = (error as? LogicalProjectsError)?.code == "project_paused" ? .queued : .unknown
+                        case .failure: p.tasks[i].pendingAnswer?.phase = refusal?.code == "project_paused" ? .queued : .unknown
                         }
                     })
                 }
+                var refusedDefinite = false
                 switch result {
                 case .success(let value):
+                    self.projectPlacementUnavailableSince.removeValue(forKey: key)
                     self.applyProjectExecution(value.receipt, task: task)
                     self.reconcileProjectPublications(value.receipt, task: task)
-                case .failure(let refusal as LogicalProjectsError) where outdated:
-                    // Refused before anything was sent, so the task can't be running there: it fails now and says why.
-                    self.changeRuntimeProject(key.projectID, { p in
-                        guard let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == key.operationID }), p.tasks[i].phase.occupiesSlot else { return }
-                        p.tasks[i].phase = .failed; p.tasks[i].error = Self.executionText(refusal.description); p.tasks[i].revision += 1
-                    }) { p in if !p.paused { self.pumpProject(p.id) } }
                 case .failure(let error):
-                    let detail = Self.executionText(NativeRedaction.projectData(String(describing: error)))
-                    // A timeout/disconnect is not a refusal or free capacity. Reconnect reads
-                    // this exact key. Even a missing receipt after restart never authorizes replay.
-                    self.changeRuntimeProject(key.projectID, { p in
-                        guard let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == key.operationID }), p.tasks[i].phase.occupiesSlot else { return }
-                        if case .snapshot = request, p.tasks[i].error != nil { return }
-                        p.tasks[i].error = "Executor outcome unavailable; original reservation retained. " + detail
-                    })
+                    // A definite refusal was decided before anything was sent: an execute error
+                    // reply, or a snapshot answer that the executor holds no receipt for this key
+                    // (and none ever reached this owner). The task leaves its reservation now.
+                    let definite: String?
+                    if let refusal, case .execute = request {
+                        definite = refusal.message
+                    } else if let refusal, refusal.code == "no_such_execution", case .snapshot = request,
+                              let current = self.store.state.projects.first(where: { $0.id == key.projectID })?.tasks.first(where: { $0.id == task.id && $0.operationID == key.operationID }),
+                              current.executionReceipt == nil {
+                        definite = current.error.map(Self.unavailableDetail) ?? refusal.message
+                    } else { definite = nil }
+                    if let definite {
+                        refusedDefinite = true
+                        self.refuseProjectPlacement(key, taskID: task.id, error: definite)
+                    } else {
+                        let detail = Self.executionText(NativeRedaction.projectData(String(describing: error)))
+                        // A timeout/disconnect is not a refusal or free capacity. Reconnect reads
+                        // this exact key. Even a missing receipt after restart never authorizes replay.
+                        self.changeRuntimeProject(key.projectID, { p in
+                            guard let i = p.tasks.firstIndex(where: { $0.id == task.id && $0.operationID == key.operationID }), p.tasks[i].phase.occupiesSlot else { return }
+                            if case .snapshot = request, p.tasks[i].error != nil { return }
+                            p.tasks[i].error = Self.unavailablePrefix + detail
+                        })
+                        self.noteProjectPlacementUnavailable(key, taskID: task.id)
+                    }
                 }
                 // A refused execute left nothing there to read.
-                if case .execute = request, !outdated { self.requestProjectPlacement(task, request: .snapshot(key: key, watch: true)) }
-                if self.projectPlacementAgain.remove(key) != nil { self.requestProjectPlacement(task, request: .snapshot(key: key, watch: true)) }
+                if case .execute = request, !refusedDefinite { self.requestProjectPlacement(task, request: .snapshot(key: key, watch: true)) }
+                if self.projectPlacementAgain.remove(key) != nil, !refusedDefinite { self.requestProjectPlacement(task, request: .snapshot(key: key, watch: true)) }
             }
         } }
+    }
+
+    static let unavailablePrefix = "Executor outcome unavailable; original reservation retained. "
+
+    /// The refusal detail inside an earlier unavailable-outcome error, or the error itself.
+    static func unavailableDetail(_ error: String) -> String {
+        error.hasPrefix(unavailablePrefix) ? String(error.dropFirst(unavailablePrefix.count)) : error
+    }
+
+    /// A definite refusal, as opposed to a lost outcome. The owner's app completes the transport
+    /// with the client connection's `rejected` error; a background host relaying through the app
+    /// reads the same refusal back as a `LogicalProjectsError`. Both were decided before anything
+    /// was sent. Transient codes retain the reservation instead: `execution_busy` (the same key
+    /// may be sent again) and the availability codes, which a relay also uses for a lost outcome.
+    static func placementRefusal(_ error: Error) -> (code: String, message: String)? {
+        let transient: Set<String> = ["outcome_unknown", "execution_busy", "executor_unavailable", "app_closed"]
+        switch error {
+        case let error as LogicalProjectsError:
+            return transient.contains(error.code) ? nil : (error.code, error.description)
+        case RemoteHostClientError.rejected(let code, let message):
+            return transient.contains(code) ? nil : (code, message)
+        default: return nil
+        }
+    }
+
+    /// Arms the bounded wait for a placement whose outcome never arrived. When it lapses with
+    /// still no receipt on this owner, the reservation becomes a definite refusal instead of
+    /// occupying the task (and refusing its follow-ups and resolve) forever.
+    func noteProjectPlacementUnavailable(_ key: ProjectExecutionKey, taskID: ProjectTaskID) {
+        guard projectPlacementUnavailableSince[key] == nil else { return }
+        projectPlacementUnavailableSince[key] = Date()
+        let epoch = logicalProjectEpoch, bound = projectPlacementOutcomeBound
+        queue.asyncAfter(deadline: .now() + bound) {
+            guard self.logicalProjectEpoch == epoch,
+                  let since = self.projectPlacementUnavailableSince.removeValue(forKey: key),
+                  Date().timeIntervalSince(since) >= bound,
+                  let task = self.store.state.projects.first(where: { $0.id == key.projectID })?.tasks.first(where: { $0.id == taskID }),
+                  task.operationID == key.operationID, task.phase.occupiesSlot, task.executionReceipt == nil else { return }
+            self.refuseProjectPlacement(key, taskID: taskID,
+                error: task.error.map(Self.unavailableDetail) ?? "The other Mac never confirmed this assignment; it was treated as refused so the task could move again.")
+        }
+    }
+
+    /// A placement was definitely refused before anything was sent there. A follow-up returns to
+    /// its prior settled turn with the refusal as its error, so the coordinator can follow up or
+    /// resolve again; a first assignment fails, as an outdated executor's refusal already did.
+    func refuseProjectPlacement(_ key: ProjectExecutionKey, taskID: ProjectTaskID, error: String) {
+        projectPlacementUnavailableSince.removeValue(forKey: key)
+        guard let task = store.state.projects.first(where: { $0.id == key.projectID })?.tasks.first(where: { $0.id == taskID }),
+              task.operationID == key.operationID, task.phase.occupiesSlot else { return }
+        let message = Self.executionText(error)
+        if let predecessor = task.previousOperations?.last {
+            revertRefusedProjectFollowUp(key, taskID: taskID, predecessor: predecessor, error: message)
+            return
+        }
+        changeRuntimeProject(key.projectID, { p in
+            guard let i = p.tasks.firstIndex(where: { $0.id == taskID && $0.operationID == key.operationID }), p.tasks[i].phase.occupiesSlot else { return }
+            p.tasks[i].phase = .failed; p.tasks[i].error = message
+            p.tasks[i].executionAssignment = nil; p.tasks[i].executionReceipt = nil; p.tasks[i].revision += 1
+        }) { p in if !p.paused { self.pumpProject(p.id) } }
+    }
+
+    /// Returns a refused follow-up to its prior settled activation: the refused operation never
+    /// reached the worker, so that prior turn is still the task's settled turn. Its prompt, model
+    /// and receipt come back from the retained activation record; the refusal stays as the error
+    /// and wakes the coordinator as a settled event carrying it.
+    func revertRefusedProjectFollowUp(_ key: ProjectExecutionKey, taskID: ProjectTaskID, predecessor: UUID, error: String) {
+        projectPlacementUnavailableSince.removeValue(forKey: key)
+        let epoch = logicalProjectEpoch
+        Task {
+            let project: Project?
+            do { project = try await self.enqueue { self.store.state.projects.first(where: { $0.id == key.projectID }) } }
+            catch { return }
+            guard let project, self.logicalProjectEpoch == epoch else { return }
+            var prior: ProjectTask?
+            do { prior = try await self.projectHistoryRead { history in try history.task(project, operation: predecessor) } }
+            catch { prior = nil }
+            guard self.logicalProjectEpoch == epoch else { return }
+            let restored = prior?.id == taskID ? prior : nil
+            let settledAt = restored?.settledAt ?? Date().timeIntervalSince1970 * 1000
+            let message = Self.executionText(error)
+            self.queue.async {
+                guard self.logicalProjectEpoch == epoch else { return }
+                self.changeRuntimeProject(key.projectID, { p in
+                    guard let i = p.tasks.firstIndex(where: { $0.id == taskID && $0.operationID == key.operationID }),
+                          p.tasks[i].phase.occupiesSlot || p.tasks[i].phase == .failed else { return }
+                    if let restored {
+                        p.tasks[i].prompt = restored.prompt
+                        p.tasks[i].model = restored.model
+                        p.tasks[i].thinking = restored.thinking
+                        p.tasks[i].attachments = restored.attachments
+                        p.tasks[i].previousOperations = restored.previousOperations
+                        p.tasks[i].workerSessionID = restored.workerSessionID
+                        p.tasks[i].nativeDeliveryID = restored.nativeDeliveryID
+                        p.tasks[i].childScopeEpoch = restored.childScopeEpoch
+                        p.tasks[i].briefReceipt = restored.briefReceipt
+                        // A retained receipt requires its assignment (Project validation); the
+                        // prior activation's pair comes back together.
+                        p.tasks[i].executionAssignment = restored.executionAssignment
+                        p.tasks[i].executionReceipt = restored.executionReceipt
+                    } else {
+                        var previous = p.tasks[i].previousOperations ?? []
+                        if previous.last == predecessor { previous.removeLast() }
+                        p.tasks[i].previousOperations = previous.isEmpty ? nil : previous
+                    }
+                    p.tasks[i].operationID = predecessor
+                    if restored == nil { p.tasks[i].executionReceipt = nil; p.tasks[i].executionAssignment = nil }
+                    p.tasks[i].question = nil; p.tasks[i].pendingAnswer = nil
+                    p.tasks[i].phase = .settled; p.tasks[i].settledAt = settledAt
+                    p.tasks[i].error = message; p.tasks[i].revision += 1
+                    let source = ProjectEventSource(kind: .settled, taskID: taskID, operationID: predecessor,
+                        workerAgentID: p.tasks[i].workerAgentID, sessionID: p.tasks[i].workerSessionID)
+                    let evidence = ["outcome": message, "refusedOperationID": key.operationID.uuidString]
+                    let data = String(decoding: try JSONEncoder().encode(evidence), as: UTF8.self)
+                    Self.appendProjectEvent(&p, source: source, data: data)
+                }) { p in if !p.paused { self.pumpProject(p.id) } }
+            }
+        }
     }
 
     /// What an executor of an older build records on every normal settle.
@@ -227,6 +358,14 @@ extension SessionServer {
         }
         guard receipt.assignment != nil || receipt.phase == .cancelled, (try? receipt.validate()) != nil else { return }
         if receipt.assignment != nil, receipt.previousOperationID != task.previousOperations?.last { return }
+        if (receipt.phase == .failed || receipt.phase == .cancelled), receipt.matchedUserEntryID == nil,
+           let predecessor = receipt.previousOperationID {
+            // Refused before the prompt was sent: the prior turn is still this task's settled
+            // turn, so it returns there with the refusal instead of failing terminally.
+            revertRefusedProjectFollowUp(assignment.key, taskID: task.id, predecessor: predecessor,
+                error: receipt.outcome ?? "The other Mac refused this follow-up before sending it.")
+            return
+        }
         guard let current = store.state.projects.first(where: { $0.id == assignment.key.projectID })?.tasks.first(where: { $0.id == task.id }),
               current.operationID == assignment.key.operationID,
               current.executionReceipt.map({ $0.revision < receipt.revision || (current.phase == .unknown && $0.revision == receipt.revision) }) ?? true else { return }
