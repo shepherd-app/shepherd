@@ -63,6 +63,43 @@ struct ProjectCoordinatorHiddenTests {
         #expect(completions.records[.local(done.id)] == nil, "its turns are not a Done thread")
     }
 
+    /// A summaries client's pushed state has no full Project records (`projects` empty, the identity in
+    /// `projectSummaries`): a worker or coordinator named only there — no `coordinatorFor`/`projectWorkerFor`
+    /// on its agent — is still the Project's, never an ordinary row (the iPhone report of every Project
+    /// worker in the main list after summaries shipped).
+    @Test func summarizedStateStillHidesWorkersAndCoordinator() {
+        let w = world()
+        var state = w.state
+        var worker = Fixture.agent("Reading scout: runtime flow", in: state.spaces[0], order: 2)
+        worker.agent.status = .blocked
+        worker.agent.waitingOn = "Which file first?"
+        state.tabs.append(worker.tab); state.agents.append(worker.agent)
+        state.projects[0].tasks.append(ProjectTask(operationID: UUID(), workerAgentID: worker.agent.id, spaceID: state.spaces[0].id,
+                                                   title: "Reading scout", prompt: "Read", phase: .waiting))
+        // The agent-carried marks a summaries host may not send: only the summary names them now.
+        state.agents[0].coordinatorFor = nil
+        state.agents[state.agents.count - 1].projectWorkerFor = nil
+        let summarized = state.withProjectSummaries
+        #expect(summarized.projects.isEmpty && summarized.projectSummaries?.count == 1,
+                "the view under test is the summaries one a paired client is pushed")
+        #expect(summarized.isProjectWorker(worker.agent.id))
+        #expect(summarized.isProjectCoordinator(state.agents[0]))
+        #expect(!summarized.isSidebarThread(worker.agent, workers: summarized.projectWorkerIDs))
+        #expect(!summarized.isSidebarThread(state.agents[0], workers: summarized.projectWorkerIDs))
+        let lists = SidebarDerivation.lists(SidebarSource(local: summarized))
+        #expect(lists.all.map(\.title) == ["Fix the build"])
+        #expect(lists.needsYou.isEmpty)
+        let tree = SidebarDerivation.tree(SidebarSource(local: summarized), options: SidebarTreeOptions())
+        #expect(tree.projects.flatMap(\.rows).map(\.title) == ["Fix the build"])
+        var done = worker.agent
+        done.status = .done
+        var doneState = summarized
+        doneState.agents[doneState.agents.count - 1] = done
+        var completions = SidebarCompletions()
+        completions.reconcile(SidebarSource(local: doneState), endpoints: [:])
+        #expect(completions.records[.local(done.id)] == nil, "its finish is the Project's, not a Done thread")
+    }
+
     /// The threads a Project starts live under the Project (its pane and conversation), never in the sidebar's own lists: the user's
     /// report was three scouts a Project ran filling Recents. They still notify and stay reachable like any thread.
     @Test func aProjectsWorkerThreadsLiveOnlyUnderTheProject() {

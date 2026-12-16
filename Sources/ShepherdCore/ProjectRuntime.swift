@@ -260,23 +260,35 @@ public struct ProjectEventSource: Codable, Hashable, Sendable {
 }
 
 public extension ShepherdState {
-    func isProjectCoordinator(_ agent: Agent) -> Bool { agent.coordinatorFor != nil }
-    func isProjectCoordinator(_ id: AgentID) -> Bool { agents.contains { $0.id == id && $0.coordinatorFor != nil } }
+    /// A Project's coordinator, by the mark on its agent or by the Project record naming it — full
+    /// record or summary alike, so a state that carries only summaries still names its coordinator.
+    func isProjectCoordinator(_ agent: Agent) -> Bool {
+        agent.coordinatorFor != nil
+            || projects.contains { $0.coordinatorAgentID == agent.id }
+            || (projectSummaries?.contains { $0.coordinatorAgentID == agent.id } ?? false)
+    }
+    func isProjectCoordinator(_ id: AgentID) -> Bool { agents.contains { $0.id == id && isProjectCoordinator($0) } }
     func isOrdinaryThread(_ agent: Agent) -> Bool { !isDesignAgent(agent) && !isProjectCoordinator(agent) }
     /// A thread a Project started for one of its tasks (owned here, or run here for another host's Project). It lives under its
     /// Project, never in the sidebar's own lists; it still asks, notifies and opens like any thread.
     func isProjectWorker(_ id: AgentID) -> Bool {
         projects.contains { $0.tasks.contains { $0.workerAgentID == id } }
+            || (projectSummaries?.contains { $0.tasks.contains { $0.workerAgentID == id } } ?? false)
             || projectExecutions.contains { $0.assignment?.reservedWorkerID == id }
-            || agents.contains { $0.id == id && ($0.executionFor != nil || $0.projectWorkerFor.map { project in projects.contains { $0.id == project } } == true) }
+            || agents.contains { $0.id == id && ($0.executionFor != nil || $0.projectWorkerFor.map { project in
+                projects.contains { $0.id == project } || (projectSummaries?.contains { $0.id == project } ?? false)
+            } == true) }
     }
     /// Every worker's id at once (`isProjectWorker` per agent walks projects, executions and agents each time): build it once
     /// per pass over the agents, then ask `isSidebarThread(_:workers:)`.
     var projectWorkerIDs: Set<AgentID> {
         var ids = Set<AgentID>()
         for project in projects { for task in project.tasks { ids.insert(task.workerAgentID) } }
+        // A summaries client's state has no full records: its task rows are the worker names it has.
+        for summary in projectSummaries ?? [] { for task in summary.tasks { ids.insert(task.workerAgentID) } }
         for execution in projectExecutions { if let id = execution.assignment?.reservedWorkerID { ids.insert(id) } }
-        let projectIDs = Set(projects.map(\.id))
+        var projectIDs = Set(projects.map(\.id))
+        for summary in projectSummaries ?? [] { projectIDs.insert(summary.id) }
         for agent in agents where agent.executionFor != nil || agent.projectWorkerFor.map(projectIDs.contains) == true { ids.insert(agent.id) }
         return ids
     }

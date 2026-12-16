@@ -73,6 +73,32 @@ struct SidebarPairedTests {
         #expect(items.contains(.project(row)), "each Project is a row of its own, not a Projects destination")
     }
 
+    /// A paired Mac that pushes Project summaries (`logicalProjects.summaries.v1`, no full records) must not
+    /// list the Project's workers or coordinator as ordinary threads — the summary's task rows and
+    /// coordinator id name them (the phone bug: every Project worker in the main list).
+    @Test func aPairedMacsSummarizedProjectNeverListsItsWorkersOrCoordinator() {
+        let spaceID = SpaceID()
+        let ordinary = agent("ordinary", at: 3)
+        var worker = agent("Verify reverted withdrawals", .working, at: 2)
+        worker.spaceID = spaceID
+        var coordinator = agent("Sample App conversation", .blocked, at: 4)
+        coordinator.spaceID = spaceID
+        coordinator.waitingOn = "Which file first?"
+        var project = Project(name: "Sample App")
+        project.coordinatorAgentID = coordinator.id
+        project.tasks = [ProjectTask(operationID: UUID(), workerAgentID: worker.id, spaceID: spaceID,
+                                     title: "Verify reverted withdrawals", prompt: "p", phase: .running)]
+        let full = ShepherdState(spaces: [Space(id: spaceID, name: "work", path: "/tmp/work")],
+                                 agents: [ordinary, worker, coordinator], projects: [project])
+        // Neither view lists the Project's threads; the summarized one is what a current host pushes.
+        #expect(lists([SidebarSource.Host(id: studio, name: "Studio", state: full)]).all.map(\.title) == ["ordinary"])
+        let summarized = full.withProjectSummaries
+        #expect(summarized.projects.isEmpty && summarized.projectSummaries?.count == 1)
+        let result = lists([SidebarSource.Host(id: studio, name: "Studio", state: summarized)])
+        #expect(result.all.map(\.title) == ["ordinary"], "no worker or coordinator row through summaries")
+        #expect(result.needsYou.isEmpty && result.working.isEmpty)
+    }
+
     @Test func noRowNamesItsMacEvenWithTwoPaired() {
         let watch = Automation(name: "watch CI", prompt: "watch", cwd: "/tmp/acme-web", enabled: true,
                                trigger: .schedule(AutomationSchedule(rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0")))

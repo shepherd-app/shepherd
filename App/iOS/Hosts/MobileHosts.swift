@@ -383,6 +383,7 @@ final class MobileHosts {
             host.projectBinding = UUID()
             var state = host.state
             state.projects = []
+            state.projectSummaries = nil
             host.adopt(state)
             retry(id)
         }

@@ -123,6 +123,39 @@ struct SidebarThreadsCheck {
         check(build.received.isEmpty, "a host without the capability is never told (\(build.received))")
         check(seenHost.received == [.markSeen(upTo: 1_700)], "mini heard once, about its own thread (\(seenHost.received))")
         try await RenameCheck.run(hosts: hosts)
+
+        // A host pushing Project summaries (no full records, as a current host sends a client that lists
+        // `logicalProjects.summaries.v1`) lists none of the Project's threads as ordinary threads: the
+        // summary's task rows and coordinator name the worker and coordinator, however their agents are marked.
+        let ordinaryID = AgentID(rawValue: "project-host-ordinary")
+        let workerID = AgentID(rawValue: "project-host-worker")
+        let coordinatorID = AgentID(rawValue: "project-host-coordinator")
+        var project = Project(name: "Sample App")
+        project.coordinatorAgentID = coordinatorID
+        project.tasks = [ProjectTask(operationID: UUID(), workerAgentID: workerID, spaceID: home.id,
+                                     title: "Verify reverted withdrawals", prompt: "p", phase: .running)]
+        let summarized = ShepherdState(spaces: [home], agents: [
+            Agent(id: ordinaryID, name: "ordinary", spaceID: home.id, tabID: TabID(rawValue: "t-ordinary"), status: .idle),
+            Agent(id: workerID, name: "Verify reverted withdrawals", spaceID: home.id, tabID: TabID(rawValue: "t-worker"), status: .working),
+            Agent(id: coordinatorID, name: "Sample App conversation", spaceID: home.id, tabID: TabID(rawValue: "t-coordinator"), status: .blocked),
+        ], projects: [project]).withProjectSummaries
+        let projectServer = try ActionHost(state: summarized)
+        let projectHostID = try hosts.add(RemoteHostEntry(name: "projects-host", address: "127.0.0.1", port: String(projectServer.port), token: ActionHost.token))
+        try await waitUntil("summarized project host connected") {
+            hosts.host(projectHostID)?.state.projectSummaries?.count == 1
+                && hosts.host(projectHostID)?.state.agents.contains { $0.id == workerID } == true
+        }
+        check(hosts.host(projectHostID)?.state.projects.isEmpty == true,
+              "the host's pushed state carries summaries, no full Project records")
+        let projectGroups = sidebar.groups(model())
+        let rows = projectGroups.working.map(\.ref) + projectGroups.done.map(\.ref) + projectGroups.recents.map(\.ref)
+        check(rows.contains(FleetRef(host: projectHostID, agent: ordinaryID)), "the ordinary thread is listed")
+        check(!rows.contains(FleetRef(host: projectHostID, agent: workerID)), "no Project worker row through summaries")
+        check(!rows.contains(FleetRef(host: projectHostID, agent: coordinatorID)), "no coordinator row through summaries")
+        // A blocked Project thread still rolls up as the Project asking (origin `.project`), never as a thread asking.
+        let asking = projectGroups.needsYou.filter { $0.ref.host == projectHostID }
+        check(asking.allSatisfy { $0.origin == .project }, "the Project's threads ask as the Project, not as threads (\(asking))")
+        print("PASS: a summarized Project lists no worker or coordinator threads on this device")
         hosts.setForeground(false)
         print("PASS: Done marks reach only the thread's own host that keeps them, never one without the capability")
         print("PASS: sidebar pins per device and host, restored in order, kept offline, dropped with their thread or host; Move to Space reaches only its own host with the exact space, refusals and offline shown, nothing sent elsewhere")
