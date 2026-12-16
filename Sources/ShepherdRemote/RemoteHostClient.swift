@@ -1516,6 +1516,22 @@ public final class RemoteHostClient: @unchecked Sendable {
         }
     }
 
+    /// Reads or directs the host's Orchestrators. Refused before transmission by a host that doesn't offer them.
+    public func orchestrators(_ request: OrchestratorRequest) async throws -> OrchestratorResult {
+        guard supports(.orchestrators) else {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to use Orchestrators.")
+        }
+        guard !Self.overFrame(.orchestrators(id: 0, request: request)) else {
+            throw RemoteHostClientError.rejected(code: "too_large", message: "The request is too large for the remote connection. Nothing was sent.")
+        }
+        let reply = try await self.request { .orchestrators(id: $0, request: request) }
+        switch reply {
+        case .orchestrators(_, let result): return result
+        case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)
+        default: throw RemoteHostClientError.rejected(code: "protocol", message: "Unexpected orchestrators reply.")
+        }
+    }
+
     /// Project-only configuration. Capability check happens before anything is sent to an old host.
     public func projects(_ request: RemoteProjectsRequest) async throws -> RemoteProjectsResult {
         guard !request.requiresProjectTrust || supports(.projectTrust) else {
@@ -1930,7 +1946,7 @@ public final class RemoteHostClient: @unchecked Sendable {
              .state(let id, _), .attached(let id, _),
              .dirListing(let id, _, _, _), .models(let id, _, _, _, _, _, _, _),
              .spaceAdded(let id, _), .agentCreated(let id, _), .automationResult(let id, _), .forgeResult(let id, _), .instructions(let id, _),
-             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
+             .suggestions(let id, _), .dictation(let id, _), .hostSettings(let id, _), .hostInventory(let id, _), .hostUpdate(let id, _), .skills(let id, _), .hooks(let id, _), .projects(let id, _), .logicalProjects(let id, _), .orchestrators(let id, _), .logicalProjectRuntime(let id, _), .projectExecution(let id, _), .design(let id, _),
              .browserClaimed(let id, _),
              .hostConfig(let id, _), .apps(let id, _):
             resumePending(id: id, with: reply)

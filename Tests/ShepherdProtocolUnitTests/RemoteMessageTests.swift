@@ -607,7 +607,7 @@ struct RemoteRequestTests {
         case .nativeThreadSubscribe, .fleetDigest, .pushRegistration, .pushUnregister, .nativeThread, .hello, .stateFetch, .attach, .detach, .terminalFlow, .input, .resize, .paste, .openPane,
              .closePane, .resizePaneSplit, .listDir, .listModels, .drain, .hostUpdateGate, .addSpace, .spaceAction, .spaceLifecycle, .projectRequest, .startThread, .focusThread, .projectExecutors, .createAgent, .upload,
              .creationOptions, .creationBranches, .agentQuery, .agentAction, .automation, .forge, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .design,
-             .logicalProjectRuntime, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
+             .logicalProjectRuntime, .orchestrators, .tunnel, .browserClaim, .browserRelease, .browserAnswer, .designRelayAnswer, .appRelayAnswer, .hostConfig, .apps,
              .fleetIdentify, .fleetPair, .fleetIntroduce, .fleetRevoke, .fleetRead, .fleetAction, .fleetSync,
              .fleetPressure, .fleetReadiness, .fleetPressureNow, .fleetCheck, .fleetCheckNow, .fleetRepoManifest, .fleetSnapshotPart, .fleetBlobPush,
              .fleetDispatchCreate, .fleetDispatchControl, .fleetDispatchChanged, .fleetDispatchResult, .fleetRoutes, .fleetPeerAnswer,
@@ -615,7 +615,7 @@ struct RemoteRequestTests {
             return Wire.caseName(request)
         }
     }
-    static let caseCount = 79
+    static let caseCount = 80
 
     static let samples: [RemoteRequest] = [
         .nativeThreadSubscribe(id: 95, agentIDs: [S.agent]),
@@ -740,6 +740,8 @@ struct RemoteRequestTests {
         .fleetAction(id: 134, action: .update(hostID: RemoteSamples.dispatchID, .start(when: .now))),
         .fleetAction(id: 135, action: .update(hostID: RemoteSamples.dispatchID, .cancel)),
         .logicalProjectRuntime(id: 81, request: .action(projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read)),
+        .orchestrators(id: 83, request: .list),
+        .orchestrators(id: 84, request: .message(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 3, text: "Ship it")),
         .nativeThread(id: 80, agentID: S.agent, request: .snapshot(expectedSessionID: "s", beforeEntryID: "m:3", afterRevision: 9)),
         .nativeThread(id: 136, agentID: S.agent, request: .transcriptSnapshot()),
         .nativeThread(id: 137, agentID: S.agent, request: .transcriptSnapshot(expectedSessionID: "s", beforeEntryID: "50")),
@@ -1035,11 +1037,11 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
+             .logicalProjectRuntime, .orchestrators, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 70
+    static let caseCount = 71
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1051,6 +1053,8 @@ struct RemoteReplyTests {
         .hostUpdate(id: 91, status: HostUpdateStatus(version: "1", build: "2", channel: "nightly", phase: .available,
                                                   offerID: S.op, offeredVersion: "2", busyThreads: 2, waitingForIdle: true)),
         .logicalProjectRuntime(id: 81, result: .project(Wire.project(named: "Owner"))),
+        .orchestrators(id: 83, result: OrchestratorResult()),
+        .orchestrators(id: 84, result: OrchestratorResult(engineers: [OrchestratorEngineer(id: EngineerID(rawValue: "eng"), name: "Rowan", expertise: "Swift")])),
         .nativeThread(id: 80, result: .accepted(operationID: S.op)),
         .nativeThread(id: 136, result: .snapshot(value: NativeThreadSnapshot(
             piSessionID: "s", generation: "g", revision: 0, running: false, supportedActions: [],
@@ -1724,6 +1728,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.fleetMoveCapability == "fleet.move.v1")
         #expect(RemoteProtocol.fleetMoveViewCapability == "fleet.move.view.v1")
         #expect(RemoteProtocol.logicalProjectsCapability == "logicalProjects.v1")
+        #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v1")
         #expect(RemoteProtocol.projectSummariesCapability == "logicalProjects.summaries.v1")
         #expect(RemoteProtocol.projectMessageImagesCapability == "logicalProjectRuntime.images.v1")
         #expect(RemoteProtocol.projectConversationThinkingCapability == "logicalProjects.conversationThinking.v1")

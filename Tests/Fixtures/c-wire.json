@@ -123,6 +123,9 @@
       "ok": [
         "{\"id\":1,\"type\":\"ok\"}\n"
       ],
+      "orchestrator": [
+        "{\"id\":85,\"text\":\"Team: Rowan\",\"type\":\"orchestrator\"}\n"
+      ],
       "paneContent": [
         "{\"id\":5,\"lines\":[\"$ npm run dev\",\"listening on :3000\"],\"paneID\":\"p1\",\"type\":\"paneContent\"}\n"
       ],
@@ -401,6 +404,10 @@
       ],
       "openPane": [
         "{\"agentID\":\"a1\",\"axis\":\"horizontal\",\"command\":\"npm run dev\",\"cwd\":\"/tmp\",\"id\":2,\"relativeTo\":\"p1\",\"type\":\"openPane\"}\n"
+      ],
+      "orchestrator": [
+        "{\"agentID\":\"a1\",\"id\":85,\"request\":{\"team\":{}},\"type\":\"orchestrator\"}\n",
+        "{\"agentID\":\"a1\",\"id\":86,\"request\":{\"progress\":{\"operationID\":\"00000000-0000-0000-0000-000000000012\",\"text\":\"Half done\"}},\"type\":\"orchestrator\"}\n"
       ],
       "parkForUpdate": [
         "{\"agentID\":\"a1\",\"id\":79,\"piSessionID\":\"session\",\"type\":\"parkForUpdate\"}\n"
@@ -849,6 +856,10 @@
       ],
       "ok": [
         "{\"id\":12,\"type\":\"ok\"}\n"
+      ],
+      "orchestrators": [
+        "{\"id\":83,\"result\":{\"assignments\":[],\"engineers\":[],\"entries\":[],\"initiatives\":[],\"leads\":[]},\"type\":\"orchestrators\"}\n",
+        "{\"id\":84,\"result\":{\"assignments\":[],\"engineers\":[{\"expertise\":\"Swift\",\"id\":\"eng\",\"name\":\"Rowan\"}],\"entries\":[],\"initiatives\":[],\"leads\":[]},\"type\":\"orchestrators\"}\n"
       ],
       "output": [
         "{\"data\":\"c2NyZWVuIGJ5dGVzIBtbMzFt\",\"sessionID\":\"session\",\"type\":\"output\"}\n"
@@ -1545,6 +1556,10 @@
       ],
       "openPane": [
         "{\"agentID\":\"agent\",\"axis\":\"vertical\",\"id\":14,\"relativeTo\":\"pane\",\"type\":\"openPane\"}\n"
+      ],
+      "orchestrators": [
+        "{\"id\":83,\"request\":{\"list\":{}},\"type\":\"orchestrators\"}\n",
+        "{\"id\":84,\"request\":{\"message\":{\"_0\":\"lead\",\"expectedRevision\":3,\"operationID\":\"00000000-0000-0000-0000-00000000000A\",\"text\":\"Ship it\"}},\"type\":\"orchestrators\"}\n"
       ],
       "paste": [
         "{\"id\":12,\"sessionID\":\"session\",\"submit\":false,\"text\":\"multi\\nline \\\"prompt\\\"\",\"type\":\"paste\"}\n"

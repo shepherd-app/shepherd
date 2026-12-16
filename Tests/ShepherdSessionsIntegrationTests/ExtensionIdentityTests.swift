@@ -214,6 +214,7 @@ struct ExtensionIdentityTests {
             .designGet(id: 22, agentID: victim, reference: "shepherd-design-ref://local/d1@1", what: "outline"),
             .designNote(id: 23, agentID: victim, reference: "shepherd-design-ref://local/d1@1", text: "note"),
             .browser(id: 25, agentID: victim, request: .reload(note: nil)),
+            .orchestrator(id: 150, agent: victim, request: .team),
             .designEditBoard(id: 26, agentID: victim, designID: design, path: "A.dc.html",
                              edits: [DesignBoardEdit(find: "a", replace: "b")], baseRevision: nil),
             .designEditBoards(id: 27, agentID: victim, designID: design, request: DesignBatchEditRequest(
@@ -230,7 +231,7 @@ struct ExtensionIdentityTests {
         }
         #expect((quiet + requests).allSatisfy { $0.speaksFor == victim })
         #expect(requests.allSatisfy { $0.replyID != nil } && quiet.allSatisfy { $0.replyID == nil })
-        #expect(Set(try (quiet + requests).map(kind)).count == 53)
+        #expect(Set(try (quiet + requests).map(kind)).count == 54)
 
         let client = try ExtensionClient(path: h.socketPath)
         for message in quiet + requests { try client.send(message) }

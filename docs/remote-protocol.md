@@ -437,6 +437,7 @@
   - `projects.parent.v1`: adds `organize`, which sets a registered space's parent space on the
     same host and its name (`editProject`), and answers the listing's first page. Add space and the
     space's Settings use it; with an older host the parent picker is disabled and says why.
+  - `orchestrators` (`orchestrators.v1`): `RemoteRequest.orchestrators(id:request:)` takes an `OrchestratorRequest` (list, read, history, and message, stop and resume that carry an operation ID and the scope revision the viewer saw) and is answered `RemoteReply.orchestrators(id:result:)` with an `OrchestratorResult`, or `.error`. Offered only while the host serves Orchestrators; `RemoteHostClient.orchestrators(_:)` refuses (`update_required`) before sending to a host without it. The bundled extension's tools reach the same owner through `ExtensionMessage.orchestrator` (`{type, id, agentID, request}`, `request` an `OrchestratorTool`), served only on the calling thread's own pi connection and answered `ExtensionReply.orchestrator` (`{type, id, text}`). A viewer directs a lead only through its inbox.
   - `logicalProjects` (`logicalProjects.v1`): NEW logical `Project` records on the owner,
     separate from `projects` below. `LogicalProjectsRequest`/`LogicalProjectsResult` serve list,
     get, idempotent create with atomic initial owner-local Space links, revision-checked edit,

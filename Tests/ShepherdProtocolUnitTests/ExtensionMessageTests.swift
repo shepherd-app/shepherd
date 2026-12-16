@@ -25,17 +25,19 @@ struct ExtensionMessageTests {
              .designEditBoards, .designSearch, .designCheckpoint, .designRender, .designExport, .designExtract,
              .designSystemRead, .designSystemWrite, .designProposeComments, .designGet, .designNote, .designPropose,
              .designCreate, .designSystemList, .designSystemCreate,
-             .projectPublish, .projectContext, .projectRuntime, .helloBrowser, .browser, .registerProject, .refreshProjects, .addChildProject, .editProject, .deleteProject,
+             .projectPublish, .projectContext, .orchestrator, .projectRuntime, .helloBrowser, .browser, .registerProject, .refreshProjects, .addChildProject, .editProject, .deleteProject,
              .fleetListHosts, .fleetDispatch, .fleetDispatchStatus, .fleetDispatchMessage, .fleetDispatchCancel, .fleetDispatchClose, .fleetDispatchRename, .fleetListDispatches:
             return Wire.caseName(message)
         }
     }
-    static let caseCount = 90
+    static let caseCount = 91
     static let design = DesignID(rawValue: "d1")
 
     static let samples: [ExtensionMessage] = [
         .projectRuntime(id: 75, agentID: agent, projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read),
         .projectPublish(id: 76, agentID: agent, request: .eligibility),
+        .orchestrator(id: 85, agent: agent, request: .team),
+        .orchestrator(id: 86, agent: agent, request: .progress(operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!, text: "Half done")),
         .projectContext(id: 81, agentID: agent, projectID: ProjectID(rawValue: "project"),
                         request: .readFile(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", offset: 16384, sha256: String(repeating: "a", count: 64))),
         .projectContext(id: 82, agentID: agent, projectID: ProjectID(rawValue: "project"), request: .pullRequest(spaceID: SpaceID(rawValue: "s1"), number: 12)),
@@ -472,11 +474,11 @@ struct ExtensionReplyTests {
              .agents, .fleetHosts, .fleetDispatch, .fleetDispatches, .message, .agentRequest, .agentResult, .agentRenamed, .suggestion, .designList, .design, .designBoard, .designWritten, .designEdited,
              .designComments, .designComment, .designSystems, .designSystem, .designSystemWritten, .designProposals,
              .designBatchEdited, .designSearchResult, .designCheckpoints, .designRendered, .designExported, .designExtracted,
-             .projectPublish, .projectContext, .projectRuntime, .designReference, .designNote, .browserResult, .projectResult:
+             .projectPublish, .projectContext, .orchestrator, .projectRuntime, .designReference, .designNote, .browserResult, .projectResult:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 49
+    static let caseCount = 50
     static let system = DesignSystemSummary(
         info: DesignSystemInfo(namespace: "acme-web", title: "acme-web", revision: 3, createdAt: 1_000, updatedAt: 2_000,
                                syncedAt: 2_000, ownerDesignID: DesignID(rawValue: "d1"), spaceID: SpaceID(rawValue: "s1"),
@@ -513,6 +515,7 @@ struct ExtensionReplyTests {
                                                                                           spaces: [Space(id: SpaceID(rawValue: "acme-web"), name: "acme-web", path: "/Users/dev/acme-web")]),
                                                                                     .init(reference: .remote(hostID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B3")!, bindingID: UUID(uuidString: "00000000-0000-0000-0000-0000000000B4")!), name: "older")]),
         .projectPublish(id: 76, result: .init(active: false)),
+        .orchestrator(id: 85, text: "Team: Rowan"),
         .projectContext(id: 81, result: .init(file: .init(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", ref: "origin/main", commit: "abc123",
                                                           totalBytes: 5, sha256: String(repeating: "b", count: 64), offset: 0, text: "notes", nextOffset: nil, redacted: false))),
         .projectContext(id: 82, result: .init(pullRequest: .init(spaceID: SpaceID(rawValue: "s1"), repo: "acme/web", number: 12, title: "Add refunds",

@@ -1411,6 +1411,7 @@ public final class SessionServer: @unchecked Sendable {
                 && (tunnelsServed || ($0 != RemoteProtocol.browserTunnelCapability && $0 != RemoteProtocol.browserDriveCapability))
                 && (!RemoteProtocol.fleetServiceCapabilities.contains($0) || fleet != nil)
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
+                && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
         }
     }
 
@@ -4420,6 +4421,17 @@ public final class SessionServer: @unchecked Sendable {
                                      message: String(describing: error)), to: client)
                 }
             }
+        case .orchestrators(let id, let request):
+            // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`); the owner answers on this queue, now or later.
+            orchestratorRequest(request) { result in
+                self.queue.async {
+                    guard self.clients[client.fd] === client else { return }
+                    switch result {
+                    case .success(let value): self.send(.orchestrators(id: id, result: value), to: client)
+                    case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
+                    }
+                }
+            }
         case .projects(let id, let request):
             guard client.clientCapabilities.contains(RemoteProtocol.projectsV2Capability) else {
                 send(.error(id: id, code: "update_required", message: "Update Shepherd on this client to edit this host's project configuration."), to: client)
@@ -6401,6 +6413,17 @@ public final class SessionServer: @unchecked Sendable {
         default: break
         }
         switch message {
+        case .orchestrator(let id, let agent, let request):
+            // The owner decides the caller's team and role from the live thread; the connection already speaks for `agent`.
+            orchestratorTool(request, agent: agent) { result in
+                self.queue.async {
+                    guard self.clients[client.fd] === client else { return }
+                    switch result {
+                    case .success(let text): self.reply(.orchestrator(id: id, text: text), to: client)
+                    case .failure(let error): self.reply(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
+                    }
+                }
+            }
         case .projectContext(let id, let agentID, let projectID, let request):
             Task {
                 let result: Result<ProjectContextResult, Error>
@@ -7911,7 +7934,7 @@ public final class SessionServer: @unchecked Sendable {
     private func replyID(_ message: ExtensionReply) -> Int {
         switch message {
         case .parentInput, .drainingForUpdate, .stopManagedBash: return 0
-        case .projectPublish(let id, _), .projectContext(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
+        case .projectPublish(let id, _), .projectContext(let id, _), .orchestrator(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
              .error(let id, _, _),
              .panes(let id, _),
              .paneOpened(let id, _),
