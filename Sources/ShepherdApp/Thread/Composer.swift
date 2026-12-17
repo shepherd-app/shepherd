@@ -449,12 +449,18 @@ struct Composer: View, Equatable {
             }
             // A Project's strip ("2 of 3 done · 1 needs you") sits over the card, as the board draws it.
             if let dock = projectSend?.dock { dock().shTransition(.list, edge: .bottom) }
+            // The goal is a chip centered over the card and anything stacked on it (GoalChip board).
+            if store.hasGoal {
+                ThreadGoalChip(store: store, active: active)
+                    .frame(maxWidth: .infinity)
+                    .shTransition(.list, edge: .bottom)
+            }
             // The subagents and "Up next" grow upward from the card, which never moves.
-            if store.hasGoal || showsTray || (queueStack.isVisible && !joinsQueue) {
+            if showsTray || (queueStack.isVisible && !joinsQueue) {
                 ComposerDock(store: store, trayState: trayState, actions: subagents,
-                             showsQueue: queueStack.isVisible && !joinsQueue, goalActive: active) {
+                             showsQueue: queueStack.isVisible && !joinsQueue) {
                     if queueStack.isVisible && !joinsQueue {
-                        QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: !showsTray && !store.hasGoal,
+                        QueueStackView(state: queueStack, store: store, running: running, animated: !catchingUp, framed: !showsTray,
                                        focusedRow: $focusedRow, focusComposer: { composing = true },
                                        readOnly: projectUpNext != nil, heldReason: projectUpNext?.paused)
                     }

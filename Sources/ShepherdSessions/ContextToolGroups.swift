@@ -33,7 +33,7 @@ enum ContextToolGroups {
     static func id(forTool name: String) -> String {
         if piTools.contains(name) { return "pi" }
         if name.hasPrefix("terminal_") || name.hasPrefix("app_") { return "terminal" }
-        if name.hasPrefix("agent_") || name == "goal_finish" { return "agent" }
+        if name.hasPrefix("agent_") || name == "goal_finish" || name == "goal_rest" { return "agent" }
         if name.hasPrefix("fleet_") { return "fleet" }
         if name.hasPrefix("automation_") || name.hasPrefix("loop_") || name == "notify" { return "automation" }
         if name == "review_diff" { return "review" }

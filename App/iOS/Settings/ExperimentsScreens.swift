@@ -170,7 +170,7 @@ private struct HostExperiments: View {
         SettingsCard {
             if host.serves(RemoteProtocol.goalExperimentCapability) {
                 ExperimentRow(title: "Goals", isOn: settings.goalsEnabled, label: "Goals on \(host.name)",
-                              text: "Keep a conversation working toward a condition you set with /goal. Turning this off pauses active goals without clearing them.") { post(.goalsEnabled($0)) }
+                              text: "/goal turns it on for a thread: your next message runs until it's done, needs you, or 24 hours pass, resting while it waits on CI or a review. Turning this off pauses active goals without clearing them.") { post(.goalsEnabled($0)) }
             }
             if host.serves(RemoteProtocol.orchestratorsExperimentCapability) {
                 OrchestratorsExperimentRow(host: host, hostSettings: hostSettings)

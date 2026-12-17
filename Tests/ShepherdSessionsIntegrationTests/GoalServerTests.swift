@@ -59,6 +59,33 @@ struct GoalServerTests {
         pi.stdin("prompt").compactMap { $0["message"] as? String }.filter { !$0.hasPrefix("/shepherd-goal ") }
     }
 
+    /// A client from before Ready can't decode it: the host leaves a Ready goal out of its snapshots, and
+    /// still sends every other goal, a resting one included (it reads as Working there).
+    @Test func anOlderRemoteClientNeverReceivesAReadyGoal() async throws {
+        let r = try RemoteHost()
+        defer { r.stop() }
+        let pi = try await launch(r.host)
+        let current = try await r.typed()
+        defer { current.disconnect() }
+        let older = try await r.typed(capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.nativeGoalReadyCapability })
+        defer { older.disconnect() }
+        func goals() async throws -> (current: NativeGoal?, older: NativeGoal?) {
+            (try await current.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue?.goal,
+             try await older.nativeThread(agentID: pi.agent.id, request: .snapshot()).snapshotValue?.goal)
+        }
+        let ready = try await publish(NativeGoal(id: GoalProjectionTests.id, text: "", state: .ready), to: pi).goal
+        try await eventually("the current client to read Ready") { try await goals().current == ready }
+        #expect(try await goals().older == nil)
+        var resting = goal(.working)
+        resting.restingUntil = (Date().timeIntervalSince1970 + 600) * 1000
+        resting.waitingFor = "CI on #482"
+        try await publish(resting, to: pi)
+        try await eventually("both clients to read the resting goal") {
+            let both = try await goals()
+            return both.current == resting && both.older == resting
+        }
+    }
+
     @Test func goalWidgetsUpdateLiveFleetStateAndNotifyOnlyWithSafeHumanMeta() async throws {
         let host = try ScratchServer.fresh()
         defer { host.stop() }

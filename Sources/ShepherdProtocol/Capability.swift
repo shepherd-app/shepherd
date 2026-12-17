@@ -103,6 +103,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let nativeContext = Capability("native.context.v1")
     public static let nativeFleetDigest = Capability("native.fleetDigest.v1")
     public static let nativeGoal = Capability("native.goal.v1")
+    public static let nativeGoalReady = Capability("native.goal.ready.v1")
     public static let nativeImages = Capability("native.images.v1")
     public static let nativeInterrupt = Capability("native.interrupt.v1")
     public static let nativeQueue = Capability("native.queue.v1")

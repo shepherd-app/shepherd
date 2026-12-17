@@ -806,7 +806,7 @@ final class RPCThreadState {
             && unboundSteers.isEmpty && steersInFlight == 0 && !settleAwaitingSteers
             && piSteering.isEmpty && piFollowUp.isEmpty && sendingDesignPayloads.isEmpty
             && subagents.allSatisfy { $0.isTerminal && $0.state != "paused" && !$0.needsAttention }
-            && (goal == nil || goal?.state == .paused || goal?.state == .met) && goalCommand == nil
+            && (goal == nil || goal?.state == .paused || goal?.state == .met || goal?.state == .ready) && goalCommand == nil
     }
 
     func refreshSkillsIfIdle() {
@@ -2600,7 +2600,7 @@ final class RPCThreadState {
                 description = String(decoding: Array(text.utf8.prefix(NativeCommand.maxDescriptionBytes)), as: UTF8.self)
             }
             result.append(NativeCommand(name: name, description: description, source: item["source"]?.stringValue,
-                                        arguments: argumentHint(item["argumentHint"]?.stringValue) ?? (name == "goal" ? "<condition>" : nil)))
+                                        arguments: argumentHint(item["argumentHint"]?.stringValue) ?? (name == "goal" ? "[task]" : nil)))
             if result.count == NativeCommand.maxCount { break }
         }
         return result

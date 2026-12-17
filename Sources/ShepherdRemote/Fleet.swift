@@ -102,12 +102,14 @@ extension NativeFleetDigest {
         subagentsDone = (snapshot.subagents ?? []).filter { $0.isTerminal && !$0.needsAttention }.count
         queued = snapshot.queue?.items.count ?? 0
         changes = snapshot.turnChanges?.last.map { FleetChanges(files: $0.fileCount, added: $0.added, removed: $0.removed) }
-        goal = snapshot.goal.map { "\($0.text) · \(Self.goalWord($0.state))" }
+        // Ready has no task yet: no goal line on the card.
+        goal = snapshot.goal.flatMap { $0.state == .ready ? nil : "\($0.text) · \(Self.goalWord($0.state))" }
         result = snapshot.running ? nil : snapshot.messages.last(where: { $0.role == "assistant" }).flatMap(Self.firstLine)
     }
 
     static func goalWord(_ state: NativeGoalState) -> String {
         switch state {
+        case .ready: "ready"
         case .working: "working"
         case .checking: "checking"
         case .met: "met"

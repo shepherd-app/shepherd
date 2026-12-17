@@ -60,7 +60,7 @@ public enum RemoteProtocol {
     public static let appRelayCapability = Capability.appRelay.rawValue
     /// And it reads a loop's change pushed as `automationsChanged(automationID:)` (`loopsCapability`),
     /// which a host sends a remote client only when it lists it.
-    public static let clientCapabilities = [nativeThreadStalledCapability, nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability, loopsCapability, projectSummariesCapability]
+    public static let clientCapabilities = [nativeThreadStalledCapability, nativeThreadRevisionsCapability, nativeFleetDigestCapability, filesCapability, pushNotificationsCapability, checkpointRecoveryCapability, projectResultCapability, browserTabsCapability, browserShowCapability, projectPublicationsCapability, projectWorkerCapability, projectPlacementCapability, logicalProjectRuntimeCapability, projectExecutionCapability, nativeQueueCapability, nativeStartupDialogsCapability, thinkingLevelsCapability, designSystemsCapability, designsCapability, browserTunnelCapability, browserDriveCapability, projectsV2Capability, designRelayCapability, appRelayCapability, appsV2Capability, fleetMoveViewCapability, terminalFlowCapability, loopsCapability, projectSummariesCapability, nativeGoalReadyCapability]
     public static let version = 1
     /// A host's final reply to a `hello` whose token it refused; it closes the connection after.
     public static let unauthorizedCode = "unauthorized"
@@ -279,6 +279,9 @@ public enum RemoteProtocol {
     /// (`NativeThreadBlock.imageID`). An older host sends only the "Image" chip, and a client draws that.
     public static let nativeImagesCapability = Capability.nativeImages.rawValue
     public static let nativeGoalCapability = Capability.nativeGoal.rawValue
+    /// Listed by a client (in `clientCapabilities`): it reads a goal in the `ready` state (Goal on, no task
+    /// yet). A host leaves a Ready goal out of an older client's snapshots, which cannot decode it.
+    public static let nativeGoalReadyCapability = Capability.nativeGoalReady.rawValue
     /// Live Settings ▸ Experiments ▸ Goals control on this host.
     public static let goalExperimentCapability = Capability.goalExperiment.rawValue
     public static let projectsExperimentCapability = Capability.projectsExperiment.rawValue

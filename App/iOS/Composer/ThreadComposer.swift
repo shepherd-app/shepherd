@@ -114,23 +114,19 @@ struct ThreadComposer: View {
             ForEach(store.widgets) { widget in
                 ComposerWidget(title: widget.title, text: widget.text)
             }
+            // The goal is a chip centered over everything stacked on the composer (GoalChip board), and
+            // stays while a question takes the field's place. A design's chat leaves it to the thread's own screen.
+            if conversation == nil, !designChat, store.hasGoal {
+                ThreadGoalChip(store: store, active: live, size: goalSize)
+                    .frame(maxWidth: .infinity)
+                    .shTransition(.list, edge: .bottom)
+            }
             // A Project conversation's waiting messages are its owner's, drawn in the transcript: no native queue here.
-            if conversation == nil, store.hasGoal || store.dialogs.isEmpty {
-                // A design's chat draws the pill alone (iPadDesign): the goal and the subagents are on the thread's own screen.
-                if !designChat, store.hasGoal || store.hasTray {
-                    SHDockStack(size: store.hasGoal && goalSize == .desktop ? .pointer : wide ? .pad : .phone, showsTray: true, showsQueue: !state.rows.isEmpty) {
-                        VStack(spacing: 0) {
-                            if store.hasGoal {
-                                ThreadGoalCard(store: store, active: live,
-                                               size: goalSize, framed: false)
-                            }
-                            if store.hasTray {
-                                SubagentTraySection(ref: project?.helpersThread ?? ref, store: store, state: state, size: wide ? .pad : .phone, enabled: live)
-                                    .overlay(alignment: .top) {
-                                        if store.hasGoal { SHHairline(color: Color.sh.lineStrong) }
-                                    }
-                            }
-                        }
+            if conversation == nil, store.dialogs.isEmpty {
+                // A design's chat draws the pill alone (iPadDesign): the subagents are on the thread's own screen.
+                if !designChat, store.hasTray {
+                    SHDockStack(size: wide ? .pad : .phone, showsTray: true, showsQueue: !state.rows.isEmpty) {
+                        SubagentTraySection(ref: project?.helpersThread ?? ref, store: store, state: state, size: wide ? .pad : .phone, enabled: live)
                     } queue: {
                         QueueSection(store: store, state: state, presentation: presentation, enabled: live, framed: false)
                     }

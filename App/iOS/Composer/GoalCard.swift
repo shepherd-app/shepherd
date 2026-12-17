@@ -3,17 +3,15 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 
-struct ThreadGoalCard: View {
+/// The goal's chip, centered above the composer (GoalChip board). On iPad it opens a popover with
+/// the goal and its controls; on iPhone the same panel as a sheet.
+struct ThreadGoalChip: View {
     let store: NativeThreadStore
     let active: Bool
     var size: SHGoalSize = .touch
-    var framed = true
-    @State private var editing = false
+    @State private var open = false
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
     @Environment(\.threadDetailActive) private var detailActive
-    @State private var text = ""
-    @State private var editedGoal: NativeGoal?
-    @FocusState private var focused: Bool
 
     private var enabled: Bool {
         active && store.ready && store.supportedActions.contains("goal") && !store.busy && store.loadError == nil
@@ -21,59 +19,21 @@ struct ThreadGoalCard: View {
 
     var body: some View {
         if let goal = store.goal {
-            SHGoalCard(state: goal.cardState, time: goal.timeLabel, meta: goal.metaLabel, text: goal.text,
-                       size: size, framed: framed, resumeEnabled: store.dialogs.isEmpty,
-                       confirmationRequired: goal.confirmationRequired == true, checkedBy: goal.checkedBy,
-                       confirmedByUser: goal.confirmedByUser == true, clockStart: goal.clockStart,
-                       pause: { act(.pause, goal: goal) }, resume: {
-                           act(goal.state == .needsYou && goal.confirmationRequired == true ? .confirm : .resume, goal: goal)
-                       }, edit: {
-                           text = goal.text
-                           editedGoal = goal
-                           editing = true
-                       }, clear: { act(.clear, goal: goal) })
-                .disabled(!enabled)
-                .onChange(of: store.goalID) { _, _ in editing = false }
-                .sheet(isPresented: $editing.whenActive(detailActive)) {
-                    NavigationStack {
-                        VStack(alignment: .leading, spacing: SH.Space.m) {
-                            TextField("Goal condition", text: $text, axis: .vertical)
-                                .font(.sh(.body))
-                                .foregroundStyle(Color.sh.textPrimary)
-                                .focused($focused)
-                                .accessibilityLabel("Goal condition")
-                            if let notice = store.notice {
-                                Text(notice).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                            }
-                            Spacer()
-                        }
-                        .padding(MobileLayout.gutter)
-                        .background(Color.sh.bgWindow)
-                        .navigationTitle("Edit goal")
-                        .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
-                            ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editing = false } }
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Save") {
-                                    guard let displayed = editedGoal else { return }
-                                    let action = NativeGoalAction.edit(text: text)
-                                    Task { if await store.goalAction(action, displayedGoal: displayed) { editing = false } }
-                                }
-                                .disabled(!canSave(store.goal))
-                            }
-                        }
-                        .onAppear { focused = true }
+            SHGoalChip(state: goal.cardState, time: goal.timeLabel, note: goal.chipNote, size: size,
+                       clockStart: goal.clockStart, wakesAt: goal.restingUntilDate) { open = true }
+                .popover(isPresented: $open.whenActive(detailActive), arrowEdge: .bottom) {
+                    if let goal = store.goal {
+                        SHGoalPanel(state: goal.cardState, status: goal.statusLine(), text: goal.text,
+                                    note: goal.panelNote, detail: goal.detailLabel(), size: size, enabled: enabled,
+                                    resumeEnabled: store.dialogs.isEmpty,
+                                    pause: { act(.pause, goal: goal) },
+                                    resume: { act(.resume, goal: goal) },
+                                    turnOff: { act(.clear, goal: goal); open = false })
+                            .presentationDetents([.medium, .large])
                     }
-                    .presentationDetents([.medium, .large])
                 }
+                .onChange(of: store.goalID) { _, id in if id == nil { open = false } }
         }
-    }
-
-    private func canSave(_ goal: NativeGoal?) -> Bool {
-        guard enabled, let goal, goal.state != .met, let displayed = editedGoal,
-              displayed.id == goal.id, displayed.revision == goal.revision, displayed.state == goal.state,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return text != displayed.text
     }
 
     private func act(_ action: NativeGoalAction, goal: NativeGoal) {
@@ -125,11 +85,18 @@ struct GoalRecordLine: View {
 extension NativeGoal {
     var cardState: SHGoalState {
         switch state {
-        case .working: .working
+        case .ready: .ready
+        case .working: isResting ? .resting : .working
         case .checking: .checking
         case .met: .met
         case .paused: .paused
         case .needsYou: .needsYou
         }
+    }
+
+    /// The panel's header line: "Working, 6m 40s", "Resting, wakes in 12m", "Needs you".
+    func statusLine(at date: Date = Date()) -> String {
+        if let wakes = restingUntilDate { return "Resting, " + SHGoalChip.wakesText(at: wakes, now: date) }
+        return cardState.spokenText(time: timeLabel(at: date))
     }
 }

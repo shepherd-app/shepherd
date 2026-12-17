@@ -21,13 +21,13 @@ struct CommandMenuTests {
         #expect(RPCThreadState.projectCommands(value).map(\.description) == ["Mine", nil])
     }
 
-    @Test func theGoalRowShowsItsConditionButNotTheInternalController() throws {
+    @Test func theGoalRowShowsItsOptionalTaskButNotTheInternalController() throws {
         let value: JSONValue = try JSONDecoder().decode(JSONValue.self, from: Data(#"""
         [{"name":"goal","description":"Work toward a condition","source":"extension"},
          {"name":"shepherd-goal","description":"Internal goal control","source":"extension"}]
         """#.utf8))
         #expect(RPCThreadState.projectCommands(value) == [NativeCommand(name: "goal", description: "Work toward a condition",
-                                                                      source: "extension", arguments: "<condition>")])
+                                                                      source: "extension", arguments: "[task]")])
     }
 
     /// pi's own `/mcp` (built-in MCP, which Shepherd's pi turns off: `PiHome.disabledBuiltIns`) is

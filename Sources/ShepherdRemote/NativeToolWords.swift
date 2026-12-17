@@ -131,6 +131,7 @@ public enum NativeToolWords {
         "suggest_instruction": w({ _ in "Suggesting an instruction" }, { _ in "Suggested an instruction" }, { _ in "Couldn’t suggest the instruction" }, { "Suggested \($0) instructions" }),
         "review_diff": w({ _ in "Readying a review" }, { _ in "Readied the review in Changes" }, { _ in "Couldn’t ready the review" }, times("Readied reviews")),
         "goal_finish": w({ _ in "Finishing the goal" }, { _ in "Finished the goal" }, { _ in "Couldn’t finish the goal" }, times("Finished goals")),
+        "goal_rest": w({ _ in "Resting" }, { _ in "Rested" }, { _ in "Couldn’t rest" }, times("Rested")),
         "propose_title": w({ _ in "Naming the thread" }, { s in "Named the thread" + (s.map { " “\($0)”" } ?? "") }, { _ in "Couldn’t name the thread" }, times("Named the thread")),
         "compact": w({ _ in "Compacting context" }, { _ in "Compacted context" }, { _ in "Compaction failed" }, times("Compacted context")),
         "codemode": w({ _ in "Running a script" }, { _ in "Ran a script" }, { _ in "Script failed" }, { "Ran \($0) scripts" }),

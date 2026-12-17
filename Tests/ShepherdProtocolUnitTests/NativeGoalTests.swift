@@ -25,6 +25,34 @@ struct NativeGoalTests {
         #expect(NativeGoal.readWidget(widget) == goal)
     }
 
+    @Test func readyAndRestingGoalsRoundTripAndOlderClientsNeverSeeReady() throws {
+        let ready = NativeGoal(id: Self.id, text: "", state: .ready)
+        #expect(ready.isValid, "only Ready may carry no task")
+        #expect(!NativeGoal(id: Self.id, text: "", state: .working).isValid)
+        #expect(try Wire.roundTrip(ready) == ready)
+        #expect(ready.forClient(readsReady: true) == ready)
+        #expect(ready.forClient(readsReady: false) == nil)
+        #expect(ready.detailLabel().isEmpty && ready.panelNote.isEmpty && !ready.isActive)
+
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        var resting = NativeGoal(id: Self.id, text: "CI is green", state: .working, elapsedSeconds: 3960, tokensUsed: 412_000,
+                                 deadline: (now.timeIntervalSince1970 + 22 * 3600 + 31 * 60) * 1000,
+                                 restingUntil: (now.timeIntervalSince1970 + 600) * 1000, waitingFor: "CI on #482\nand more")
+        #expect(resting.isValid && resting.isResting && resting.isActive)
+        #expect(resting.forClient(readsReady: false) == resting, "an older client reads a resting goal as Working")
+        #expect(resting.restingUntilDate == now.addingTimeInterval(600))
+        #expect(resting.panelNote == "Waiting for CI on #482")
+        #expect(resting.metaLabel == "waiting for CI on #482")
+        #expect(resting.detailLabel(at: now) == "1h 6m worked · 412k tokens · 22h 31m left")
+        #expect(try Wire.roundTrip(resting) == resting)
+        // A goal from a host before the fields decodes without them.
+        let json = #"{"id":"00000000-0000-0000-0000-000000000001","revision":1,"text":"Tests pass","state":"working","elapsedSeconds":0,"tokensUsed":0}"#
+        let older = try JSONDecoder().decode(NativeGoal.self, from: Data(json.utf8))
+        #expect(older.deadline == nil && !older.isResting && older.detailLabel(at: now) == "0m 0s worked · 0 tokens")
+        resting.state = .needsYou; resting.reason = "24h limit reached"
+        #expect(resting.chipNote == "24h limit reached" && !resting.isResting)
+    }
+
     @Test func malformedOrUnboundedWidgetsCannotBecomeGoalState() throws {
         #expect(NativeGoal.readWidget("SHEPHERD_GOAL:null") == nil)
         #expect(NativeGoal.readWidget("SHEPHERD_GOAL:{\"state\":\"met\"}") == nil)
@@ -82,8 +110,10 @@ struct NativeGoalTests {
         }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: root.appendingPathComponent("Tests/Extensions/goal-runtime-fixtures.json")))
-        #expect(fixture.goals.count == NativeGoalState.allCases.count)
-        #expect(Set(fixture.goals.map(\.state)) == Set(NativeGoalState.allCases))
+        // Ready has no task, time or metadata to supply (`readyAndRestingGoals…`).
+        let described = NativeGoalState.allCases.filter { $0 != .ready }
+        #expect(fixture.goals.count == described.count)
+        #expect(Set(fixture.goals.map(\.state)) == Set(described))
         let expected: [String: String] = [
             "working": "71k tokens", "checking": "checking go test, go vet", "met": "104k tokens · 41 tests passed",
             "paused": "by you · 71k tokens", "needsYou": "the same test failed 3 times in a row",
