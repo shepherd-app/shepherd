@@ -8,6 +8,33 @@ import ShepherdTestSupport
 
 @Suite("Orchestrator lifecycle", .integrationTimeLimit)
 struct OrchestratorLifecycleTests {
+    @Test(.enabled(if: EngineSmoke.engine != nil, "requires staged engine"))
+    func bundledEngineLoadsOnlyTheIntendedRolesAndCompletesReview() async throws {
+        let pi = try await RealPi.launch(engine: #require(EngineSmoke.engine)); defer { pi.stop() }
+        let remote = try RemoteHost(orchestrators: true, modelCatalog: {
+            .init(models: ["fixture/fixture"], defaultModel: "fixture/fixture")
+        }, pi: pi.host.server.pi)
+        defer { remote.stop() }
+        remote.host.useRealPeerCheck()
+        let viewer = try await remote.typed(); defer { viewer.disconnect() }
+        let space = Space(name: "Atlas", path: pi.project.path)
+        try await remote.server.addSpace(space)
+        let lead = OrchestratorID()
+        _ = try await viewer.orchestrators(.message(lead, operationID: UUID(), expectedRevision: 0,
+                                                  text: "delegate replay \(space.id.rawValue)"))
+        try await eventually("real tool call, engineer evidence and verified review", timeout: .seconds(30)) {
+            let state = try await viewer.orchestrators(.read(lead))
+            if let last = state.entries.last, last.kind == .failure || (last.kind == .lead && !last.text.contains("Recorded")) {
+                throw OrchestrationError(last.text)
+            }
+            return state.assignments.first?.phase == .verified && state.entries.filter { $0.kind == .lead }.count == 2
+        }
+        let state = try await viewer.orchestrators(.read(lead))
+        let job = try #require(state.assignments.first)
+        let page = try await viewer.orchestrators(.history(lead, assignmentID: job.id, before: nil))
+        #expect(page.entries.filter { $0.kind == .evidence }.map(\.text) == ["Observed one alert.", "Verified one alert."])
+    }
+
     @Test func viewerToLeadToEngineerToVerifiedResult() async throws {
         try StubPi.installAsEngine()
         let remote = try RemoteHost(orchestrators: true); defer { remote.stop() }
