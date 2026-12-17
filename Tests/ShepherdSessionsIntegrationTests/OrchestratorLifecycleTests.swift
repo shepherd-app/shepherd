@@ -99,6 +99,35 @@ struct OrchestratorLifecycleTests {
         #expect(sessionIDs == second.assignments.map { $0.id.rawValue })
     }
 
+    @Test func stoppingTheHostDoesNotReturnBeforeThePrivateJobExits() async throws {
+        try StubPi.installAsEngine()
+        let remote = try RemoteHost(orchestrators: true)
+        var stopped = false
+        defer { if !stopped { remote.stop() } }
+        let viewer = try await remote.typed()
+        defer { viewer.disconnect() }
+        let id = OrchestratorID()
+        _ = try await viewer.orchestrators(.message(id, operationID: UUID(), expectedRevision: 0,
+                                                     text: "flaky-hold fleet-close-background fleet-detached"))
+        let directory = remote.host.dir
+        try await eventually("the private lead to launch its job") {
+            StubPi.launches().contains { $0.env["SHEPHERD_SOCKET"] == remote.host.socketPath
+                && $0.env["SHEPHERD_ORCHESTRATOR_ROLE"] == "lead" }
+        }
+        let launch = try #require(StubPi.launches().last { $0.env["SHEPHERD_SOCKET"] == remote.host.socketPath
+            && $0.env["SHEPHERD_ORCHESTRATOR_ROLE"] == "lead" })
+        let folder = URL(fileURLWithPath: launch.cwd).resolvingSymlinksInPath()
+        try #require(folder.path.hasPrefix(directory.resolvingSymlinksInPath().path + "/"))
+        let file = folder.appendingPathComponent("fleet-child-pid")
+        func readJob() -> pid_t? { (try? String(contentsOf: file, encoding: .utf8)).flatMap(Int32.init) }
+        try await eventually("the detached job's PID") { readJob() != nil }
+        let child = try #require(readJob())
+        #expect(kill(child, 0) == 0)
+        remote.stop()
+        stopped = true
+        #expect(kill(child, 0) == -1 && errno == ESRCH)
+    }
+
     @Test func stopSurvivesRestartAndCannotBeUndoneByRetry() async throws {
         try StubPi.installAsEngine()
         let remote = try RemoteHost(orchestrators: true)

@@ -127,6 +127,7 @@ final class OrchestratorRunner: @unchecked Sendable {
         }
     }
 
+    let sweeps = DispatchGroup()
     private let queue: DispatchQueue
     private let setup: PiSetup
     private let socket: String
@@ -323,8 +324,12 @@ final class OrchestratorRunner: @unchecked Sendable {
         // A child can leave pi's process group. Keep the writer reservation until an
         // off-queue sweep of this activation's marker has also confirmed its exit.
         let sweep = ThreadProcessSweep(markers: [run.marker])
+        sweeps.enter()
         Task.detached { [self] in
             let report = await sweep.run()
+            if !report.complete { ShepherdLog.warning("Orchestrator: \(report.summary)") }
+            sweeps.leave()
+            // Shutdown waits for the sweep, never for this queue or delivery callback.
             queue.async { [self] in
                 runs[run.agent] = nil
                 guard report.complete else {

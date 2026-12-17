@@ -2495,10 +2495,16 @@ public final class SessionServer: @unchecked Sendable {
         Task { await projects.stopMCP() }
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
-        let owned = queue.sync { () -> Bool in
+        let (owned, sweeps) = queue.sync {
             let owned = isStarted && store.recoveryError == nil && !store.didRecover
+            let sweeps = orchestratorRuntime?.runner.sweeps
             stopOnQueue()
-            return owned
+            return (owned, sweeps)
+        }
+        // SessionHost exits immediately after stop returns. Wait here, off the server
+        // queue, for all private child sweeps in parallel before releasing ownership.
+        if sweeps?.wait(timeout: .now() + .seconds(5)) == .timedOut {
+            ShepherdLog.warning("Host stopped without confirming every Orchestrator subprocess exited.")
         }
         // Keep ownership until cleanup is over; a rejected instance cleans up nothing.
         if owned { designs.removeLeftovers() }
