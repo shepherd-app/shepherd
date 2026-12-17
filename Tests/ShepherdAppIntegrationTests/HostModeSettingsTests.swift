@@ -37,6 +37,44 @@ struct HostModeSettingsTests {
         return (socket, token, phone)
     }
 
+    @Test func retiredHostKeepsItsOwnOptInAcrossRestarts() async throws {
+        let defaults = ScratchDefaults()
+        defaults.set(true, forKey: AppSettings.Key.projectsEnabled)
+        let root = try makeScratchDirectory("host-switch")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (launch, enabled) in [false, true, false].enumerated() {
+            let server = SessionServer(socketPath: root.appendingPathComponent("s.sock").path,
+                                       stateURL: root.appendingPathComponent("state.json"),
+                                       modelCatalog: { ScratchServer.standInModels },
+                                       triggerSource: ScratchServer.noGitHub, forgeRunner: ScratchServer.noForge)
+            try server.start()
+            defer { server.stop() }
+            try await server.useLoopbackNetworkingForTests()
+            // Each host process opens its own instance over the same domain. Sharing
+            // the object would also share process-local change notifications.
+            let settings = AppSettings(store: try #require(UserDefaults(suiteName: defaults.name)))
+            settings.followOtherProcesses(notice: Self.notice())
+            HostSettingsMapping.serve(on: server, settings: settings)
+            ShepherdHost.serveSettings(settings, on: server)
+            let socket = root.appendingPathComponent("h.sock").path
+            try server.startLocalListener(path: socket, tokenURL: root.appendingPathComponent("token"))
+            let client = RemoteHostClient(localSocket: socket)
+            defer { client.disconnect() }
+            _ = try await client.connect(host: "", port: 0, token: "", clientName: "Mac")
+            let before = try await client.hostSettings()
+            #expect(client.supports(.orchestratorsExperiment) && !client.supports(.projectsExperiment))
+            #expect(client.supports(.orchestrators) == enabled)
+            #expect(before.orchestratorsEnabled == enabled && !before.projectsEnabled)
+            #expect(defaults.bool(forKey: AppSettings.Key.projectsEnabled))
+            if launch < 2 {
+                let reply = try await client.hostSettings(.change(.orchestratorsEnabled(!enabled)))
+                #expect(reply.orchestratorsEnabled == !enabled)
+                #expect(settings.hostExperiments.orchestrators == !enabled)
+                #expect(client.supports(.orchestrators) == !enabled)
+            }
+        }
+    }
+
     /// Another process (`defaults`, `notifyutil`) writes the shared preferences: the host takes them.
     @Test func anotherProcessesWriteReachesTheHostsSettings() async throws {
         let host = try ScratchServer()

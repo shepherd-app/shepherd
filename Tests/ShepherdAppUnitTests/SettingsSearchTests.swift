@@ -49,6 +49,22 @@ struct SettingsSearchTests {
         #expect(section.matches(for: query) == rows)
     }
 
+    /// Experiments lists the one row this Mac's host has where Projects was: Orchestrators (by name or what it does) on a host with
+    /// the switch, Projects on an older host, neither before the host has answered.
+    @Test func experimentsSearchFollowsTheHostsRowInProjectsPlace() {
+        let experiments = SettingsSection.experiments
+        #expect(experiments.matches(for: "engineers", experiment: .orchestrators) == ["Orchestrators"])
+        #expect(experiments.matches(for: "Orchestrators", experiment: .orchestrators) == ["Orchestrators"])
+        #expect(experiments.matches(for: "engineers", experiment: .projects).isEmpty)
+        #expect(experiments.matches(for: "projects", experiment: .orchestrators).isEmpty)
+        #expect(experiments.matches(for: "new project", experiment: .projects) == ["Projects"])
+        #expect(experiments.matches(for: "new project", experiment: .none).isEmpty)
+        #expect(!experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Projects"))
+        #expect(experiments.matches(for: "Experiments", experiment: .orchestrators).contains("Orchestrators"))
+        #expect(!experiments.matches(for: "Experiments", experiment: .none).contains("Projects"))
+        #expect(SettingsSection.hits(for: "engineers", experiment: .orchestrators).map(\.item) == ["Orchestrators"])
+    }
+
     /// Every row is found by its own title, in any case, so a new row can't be added unsearchable.
     @Test(arguments: SettingsSection.allCases)
     func everyRowIsFoundByItsOwnTitle(section: SettingsSection) {

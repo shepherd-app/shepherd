@@ -158,6 +158,16 @@ struct OrchestratorOwnerTests {
         #expect(f.workers.count == 1)
     }
 
+    @Test func disableRequiresStoppingEvenWhenOnlyWaitingForAModel() throws {
+        let f = try Fixture()
+        #expect(try f.assign("Rowan", model: "stub/unavailable").phase == .waiting)
+        f.owner.finish(f.lead, result: .success("Waiting on Rowan"))
+        #expect(f.workers.isEmpty)
+        #expect(throws: OrchestrationError.self) { try f.owner.requireIdle() }
+        _ = try f.send("Stop")
+        try f.owner.requireIdle()
+    }
+
     @Test func modelHoldCannotBeReplacedByALeadCorrection() throws {
         let f = try Fixture()
         let job = try f.assign("Rowan", model: "stub/unavailable")

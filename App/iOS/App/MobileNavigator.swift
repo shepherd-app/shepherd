@@ -276,6 +276,13 @@ final class MobileNavigator {
         }
     }
 
+    /// Leaves an Orchestrator's conversation for the overview (its host stopped serving it).
+    func closeOrchestrator() {
+        guard padOrchestratorHost != nil else { return }
+        padOrchestratorHost = nil
+        padColumns = .all
+    }
+
     /// Shows `route` from outside the screen on show (a notification, a window's first route):
     /// a thread lands in Home whatever tab was chosen, rather than on top of another tab's stack.
     func reveal(_ route: MobileRoute) {

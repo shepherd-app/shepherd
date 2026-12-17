@@ -171,7 +171,11 @@ final class MobileProjects {
             owners = hosts.hosts.map { .init(id: $0.id, name: $0.name, connected: $0.connectedClient != nil,
                                             supported: $0.supports(RemoteProtocol.logicalProjectsCapability), spaces: $0.state.spaces) }
             var pages: [LogicalProjectRef: ProjectPagePresentation] = [:]
-            rows = hosts.hosts.flatMap { host in
+            // A cached workspace can predate retirement. Until hello confirms legacy
+            // support, it must not repopulate the sidebar or search on a cold start.
+            rows = hosts.hosts.filter {
+                $0.supports(RemoteProtocol.logicalProjectsCapability) && !$0.supports(RemoteProtocol.orchestratorsExperimentCapability)
+            }.flatMap { host in
                 model.list(.host(host.id)).map { project in
                     let ref = LogicalProjectRef(home: .host(host.id), id: project.id)
                     let page = ProjectPagePresentation(project)

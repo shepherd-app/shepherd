@@ -37,6 +37,8 @@ final class FixtureHost: @unchecked Sendable {
     /// From now on a hello goes unanswered, so the app stays connecting (a reconnect under way).
     func holdHello() { lock.withLock { holdsHello = true } }
     private var holdsHello = false
+    private var announced: [String]?
+    private var offered: [String] { lock.withLock { announced } ?? data.capabilities ?? data.defaultCapabilities }
 
     /// The changes `FixtureHostData.accepts` took, exactly as sent, in order.
     var accepted: [RemoteRequest] { lock.withLock { taken } }
@@ -79,6 +81,14 @@ final class FixtureHost: @unchecked Sendable {
     /// Pushes a new state to every connected client, as a host does after it changes.
     func push(_ state: ShepherdState) {
         guard let encoded = try? NDJSON.encode(RemoteReply.stateChanged(state: state)) else { return }
+        for fd in lock.withLock({ connections }) { _ = write(fd, encoded) }
+    }
+
+    /// Tells every connected client the host offers `capabilities` now, as a host does when an experiment switches
+    /// (`capabilitiesChanged`) without anyone reconnecting.
+    func push(capabilities: [String]) {
+        lock.withLock { announced = capabilities }
+        guard let encoded = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: capabilities)) else { return }
         for fd in lock.withLock({ connections }) { _ = write(fd, encoded) }
     }
 
@@ -166,7 +176,7 @@ final class FixtureHost: @unchecked Sendable {
                 // A host refuses a token that is no device's with this, the old shared token's too.
                 return [.error(id: id, code: RemoteProtocol.sharedTokenRetiredCode, message: RemoteProtocol.sharedTokenRetiredMessage)]
             }
-            let capabilities = (data.capabilities ?? data.defaultCapabilities).filter { $0 != RemoteProtocol.projectMessageImagesCapability && $0 != RemoteProtocol.logicalProjectsCapability && $0 != RemoteProtocol.projectWorkerCapability && $0 != RemoteProtocol.logicalProjectFilesCapability && $0 != RemoteProtocol.projectExecutionCapability && $0 != RemoteProtocol.projectWorktreesCapability }
+            let capabilities = offered.filter { $0 != RemoteProtocol.projectMessageImagesCapability && $0 != RemoteProtocol.logicalProjectsCapability && $0 != RemoteProtocol.projectWorkerCapability && $0 != RemoteProtocol.logicalProjectFilesCapability && $0 != RemoteProtocol.projectExecutionCapability && $0 != RemoteProtocol.projectWorktreesCapability }
             return [.helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities, hostID: data.fleetID)]
         case .stateFetch(let id):
             note("stateFetch")
@@ -287,7 +297,7 @@ final class FixtureHost: @unchecked Sendable {
         case .orchestrators(let id, let operation):
             switch operation {
             case .read, .list, .history:
-                if data.capabilities?.contains(RemoteProtocol.orchestratorsCapability) == true { return nil }
+                if offered.contains(RemoteProtocol.orchestratorsCapability) { return nil }
             case .message, .stop, .resume: mutation("orchestrators")
             }
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve Orchestrators.")]

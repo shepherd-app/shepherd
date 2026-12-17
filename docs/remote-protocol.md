@@ -169,7 +169,12 @@
     Settings > Experiments switches each host live; off pauses/cancels goal work and hides its
     controls without restarting agents, clearing saved goals or aborting in-flight tools.
     On leaves preserved goals Paused until explicit Resume. Missing/null settings default off.
-  - `experiments.projects.v1` supports `HostSettings.projectsEnabled` and `.projectsEnabled(Bool)`,
+  - `experiments.orchestrators.v1` offers the host's Settings > Experiments switch even when off.
+    `HostSettings.orchestratorsEnabled` defaults to false, independently of the previous Projects
+    preference. `.orchestratorsEnabled(Bool)` adds or removes `orchestrators.v1` live via
+    `capabilitiesChanged`. The host refuses to turn it off while work is active or queued; Stop
+    first. Off keeps conversations. Neither setting brings back retired logical Projects.
+  - Older hosts: `experiments.projects.v1` supports `HostSettings.projectsEnabled` and `.projectsEnabled(Bool)`,
     default false for missing/null older payloads. The shared Mac/iOS settings client sends changes
     only to capable hosts. Capabilities describe protocol support, not current opt-in: disabled
     hosts refuse new Project requests with “Enable Projects in Settings > Experiments.” Each owner
@@ -438,7 +443,7 @@
     same host and its name (`editProject`), and answers the listing's first page. Add space and the
     space's Settings use it; with an older host the parent picker is disabled and says why.
   - `orchestrators` (`orchestrators.v1`): `RemoteRequest.orchestrators(id:request:)` takes an `OrchestratorRequest` (list, read, history, and message, stop and resume that carry an operation ID and the scope revision the viewer saw) and is answered `RemoteReply.orchestrators(id:result:)` with an `OrchestratorResult`, or `.error`. Offered only while the host serves Orchestrators; `RemoteHostClient.orchestrators(_:)` refuses (`update_required`) before sending to a host without it. The bundled extension's tools reach the same owner through `ExtensionMessage.orchestrator` (`{type, id, agentID, request}`, `request` an `OrchestratorTool`), served only on the calling thread's own pi connection and answered `ExtensionReply.orchestrator` (`{type, id, text}`). A viewer directs a lead only through its inbox.
-  - `logicalProjects` (`logicalProjects.v1`): NEW logical `Project` records on the owner,
+  - `logicalProjects` (`logicalProjects.v1`, older hosts only): logical `Project` records on the owner,
     separate from `projects` below. `LogicalProjectsRequest`/`LogicalProjectsResult` serve list,
     get, idempotent create with atomic initial owner-local Space links, revision-checked edit,
     settings, pause/resume, memory add/forget, link/unlink and delete. Both Mac and iOS use

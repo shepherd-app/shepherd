@@ -112,7 +112,7 @@ struct HostSettingsMappingTests {
             case .goalCrossProviderEvaluation, .commitRemainingWork, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod,
                  .updatePiDaily, .updateExtensionsDaily, .loopsEnabled: true
             case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .visionModel, .namingModel, .compactAtPercent,
-                 .queueDelivery, .goalsEnabled, .projectsEnabled, .worktreeBase, .fetchBeforeCreating, .generatePRDescriptions, .closeOnMerge,
+                 .queueDelivery, .goalsEnabled, .projectsEnabled, .orchestratorsEnabled, .worktreeBase, .fetchBeforeCreating, .generatePRDescriptions, .closeOnMerge,
                  .bundledExtension, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap, .fleetUncommitted, .fleetSnapshotExcludes,
                  .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf, .designToolEnabled, .threadsStartThreads, .subThreadPlace,
                  .computerUseEnabled, .threadGroupsEnabled, .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu,
@@ -123,7 +123,7 @@ struct HostSettingsMappingTests {
         let samples: [HostSettingChange] = [
             .defaultModel("acme/model-a"), .defaultThinking(.high), .defaultServiceTier(.fast), .textGenerationModel("acme/text"),
             .visionModel("acme/vision"), .namingModel("acme/naming"), .compactAtPercent(80), .queueDelivery(.oneAtATime),
-            .goalCrossProviderEvaluation(true), .goalsEnabled(true), .projectsEnabled(true), .worktreeBase(.head),
+            .goalCrossProviderEvaluation(true), .goalsEnabled(true), .projectsEnabled(true), .orchestratorsEnabled(true), .worktreeBase(.head),
             .fetchBeforeCreating(false), .commitRemainingWork(false), .generatePRDescriptions(false), .deleteLocalBranch(false),
             .mergePRAutomatically(true), .mergeMethod(.merge), .closeOnMerge(true), .bundledExtension(id: "review", on: false),
             .updatePiDaily(true), .updateExtensionsDaily(true), .fleetWeight(hostID: host, weight: .prefer), .fleetThreadsCanSend(true),

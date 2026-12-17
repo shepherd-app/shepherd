@@ -3,8 +3,19 @@ import ShepherdCore
 import ShepherdProtocol
 
 extension SessionServer {
+    static let stopOrchestratorsFirst = "Stop active Orchestrator work before turning this off."
+
+    /// Called once, before accepting settings requests. Subsequent changes must go
+    /// through the same authenticated admission check on every client.
+    public func configureOrchestrators(enabled: Bool) {
+        queue.async {
+            guard let runtime = self.orchestratorRuntime, runtime.enabled == nil else { return }
+            runtime.enabled = enabled
+        }
+    }
+
     func orchestratorRequest(_ request: OrchestratorRequest, completion: @escaping @Sendable (Result<OrchestratorResult, Error>) -> Void) {
-        guard let runtime = orchestratorRuntime else {
+        guard let runtime = orchestratorRuntime, runtime.enabled == true, !runtime.changingExperiment else {
             completion(.failure(OrchestrationError("Orchestrators are unavailable on this host."))); return
         }
         switch request {
@@ -31,6 +42,8 @@ final class OrchestratorRuntime: @unchecked Sendable {
     private let queue: DispatchQueue
     private let directory: URL
     let runner: OrchestratorRunner
+    var enabled: Bool?
+    var changingExperiment = false
     private(set) var agents = Set<AgentID>()
     private var pending = 0
     private var refreshing = false

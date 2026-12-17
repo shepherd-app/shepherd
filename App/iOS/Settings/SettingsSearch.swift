@@ -37,7 +37,7 @@ enum SettingsSearch {
         .fleet: ["Macs", "Add a Mac", "Phones and tablets", "Add a device",
                  "Threads can send work to other Macs", "Room"],
         .advanced: ["Share diagnostics"],
-        .experiments: ["Suggested instructions", "Goals", "Projects", "Design tool",
+        .experiments: ["Suggested instructions", "Goals", "Orchestrators", "Design tool",
                        "Computer use", "Automations", "Waiting for you", "Learn from",
                        "Open Instructions"],
     ]

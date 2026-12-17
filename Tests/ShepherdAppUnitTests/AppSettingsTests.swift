@@ -341,13 +341,15 @@ struct AppSettingsTests {
         let store = Fixture.defaults()
         let settings = AppSettings(store: store)
         settings.remoteListenerEnabled = true
+        settings.orchestratorsEnabled = true
 
         settings.resetToDefaults()
 
+        #expect(settings.orchestratorsEnabled && AppSettings(store: store).orchestratorsEnabled)
         #expect(settings.remoteListenerEnabled)
         #expect(AppSettings(store: store).remoteListenerEnabled)
         #expect(Set(AppSettings.Key.all).subtracting(AppSettings.Key.resettable)
-                == [AppSettings.Key.remoteListenerEnabled, AppSettings.Key.remoteListenerPort])
+                == [AppSettings.Key.remoteListenerEnabled, AppSettings.Key.remoteListenerPort, AppSettings.Key.orchestratorsEnabled])
     }
 
 

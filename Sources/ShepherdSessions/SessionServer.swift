@@ -1091,7 +1091,7 @@ public final class SessionServer: @unchecked Sendable {
     private var ownershipFD: Int32 = -1
     private var isStarted = false
     var orchestratorRuntime: OrchestratorRuntime?
-    var orchestratorsAvailable: Bool { isStarted && orchestratorRuntime != nil }
+    var orchestratorsAvailable: Bool { isStarted && orchestratorRuntime?.enabled == true }
     // start/stop also visit independent stores off the server queue.
     private let lifecycleLock = NSLock()
     private var acceptSource: DispatchSourceRead?
@@ -1418,6 +1418,7 @@ public final class SessionServer: @unchecked Sendable {
                 && (tunnelsServed || ($0 != RemoteProtocol.browserTunnelCapability && $0 != RemoteProtocol.browserDriveCapability))
                 && (!RemoteProtocol.fleetServiceCapabilities.contains($0) || fleet != nil)
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
+                && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorRuntime?.enabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
@@ -1493,18 +1494,48 @@ public final class SessionServer: @unchecked Sendable {
                 send(.error(id: id, code: "unavailable", message: "This host has no settings to share."))
                 return
             }
-            hopToMain { [weak self] in
-                handler(request) { result in
-                    guard let self else { return }
-                    self.queue.async {
-                        defer { withExtendedLifetime(self) {} }
-                        switch result {
-                        case .success(let settings): send(.hostSettings(id: id, settings: settings))
-                        case .failure(let error): send(.error(id: id, code: "settings_failed", message: error.message))
+            func apply(_ transition: OrchestratorRuntime? = nil) {
+                hopToMain { [weak self] in
+                    handler(request) { result in
+                        guard let self else { return }
+                        self.queue.async {
+                            if let transition {
+                                guard self.orchestratorRuntime === transition else { return }
+                                transition.changingExperiment = false
+                                if case .success(let settings) = result, transition.enabled != settings.orchestratorsEnabled {
+                                    transition.enabled = settings.orchestratorsEnabled
+                                    self.announceExperimentCapabilities()
+                                }
+                            }
+                            switch result {
+                            case .success(var settings):
+                                if self.retiresLogicalProjects { settings.projectsEnabled = false }
+                                settings.orchestratorsEnabled = self.orchestratorsAvailable
+                                send(.hostSettings(id: id, settings: settings))
+                            case .failure(let error): send(.error(id: id, code: "settings_failed", message: error.message))
+                            }
                         }
                     }
                 }
             }
+            guard case .change(.orchestratorsEnabled(let enabled)) = request else { apply(); return }
+            guard let runtime = orchestratorRuntime, !runtime.changingExperiment, !drainingForUpdate else {
+                send(.error(id: id, code: "settings_failed", message: "The host is busy. Try again.")); return
+            }
+            // Fence new submissions before checking the owner's queue. An already
+            // accepted message may still be waiting for a model, with no PID yet.
+            runtime.changingExperiment = true
+            if !enabled && runtime.enabled == true {
+                runtime.perform({ try $0.requireIdle() }) { result in
+                    guard self.orchestratorRuntime === runtime else { return }
+                    switch result {
+                    case .success: apply(runtime)
+                    case .failure(let error):
+                        runtime.changingExperiment = false
+                        send(.error(id: id, code: "settings_failed", message: String(describing: error)))
+                    }
+                }
+            } else { apply(runtime) }
         case .hostInventory(let id, let request):
             // Read-only, and only the GUI knows: hops as hostSettings does.
             guard let handler = onRemoteHostInventory else {
@@ -2369,10 +2400,14 @@ public final class SessionServer: @unchecked Sendable {
         queue.async {
             guard self.threadGroupsEnabled != enabled else { return }
             self.threadGroupsEnabled = enabled
-            for client in self.clients.values where client.isRemote && client.authenticated && client.knowsDesigns {
-                guard let payload = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: self.offeredCapabilities(to: client))) else { continue }
-                self.enqueuePayload(payload, to: client)
-            }
+            self.announceExperimentCapabilities()
+        }
+    }
+
+    private func announceExperimentCapabilities() {
+        for client in clients.values where client.isRemote && client.authenticated && client.knowsDesigns {
+            guard let payload = try? NDJSON.encode(RemoteReply.capabilitiesChanged(capabilities: offeredCapabilities(to: client))) else { continue }
+            enqueuePayload(payload, to: client)
         }
     }
 

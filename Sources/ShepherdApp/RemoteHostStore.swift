@@ -103,6 +103,9 @@ final class RemoteHostStore {
         /// When the connection last dropped, this launch (the Hosts page's Last seen); nil while
         /// connected, or when it never connected. Never persisted.
         fileprivate(set) var lastSeen: Date?
+        /// Counts the capability lists the host pushed while connected, so a view that reads `capabilities` redraws when
+        /// the host turns something on or off (an experiment switched from another device).
+        fileprivate(set) var capabilityRevision = 0
         var state = ShepherdState() {
             didSet {
                 guard projects else { return }
@@ -775,6 +778,7 @@ final class RemoteHostStore {
         client.onCapabilitiesChanged = { [weak self, weak connection, weak client] capabilities in
             guard let connection, let client, connection.client === client, connection.phase == .connected else { return }
             connection.designs.connect(client, available: capabilities.contains(RemoteProtocol.designsCapability))
+            connection.capabilityRevision += 1
             self?.onProjectionChanged?()
         }
         client.onDisconnected = { [weak self, weak connection] reason in

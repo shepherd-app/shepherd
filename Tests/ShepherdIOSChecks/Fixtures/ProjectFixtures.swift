@@ -13,7 +13,7 @@ enum ProjectFixtures {
         let backend = ProjectFixtureBackend()
         let host = backend.host
         var unsupported = FixtureHostData(id: FixtureData.studio, name: "Studio", state: ShepherdState())
-        unsupported.capabilities = unsupported.defaultCapabilities.filter { !$0.hasPrefix("logicalProject") }
+        unsupported.capabilities = unsupported.legacyCapabilities.filter { !$0.hasPrefix("logicalProject") }
         let prepare: @MainActor (MobileApp) async -> Void = { app in
             await app.projects.model.refresh(ref.home)
             if app.navigator.layout == .pad, app.navigator.padSidebarOverlays, !app.navigator.padPath.isEmpty {
@@ -93,7 +93,7 @@ enum ProjectFixtures {
             FixtureScreen(name: "project-new", hosts: [host], presented: .projects(.create(host: FixtureData.studio)), prepare: prepare),
             FixtureScreen(name: "project-assign", hosts: [host], presented: .projects(.assign(ref)), prepare: prepare),
             FixtureScreen(name: "projects-unsupported", hosts: [unsupported], routes: [.projects(.list)], verify: { app in
-                check(!app.orchestrators.replacesProjects, "projects: an unsupported host keeps the Projects empty state")
+                check(app.orchestrators.entry == .none, "projects: an unsupported host offers neither tab")
             }),
             FixtureScreen(name: "project-regressions", hosts: [host], routes: [.projects(.project(ref))], prepare: { app in
                 await regressions(app, backend: backend)
@@ -280,7 +280,9 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
             switch request {
             case .hello(let id, let token, _, _, _):
                 guard token == FixtureHostData.token else { return .error(id: id, code: "unauthorized", message: "Bad token") }
-                let capabilities = RemoteProtocol.capabilities.filter { $0 != RemoteProtocol.orchestratorsCapability }
+                let capabilities = RemoteProtocol.capabilities.filter {
+                    $0 != RemoteProtocol.orchestratorsCapability && $0 != RemoteProtocol.orchestratorsExperimentCapability
+                }
                 return .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities)
             case .logicalProjects(let id, let request):
                 switch request {

@@ -98,7 +98,7 @@ enum SidebarRealFixtures {
             return nil
         }
         let reply = host.reply
-        let capabilities = host.defaultCapabilities + [RemoteProtocol.logicalProjectsCapability]
+        let capabilities = host.legacyCapabilities + [RemoteProtocol.logicalProjectsCapability]
         host.reply = { request in
             if case .hello(let id, let token, _, _, _) = request, token == FixtureHostData.token {
                 return .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities)

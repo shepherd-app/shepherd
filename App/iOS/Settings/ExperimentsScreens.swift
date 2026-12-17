@@ -5,7 +5,7 @@ import ShepherdRemote
 import ShepherdSpeech
 
 // Settings ▸ Experiments on iPhone and iPad (MobileExperiments; home track): features still
-// being tried, each off until turned on. Goals, Projects and the Design tool are per-host
+// being tried, each off until turned on. Goals, Orchestrators and the Design tool are per-host
 // switches, each where the host takes it (`HostSettingChange.capability`). Suggested instructions: agents
 // draft a line for the root instructions when they learn something the hard way, and nothing is
 // written until you add it. It spans every host (`suggestions.v1`): turning it on or choosing
@@ -158,7 +158,7 @@ struct SuggestionsWaitingScreen: View {
 }
 
 /// One host's switchable experiments in one card (MobileExperiments), each shown only where the host takes
-/// its switch: Goals, Projects, the Design tool, Computer use and Loops.
+/// its switch: Goals, Orchestrators, the Design tool, Computer use and Loops.
 private struct HostExperiments: View {
     let host: SettingsHost
     let settings: HostSettings
@@ -172,7 +172,9 @@ private struct HostExperiments: View {
                 ExperimentRow(title: "Goals", isOn: settings.goalsEnabled, label: "Goals on \(host.name)",
                               text: "Keep a conversation working toward a condition you set with /goal. Turning this off pauses active goals without clearing them.") { post(.goalsEnabled($0)) }
             }
-            if host.serves(RemoteProtocol.projectsExperimentCapability) {
+            if host.serves(RemoteProtocol.orchestratorsExperimentCapability) {
+                OrchestratorsExperimentRow(host: host, hostSettings: hostSettings)
+            } else if host.serves(RemoteProtocol.projectsExperimentCapability) {
                 ExperimentRow(title: "Projects", isOn: settings.projectsEnabled, label: "Projects on \(host.name)",
                               text: "Coordinate work across threads and spaces. Turning this off pauses project work and keeps your projects and files.") { post(.projectsEnabled($0)) }
             }
@@ -190,6 +192,32 @@ private struct HostExperiments: View {
             }
         }
         SettingsFootnote("Changes apply on \(host.name) at once.")
+    }
+}
+
+/// Orchestrators' row, where Projects were. Whether it is on is what the host serves now (`Capability.orchestrators`), so a change made
+/// on another device shows here as the host announces it. The switch shows the person's choice while the host answers, and goes back
+/// to the host's state when the host refuses (it won't turn off while Orchestrator work is active; the page's banner says why).
+private struct OrchestratorsExperimentRow: View {
+    let host: SettingsHost
+    let hostSettings: ClientHostSettings
+    @State private var requested: Bool?
+
+    var body: some View {
+        let served = host.supports(.orchestrators)
+        ExperimentRow(title: "Orchestrators", isOn: requested ?? served, label: "Orchestrators on \(host.name)",
+                      text: "Manage a team of engineers in one conversation") { on in
+            requested = on
+            guard let sent = hostSettings.post(.orchestratorsEnabled(on), on: host) else {
+                requested = nil
+                return
+            }
+            Task {
+                await sent.value
+                requested = nil
+            }
+        }
+        .disabled(requested != nil)
     }
 }
 

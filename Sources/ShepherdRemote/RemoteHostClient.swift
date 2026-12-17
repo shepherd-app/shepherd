@@ -1332,6 +1332,7 @@ public final class RemoteHostClient: @unchecked Sendable {
             let what = switch change {
             case .goalsEnabled: "toggle the Goals experiment"
             case .projectsEnabled: "toggle the Projects experiment"
+            case .orchestratorsEnabled: "toggle the Orchestrators experiment"
             case .fleetWeight: "change where Fleet sends work"
             case .fleetThreadsCanSend, .fleetThreadCap: "change what threads may send"
             case .fleetUncommitted, .fleetSnapshotExcludes: "change what a thread sent to another Mac carries"

@@ -9,7 +9,7 @@ import ShepherdRemote
 import ShepherdSpeech
 
 /// Settings ▸ Experiments (SettingsExperiments): features still being tried, each off until the
-/// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects, Loops and Computer use each
+/// user turns it on. Suggested instructions, the Design tool, conversation Goals, Projects (or Orchestrators on an updated host), Loops and Computer use each
 /// keep their own switch. A wide page: the experiment and what waits for the user, beside a
 /// 320pt side column (how it works, what was added, and a note about experiments).
 struct ExperimentsSettings: View {
@@ -18,6 +18,8 @@ struct ExperimentsSettings: View {
     /// This Mac's experiment switches.
     var settings: AppSettings
     let showsProjects: Bool
+    /// The Orchestrators row, where this Mac's host has the switch; it stands where Projects was.
+    let orchestrators: OrchestratorsExperimentRow?
     /// Opens Settings ▸ Instructions (where the lines go).
     let openInstructions: () -> Void
     /// The drill-in open, owned by the view model so Esc and the back button reach it.
@@ -28,12 +30,13 @@ struct ExperimentsSettings: View {
     static let feedbackURL = URL(string: "https://github.com/shepherd-app/shepherd/issues/new?title=Suggested%20instructions%3A%20")!
 
     init(model: SuggestionsModel, instructions: InstructionsModel, settings: AppSettings, showsProjects: Bool = true,
-         page: Binding<ExperimentsPage?> = .constant(nil),
+         orchestrators: OrchestratorsExperimentRow? = nil, page: Binding<ExperimentsPage?> = .constant(nil),
          openInstructions: @escaping () -> Void) {
         self.model = model
         self.instructions = instructions
         self.settings = settings
         self.showsProjects = showsProjects
+        self.orchestrators = orchestrators
         _page = page
         self.openInstructions = openInstructions
         bindable = settings
@@ -161,6 +164,12 @@ struct ExperimentsSettings: View {
                 if showsProjects {
                     SettingsRow(title: "Projects", subtitle: "One conversation that runs many threads") {
                         SettingsSwitch(label: "Projects", isOn: $bindable.projectsEnabled)
+                    }
+                } else if let orchestrators {
+                    SettingsRow(title: "Orchestrators", subtitle: "Manage a team of engineers in one conversation", problem: orchestrators.problem) {
+                        SettingsSwitch(label: "Orchestrators", isOn: Binding(get: { orchestrators.isOn }, set: orchestrators.set))
+                            .disabled(!orchestrators.canChange)
+                            .accessibilityHint(orchestrators.problem ?? "")
                     }
                 }
                 SettingsRow(title: "Thread groups", subtitle: "Put threads in named groups, in their own sidebar section. Agents can group threads too.") {
