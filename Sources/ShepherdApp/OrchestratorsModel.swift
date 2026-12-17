@@ -18,7 +18,6 @@ final class OrchestratorsModel {
     @ObservationIgnored let pane = RightPaneState(widthKey: "shepherd.orchestratorPaneWidth",
                                                   defaultWidth: SHLeadMetrics.paneWidth - AppLayout.dividerWidth)
     var paneOpen = true
-    var searching = false
     var query = ""
     /// Groups the person folded, session-only.
     var folded: Set<OrchestratorWork.Group.ID> = []
@@ -34,7 +33,6 @@ final class OrchestratorsModel {
         self.host = host
         if let old {
             paneOpen = old.paneOpen
-            searching = old.searching
             query = old.query
             folded = old.folded
             anchors = old.anchors
@@ -138,6 +136,7 @@ struct OrchestratorWork: Equatable {
         let phase: OrchestratorAssignment.Phase
         let detail: String
         let model: String?
+        let updatedAt: Date
 
         var phaseWord: String { OrchestratorWork.word(phase) }
         /// Stopping and unconfirmed work needs the person's eye: nothing proved it stopped.
@@ -146,7 +145,7 @@ struct OrchestratorWork: Equatable {
     }
 
     struct Group: Identifiable, Equatable {
-        enum ID: Hashable { case initiative(InitiativeID), unassigned }
+        enum ID: Hashable { case initiative(InitiativeID), unassigned, inProgress, waiting, completed }
         let id: ID
         let title: String
         let stopped: Bool
@@ -158,6 +157,22 @@ struct OrchestratorWork: Equatable {
     let total: Int
     let working: Int
     let needsAttention: Int
+
+    /// Conversation and team search keep initiative names; the inspector leads with what is happening now.
+    var statusGroups: [Group] {
+        let sections: [(Group.ID, String)] = [(.inProgress, "In progress"), (.waiting, "Waiting"), (.completed, "Completed")]
+        let rows = Dictionary(grouping: groups.flatMap(\.rows)) { row -> Group.ID in
+            switch row.phase {
+            case .reported, .running, .stopping: .inProgress
+            case .queued, .waiting, .failed, .unknown: .waiting
+            case .verified, .stopped: .completed
+            }
+        }
+        return sections.compactMap { key, title in
+            guard let matches = rows[key] else { return nil }
+            return Group(id: key, title: title, stopped: false, rows: matches)
+        }
+    }
 
     static let unassignedTitle = "No initiative"
 
@@ -172,7 +187,7 @@ struct OrchestratorWork: Equatable {
         let rows = result.assignments.map { assignment -> (assignment: OrchestratorAssignment, row: Row) in
             let engineer = engineers[assignment.engineerID]
             return (assignment, Row(id: assignment.id, title: assignment.title, engineer: engineer?.name ?? "Engineer",
-                                    phase: assignment.phase, detail: assignment.detail, model: assignment.model))
+                                    phase: assignment.phase, detail: assignment.detail, model: assignment.model, updatedAt: assignment.updatedAt))
         }
         func matches(_ item: (assignment: OrchestratorAssignment, row: Row)) -> Bool {
             guard !needle.isEmpty else { return true }

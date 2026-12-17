@@ -10,8 +10,7 @@ extension ShepherdViewModel {
     /// The background host on this Mac offers Orchestrators. Once seen this launch it stays true across a reconnect, so a dropped
     /// connection doesn't bring the old Projects back for a moment.
     var orchestratorsAvailable: Bool {
-        guard let host = localHost else { return orchestratorsOffered }
-        if host.phase == .connected, let client = host.client {
+        if let client = try? remoteHosts.thisMacHost() {
             let supported = client.supports(.orchestrators)
             if supported != orchestratorsOffered { orchestratorsOffered = supported }
             return supported
@@ -25,7 +24,7 @@ extension ShepherdViewModel {
     /// The lead conversations and work, over the local host's connection. Nil until that connection exists.
     var orchestrators: OrchestratorsModel? {
         guard orchestratorsAvailable else { return nil }
-        guard let client = localHost?.client else { return madeOrchestrators }
+        guard let client = try? remoteHosts.thisMacHost() else { return madeOrchestrators }
         if let made = madeOrchestrators, made.host === client { return made }
         let model = OrchestratorsModel(client: OrchestratorClient(client: client), host: client, carrying: madeOrchestrators)
         madeOrchestrators = model

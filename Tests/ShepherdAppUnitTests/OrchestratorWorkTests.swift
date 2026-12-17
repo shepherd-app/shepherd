@@ -67,6 +67,19 @@ struct OrchestratorWorkTests {
         #expect(work.working == 1)
     }
 
+    @Test func inspectorGroupsByStatusEvenForAnEngineerOnTwoInitiatives() {
+        let first = OrchestratorInitiative(title: "Notifications")
+        let second = OrchestratorInitiative(title: "Release")
+        let snapshot = OrchestratorResult(engineers: [rowan, mira], initiatives: [first, second], assignments: [
+            assignment(rowan, "Replay", .reported, initiative: first.id),
+            assignment(rowan, "Archive", .waiting, initiative: second.id),
+            assignment(mira, "Test", .verified),
+        ])
+        let work = OrchestratorWork(snapshot)
+        #expect(work.statusGroups.map(\.title) == ["In progress", "Waiting", "Completed"])
+        #expect(OrchestratorWork(snapshot, query: "Rowan").statusGroups.flatMap(\.rows).map(\.title) == ["Replay", "Archive"])
+    }
+
     @Test func stoppingAndUnconfirmedWorkNeedsAttention() {
         let result = OrchestratorResult(engineers: [rowan], assignments: [
             assignment(rowan, "A", .stopping), assignment(rowan, "B", .unknown), assignment(rowan, "C", .stopped), assignment(rowan, "D", .running),

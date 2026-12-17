@@ -92,7 +92,8 @@ struct FixtureHostData {
     /// `issuesAndPRs.v1` only while it answers them.
     var defaultCapabilities: [String] {
         RemoteProtocol.capabilities.filter {
-            (designs != nil || !RemoteProtocol.designCapabilities.contains($0))
+            $0 != RemoteProtocol.orchestratorsCapability
+                && (designs != nil || !RemoteProtocol.designCapabilities.contains($0))
                 && (forge != nil || ($0 != RemoteProtocol.forgeCapability && $0 != RemoteProtocol.forgeBrowseCapability))
                 && (fleet != nil || ($0 != RemoteProtocol.fleetViewCapability && $0 != RemoteProtocol.fleetFollowCapability && $0 != RemoteProtocol.fleetUpdateViewCapability))
         }
@@ -227,7 +228,7 @@ enum FixtureData {
 @MainActor enum FixtureCatalog {
     static var all: [FixtureScreen] {
         home + thread + context + newThread + subagents + review + changes + commit + search + settings + hooks + apps + automations + automationFlow + loops + windows + terminal + clientState + duo + chrome + fleetScreens + checkoutNotice
-            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat
+            + designs + designPad + designPadMarkup + designPages + browser + files + ProjectFixtures.screens + OrchestratorFixtures.screens + hostConfig + spaceConfiguration + spaceLifecycle + freshness + forge + tailFrames + tail + tailFollowUps + newTurn + historyRead + composerField + subThreads + supervision + startProblems + composerImages + spaceMCPSignIn + resize + threadLinks + threadFlows + paneContent + capture + sidebarReal + launchLeftovers + threadImages + questionPictures + dictation + sideChat
     }
 
     static func screen(named name: String) -> FixtureScreen? {

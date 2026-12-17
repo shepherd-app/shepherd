@@ -97,7 +97,7 @@ enum OrchestratorPresentation {
     }
 
     /// The assignments grouped by initiative, in the order the host listed the initiatives; work with none last.
-    static func groups(_ result: OrchestratorResult?) -> [OrchestratorWorkGroup] {
+    static func groups(_ result: OrchestratorResult?, query: String = "") -> [OrchestratorWorkGroup] {
         guard let result else { return [] }
         let engineers = Dictionary(result.engineers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         func row(_ assignment: OrchestratorAssignment) -> OrchestratorWorkRow {
@@ -124,7 +124,14 @@ enum OrchestratorPresentation {
         // An assignment whose initiative the host did not list is still work: it sits with the unorganized.
         let loose = result.assignments.filter { $0.initiativeID.map { !known.contains($0) } ?? true }
         if !loose.isEmpty { groups.append(.init(initiative: nil, title: groups.isEmpty ? "Work" : "Other work", stopped: false, rows: ordered(loose))) }
-        return groups
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return groups }
+        return groups.compactMap { group in
+            if group.title.localizedStandardContains(term) { return group }
+            let matches = group.rows.filter { $0.title.localizedStandardContains(term) || $0.line.localizedStandardContains(term) }
+            guard !matches.isEmpty else { return nil }
+            return OrchestratorWorkGroup(initiative: group.initiative, title: group.title, stopped: group.stopped, rows: matches)
+        }
     }
 
     /// The conversation oldest first, so the newest sits above the composer; ties keep the host's order.

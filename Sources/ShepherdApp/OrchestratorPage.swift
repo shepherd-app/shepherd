@@ -27,7 +27,7 @@ struct OrchestratorDestination: View {
     }
 }
 
-private struct OrchestratorPage: View {
+struct OrchestratorPage: View {
     @Bindable var model: OrchestratorsModel
     let chrome: PageHeaderChrome
 
@@ -38,9 +38,15 @@ private struct OrchestratorPage: View {
         RightPaneSplit(state: model.pane, showPane: model.paneOpen) {
             VStack(spacing: 0) {
                 SHLeadToolbar(leadName, leadingInset: chrome.leadingInset, sidebar: chrome.showSidebar) {
-                    SHLeadToolbarButton("Work", symbol: "person.2", selected: model.paneOpen, dot: work.needsAttention > 0) {
-                        model.paneOpen.toggle()
+                    if work.working > 0 {
+                        HStack(spacing: SH.Space.s) {
+                            Circle().fill(Color.sh.running).frame(width: SHLeadMetrics.toolbarDot, height: SHLeadMetrics.toolbarDot)
+                            Text("\(work.working) working").font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
+                        }
                     }
+                    Button { model.paneOpen.toggle() } label: { Image(systemName: "sidebar.right") }
+                        .buttonStyle(.shIcon)
+                        .accessibilityLabel(model.paneOpen ? "Hide work" : "Show work")
                 }
                 OrchestratorConversation(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -62,7 +68,6 @@ private struct OrchestratorPage: View {
 
 private struct OrchestratorConversation: View {
     @Bindable var model: OrchestratorsModel
-    @State private var sending = false
 
     private var client: OrchestratorClient { model.client }
 
@@ -83,7 +88,7 @@ private struct OrchestratorConversation: View {
     @ViewBuilder private var transcript: some View {
         let entries = OrchestratorTranscript.ordered(client.thread?.entries ?? [])
         if entries.isEmpty {
-            if client.loading && client.selected != nil && client.thread == nil {
+            if client.loading && client.leads.contains(where: { $0.id == client.selected }) && client.thread == nil {
                 ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 SHEmptyState(Text(OrchestratorLeadRow.blankName),
@@ -111,6 +116,7 @@ private struct OrchestratorConversation: View {
                 .padding(.vertical, SHLeadMetrics.columnTopPadding)
             }
             .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.top, for: .alignment)
             .scrollPosition(id: Binding(get: { selected.flatMap { model.anchors[$0] } },
                                         set: { if let selected, let id = $0 { model.anchors[selected] = id } }))
             // One mounted scroller per lead: another lead starts at its own place, and this one returns to its own.
@@ -131,7 +137,7 @@ private struct OrchestratorConversation: View {
                 .accessibilityLabel("Message the Orchestrator")
             Button { send() } label: { Image(systemName: "arrow.up") }
                 .buttonStyle(.shIcon)
-                .disabled(empty || sending)
+                .disabled(empty)
                 .shHelp("Send")
                 .accessibilityLabel("Send")
         }
@@ -145,12 +151,8 @@ private struct OrchestratorConversation: View {
     }
 
     private func send() {
-        guard !sending, !client.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        sending = true
-        Task {
-            await client.send()
-            sending = false
-        }
+        // The client admits a stop even while an earlier message is still in flight.
+        Task { await client.send() }
     }
 }
 
@@ -227,7 +229,7 @@ private struct OrchestratorEntryView: View {
 /// The Work pane: the team's assignments grouped by initiative, or one assignment's own history. The one inspector for the page.
 private struct OrchestratorWorkPane: View {
     @Bindable var model: OrchestratorsModel
-    @FocusState private var searchFocused: Bool
+    @State private var activity: OrchestratorEntry.Kind?
 
     private var client: OrchestratorClient { model.client }
 
@@ -237,13 +239,14 @@ private struct OrchestratorWorkPane: View {
                 OrchestratorAssignmentDetail(model: model, id: inspecting)
             } else {
                 header
-                if model.searching {
-                    SHSearchField("Search work", text: $model.query)
-                        .focused($searchFocused)
+                if let activity {
+                    activityList(activity)
+                } else {
+                    SHSearchField("Find work or an engineer", text: $model.query)
                         .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
-                        .padding(.bottom, SH.Space.m)
+                        .padding(.vertical, SH.Space.m)
+                    list
                 }
-                list
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
@@ -252,14 +255,10 @@ private struct OrchestratorWorkPane: View {
 
     private var header: some View {
         HStack(spacing: SHLeadMetrics.paneTabGap) {
-            SHLeadToolbarButton("Work", symbol: "person.2", selected: true, action: nil)
+            tab("Work", nil)
+            tab("Files", .file)
+            tab("Usage", .usage)
             Spacer(minLength: SH.Space.m)
-            Button { model.searching.toggle(); searchFocused = model.searching; if !model.searching { model.query = "" } } label: {
-                Image(systemName: "magnifyingglass")
-            }
-            .buttonStyle(.shIcon(isOn: model.searching, size: SHLeadMetrics.paneHeaderButton))
-            .shHelp("Search work")
-            .accessibilityLabel("Search work")
             Button { model.paneOpen = false } label: { Image(systemName: "xmark") }
                 .buttonStyle(.shIcon(size: SHLeadMetrics.paneHeaderButton))
                 .shHelp("Close")
@@ -267,6 +266,48 @@ private struct OrchestratorWorkPane: View {
         }
         .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
         .frame(height: SHLeadMetrics.toolbarHeight)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func tab(_ title: String, _ kind: OrchestratorEntry.Kind?) -> some View {
+        Button(title) { activity = kind }
+            .font(.sh(.ui, weight: .medium))
+            .foregroundStyle(activity == kind ? Color.sh.textPrimary : Color.sh.textSecondary)
+            .padding(.horizontal, SH.Space.m)
+            .frame(height: SHLeadMetrics.toolbarButtonHeight)
+            .background(activity == kind ? Color.sh.lineSubtle : Color.clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(activity == kind ? .isSelected : [])
+    }
+
+    private func activityList(_ kind: OrchestratorEntry.Kind) -> some View {
+        let entries = client.thread?.activity?.filter { $0.kind == kind } ?? []
+        return ScrollView {
+            LazyVStack(alignment: .leading, spacing: SH.Space.l) {
+                Text(kind == .file ? "Recent edits and writes" : "Recent model calls · tokens")
+                    .font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textSecondary)
+                if entries.isEmpty {
+                    Text(kind == .file ? "No file edits recorded." : "No token counts reported.")
+                        .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textSecondary)
+                }
+                ForEach(entries) { entry in
+                    let assignment = client.thread?.assignments.first { $0.id == entry.assignmentID }
+                    Button {
+                        if let assignment { model.inspect(assignment.id) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: SH.Space.s) {
+                            Text(entry.text).font(.sh(.ui, weight: .medium)).multilineTextAlignment(.leading)
+                            Text(assignment?.title ?? "Orchestrator").font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(assignment == nil)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(SH.Space.l)
+        }
     }
 
     @ViewBuilder private var list: some View {
@@ -285,7 +326,7 @@ private struct OrchestratorWorkPane: View {
         } else {
             ScrollView(.vertical) {
                 LazyVStack(alignment: .leading, spacing: SH.Space.m) {
-                    ForEach(work.groups) { group in
+                    ForEach(work.statusGroups) { group in
                         groupHeader(group)
                         if !model.folded.contains(group.id) {
                             ForEach(group.rows) { row in
@@ -308,14 +349,13 @@ private struct OrchestratorWorkPane: View {
             if open { model.folded.insert(group.id) } else { model.folded.remove(group.id) }
         } label: {
             HStack(spacing: SH.Space.s) {
-                Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 9, weight: .semibold))
-                    .accessibilityHidden(true)
                 Text(group.title).font(.sh(.caption, weight: .medium)).lineLimit(1)
                 Text("\(group.rows.count)").font(.sh(.caption))
-                if group.stopped { Text("stopped").font(.sh(.caption)).foregroundStyle(Color.sh.lantern) }
                 Spacer(minLength: 0)
+                Image(systemName: open ? "chevron.down" : "chevron.right")
+                    .font(.sh(.caption, weight: .medium)).accessibilityHidden(true)
             }
-            .foregroundStyle(Color.sh.textTertiary)
+            .foregroundStyle(Color.sh.textSecondary)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -327,21 +367,31 @@ private struct OrchestratorWorkPane: View {
 private struct OrchestratorWorkRow: View {
     let row: OrchestratorWork.Row
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: SH.Space.xs) {
-            HStack(spacing: SH.Space.s) {
-                Text(row.title).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary).lineLimit(1)
-                Spacer(minLength: SH.Space.s)
-                Text(row.phaseWord).font(.sh(.caption))
-                    .foregroundStyle(row.needsAttention ? Color.sh.lantern : Color.sh.textTertiary)
-            }
-            Text([row.engineer, row.detail].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(2)
+    private var tint: Color {
+        switch row.phase {
+        case .verified: Color.sh.done
+        case .running, .reported: Color.sh.running
+        case .stopped: Color.sh.textTertiary
+        default: Color.sh.lantern
         }
-        .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)
+    }
+
+    var body: some View {
+        HStack(spacing: SH.Space.m) {
+            VStack(alignment: .leading, spacing: SH.Space.s) {
+                Text(row.title).font(.sh(.ui, weight: .medium)).foregroundStyle(Color.sh.textPrimary).lineLimit(2)
+                HStack(spacing: SH.Space.s) {
+                    Circle().fill(tint).frame(width: SHLeadMetrics.toolbarDot, height: SHLeadMetrics.toolbarDot)
+                    Text([row.detail.isEmpty ? row.phaseWord.capitalized : row.detail, row.engineer].joined(separator: " · "))
+                        .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(2)
+                }
+            }
+            Spacer(minLength: 0)
+            Text(row.updatedAt, style: .relative).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
+            Image(systemName: "chevron.right").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+        }
+        .padding(.vertical, SH.Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-        .shBorder(Color.sh.lineStrong, radius: SH.Radius.l)
         .contentShape(Rectangle())
     }
 }
@@ -416,6 +466,7 @@ private struct OrchestratorAssignmentDetail: View {
                 .padding(.bottom, SH.Space.l)
             }
             .defaultScrollAnchor(.bottom)
+            .defaultScrollAnchor(.top, for: .alignment)
         }
     }
 }

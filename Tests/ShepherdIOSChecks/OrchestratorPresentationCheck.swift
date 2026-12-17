@@ -42,6 +42,9 @@ struct OrchestratorPresentationCheck {
         precondition(groups[2].rows.map(\.title) == ["Look at the logs", "Lost"], "An unlisted initiative's work is still work")
         precondition(groups[0].rows[0].line == "Mira · Working", "A row names who has it and where it stands")
         precondition(OrchestratorPresentation.groups(nil).isEmpty)
+        let search = OrchestratorPresentation.groups(result, query: "  miRA  ").flatMap(\.rows)
+        precondition(!search.isEmpty && search.allSatisfy { $0.engineer == "Mira" })
+        precondition(OrchestratorPresentation.groups(result, query: "Delay fix") == [groups[0]])
         precondition(OrchestratorPresentation.groups(OrchestratorResult(assignments: [loose])).first?.title == "Work",
                      "Work with no initiative alone is just Work")
         precondition(OrchestratorPresentation.tone(.unknown) == .working && OrchestratorPresentation.tone(.verified) == .done)

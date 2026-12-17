@@ -19,12 +19,20 @@ extension OrchestratorTone {
 /// The team's work, grouped by initiative: who has what, and where it stands. Choosing a row opens that assignment's record.
 struct OrchestratorWorkList: View {
     let client: OrchestratorClient
+    @State private var query = ""
+    @FocusState private var searching: Bool
 
     var body: some View {
-        let groups = OrchestratorPresentation.groups(client.thread)
+        let groups = OrchestratorPresentation.groups(client.thread, query: query)
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
-                if groups.isEmpty {
+                if client.thread?.assignments.isEmpty == false {
+                    SHTouchSearchField("Search work or engineers", text: $query, focus: $searching)
+                }
+                if groups.isEmpty && !query.isEmpty {
+                    SHEmptyState(Text("No matching work"), message: "Try a different name or task.") {}
+                        .frame(maxWidth: .infinity)
+                } else if groups.isEmpty {
                     SHEmptyState(Text("No work yet"), message: "When the lead brings in engineers, their work shows here.") {}
                         .frame(maxWidth: .infinity)
                         .padding(.top, SH.Space.xxl)

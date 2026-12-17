@@ -284,7 +284,12 @@ final class FixtureHost: @unchecked Sendable {
             return [.error(id: id, code: "unsupported", message: "Fixture has no executor.")]
         case .logicalProjects(let id, _), .projectRequest(let id, _):
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve logical projects.")]
-        case .orchestrators(let id, _):
+        case .orchestrators(let id, let operation):
+            switch operation {
+            case .read, .list, .history:
+                if data.capabilities?.contains(RemoteProtocol.orchestratorsCapability) == true { return nil }
+            case .message, .stop, .resume: mutation("orchestrators")
+            }
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve Orchestrators.")]
         case .automation(let id, _, let command):
             // Reading an automation's runs or its trigger's status changes nothing; nor does reading a loop.
