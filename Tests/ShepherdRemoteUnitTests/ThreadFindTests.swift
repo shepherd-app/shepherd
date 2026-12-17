@@ -65,10 +65,12 @@ struct ThreadFindTests {
         #expect(find.step(forward: true)?.rowID == "t4")
         find.refresh(rows: Self.rows)
         #expect(find.countText == "2 of 4")
+        #expect(find.currentRowID == "t4")
         #expect(find.step(forward: true)?.rowID == "t1", "the next older match is one the older page brought")
         find.query = "beaver"
         find.refresh(rows: Self.rows)
         #expect(find.countText == "2 matches", "a turn that no longer matches leaves the reader on none")
+        #expect(find.currentRowID == nil)
     }
 
     @Test func noMatchesSaySoAndStepNowhere() {
@@ -90,5 +92,6 @@ struct ThreadFindTests {
         find.step(forward: true)
         find.close()
         #expect(!find.isOpen && find.query == "otter" && find.current == nil)
+        #expect(find.currentRowID == nil)
     }
 }

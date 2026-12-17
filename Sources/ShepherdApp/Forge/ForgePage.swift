@@ -196,7 +196,7 @@ struct ForgeLoadingPage: View {
                 bar(1, AppLayout.forgeSkeletonBar).padding(.top, SH.Space.xxl)
                 bar(0.92, AppLayout.forgeSkeletonBar)
                 bar(0.7, AppLayout.forgeSkeletonBar)
-                Text("Fetching #\(number) from GitHub…").font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary).padding(.top, SH.Space.l)
+                Text("Fetching #\(number) from GitHub…").font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).padding(.top, SH.Space.l)
             }
         } rail: {
             VStack(alignment: .leading, spacing: SH.Space.l) {
@@ -206,7 +206,6 @@ struct ForgeLoadingPage: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .shShimmer()
         .accessibilityElement()
         .accessibilityLabel("Fetching #\(number) from GitHub")
     }
@@ -216,6 +215,7 @@ struct ForgeLoadingPage: View {
             RoundedRectangle(cornerRadius: SH.Radius.s).fill(Color.sh.bgHover).frame(width: geo.size.width * fraction)
         }
         .frame(height: height)
+        .shShimmer()
     }
 }
 

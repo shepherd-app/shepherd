@@ -14,7 +14,9 @@ struct SlashCommandsSettings: View {
 
     var body: some View {
         let presentation = model.presentation
-        let all = presentation.groups.flatMap(\.rows)
+        let groups = presentation.groups.map { group in
+            (group, group.rows.filter { filter == .all || (filter == .on) == $0.isOn })
+        }.filter { !$0.1.isEmpty }
         SettingsPage(title: "Slash commands") {
             SettingsGroup(title: "") {
                 SettingsFilterRow(label: "Show", selection: $filter, options: [
@@ -23,21 +25,22 @@ struct SlashCommandsSettings: View {
                     (.off, "Off \(presentation.hidden)"),
                 ], search: Binding(get: { model.query }, set: { model.query = $0 }), searchPrompt: "Filter commands")
             }
-            if all.isEmpty {
+            if presentation.total == 0 {
                 SettingsGroup(title: "Commands") {
                     SettingsRow(title: "No commands yet", subtitle: "pi lists its commands when an agent starts, so they appear once one is running.") { EmptyView() }
                 }
+            } else if groups.isEmpty {
+                SettingsGroup(title: "Commands") {
+                    SettingsRow(title: "No commands match", subtitle: "Try a different search or filter.") { EmptyView() }
+                }
             }
-            ForEach(presentation.groups) { group in
-                let rows = group.rows.filter { filter == .all || (filter == .on) == $0.isOn }
-                if !rows.isEmpty {
-                    SettingsGroup(title: group.title,
-                                  footnote: group.id == presentation.groups.last?.id ? "Off removes a command from the / menu and refuses it if typed." : nil,
-                                  lazy: true) {
-                        ForEach(rows) { row in
-                            SlashCommandListRow(row: row) { settings.setSlashCommand(row.name, on: $0) }
-                                .equatable()
-                        }
+            ForEach(groups, id: \.0.id) { group, rows in
+                SettingsGroup(title: group.title,
+                              footnote: group.id == groups.last?.0.id ? "Off removes a command from the / menu and refuses it if typed." : nil,
+                              lazy: true) {
+                    ForEach(rows) { row in
+                        SlashCommandListRow(row: row) { settings.setSlashCommand(row.name, on: $0) }
+                            .equatable()
                     }
                 }
             }

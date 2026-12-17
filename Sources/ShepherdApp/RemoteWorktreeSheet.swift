@@ -143,6 +143,7 @@ struct RemoteWorktreeSheet: View {
                 }
             }
             .buttonStyle(.sh(.secondary))
+            .disabled(endpointID == nil || transportID == nil)
             if let info {
                 Button("Delete agent and worktree") { start(info) }
                     .buttonStyle(.sh(.dangerFill))
@@ -158,6 +159,8 @@ struct RemoteWorktreeSheet: View {
                 // A remembered removal skips the confirmation, never the host's loss warning.
                 if value.warning == nil, vm.settings.worktreeDeleteAction == .removeWorktree { start(value) }
             }
+        } catch RemoteHostClientError.rejected(_, let message) {
+            errorText = message
         } catch { errorText = String(describing: error) }
     }
 

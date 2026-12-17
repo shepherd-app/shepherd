@@ -120,7 +120,7 @@ struct FleetJoinCode: View {
             .frame(maxWidth: .infinity)
             .accessibilityLabel("Pairing code \(join.code.map(String.init).joined(separator: " "))")
         TimelineView(.periodic(from: .now, by: 1)) { context in
-            SHSheetParagraph("Expires in \(Self.remaining(until: join.expiresAt, now: context.date)) · \(note)", style: .small, centered: true)
+            SHSheetParagraph("Expires in \(Self.remaining(until: join.expiresAt, now: context.date)) · \(note)", centered: true)
         }
         .shSheetTight()
     }

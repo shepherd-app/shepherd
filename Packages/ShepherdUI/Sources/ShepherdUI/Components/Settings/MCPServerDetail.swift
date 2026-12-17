@@ -285,7 +285,7 @@ public struct MCPHostRow: View {
     public var body: some View {
         let sh = Color.sh
         let M = SHMCPMetrics.self
-        HStack(spacing: SH.Space.m) {
+        HStack(spacing: SH.Space.s) {
             Group {
                 switch host.mark {
                 case .done:
@@ -306,12 +306,11 @@ public struct MCPHostRow: View {
                 .font(.shMono(M.cellSize))
                 .foregroundStyle(sh.textPrimary)
                 .lineLimit(1)
-                .frame(width: M.hostNameWidth * ThemeStore.shared.textScale, alignment: .leading)
+                .frame(maxWidth: M.hostNameWidth * ThemeStore.shared.textScale, alignment: .leading)
             Text(host.detail)
                 .font(.shSans(M.cellSize))
-                .foregroundStyle(host.mark == .failed ? sh.failed : sh.textTertiary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
+                .foregroundStyle(host.mark == .failed ? sh.failed : sh.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(minHeight: M.hostRowHeight)
         .accessibilityElement(children: .combine)
