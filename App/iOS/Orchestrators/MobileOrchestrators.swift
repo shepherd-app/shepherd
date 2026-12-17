@@ -133,8 +133,7 @@ final class MobileOrchestrators {
                 if let old {
                     // A new connection to the same host: the same conversation and the same words.
                     session.drafts = old.drafts
-                    if let selected = old.client.selected { session.client.select(selected) }
-                    session.client.draft = old.client.draft
+                    session.client.restoreSession(from: old.client)
                 }
                 next[host.id] = session
             }

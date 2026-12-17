@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SQLite3
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdTestSupport
@@ -136,6 +137,36 @@ struct OrchestratorOwnerTests {
         #expect(throws: OrchestrationError.self) { try f.assign("Rowan", group: "replay") }
         _ = try f.send("Resume Replay")
         #expect(f.workers.count == 2, "Resume alone does not replay cancelled work")
+    }
+
+    @Test func aFailedStopCommitInterruptsLiveWorkAndBlocksNewLaunches() throws {
+        let f = try Fixture()
+        try f.assign("Rowan")
+        let worker = try #require(f.workers.first?.turn.agent)
+        let path = f.root.appendingPathComponent("orchestrators").appendingPathComponent(OrchestratorStore.fileName).path
+        var connection: OpaquePointer?
+        try #require(sqlite3_open_v2(path, &connection, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+        defer { sqlite3_close(connection) }
+        try #require(sqlite3_exec(connection, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+        #expect(throws: OrchestratorStoreError.self) { try f.send("Stop") }
+        try #require(sqlite3_exec(connection, "ROLLBACK", nil, nil, nil) == SQLITE_OK)
+        let interrupted = f.effects.withValue { effects in
+            effects.compactMap { if case let .stop(id) = $0 { return id }; return nil }
+        }
+        #expect(Set(interrupted) == [f.lead, worker])
+        #expect(throws: OrchestrationError.self) { try f.assign("Morgan") }
+        #expect(f.workers.count == 1)
+    }
+
+    @Test func modelHoldCannotBeReplacedByALeadCorrection() throws {
+        let f = try Fixture()
+        let job = try f.assign("Rowan", model: "stub/unavailable")
+        #expect(throws: OrchestrationError.self) {
+            try f.owner.tool(.followUp(operationID: UUID(), assignmentID: job.id, prompt: "Try again",
+                                      model: "stub/model-a"), agent: f.lead, spaces: [f.space])
+        }
+        #expect(try f.read().assignments == [job])
+        #expect(f.workers.isEmpty)
     }
 
     @Test func unavailableModelWaitsWithoutBlockingOtherWorkAndCannotWakeAfterStop() throws {

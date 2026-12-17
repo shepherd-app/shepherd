@@ -66,6 +66,20 @@ public final class OrchestratorClient {
         self.transport = transport
     }
 
+    /// Only for a replacement connection to the same host. Keep the operation key
+    /// even if the reply never arrived; the host may already have committed it.
+    /// In-flight tasks and request sequencing stay on the discarded connection.
+    public func restoreSession(from previous: OrchestratorClient) {
+        leads = previous.leads
+        selected = previous.selected
+        thread = previous.thread
+        inspecting = previous.inspecting
+        inspection = previous.inspection
+        draft = previous.draft
+        drafts = previous.drafts
+        operations = previous.operations
+    }
+
     // MARK: Selection (synchronous; call `refresh()` to load)
 
     /// Opens a blank conversation under an ID chosen now. Nothing exists on the host until the first send.

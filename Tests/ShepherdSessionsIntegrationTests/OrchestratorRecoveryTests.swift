@@ -97,7 +97,12 @@ struct OrchestratorRecoveryTests {
         let id = OrchestratorID(), send = UUID()
         let started = try await first.orchestrators(.message(id, operationID: send, expectedRevision: 0, text: "stall"))
         let stale = try #require(started.leads.first?.revision)
-        try await eventually("the lead to be live") { try await !liveAgents(remote.server).isEmpty }
+        // A registered PID can still be in exec. Exercise interruption of an
+        // already-started lead rather than racing the stub's first instruction.
+        try await eventually("the lead to be live and its launch recorded") {
+            let live = try await liveAgents(remote.server)
+            return !live.isEmpty && leadLaunches(remote.host).count == 1
+        }
         first.disconnect()
 
         // The reply was lost with the first connection. The second device retries exactly.

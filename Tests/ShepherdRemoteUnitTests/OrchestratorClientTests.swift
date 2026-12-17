@@ -298,6 +298,35 @@ struct OrchestratorClientTests {
         #expect(host.messages.last?.revision == 1)
     }
 
+    @Test func reconnectRestoresInspectedWorkAndPendingOperationAfterLostReply() async {
+        let assignment = AssignmentID()
+        let line = entry("Replay check", kind: .evidence, assignment: assignment)
+        host.handler = { request in
+            if case .message = request { throw Down() }
+            if case .history = request { return OrchestratorResult(entries: [line]) }
+            return OrchestratorResult(leads: [lead])
+        }
+        client.select(lead.id)
+        client.inspect(assignment)
+        await client.refresh()
+        client.draft = "Try the reconnect case"
+        await client.send()
+        let next = OrchestratorClient(transport: { try await host.transport($0) })
+        next.restoreSession(from: client)
+        #expect(next.inspecting == assignment)
+        #expect(next.inspection?.entries == [line])
+        #expect(next.draft == "Try the reconnect case")
+        host.handler = { request in
+            if case .history = request { return OrchestratorResult(entries: [line]) }
+            return OrchestratorResult(leads: [OrchestratorSummary(id: lead.id, name: "Notifications", revision: 7)])
+        }
+        await next.refresh()
+        await next.send()
+        #expect(host.messages.map(\.revision) == [4, 7])
+        #expect(host.messages.first?.operation == host.messages.last?.operation)
+        #expect(next.draft.isEmpty)
+    }
+
     @Test func editingTheDraftAfterAFailureIsANewOperation() async {
         client.select(lead.id)
         host.handler = { request in

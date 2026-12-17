@@ -37,11 +37,7 @@ final class OrchestratorsModel {
             folded = old.folded
             anchors = old.anchors
             drafts = old.drafts
-            if let selected = old.client.selected {
-                drafts[selected] = old.client.draft
-                client.select(selected)
-                client.draft = drafts[selected] ?? ""
-            }
+            client.restoreSession(from: old.client)
         }
     }
 

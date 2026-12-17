@@ -86,7 +86,14 @@ final class OrchestratorOwner: @unchecked Sendable {
         team.summary.revision += 1
         team.summary.working = team.assignments.filter { $0.phase == .running || $0.phase == .stopping }.count
         team.summary.updatedAt = Date()
-        try db.save(summary: team.summary, expectedRevision: revision, state: JSONEncoder().encode(team), entries: entries)
+        do {
+            try db.save(summary: team.summary, expectedRevision: revision, state: JSONEncoder().encode(team), entries: entries)
+        } catch {
+            // In particular, a Stop that could not be committed must still
+            // interrupt live processes. No more launches without a sound store.
+            closeAdmission()
+            throw error
+        }
     }
 
     private func snapshot(_ team: OrchestratorTeam, in db: OrchestratorStore) throws -> OrchestratorResult {
@@ -378,6 +385,7 @@ final class OrchestratorOwner: @unchecked Sendable {
     }
 
     private func closeAdmission() {
+        guard !blocked else { return }
         blocked = true
         for id in live.keys { effect(.stop(id)) }
     }

@@ -159,7 +159,7 @@ struct OrchestratorTeam: Codable {
             instruction = prompt
         case let .followUp(_, id, prompt, model):
             let i = try index(id)
-            guard [.reported, .verified, .failed, .stopped, .waiting].contains(assignments[i].phase),
+            guard [.reported, .verified, .failed, .stopped].contains(assignments[i].phase),
                   let space = spaces.first(where: { !$0.hidden && $0.id == assignments[i].spaceID }) else {
                 throw OrchestrationError("Follow up only after this attempt settles in its original Space.")
             }
