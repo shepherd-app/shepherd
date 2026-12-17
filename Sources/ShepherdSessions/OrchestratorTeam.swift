@@ -260,13 +260,14 @@ struct OrchestratorTeam: Codable {
 /// and a documented fix from a report combining unrelated results.
 enum EvidenceReading {
     private static let sentenceBreak = "([.;!?])\\s+"
-    private static let history = #"\b(?:earlier|previously|before|prior|originally|initially|formerly|baseline|used to)\b|\b(?:had|was|were)\s+(?:been\s+)?(?:fail|exit)"#
+    private static let history = #"\b(?:earlier|previously|before(?=\s+(?:the\s+)?(?:fix|patch|change|correction|repair)\b)|prior|originally|initially|formerly|baseline|used to)\b|\b(?:had|was|were)\s+(?:been\s+)?(?:fail|exit)"#
     private static let stillCurrent = #"\b(?:still|again|remains?|currently)\b"#
     private static let turn = #"\b(?:now|but|then|however|after(?:\s+the\s+\w+)?|re-?runs?|re-?running)\b[\s:,-]*"#
-    private static let none = #"\b(?:0|no|zero|none)\s+(?:\w+\s+)?(?:fail\w*|errors?)\b"#
+    private static let none = #"\b(?:failures?|errors?|failed)\s*[:=]\s*0\b|\b(?:0|no|zero|none)\s+(?:\w+\s+)?(?:fail\w*|errors?)\b"#
     private static let exitFailure = #"\bexit(?:s|ed|ing)?(?:\s+(?:with|code|status|value))*\s*[:=]?\s*-?[1-9]\d*\b"#
     private static let failing = [
         exitFailure,
+        #"\b(?:failures?|errors?|failed)\s*[:=]\s*[1-9]\d*\b"#,
         #"\bnon-?zero\s+(?:exit|status|failure|error)"#,
         #"\b(?:exit|status)(?:\s+code)?\s*(?:of|was|:|=)?\s*non-?zero\b"#,
         #"\b[1-9]\d*\s+(?:\w+\s+)?(?:failed|failures?|failing)\b"#,

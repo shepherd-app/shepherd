@@ -13,6 +13,8 @@ struct OrchestratorVerdictConsistencyTests {
 
     @Test(arguments: [
         "FAIL: expected 170; got 100. The only test failed. Exit 1.",
+        "Integration test failed before completing (exit 1).",
+        "Tests run: 1, Failures: 0, Errors: 1, Skipped: 0",
         "ReplayTests FAILED: two notifications instead of one.",
         "Test run with 3 tests failed after 0.2 seconds",
         "Executed 5 tests, with 1 failure (0 unexpected)",
@@ -34,6 +36,7 @@ struct OrchestratorVerdictConsistencyTests {
     }
 
     @Test(arguments: [
+        "Tests run: 1, Failures: 0, Errors: 0, Skipped: 0",
         "swift test: 12 tests, 0 failed. Exit 0.",
         "Checked 170 on revision abc123; expected 170, actual 170.",
         "Executed 5 tests, with 0 failures (0 unexpected)",

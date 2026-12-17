@@ -68,6 +68,27 @@ struct OrchestratorClientTests {
         #expect(client.loading == false)
     }
 
+    @Test func blankAndNamedConversationsKeepIndependentDraftsAcrossSelection() throws {
+        client.newLead()
+        let blank = try #require(client.selected)
+        client.draft = "Blank"
+        client.select(lead.id)
+        #expect(client.draft.isEmpty)
+        client.draft = "Ask Mira"
+        client.select(lead.id)
+        #expect(client.draft == "Ask Mira")
+        client.select(other.id)
+        #expect(client.draft.isEmpty)
+        client.draft = "Another"
+        client.select(blank)
+        #expect(client.draft == "Blank")
+        client.select(other.id)
+        #expect(client.draft == "Another")
+        client.select(lead.id)
+        #expect(client.draft == "Ask Mira")
+        #expect(host.requests.isEmpty)
+    }
+
     @Test func selectedLeadReadsAndInspectionReadsOnlyThatAssignmentsHistory() async {
         let assignment = AssignmentID()
         let main = [entry("Why was two seconds rejected?", kind: .person), entry("Rowan found the test")]
