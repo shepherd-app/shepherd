@@ -61,11 +61,22 @@ struct OrchestratorWriteScope {
         }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
+        // A follow-up reopens a persistent session; a hard link there would grant
+        // the worker a second writable name for an otherwise protected file.
+        try Self.checkLinks(in: folder.path)
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-turn-" + UUID().uuidString)
         guard mkdir(tmp.path, 0o700) == 0 else { throw OrchestrationError("Cannot prepare private temporary storage.") }
         temporary = tmp
         // Parameters are data, never interpolated into the sandbox language. pi's read locks
         // are directories beside the JSON files. The files themselves stay read-only.
+        for name in ["auth.json.lock", "settings.json.lock"] {
+            var lock = stat()
+            let result = lstat(base + "/" + name, &lock)
+            guard (result == -1 && errno == ENOENT) || (result == 0 && lock.st_mode & S_IFMT == S_IFDIR) else {
+                try? FileManager.default.removeItem(at: tmp)
+                throw OrchestrationError("Unsafe pi lock path. Cannot start this engineer.")
+            }
+        }
         arguments = ["/usr/bin/sandbox-exec", "-D", "SPACE=" + space,
                      "-D", "SESSION=" + base + "/orchestrator-sessions/" + session,
                      "-D", "TEMP=" + PiHome.canonical(tmp.path),

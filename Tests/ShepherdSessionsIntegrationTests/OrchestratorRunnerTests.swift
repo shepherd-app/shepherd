@@ -133,6 +133,18 @@ struct OrchestratorRunnerTests {
         #expect(throws: OrchestrationError.self) { try OrchestratorWriteScope.checkLinks(in: space.path) }
     }
 
+    @Test func aSharedFileInAPrivateSessionPreventsFollowUpLaunch() async throws {
+        let f = try Fixture(), agent = AgentID()
+        let cwd = try f.cwd("work")
+        let folder = try f.cwd("support/pi/orchestrator-sessions/session-\(agent.rawValue)")
+        let alias = URL(fileURLWithPath: folder).appendingPathComponent("reopened.jsonl")
+        try FileManager.default.linkItem(at: URL(fileURLWithPath: f.extensionPath), to: alias)
+        let outcome = await f.turn(agent, cwd: cwd, lead: false, prompt: "follow up")
+        guard case .failure(let error) = outcome else { Issue.record("Unsafe session started"); return }
+        #expect(String(describing: error).contains("hard-linked"))
+        #expect(StubPi.launches(in: URL(fileURLWithPath: cwd)).isEmpty)
+    }
+
     @Test func onlyTheAssignedFolderAndPrivateScratchAreWritable() async throws {
         let f = try Fixture()
         let cwd = try f.cwd("Atlas (Sample) #1")
