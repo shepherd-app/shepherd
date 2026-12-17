@@ -71,6 +71,11 @@ struct RemoteHostClientTests {
         #expect(await code { try await client.unregisterPush(UUID().uuidString) } == "unsupported")
     }
 
+    @Test func orchestratorsAreRefusedBeforeSendingToAHostWithoutThem() async {
+        let client = RemoteHostClient()
+        #expect(await code { _ = try await client.orchestrators(.list) } == "update_required")
+    }
+
     @Test func aNewClientAdvertisesNoCapabilities() {
         #expect(RemoteHostClient().capabilities.isEmpty)
     }

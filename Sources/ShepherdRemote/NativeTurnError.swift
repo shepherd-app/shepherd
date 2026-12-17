@@ -531,7 +531,10 @@ public enum NativeRedaction {
     /// Data forwarded between Project conversations never needs even a key's prefix/suffix.
     public static func projectData(_ text: String) -> String {
         var result = text
+        // Long uninterrupted build output made the mask regex retry at every
+        // character. A masked token always contains at least three literal stars.
         for pattern in [masked, key, bearer, projectSecret, privateKey] {
+            if pattern === masked && text.range(of: "***", options: .literal) == nil { continue }
             result = pattern.stringByReplacingMatches(in: result, range: NSRange(result.startIndex..., in: result), withTemplate: "[redacted]")
         }
         return result

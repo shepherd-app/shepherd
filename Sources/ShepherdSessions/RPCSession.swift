@@ -179,7 +179,8 @@ final class RPCSession: @unchecked Sendable {
         params: CreateSessionParams,
         queue: DispatchQueue,
         workBudget: ThreadReadCache,
-        processMarker: String? = nil
+        processMarker: String? = nil,
+        directoryFD: Int32? = nil
     ) throws {
         self.id = id
         self.queue = queue
@@ -246,7 +247,15 @@ final class RPCSession: @unchecked Sendable {
         try checked(posix_spawn_file_actions_adddup2(&actions, stdinPipe[0], 0), "posix_spawn_file_actions_adddup2")
         try checked(posix_spawn_file_actions_adddup2(&actions, stdoutPipe[1], 1), "posix_spawn_file_actions_adddup2")
         try checked(posix_spawn_file_actions_adddup2(&actions, stderrPipe[1], 2), "posix_spawn_file_actions_adddup2")
-        try checked(posix_spawn_file_actions_addchdir(&actions, params.cwd), "posix_spawn_file_actions_addchdir")
+        if let directoryFD {
+            if #available(macOS 26, *) {
+                try checked(posix_spawn_file_actions_addfchdir(&actions, directoryFD), "posix_spawn_file_actions_addfchdir")
+            } else {
+                try checked(posix_spawn_file_actions_addfchdir_np(&actions, directoryFD), "posix_spawn_file_actions_addfchdir_np")
+            }
+        } else {
+            try checked(posix_spawn_file_actions_addchdir(&actions, params.cwd), "posix_spawn_file_actions_addchdir")
+        }
 
         // The app may ignore SIGTERM/SIGINT (dispatch signal sources); SIG_IGN
         // and blocked masks survive exec, so restore defaults or the child is

@@ -305,6 +305,10 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
     /// A Project coordinator's read-only file, artifact and pull request reads (`ProjectContextRequest`), answered with
     /// `ExtensionReply.projectContext`. Served only to `projectID`'s coordinator.
     case projectContext(id: Int, agentID: AgentID, projectID: ProjectID, request: ProjectContextRequest)
+    /// An Orchestrator lead's or engineer's tool call (`OrchestratorTool`), answered with `ExtensionReply.orchestrator`. `agent` is the
+    /// caller's own thread, on the wire as `agentID` like every message that speaks for one: the server serves it only on that
+    /// thread's pi connection and takes the team and role from the live thread, never from the request.
+    case orchestrator(id: Int, agent: AgentID, request: OrchestratorTool)
     case registerProject(id: Int, agentID: AgentID, path: String, name: String)
     case refreshProjects(id: Int, agentID: AgentID)
     case addChildProject(id: Int, agentID: AgentID, parentPath: String, path: String, name: String, create: Bool)
@@ -347,12 +351,14 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
         case designCreate, designSystemList, designSystemCreate
         case designGet, designNote, designPropose
         case helloBrowser, browser
-        case registerProject, refreshProjects, addChildProject, editProject, deleteProject, projectRuntime, projectPublish, projectContext
+        case registerProject, refreshProjects, addChildProject, editProject, deleteProject, projectRuntime, projectPublish, projectContext, orchestrator
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         switch try c.decode(Kind.self, forKey: .type) {
+        case .orchestrator:
+            self = .orchestrator(id: try c.decode(Int.self, forKey: .id), agent: try c.decode(AgentID.self, forKey: .agentID), request: try c.decode(OrchestratorTool.self, forKey: .request))
         case .projectContext:
             self = .projectContext(id: try c.decode(Int.self, forKey: .id), agentID: try c.decode(AgentID.self, forKey: .agentID),
                 projectID: try c.decode(ProjectID.self, forKey: .projectID), request: try c.decode(ProjectContextRequest.self, forKey: .request))
@@ -832,6 +838,9 @@ public enum ExtensionMessage: Codable, Hashable, Sendable {
             try c.encode(id, forKey: .id)
             try c.encode(agentID, forKey: .agentID)
             try c.encode(request, forKey: .request)
+        case .orchestrator(let id, let agent, let request):
+            try c.encode(Kind.orchestrator, forKey: .type)
+            try c.encode(id, forKey: .id); try c.encode(agent, forKey: .agentID); try c.encode(request, forKey: .request)
         case .projectContext(let id, let agentID, let projectID, let request):
             try c.encode(Kind.projectContext, forKey: .type)
             try c.encode(id, forKey: .id); try c.encode(agentID, forKey: .agentID)
@@ -1790,6 +1799,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
     case projectRuntime(id: Int, project: Project, spaces: [Space] = [], models: [String] = [], hosts: [ProjectHostOption] = [])
     case projectPublish(id: Int, result: ProjectPublicationResult)
     case projectContext(id: Int, result: ProjectContextResult)
+    /// An `orchestrator` request's answer: the tool's result as text for the model.
+    case orchestrator(id: Int, text: String)
 
     private enum CodingKeys: String, CodingKey {
         case requestID, targetAgentID, request, result
@@ -1814,7 +1825,7 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
         case designBatchEdited, designSearchResult, designCheckpoints, designRendered, designExported, designExtracted
         case designSystems, designSystem, designSystemWritten, designProposals
         case designReference, designNote
-        case browserResult, projectRuntime, projectPublish, projectContext
+        case browserResult, projectRuntime, projectPublish, projectContext, orchestrator
         case fleetHosts, fleetDispatch, fleetDispatches
     }
 
@@ -2018,6 +2029,8 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             )
         case .projectPublish:
             self = .projectPublish(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectPublicationResult.self, forKey: .result))
+        case .orchestrator:
+            self = .orchestrator(id: try c.decode(Int.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
         case .projectContext:
             self = .projectContext(id: try c.decode(Int.self, forKey: .id), result: try c.decode(ProjectContextResult.self, forKey: .result))
         case .projectRuntime:
@@ -2231,6 +2244,10 @@ public enum ExtensionReply: Codable, Hashable, Sendable {
             try c.encode(Kind.projectPublish, forKey: .type)
             try c.encode(id, forKey: .id)
             try c.encode(result, forKey: .result)
+        case .orchestrator(let id, let text):
+            try c.encode(Kind.orchestrator, forKey: .type)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
         case .projectContext(let id, let result):
             try c.encode(Kind.projectContext, forKey: .type)
             try c.encode(id, forKey: .id)

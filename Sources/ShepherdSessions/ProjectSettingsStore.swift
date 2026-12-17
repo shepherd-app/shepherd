@@ -387,7 +387,7 @@ public final class ProjectSettingsStore: @unchecked Sendable {
             + ["Shepherd", "Shepherd Nightly", "Shepherd-dev"].map { supportBase.appendingPathComponent($0, isDirectory: true) }
             + [home.appendingPathComponent(".pi"), home.appendingPathComponent(".shepherd"), home.appendingPathComponent(".agents"),
                               home.appendingPathComponent(".config")]
-            + ["instructions", "pi", "skills", "designs", "design-systems", "logical-projects"].map {
+            + ["instructions", "pi", "skills", "designs", "design-systems", "logical-projects", "orchestrators"].map {
                 URL(fileURLWithPath: managed).appendingPathComponent($0)
             } + globalDirectories() + [systems].compactMap { $0 }
         let protected = protectedRoots.flatMap { root in

@@ -1,0 +1,96 @@
+import Foundation
+
+public enum OrchestratorMarker: Sendable {}
+public enum EngineerMarker: Sendable {}
+public enum AssignmentMarker: Sendable {}
+public enum InitiativeMarker: Sendable {}
+public enum AttemptMarker: Sendable {}
+public typealias OrchestratorID = Identifier<OrchestratorMarker>
+public typealias EngineerID = Identifier<EngineerMarker>
+public typealias AssignmentID = Identifier<AssignmentMarker>
+public typealias InitiativeID = Identifier<InitiativeMarker>
+public typealias AttemptID = Identifier<AttemptMarker>
+
+public struct OrchestratorSummary: Identifiable, Hashable, Codable, Sendable {
+    public let id: OrchestratorID
+    public var name: String
+    public var revision: Int
+    public var working: Int
+    public var stopped: Bool
+    public var updatedAt: Date
+
+    public init(id: OrchestratorID = .init(), name: String, revision: Int = 0, working: Int = 0,
+                stopped: Bool = false, updatedAt: Date = Date()) {
+        self.id = id; self.name = name; self.revision = revision; self.working = working
+        self.stopped = stopped; self.updatedAt = updatedAt
+    }
+}
+
+public struct OrchestratorEngineer: Identifiable, Hashable, Codable, Sendable {
+    public let id: EngineerID
+    public var name: String
+    public var expertise: String
+
+    public init(id: EngineerID = .init(), name: String, expertise: String) {
+        self.id = id; self.name = name; self.expertise = expertise
+    }
+}
+
+public struct OrchestratorInitiative: Identifiable, Hashable, Codable, Sendable {
+    public let id: InitiativeID
+    public var title: String
+    public var stopped: Bool
+
+    public init(id: InitiativeID = .init(), title: String, stopped: Bool = false) {
+        self.id = id; self.title = title; self.stopped = stopped
+    }
+}
+
+public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable {
+    public enum Check: String, Hashable, Codable, Sendable {
+        case passed, failed, inconclusive
+    }
+
+    public enum Phase: String, Hashable, Codable, Sendable {
+        case queued, waiting, running, reported, verified, failed, stopping, stopped, unknown
+    }
+
+    public let id: AssignmentID
+    public let engineerID: EngineerID
+    public let initiativeID: InitiativeID?
+    public let spaceID: SpaceID
+    public let title: String
+    public var attemptID: AttemptID
+    public var phase: Phase
+    /// Aggregate of the engineer's checks for this attempt. Old reports contain no verdict.
+    public var check: Check?
+    public var detail: String
+    public var model: String?
+    public var updatedAt: Date
+
+    public init(id: AssignmentID = .init(), engineerID: EngineerID, initiativeID: InitiativeID? = nil,
+                spaceID: SpaceID, title: String, attemptID: AttemptID = .init(), phase: Phase = .queued,
+                detail: String = "", model: String? = nil, updatedAt: Date = Date()) {
+        self.id = id; self.engineerID = engineerID; self.initiativeID = initiativeID; self.spaceID = spaceID
+        self.title = title; self.attemptID = attemptID; self.phase = phase; self.detail = detail
+        self.model = model; self.updatedAt = updatedAt
+    }
+}
+
+/// A team-scoped transcript entry. A link always resolves to the attempt that produced it,
+/// even if another attempt has since taken over the same assignment.
+public struct OrchestratorEntry: Identifiable, Hashable, Codable, Sendable {
+    public enum Kind: String, Codable, Sendable { case person, lead, instruction, engineer, progress, evidence, file, usage, failure }
+    public let id: UUID
+    public let kind: Kind
+    public let text: String
+    public let assignmentID: AssignmentID?
+    public let attemptID: AttemptID?
+    public let date: Date
+
+    public init(id: UUID = UUID(), kind: Kind, text: String, assignmentID: AssignmentID? = nil,
+                attemptID: AttemptID? = nil, date: Date = Date()) {
+        self.id = id; self.kind = kind; self.text = text; self.assignmentID = assignmentID
+        self.attemptID = attemptID; self.date = date
+    }
+}

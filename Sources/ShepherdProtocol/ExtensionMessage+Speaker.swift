@@ -36,7 +36,7 @@ extension ExtensionMessage {
              .editProject(_, let agentID, _, _), .deleteProject(_, let agentID, _),
              .addChildProject(_, let agentID, _, _, _, _),
              .registerProject(_, let agentID, _, _), .refreshProjects(_, let agentID),
-             .projectPublish(_, let agentID, _), .projectContext(_, let agentID, _, _), .projectRuntime(_, let agentID, _, _, _), .helloBrowser(let agentID), .browser(_, let agentID, _),
+             .projectPublish(_, let agentID, _), .projectContext(_, let agentID, _, _), .orchestrator(_, let agentID, _), .projectRuntime(_, let agentID, _, _, _), .helloBrowser(let agentID), .browser(_, let agentID, _),
              .loopList(_, let agentID), .loopRead(_, let agentID, _), .loopSignal(_, let agentID, _, _, _), .createLoop(_, let agentID, _, _, _, _, _),
              .updateLoop(_, let agentID, _, _, _, _, _, _, _), .loopPick(_, let agentID, _, _, _, _, _), .loopSuggest(_, let agentID, _),
              .loopOptions(_, let agentID, _), .loopReflect(_, let agentID, _), .loopMetric(_, let agentID, _), .loopNote(_, let agentID, _):
@@ -73,7 +73,7 @@ extension ExtensionMessage {
              .editProject(let id, _, _, _), .deleteProject(let id, _, _),
              .addChildProject(let id, _, _, _, _, _),
              .registerProject(let id, _, _, _), .refreshProjects(let id, _),
-             .projectPublish(let id, _, _), .projectContext(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .browser(let id, _, _),
+             .projectPublish(let id, _, _), .projectContext(let id, _, _, _), .orchestrator(let id, _, _), .projectRuntime(let id, _, _, _, _), .browser(let id, _, _),
              .loopList(let id, _), .loopRead(let id, _, _), .loopSignal(let id, _, _, _, _), .createLoop(let id, _, _, _, _, _, _),
              .updateLoop(let id, _, _, _, _, _, _, _, _), .loopPick(let id, _, _, _, _, _, _), .loopSuggest(let id, _, _),
              .loopOptions(let id, _, _), .loopReflect(let id, _, _), .loopMetric(let id, _, _), .loopNote(let id, _, _):

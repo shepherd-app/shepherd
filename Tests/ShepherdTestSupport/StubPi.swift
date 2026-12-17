@@ -42,8 +42,9 @@ public enum StubPi {
     }
 
     /// Every launch the stub engine recorded in this process, oldest first.
-    public static func launches() -> [Launch] {
-        guard let data = try? Data(contentsOf: TestProcess.piLaunches) else { return [] }
+    public static func launches(in engineerFolder: URL? = nil) -> [Launch] {
+        let log = engineerFolder?.appendingPathComponent(".stub-launches") ?? TestProcess.piLaunches
+        guard let data = try? Data(contentsOf: log) else { return [] }
         return data.split(separator: UInt8(ascii: "\n")).compactMap { try? JSONDecoder().decode(Launch.self, from: Data($0)) }
     }
 

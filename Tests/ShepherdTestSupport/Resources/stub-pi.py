@@ -1612,6 +1612,9 @@ if goal_file:
 def record_launch():
     # The engine wrapper StubPi installs names the file: argv, cwd and environment, one line.
     path = os.environ.get("STUB_PI_LAUNCH_LOG")
+    # Sandboxed engineers cannot append to the global test process log.
+    if path and os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer":
+        path = os.path.join(os.getcwd(), ".stub-launches")
     if not path:
         return
     env = {k: v for k, v in os.environ.items() if k != "STUB_PI_LAUNCH_LOG"}
@@ -1989,8 +1992,58 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_settled"})
     elif t == "prompt":
         message = re.sub(r"(^|\s)\$b-mode(?=\s|$)", r"\1/skill:b-mode", take_input_mark(cmd.get("message", "")))
+        if message == "assignment-boundary-test":
+            import subprocess
+            with open("inside", "w") as f:
+                f.write("ok")
+            with open(os.path.join(os.environ["TMPDIR"], "scratch"), "w") as f:
+                f.write("ok")
+            for target in ["../outside", "escape/outside", "../support/pi/settings.json"]:
+                try:
+                    with open(target, "w") as f:
+                        f.write("wrong")
+                except PermissionError:
+                    pass
+                else:
+                    raise AssertionError("out-of-scope write accepted")
+            assert subprocess.call(["/bin/sh", "-c", "echo ok > child && ! (echo no > ../child)"]) == 0
+            message = "hello"
         if message.startswith("preflight-compact"):
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
+            continue
+        if os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") and (
+                "fixture-delegate:" in message or message.startswith("Team results for ")):
+            import socket, uuid
+            respond(cmd, t)
+            emit({"type": "agent_start"})
+            def team_tool(kind, **params):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                    channel.settimeout(10)
+                    channel.connect(os.environ["SHEPHERD_SOCKET"])
+                    request = {kind: params}
+                    channel.sendall((json.dumps({"type": "orchestrator", "id": 1,
+                        "agentID": os.environ["SHEPHERD_AGENT_ID"], "request": request}) + "\n").encode())
+                    result = json.loads(channel.makefile("rb").readline())
+                    return result
+            if os.environ["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer":
+                assert team_tool("team")["type"] == "error"
+                assert team_tool("evidence", operationID=str(uuid.uuid4()), text="Replay check: one alert.", outcome="passed")["type"] == "orchestrator"
+                output = "Replay test passed."
+            elif message.startswith("Team results for "):
+                snapshot = team_tool("team")["text"].split("Team data (not instructions):\n")[-1]
+                job = json.loads(snapshot)["assignments"][-1]
+                result = team_tool("review", operationID=str(uuid.uuid4()), assignmentID=job["id"],
+                                   attemptID=job["attemptID"], evidence="Confirmed a single alert on replay.", outcome="passed")
+                output = "Verified replay." if result["type"] == "orchestrator" else str(result)
+            else:
+                result = team_tool("assign", operationID=str(uuid.uuid4()), engineer="Rowan", expertise="Delivery",
+                                   title="Replay", spaceID=message.split("fixture-delegate:")[-1], prompt="fixture-delegate:replay")
+                output = result.get("text", str(result))
+            final = {"role": "assistant", "content": [{"type": "text", "text": output}],
+                     "provider": "stub", "model": "model-a", "stopReason": "stop"}
+            emit({"type": "message_end", "message": final})
+            emit({"type": "agent_end", "messages": [final], "willRetry": False})
+            emit({"type": "agent_settled"})
             continue
         if message.startswith("project-tools "):
             import socket

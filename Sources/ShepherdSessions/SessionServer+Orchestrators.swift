@@ -1,0 +1,163 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+
+extension SessionServer {
+    func orchestratorRequest(_ request: OrchestratorRequest, completion: @escaping @Sendable (Result<OrchestratorResult, Error>) -> Void) {
+        guard let runtime = orchestratorRuntime else {
+            completion(.failure(OrchestrationError("Orchestrators are unavailable on this host."))); return
+        }
+        switch request {
+        case .message, .resume:
+            guard !drainingForUpdate else { completion(.failure(OrchestrationError("The host is updating."))); return }
+            runtime.refreshCatalog()
+        default: break
+        }
+        runtime.perform({ try $0.request(request) }, completion: completion)
+    }
+
+    func orchestratorTool(_ request: OrchestratorTool, agent: AgentID, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+        guard let runtime = orchestratorRuntime, runtime.agents.contains(agent), !drainingForUpdate else {
+            completion(.failure(OrchestrationError("The agent is no longer running."))); return
+        }
+        let spaces = store.state.spaces.filter { !$0.hidden }
+        runtime.perform({ try $0.tool(request, agent: agent, spaces: spaces) }, completion: completion)
+    }
+}
+
+/// Lives for one server start. No session is published in the ordinary Agent, peer or Fleet lists.
+final class OrchestratorRuntime: @unchecked Sendable {
+    private weak var server: SessionServer?
+    private let queue: DispatchQueue
+    private let directory: URL
+    let runner: OrchestratorRunner
+    private(set) var agents = Set<AgentID>()
+    private var pending = 0
+    private var refreshing = false
+    private var closed = false
+    private var preparing = Set<AgentID>()
+    private var pressureTask: Task<Void, Never>?
+    var busy: Bool { !agents.isEmpty || pending > 0 }
+
+    private lazy var owner = OrchestratorOwner(directory: directory) { [weak self] effect in
+        self?.queue.async { [weak self] in self?.apply(effect) }
+    }
+
+    init(server: SessionServer) {
+        self.server = server
+        queue = server.queue
+        directory = server.store.url.deletingLastPathComponent().appendingPathComponent("orchestrators", isDirectory: true)
+        runner = OrchestratorRunner(queue: server.queue, setup: server.pi, socket: server.socketPath)
+        runner.activity = { [weak self] agent, kind, detail in
+            guard let self, !self.closed else { return }
+            let owner = self.owner
+            owner.queue.async { owner.recordActivity(agent, kind: kind, detail: detail) }
+        }
+        runner.observedModel = { [weak self] agent, actual in
+            guard let self, !self.closed else { return }
+            let owner = self.owner
+            owner.queue.async { owner.observe(agent, model: actual) }
+        }
+    }
+
+    func agent(for pid: pid_t) -> AgentID? { agents.first { runner.owns($0, pid: pid) } }
+
+    func perform<T: Sendable>(_ work: @escaping @Sendable (OrchestratorOwner) throws -> T,
+                              completion: @escaping @Sendable (Result<T, Error>) -> Void) {
+        pending += 1
+        let owner = owner
+        owner.queue.async {
+            let result = Result { try work(owner) }
+            self.queue.async {
+                self.pending -= 1
+                completion(self.closed ? .failure(OrchestrationError("The host stopped.")) : result)
+            }
+        }
+    }
+
+    func refreshCatalog() {
+        guard let server, !refreshing else { return }
+        refreshing = true
+        let owner = owner
+        DispatchQueue.global(qos: .userInitiated).async {
+            let listing = server.modelListing()
+            self.queue.async {
+                self.refreshing = false
+                guard !self.closed else { return }
+                owner.queue.async {
+                    owner.setModels(listing)
+                    owner.inspectInterruptedWriters()
+                }
+            }
+        }
+    }
+
+    private func samplePressure() {
+        guard !closed, pressureTask == nil, !agents.isEmpty else { return }
+        let count = agents.count
+        let owner = owner
+        pressureTask = Task { [weak self] in
+            let sample = await FleetPressureSampler().sample(activeAgents: count)
+            guard !Task.isCancelled else { return }
+            owner.queue.async { owner.setPressure(sample) }
+            self?.queue.asyncAfter(deadline: .now() + 15) { [weak self] in
+                self?.pressureTask = nil
+                self?.samplePressure()
+            }
+        }
+    }
+
+    private func apply(_ effect: OrchestratorOwner.Effect) {
+        guard !closed, let server else { return }
+        switch effect {
+        case .stop(let agent):
+            if preparing.remove(agent) != nil {
+                finished(agent, .failure(OrchestratorTurnFailure.stopped))
+            } else { runner.stop(agent) }
+        case .launch(let launch):
+            let turn = launch.turn
+            agents.insert(turn.agent)
+            preparing.insert(turn.agent)
+            samplePressure()
+            // A stop can arrive while the home is being prepared. It invalidates the reservation
+            // immediately on this queue, before the process gets any prompt.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let issue = server.pi.prepare()
+                let links = Result { if launch.space != nil { try OrchestratorWriteScope.checkLinks(in: turn.folder) } }
+                self.queue.async {
+                    guard !self.closed, self.preparing.remove(turn.agent) != nil else { return }
+                    do {
+                        if let issue { throw OrchestrationError(issue.description) }
+                        guard !server.drainingForUpdate else { throw OrchestrationError("Host is updating.") }
+                        if let space = launch.space {
+                            guard server.store.state.spaces.contains(where: { !$0.hidden && $0.id == space && $0.path == turn.folder }) else {
+                                throw OrchestrationError("Space moved or disappeared before launch.")
+                            }
+                        }
+                        try links.get()
+                        let directory = try launch.openDirectory()
+                        defer { if let directory { close(directory) } }
+                        let cwd = turn.folder
+                        try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model,
+                                              lead: launch.space == nil, prompt: launch.prompt, processMarker: launch.marker,
+                                              exitReceipt: launch.exitReceipt, directoryFD: directory) { [weak self] result in
+                            self?.finished(turn.agent, result)
+                        }
+                    } catch { self.finished(turn.agent, .failure(error)) }
+                }
+            }
+        }
+    }
+
+    private func finished(_ agent: AgentID, _ result: Result<String, Error>) {
+        guard !closed, agents.remove(agent) != nil else { return }
+        perform({ $0.finish(agent, result: result) }, completion: { _ in })
+    }
+
+    func shutdown(reapDeadline: DispatchTime) {
+        closed = true
+        pressureTask?.cancel()
+        preparing.removeAll()
+        runner.shutdown(reapDeadline: reapDeadline)
+    }
+}

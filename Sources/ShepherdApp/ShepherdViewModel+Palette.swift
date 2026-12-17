@@ -45,6 +45,15 @@ extension ShepherdViewModel {
             items.append(PaletteItem(id: "action.newProject", kind: .action("newProject"), section: .commands,
                                      title: "New project…", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
         }
+        if let orchestrators {
+            items.append(PaletteItem(id: "action.newOrchestrator", kind: .action("newOrchestrator"), section: .commands,
+                                     title: "New Orchestrator", shortcut: keys.display(.newProject), icon: "square.stack.3d.up"))
+            for lead in orchestrators.client.leads {
+                items.append(PaletteItem(id: "orchestrator.\(lead.id.rawValue)", kind: .action("orchestrator.\(lead.id.rawValue)"),
+                                         section: .projects, title: lead.name.isEmpty ? OrchestratorLeadRow.blankName : lead.name,
+                                         subtitle: lead.stopped ? "stopped" : nil, icon: "square.stack.3d.up"))
+            }
+        }
         for connection in remoteHosts.connections where connection.phase == .connected {
             items.append(PaletteItem(id: "action.newRemoteSpace.\(connection.id.uuidString)",
                                      kind: .remoteSpace(hostID: connection.id), section: .commands,
@@ -370,6 +379,8 @@ extension ShepherdViewModel {
             requestThreadMove(.local(id), to: SpaceID(rawValue: value))
         case "fleetMove":
             if let (row, target) = movePaletteTargets().first(where: { $0.target.id.uuidString == value }) { requestFleetMove(row, to: target) }
+        case "orchestrator":
+            openOrchestrator(OrchestratorID(rawValue: value))
         case "sidePane":
             if let tab = SidePaneTab(rawValue: value) { selectSidePaneTab(tab) }
         case "appearance":
@@ -409,6 +420,7 @@ extension ShepherdViewModel {
             case "removeSpace": requestSpaceDelete(newThread.place?.space)
             case "newSpace": addSpaceFromPanel()
             case "newProject": showNewProject()
+            case "newOrchestrator": newOrchestrator()
             case "rename": renameSelectedAgent()
             case "togglePin": if let target = pinTarget { togglePin(target) }
             case "model": chooseModel()

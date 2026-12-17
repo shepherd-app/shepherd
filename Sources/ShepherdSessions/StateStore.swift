@@ -32,12 +32,19 @@ final class StateStore: @unchecked Sendable {
     private var history: ProjectHistoryStore?
     private(set) var recoveryError: StateStoreError?
     private(set) var didRecover = false
+    /// Whether this store keeps the legacy logical-Project records out of the active state it serves
+    /// (`LegacyProjectFreeze`). Fixed for the store's life; off, it loads and saves exactly as before.
+    let retiresLogicalProjects: Bool
+    /// The legacy records held out of `state` at load, written back untouched by every save. Nil when
+    /// retirement is off or the file held none.
+    private(set) var legacyFreeze: LegacyProjectFreeze?
     private var readOnly = false
     private let committedLock = NSLock()
     private var committedState = ShepherdState()
 
-    init(url: URL, readOnly: Bool = false) {
+    init(url: URL, readOnly: Bool = false, retiresLogicalProjects: Bool = false) {
         self.url = url
+        self.retiresLogicalProjects = retiresLogicalProjects
         self.state = ShepherdState()
         load(readOnly: readOnly)
     }
@@ -85,6 +92,8 @@ final class StateStore: @unchecked Sendable {
     struct LogicalProjectsStage: Sendable {
         var url: URL
         var state: ShepherdState
+        /// Whether the staged file already carries the store's frozen legacy records.
+        var carriesLegacyFreeze = false
     }
 
     static func stageLogicalProjects(_ proposed: ShepherdState, before: ShepherdState, at url: URL) throws -> LogicalProjectsStage {
@@ -106,8 +115,9 @@ final class StateStore: @unchecked Sendable {
 
     /// Ordinary mutations retain their existing validation policy without opening project history
     /// for an unrelated layout/name change. The server has already prepared history at startup.
-    static func stageUpdate(_ proposed: ShepherdState, before: ShepherdState, at url: URL, prepareHistory: Bool) throws -> LogicalProjectsStage {
-        try stage(at: url) {
+    static func stageUpdate(_ proposed: ShepherdState, before: ShepherdState, at url: URL, prepareHistory: Bool,
+                            freeze: LegacyProjectFreeze? = nil) throws -> LogicalProjectsStage {
+        try stage(at: url, freeze: freeze) {
             var candidate = proposed
             let projectsChanged = candidate.projects != before.projects || candidate.projectExecutions != before.projectExecutions
             let needsHistory = projectsChanged || (prepareHistory && (!before.projects.isEmpty || !before.projectExecutions.isEmpty))
@@ -117,7 +127,7 @@ final class StateStore: @unchecked Sendable {
         }
     }
 
-    private static func stage(at url: URL, prepare: () throws -> ShepherdState) throws -> LogicalProjectsStage {
+    private static func stage(at url: URL, freeze: LegacyProjectFreeze? = nil, prepare: () throws -> ShepherdState) throws -> LogicalProjectsStage {
         // Reserve the state write first. A non-writable workspace must fail before advancing history.
         let staged = url.deletingLastPathComponent().appendingPathComponent(".logical-project-state-\(UUID().uuidString.lowercased())")
         let fd = open(staged.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -125,10 +135,10 @@ final class StateStore: @unchecked Sendable {
         let file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         do {
             let candidate = try prepare()
-            let data = try JSONEncoder().encode(candidate.persisted)
+            let data = try encode(candidate, freeze: freeze)
             try file.write(contentsOf: data)
             try file.close()
-            return LogicalProjectsStage(url: staged, state: candidate)
+            return LogicalProjectsStage(url: staged, state: candidate, carriesLegacyFreeze: freeze != nil)
         } catch {
             try? file.close()
             _ = unlink(staged.path)
@@ -140,6 +150,10 @@ final class StateStore: @unchecked Sendable {
         try requireWritable()
         guard version == expected else {
             throw LogicalProjectsError("workspace_changed", "Workspace changed while saving. Refresh and retry.")
+        }
+        // A file staged without the retired records would replace them with nothing.
+        guard legacyFreeze == nil || staged.carriesLegacyFreeze else {
+            throw SessionServerError.persistFailed("Retired Project records would not be preserved; the write was refused.")
         }
         // Only a single atomic metadata operation runs here; encoding and writing ran off queue.
         guard rename(staged.url.path, url.path) == 0 else {
@@ -170,24 +184,48 @@ final class StateStore: @unchecked Sendable {
         recoveryError = nil
         didRecover = false
         historyPrepared = false
+        legacyFreeze = nil
         commit(ShepherdState())
+        if retiresLogicalProjects, loadRetiringLogicalProjects(readOnly: readOnly) { return }
         switch PersistedFile<ShepherdState>.load(from: url, validate: { try $0.validate() }) {
         case .loaded(let loaded): commit(loaded)
         case .missing: return
-        case .damaged(let original, let cause):
-            do {
-                guard !readOnly, let original else { throw cause }
-                let id = UUID().uuidString.lowercased()
-                let backup = try preserveCopy(original, kind: "recovery", id: id)
-                let (candidate, rejected) = try recover(original, archiveID: id)
-                commit(candidate)
-                didRecover = true
-                ShepherdLog.warning("Recovered \(url.path); original at \(backup.path), rejected records at \(rejected.path)")
-            } catch {
-                let failure = StateStoreError.repairRequired(path: url.path, reason: String(describing: error))
-                recoveryError = failure
-                if !readOnly { ShepherdLog.error("\(failure); original error: \(cause)") }
-            }
+        case .damaged(let original, let cause): recoverDamaged(original: original, working: original, cause: cause, readOnly: readOnly)
+        }
+    }
+
+    /// Splits the legacy Project records off before anything reads, validates or repairs the rest.
+    /// False leaves the ordinary load to run (no file, no legacy records, or a file that is not a JSON
+    /// object, which that load reports as damaged and never writes over).
+    private func loadRetiringLogicalProjects(readOnly: Bool) -> Bool {
+        guard let original = try? Data(contentsOf: url),
+              let document = try? PersistedFile<ShepherdState>.jsonObject(in: original),
+              let (freeze, active) = LegacyProjectFreeze.split(document),
+              let working = try? JSONSerialization.data(withJSONObject: active) else { return false }
+        legacyFreeze = freeze
+        switch PersistedFile<ShepherdState>.decode(working, validate: { try $0.validate() }) {
+        case .loaded(let loaded): commit(loaded)
+        case .missing: break
+        case .damaged(_, let cause): recoverDamaged(original: original, working: working, cause: cause, readOnly: readOnly)
+        }
+        return true
+    }
+
+    /// `original` is the file as it was, kept whole as the recovery copy; `working` is what is repaired
+    /// (the file less its frozen records, when retirement splits them off first).
+    private func recoverDamaged(original: Data?, working: Data?, cause: any Error, readOnly: Bool) {
+        do {
+            guard !readOnly, let original, let working else { throw cause }
+            let id = UUID().uuidString.lowercased()
+            let backup = try preserveCopy(original, kind: "recovery", id: id)
+            let (candidate, rejected) = try recover(working, archiveID: id)
+            commit(candidate)
+            didRecover = true
+            ShepherdLog.warning("Recovered \(url.path); original at \(backup.path), rejected records at \(rejected.path)")
+        } catch {
+            let failure = StateStoreError.repairRequired(path: url.path, reason: String(describing: error))
+            recoveryError = failure
+            if !readOnly { ShepherdLog.error("\(failure); original error: \(cause)") }
         }
     }
 
@@ -207,10 +245,16 @@ final class StateStore: @unchecked Sendable {
         return copy
     }
 
+    /// state.json for `state`: the active records, and the frozen legacy ones put back as they were.
+    static func encode(_ state: ShepherdState, freeze: LegacyProjectFreeze?) throws -> Data {
+        guard let freeze else { return try JSONEncoder().encode(state.persisted) }
+        return try freeze.merged(state)
+    }
+
     private func persist(_ candidate: ShepherdState) throws {
         try requireWritable()
 
-        let data = try JSONEncoder().encode(candidate.persisted)
+        let data = try Self.encode(candidate, freeze: legacyFreeze)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true
         )

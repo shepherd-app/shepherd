@@ -88,10 +88,15 @@ final class MobileNavigator {
     var padSelection: AgentRef? {
         didSet {
             guard let padSelection, padSelection != oldValue else { return }
+            // A thread takes the detail from an Orchestrator's conversation; going back to it is its sidebar row.
+            padOrchestratorHost = nil
             recentPadThreads.removeAll { $0 == padSelection }
             recentPadThreads.append(padSelection)
         }
     }
+    /// The host whose Orchestrator conversation the detail shows in place of the overview (the lead is that host's client selection,
+    /// `MobileOrchestrators`). Cleared when a thread is chosen.
+    var padOrchestratorHost: UUID?
     /// Screens pushed over the detail's root.
     var padPath: [MobileRoute] = []
     /// Whether the sidebar card shows. `.all` from the start (`.automatic` reads as `.detailOnly`, which drew the first frames with
@@ -146,14 +151,17 @@ final class MobileNavigator {
         let docked = hingeClosed == nil ? MobileLayout.sidebarWidth : MobileLayout.duoSidebarWidth
         let crowded = sidePane.isOpen && padSelection != nil
             && !PadSplitLayout.sidebarFitsBesidePane(window: window.width, sidebar: docked)
-        return PadSplitLayout.sidebarOverlays(window: window) || crowded
+        // Keep Work beside the lead when both fit the window but not a third, docked column.
+        let workWidth = MobileLayout.orchestratorConversationMinWidth + MobileLayout.orchestratorInspectorWidth
+        let needsWorkSpace = padOrchestratorHost != nil && window.width >= workWidth && window.width - docked < workWidth
+        return PadSplitLayout.sidebarOverlays(window: window) || crowded || needsWorkSpace
     }
 
     /// The columns the layout calls for: where the sidebar overlays, the thread alone, but with no thread chosen the sidebar stays
     /// out (the overview alone offers no way to one); else both. A design takes the whole window either way (iPadDesign; DesignPad/).
     func desiredPadColumns(overlays: Bool) -> NavigationSplitViewVisibility {
         if padShowsDesign || padShowsForgeWide || padShowsFullReview { return .detailOnly }
-        return overlays && (padSelection != nil || !padPath.isEmpty) ? .detailOnly : .all
+        return overlays && (padSelection != nil || padOrchestratorHost != nil || !padPath.isEmpty) ? .detailOnly : .all
     }
 
     /// The thread's Changes are full screen (iPadReviewSplit, from the pane's Full screen): they take the window, the sidebar out until
@@ -166,7 +174,7 @@ final class MobileNavigator {
     /// The detail's first pushed screen beside the sidebar has no Back (`PadShell`), and the screens that draw their own column bar
     /// (`PadColumnBar`) have nothing for the system's bar to hold: it goes, and the bar sits where the boards draw it (iPadFleet, iPadInbox).
     var padBarHidden: Bool {
-        layout == .pad && hingeClosed == nil && padColumns != .detailOnly && !padSidebarOverlays && padSelection == nil && padPath.count <= 1
+        layout == .pad && hingeClosed == nil && padColumns != .detailOnly && !padSidebarOverlays && padSelection == nil && padOrchestratorHost == nil && padPath.count <= 1
     }
 
     /// Brings the sidebar's state in line with the window and the side pane. Called as the pane opens or closes, in the same
@@ -254,6 +262,20 @@ final class MobileNavigator {
         }
     }
 
+    /// Shows an Orchestrator's conversation: on iPad the detail (no thread selected, nothing pushed over it); on iPhone the tab's
+    /// root, whose list opens it (`OrchestratorsScreen`).
+    func openOrchestrator(host: UUID) {
+        switch layout {
+        case .phone:
+            tab = .projects
+        case .pad:
+            padSelection = nil
+            padOrchestratorHost = host
+            if !padPath.isEmpty { padPath = [] }
+            if padSidebarOverlays { padColumns = .detailOnly }
+        }
+    }
+
     /// Shows `route` from outside the screen on show (a notification, a window's first route):
     /// a thread lands in Home whatever tab was chosen, rather than on top of another tab's stack.
     func reveal(_ route: MobileRoute) {
@@ -295,6 +317,10 @@ final class MobileNavigator {
         padPath = NavigationCarry.removing(host: host, from: padPath)
         if padSelection?.host == host {
             padSelection = nil
+            padColumns = .all
+        }
+        if padOrchestratorHost == host {
+            padOrchestratorHost = nil
             padColumns = .all
         }
         if sidePane.arranged?.host == host { sidePane.arranged = nil }

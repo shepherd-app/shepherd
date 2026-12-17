@@ -8,12 +8,14 @@ extension SessionServer {
     static let projectsDisabledMessage = "Enable Projects in Settings > Experiments."
 
     func requireProjectsEnabled() throws {
+        try requireLogicalProjectsNotRetired()
         guard projectsEnabled else { throw LogicalProjectsError("unsupported", Self.projectsDisabledMessage) }
     }
 
     public func setProjectsEnabled(_ enabled: Bool) {
         queue.async {
-            guard self.projectsEnabled != enabled else { return }
+            // A retired host never serves logical Projects; the saved setting is left as it is.
+            guard !self.retiresLogicalProjects, self.projectsEnabled != enabled else { return }
             self.projectsEnabled = enabled
             self.armProjectReminders()
             guard !enabled else { return } // Opting in never resumes saved work.

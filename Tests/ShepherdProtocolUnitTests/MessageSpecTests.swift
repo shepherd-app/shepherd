@@ -53,6 +53,8 @@ struct MessageSpecTests {
         #expect(requirement(.terminalFlow)?.negotiated == true)
         #expect(requirement(.logicalProjects)?.capability.rawValue == "logicalProjects.v1")
         #expect(requirement(.logicalProjects)?.negotiated == false)
+        #expect(requirement(.orchestrators)?.capability.rawValue == "orchestrators.v1")
+        #expect(requirement(.orchestrators)?.negotiated == false)
         #expect(requirement(.spaceLifecycle)?.capability.rawValue == "spaces.lifecycle.v1")
         #expect(requirement(.spaceLifecycle)?.negotiated == false)
         #expect(requirement(.hostSettings)?.capability == .hostSettings)

@@ -21,6 +21,26 @@ struct ProjectsExperimentFlowTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func retiredHostDoesNotOfferAnExperimentToReenableProjects() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            await completingScenario { @MainActor in
+                AccessibilityNode.enable()
+                let app = try AppHarness()
+                defer { app.stop() }
+                let (vm, _, _, _) = try await Self.rig(app)
+                let window = OffscreenWindow(size: CGSize(width: 1100, height: 900), dark: false,
+                    ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: app.settings,
+                                        showsProjects: false, openInstructions: {}))
+                defer { window.close() }
+                try await eventuallyOnMain("the Goals switch to attach") {
+                    window.elements().contains { $0.label == "Goals" && ($0.role == "AXCheckBox" || $0.role == "AXSwitch") }
+                }
+                #expect(Self.switchNode(window) == nil)
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
     @Test func everyProgrammaticWayIntoAProjectIsRefusedWhileOff() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent]) {
             await completingScenario { try await Self.refusedWhileOff() }

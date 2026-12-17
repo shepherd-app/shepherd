@@ -13,7 +13,7 @@ enum ProjectFixtures {
         let backend = ProjectFixtureBackend()
         let host = backend.host
         var unsupported = FixtureHostData(id: FixtureData.studio, name: "Studio", state: ShepherdState())
-        unsupported.capabilities = RemoteProtocol.capabilities.filter { !$0.hasPrefix("logicalProject") }
+        unsupported.capabilities = unsupported.defaultCapabilities.filter { !$0.hasPrefix("logicalProject") }
         let prepare: @MainActor (MobileApp) async -> Void = { app in
             await app.projects.model.refresh(ref.home)
             if app.navigator.layout == .pad, app.navigator.padSidebarOverlays, !app.navigator.padPath.isEmpty {
@@ -23,7 +23,10 @@ enum ProjectFixtures {
             }
         }
         return [
-            FixtureScreen(name: "projects", hosts: [host], routes: [.projects(.list)], prepare: prepare),
+            FixtureScreen(name: "projects", hosts: [host], routes: [.projects(.list)], prepare: prepare, verify: { app in
+                check(!app.orchestrators.replacesProjects && app.projects.rows.contains { $0.ref == ref },
+                      "projects: a Projects host shows the saved project, not Orchestrators")
+            }),
             FixtureScreen(name: "project", hosts: [host], routes: [.projects(.project(ref))], prepare: prepare),
             FixtureScreen(name: "project-tasks", hosts: [host], routes: [.projects(.tasks(ref))], prepare: prepare),
             FixtureScreen(name: "project-tasks-budget", hosts: [ProjectFixtureBackend(taskCount: 300).host],
@@ -89,7 +92,9 @@ enum ProjectFixtures {
             FixtureScreen(name: "project-settings", hosts: [host], routes: [.projects(.settings(ref))], prepare: prepare),
             FixtureScreen(name: "project-new", hosts: [host], presented: .projects(.create(host: FixtureData.studio)), prepare: prepare),
             FixtureScreen(name: "project-assign", hosts: [host], presented: .projects(.assign(ref)), prepare: prepare),
-            FixtureScreen(name: "projects-unsupported", hosts: [unsupported], routes: [.projects(.list)]),
+            FixtureScreen(name: "projects-unsupported", hosts: [unsupported], routes: [.projects(.list)], verify: { app in
+                check(!app.orchestrators.replacesProjects, "projects: an unsupported host keeps the Projects empty state")
+            }),
             FixtureScreen(name: "project-regressions", hosts: [host], routes: [.projects(.project(ref))], prepare: { app in
                 await regressions(app, backend: backend)
             }),
@@ -275,7 +280,8 @@ private final class ProjectFixtureBackend: @unchecked Sendable {
             switch request {
             case .hello(let id, let token, _, _, _):
                 guard token == FixtureHostData.token else { return .error(id: id, code: "unauthorized", message: "Bad token") }
-                return .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: RemoteProtocol.capabilities)
+                let capabilities = RemoteProtocol.capabilities.filter { $0 != RemoteProtocol.orchestratorsCapability }
+                return .helloOk(id: id, protocolVersion: RemoteProtocol.version, capabilities: capabilities)
             case .logicalProjects(let id, let request):
                 switch request {
                 case .list: return .logicalProjects(id: id, result: .projects(records))

@@ -94,7 +94,9 @@ private struct SidebarListsView: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView(.vertical) {
-                Group {
+                VStack(alignment: .leading, spacing: 0) {
+                    // Orchestrators lead the list where the host offers them; the old Projects rows are not drawn then.
+                    OrchestratorSidebarSection(vm: vm)
                     switch vm.sidebarStyle {
                     case .activity: SidebarActivityList(vm: vm)
                     case .projects:

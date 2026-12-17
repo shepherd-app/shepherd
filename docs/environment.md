@@ -95,6 +95,11 @@
   for it instead of stripping it. **`SHEPHERD_VISION_MODELS`** (same shape as
   `SHEPHERD_TEXT_GENERATION_MODELS`) is the describer Settings ▸ Models ▸ Describe images for
   picked; unset is Automatic, the cheapest signed-in model that takes images.
+- **`SHEPHERD_ORCHESTRATOR_ROLE`** (`lead` or `engineer`; the installed `shepherd-orchestrator.ts`, an
+  Orchestrator's agents only) picks the tools it registers. A lead gets the team, recall, assign,
+  follow-up and review tools and nothing else; an engineer gets progress and evidence for its own
+  attempt. Any other value registers nothing. It sends its requests to `SHEPHERD_SOCKET` as
+  `SHEPHERD_AGENT_ID`, and the host decides what that agent may do.
 - **`SHEPHERD_PI_ENGINE`** (Debug builds only: `swift test` and the Dev scheme) names one
   executable that takes pi's arguments, which the launcher then starts instead of the engine the
   app ships (`PiEngine`). The tests point it at a stand-in. Release builds ignore it, and a set

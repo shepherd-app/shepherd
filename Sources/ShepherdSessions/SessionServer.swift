@@ -661,6 +661,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Ordinary turns and queues already have durable, bounded recovery. Other owners must
     /// settle first: restarting them is not permission to replay tools or resume automation.
     private var hostUpdateBlocker: String? {
+        if orchestratorRuntime?.busy == true { return "Stop active Orchestrator work before updating." }
         // The paused flag survives restart; run admission does not. A dormant Project is not busy.
         if let project = store.state.projects.first(where: { project in
             (!project.paused && projectRunStarts[project.id] != nil) || project.interruptPending
@@ -1043,6 +1044,10 @@ public final class SessionServer: @unchecked Sendable {
     /// The support folder the extension socket is in: where the local socket and token go.
     public var supportDirectory: URL { URL(fileURLWithPath: socketPath).deletingLastPathComponent() }
     let store: StateStore
+    /// Whether this host keeps the legacy logical Projects retired (`LegacyProjectFreeze`): their records
+    /// are held out of the workspace at load and written back untouched, and nothing of them runs, is
+    /// offered or accepts a request. Fixed at init; see `retiresLogicalProjectsByDefault`.
+    public let retiresLogicalProjects: Bool
     // ponytail: serialize workspace writes during explicit folder IO; per-project reservations
     // can replace this if concurrent large transfers become necessary.
     var projectFolderOperation = false
@@ -1085,6 +1090,8 @@ public final class SessionServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var ownershipFD: Int32 = -1
     private var isStarted = false
+    var orchestratorRuntime: OrchestratorRuntime?
+    var orchestratorsAvailable: Bool { isStarted && orchestratorRuntime != nil }
     // start/stop also visit independent stores off the server queue.
     private let lifecycleLock = NSLock()
     private var acceptSource: DispatchSourceRead?
@@ -1397,7 +1404,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Delete with it) only while it serves designs. Server queue.
     private var offeredCapabilities: [String] {
         let designs = advertisedCapabilities.contains(RemoteProtocol.designsCapability)
-        return advertisedCapabilities.filter {
+        let offered = advertisedCapabilities.filter {
             (isStarted || ($0 != RemoteProtocol.logicalProjectsCapability && $0 != RemoteProtocol.logicalProjectAutomationsCapability && $0 != RemoteProtocol.logicalProjectArchiveCapability && $0 != RemoteProtocol.logicalProjectFilesCapability
                                 && $0 != RemoteProtocol.projectConversationThinkingCapability))
                 && (!([RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectUsageCapability].contains($0)) || (isStarted && onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil))
@@ -1411,7 +1418,10 @@ public final class SessionServer: @unchecked Sendable {
                 && (tunnelsServed || ($0 != RemoteProtocol.browserTunnelCapability && $0 != RemoteProtocol.browserDriveCapability))
                 && (!RemoteProtocol.fleetServiceCapabilities.contains($0) || fleet != nil)
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
+                && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
         }
+        // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
+        return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
     }
 
     /// What the host offers `client`: `files.v1` only to a client that listed it in `hello`. Server queue.
@@ -1585,9 +1595,11 @@ public final class SessionServer: @unchecked Sendable {
                 refreshesModelCatalog: Bool = false,
                 skillsDirectory: URL? = nil, piSkills: PiSkillsSource = .ownHome,
                 trash: @escaping ChangesService.Trash = ChangesService.systemTrash,
-                triggerSource: AutomationTriggers.Source? = nil, forgeRunner: ForgeService.Runner? = nil) {
+                triggerSource: AutomationTriggers.Source? = nil, forgeRunner: ForgeService.Runner? = nil,
+                retiresLogicalProjects: Bool = SessionServer.retiresLogicalProjectsByDefault) {
         self.socketPath = socketPath
-        self.store = StateStore(url: stateURL, readOnly: true)
+        self.retiresLogicalProjects = retiresLogicalProjects
+        self.store = StateStore(url: stateURL, readOnly: true, retiresLogicalProjects: retiresLogicalProjects)
         self.pi = pi
         self.hooks = HookCatalog(home: HookCatalog.home(fallback: pi.userHome), support: pi.home.deletingLastPathComponent())
         self.projects = ProjectSettingsStore(historyURL: stateURL.deletingLastPathComponent().appendingPathComponent("projects.json"),
@@ -2442,6 +2454,9 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
+                if retiresLogicalProjects && !repair && !recovered {
+                    orchestratorRuntime = OrchestratorRuntime(server: self)
+                }
                 pushNotifications.load()
                 acceptOnQueue()
                 if !repair && !recovered { recoverCommittedProjectPublications() }
@@ -2470,6 +2485,7 @@ public final class SessionServer: @unchecked Sendable {
         // Copies of design references whose agent or grant is gone (a send the app quit during).
         var kept: [AgentID: Set<UUID>] = [:]
         for agent in store.committed.agents { kept[agent.id] = Set(agent.designGrants.compactMap(\.payload)) }
+        for (agent, payloads) in queue.sync(execute: { retiredDesignPayloads }) { kept[agent] = payloads }
         designReferencePayloads.prune(keeping: kept)
     }
 
@@ -2482,10 +2498,16 @@ public final class SessionServer: @unchecked Sendable {
         Task { await projects.stopMCP() }
         lifecycleLock.lock()
         defer { lifecycleLock.unlock() }
-        let owned = queue.sync { () -> Bool in
+        let (owned, sweeps) = queue.sync {
             let owned = isStarted && store.recoveryError == nil && !store.didRecover
+            let sweeps = orchestratorRuntime?.runner.sweeps
             stopOnQueue()
-            return owned
+            return (owned, sweeps)
+        }
+        // SessionHost exits immediately after stop returns. Wait here, off the server
+        // queue, for all private child sweeps in parallel before releasing ownership.
+        if sweeps?.wait(timeout: .now() + .seconds(5)) == .timedOut {
+            ShepherdLog.warning("Host stopped without confirming every Orchestrator subprocess exited.")
         }
         // Keep ownership until cleanup is over; a rejected instance cleans up nothing.
         if owned { designs.removeLeftovers() }
@@ -2794,10 +2816,12 @@ public final class SessionServer: @unchecked Sendable {
         }
         guard !store.didRecover else { return }
         // Runs still open died with the previous launch, their agents with them.
-        runLog.closeOpenRuns(keeping: Set(store.state.agents.filter { $0.automationOrigin != nil }.map(\.id)))
-        do { try agentRecovery.prune(keeping: Set(store.state.agents.map(\.id))) }
+        // Retired Project agents are not in the active state, but their run, recovery and change history is theirs to keep.
+        let retired = retiredAgentIDs
+        runLog.closeOpenRuns(keeping: Set(store.state.agents.filter { $0.automationOrigin != nil }.map(\.id)).union(retired))
+        do { try agentRecovery.prune(keeping: Set(store.state.agents.map(\.id)).union(retired)) }
         catch { ShepherdLog.warning("Could not prune agent recovery checkpoints") }
-        changes.pruneTurns(keeping: Set(store.state.agents.map(\.id)))
+        changes.pruneTurns(keeping: Set(store.state.agents.map(\.id)).union(retired))
     }
 
     private func acceptOnQueue() {
@@ -2918,6 +2942,8 @@ public final class SessionServer: @unchecked Sendable {
             session.signalProcessGroup(SIGKILL)
         }
         let reapDeadline = DispatchTime.now() + .seconds(2)
+        orchestratorRuntime?.shutdown(reapDeadline: reapDeadline)
+        orchestratorRuntime = nil
         for session in sessions.values {
             session.shutdown(reapDeadline: reapDeadline)
         }
@@ -4421,6 +4447,17 @@ public final class SessionServer: @unchecked Sendable {
                 case .failure(let error):
                     self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "project_failed",
                                      message: String(describing: error)), to: client)
+                }
+            }
+        case .orchestrators(let id, let request):
+            // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`); the owner answers on this queue, now or later.
+            orchestratorRequest(request) { result in
+                self.queue.async {
+                    guard self.clients[client.fd] === client else { return }
+                    switch result {
+                    case .success(let value): self.send(.orchestrators(id: id, result: value), to: client)
+                    case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
+                    }
                 }
             }
         case .projects(let id, let request):
@@ -6357,6 +6394,27 @@ public final class SessionServer: @unchecked Sendable {
         }
         // A connection speaks only for the agent whose pi opened it, whatever the message says:
         // asked before anything is read, so a refused hello can neither register nor displace.
+        // Private processes are not ordinary peers, even if they handcraft another tool's envelope.
+        if let pid = client.peerPID, let runtime = orchestratorRuntime, let agent = runtime.agent(for: pid) {
+            guard case .orchestrator(_, let sender, _) = message, sender == agent else {
+                refuse(message, on: client)
+                return
+            }
+        }
+        // These legacy extension frames have no sender field. On a host that can
+        // run private teams, only an ordinary live pi can mutate unattended work;
+        // never infer authority from a reachable socket or a child's parent ID.
+        if orchestratorRuntime != nil {
+            switch message {
+            case .createAutomation, .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation:
+                guard let pid = client.peerPID, sessions.values.contains(where: { entry in
+                    guard case .rpc(let session, _) = entry, session.isAlive, session.processIdentifier == pid,
+                          let id = agentID(forSession: session.id) ?? session.launchAgentID else { return false }
+                    return isPiProcess(pid, ofAgent: id)
+                }) else { refuse(message, on: client); return }
+            default: break
+            }
+        }
         if let agentID = message.speaksFor, !connection(client, speaksFor: agentID) {
             refuse(message, on: client)
             return
@@ -6404,6 +6462,17 @@ public final class SessionServer: @unchecked Sendable {
         default: break
         }
         switch message {
+        case .orchestrator(let id, let agent, let request):
+            // The owner decides the caller's team and role from the live thread; the connection already speaks for `agent`.
+            orchestratorTool(request, agent: agent) { result in
+                self.queue.async {
+                    guard self.clients[client.fd] === client else { return }
+                    switch result {
+                    case .success(let text): self.reply(.orchestrator(id: id, text: text), to: client)
+                    case .failure(let error): self.reply(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
+                    }
+                }
+            }
         case .projectContext(let id, let agentID, let projectID, let request):
             Task {
                 let result: Result<ProjectContextResult, Error>
@@ -7914,7 +7983,7 @@ public final class SessionServer: @unchecked Sendable {
     private func replyID(_ message: ExtensionReply) -> Int {
         switch message {
         case .parentInput, .drainingForUpdate, .stopManagedBash: return 0
-        case .projectPublish(let id, _), .projectContext(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
+        case .projectPublish(let id, _), .projectContext(let id, _), .orchestrator(let id, _), .childScope(let id, _, _), .projectChildren(let id, _, _, _), .projectRuntime(let id, _, _, _, _), .childStart(let id, _, _, _), .childCommand(let id, _, _, _, _), .ok(let id), .projectResult(let id, _, _),
              .error(let id, _, _),
              .panes(let id, _),
              .paneOpened(let id, _),
@@ -12273,6 +12342,7 @@ public final class SessionServer: @unchecked Sendable {
     /// while the app is still binding, and its hello must not be lost to that order.
     private func isPiProcess(_ pid: pid_t?, ofAgent agentID: AgentID) -> Bool {
         guard let pid else { return false }
+        if orchestratorRuntime?.runner.owns(agentID, pid: pid) == true { return true }
         if let session = rpcThread(forAgent: agentID)?.session, session.isAlive, session.processIdentifier == pid { return true }
         for case .rpc(let session, _) in sessions.values where session.isAlive && session.processIdentifier == pid {
             return session.launchAgentID == agentID && self.agentID(forSession: session.id) == nil
