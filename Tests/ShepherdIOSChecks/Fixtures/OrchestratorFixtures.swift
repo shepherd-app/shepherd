@@ -184,19 +184,19 @@ enum OrchestratorFixtures {
             .flatMap(\.windows).compactMap(\.rootViewController).allSatisfy(settled)
     }
 
-    /// Presses the control, then waits for what pressing it does. An activation that lands mid-transition or on a stale
-    /// accessibility element is reported as handled by UIKit and does nothing, so a press whose effect has not appeared is
-    /// made again, but only once the screen is still and the last press has had a second to land.
+    /// Wait for a settled screen and activate once. An accepted press is not proof of navigation.
     private static func press(anyOf labels: [String], prefix: Bool = false, _ what: String, goingBack: Bool = false,
                               until effect: () -> Bool) async {
-        var lastPress: Date?
+        var pressed = false
         await FixtureCheck.wait(what, seconds: 12) {
-            if lastPress != nil, effect() { return true }
-            guard transitionsSettled(), lastPress.map({ Date().timeIntervalSince($0) > 1 }) ?? true else { return false }
-            for label in labels where activate(label, prefix: prefix, goingBack: goingBack) { lastPress = Date(); break }
-            return false
+            guard transitionsSettled() else { return false }
+            if !pressed {
+                pressed = labels.contains { activate($0, prefix: prefix, goingBack: goingBack) }
+                return false
+            }
+            return effect()
         }
-        TriggerFlowCheck.check(lastPress != nil && effect(), what)
+        TriggerFlowCheck.check(pressed && effect(), what)
     }
 
     /// The Work list: where the layout has no inspector beside the chat, the toolbar's Work opens it.
