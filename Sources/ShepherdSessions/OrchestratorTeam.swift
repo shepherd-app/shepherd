@@ -272,7 +272,9 @@ enum EvidenceReading {
         #"\b(?:exit|status)(?:\s+code)?\s*(?:of|was|:|=)?\s*non-?zero\b"#,
         #"\b[1-9]\d*\s+(?:\w+\s+)?(?:failed|failures?|failing)\b"#,
         #"\b\w{0,80}(?:test|check|build|suite|run|command|assertion|case)s?\b[^.;\n]{0,40}\b(?:fail(?:ed|s|ing|ures?)|errored|crashed)\b"#,
-        #"^\s*(?:✘|✗|✖|✕|fail\b|failed\b|failure\b|error\b)"#,
+        #"^\s*(?:✘|✗|✖|✕|fail\b(?!\s*=\s*0\b)|failed\b|failure\b|error\b)"#,
+        #"\b(?:new|current|updated) (?:code|script|version|implementation|revision|copy|build) (?:(?:also|both) )?fail(?:s|ed)?\b"#,
+        #"\bactual(?: (?:result|output))?\s*[:=]\s*(?:fail(?:ed|ure)?|error)\b"#,
         #"\bnot\s+(?:pass|passing|passed|working|fixed)\b|\bno\s+(?:\w+\s+)?passing\b|\bstill\s+(?:broken|fail\w*)\b"#,
     ]
     private static let passing = [
@@ -282,16 +284,36 @@ enum EvidenceReading {
 
     static func endsInFailure(_ text: String) -> Bool {
         var unresolved = false
+        var sawPass = false
+        var needsCurrentPass = false
         let broken = text.replacingOccurrences(of: sentenceBreak, with: "$1\n", options: .regularExpression)
         for line in broken.split(whereSeparator: \.isNewline) {
-            guard let current = current(String(line).lowercased()), let failed = reading(current) else { continue }
+            let clause = line.trimmingCharacters(in: .whitespaces).lowercased()
+            // A guard in a pasted shell test describes what *would* happen on failure.
+            // Do not discard the rest of a listing: real command output may follow it.
+            if clause.range(of: #"^(?:(?:it|(?:the )?(?:script|test|suite|test\.sh)) exits? [1-9]\d* if any (?:case|test|check) fails|\[\s*\"?\$fail\"?\s+(?:-eq|=)\s+0\s*\]\s*\|\|\s*exit [1-9]\d*)[.;]?$"#, options: .regularExpression) != nil {
+                needsCurrentPass = true
+                continue
+            }
+            guard let current = current(clause), let failed = reading(current) else { continue }
             if failed {
+                // A negative control demonstrates that the regression test caught the old bug.
+                // Require a separate passing result and keep any current failure binding.
+                if current.range(of: #"\b(?:old|previous|original|pre-fix) (?:script|version|code|implementation|revision|copy|[\w-]+\.sh)\b"#, options: .regularExpression) != nil,
+                   current.range(of: #"\b(?:but|current|updated|new|still|now|however|present|fixed|latest)\b"#, options: .regularExpression) == nil {
+                    needsCurrentPass = needsCurrentPass || !sawPass
+                    continue
+                }
                 unresolved = true
             } else if unresolved, current.range(of: #"\b(?:fixed|after the fix|with the fix|reran|rerun|retested|after fixing)\b"#, options: .regularExpression) != nil {
                 unresolved = false
             }
+            if !failed, !current.hasPrefix("expected") {
+                needsCurrentPass = false
+                sawPass = true
+            }
         }
-        return unresolved
+        return unresolved || needsCurrentPass
     }
 
     /// The part of a sentence that describes this attempt now. A sentence about an earlier run
