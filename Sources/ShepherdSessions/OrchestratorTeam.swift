@@ -52,7 +52,6 @@ struct OrchestratorTeam: Codable {
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
     var updates: [AssignmentID] = []
-    var verifiedSources: [AttemptID: UUID] = [:]
 
     static func text(_ text: String, max: Int = 16_384) throws -> String {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -173,6 +172,7 @@ struct OrchestratorTeam: Codable {
             updates.removeAll { $0 == id }
             turns.removeAll { $0.assignment == id && !$0.delivered }
             assignments[i].attemptID = .init(); assignments[i].phase = .queued
+            assignments[i].check = nil
             assignments[i].updatedAt = Date(); assignments[i].detail = "Queued correction"
             if let model { assignments[i].model = try Self.text(model, max: 256) }
             assignment = assignments[i]; instruction = prompt
@@ -185,19 +185,26 @@ struct OrchestratorTeam: Codable {
         return .init(kind: .instruction, text: text, assignmentID: assignment.id, attemptID: assignment.attemptID)
     }
 
-    mutating func review(_ id: AssignmentID, attempt: AttemptID, evidence: String) throws -> OrchestratorEntry {
+    mutating func review(_ id: AssignmentID, attempt: AttemptID, evidence: String,
+                         outcome: OrchestratorAssignment.Check?) throws -> OrchestratorEntry {
         let i = try index(id)
         guard permits(assignments[i]), assignments[i].attemptID == attempt, assignments[i].phase == .reported,
-              verifiedSources[attempt] != nil else {
-            throw OrchestrationError("Review needs a settled result and recorded evidence for this exact attempt.")
+              let outcome else {
+            throw OrchestrationError("Review needs a settled result and a verdict for this exact attempt.")
+        }
+        let passed = outcome == .passed
+        guard !passed || assignments[i].check == .passed else {
+            throw OrchestrationError("This attempt lacks passing evidence. Request a correction with fresh checks.")
         }
         let text = try Self.text(evidence, max: 4_096)
         updates.removeAll { $0 == id }
-        assignments[i].phase = .verified; assignments[i].detail = "Verified"; assignments[i].updatedAt = Date()
+        assignments[i].phase = passed ? .verified : .failed
+        assignments[i].detail = passed ? "Verified" : outcome == .failed ? "Review failed" : "Review inconclusive"
+        assignments[i].updatedAt = Date()
         if let actual = observedModels[attempt] {
-            learning.record(assignment: id, attempt: attempt, task: assignments[i].title, model: actual, verified: true)
+            learning.record(assignment: id, attempt: attempt, task: assignments[i].title, model: actual, verified: passed)
         }
-        return .init(kind: .evidence, text: text, assignmentID: id, attemptID: attempt)
+        return .init(kind: passed ? .evidence : .failure, text: text, assignmentID: id, attemptID: attempt)
     }
 
     /// A host restart is not a new instruction. Never replay a possibly delivered prompt.

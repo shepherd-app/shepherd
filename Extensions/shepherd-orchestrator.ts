@@ -98,6 +98,9 @@ export default function orchestrator(pi: ExtensionAPI) {
   const name = (max, description) => Type.String({ minLength: 1, maxLength: max, pattern: "\\S", ...(description ? { description } : {}) });
   const id = description => Type.String({ minLength: 1, maxLength: 128, description });
   const model = Type.Optional(Type.String({ minLength: 1, maxLength: 256, description: "Only when the person requires a model: the exact provider/id, for this assignment only. Leave unset otherwise." }));
+  const outcome = Type.Union(["passed", "failed", "inconclusive"].map(value => Type.Literal(value)), {
+    description: "Use passed only for observed success. Use failed if any required check failed, inconclusive for missing or uncertain proof. A failed check requires a new attempt."
+  });
   const omitUndefined = object => Object.fromEntries(Object.entries(object).filter(([, value]) => value !== undefined));
   // [tool, description, properties (Type.Optional where not required), mutating, request builder (parameters, operationID)]
   const specs = lead ? [
@@ -113,13 +116,13 @@ export default function orchestrator(pi: ExtensionAPI) {
       { assignmentID: id("From orchestrator_team."), prompt: text, model }, true,
       (p, operationID) => ({ followUp: omitUndefined({ operationID, assignmentID: p.assignmentID, prompt: p.prompt, model: p.model }) })],
     ["orchestrator_review", "Record your review of one attempt after you read its result and evidence: the exact assignment and attempt, and what you checked and found (the revision, the check and its outcome). Say what is still unverified.",
-      { assignmentID: id("From orchestrator_team."), attemptID: id("From orchestrator_team."), evidence: name(4096) }, true,
-      (p, operationID) => ({ review: { operationID, assignmentID: p.assignmentID, attemptID: p.attemptID, evidence: p.evidence } })],
+      { assignmentID: id("From orchestrator_team."), attemptID: id("From orchestrator_team."), evidence: name(4096), outcome }, true,
+      (p, operationID) => ({ review: { operationID, assignmentID: p.assignmentID, attemptID: p.attemptID, evidence: p.evidence, outcome: p.outcome } })],
   ] : [
     ["orchestrator_progress", "Report progress on your assignment to the lead: what you did, what is next, or a question the lead must answer before you can go on (then end your turn). Not for evidence.",
       { text }, true, (p, operationID) => ({ progress: { operationID, text: p.text } })],
     ["orchestrator_evidence", "Report concrete, observed evidence for your attempt: the exact revision, the check you ran and its output, or the file that shows the result. A failed check is reported as failed. Your lead reads this to review you.",
-      { text }, true, (p, operationID) => ({ evidence: { operationID, text: p.text } })],
+      { text, outcome }, true, (p, operationID) => ({ evidence: { operationID, text: p.text, outcome: p.outcome } })],
   ];
 
   const allowed = new Set(specs.map(spec => spec[0]));

@@ -60,7 +60,8 @@ test('a lead has exactly its five tools, sends the typed requests, and is limite
   await tools.get('orchestrator_assign').execute('c3', { engineer: 'Rowan', expertise: 'notification replay', spaceID: 'space-1', title: 'Fix replay', prompt: 'Do it' });
   await tools.get('orchestrator_assign').execute('c4', { engineer: 'Mira', expertise: 'verification', initiative: 'Delay', spaceID: 'space-1', title: 'Verify', prompt: 'Check it', model: 'anthropic/opus' });
   await tools.get('orchestrator_follow_up').execute('c5', { assignmentID: 'a-1', prompt: 'Also cover retries' });
-  await tools.get('orchestrator_review').execute('c6', { assignmentID: 'a-1', attemptID: 't-1', evidence: 'Ran the replay at abc123: 11s, passes.' });
+  assert.ok(tools.get('orchestrator_review').parameters.required.includes('outcome'));
+  await tools.get('orchestrator_review').execute('c6', { assignmentID: 'a-1', attemptID: 't-1', evidence: 'Ran the replay at abc123: 11s, passes.', outcome: 'passed' });
 
   calls.forEach((call, index) => { assert.equal(call.id, index + 1); assert.equal(call.type, 'orchestrator'); assert.equal(call.agentID, 'agent-1'); assert.equal(Object.keys(call).sort().join(), 'agentID,id,request,type'); });
   assert.deepEqual(calls[0].request, { team: {} });
@@ -70,7 +71,7 @@ test('a lead has exactly its five tools, sends the typed requests, and is limite
   assert.deepEqual(Object.keys(assign.assign).sort(), ['engineer', 'expertise', 'operationID', 'prompt', 'spaceID', 'title']);
   assert.deepEqual(rich.assign, { operationID: rich.assign.operationID, engineer: 'Mira', expertise: 'verification', initiative: 'Delay', spaceID: 'space-1', title: 'Verify', prompt: 'Check it', model: 'anthropic/opus' });
   assert.deepEqual(followUp.followUp, { operationID: followUp.followUp.operationID, assignmentID: 'a-1', prompt: 'Also cover retries' });
-  assert.deepEqual(review.review, { operationID: review.review.operationID, assignmentID: 'a-1', attemptID: 't-1', evidence: 'Ran the replay at abc123: 11s, passes.' });
+  assert.deepEqual(review.review, { operationID: review.review.operationID, assignmentID: 'a-1', attemptID: 't-1', evidence: 'Ran the replay at abc123: 11s, passes.', outcome: 'passed' });
   const operations = [assign.assign, rich.assign, followUp.followUp, review.review].map(body => body.operationID);
   for (const operation of operations) assert.match(operation, UUID);
   assert.equal(new Set(operations).size, 4);
@@ -93,9 +94,10 @@ test('an engineer has only progress and evidence, and cannot start peers', async
   assert.equal(hooks.has('session_start'), false);
   assert.deepEqual(active, []);
   await tools.get('orchestrator_progress').execute('p1', { text: 'Reproduced; fixing' });
-  await tools.get('orchestrator_evidence').execute('e1', { text: 'abc123: replay 11s, passes' });
+  assert.ok(tools.get('orchestrator_evidence').parameters.required.includes('outcome'));
+  await tools.get('orchestrator_evidence').execute('e1', { text: 'abc123: replay 11s, failed', outcome: 'failed' });
   assert.deepEqual(calls[0].request, { progress: { operationID: calls[0].request.progress.operationID, text: 'Reproduced; fixing' } });
-  assert.deepEqual(calls[1].request, { evidence: { operationID: calls[1].request.evidence.operationID, text: 'abc123: replay 11s, passes' } });
+  assert.deepEqual(calls[1].request, { evidence: { operationID: calls[1].request.evidence.operationID, text: 'abc123: replay 11s, failed', outcome: 'failed' } });
   assert.equal(calls[0].agentID, 'agent-1');
   assert.equal(hooks.get('tool_call')({ toolName: 'bash' }), undefined);
   for (const toolName of ['agent_spawn', 'agent_send', 'agent_steer', 'agent_interrupt', 'shepherd_schedule']) assert.equal(hooks.get('tool_call')({ toolName }).block, true, toolName);

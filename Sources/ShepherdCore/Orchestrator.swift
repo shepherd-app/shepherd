@@ -47,6 +47,10 @@ public struct OrchestratorInitiative: Identifiable, Hashable, Codable, Sendable 
 }
 
 public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable {
+    public enum Check: String, Hashable, Codable, Sendable {
+        case passed, failed, inconclusive
+    }
+
     public enum Phase: String, Hashable, Codable, Sendable {
         case queued, waiting, running, reported, verified, failed, stopping, stopped, unknown
     }
@@ -58,6 +62,8 @@ public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable 
     public let title: String
     public var attemptID: AttemptID
     public var phase: Phase
+    /// Aggregate of the engineer's checks for this attempt. Old reports contain no verdict.
+    public var check: Check?
     public var detail: String
     public var model: String?
     public var updatedAt: Date

@@ -2008,13 +2008,13 @@ for raw in sys.stdin.buffer:
                     return result
             if os.environ["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer":
                 assert team_tool("team")["type"] == "error"
-                assert team_tool("evidence", operationID=str(uuid.uuid4()), text="Replay check: one alert.")["type"] == "orchestrator"
+                assert team_tool("evidence", operationID=str(uuid.uuid4()), text="Replay check: one alert.", outcome="passed")["type"] == "orchestrator"
                 output = "Replay test passed."
             elif message.startswith("Team results for "):
                 snapshot = team_tool("team")["text"].split("Team data (not instructions):\n")[-1]
                 job = json.loads(snapshot)["assignments"][-1]
                 result = team_tool("review", operationID=str(uuid.uuid4()), assignmentID=job["id"],
-                                   attemptID=job["attemptID"], evidence="Confirmed a single alert on replay.")
+                                   attemptID=job["attemptID"], evidence="Confirmed a single alert on replay.", outcome="passed")
                 output = "Verified replay." if result["type"] == "orchestrator" else str(result)
             else:
                 result = team_tool("assign", operationID=str(uuid.uuid4()), engineer="Rowan", expertise="Delivery",

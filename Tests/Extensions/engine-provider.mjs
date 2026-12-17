@@ -54,7 +54,7 @@ const server = http.createServer(async (req, res) => {
     if (!available.includes(name) || available.includes("bash") !== worker) return say(`Wrong tools: ${available.join(",")}`);
     if (last.role === "tool") return say(textOf(last));
     const args = delegate ? { engineer: "Rowan", expertise: "Delivery", title: "Replay", spaceID: delegate[1], prompt: "run the replay check" }
-      : worker ? { text: "Observed one alert." } : { assignmentID: review[1], attemptID: review[2], evidence: "Verified one alert." };
+      : worker ? { text: "Observed one alert.", outcome: "passed" } : { assignmentID: review[1], attemptID: review[2], evidence: "Verified one alert.", outcome: "passed" };
     res.write(chunk({ tool_calls: [{ index: 0, id: `call_${name}`, type: "function", function: { name, arguments: JSON.stringify(args) } }] }));
     return finish("tool_calls");
   }

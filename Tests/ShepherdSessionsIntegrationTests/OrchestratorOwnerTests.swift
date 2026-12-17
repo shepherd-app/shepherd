@@ -126,14 +126,14 @@ struct OrchestratorOwnerTests {
         let worker = try #require(f.workers.first?.turn.agent)
         _ = try f.assign("Taylor", group: "Sounds")
         #expect(f.workers.count == 1)
-        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "one alert"), agent: worker, spaces: [])
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "one alert", outcome: .passed), agent: worker, spaces: [])
         _ = try f.owner.request(.message(f.id, operationID: UUID(), expectedRevision: 1, text: "Stop Replay"))
         #expect(f.effects.withValue { $0.contains { if case .stop(worker) = $0 { true } else { false } } })
         #expect(throws: OrchestrationError.self) { try f.owner.tool(.progress(operationID: UUID(), text: "late"), agent: worker, spaces: []) }
         f.owner.finish(worker, result: .success("too late"))
         #expect(try f.read().assignments.map(\.phase) == [.stopped, .running])
         #expect(f.workers.count == 2)
-        #expect(throws: OrchestrationError.self) { try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: work.attemptID, evidence: "late"), agent: f.lead, spaces: []) }
+        #expect(throws: OrchestrationError.self) { try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: work.attemptID, evidence: "late", outcome: .passed), agent: f.lead, spaces: []) }
         #expect(throws: OrchestrationError.self) { try f.assign("Rowan", group: "replay") }
         _ = try f.send("Resume Replay")
         #expect(f.workers.count == 2, "Resume alone does not replay cancelled work")
@@ -201,10 +201,10 @@ struct OrchestratorOwnerTests {
         let original = try f.assign("Rowan", model: "stub/model-b")
         let worker = try #require(f.workers.last?.turn.agent)
         f.owner.observe(worker, model: "stub/model-b")
-        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "Raw output not for the next task"), agent: worker, spaces: [])
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "Raw output not for the next task", outcome: .passed), agent: worker, spaces: [])
         f.owner.finish(worker, result: .success("Ready for review"))
         _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: original.id, attemptID: original.attemptID,
-                                     evidence: "Notification IDs are stable on reconnect."), agent: f.lead, spaces: [])
+                                     evidence: "Notification IDs are stable on reconnect.", outcome: .passed), agent: f.lead, spaces: [])
         let next = try f.assign("Rowan")
         let launch = try #require(f.workers.last)
         #expect(next.engineerID == original.engineerID)
@@ -236,11 +236,51 @@ struct OrchestratorOwnerTests {
         #expect(reviews().first?.prompt.contains("First result") == false)
     }
 
+    @Test func aFailedCheckCannotBeOutvotedAndOnlyACorrectionCanPass() throws {
+        let f = try Fixture()
+        let work = try f.assign("Rowan")
+        let worker = try #require(f.workers.first?.turn.agent)
+        for outcome in [OrchestratorAssignment.Check.passed, .failed, .passed] {
+            _ = try f.owner.tool(.evidence(operationID: UUID(), text: "Replay check", outcome: outcome), agent: worker, spaces: [])
+        }
+        f.owner.finish(worker, result: .success("Finished the test run"))
+        #expect(try f.read().assignments.first?.phase == .failed)
+        #expect(throws: OrchestrationError.self) {
+            try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: work.attemptID,
+                                     evidence: "One check passed", outcome: .passed), agent: f.lead, spaces: [])
+        }
+        _ = try f.owner.tool(.followUp(operationID: UUID(), assignmentID: work.id, prompt: "Fix the replay", model: nil),
+                             agent: f.lead, spaces: [f.space])
+        let retry = try #require(f.workers.last?.turn)
+        let attempt = try #require(retry.attempt)
+        #expect(try f.read().assignments.first?.check == nil)
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "0 failed", outcome: .passed), agent: retry.agent, spaces: [])
+        f.owner.finish(retry.agent, result: .success("Rechecked"))
+        _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: attempt,
+                                    evidence: "One alert", outcome: .passed), agent: f.lead, spaces: [])
+        #expect(try f.read().assignments.first?.phase == .verified)
+    }
+
+    @Test func aNegativeOrMissingReviewCannotApprovePassingEvidence() throws {
+        let f = try Fixture()
+        let work = try f.assign("Rowan")
+        let worker = try #require(f.workers.first?.turn.agent)
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "One alert", outcome: .passed), agent: worker, spaces: [])
+        f.owner.finish(worker, result: .success("Done"))
+        #expect(throws: OrchestrationError.self) {
+            try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: work.attemptID,
+                                     evidence: "Unchecked"), agent: f.lead, spaces: [])
+        }
+        _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: work.attemptID,
+                                    evidence: "Two alerts on reconnect", outcome: .failed), agent: f.lead, spaces: [])
+        #expect(try f.read().assignments.first?.phase == .failed)
+    }
+
     @Test func aCorrectionNeedsItsOwnEvidenceAndOldCallbacksCannotChangeIt() throws {
         let f = try Fixture()
         let work = try f.assign("Rowan")
         let worker = try #require(f.workers.first?.turn.agent)
-        let evidence = OrchestratorTool.evidence(operationID: UUID(), text: "first test failed")
+        let evidence = OrchestratorTool.evidence(operationID: UUID(), text: "first test failed", outcome: .failed)
         _ = try f.owner.tool(evidence, agent: worker, spaces: [])
         f.owner.finish(worker, result: .success("Reported"))
         _ = try f.owner.tool(.followUp(operationID: UUID(), assignmentID: work.id, prompt: "Try again", model: nil), agent: f.lead, spaces: [f.space])
@@ -252,7 +292,7 @@ struct OrchestratorOwnerTests {
         f.owner.finish(correction.turn.agent, result: .success("Fixed"))
         let current = try #require(correction.turn.attempt)
         for attempt in [work.attemptID, current] {
-            #expect(throws: OrchestrationError.self) { try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: attempt, evidence: "done"), agent: f.lead, spaces: []) }
+            #expect(throws: OrchestrationError.self) { try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: attempt, evidence: "done", outcome: .passed), agent: f.lead, spaces: []) }
         }
         #expect(try f.read().assignments.first?.phase == .reported)
     }
