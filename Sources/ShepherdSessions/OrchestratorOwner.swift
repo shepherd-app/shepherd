@@ -26,6 +26,18 @@ final class OrchestratorOwner: @unchecked Sendable {
     private var live: [AgentID: OrchestratorID] = [:]
     private var observations: [AgentID: [String?]] = [:]
 
+    func recordActivity(_ agent: AgentID, kind: OrchestratorEntry.Kind, detail: String) {
+        guard let id = live[agent], kind == .file || kind == .usage else { return }
+        do {
+            let db = try store()
+            var team = try load(id, from: db)
+            guard let turn = team.turns.first(where: { $0.agent == agent && $0.delivered }) else { return }
+            let entry = OrchestratorEntry(kind: kind, text: NativeRedaction.projectData(String(detail.prefix(768))),
+                                          assignmentID: turn.assignment, attemptID: turn.attempt)
+            try persist(&team, entries: [entry], in: db)
+        } catch { closeAdmission() }
+    }
+
     func observe(_ agent: AgentID, model: String?) {
         guard live[agent] != nil else { return }
         observations[agent, default: []].append(model)
@@ -78,9 +90,11 @@ final class OrchestratorOwner: @unchecked Sendable {
     }
 
     private func snapshot(_ team: OrchestratorTeam, in db: OrchestratorStore) throws -> OrchestratorResult {
-        let page = try db.history(team.summary.id, assignmentID: nil, before: nil, limit: 24)
-        return .init(leads: [team.summary], engineers: team.engineers, initiatives: team.initiatives,
-                     assignments: team.assignments, entries: page.entries, before: page.before)
+        let page = try db.history(team.summary.id, assignmentID: nil, before: nil, limit: 24, conversationOnly: true)
+        var result = OrchestratorResult(leads: [team.summary], engineers: team.engineers, initiatives: team.initiatives,
+                                        assignments: team.assignments, entries: page.entries, before: page.before)
+        result.activity = try db.activity(team.summary.id)
+        return result
     }
 
     private func folder(_ id: OrchestratorID) -> URL {
@@ -95,7 +109,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         case .history(let id, let assignment, let cursor):
             let team = try load(id, from: db)
             if let assignment { _ = try team.index(assignment) }
-            let page = try db.history(id, assignmentID: assignment, before: cursor, limit: 24)
+            let page = try db.history(id, assignmentID: assignment, before: cursor, limit: 24, conversationOnly: assignment == nil)
             return .init(entries: page.entries, before: page.before)
         case let .message(id, operation, expected, _), let .stop(id, operation, expected, _), let .resume(id, operation, expected, _):
             guard UUID(uuidString: id.rawValue)?.uuidString.lowercased() == id.rawValue else {

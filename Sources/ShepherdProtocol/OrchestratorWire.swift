@@ -18,6 +18,8 @@ public struct OrchestratorResult: Codable, Hashable, Sendable {
     public var assignments: [OrchestratorAssignment]
     public var entries: [OrchestratorEntry]
     public var before: UUID?
+    /// Recent observed writes and provider calls, separate from the lead's conversation.
+    public var activity: [OrchestratorEntry]?
 
     public init(leads: [OrchestratorSummary] = [], engineers: [OrchestratorEngineer] = [],
                 initiatives: [OrchestratorInitiative] = [], assignments: [OrchestratorAssignment] = [],

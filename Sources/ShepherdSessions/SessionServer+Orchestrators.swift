@@ -48,6 +48,11 @@ final class OrchestratorRuntime: @unchecked Sendable {
         queue = server.queue
         directory = server.store.url.deletingLastPathComponent().appendingPathComponent("orchestrators", isDirectory: true)
         runner = OrchestratorRunner(queue: server.queue, setup: server.pi, socket: server.socketPath)
+        runner.activity = { [weak self] agent, kind, detail in
+            guard let self, !self.closed else { return }
+            let owner = self.owner
+            owner.queue.async { owner.recordActivity(agent, kind: kind, detail: detail) }
+        }
         runner.observedModel = { [weak self] agent, actual in
             guard let self, !self.closed else { return }
             let owner = self.owner

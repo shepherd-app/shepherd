@@ -81,6 +81,21 @@ struct OrchestratorOwnerTests {
         #expect(try f.read().assignments.map(\.phase) == [.stopped, .reported])
     }
 
+    @Test func activityStaysOutOfLeadChatAndLinksToTheRightAssignment() throws {
+        let f = try Fixture()
+        let work = try f.assign("Rowan")
+        let worker = try #require(f.workers.last?.turn.agent)
+        f.owner.recordActivity(worker, kind: .file, detail: "Atlas/Reconnect.swift")
+        f.owner.recordActivity(worker, kind: .usage, detail: "stub/model-b · 512 input · 32 output")
+        let snapshot = try f.read()
+        let activity = try #require(snapshot.activity)
+        #expect(activity.map(\.kind) == [.file, .usage])
+        #expect(activity.allSatisfy { $0.assignmentID == work.id && $0.attemptID == work.attemptID })
+        #expect(!snapshot.entries.contains { $0.kind == .file || $0.kind == .usage })
+        let detail = try f.owner.request(.history(f.id, assignmentID: work.id, before: nil))
+        #expect(detail.entries.suffix(2).map(\.id) == activity.map(\.id))
+    }
+
     @Test func returningEngineerGetsReviewedEvidenceNotOldInstructions() throws {
         let f = try Fixture()
         let original = try f.assign("Rowan", model: "stub/model-b")

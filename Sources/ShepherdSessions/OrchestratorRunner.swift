@@ -110,6 +110,7 @@ final class OrchestratorRunner: @unchecked Sendable {
         let completion: @Sendable (Result<String, Error>) -> Void
         var result: Result<String, Error>?
         var lastAssistant: RPCMessage?
+        var writes: [String: String] = [:]
         var turnEnded = false
         var settled = false
         var concluding = false
@@ -130,6 +131,7 @@ final class OrchestratorRunner: @unchecked Sendable {
     private let extensionPath: () throws -> String
     private var runs: [AgentID: Run] = [:]
     var observedModel: ((AgentID, String?) -> Void)?
+    var activity: ((AgentID, OrchestratorEntry.Kind, String) -> Void)?
 
     /// How long pi may take to acknowledge the prompt: its start-up counts.
     var promptTimeout: TimeInterval = 120
@@ -224,6 +226,18 @@ final class OrchestratorRunner: @unchecked Sendable {
             run.lastAssistant = message
             let actual = message.provider.flatMap { provider in message.model.map { provider + "/" + $0 } }
             observedModel?(run.agent, actual)
+            if let usage = message.usage {
+                var fields = [actual ?? "Unreported model"]
+                if let prompt = usage.prompt { fields.append("\(prompt) input") }
+                if let output = usage.output, output >= 0, output < Double(Int.max) { fields.append("\(Int(output)) output") }
+                if fields.count > 1 { activity?(run.agent, .usage, fields.joined(separator: " · ")) }
+            }
+        case .toolExecutionStart(let id, let name, let args, _) where name == "edit" || name == "write":
+            if case .object(let fields) = args, case .string(let path) = fields["path"], !path.isEmpty {
+                run.writes[id] = String(path.prefix(512))
+            }
+        case .toolExecutionEnd(let id, _, _, let failed, _):
+            if let path = run.writes.removeValue(forKey: id), !failed { activity?(run.agent, .file, path) }
         case .agentEnd(let messages, let willRetry):
             guard !willRetry else { return }
             run.turnEnded = true
