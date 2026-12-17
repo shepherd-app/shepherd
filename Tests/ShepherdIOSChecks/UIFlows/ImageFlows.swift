@@ -41,8 +41,12 @@ final class ImageFlows: FlowCase {
         app.launchEnvironment["FIXTURE_AUTOPILOT_LOG"] = log.path
         launch("flow-images", settle: 7)
         let watched = [title, composer, send]
-        let chip = FlowElement(name: "attached") { $0.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch }
+        let chip = FlowElement(name: "attached") { $0.buttons["Remove shot-1.png"].firstMatch }
         guard chip.find(app).waitForExistence(timeout: 12) else { dump("attached"); return XCTFail("the picture never reached the composer") }
+        let removeFrame = chip.find(app).frame
+        // Duo reports 43.99999999999994 for a 44pt button at a fractional screen origin.
+        let rounding = max(removeFrame.maxX.ulp, removeFrame.maxY.ulp)
+        XCTAssertGreaterThanOrEqual(min(removeFrame.width, removeFrame.height) + rounding, 44, "Remove attachment needs a full touch target")
         if let stamp = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").first.flatMap({ Double($0.split(separator: " ")[0]) }) {
             logUntouched("untouched-attach", start: stamp, end: stamp + 2)
         }

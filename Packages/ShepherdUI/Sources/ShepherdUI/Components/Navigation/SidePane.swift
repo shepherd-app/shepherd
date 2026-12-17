@@ -348,6 +348,7 @@ public struct SHSidePaneTabs<Options: View>: View {
                 .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
             }
             .buttonStyle(.plain)
+            .shFocusRing()
             .onHover { hovering = $0 }
             .shAnimation(.hover, value: hovering)
             .shHelp(tab.title, shortcut: tab.shortcut)

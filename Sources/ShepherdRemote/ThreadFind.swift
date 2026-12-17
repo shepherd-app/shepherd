@@ -28,6 +28,7 @@ public final class ThreadFind {
     public private(set) var matches: [Match] = []
     /// The match the reader was last taken to, by index into `matches`; nil until ↩ or ⇧↩.
     public private(set) var current: Int?
+    public var currentRowID: String? { current.map { matches[$0].rowID } }
     /// Counts the times the bar was asked for, so an open bar asked again gives its field the keyboard again.
     public private(set) var openRequests = 0
 
@@ -53,7 +54,7 @@ public final class ThreadFind {
     /// Matches the query again over `rows` (the thread's rows, oldest first). The reader stays on the turn they were taken to while
     /// it still matches.
     public func refresh(rows: [NativeThreadRow]) {
-        let on = current.map { matches[$0].rowID }
+        let on = currentRowID
         let next = Self.matches(of: query, in: rows)
         if next != matches { matches = next }
         let index = on.flatMap { id in next.firstIndex { $0.rowID == id } }

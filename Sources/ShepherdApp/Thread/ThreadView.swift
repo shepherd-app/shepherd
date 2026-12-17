@@ -873,6 +873,11 @@ struct ThreadView: View {
         }
         .id(row.id)
         .background {
+            if threadFind.currentRowID == row.id {
+                RoundedRectangle(cornerRadius: SH.Radius.m).fill(Color.sh.bgSelected)
+            }
+        }
+        .background {
             #if DEBUG
             ThreadTailGuard.RowProbe(guardian: tailGuard, rowID: row.id, measuredHistory: slotOwnsID ? measuredHistory : nil)
                 .accessibilityHidden(true)

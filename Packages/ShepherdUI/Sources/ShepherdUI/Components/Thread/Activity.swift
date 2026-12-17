@@ -149,7 +149,13 @@ public struct SHActivityLine: View {
                         Color.clear.frame(width: 0, height: 0)
                     }
                 } else if !headline.meta.isEmpty {
-                    headlineMeta(headline.meta)
+                    ViewThatFits(in: .horizontal) {
+                        headlineMeta(headline.meta)
+                        if let first = headline.meta.components(separatedBy: " · ").first, first != headline.meta {
+                            headlineMeta(first)
+                        }
+                        Color.clear.frame(width: 0, height: 0)
+                    }
                 }
             }
         }

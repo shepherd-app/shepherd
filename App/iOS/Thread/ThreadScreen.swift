@@ -393,6 +393,11 @@ struct ThreadTranscript: View {
                                        hosts: hosts, threads: threads, navigator: navigator)
                             .id(row.id)
                             .background {
+                                if presentation.threadFind.currentRowID == row.id {
+                                    RoundedRectangle(cornerRadius: SH.Radius.m).fill(Color.sh.bgSelected)
+                                }
+                            }
+                            .background {
                                 #if DEBUG
                                 TailRowMarker(guardian: tailGuard, rowID: row.id)
                                 #else

@@ -427,7 +427,7 @@ private struct SHSliderTrack: View {
                 // A hairline ring outside the knob, as the board's 1px spread shadow draws. The Settings knob is a card.
                 Circle()
                     .fill(settings ? sh.bgRaised : sh.knobOff)
-                    .background { Circle().fill(tweak ? sh.lineSubtle : sh.lineStrong).padding(-SH.hairline(displayScale)) }
+                    .background { Circle().fill(tweak ? sh.textSecondary : sh.lineStrong).padding(-SH.hairline(displayScale)) }
                     .shadow(color: settings ? sh.liftNear : sh.knobShadow, radius: settings ? 1 : 1.5, y: 1)
                     .frame(width: knob, height: knob)
                     .offset(x: settings ? x - knob / 2 : x)

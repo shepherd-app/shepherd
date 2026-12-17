@@ -485,7 +485,9 @@ struct CaptureReviewCard: View {
             }
             CaptureVideoStage(playback: model.playback)
                 .aspectRatio(Self.aspect(model.result.manifest), contentMode: .fit)
-                .frame(maxWidth: .infinity, maxHeight: AppLayout.captureReviewVideoHeight)
+                // Leave the lower half for the focused note and its destination on short screens.
+                .frame(maxWidth: .infinity, maxHeight: min(AppLayout.captureReviewVideoHeight,
+                    Self.scrollHeight(content: .infinity, actions: actionsHeight, maxHeight: maxHeight) / 2))
             VStack(alignment: .leading, spacing: SH.Space.xs) {
                 Text(model.happened).font(.sh(.ui)).foregroundStyle(sh.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)

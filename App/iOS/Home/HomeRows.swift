@@ -205,15 +205,17 @@ struct HostNotice: View, Equatable {
     }
 
     @ViewBuilder private var retry: some View {
-        if card.needsPairing {
-            // The Mac no longer accepts the old shared token: only a new pairing gets back in.
-            Button("Add a Mac") { navigator.present(.settings(.host(nil))) }
-                .buttonStyle(.plain).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
-                .accessibilityLabel("Add \(card.name) again with a code")
-        } else if card.canRetry {
-            Button("Retry") { hosts.retry(card.id) }
-                .buttonStyle(.plain).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
-                .accessibilityLabel("Retry \(card.name)")
+        if card.needsPairing || card.canRetry {
+            Button {
+                if card.needsPairing { navigator.present(.settings(.host(nil))) }
+                else { hosts.retry(card.id) }
+            } label: {
+                Text(card.needsPairing ? "Add a Mac" : "Retry")
+                    .frame(minWidth: SH.Height.touch, minHeight: SH.Height.touch, alignment: .topTrailing)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).font(.sh(.ui)).foregroundStyle(Color.sh.textPrimary)
+            .accessibilityLabel(card.needsPairing ? "Add \(card.name) again with a code" : "Retry \(card.name)")
         }
     }
 }
