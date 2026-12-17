@@ -11,6 +11,13 @@ import ShepherdRemote
 /// version vectors, then the missing ops, then live ops as they appear) and fetches the blobs it
 /// needs over the same link. Ops are relayed verbatim by whoever holds them, so a Mac that was
 /// asleep catches up from any Mac that is awake. All state belongs to the server queue.
+///
+/// The store folds ops every peer acked into a snapshot (`FleetStore.compact`); a peer behind
+/// the fold takes the snapshot chunks and then the tail. A peer that cannot take a snapshot
+/// (`fleet.sync.compact.v1` not offered, or one that once resynced renumbered and so holds
+/// synth-numbered ops) is sent the same state as ordinary ops in a renumbered space instead:
+/// the fold's winners become seqs 1..k per origin and later ops continue after them, translated
+/// at this link in both directions (`SynthMapping`).
 final class FleetSync: @unchecked Sendable {
     /// A notice about what the first sync replaced stays on the sync line this long.
     static let noticeLifetime: TimeInterval = 24 * 3600
@@ -31,6 +38,8 @@ final class FleetSync: @unchecked Sendable {
     private let clock: @Sendable () -> Date
     private var watcher: FleetWatcher?
     private var sessions: [UUID: Session] = [:]
+    /// Snapshot chunks received from a peer, held until the final chunk installs them whole.
+    private var snapshotBuffers: [UUID: (base: FleetVersionVector, ops: [FleetOp])] = [:]
     private var fetching: Set<String> = []
     private var started = false
     private var stopped = false
@@ -50,12 +59,18 @@ final class FleetSync: @unchecked Sendable {
     /// Server queue: a pass is about to read this Mac's state (the host brings derived facts, like a space's
     /// repo, up to date first).
     var beforeScan: (() -> Void)?
+    /// Server queue: the paired Macs compaction folds against.
+    var peersProvider: (() -> [UUID])?
 
     private final class Session: @unchecked Sendable {
         let peer: UUID
         let client: RemoteHostClient
-        /// What the peer holds, as far as we know: its answers and what it sent us.
+        /// What the peer holds, as far as we know: its answers and what it sent us, in real seqs.
         var peerVector = FleetVersionVector()
+        /// The same in the peer's renumbered space, for a peer sent `SynthMapping` ops.
+        var peerSynth = FleetVersionVector()
+        /// This peer is spoken to in renumbered space (see the class note); it never gets a snapshot.
+        var synth = false
         var helloed = false
         var running = false
         var again = false
@@ -64,6 +79,32 @@ final class FleetSync: @unchecked Sendable {
             self.client = client
         }
     }
+
+    /// One old peer's renumbered space, persisted as `synth-<peer>.json`: the fold it was first
+    /// resynced from. Its winners are seqs 1..k per origin there; an op past `base` is
+    /// `k + (seq - base)`. The mapping never changes under a peer that holds ops in it.
+    private struct SynthMapping: Codable {
+        var base: FleetVersionVector
+        var ops: [FleetOp]
+    }
+
+    private struct SynthIndex: Sendable {
+        struct Key: Hashable { var mac: UUID; var seq: UInt64 }
+        var seqByWinner: [Key: UInt64] = [:]
+        var winnerBySynth: [Key: FleetOp] = [:]
+        var counts: [UUID: UInt64] = [:]
+        init(_ mapping: SynthMapping) {
+            for op in mapping.ops {
+                let next = (counts[op.mac] ?? 0) + 1
+                counts[op.mac] = next
+                seqByWinner[Key(mac: op.mac, seq: op.seq)] = next
+                winnerBySynth[Key(mac: op.mac, seq: next)] = op
+            }
+        }
+    }
+
+    private var synthMappings: [UUID: SynthMapping] = [:]
+    private var synthIndexes: [UUID: SynthIndex] = [:]
 
     init(queue: DispatchQueue, directory: URL, mac: UUID, name: @escaping () -> String,
          clock: @escaping @Sendable () -> Date = Date.init,
@@ -118,6 +159,7 @@ final class FleetSync: @unchecked Sendable {
         watcher?.stop()
         watcher = nil
         sessions = [:]
+        snapshotBuffers = [:]
     }
 
     // MARK: Local changes (server queue)
@@ -134,6 +176,7 @@ final class FleetSync: @unchecked Sendable {
         applyStore()
         if !emitted.isEmpty { pumpAll() }
         fetchMissing()
+        maybeCompact()
         onChange?()
         StartTimeline.mark("fleet.scan-end")
     }
@@ -194,16 +237,40 @@ final class FleetSync: @unchecked Sendable {
 
     // MARK: Links (server queue)
 
+    /// Folds what the paired Macs have acked into the store's snapshot. Cheap when nothing new
+    /// was acked (the store checks its floor), so every ack and scan can call it.
+    private func maybeCompact() {
+        guard let peersProvider else { return }
+        store.setKnownPeers(peersProvider())
+        store.compact(now: clock())
+    }
+
+    /// Tests: fold as of a later day, so a silent peer is past the bound.
+    func compactNow(asOf: Date) {
+        guard let peersProvider else { return }
+        store.setKnownPeers(peersProvider())
+        store.compact(now: asOf)
+    }
+
     /// The link to `peer` came up: say what this Mac holds, and send what it lacks.
     func linkUp(peer: UUID, client: RemoteHostClient) {
         guard !stopped, client.capabilities.contains(RemoteProtocol.fleetSyncCapability) else { return }
         let session = Session(peer: peer, client: client)
         sessions[peer] = session
+        // Renumbered once, renumbered for good: a peer with a synth mapping holds synth-numbered
+        // ops, so even an upgraded one is translated at this link and never handed a snapshot
+        // whose real seqs its log cannot take.
+        let hadMapping = synthMappings[peer] != nil || FileManager.default.fileExists(atPath: synthURL(peer).path)
+        session.synth = hadMapping || !client.capabilities.contains(RemoteProtocol.fleetSyncCompactCapability)
+        store.notePeerCapability(peer, compactCapable: !session.synth)
+        if session.synth { _ = mapping(for: peer) }
+        maybeCompact()
         pump(session)
         onChange?()
     }
 
     func linkDown(peer: UUID) {
+        snapshotBuffers[peer] = nil
         guard sessions.removeValue(forKey: peer) != nil else { return }
         onChange?()
     }
@@ -228,11 +295,21 @@ final class FleetSync: @unchecked Sendable {
             await hop { session.again = false }
             do {
                 if await hop({ !session.helloed }) {
-                    let ours = await hop { self.store.vector }
-                    let theirs = try await session.client.fleetSyncState(.hello(vector: ours))
+                    let hello = await hop { () -> (vector: FleetVersionVector, synth: Bool) in
+                        (self.vectorForPeer(session.peer, session.synth, self.store.vector), session.synth)
+                    }
+                    let theirsRaw = try await session.client.fleetSyncState(.hello(vector: hello.vector))
                     await hop {
-                        session.peerVector = Self.merged(session.peerVector, theirs)
+                        session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
+                        let real = self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: session.synth)
+                        session.peerVector = Self.merged(session.peerVector, real)
                         session.helloed = true
+                        self.store.noteAck(session.peer, real)
+                        if session.synth, theirsRaw.seqs.isEmpty {
+                            // It holds nothing in this space: resync it from the current fold.
+                            _ = self.regenerateMapping(for: session.peer)
+                        }
+                        self.maybeCompact()
                     }
                 }
                 try await push(to: session)
@@ -258,22 +335,161 @@ final class FleetSync: @unchecked Sendable {
         func set() { isSet = true }
     }
 
-    /// Sends the ops the peer lacks until it holds them all.
+    /// Sends the ops the peer lacks until it holds them all. A peer behind the fold first takes
+    /// the snapshot chunks (a synth peer takes the fold renumbered, as ordinary ops), then the tail.
     private func push(to session: Session) async throws {
         while true {
-            guard let batch = await hop({ () -> [FleetOp]? in
+            try await pushSnapshot(to: session)
+            guard let batch = await hop({ () -> (request: FleetSyncRequest, synth: Bool)? in
                 guard self.sessions[session.peer] === session else { return nil }
-                let ops = self.store.ops(after: session.peerVector)
-                return ops.isEmpty ? nil : ops
+                let ops = session.synth
+                    ? self.synthBatch(peerSynth: session.peerSynth, peer: session.peer)
+                    : self.store.ops(after: session.peerVector)
+                guard !ops.isEmpty else { return nil }
+                return (ops.count == 1 ? .op(ops[0]) : .ops(ops), session.synth)
             }) else { return }
-            let theirs = try await session.client.fleetSyncState(batch.count == 1 ? .op(batch[0]) : .ops(batch))
+            let theirsRaw = try await session.client.fleetSyncState(batch.request)
             let progressed = await hop { () -> Bool in
-                let before = session.peerVector
-                session.peerVector = Self.merged(session.peerVector, theirs)
-                return session.peerVector != before
+                guard self.sessions[session.peer] === session else { return false }
+                let before = (session.peerVector, session.peerSynth)
+                if batch.synth {
+                    session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
+                    let real = self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: true)
+                    session.peerVector = Self.merged(session.peerVector, real)
+                    self.store.noteAck(session.peer, real)
+                } else {
+                    session.peerSynth = Self.merged(session.peerSynth, theirsRaw)
+                    session.peerVector = Self.merged(session.peerVector, theirsRaw)
+                    self.store.noteAck(session.peer, theirsRaw)
+                }
+                self.maybeCompact()
+                return (session.peerVector, session.peerSynth) != before
             }
             guard progressed else { return }
         }
+    }
+
+    /// Sends the whole fold to a snapshot-capable peer still behind it. No-op for a synth peer,
+    /// which `synthBatch` resyncs instead; returns when the peer holds the fold as of sending.
+    private func pushSnapshot(to session: Session) async throws {
+        let fold = await hop { () -> (base: FleetVersionVector, chunks: [(ops: [FleetOp], final: Bool)])? in
+            guard self.sessions[session.peer] === session, !session.synth,
+                  self.store.isBehindBase(session.peerVector) else { return nil }
+            return (self.store.base, self.store.snapshotChunks())
+        }
+        guard let fold else { return }
+        var progressed = false
+        for chunk in fold.chunks {
+            let theirs = try await session.client.fleetSyncState(.snapshotChunk(base: fold.base, ops: chunk.ops, final: chunk.final))
+            progressed = await hop({ () -> Bool in
+                guard self.sessions[session.peer] === session else { return false }
+                let before = session.peerVector
+                session.peerVector = Self.merged(session.peerVector, theirs)
+                self.store.noteAck(session.peer, theirs)
+                self.maybeCompact()
+                return session.peerVector != before || progressed
+            }) || progressed
+        }
+        guard progressed else { throw RemoteHostClientError.rejected(code: "protocol", message: "The peer took no snapshot.") }
+    }
+
+    // MARK: Renumbered resync for a peer that cannot take a snapshot (server queue)
+
+    private func synthURL(_ peer: UUID) -> URL { directory.appendingPathComponent("synth-\(peer.uuidString).json") }
+
+    /// The peer's renumbered space: its persisted mapping, or a new one from the current fold.
+    private func mapping(for peer: UUID) -> SynthMapping {
+        if let mapping = synthMappings[peer] { return mapping }
+        if let data = try? Data(contentsOf: synthURL(peer)),
+           let mapping = try? JSONDecoder().decode(SynthMapping.self, from: data) {
+            synthMappings[peer] = mapping
+            synthIndexes[peer] = SynthIndex(mapping)
+            return mapping
+        }
+        return regenerateMapping(for: peer)
+    }
+
+    private func regenerateMapping(for peer: UUID) -> SynthMapping {
+        let mapping = SynthMapping(base: store.base, ops: store.foldedOps)
+        synthMappings[peer] = mapping
+        synthIndexes[peer] = SynthIndex(mapping)
+        if let data = try? JSONEncoder().encode(mapping) { FleetStore.write(data, to: synthURL(peer)) }
+        return mapping
+    }
+
+    /// Our vector as a synth peer states it: its own ops keep their real seqs (identity), every
+    /// other origin past the mapping's fold counts on from its winners.
+    private func vectorForPeer(_ peer: UUID, _ synth: Bool, _ real: FleetVersionVector) -> FleetVersionVector {
+        guard synth, let index = synthIndexes[peer] else { return real }
+        let mapping = mapping(for: peer)
+        var out = FleetVersionVector()
+        for (origin, seq) in real.seqs {
+            if origin == peer { out[origin] = seq } else if seq >= mapping.base[origin] {
+                out[origin] = (index.counts[origin] ?? 0) + (seq - mapping.base[origin])
+            }
+        }
+        return out
+    }
+
+    /// A synth peer's stated vector in real seqs. A partial fold (below the winners) acks
+    /// nothing for that origin: it does not hold the fold yet.
+    private func realVector(fromSynth stated: FleetVersionVector, peer: UUID, synth: Bool) -> FleetVersionVector {
+        guard synth, let index = synthIndexes[peer] else { return stated }
+        let mapping = mapping(for: peer)
+        var out = FleetVersionVector()
+        for (origin, seq) in stated.seqs {
+            if origin == peer { out[origin] = seq; continue }
+            let winners = index.counts[origin] ?? 0
+            if seq > winners { out[origin] = mapping.base[origin] + (seq - winners) } else if seq == winners, seq > 0 {
+                out[origin] = mapping.base[origin]
+            }
+        }
+        return out
+    }
+
+    /// A synth peer's ops in real ops, for `take`. Its own ops are already real; a winner it
+    /// relays back is the fold op it renumbered; later ops count on from the fold. This reads
+    /// the peer's other origins as renumbered by a fold like this one, which holds for a peer
+    /// whose first contact with the fold is this link; a peer that already held those origins
+    /// in real seqs from capable Macs before it first linked here can have a relayed op
+    /// mistranslated.
+    private func realOps(_ ops: [FleetOp], from peer: UUID) -> [FleetOp] {
+        guard let index = synthIndexes[peer] else { return ops }
+        let mapping = mapping(for: peer)
+        return ops.compactMap { op in
+            if op.mac == peer { return op }
+            let winners = index.counts[op.mac] ?? 0
+            if op.seq <= winners { return index.winnerBySynth[SynthIndex.Key(mac: op.mac, seq: op.seq)] }
+            var real = op
+            real.seq = mapping.base[op.mac] + (op.seq - winners)
+            return real
+        }
+    }
+
+    /// The next renumbered batch for a synth peer: the mapping's winners, then every op held
+    /// past the mapping's fold renumbered after them. The peer's own ops are never sent: it
+    /// holds them under their real seqs, and renumbering them would break its numbering.
+    private func synthBatch(peerSynth: FleetVersionVector, peer: UUID) -> [FleetOp] {
+        let mapping = mapping(for: peer)
+        guard let index = synthIndexes[peer] else { return [] }
+        var candidates: [FleetOp] = []
+        for op in mapping.ops where op.mac != peer {
+            guard let seq = index.seqByWinner[SynthIndex.Key(mac: op.mac, seq: op.seq)] else { continue }
+            var synth = op; synth.seq = seq; candidates.append(synth)
+        }
+        for op in store.heldOps(past: mapping.base) where op.mac != peer {
+            var synth = op
+            synth.seq = (index.counts[op.mac] ?? 0) + (op.seq - mapping.base[op.mac])
+            candidates.append(synth)
+        }
+        candidates.sort { ($0.mac.uuidString, $0.seq) < ($1.mac.uuidString, $1.seq) }
+        var batch: [FleetOp] = [], size = 0
+        for op in candidates where op.seq > peerSynth[op.mac] {
+            let cost = (try? JSONEncoder().encode(op).count) ?? 0
+            if !batch.isEmpty, size + cost > FleetSyncProtocol.maxBatchBytes || batch.count >= FleetSyncProtocol.maxBatchOps { return batch }
+            batch.append(op); size += cost
+        }
+        return batch
     }
 
     static func merged(_ a: FleetVersionVector, _ b: FleetVersionVector) -> FleetVersionVector {
@@ -313,9 +529,10 @@ final class FleetSync: @unchecked Sendable {
     }
 
     private func catchUp(from session: Session, until deadline: ContinuousClock.Instant) async {
-        let ours = await hop { self.store.vector }
-        let theirs = await Self.within(deadline) { try? await session.client.fleetSyncState(.hello(vector: ours, fresh: true)) }
-        guard let theirs else { return await skip(session) }
+        let ours = await hop { self.vectorForPeer(session.peer, session.synth, self.store.vector) }
+        let theirsRaw = await Self.within(deadline) { try? await session.client.fleetSyncState(.hello(vector: ours, fresh: true)) }
+        guard let theirsRaw else { return await skip(session) }
+        let theirs = await hop { self.realVector(fromSynth: theirsRaw, peer: session.peer, synth: session.synth) }
         while ContinuousClock.now < deadline {
             if await hop({ self.store.vector.covers(theirs) || self.sessions[session.peer] !== session }) { return }
             try? await Task.sleep(for: .milliseconds(25))
@@ -354,23 +571,55 @@ final class FleetSync: @unchecked Sendable {
             // A Mac about to start pi: what pi here rewrote a moment ago (a refreshed token the watcher hasn't
             // read yet) is an op before the answer, and so on its way to the asker.
             if fresh { scanCredentials() }
+            let synth = synthMappings[peer] != nil
+            let real = realVector(fromSynth: vector, peer: peer, synth: synth)
             if let session = sessions[peer] {
-                session.peerVector = Self.merged(session.peerVector, vector)
+                session.peerSynth = Self.merged(session.peerSynth, vector)
+                session.peerVector = Self.merged(session.peerVector, real)
                 if !store.vector.seqs.allSatisfy({ session.peerVector[$0.key] >= $0.value }) { pump(session) }
             }
-            return .success(.state(vector: store.vector))
+            store.noteAck(peer, real)
+            maybeCompact()
+            return .success(.state(vector: vectorForPeer(peer, synth, store.vector)))
         case .ops(let ops):
-            take(ops, from: peer)
-            return .success(.state(vector: store.vector))
+            take(realOps(ops, from: peer), from: peer)
+            return .success(.state(vector: vectorForPeer(peer, synthMappings[peer] != nil, store.vector)))
         case .op(let op):
-            take([op], from: peer)
-            return .success(.state(vector: store.vector))
+            take(realOps([op], from: peer), from: peer)
+            return .success(.state(vector: vectorForPeer(peer, synthMappings[peer] != nil, store.vector)))
+        case .snapshotChunk(let chunkBase, let ops, let final):
+            return receiveSnapshotChunk(base: chunkBase, ops: ops, final: final, from: peer)
         case .blob(let hash, let offset):
             guard let chunk = store.blobChunk(hash, offset: offset, length: FleetSyncProtocol.blobChunkBytes) else {
                 return .failure(FleetSyncRefusal(code: FleetSyncProtocol.Code.notFound, message: "That blob isn't here."))
             }
             return .success(.blob(hash: hash, offset: offset, total: chunk.total, data: chunk.data))
         }
+    }
+
+    /// One chunk of a peer's snapshot. Chunks are held whole until `final`: a link that drops
+    /// mid-snapshot installs nothing, and the peer sends it again from the next hello.
+    private func receiveSnapshotChunk(base: FleetVersionVector, ops: [FleetOp], final: Bool, from peer: UUID) -> Result<FleetSyncReply, FleetSyncRefusal> {
+        let invalid = { FleetSyncRefusal(code: FleetSyncProtocol.Code.invalid, message: "That snapshot chunk isn't valid.") }
+        // A renumbered peer holds synth-numbered ops; a real fold's seqs cannot land in its log.
+        guard synthMappings[peer] == nil else { return .failure(invalid()) }
+        guard ops.count <= FleetSyncProtocol.maxBatchOps,
+              ops.allSatisfy({ $0.isWellFormed && $0.seq <= base[$0.mac] }) else { return .failure(invalid()) }
+        var buffer = snapshotBuffers[peer]
+        if buffer?.base != base { buffer = (base: base, ops: []) }
+        buffer?.ops.append(contentsOf: ops)
+        guard buffer != nil, buffer!.ops.count <= 250_000 else { return .failure(invalid()) }
+        snapshotBuffers[peer] = buffer
+        if final {
+            snapshotBuffers[peer] = nil
+            let held = buffer!
+            guard store.installSnapshot(base: held.base, ops: held.ops) else { return .failure(invalid()) }
+            applyStore()
+            pumpAll(except: peer)
+            fetchMissing()
+            onChange?()
+        }
+        return .success(.state(vector: store.vector))
     }
 
     private func take(_ ops: [FleetOp], from peer: UUID) {

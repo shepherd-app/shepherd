@@ -1751,6 +1751,9 @@ public final class SessionServer: @unchecked Sendable {
     func fleetSyncWinner(_ unit: String) -> FleetOp? { queue.sync { fleet?.syncEngine.store.winner(of: unit) } }
     func fleetSyncUnits() -> [String] { queue.sync { fleet?.syncEngine.store.units ?? [] } }
     var fleetStoreDirectory: URL? { queue.sync { fleet?.syncEngine.store.directory } }
+    /// Tests: the vector this host's fleet store has folded into its snapshot, and a compaction as of a later day.
+    func fleetSyncBase() -> FleetVersionVector { queue.sync { fleet?.syncEngine.store.base ?? FleetVersionVector() } }
+    func fleetCompactSyncStore(asOf: Date) { queue.sync { fleet?.syncEngine.compactNow(asOf: asOf) } }
 
     /// Sets `fleetOptions` for the next `startFleet()`.
     public func configureFleet(name: String?, advertises: Bool) {

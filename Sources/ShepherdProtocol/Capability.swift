@@ -68,6 +68,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let fleetRendezvous = Capability("fleet.rendezvous.v1")
     public static let fleetSnapshot = Capability("fleet.snapshot.v1")
     public static let fleetSync = Capability("fleet.sync.v1")
+    public static let fleetSyncCompact = Capability("fleet.sync.compact.v1")
     public static let fleetUpdate = Capability("fleet.update.v1")
     public static let fleetUpdateView = Capability("fleet.update.view.v1")
     public static let fleetView = Capability("fleet.view.v1")

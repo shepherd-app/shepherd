@@ -271,9 +271,14 @@ public enum FleetSyncRequest: Codable, Hashable, Sendable {
     case op(FleetOp)
     /// A blob (or a chunk of one) by hash. Answered `.blob`.
     case blob(hash: String, offset: Int)
+    /// One chunk of a compacted snapshot: the fold's `base` vector and one batch of the winning ops
+    /// it covers (every `seq <= base[mac]`). A peer behind the fold takes its state from these
+    /// instead of the ops that were folded away; `final` marks the last chunk, when the receiver
+    /// installs the whole. Answered `.state`. Only a Mac with `fleet.sync.compact.v1` sends these.
+    case snapshotChunk(base: FleetVersionVector, ops: [FleetOp], final: Bool = false)
 
-    private enum CodingKeys: String, CodingKey { case kind, vector, fresh, ops, op, hash, offset }
-    private enum Kind: String, Codable { case hello, ops, op, blob }
+    private enum CodingKeys: String, CodingKey { case kind, vector, fresh, ops, op, hash, offset, base, final }
+    private enum Kind: String, Codable { case hello, ops, op, blob, snapshotChunk }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -282,6 +287,9 @@ public enum FleetSyncRequest: Codable, Hashable, Sendable {
         case .ops: self = .ops(try c.decode([FleetOp].self, forKey: .ops))
         case .op: self = .op(try c.decode(FleetOp.self, forKey: .op))
         case .blob: self = .blob(hash: try c.decode(String.self, forKey: .hash), offset: try c.decodeIfPresent(Int.self, forKey: .offset) ?? 0)
+        case .snapshotChunk: self = .snapshotChunk(base: try c.decode(FleetVersionVector.self, forKey: .base),
+                                                     ops: try c.decode([FleetOp].self, forKey: .ops),
+                                                     final: try c.decodeIfPresent(Bool.self, forKey: .final) ?? false)
         }
     }
 
@@ -302,6 +310,11 @@ public enum FleetSyncRequest: Codable, Hashable, Sendable {
             try c.encode(Kind.blob, forKey: .kind)
             try c.encode(hash, forKey: .hash)
             try c.encode(offset, forKey: .offset)
+        case .snapshotChunk(let base, let ops, let final):
+            try c.encode(Kind.snapshotChunk, forKey: .kind)
+            try c.encode(base, forKey: .base)
+            try c.encode(ops, forKey: .ops)
+            if final { try c.encode(true, forKey: .final) }
         }
     }
 }

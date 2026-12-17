@@ -726,6 +726,17 @@
   a hash of what it wrote so its own writes never return as ops, and never writes a blob it doesn't hold. `FleetSnapshot.sync`
   (`FleetSyncStatus`: each peer in sync, catching up or offline, and a one line notice of what the first sync replaced)
   rides `fleetRead` for Settings ▸ Fleet.
+  The logs are bounded by compaction (`fleet.sync.compact.v1`, listed in a link's `hello` and offered to members): each Mac
+  records what every peer acked (`acks.json`: the peer's last stated vector, when it was first and last seen, and whether it
+  offered the capability) and folds the ops every known peer acked into `snapshot.json` — the latest op per unit up to a base
+  vector — trimming `ops-<macID>.ndjson` to the tail after it. Ops older than 30 days fold past a silent snapshot-capable peer
+  (it resyncs from the snapshot when it returns); a peer without the capability is a hard floor, and with no known peer nothing
+  folds, so a Mac pairing later can still take the whole log. A deletion tombstone leaves the fold only once every known peer
+  acked past it (an acked peer has already cleared its copy). A peer behind the base takes `snapshotChunk(base, ops, final)`
+  batches — every op `seq <= base[mac]` — installs the fold whole on the last chunk (superseded copies go to history as usual;
+  ops past the base still decide their units), then takes the tail. A peer that cannot take a snapshot, or one that once
+  resynced renumbered and so holds renumbered ops, is sent the fold renumbered instead (its winners become seqs 1..k per
+  origin, later ops continue after them; its own ops keep their real seqs), translated at the link in both directions.
   Designs and design systems are the same on every Mac (`fleet.designs.v2`, listed in a link's `hello` and offered to members;
   `FleetDesignsSource`): `design:<id>` (inline JSON `{name, system?, createdAt, importedFrom?}`; its deletion deletes the design),
   `designFile:<id>/<path>` (a blob: each file under the design's `project/` and `assets/`, and its `thread-notes.json` and

@@ -207,6 +207,7 @@ final class FleetService: @unchecked Sendable {
         syncEngine = try FleetSync(queue: queue, directory: directory.appendingPathComponent("store", isDirectory: true),
                              mac: identity.hostID, name: { name }, clock: clock)
         syncEngine.onChange = { [weak self] in self?.changed() }
+        syncEngine.peersProvider = { [weak self] in self?.peers.members.map(\.hostID) ?? [] }
         index.onChange = { [weak self] in self?.onChange?() }
         self.pressure.linkConnected = { [weak self] in self?.links.values.contains { $0.phase == .connected } == true }
         self.pressure.pushTargets = { [weak self] in self?.links.values.compactMap { $0.phase == .connected ? $0.active : nil } ?? [] }

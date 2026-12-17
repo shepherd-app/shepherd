@@ -117,6 +117,16 @@ struct FleetSyncWireTests {
         #expect(try JSONDecoder().decode(FleetSyncRequest.self, from: asked) == .hello(vector: vector, fresh: true))
     }
 
+    @Test func aSnapshotChunkRoundTripsAndFinalDefaultsToFalse() throws {
+        let base = FleetVersionVector([Self.macA: 4, Self.macB: 2])
+        let chunk = FleetSyncRequest.snapshotChunk(base: base, ops: [Self.op(Self.macA, wall: 9)], final: true)
+        #expect(try JSONDecoder().decode(FleetSyncRequest.self, from: JSONEncoder().encode(chunk)) == chunk)
+        let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(FleetSyncRequest.snapshotChunk(base: base, ops: []))) as? [String: Any]
+        #expect(plain?["final"] == nil, "written only when set, like hello's fresh")
+        let old = Data(#"{"kind":"snapshotChunk","base":{"00000000-0000-0000-0000-00000000000A":4},"ops":[]}"#.utf8)
+        #expect(try JSONDecoder().decode(FleetSyncRequest.self, from: old) == .snapshotChunk(base: FleetVersionVector([Self.macA: 4]), ops: [], final: false))
+    }
+
     @Test func theBlobNameIsTheHashOfItsBytes() {
         // sha256("abc")
         #expect(FleetSyncProtocol.hash(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
