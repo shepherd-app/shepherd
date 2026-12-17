@@ -3,6 +3,12 @@ import Testing
 
 @Suite("Project forwarded data privacy")
 struct ProjectDataRedactionTests {
+    @Test func literalStarsStillTriggerRedactionAndPlainBuildLogsSurvive() {
+        #expect(NativeRedaction.projectData("key: demo-ABC***_xyz") == "key: [redacted]")
+        let output = String(repeating: "x", count: 16_000) + "\nTests: 1 passed."
+        #expect(NativeRedaction.projectData(output) == output)
+    }
+
     @Test func forwardedCredentialsAreRemovedRatherThanPartiallyExposed() {
         let key = "sk-proj-0123456789abcdefghijklmnop"
         let value = "Header Bearer abcdefghijklmnopqrstuvwxyz, \"password\":\"very-secret-password\", https://example.invalid/?key=\(key)"
