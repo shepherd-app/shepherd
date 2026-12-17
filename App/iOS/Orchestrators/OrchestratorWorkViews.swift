@@ -181,10 +181,19 @@ private struct OrchestratorDrillRefresh: ViewModifier {
 /// Work, full screen from the conversation (the phone's drill-in).
 struct OrchestratorWorkScreen: View {
     let client: OrchestratorClient
+    /// Whether this screen is still the one pushed from the chat: false once Back (or a widening) takes it away.
+    @Binding var presented: Bool
 
     var body: some View {
         OrchestratorWorkList(client: client)
             .modifier(OrchestratorDrillRefresh(client: client))
+            // A record chosen here opens over this list, and its Back returns here with the search and tab as they were.
+            .navigationDestination(isPresented: Binding(
+                get: { presented && client.inspecting != nil },
+                set: { if !$0, presented { client.inspect(nil) } }
+            )) {
+                OrchestratorEvidenceScreen(client: client).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
+            }
             .navigationTitle("Work")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)

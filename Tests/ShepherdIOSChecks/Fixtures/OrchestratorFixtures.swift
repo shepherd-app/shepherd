@@ -117,7 +117,7 @@ enum OrchestratorFixtures {
             await FixtureCheck.wait("fixture lead is available", seconds: 15) {
                 app.orchestrators.session(owner)?.client.leads.first?.id == lead.id
             }
-            await TriggerFlowCheck.press(lead.name, prefix: true)
+            await press(anyOf: [lead.name], prefix: true, "pressed \"\(lead.name)\"") { TriggerFlowCheck.element("Message") != nil }
         } else {
             app.orchestrators.select(lead.id, host: owner)
             app.navigator.openOrchestrator(host: owner)
@@ -127,27 +127,41 @@ enum OrchestratorFixtures {
         }
     }
 
+    /// The visible navigation bar's system Back, asked the way VoiceOver's escape gesture asks it: the real pop, with the same
+    /// interactive-transition bookkeeping, and no dependence on how this OS names or exposes the back button.
+    private static func escapeVisibleBar() -> Bool {
+        func bars(in view: UIView, into found: inout [UINavigationBar]) {
+            if let bar = view as? UINavigationBar { found.append(bar) }
+            for sub in view.subviews { bars(in: sub, into: &found) }
+        }
+        for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+            for window in scene.windows where !window.isHidden {
+                var found: [UINavigationBar] = []
+                bars(in: window, into: &found)
+                for bar in found where !bar.isHidden && bar.alpha > 0 && bar.backItem != nil
+                    && bar.convert(bar.bounds, to: nil).intersects(window.bounds) {
+                    let nav = bar.delegate as? UINavigationController
+                    if let nav, nav.viewControllers.count < 2 || nav.transitionCoordinator != nil { continue }
+                    if bar.accessibilityPerformEscape() { return true }
+                    if let nav, nav.accessibilityPerformEscape() { return true }
+                }
+            }
+        }
+        return false
+    }
+
     /// Presses the first activatable control with this label. The toolbar, a back button and a heading can share one.
     @discardableResult
-    private static func activate(_ label: String, goingBack: Bool) -> Bool {
-        let matches = SidebarAutomationsCheck.all.filter { $0.accessibilityLabel == label }
+    private static func activate(_ label: String, prefix: Bool, goingBack: Bool) -> Bool {
+        if goingBack, escapeVisibleBar() { return true }
+        let matches = SidebarAutomationsCheck.all.filter { element in
+            guard let text = element.accessibilityLabel else { return false }
+            return prefix ? text.hasPrefix(label) : text == label
+        }
             .filter { $0.accessibilityTraits.contains(.button) && !$0.accessibilityTraits.contains(.selected)
                 && !$0.accessibilityFrame.isEmpty && !$0.accessibilityTraits.contains(.notEnabled) }
             .sorted { $0.accessibilityFrame.minY < $1.accessibilityFrame.minY }
         for item in matches {
-            // A native Back item can expose a child button whose activation
-            // reports success but does nothing. Ask UIKit to handle VoiceOver's
-            // escape gesture on its visible navigation bar in that case.
-            if goingBack, let view = item as? UIView {
-                var up: UIView? = view
-                while let current = up {
-                    if let bar = current as? UINavigationBar, bar.backItem != nil {
-                        if bar.accessibilityPerformEscape() { return true }
-                        if let nav = bar.delegate as? UINavigationController, nav.accessibilityPerformEscape() { return true }
-                    }
-                    up = current.superview
-                }
-            }
             if let button = item as? UIControl, button.isEnabled, button.allControlEvents.contains(.touchUpInside) {
                 button.sendActions(for: .touchUpInside)
                 return true
@@ -161,13 +175,28 @@ enum OrchestratorFixtures {
         return false
     }
 
-    private static func press(anyOf labels: [String], _ what: String, goingBack: Bool = false) async {
-        var pressed = false
-        await FixtureCheck.wait(what, seconds: 8) {
-            for label in labels where activate(label, goingBack: goingBack) { pressed = true; return true }
+    /// No push, pop or sheet is still animating: a control pressed before that reports success and does nothing.
+    private static func transitionsSettled() -> Bool {
+        @MainActor func settled(_ controller: UIViewController) -> Bool {
+            controller.transitionCoordinator == nil && controller.children.allSatisfy(settled)
+        }
+        return UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .flatMap(\.windows).compactMap(\.rootViewController).allSatisfy(settled)
+    }
+
+    /// Presses the control, then waits for what pressing it does. An activation that lands mid-transition or on a stale
+    /// accessibility element is reported as handled by UIKit and does nothing, so a press whose effect has not appeared is
+    /// made again, but only once the screen is still and the last press has had a second to land.
+    private static func press(anyOf labels: [String], prefix: Bool = false, _ what: String, goingBack: Bool = false,
+                              until effect: () -> Bool) async {
+        var lastPress: Date?
+        await FixtureCheck.wait(what, seconds: 12) {
+            if lastPress != nil, effect() { return true }
+            guard transitionsSettled(), lastPress.map({ Date().timeIntervalSince($0) > 1 }) ?? true else { return false }
+            for label in labels where activate(label, prefix: prefix, goingBack: goingBack) { lastPress = Date(); break }
             return false
         }
-        TriggerFlowCheck.check(pressed, what)
+        TriggerFlowCheck.check(lastPress != nil && effect(), what)
     }
 
     /// The Work list: where the layout has no inspector beside the chat, the toolbar's Work opens it.
@@ -176,19 +205,14 @@ enum OrchestratorFixtures {
             TriggerFlowCheck.element("Work") != nil || TriggerFlowCheck.element(title, prefix: true) != nil
         }
         if TriggerFlowCheck.element(title, prefix: true) == nil {
-            await press(anyOf: ["Work"], "Work opens the list")
+            await press(anyOf: ["Work"], "Work opens the list") { TriggerFlowCheck.element(title, prefix: true) != nil }
         }
         await FixtureCheck.wait("the Work list rows are drawn", seconds: 8) { TriggerFlowCheck.element(title, prefix: true) != nil }
     }
 
     private static func waitForRecord(_ assignment: OrchestratorAssignment) async {
         await FixtureCheck.wait("settled evidence destination", seconds: 8) {
-            @MainActor func settled(_ controller: UIViewController) -> Bool {
-                controller.transitionCoordinator == nil && controller.children.allSatisfy(settled)
-            }
-            let controllers = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                .flatMap(\.windows).compactMap(\.rootViewController)
-            return TriggerFlowCheck.element(assignment.detail, prefix: true) != nil && controllers.allSatisfy(settled)
+            TriggerFlowCheck.element(assignment.detail, prefix: true) != nil && transitionsSettled()
         }
     }
 
@@ -282,12 +306,12 @@ enum OrchestratorFixtures {
             await openLead(app, lead, last: closing.id)
             await showWork(test.title)
             TriggerFlowCheck.check(TriggerFlowCheck.element(replay.title, prefix: true) != nil, "the list shows the reported assignment")
-            await TriggerFlowCheck.press(replay.title, prefix: true)
+            await press(anyOf: [replay.title], prefix: true, "pressed \"\(replay.title)\"") { inspecting(app, replay.id) }
             await FixtureCheck.wait("the record was fetched", seconds: 8) {
                 app.orchestrators.session(FixtureData.studio)?.client.inspection?.entries.last?.attemptID == replay.attemptID
             }
             await waitForRecord(replay)
-            await press(anyOf: ["Work", "Back"], "Back from the record to Work", goingBack: true)
+            await press(anyOf: ["Work", "Back"], "Back from the record to Work", goingBack: true) { inspecting(app, nil) }
             await FixtureCheck.wait("the Work list is back", seconds: 8) {
                 inspecting(app, nil) && TriggerFlowCheck.element(test.title, prefix: true) != nil
             }
@@ -303,12 +327,12 @@ enum OrchestratorFixtures {
             // Evidence opened from the chat card and left again: the chat, its composer and the lead's name are as they were.
             FixtureScreen(name: "orchestrator-evidence-return", hosts: [shortHost], tab: .projects, prepare: { app in
                 await openLead(app, lead, last: closing.id)
-                await TriggerFlowCheck.press("Rowan · Evidence", prefix: true)
+                await press(anyOf: ["Rowan · Evidence"], prefix: true, "pressed \"Rowan · Evidence\"") { inspecting(app, replay.id) }
                 await FixtureCheck.wait("the card's record was fetched", seconds: 8) {
                     app.orchestrators.session(FixtureData.studio)?.client.inspection?.entries.last?.attemptID == replay.attemptID
                 }
                 await waitForRecord(replay)
-                await press(anyOf: [lead.name, "Back", "Work"], "Back from the record to the chat", goingBack: true)
+                await press(anyOf: [lead.name, "Back", "Work"], "Back from the record to the chat", goingBack: true) { inspecting(app, nil) }
                 await FixtureCheck.wait("the record closed", seconds: 8) { inspecting(app, nil) }
                 await waitForChat(lead)
             }),
@@ -316,7 +340,9 @@ enum OrchestratorFixtures {
             FixtureScreen(name: "orchestrator-work-return-chat", hosts: [shortHost], tab: .projects, prepare: { app in
                 await listAndBack(app)
                 // With the inspector beside the chat the composer never left; otherwise the list is a screen over it.
-                if TriggerFlowCheck.element("Message") == nil { await press(anyOf: [lead.name, "Back"], "Back from Work to the chat", goingBack: true) }
+                if TriggerFlowCheck.element("Message") == nil {
+                    await press(anyOf: [lead.name, "Back"], "Back from Work to the chat", goingBack: true) { TriggerFlowCheck.element("Message") != nil }
+                }
                 await waitForChat(lead)
                 TriggerFlowCheck.check(inspecting(app, nil), "no record is open on the chat")
             }),
@@ -341,7 +367,7 @@ enum OrchestratorFixtures {
                 await showWork(stuck.title)
                 TriggerFlowCheck.check(TriggerFlowCheck.element(stuck.title, prefix: true)?.accessibilityLabel?.contains(unavailable) == true,
                                        "the row names the unavailable model")
-                await TriggerFlowCheck.press(stuck.title, prefix: true)
+                await press(anyOf: [stuck.title], prefix: true, "pressed \"\(stuck.title)\"") { inspecting(app, stuck.id) }
                 await FixtureCheck.wait("the waiting record is open", seconds: 8) {
                     app.orchestrators.session(FixtureData.studio)?.client.inspecting == stuck.id
                         && TriggerFlowCheck.element(waitDetail, prefix: true) != nil

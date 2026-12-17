@@ -107,12 +107,13 @@ private struct OrchestratorLeadContent: View {
                 }
             }
             .navigationDestination(isPresented: $showsWork) {
-                OrchestratorWorkScreen(client: client).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
+                OrchestratorWorkScreen(client: client, presented: $showsWork).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
             }
-            // A piece of evidence drills in only where the inspector has no room beside the chat; widening shows it there instead.
+            // A piece of evidence opened from the chat drills in only where the inspector has no room beside it; widening shows it
+            // there instead. One opened from Work is pushed by Work itself, so Back returns to the screen that opened it.
             .navigationDestination(isPresented: Binding(
-                get: { !wide && client.inspecting != nil },
-                set: { if !$0, !wide { client.inspect(nil) } }
+                get: { !wide && !showsWork && client.inspecting != nil },
+                set: { if !$0, !wide, !showsWork { client.inspect(nil) } }
             )) {
                 OrchestratorEvidenceScreen(client: client).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
             }
