@@ -212,8 +212,8 @@ final class FixtureHost: @unchecked Sendable {
             return [.fleetDigest(id: id, result: .digest(FleetDigest(snapshot)))]
         case .listModels(let id):
             note("listModels")
-            return [.models(id: id, models: data.models, defaultModel: data.models.first, withoutThinking: data.withoutThinking,
-                            thinkingLevels: data.thinkingLevels)]
+            return [.models(id: id, models: data.models, defaultModel: data.defaultModel ?? data.models.first, withoutThinking: data.withoutThinking,
+                            thinkingLevels: data.thinkingLevels, serviceTiers: data.serviceTiers, withoutImages: data.withoutImages)]
         case .fleetRead(let id) where data.fleet != nil:
             note("fleetRead")
             return [.fleetResult(id: id, result: FleetResult(snapshot: data.fleet!))]
@@ -298,7 +298,7 @@ final class FixtureHost: @unchecked Sendable {
             switch operation {
             case .read, .list, .history:
                 if offered.contains(RemoteProtocol.orchestratorsCapability) { return nil }
-            case .message, .stop, .resume: mutation("orchestrators")
+            case .message, .compose, .stop, .resume: mutation("orchestrators")
             }
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve Orchestrators.")]
         case .automation(let id, _, let command):

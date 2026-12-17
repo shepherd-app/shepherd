@@ -51,6 +51,96 @@ struct OrchestratorClientTests {
         client = OrchestratorClient(transport: { try await host.transport($0) })
     }
 
+    // MARK: Lead composer
+
+    private var vision: ModelListing {
+        .init(models: ["demo/text", "demo/vision"], defaultModel: "demo/text", withoutThinking: ["demo/text"],
+              thinkingLevels: ["demo/vision": ["low", "high"]], serviceTiers: ["demo/vision": ["standard", "fast"]],
+              withoutImages: ["demo/text"])
+    }
+
+    @Test func selectionsAreLocalUntilSendingAndFollowTheLeadAcrossReconnects() async throws {
+        let first = OrchestratorClient(transport: host.transport, catalog: vision)
+        first.select(lead.id)
+        let field = first.composerStore(for: lead.id)
+        field.draft = "Review"
+        #expect(!first.acceptsImages && !first.chooseThinking("high"))
+        #expect(!first.chooseModel("unknown", thinking: nil))
+        #expect(first.chooseModel("demo/vision", thinking: nil))
+        #expect(!first.chooseThinking("max"))
+        #expect(first.chooseThinking("high"))
+        #expect(first.chooseServiceTier(.fast))
+        first.select(other.id)
+        #expect(first.draft.isEmpty && first.composerModel == "demo/text" && first.composerServiceTier == .standard)
+        #expect(!first.chooseServiceTier(.fast))
+        let stale = await first.send(to: lead.id, text: field.draft, images: [])
+        #expect(!stale && host.requests.isEmpty)
+        let next = OrchestratorClient(transport: host.transport, catalog: vision)
+        next.restoreSession(from: first)
+        next.select(lead.id)
+        #expect(next.draft == "Review" && next.composerThinking == "high" && next.acceptsImages)
+        host.handler = { _ in throw Down() }
+        await next.send()
+        guard case let .compose(id, _, _, text, images, model, level, tier) = host.requests.first else {
+            Issue.record("Expected a lead send with model settings")
+            return
+        }
+        #expect(id == lead.id && text == "Review" && images.isEmpty)
+        #expect(model == "demo/vision" && level == "high" && tier == .fast)
+        #expect(next.draft == "Review" && next.composerServiceTier == .fast)
+        #expect(next.chooseModel("demo/text", thinking: nil))
+        #expect(!next.acceptsImages && next.composerThinking == nil && next.composerServiceTier == .standard)
+    }
+
+    @Test func imageOnlyRetriesMatchContentAndOptionsWithoutDowngrading() async {
+        let client = OrchestratorClient(transport: host.transport, catalog: vision)
+        client.select(lead.id)
+        let image = NativeImage(mimeType: "image/png", data: Data([3]), name: "Preview.png")
+        let rejected = await client.send(to: lead.id, text: "", images: [image])
+        #expect(!rejected && host.requests.isEmpty)
+        #expect(client.chooseModel("demo/vision", thinking: "low"))
+        host.handler = { _ in throw Down() }
+        await client.send(to: lead.id, text: "", images: [image])
+        await client.send(to: lead.id, text: "", images: [image])
+        var changed = image
+        changed.data = Data([4])
+        await client.send(to: lead.id, text: "", images: [changed])
+        #expect(client.chooseThinking("high"))
+        await client.send(to: lead.id, text: "", images: [changed])
+        let ids: [UUID] = host.requests.compactMap {
+            if case let .compose(_, op, _, "", sent, "demo/vision", _, _) = $0, sent.count == 1 { return op }
+            return nil
+        }
+        #expect(ids.count == 4 && ids[0] == ids[1] && Set(ids).count == 3)
+        let old = OrchestratorClient(transport: host.transport)
+        old.restoreSession(from: client)
+        old.draft = "With the selected model"
+        await old.send()
+        #expect(!old.supportsComposer && host.messages.isEmpty && old.error != nil)
+        #expect(old.draft == "With the selected model")
+    }
+
+    @Test func stopBypassesAnUnacknowledgedImageAndNeverTakesTheNextDraft() async {
+        let client = OrchestratorClient(transport: host.transport, catalog: vision)
+        client.select(lead.id)
+        #expect(client.chooseModel("demo/vision", thinking: "low"))
+        let image = NativeImage(mimeType: "image/png", data: Data([3]))
+        host.holdWhen = { if case .compose = $0 { return true }; return false }
+        let pending = Task { await client.send(to: lead.id, text: "Check", images: [image]) }
+        await host.arrived(1)
+        client.draft = "Stop"
+        await client.send()
+        #expect(host.messages.map(\.text) == ["Stop"])
+        client.draft = "Afterwards"
+        #expect(client.chooseThinking("high"))
+        client.select(other.id)
+        host.release(0)
+        let accepted = await pending.value
+        #expect(accepted && client.draft.isEmpty)
+        client.select(lead.id)
+        #expect(client.draft == "Afterwards" && client.composerThinking == "high")
+    }
+
     // MARK: Routing
 
     @Test func refreshWithoutSelectionOnlyListsAndANewLeadIsNotReadUntilItExists() async {

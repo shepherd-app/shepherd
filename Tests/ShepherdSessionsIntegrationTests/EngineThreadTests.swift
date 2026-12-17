@@ -733,7 +733,7 @@ final class RealPi: @unchecked Sendable {
         """
 
     /// `history`: session entries (`{"type":"message",...}`) saved after the header, as a resumed thread's.
-    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, namer: Bool = false, standalonePiSentinels: Bool = false, on sharedHost: ScratchServer? = nil) async throws -> RealPi {
+    static func launch(engine: BundledPiEngine, extensions: [String] = [], history: [[String: Any]] = [], retry: Bool = false, model: String = "fixture/fixture", status: Bool = false, nativeChildren: Bool = false, namer: Bool = false, standalonePiSentinels: Bool = false, visionModel: Bool = false, on sharedHost: ScratchServer? = nil) async throws -> RealPi {
         let directory = try sharedHost?.dir.appendingPathComponent("pi-\(UUID())") ?? makeScratchDirectory("real-pi")
         let setup = PiSetup(engine: .bundled(engine), home: directory.appendingPathComponent("support/pi"),
                             userHome: directory.appendingPathComponent("home").path)
@@ -759,9 +759,10 @@ final class RealPi: @unchecked Sendable {
             let home = PiHome(directory: directory.appendingPathComponent("support/pi", isDirectory: true), engine: .bundled(engine),
                               userHome: userHome.path)
             try home.install()
+            let vision = visionModel ? #",{"id":"vision","name":"vision","reasoning":true,"input":["text","image"],"contextWindow":64000,"maxTokens":1024}"# : ""
             let models = """
                 {"providers":{"fixture":{"baseUrl":"http://127.0.0.1:\(port)/v1","api":"openai-completions","apiKey":"fixture-key",\
-                "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}]},\
+                "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}\(vision)]},\
                 "fixture-anthropic":{"baseUrl":"http://127.0.0.1:\(port)","api":"anthropic-messages","apiKey":"fixture-key",\
                 "models":[{"id":"fixture","name":"fixture","reasoning":false,"input":["text"],"contextWindow":64000,"maxTokens":1024}]}}}
                 """

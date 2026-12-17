@@ -133,16 +133,55 @@ struct ModelSettingsSections: View {
             }
         }
         if store.offersServiceTier {
-            Section("Speed") {
-                Picker("Speed", selection: Binding(get: { store.serviceTier }, set: { tier in Task { await store.setServiceTier(tier) } })) {
-                    ForEach(store.serviceTiers, id: \.self) { option in
-                        Text("\(option.title) · \(option.summary)").tag(option)
+            ComposerSpeedSection(tiers: store.serviceTiers, current: store.serviceTier, live: live) { tier in
+                Task { await store.setServiceTier(tier) }
+            }
+        }
+    }
+}
+
+/// The speed tiers a model offers, as a checked list in the model picker: the one section a thread and a conversation's picker share.
+struct ComposerSpeedSection: View {
+    let tiers: [ServiceTier]
+    let current: ServiceTier
+    let live: Bool
+    let choose: (ServiceTier) -> Void
+
+    var body: some View {
+        Section("Speed") {
+            Picker("Speed", selection: Binding(get: { current }, set: choose)) {
+                ForEach(tiers, id: \.self) { option in
+                    Text("\(option.title) · \(option.summary)").tag(option)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+            .disabled(!live)
+        }
+    }
+}
+
+/// A conversation's own thinking level and speed (an Orchestrator's lead), above the models: each applies from the next message, so a
+/// choice that the client refuses (a level the model does not take) leaves the list as it was.
+struct ConversationModelSettings: View {
+    let models: ProjectComposerTarget.Models
+    let live: Bool
+
+    var body: some View {
+        if !models.levels.isEmpty {
+            Section("Thinking") {
+                Picker("Thinking", selection: Binding(get: { models.thinking ?? "" }, set: { _ = models.chooseThinking($0) })) {
+                    ForEach(models.levels) { option in
+                        Text(option.note.map { "\(option.title) · \($0)" } ?? option.title).tag(option.id)
                     }
                 }
                 .pickerStyle(.inline)
                 .labelsHidden()
                 .disabled(!live)
             }
+        }
+        if models.tiers.count > 1 {
+            ComposerSpeedSection(tiers: models.tiers, current: models.serviceTier, live: live) { _ = models.chooseServiceTier($0) }
         }
     }
 }
@@ -155,6 +194,9 @@ struct ModelPickerSheet<Settings: View>: View {
     /// The levels pi reports for the current model (the snapshot's), read as the sheet loads.
     let currentLevels: () -> [String]?
     let choose: (String) -> Void
+    /// The catalog a conversation keeps itself (an Orchestrator's), and how it reads it again; the host's own is read where nil.
+    var listing: ModelListing? = nil
+    var reload: (() async -> ModelListing?)? = nil
     /// The thread's thinking level and speed, above the models.
     @ViewBuilder let settings: Settings
     @Environment(\.dismiss) private var dismiss
@@ -224,6 +266,9 @@ struct ModelPickerSheet<Settings: View>: View {
         .presentationDetents([.medium, .large])
         .task { await load() }
         .onChange(of: query) { _, _ in derive() }
+        .onChange(of: listing) { _, listing in
+            if reload != nil, let listing, let host { adopt(listing, host: host) }
+        }
     }
 
     private func derive() {
@@ -239,6 +284,14 @@ struct ModelPickerSheet<Settings: View>: View {
 
     private func load() async {
         guard let host else { failure = "This host was forgotten."; return }
+        if let reload {
+            // The conversation's own catalog: what it shows is what its next message is checked against.
+            var known = listing
+            if known == nil { known = await reload() }
+            guard let known else { failure = "\(host.name) lists no models."; return }
+            adopt(known, host: host)
+            return
+        }
         if let cached = ComposerStates.shared.models(host: host.id, session: host.session) {
             adopt(cached, host: host)
             return

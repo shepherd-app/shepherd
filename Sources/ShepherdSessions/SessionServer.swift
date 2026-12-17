@@ -1420,6 +1420,7 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
                 && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorRuntime?.enabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.orchestratorComposerCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered

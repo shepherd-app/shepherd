@@ -19,14 +19,28 @@ final class MobileOrchestrators {
     }
 
     /// One host's conversation state.
+    @MainActor
     final class Session {
         let client: OrchestratorClient
         let transport: ObjectIdentifier
+        /// Each lead's own composer state (its images waiting beside the draft), kept while another lead is open and across
+        /// reconnects, as the draft is.
+        private var composers: [OrchestratorID: ComposerState] = [:]
 
         init(client: OrchestratorClient, transport: ObjectIdentifier) {
             self.client = client
             self.transport = transport
         }
+
+        func composer(for lead: OrchestratorID) -> ComposerState {
+            if let state = composers[lead] { return state }
+            let state = ComposerState()
+            composers[lead] = state
+            return state
+        }
+
+        /// A replacement connection to the same host keeps what each lead's composer held.
+        func adopt(_ previous: Session) { composers = previous.composers }
     }
 
     private(set) var owners: [Owner] = []
@@ -145,6 +159,7 @@ final class MobileOrchestrators {
                 if let old {
                     // A new connection to the same host: the same conversation and the same words.
                     session.client.restoreSession(from: old.client)
+                    session.adopt(old)
                 }
                 next[host.id] = session
             }
@@ -170,5 +185,4 @@ extension MobileLayout {
     static let orchestratorInspectorWidth: CGFloat = 380
     /// The conversation's least width beside the inspector. Narrower windows use the phone's drill-in.
     static let orchestratorConversationMinWidth: CGFloat = 420
-    static let orchestratorComposerMaxHeight: CGFloat = 160
 }

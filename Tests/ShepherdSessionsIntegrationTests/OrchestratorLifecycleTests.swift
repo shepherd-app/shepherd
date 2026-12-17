@@ -35,6 +35,41 @@ struct OrchestratorLifecycleTests {
         #expect(page.entries.filter { $0.kind == .evidence }.map(\.text) == ["Observed one alert.", "Verified one alert."])
     }
 
+    @Test(.enabled(if: EngineSmoke.engine != nil, "requires staged engine"))
+    func resumedLeadChangesModelAndSendsTheImageToTheProviderOnce() async throws {
+        let pi = try await RealPi.launch(engine: #require(EngineSmoke.engine), visionModel: true); defer { pi.stop() }
+        let remote = try RemoteHost(orchestrators: true, modelCatalog: {
+            .init(models: ["fixture/fixture", "fixture/vision"], defaultModel: "fixture/fixture", withoutImages: ["fixture/fixture"])
+        }, pi: pi.host.server.pi)
+        defer { remote.stop() }
+        remote.host.useRealPeerCheck()
+        let viewer = try await remote.typed(); defer { viewer.disconnect() }
+        let lead = OrchestratorID()
+        let image = ThreadImagesTests.nativeImage(ThreadImagesTests.png(side: 24))
+        var revision = 0
+        for (index, expected) in ["0 images on fixture", "1 images on vision", "0 images on vision"].enumerated() {
+            let request: OrchestratorRequest = index == 1
+                ? .compose(lead, operationID: UUID(), expectedRevision: revision, text: "composer probe 2", images: [image],
+                           model: "fixture/vision", thinking: "high")
+                : .message(lead, operationID: UUID(), expectedRevision: revision, text: "composer probe \(index + 1)")
+            let accepted = try await viewer.orchestrators(request)
+            #expect(accepted.leads.first?.leadBusy == true)
+            if index == 1 { _ = try await viewer.orchestrators(request) }
+            try await eventually("the actual provider to receive \(expected)", timeout: .seconds(30)) {
+                let state = try await viewer.orchestrators(.read(lead))
+                if let last = state.entries.last, last.kind == .failure { throw OrchestrationError(last.text) }
+                return state.leads.first?.leadBusy == false && state.entries.last?.text == "received \(expected)"
+            }
+            let result = try await viewer.orchestrators(.read(lead))
+            revision = try #require(result.leads.first?.revision)
+            #expect(result.entries.filter { $0.kind == .lead }.count == index + 1)
+            if index > 0 {
+                #expect(result.entries.compactMap(\.imageCount) == [1])
+                #expect(result.leads.first?.thinking == "high")
+            }
+        }
+    }
+
     @Test func anUnboundProcessCannotScheduleWorkOutsideTheTeam() async throws {
         let remote = try RemoteHost(orchestrators: true); defer { remote.stop() }
         remote.host.useRealPeerCheck()

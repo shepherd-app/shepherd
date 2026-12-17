@@ -53,6 +53,12 @@ struct FixtureHostData {
     var withoutThinking: [String]? = nil
     /// The levels models.json configures per model (`ModelListing.thinkingLevels`).
     var thinkingLevels: [String: [String]]? = nil
+    /// The speed tiers `listModels` says each model offers (`ModelListing.serviceTiers`).
+    var serviceTiers: [String: [String]]? = nil
+    /// The models `listModels` says take no images; nil answers as an older host does.
+    var withoutImages: [String]? = nil
+    /// The model `listModels` names as the host's default; nil is the first listed.
+    var defaultModel: String? = nil
     /// Answers a request before the default handler (agent queries, transcripts, …); nil
     /// falls through.
     var reply: (@Sendable (RemoteRequest) -> RemoteReply?)? = nil
@@ -97,7 +103,7 @@ struct FixtureHostData {
 
     private var commonCapabilities: [String] {
         RemoteProtocol.capabilities.filter {
-            $0 != RemoteProtocol.orchestratorsCapability
+            $0 != RemoteProtocol.orchestratorsCapability && $0 != RemoteProtocol.orchestratorComposerCapability
                 && (designs != nil || !RemoteProtocol.designCapabilities.contains($0))
                 && (forge != nil || ($0 != RemoteProtocol.forgeCapability && $0 != RemoteProtocol.forgeBrowseCapability))
                 && (fleet != nil || ($0 != RemoteProtocol.fleetViewCapability && $0 != RemoteProtocol.fleetFollowCapability && $0 != RemoteProtocol.fleetUpdateViewCapability))

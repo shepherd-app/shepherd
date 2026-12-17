@@ -1522,10 +1522,22 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard supports(.orchestrators) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to use Orchestrators.")
         }
-        guard !Self.overFrame(.orchestrators(id: 0, request: request)) else {
+        let outbound: OrchestratorRequest
+        if case let .compose(lead, operation, revision, text, images, model, thinking, tier) = request {
+            guard supports(.orchestratorComposer) else {
+                throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to send attachments or choose a lead model.")
+            }
+            let compose: @Sendable ([NativeImage]) -> OrchestratorRequest = {
+                .compose(lead, operationID: operation, expectedRevision: revision, text: text, images: $0, model: model, thinking: thinking, serviceTier: tier)
+            }
+            outbound = compose(try await Self.preparingImages(images) { .orchestrators(id: Int.max, request: compose($0)) })
+        } else {
+            outbound = request
+        }
+        guard !Self.overFrame(.orchestrators(id: Int.max, request: outbound)) else {
             throw RemoteHostClientError.rejected(code: "too_large", message: "The request is too large for the remote connection. Nothing was sent.")
         }
-        let reply = try await self.request { .orchestrators(id: $0, request: request) }
+        let reply = try await self.request { .orchestrators(id: $0, request: outbound) }
         switch reply {
         case .orchestrators(_, let result): return result
         case .error(_, let code, let message): throw RemoteHostClientError.rejected(code: code, message: message)

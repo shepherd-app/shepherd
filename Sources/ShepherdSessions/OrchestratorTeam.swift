@@ -36,9 +36,19 @@ struct OrchestratorDelivery: Codable, Sendable {
     var session: String
     let folder: String
     var model: String?
+    /// The lead's reasoning level, pinned with `model` when the turn was queued. Absent on older stores.
+    var thinking: String?
+    var serviceTier: ServiceTier?
     var delivered = false
     var reviewEvent = false
     var cancelled = false
+}
+
+/// The lead's model, reasoning level and speed. Engineers never read it.
+struct LeadChoice: Equatable, Sendable {
+    var model: String?
+    var thinking: String?
+    var serviceTier: ServiceTier?
 }
 
 struct OrchestratorTeam: Codable {
@@ -48,6 +58,9 @@ struct OrchestratorTeam: Codable {
     var assignments: [OrchestratorAssignment] = []
     var turns: [OrchestratorDelivery] = []
     var receipts: [UUID: OrchestratorReceipt] = [:]
+    /// Entries retain a readable note for older clients. Its presence alone is not
+    /// proof of an attachment: someone may have typed those exact words.
+    private(set) var imageCounts: [UUID: Int]?
     var learning = OrchestratorLearning()
     var observedModels: [AttemptID: String] = [:]
     var leadSession = UUID().uuidString.lowercased()
@@ -93,11 +106,10 @@ struct OrchestratorTeam: Codable {
     mutating func accept(_ request: OrchestratorRequest, folder: String) throws -> [OrchestratorEntry] {
         switch request {
         case .message(_, _, _, let raw):
-            let text = try Self.text(raw)
-            guard !summary.stopped else { throw OrchestrationError("This team is stopped. Say resume to restart it.") }
-            held = false
-            turns.append(.init(assignment: nil, attempt: nil, prompt: text, session: leadSession, folder: folder))
-            return [.init(kind: .person, text: text)]
+            return try acceptMessage(raw, imageCount: 0, choice: nil, folder: folder)
+        case .compose:
+            // The owner validates the lead's choice against the catalog and calls `acceptMessage` itself.
+            throw OrchestrationError("Expected a direction, not a composed message.")
         case .stop(_, _, _, let initiative):
             let target = try setStop(true, initiative: initiative)
             let affected = Set(assignments.filter { initiative == nil || $0.initiativeID == initiative }.map(\.id))
@@ -128,6 +140,26 @@ struct OrchestratorTeam: Codable {
             return [.init(kind: .person, text: "Resume \(target)"), .init(kind: .progress, text: "Ready for new instructions. Earlier work was not replayed.")]
         case .read, .history, .list: throw OrchestrationError("Expected a direction, not a read.")
         }
+    }
+
+    /// A person's message to the lead. The turn is pinned to the lead's choice as of now, so a later change
+    /// never moves a queued message. `choice` is the already validated whole choice that replaces the summary's
+    /// (a nil member is the host default); nil keeps the summary's. The transcript keeps the words and a plain note of how many images came with them.
+    mutating func acceptMessage(_ raw: String, imageCount: Int, choice: LeadChoice?, folder: String) throws -> [OrchestratorEntry] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = trimmed.isEmpty && imageCount > 0 ? "" : try Self.text(raw)
+        guard !summary.stopped else { throw OrchestrationError("This team is stopped. Say resume to restart it.") }
+        held = false
+        if let choice { (summary.model, summary.thinking, summary.serviceTier) = (choice.model, choice.thinking, choice.serviceTier) }
+        turns.append(.init(assignment: nil, attempt: nil, prompt: text, session: leadSession, folder: folder,
+                           model: summary.model, thinking: summary.thinking, serviceTier: summary.serviceTier))
+        let shown = imageCount > 0 ? (text.isEmpty ? "" : text + "\n\n") + OrchestratorImages.note(imageCount) : text
+        let entry = OrchestratorEntry(kind: .person, text: shown)
+        if imageCount > 0 {
+            if imageCounts == nil { imageCounts = [:] }
+            imageCounts?[entry.id] = imageCount
+        }
+        return [entry]
     }
 
     private mutating func setStop(_ stopped: Bool, initiative: InitiativeID?) throws -> String {

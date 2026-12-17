@@ -19,10 +19,23 @@ extension SessionServer {
             completion(.failure(OrchestrationError("Orchestrators are unavailable on this host."))); return
         }
         switch request {
-        case .message, .resume:
+        case .message, .compose, .resume:
             guard !drainingForUpdate else { completion(.failure(OrchestrationError("The host is updating."))); return }
             runtime.refreshCatalog()
         default: break
+        }
+        if case .compose = request {
+            // A model, level, speed or picture is checked against the catalog: wait for the first one rather than refuse.
+            runtime.whenCatalogReady { [weak self, weak runtime] in
+                // The experiment may have been disabled while the first catalog loaded.
+                guard let self, let runtime, self.orchestratorRuntime === runtime, !runtime.closed,
+                      runtime.enabled == true, !runtime.changingExperiment, !self.drainingForUpdate else {
+                    completion(.failure(OrchestrationError("Orchestrators are unavailable on this host.")))
+                    return
+                }
+                runtime.perform({ try $0.request(request) }, completion: completion)
+            }
+            return
         }
         runtime.perform({ try $0.request(request) }, completion: completion)
     }
@@ -47,10 +60,12 @@ final class OrchestratorRuntime: @unchecked Sendable {
     private(set) var agents = Set<AgentID>()
     private var pending = 0
     private var refreshing = false
-    private var closed = false
+    private var catalogReady = false
+    private var catalogWaiters: [() -> Void] = []
+    private(set) var closed = false
     private var preparing = Set<AgentID>()
     private var pressureTask: Task<Void, Never>?
-    var busy: Bool { !agents.isEmpty || pending > 0 }
+    var busy: Bool { !agents.isEmpty || pending > 0 || !catalogWaiters.isEmpty }
 
     private lazy var owner = OrchestratorOwner(directory: directory) { [weak self] effect in
         self?.queue.async { [weak self] in self?.apply(effect) }
@@ -88,6 +103,20 @@ final class OrchestratorRuntime: @unchecked Sendable {
         }
     }
 
+    /// Runs `proceed` on the server queue once the owner has been given a model catalog. Server queue.
+    func whenCatalogReady(_ proceed: @escaping () -> Void) {
+        if catalogReady || closed { proceed(); return }
+        catalogWaiters.append(proceed)
+        refreshCatalog()
+    }
+
+    private func catalogLoaded() {
+        catalogReady = true
+        let waiting = catalogWaiters
+        catalogWaiters = []
+        for proceed in waiting { proceed() }
+    }
+
     func refreshCatalog() {
         guard let server, !refreshing else { return }
         refreshing = true
@@ -100,6 +129,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
                 owner.queue.async {
                     owner.setModels(listing)
                     owner.inspectInterruptedWriters()
+                    self.queue.async { self.catalogLoaded() }
                 }
             }
         }
@@ -151,7 +181,8 @@ final class OrchestratorRuntime: @unchecked Sendable {
                         let directory = try launch.openDirectory()
                         defer { if let directory { close(directory) } }
                         let cwd = turn.folder
-                        try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model,
+                        try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model, thinking: turn.thinking,
+                                              serviceTier: turn.serviceTier, reassert: launch.reassert, images: launch.images,
                                               lead: launch.space == nil, prompt: launch.prompt, processMarker: launch.marker,
                                               exitReceipt: launch.exitReceipt, directoryFD: directory) { [weak self] result in
                             self?.finished(turn.agent, result)
@@ -169,6 +200,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
 
     func shutdown(reapDeadline: DispatchTime) {
         closed = true
+        catalogLoaded()   // wake pending sends so they can report the shutdown
         pressureTask?.cancel()
         preparing.removeAll()
         runner.shutdown(reapDeadline: reapDeadline)

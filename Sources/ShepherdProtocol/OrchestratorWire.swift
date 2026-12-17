@@ -7,6 +7,9 @@ public enum OrchestratorRequest: Codable, Hashable, Sendable {
     case read(OrchestratorID)
     case history(OrchestratorID, assignmentID: AssignmentID?, before: UUID?)
     case message(OrchestratorID, operationID: UUID, expectedRevision: Int, text: String)
+    /// Explicit lead settings and images travel atomically with the message. Never downgrade to text on older hosts.
+    case compose(OrchestratorID, operationID: UUID, expectedRevision: Int, text: String, images: [NativeImage], model: String?, thinking: String?,
+                 serviceTier: ServiceTier? = nil)
     case stop(OrchestratorID, operationID: UUID, expectedRevision: Int, initiativeID: InitiativeID?)
     case resume(OrchestratorID, operationID: UUID, expectedRevision: Int, initiativeID: InitiativeID?)
 }

@@ -244,6 +244,18 @@ struct Composer: View, Equatable {
         guard let model = modelID.flatMap({ catalog?.model($0) }) else { return NativeThinkingLevel.fallback }
         return model.levels.isEmpty ? [] : NativeThinkingLevel.levels(model.levels)
     }
+    /// Speed: the thread's own, unless the owner of this conversation keeps one (`ProjectConversationModel.speed`: an Orchestrator's lead).
+    private var shownSpeed: ServiceTier { projectSend?.model?.speed?.current ?? store.serviceTier }
+    private var speedTiers: [ServiceTier] { projectSend?.model?.speed?.offered ?? store.serviceTiers }
+    private var speedOffered: Bool {
+        if let speed = projectSend?.model?.speed { return speed.offered.count > 1 }
+        return store.offersServiceTier
+    }
+    private var speedSettable: Bool { projectSend?.model?.speed != nil || store.supports("setServiceTier") }
+    private func pickSpeed(_ tier: ServiceTier) {
+        guard let speed = projectSend?.model?.speed else { Task { await store.setServiceTier(tier) }; return }
+        if !speed.choose(tier) { referenceError = projectSend?.refusal() ?? "The speed could not be saved. Try again." }
+    }
     private var thinkingSettable: Bool { projectSend?.model?.chooseThinking != nil || store.supports("setThinking") }
     /// A Project's composer asks the Project's owner (it exists before the first coordinator); every other thread asks its own.
     private var canAttach: Bool { projectSend?.carriesImages ?? store.supportedActions.contains("sendImages") }
@@ -690,7 +702,7 @@ struct Composer: View, Equatable {
 
     /// The tiers the model offers, with the board's words.
     private var speedOptions: [SHSpeedOption] {
-        store.serviceTiers.map { SHSpeedOption(id: $0.rawValue, title: $0.title, detail: $0.summary, boosted: $0 != .standard) }
+        speedTiers.map { SHSpeedOption(id: $0.rawValue, title: $0.title, detail: $0.summary, boosted: $0 != .standard) }
     }
 
     // MARK: Menus
@@ -748,9 +760,9 @@ struct Composer: View, Equatable {
             if menu == .settings {
                 SHModelSettings(models: settingsModels, searchModels: catalog?.settingsSearchModels ?? [],
                                 thinking: thinkingAvailable ? thinkingOptions : [],
-                                currentThinking: shownThinking, speeds: store.offersServiceTier ? speedOptions : [],
-                                currentSpeed: store.serviceTier.rawValue, modelEnabled: modelSettable,
-                                thinkingEnabled: thinkingSettable, speedEnabled: store.supports("setServiceTier"), maxHeight: room,
+                                currentThinking: shownThinking, speeds: speedOffered ? speedOptions : [],
+                                currentSpeed: shownSpeed.rawValue, modelEnabled: modelSettable,
+                                thinkingEnabled: thinkingSettable, speedEnabled: speedSettable, maxHeight: room,
                                 chooseModel: { model in
                                     menu = nil
                                     composing = true
@@ -758,7 +770,7 @@ struct Composer: View, Equatable {
                                     pickModel(model.id)
                                 }, chooseThinking: { level in pickThinking(level) },
                                 chooseSpeed: { id in
-                                    if let tier = ServiceTier(rawValue: id) { Task { await store.setServiceTier(tier) } }
+                                    if let tier = ServiceTier(rawValue: id) { pickSpeed(tier) }
                                 }, allModels: { openModels() }, close: { menu = nil; composing = true })
                     .modifier(OverModelChip())
             }
@@ -1017,19 +1029,19 @@ struct Composer: View, Equatable {
     private var controlsModel: ComposerControlsModel {
         let working = running
         let draftEmpty = !store.hasDraft && input.attachments.isEmpty && input.capture == nil
-        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working, hasInput: !draftEmpty)
+        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working || projectSend?.stopTeam != nil, hasInput: !draftEmpty)
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
             model: modelName, modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
             modelChangeable: store.supportedActions.contains("setModel") || projectSend?.model != nil,
             modelEnabled: modelSettable, modelsOpen: menu == .models || menu == .settings,
             thinking: shownThinking, thinkingShown: thinkingAvailable, thinkingEnabled: thinkingSettable,
-            speed: store.serviceTier, speedShown: store.offersServiceTier, speedEnabled: store.supports("setServiceTier"),
+            speed: shownSpeed, speedShown: speedOffered, speedEnabled: speedSettable,
             startingShown: AppLayout.startingSaid(awaiting: active && store.awaitingPi, stalled: store.stalled,
                                                   hostReportsStalls: store.hostReportsStalls(), waitedPastDelay: startingShown),
             busy: store.busy, stops: stops, sendMenu: working && !draftEmpty && !store.busy,
             sendRinged: menu == .send, contextOpen: menu == .context,
-            actionEnabled: stops ? active && store.supports("abort") : canSend,
+            actionEnabled: stops ? active && (projectSend?.stopTeam != nil || store.supports("abort")) : canSend,
             actionHelp: stops ? stopHelp : sendHelp(working: working),
             hooks: hookPresenter?.indicator(cwd: hookDirectory),
             dictation: dictates ? (dictationLive != nil) : nil)
@@ -1055,7 +1067,8 @@ struct Composer: View, Equatable {
     }
 
     private var stopHelp: String {
-        store.hasLiveSubagents ? "Stop the agent and its subagents" : "Stop the agent's turn"
+        if projectSend?.stopTeam != nil { return "Stop the Orchestrator and its engineers" }
+        return store.hasLiveSubagents ? "Stop the agent and its subagents" : "Stop the agent's turn"
     }
 
     private func sendHelp(working: Bool) -> String {
@@ -1069,6 +1082,7 @@ struct Composer: View, Equatable {
     }
 
     private func stop() {
+        if let stopTeam = projectSend?.stopTeam { stopTeam(); return }
         guard store.subagents.count(where: { !$0.isTerminal }) > 1 else { Task { await store.abortAll() }; return }
         switch AppSettings.shared.skipped(.stopAll) {
         case StopAllDialog.stopAgentLabel?: Task { await store.abort() }
@@ -1112,7 +1126,7 @@ struct Composer: View, Equatable {
     }
 
     private func toggleSpeed() {
-        guard store.offersServiceTier, store.supports("setServiceTier") else { NSSound.beep(); return }
+        guard speedOffered, speedSettable else { NSSound.beep(); return }
         openSettings()
     }
 
@@ -1126,7 +1140,7 @@ struct Composer: View, Equatable {
     /// Current model first, then one recent model. Never offer a stale unavailable model.
     private var settingsModels: [SHModelOption] {
         ModelCatalog.settingsModels(catalog: catalog, current: modelID, recent: RecentModels.load(modelDefaults).map(\.id),
-                                    currentOffersFast: store.offersServiceTier)
+                                    currentOffersFast: speedOffered)
     }
 
     /// A chip's menu takes over from the slash menu, which stays closed for the draft as typed

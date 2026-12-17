@@ -17,6 +17,12 @@ public struct OrchestratorSummary: Identifiable, Hashable, Codable, Sendable {
     public var revision: Int
     public var working: Int
     public var stopped: Bool
+    /// Explicit lead choices, independent of engineer assignments. Absent on older teams.
+    public var model: String?
+    public var thinking: String?
+    public var serviceTier: ServiceTier?
+    /// A turn is queued or in progress, even before the first engineer starts.
+    public var leadBusy: Bool?
     public var updatedAt: Date
 
     public init(id: OrchestratorID = .init(), name: String, revision: Int = 0, working: Int = 0,
@@ -87,6 +93,17 @@ public struct OrchestratorEntry: Identifiable, Hashable, Codable, Sendable {
     public let assignmentID: AssignmentID?
     public let attemptID: AttemptID?
     public let date: Date
+    /// A transcript records attachment count, never the image bytes.
+    public var imageCount: Int?
+
+    /// Older viewers receive the attachment note in plain text. Rich viewers draw it once as a label.
+    public var messageText: String {
+        guard kind == .person, let imageCount else { return text }
+        let note = imageCount == 1 ? "1 image attached" : "\(imageCount) images attached"
+        if text == note { return "" }
+        let suffix = "\n\n" + note
+        return text.hasSuffix(suffix) ? String(text.dropLast(suffix.count)) : text
+    }
 
     public init(id: UUID = UUID(), kind: Kind, text: String, assignmentID: AssignmentID? = nil,
                 attemptID: AttemptID? = nil, date: Date = Date()) {

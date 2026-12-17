@@ -38,7 +38,7 @@ struct OrchestratorLeadScreen: View {
             && navigator.padOrchestratorHost == host && navigator.padPath.isEmpty
         return Group {
             if let session {
-                OrchestratorLeadContent(client: session.client, connected: store.owner(host)?.connected == true, showsWork: $showsWork)
+                OrchestratorLeadContent(host: host, client: session.client, connected: store.owner(host)?.connected == true, showsWork: $showsWork)
             } else {
                 SHEmptyState(Text("This Orchestrator is gone"), message: "Its host was forgotten, or it no longer serves Orchestrators.") {}
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -75,6 +75,7 @@ struct OrchestratorLeadScreen: View {
 }
 
 private struct OrchestratorLeadContent: View {
+    let host: UUID
     let client: OrchestratorClient
     let connected: Bool
     @Binding var showsWork: Bool
@@ -87,7 +88,7 @@ private struct OrchestratorLeadContent: View {
             let working = client.leads.first { $0.id == client.selected }?.working ?? 0
             // One stack either way, the conversation first: it keeps its identity (scroll position, focus) as the inspector comes and goes.
             HStack(spacing: 0) {
-                OrchestratorConversation(client: client, connected: connected)
+                OrchestratorConversation(host: host, client: client, connected: connected)
                     .paneWidth(wide ? fold?.lowerBound : nil)
                     .padding(.trailing, wide ? (fold.map { $0.upperBound - $0.lowerBound } ?? 0) : 0)
                 if wide {
@@ -124,6 +125,7 @@ private struct OrchestratorLeadContent: View {
 
 /// The lead's conversation, newest at the bottom above the composer.
 private struct OrchestratorConversation: View {
+    let host: UUID
     let client: OrchestratorClient
     let connected: Bool
     @Environment(\.horizontalSizeClass) private var sizeClass
@@ -164,53 +166,24 @@ private struct OrchestratorConversation: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(spacing: SH.Space.s) {
-                if let error = client.error {
-                    SHBanner(.failed, title: "Couldn't reach the lead", message: error, stacked: true) {
-                        Button("Retry") { Task { await client.refresh() } }.buttonStyle(.sh(.secondary))
+            VStack(spacing: 0) {
+                VStack(spacing: SH.Space.s) {
+                    if let error = client.error {
+                        SHBanner(.failed, title: "Couldn't reach the lead", message: error, stacked: true) {
+                            Button("Retry") { Task { await client.refresh() } }.buttonStyle(.sh(.secondary))
+                        }
+                    } else if !connected {
+                        Text("Offline · showing the last known conversation")
+                            .font(.sh(.caption))
+                            .foregroundStyle(Color.sh.textTertiary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                } else if !connected {
-                    Text("Offline · showing the last known conversation")
-                        .font(.sh(.caption))
-                        .foregroundStyle(Color.sh.textTertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                OrchestratorComposer(client: client, connected: connected)
+                .padding(.horizontal, gutter)
+                // The thread's own composer, which brings its own gutter and bottom inset.
+                OrchestratorComposerHost(host: host, client: client)
             }
-            .padding(.horizontal, gutter)
-            .padding(.bottom, SH.Space.s)
             .background(Color.sh.bgWindow)
-        }
-    }
-}
-
-/// One text field. Direction goes through the lead: "stop" and "resume" are words to it, and there is no way to message an engineer.
-private struct OrchestratorComposer: View {
-    @Bindable var client: OrchestratorClient
-    let connected: Bool
-
-    var body: some View {
-        let empty = client.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        HStack(alignment: .bottom, spacing: SH.Space.s) {
-            TextField("Message the Orchestrator", text: $client.draft, axis: .vertical)
-                .font(.sh(.body))
-                .foregroundStyle(Color.sh.textPrimary)
-                .lineLimit(1...6)
-                .padding(.horizontal, SH.Space.l)
-                .padding(.vertical, SH.Space.m)
-                .frame(minHeight: SH.Height.touch)
-                .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xxl))
-                .accessibilityLabel("Message")
-            Button { Task { await client.send() } } label: {
-                Image(systemName: "arrow.up").font(.sh(.body, weight: .semibold))
-            }
-            .buttonStyle(.glassProminent)
-            .buttonBorderShape(.circle)
-            .tint(Color.sh.primary)
-            .controlSize(.large)
-            .disabled(empty || !connected)
-            .keyboardShortcut(.return, modifiers: .command)
-            .accessibilityLabel("Send")
         }
     }
 }
@@ -225,10 +198,19 @@ struct OrchestratorLineView: View {
     var body: some View {
         switch line.kind {
         case .person:
-            Text(line.text)
-                .font(.sh(.body))
-                .foregroundStyle(Color.sh.textPrimary)
-                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: SH.Space.xs) {
+                if !line.text.isEmpty {
+                    Text(line.text)
+                        .font(.sh(.body))
+                        .foregroundStyle(Color.sh.textPrimary)
+                        .textSelection(.enabled)
+                }
+                if let images = OrchestratorComposerPolicy.imageLabel(line.images) {
+                    Label(images, systemImage: "photo")
+                        .font(.sh(.caption))
+                        .foregroundStyle(Color.sh.textTertiary)
+                }
+            }
                 .padding(.horizontal, SH.Space.l)
                 .padding(.vertical, SH.Space.m)
                 .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))

@@ -6,8 +6,10 @@ import ShepherdRemote
 /// `ProjectComposerSend` does for its `Composer`. The field, "/" commands, "$" skills, attachments, dictation and questions are the
 /// thread's; only where the store lives, the placeholder and, for the conversation, its send and model differ.
 struct ProjectComposerTarget {
-    /// The Project's thread on this device: its store and composer state live in `MobileProjects`, not `ThreadStores`.
-    let thread: MobileProjectThread
+    /// The thread's store and composer state on this device, kept by the owner of the conversation (`MobileProjects`,
+    /// `MobileOrchestrators`), not `ThreadStores`.
+    let store: NativeThreadStore
+    let composer: ComposerState
     var placeholder: String
     /// The owner takes a message from this device now (connected, with the Project runtime; the conversation of an archived Project
     /// takes none until Unarchive).
@@ -31,6 +33,34 @@ struct ProjectComposerTarget {
         var model: String?
         /// Saves a pick as the Project's conversation model; true once the owner accepted it.
         var chooseModel: (String) async -> Bool
+        /// The model chip is drawn (a host that cannot change the conversation's model draws none).
+        var offersModel = true
+        /// The model picker's thinking level and speed, set for the next message; nil where the thread's own store holds them
+        /// (a Project's coordinator) or where there are none.
+        var models: Models?
+        /// Stop for the corner Send leaves while the conversation works with nothing to send; nil where the thread's store aborts.
+        var stop: Stop?
+        /// A message that is sent even while another is still on its way (a typed "stop"); never one with images.
+        var bypassesSending: (String) -> Bool = { _ in false }
+    }
+
+    /// What the conversation's model picker offers beyond the model: read as the picker draws, applied from the next message.
+    struct Models {
+        var catalog: ModelListing?
+        var thinking: String?
+        /// The levels the current model takes, empty when it takes none but Off.
+        var levels: [NativeThinkingLevel]
+        var chooseThinking: (String) -> Bool
+        var serviceTier: ServiceTier
+        var tiers: [ServiceTier]
+        var chooseServiceTier: (ServiceTier) -> Bool
+        /// Reads the catalog again; its answer is what the picker draws.
+        var load: () async -> ModelListing?
+    }
+
+    struct Stop {
+        var running: Bool
+        var perform: () async -> Void
     }
 }
 
@@ -42,14 +72,14 @@ extension MobileProjects {
         if let task {
             let worker = model.project(ref)?.tasks.first { $0.id == task && $0.destination == .local }
             let helpers: AgentRef? = if case .host(let owner) = ref.home, let worker { AgentRef(host: owner, agent: worker.workerAgentID) } else { nil }
-            return ProjectComposerTarget(thread: thread, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure,
+            return ProjectComposerTarget(store: thread.store, composer: thread.composer, placeholder: "Steer this thread…", enabled: canRun(ref), failure: failure,
                                          helpersThread: helpers)
         }
         let project = model.project(ref)
         let archived = project?.archived == true
         let paused = project.map { $0.paused && $0.pausedByPerson } == true
         return ProjectComposerTarget(
-            thread: thread,
+            store: thread.store, composer: thread.composer,
             placeholder: archived ? "Unarchive to send a message…" : paused ? "Paused. Your message waits until you resume…"
                 : "Message the project owner…",
             enabled: canRun(ref) && !archived,
