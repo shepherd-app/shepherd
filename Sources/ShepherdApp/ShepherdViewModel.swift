@@ -567,6 +567,9 @@ final class ShepherdViewModel {
     var settingsScrollTarget: String?
     @ObservationIgnored var madeProjects: ProjectsModel?
     @ObservationIgnored var madeLogicalProjects: LogicalProjectsModel?
+    /// The Orchestrators the local host serves (`orchestrators`), and whether it ever offered them this launch.
+    @ObservationIgnored var madeOrchestrators: OrchestratorsModel?
+    @ObservationIgnored var orchestratorsOffered = false
     /// The Project whose page or settings the main column shows (ProjectLead boards). Ephemeral.
     var selectedLogicalProject: LogicalProjectRef?
     var logicalProjectSettingsTab: LogicalProjectSettingsTab = .general

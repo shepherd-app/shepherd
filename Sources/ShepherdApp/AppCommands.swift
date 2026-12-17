@@ -215,6 +215,9 @@ struct FileCreationMenuItems: View {
             if vm?.projectsEnabled == true {
                 Button(ShortcutAction.newProject.title) { later { vm?.showNewProject() } }
                     .keyboardShortcut(keys.shortcut(.newProject))
+            } else if vm?.orchestratorsAvailable == true {
+                Button("New Orchestrator") { later { vm?.newOrchestrator() } }
+                    .keyboardShortcut(keys.shortcut(.newProject))
             }
             if vm?.designToolEnabled == true {
                 Divider()

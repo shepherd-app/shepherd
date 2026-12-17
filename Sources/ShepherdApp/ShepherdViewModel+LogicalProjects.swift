@@ -361,6 +361,7 @@ extension ShepherdViewModel {
 
     /// New project: the sheet opens for the owner that will hold it (This Mac).
     func showNewProject() {
+        if orchestratorsAvailable { return newOrchestrator() }
         guard projectsEnabled else { return }
         newLogicalProject = NewLogicalProjectDraft()
     }
