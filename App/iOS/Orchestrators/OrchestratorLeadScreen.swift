@@ -15,6 +15,7 @@ struct OrchestratorLeadScreen: View {
     @Environment(MobileOrchestrators.self) private var store
     @Environment(MobileNavigator.self) private var navigator
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showsWork = false
 
     private struct Refresh: Equatable {
@@ -27,8 +28,15 @@ struct OrchestratorLeadScreen: View {
     }
 
     var body: some View {
+        VerticalBars { bars in content(inlineTitle: bars && sizeClass == .regular) }
+    }
+
+    private func content(inlineTitle: Bool) -> some View {
         let session = store.session(host)
-        Group {
+        let title = OrchestratorPresentation.name(session.flatMap(Self.selectedLead))
+        let sidebarHidden = navigator.layout == .pad && navigator.padColumns == .detailOnly
+            && navigator.padOrchestratorHost == host && navigator.padPath.isEmpty
+        return Group {
             if let session {
                 OrchestratorLeadContent(client: session.client, connected: store.owner(host)?.connected == true, showsWork: $showsWork)
             } else {
@@ -37,12 +45,24 @@ struct OrchestratorLeadScreen: View {
             }
         }
         .background(Color.sh.bgWindow)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if inlineTitle {
+                HStack(spacing: SH.Space.m) {
+                    if sidebarHidden { PadSidebarButton() }
+                    Text(title).font(.sh(.ui, weight: .semibold)).lineLimit(1)
+                }
+                .padding(.horizontal, MobileLayout.padThreadGutter)
+                .frame(maxWidth: .infinity, minHeight: SHPadPaneMetrics.duoHeadHeight, alignment: .leading)
+                .background(Color.sh.bgWindow)
+                .accessibilityAddTraits(.isHeader)
+            }
+        }
         .toolbar(.hidden, for: .tabBar)
-        .navigationTitle(OrchestratorPresentation.name(session.flatMap(Self.selectedLead)))
+        .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar(removing: inlineTitle ? .title : nil)
         .toolbar {
-            // The sidebar card away, and this the detail's root: the screen offers it back, as a thread's bar does.
-            if navigator.layout == .pad, navigator.padColumns == .detailOnly, navigator.padOrchestratorHost == host, navigator.padPath.isEmpty {
+            if !inlineTitle && sidebarHidden {
                 ToolbarItem(placement: .topBarLeading) { PadSidebarButton(inBar: true) }
             }
         }
