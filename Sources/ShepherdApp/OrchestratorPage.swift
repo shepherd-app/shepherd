@@ -409,7 +409,8 @@ private struct OrchestratorAssignmentDetail: View {
 
     private var engineer: String? {
         guard let assignment else { return nil }
-        return (client.inspection?.engineers ?? client.thread?.engineers ?? []).first { $0.id == assignment.engineerID }?.name
+        return client.inspection?.engineers.first { $0.id == assignment.engineerID }?.name
+            ?? client.thread?.engineers.first { $0.id == assignment.engineerID }?.name
     }
 
     var body: some View {
@@ -455,7 +456,7 @@ private struct OrchestratorAssignmentDetail: View {
                     }
                     ForEach(entries) { entry in
                         VStack(alignment: .leading, spacing: SH.Space.xs) {
-                            Text(entry.kind.rawValue).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textTertiary)
+                            Text(entry.kind.rawValue.capitalized).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textTertiary)
                             Text(entry.text).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
                                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
