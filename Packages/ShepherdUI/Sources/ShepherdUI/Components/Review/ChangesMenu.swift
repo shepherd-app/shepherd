@@ -224,6 +224,7 @@ public struct SHChangesMenuRow: View {
         .padding(.horizontal, SH.Space.m)
         .padding(.vertical, subtitle == nil ? 0 : M.twoLinePadding)
         .frame(minHeight: M.rowHeight)
+        .fixedSize(horizontal: false, vertical: true)
         .background(fill(sh), in: RoundedRectangle(cornerRadius: SH.Radius.s))
         .contentShape(RoundedRectangle(cornerRadius: SH.Radius.s))
         .onHover { hovering = $0 && enabled }

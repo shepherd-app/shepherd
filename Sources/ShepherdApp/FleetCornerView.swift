@@ -95,7 +95,7 @@ struct FleetCornerView: View, Equatable {
 
     /// The boards' `.foot`: the Mac glyph, how many are awake, Show Fleet and the gear, on one 44pt line.
     private var minimizedLine: some View {
-        HStack(spacing: SH.Space.m) {
+        HStack(spacing: SH.Space.xs) {
             Button { open(nil) } label: {
                 HStack(spacing: SH.Space.m) {
                     Image(systemName: "desktopcomputer")
@@ -103,7 +103,8 @@ struct FleetCornerView: View, Equatable {
                         .foregroundStyle(Color.sh.textSecondary)
                         .frame(width: SHSidebarMetrics.footerGlyph)
                         .accessibilityHidden(true)
-                    Text(corner.summary).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary).lineLimit(1)
+                    Text(corner.summary).font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                        .lineLimit(1).allowsTightening(true)
                     Spacer(minLength: 0)
                 }
                 .contentShape(Rectangle())

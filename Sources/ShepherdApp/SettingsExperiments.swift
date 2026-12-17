@@ -633,18 +633,17 @@ private struct WaitingSuggestions: View {
     var body: some View {
         let waiting = model.snapshot.waiting
         VStack(alignment: .leading, spacing: SH.Space.m) {
-            SHSectionHeader(SuggestionsPresentation.waitingTitle(waiting.count), style: .settings) {
-                if waiting.count > 1 {
-                    Button("Add all") { Task { await model.addAll() } }
-                        .buttonStyle(.shLink(font: .shSans(AppLayout.suggestionOriginSize)))
-                        .disabled(model.busy)
-                }
+            if waiting.count > 1 {
+                Button("Add all") { Task { await model.addAll() } }
+                    .buttonStyle(.shLink(font: .shSans(AppLayout.suggestionOriginSize)))
+                    .disabled(model.busy)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.horizontal, SH.Space.xxs)
             }
-            .padding(.horizontal, SH.Space.xxs)
             if waiting.isEmpty {
                 Text("Nothing is waiting. When an agent learns something the hard way, its line shows up here.")
                     .shText(size: SHTextStyle.caption.size, lineHeight: AppLayout.settingsFootnoteLineHeight)
-                    .foregroundStyle(Color.sh.textTertiary)
+                    .foregroundStyle(Color.sh.textSecondary)
                     .padding(.horizontal, SH.Space.xxs)
             }
             ForEach(waiting) { suggestion in

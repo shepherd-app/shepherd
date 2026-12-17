@@ -103,9 +103,14 @@ final class ThreadFlows: FlowCase {
             guard has(menu) else { continue }
             step("menu-\(menu.name)-open", settle: 1.5, watching: watched) { tap(menu) }
             step("menu-\(menu.name)-close", settle: 1.5, watching: watched) {
-                // A tap outside the menu closes it, on the thread's top edge where nothing is tappable.
-                app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.02)).tap()
+                if menu.name == model.name {
+                    tap(.label("cancel", "Cancel"))
+                } else {
+                    // Tap the transcript, not the status bar, which leaves the menu open.
+                    app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.3)).tap()
+                }
             }
+            XCTAssertTrue(has(menu), "The composer must be reachable after closing \(menu.name)")
         }
     }
 }

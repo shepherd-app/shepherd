@@ -154,7 +154,7 @@ public struct SHSidebarSectionHeader: View {
                 Button(action: markAllSeen) {
                     Text("Mark all seen")
                         .font(.sh(.caption))
-                        .foregroundStyle(.sh.textTertiary)
+                        .foregroundStyle(.sh.textSecondary)
                         .fixedSize()
                         .frame(minHeight: SH.Height.controlS)
                         .contentShape(Rectangle())

@@ -237,7 +237,6 @@ enum SHAttachmentChipMetrics {
     static let tile: CGFloat = 36
     static let tileRadius: CGFloat = 7
     static let removeGlyph: CGFloat = 11
-    static let removeWidth: CGFloat = 40
     /// A long name gives way before the size does.
     static let nameMax: CGFloat = 150
 }
@@ -313,7 +312,7 @@ public struct SHAttachmentChip: View {
             if let remove {
                 Button(action: remove) {
                     Image(systemName: "xmark").font(.system(size: SHAttachmentChipMetrics.removeGlyph, weight: .semibold)).foregroundStyle(sh.textTertiary)
-                        .frame(width: SHAttachmentChipMetrics.removeWidth, height: SHAttachmentChipMetrics.height)
+                        .frame(width: SH.Height.touch, height: SH.Height.touch)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

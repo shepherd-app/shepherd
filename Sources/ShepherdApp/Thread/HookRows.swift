@@ -297,14 +297,14 @@ struct HookAskPanel: View {
                     .padding(.horizontal, AppLayout.hookAskInset).padding(.top, AppLayout.hookAskBlockTop)
             }
             if !ask.reason.isEmpty {
-                (Text(ask.reason + " ").foregroundStyle(sh.textSecondary)
-                    + Text(HooksPresentation.tilde(ask.file, home: home)).foregroundStyle(sh.textTertiary))
+                Text(ask.reason + " " + HooksPresentation.tilde(ask.file, home: home))
+                    .foregroundStyle(sh.textSecondary)
                     .font(.sh(.ui)).lineLimit(4)
                     .help(ask.file)
                     .padding(.horizontal, AppLayout.hookAskInset).padding(.top, AppLayout.hookAskBlockTop)
             }
             HStack(spacing: AppLayout.hookAskButtonGap) {
-                Text("The agent waits. Deny sends the hook’s reason to it.").font(.sh(.caption)).foregroundStyle(sh.textTertiary)
+                Text("The agent waits. Deny sends the hook’s reason to it.").font(.sh(.caption)).foregroundStyle(sh.textSecondary)
                     .padding(.leading, SH.Space.m)
                 Spacer(minLength: SH.Space.m)
                 Button(NativeHookAsk.deny) { answer(NativeHookAsk.deny) }.buttonStyle(HookAskButton(allow: false))

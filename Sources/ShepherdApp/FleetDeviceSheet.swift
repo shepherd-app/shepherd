@@ -20,7 +20,7 @@ struct FleetDeviceSheet: View {
                 FleetQRCode(link: FleetProtocol.pairLink(code: join.code, advertisedID: model.snapshot.hostID.map(FleetProtocol.advertisedIDHash) ?? ""))
                     .frame(maxWidth: .infinity)
                 FleetJoinCode(join: join, note: "the device connects as a client and holds no sign-ins")
-                SHSheetParagraph("Both need to be on the same local network as this Mac.", style: .small, centered: true).shSheetTight()
+                SHSheetParagraph("Both need to be on the same local network as this Mac.", centered: true).shSheetTight()
                 if let link = model.pairingLink(for: join, purpose: .device) {
                     FleetShareSection(link: link, title: "If the device can’t find this Mac",
                                       detail: "Send it a pairing link. On an iPhone or iPad it opens Add a Mac with this Mac and its code filled in, on any network the two share.")

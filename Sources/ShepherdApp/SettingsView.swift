@@ -293,7 +293,7 @@ struct SettingsView: View {
                 .task(id: SettingsScrollRequest(target: vm.settingsScrollTarget,
                                                 laidOut: vm.settingsScrollTarget.map(laidOutTargets.contains) ?? false)) {
                     guard let target = vm.settingsScrollTarget, laidOutTargets.contains(target) else { return }
-                    withAnimation(SH.Motion.content.animation(reduceMotion: false)) { proxy.scrollTo(target, anchor: .top) }
+                    withSHAnimation(.scroll) { proxy.scrollTo(target, anchor: .top) }
                     vm.settingsScrollTarget = nil
                 }
                 }

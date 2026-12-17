@@ -860,6 +860,8 @@ private struct SHSidebarAccessoryView: View {
                 let _ = SHRenderProbe.tick("sidebar.clock")
                 word(SHDuration.text(max(0, context.date.timeIntervalSince(since)))).monospacedDigit()
             }
+        case .text(let text, .failed):
+            word(text, color: .sh.failed)
         case .text(let text, let tone):
             #if os(iOS)
             word(text, color: tone == .attention ? .sh.lanternText : .sh.textTertiary)
