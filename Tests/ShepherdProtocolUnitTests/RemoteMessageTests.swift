@@ -744,6 +744,9 @@ struct RemoteRequestTests {
         .logicalProjectRuntime(id: 81, request: .action(projectID: ProjectID(rawValue: "project"), expectedRevision: 1, request: .read)),
         .orchestrators(id: 83, request: .list),
         .orchestrators(id: 84, request: .message(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 3, text: "Ship it")),
+        .orchestrators(id: 85, request: .compose(OrchestratorID(rawValue: "lead"), operationID: S.op, expectedRevision: 4,
+                                               text: "Review", images: [.init(mimeType: "image/png", data: Data([1, 2, 3]))],
+                                               model: "sample/vision", thinking: "high", serviceTier: .fast)),
         .nativeThread(id: 80, agentID: S.agent, request: .snapshot(expectedSessionID: "s", beforeEntryID: "m:3", afterRevision: 9)),
         .nativeThread(id: 136, agentID: S.agent, request: .transcriptSnapshot()),
         .nativeThread(id: 137, agentID: S.agent, request: .transcriptSnapshot(expectedSessionID: "s", beforeEntryID: "50")),
@@ -1698,7 +1701,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
             RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
-            RemoteProtocol.orchestratorsCapability,
+            RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorComposerCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).
@@ -1735,6 +1738,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.fleetMoveViewCapability == "fleet.move.view.v1")
         #expect(RemoteProtocol.logicalProjectsCapability == "logicalProjects.v1")
         #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v1")
+        #expect(RemoteProtocol.orchestratorComposerCapability == "orchestrators.composer.v1")
         #expect(RemoteProtocol.projectSummariesCapability == "logicalProjects.summaries.v1")
         #expect(RemoteProtocol.projectMessageImagesCapability == "logicalProjectRuntime.images.v1")
         #expect(RemoteProtocol.projectConversationThinkingCapability == "logicalProjects.conversationThinking.v1")

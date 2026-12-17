@@ -8,7 +8,7 @@ import ShepherdProtocol
 
 @Suite("Remote image requests")
 struct RemoteImageRequestTests {
-    @Test(arguments: ["create", "thread", "message", "conversation", "worker", "answer"], [1, 4])
+    @Test(arguments: ["create", "thread", "message", "conversation", "worker", "answer", "orchestrator"], [1, 4])
     func screenshotsFitTheCompleteRemoteFrame(route: String, count: Int) async throws {
         let screenshot = try Self.screenshot()
         let images = Array(repeating: NativeImage(mimeType: "image/png", data: screenshot, name: "Screenshot.png"), count: count)
@@ -30,6 +30,9 @@ struct RemoteImageRequestTests {
             switch route {
             case "create": .createAgent(id: Int.max, spaceID: space, cwd: nil, model: nil, thinking: nil, initialPrompt: text, initialImages: images)
             case "thread": .nativeThread(id: Int.max, agentID: agent, request: native(images))
+            case "orchestrator":
+                .orchestrators(id: Int.max, request: .compose(OrchestratorID(rawValue: operation.uuidString), operationID: operation,
+                                                             expectedRevision: .max, text: text, images: images, model: "sample/vision", thinking: "low"))
             default: .logicalProjectRuntime(id: Int.max, request: transport(images))
             }
         }
@@ -37,7 +40,7 @@ struct RemoteImageRequestTests {
         #expect(RemoteHostClient.overFrame(request(images)), "the original screenshots reproduce the remote frame overflow")
         let prepared: [NativeImage]
         switch route {
-        case "create": prepared = try await RemoteHostClient.preparingImages(images, request: request)
+        case "create", "orchestrator": prepared = try await RemoteHostClient.preparingImages(images, request: request)
         case "thread":
             let value = try await RemoteHostClient.preparingImages(native(images)) { .nativeThread(id: Int.max, agentID: agent, request: $0) }
             prepared = value.images

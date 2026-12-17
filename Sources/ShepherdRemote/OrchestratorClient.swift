@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import ShepherdCore
@@ -10,7 +11,7 @@ import ShepherdProtocol
 //
 // - Entries are ordered oldest first. `.read` returns the newest page and `before`, the cursor for
 //   `.history`; an older page goes in front, and a refresh keeps the pages already loaded.
-// - A send carries an operation ID chosen once per (lead, text) and reused until the host accepts it,
+// - A send carries an operation ID chosen once per (lead, text, images, explicit settings) and reused until the host accepts it,
 //   so a retry after a lost reply cannot send twice. A new lead's ID is chosen by `newLead()`, so the
 //   first send (revision 0) and its retries all name the same lead.
 // - Anything that finishes after the selection or inspection changed is dropped.
@@ -30,8 +31,96 @@ public final class OrchestratorClient {
     public private(set) var error: String?
     /// A request is in flight.
     public private(set) var loading = false
-    /// The composer text of the selected lead. Each lead keeps its own while another is selected.
-    public var draft = ""
+    /// The native editor and the lead's send path share one draft. These stores never subscribe
+    /// to a regular agent: the lead's inbox remains the only transport.
+    @ObservationIgnored private var stores: [OrchestratorID: NativeThreadStore] = [:]
+    public func composerStore(for lead: OrchestratorID) -> NativeThreadStore {
+        if let store = stores[lead] { return store }
+        let store = NativeThreadStore()
+        stores[lead] = store
+        return store
+    }
+
+    public var draft: String {
+        get { selected.map { composerStore(for: $0).draft } ?? "" }
+        set { if let selected { composerStore(for: selected).draft = newValue } }
+    }
+
+    private struct Pick: Equatable, Hashable {
+        var model: String
+        var thinking: String?
+        var tier: ServiceTier
+    }
+    // A pick is part of this draft until its message is accepted. Don't create a blank
+    // lead or mutate the running turn just because the picker changed.
+    private var pending: [OrchestratorID: Pick] = [:]
+    public private(set) var catalog: ModelListing?
+    @ObservationIgnored private let host: RemoteHostClient?
+    public var supportsComposer: Bool { host?.supports(.orchestratorComposer) ?? (catalog != nil) }
+
+    public func loadCatalog() async {
+        guard let host, supportsComposer else { return }
+        do { catalog = try await host.listModels() }
+        catch { if !(error is CancellationError) { self.error = Self.words(error) } }
+    }
+
+    private var summary: OrchestratorSummary? {
+        let listed = leads.first { $0.id == selected }
+        guard let read = thread?.leads.first(where: { $0.id == selected }) else { return listed }
+        return read.revision >= (listed?.revision ?? 0) ? read : listed
+    }
+
+    public var composerModel: String? {
+        if let selected, let pick = pending[selected] { return pick.model }
+        return summary?.model ?? catalog?.defaultModel
+    }
+
+    public var canStop: Bool {
+        guard let summary, !summary.stopped else { return false }
+        return summary.leadBusy == true || summary.working > 0
+    }
+
+    public var composerThinking: String? {
+        if let selected, let pick = pending[selected] { return pick.thinking }
+        return summary?.thinking
+    }
+
+    public var offeredServiceTiers: [ServiceTier] {
+        guard supportsComposer else { return [] }
+        return catalog?.offeredServiceTiers(composerModel) ?? []
+    }
+
+    public var composerServiceTier: ServiceTier {
+        if let selected, let pick = pending[selected] { return pick.tier }
+        return summary?.serviceTier ?? .standard
+    }
+
+    public func chooseServiceTier(_ tier: ServiceTier) -> Bool {
+        guard let selected, let model = composerModel, offeredServiceTiers.contains(tier) else { return false }
+        pending[selected] = Pick(model: model, thinking: composerThinking, tier: tier)
+        return true
+    }
+
+    public var acceptsImages: Bool {
+        guard supportsComposer, let catalog, let model = composerModel else { return false }
+        return catalog.imageCapableModels.contains(model)
+    }
+
+    public func chooseModel(_ model: String, thinking: String?) -> Bool {
+        guard let selected, supportsComposer, let catalog, catalog.models.contains(model) else { return false }
+        let levels = catalog.offeredThinkingLevels(model)
+        if let thinking, !levels.contains(where: { $0.rawValue == thinking }) { return false }
+        let previous = composerThinking.flatMap(ThinkingLevel.init(rawValue:))
+        let level = levels.isEmpty ? nil : thinking ?? previous?.clamped(to: levels).rawValue
+        let tier: ServiceTier = catalog.offeredServiceTiers(model).contains(composerServiceTier) ? composerServiceTier : .standard
+        pending[selected] = Pick(model: model, thinking: level, tier: tier)
+        return true
+    }
+
+    public func chooseThinking(_ level: String) -> Bool {
+        guard let model = composerModel else { return false }
+        return chooseModel(model, thinking: level)
+    }
 
     @ObservationIgnored private let transport: Transport
     /// Bumped when the selection or inspection target changes; an older request's answer is dropped.
@@ -39,7 +128,6 @@ public final class OrchestratorClient {
     @ObservationIgnored private var started = 0
     @ObservationIgnored private var applied = 0
     @ObservationIgnored private var requests = 0
-    @ObservationIgnored private var drafts: [OrchestratorID: String] = [:]
     @ObservationIgnored private var operations: [Message: UUID] = [:]
     @ObservationIgnored private var inFlight: Set<Message> = []
     @ObservationIgnored private var sending = false
@@ -49,9 +137,18 @@ public final class OrchestratorClient {
     private struct Message: Hashable {
         let lead: OrchestratorID
         let text: String
+        let pick: Pick?
+        // A refused operation keeps a retry key, not another copy of the image data.
+        struct Attachment: Hashable {
+            let name: String?
+            let mime: String
+            let digest: SHA256.Digest
+        }
+        let attachments: [Attachment]
     }
 
     public init(client: RemoteHostClient) {
+        host = client
         self.transport = { [client] request in
             guard client.supports(.orchestrators) else {
                 throw RemoteHostClientError.rejected(
@@ -62,7 +159,9 @@ public final class OrchestratorClient {
     }
 
     /// For tests and other transports.
-    public init(transport: @escaping Transport) {
+    public init(transport: @escaping Transport, catalog: ModelListing? = nil) {
+        host = nil
+        self.catalog = catalog
         self.transport = transport
     }
 
@@ -75,8 +174,12 @@ public final class OrchestratorClient {
         thread = previous.thread
         inspecting = previous.inspecting
         inspection = previous.inspection
-        draft = previous.draft
-        drafts = previous.drafts
+        // An acknowledgement on the previous transport must not clear the replacement
+        // connection's draft. Retry with the same operation ID instead.
+        for (lead, store) in previous.stores where !store.draft.isEmpty {
+            composerStore(for: lead).draft = store.draft
+        }
+        pending = previous.pending
         operations = previous.operations
     }
 
@@ -102,9 +205,6 @@ public final class OrchestratorClient {
     }
 
     private func switchTo(_ id: OrchestratorID) {
-        if let current = selected {
-            if draft.isEmpty { drafts[current] = nil } else { drafts[current] = draft }
-        }
         epoch += 1
         selected = id
         thread = nil
@@ -113,7 +213,6 @@ public final class OrchestratorClient {
         error = nil
         pagingThread = false
         pagingInspection = false
-        draft = drafts[id] ?? ""
     }
 
     // MARK: Reading
@@ -193,11 +292,34 @@ public final class OrchestratorClient {
     /// for the previous one to be accepted, but a standalone stop is never held behind it.
     public func send() async {
         guard let lead = selected else { return }
-        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        let key = Message(lead: lead, text: text)
+        await send(to: lead, text: draft, images: [])
+    }
+
+    @discardableResult
+    public func send(to lead: OrchestratorID, text raw: String, images: [NativeImage]) async -> Bool {
+        guard selected == lead else { return false }
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty || !images.isEmpty else { return false }
         let stop = Self.isStop(text)
-        guard !inFlight.contains(key), stop || !sending else { return }
+        let control = stop || text.lowercased() == "resume" || text.lowercased().hasPrefix("resume ")
+        if control && !images.isEmpty {
+            error = "Remove the attachments before sending Stop or Resume."
+            return false
+        }
+        let pick = control ? nil : pending[lead]
+        let rich = pick != nil || !images.isEmpty
+        guard !rich || supportsComposer else {
+            error = "Update Shepherd on the host to send attachments or choose a lead model."
+            return false
+        }
+        guard images.isEmpty || acceptsImages else {
+            error = "Choose a model that accepts images or remove the attachments."
+            return false
+        }
+        let key = Message(lead: lead, text: text, pick: pick, attachments: images.map {
+            .init(name: $0.name, mime: $0.mimeType, digest: SHA256.hash(data: $0.data))
+        })
+        guard !inFlight.contains(key), stop || !sending else { return false }
         let operation = operations[key] ?? UUID()
         operations[key] = operation
         let revision = revision(of: lead)
@@ -210,22 +332,35 @@ public final class OrchestratorClient {
             if !stop { sending = false }
         }
         var failure: String?
+        var accepted = false
         do {
-            _ = try await transport(.message(lead, operationID: operation, expectedRevision: revision, text: text))
+            let request: OrchestratorRequest = rich
+                ? .compose(lead, operationID: operation, expectedRevision: revision, text: text,
+                           images: images, model: pick?.model, thinking: pick?.thinking, serviceTier: pick?.tier)
+                : .message(lead, operationID: operation, expectedRevision: revision, text: text)
+            let response = try await transport(request)
+            accepted = true
             operations[key] = nil
-            if selected == lead {
-                if draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { draft = "" }
-            } else if drafts[lead]?.trimmingCharacters(in: .whitespacesAndNewlines) == text {
-                drafts[lead] = nil
+            let store = composerStore(for: lead)
+            if store.draft.trimmingCharacters(in: .whitespacesAndNewlines) == text { store.draft = "" }
+            if let latest = response.leads.first(where: { $0.id == lead }) {
+                if let pick, pending[lead] == pick, latest.model == pick.model,
+                   (latest.serviceTier ?? .standard) == pick.tier { pending[lead] = nil }
+                if let index = leads.firstIndex(where: { $0.id == lead }) {
+                    if latest.revision >= leads[index].revision { leads[index] = latest }
+                } else {
+                    leads.insert(latest, at: 0)
+                }
             }
-            error = nil
+            if selected == lead { error = nil }
         } catch {
             // The draft and the operation ID stay, so a retry is the same message. The host may have
             // committed it before the reply was lost; a refresh shows what it holds.
             if !(error is CancellationError) { failure = Self.words(error) }
         }
         await refresh()
-        if let failure { error = failure }
+        if let failure, selected == lead { error = failure }
+        return accepted
     }
 
     // MARK: Helpers
