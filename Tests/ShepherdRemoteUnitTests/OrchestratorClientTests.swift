@@ -408,4 +408,111 @@ struct OrchestratorClientTests {
         client.select(lead.id)
         #expect(client.draft == "")
     }
+
+    // MARK: Drafts while a send is pending (the Mac's model and the phone's host session both select through the client)
+
+    /// Holds the first message until released; `arrived` waits for it.
+    private func holdFirstMessage() { host.holdWhen = { [host] request in
+        if case .message = request { return host.messages.count == 1 }
+        return false
+    } }
+
+    @Test func acceptedDraftDoesNotReturnWhenSwitchingAwayAndBackWhileSending() async {
+        client.select(lead.id)
+        host.handler = { _ in OrchestratorResult(leads: [lead, other]) }
+        holdFirstMessage()
+        client.draft = "Start the build"
+        let send = Task { @MainActor in await client.send() }
+        await host.arrived(1)
+        client.select(other.id)
+        client.draft = "Keep this draft"
+        host.release(0)
+        await send.value
+        #expect(client.draft == "Keep this draft", "The open lead's words are not touched by another lead's accepted send")
+        client.select(lead.id)
+        #expect(client.draft == "", "The accepted message does not come back")
+        await client.send()
+        #expect(host.messages.count == 1, "There is nothing left to send twice")
+        client.select(other.id)
+        #expect(client.draft == "Keep this draft")
+    }
+
+    @Test func editsMadeWhileAMessageIsPendingSurviveItsAcceptance() async {
+        client.select(lead.id)
+        host.handler = { _ in OrchestratorResult(leads: [lead, other]) }
+        holdFirstMessage()
+        client.draft = "Start the build"
+        let send = Task { @MainActor in await client.send() }
+        await host.arrived(1)
+        client.select(other.id)
+        client.select(lead.id)
+        client.draft = "Start the build, then run the tests"
+        host.release(0)
+        await send.value
+        #expect(client.draft == "Start the build, then run the tests")
+        client.select(other.id)
+        client.select(lead.id)
+        #expect(client.draft == "Start the build, then run the tests")
+    }
+
+    @Test func aRejectedSendKeepsTheDraftOfALeadLeftWhileSendingAndRetriesTheSameOperation() async {
+        client.select(lead.id)
+        host.handler = { request in
+            if case .message = request { throw Down() }
+            return OrchestratorResult(leads: [lead, other])
+        }
+        holdFirstMessage()
+        client.draft = "Start the build"
+        let send = Task { @MainActor in await client.send() }
+        await host.arrived(1)
+        client.select(other.id)
+        host.release(0)
+        await send.value
+        client.select(lead.id)
+        #expect(client.draft == "Start the build")
+        host.handler = { _ in OrchestratorResult(leads: [lead, other]) }
+        await client.send()
+        #expect(host.messages.count == 2 && host.messages[0].operation == host.messages[1].operation)
+        #expect(client.draft == "")
+    }
+
+    @Test func aReplacementConnectionKeepsEachLeadsDraftAndRetriesTheSameOperation() async {
+        client.select(lead.id)
+        host.handler = { _ in OrchestratorResult(leads: [lead, other]) }
+        holdFirstMessage()
+        client.draft = "Start the build"
+        let send = Task { @MainActor in await client.send() }
+        await host.arrived(1)
+        client.select(other.id)
+        client.draft = "Keep this draft"
+        let next = OrchestratorClient(transport: { [host] in try await host.transport($0) })
+        next.restoreSession(from: client)
+        host.release(0)
+        await send.value
+        #expect(next.draft == "Keep this draft")
+        next.select(lead.id)
+        #expect(next.draft == "Start the build", "The reply was lost with the old connection, so the words wait for a retry")
+        await next.send()
+        #expect(host.messages.count == 2 && host.messages[0].operation == host.messages[1].operation)
+        #expect(next.draft == "")
+        next.select(other.id)
+        #expect(next.draft == "Keep this draft")
+    }
+
+    @Test func cancellingASendKeepsTheDraftOfALeadLeftWhileSending() async {
+        client.select(lead.id)
+        host.handler = { request in
+            if case .message = request { throw CancellationError() }
+            return OrchestratorResult(leads: [lead, other])
+        }
+        holdFirstMessage()
+        client.draft = "Start the build"
+        let send = Task { @MainActor in await client.send() }
+        await host.arrived(1)
+        client.select(other.id)
+        host.release(0)
+        await send.value
+        client.select(lead.id)
+        #expect(client.draft == "Start the build")
+    }
 }

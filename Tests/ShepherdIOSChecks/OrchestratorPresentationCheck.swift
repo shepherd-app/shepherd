@@ -77,13 +77,6 @@ struct OrchestratorPresentationCheck {
                      "An older host's Projects stay while no host serves Orchestrators")
         precondition(OrchestratorPresentation.replacesProjects(serving: false, projectsServing: false, hasProjects: false))
 
-        var drafts = OrchestratorDraftMemory()
-        let first = OrchestratorID(), second = OrchestratorID()
-        precondition(drafts.move(from: first, draft: "Ask Mira", to: second) == "", "A conversation with no draft starts empty")
-        precondition(drafts.move(from: second, draft: "Another", to: first) == "Ask Mira", "Coming back finds the words that were left")
-        precondition(drafts.move(from: first, draft: "Ask Mira twice", to: first) == "Ask Mira twice", "Choosing the open one changes nothing")
-        precondition(drafts.move(from: nil, draft: "Blank", to: second) == "Another" && drafts.move(from: second, draft: "", to: nil) == "Blank",
-                     "The blank conversation keeps its draft too")
-        print("PASS: Orchestrator work groups, conversation lines, wording and draft memory")
+        print("PASS: Orchestrator work groups, conversation lines, and wording")
     }
 }

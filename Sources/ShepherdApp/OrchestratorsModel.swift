@@ -6,7 +6,7 @@ import ShepherdRemote
 import ShepherdUI
 
 // The Mac's Orchestrators: one conversation per lead, and a read-only Work inspector for its team. This model owns what the
-// window remembers around the shared `OrchestratorClient` (drafts, scroll anchors, the pane's search and folds); the client owns
+// window remembers around the shared `OrchestratorClient` (scroll anchors, the pane's search and folds); the client owns
 // the host's data. Nothing here starts an agent: a lead exists on the host after its first message.
 
 @MainActor @Observable
@@ -23,8 +23,6 @@ final class OrchestratorsModel {
     var folded: Set<OrchestratorWork.Group.ID> = []
     /// The topmost transcript entry in view, per lead: a lead left and returned to shows the same place.
     var anchors: [OrchestratorID: UUID] = [:]
-    /// Each lead's unsent text, kept while another lead is selected.
-    @ObservationIgnored private var drafts: [OrchestratorID: String] = [:]
     @ObservationIgnored private var viewers = 0
     @ObservationIgnored private var pump: Task<Void, Never>?
 
@@ -36,31 +34,23 @@ final class OrchestratorsModel {
             query = old.query
             folded = old.folded
             anchors = old.anchors
-            drafts = old.drafts
             client.restoreSession(from: old.client)
         }
     }
 
     // MARK: Selection
 
-    /// Opens a lead's conversation. The draft being written stays with the lead it was written for.
+    /// Opens a lead's conversation. The client keeps each lead's unsent text, the one copy a send that is accepted
+    /// while another lead is open clears, so a message that was taken never comes back.
     func select(_ id: OrchestratorID) {
         guard client.selected != id else { return }
-        stashDraft()
         client.select(id)
-        client.draft = drafts[id] ?? ""
         client.inspect(nil)
     }
 
     /// A blank conversation: nothing starts until the first message is sent.
     func newLead() {
-        stashDraft()
         client.newLead()
-        client.draft = ""
-    }
-
-    private func stashDraft() {
-        if let current = client.selected { drafts[current] = client.draft }
     }
 
     /// Opens one assignment's work in the pane: the one inspector, whichever row or link asked.

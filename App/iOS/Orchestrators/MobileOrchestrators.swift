@@ -20,7 +20,6 @@ final class MobileOrchestrators {
     final class Session {
         let client: OrchestratorClient
         let transport: ObjectIdentifier
-        var drafts = OrchestratorDraftMemory()
 
         init(client: OrchestratorClient, transport: ObjectIdentifier) {
             self.client = client
@@ -63,22 +62,14 @@ final class MobileOrchestrators {
 
     // MARK: Actions
 
-    /// Opens a lead's conversation in this host's client, the draft left in the one it replaces kept where it was.
+    /// Opens a lead's conversation in this host's client, which keeps the draft left in the one it replaces.
     func select(_ id: OrchestratorID, host: UUID) {
-        guard let session = sessions[host] else { return }
-        let client = session.client
-        let (from, draft) = (client.selected, client.draft)
-        client.select(id)
-        client.draft = session.drafts.move(from: from, draft: draft, to: id)
+        sessions[host]?.client.select(id)
     }
 
     /// A blank conversation: no name, folder or team. Nothing starts until the first send.
     func startNew(host: UUID) {
-        guard let session = sessions[host] else { return }
-        let client = session.client
-        let (from, draft) = (client.selected, client.draft)
-        client.newLead()
-        client.draft = session.drafts.move(from: from, draft: draft, to: client.selected)
+        sessions[host]?.client.newLead()
     }
 
     /// Reads the host's leads and the open conversation again while a screen shows them; ends with the task.
@@ -132,7 +123,6 @@ final class MobileOrchestrators {
                 let session = Session(client: OrchestratorClient(client: client), transport: transport)
                 if let old {
                     // A new connection to the same host: the same conversation and the same words.
-                    session.drafts = old.drafts
                     session.client.restoreSession(from: old.client)
                 }
                 next[host.id] = session

@@ -2,8 +2,8 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
-/// What the Orchestrator screens show, derived from the host's read: pure values, no views, so the grouping, wording and draft
-/// memory are checked without a simulator (`OrchestratorPresentationCheck`).
+/// What the Orchestrator screens show, derived from the host's read: pure values, no views, so the grouping and wording
+/// are checked without a simulator (`OrchestratorPresentationCheck`).
 enum OrchestratorTone: Equatable, Sendable {
     case working, waiting, done, failed, stopped, idle
 }
@@ -184,19 +184,4 @@ enum OrchestratorPresentation {
     static func replacesProjects(serving: Bool, projectsServing: Bool, hasProjects: Bool) -> Bool {
         serving || !(projectsServing || hasProjects)
     }
-}
-
-/// The draft a person left in each conversation, kept when they look at another one: switching never loses or mixes words. `nil` is
-/// the blank conversation that starts no agent until it is sent.
-struct OrchestratorDraftMemory: Equatable {
-    private var saved: [OrchestratorID?: String] = [:]
-
-    /// Leaves `from` with `draft` kept and returns the words that belong in `to`.
-    mutating func move(from: OrchestratorID?, draft: String, to: OrchestratorID?) -> String {
-        if from == to { return draft }
-        saved[from] = draft.isEmpty ? nil : draft
-        return saved[to] ?? ""
-    }
-
-    mutating func clear(_ id: OrchestratorID?) { saved[id] = nil }
 }
