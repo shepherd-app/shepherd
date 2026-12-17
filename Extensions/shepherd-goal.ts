@@ -44,6 +44,9 @@ const noteText = (text) => {
   const line = (text ?? "").trim().split(/[\r\n\u2028\u2029]/)[0].replace(/[^\p{L}\p{N} ,.:;!?·/+#@()-]/gu, " ").replace(/\s+/g, " ").trim();
   return line.slice(0, 60).trim() || undefined;
 };
+// A message the host forwards from another agent (AgentMessageFraming: a peer's task, a Fleet message or result).
+// It is not the user, so it neither becomes the goal nor carries a stopped one on.
+const fromAgent = (text) => typeof text === "string" && /^\[from: [^\]]*an agent, not the user\./.test(text.trimStart());
 const USER_WAIT_TOOL = /(?:^|[^a-z0-9])(?:ask|question)(?:[^a-z0-9]|$)/i;
 const active = (goal: Goal | null) => goal?.state === "working";
 const resting = (goal: Goal | null) => active(goal) && goal.restingUntil !== undefined;
@@ -376,7 +379,7 @@ export default function shepherdGoal(pi: ExtensionAPI) {
         + "SHEPHERD_GOAL_DATA:" + JSON.stringify({ id: goal.id, revision: goal.revision }) }], continue: true };
   });
   pi.on("before_agent_start", (event, ctx) => {
-    if (enabled && event?.messageType === "user" && !questions.size) {
+    if (enabled && event?.messageType === "user" && !questions.size && !fromAgent(event.prompt)) {
       // The user's own message: with Goal on and nothing running it becomes the goal, and on a
       // paused or stopped goal it carries the same goal on with a fresh 24 hours.
       if (goal?.state === "ready" || goal?.state === "met") {

@@ -244,3 +244,19 @@ test("a rest never runs past the 24h limit", async (t) => {
   t.mock.timers.tick(5 * 60_000);
   assert.equal(f.goal.state, "needsYou"); assert.equal(f.goal.reason, "24h limit reached");
 });
+
+test("a message forwarded from another agent neither starts a goal nor carries a stopped one on", async () => {
+  const peer = "[from: Release notes on Build Mac, an agent, not the user. Reply with agent_send only if this asks for a reply.] Result from Release notes on Build Mac:\nDone.";
+  const f = fixture();
+  await f.action({ action: "ready" });
+  await f.emit("before_agent_start", { messageType: "user", prompt: peer });
+  assert.equal(f.goal.state, "ready", "Ready waits for the user's own message");
+  await f.emit("before_agent_start", { messageType: "user", prompt: "Port the ledger to gRPC" });
+  await f.action({ action: "pause" });
+  await f.emit("before_agent_start", { messageType: "user", prompt: peer });
+  assert.equal(f.goal.state, "paused", "only the user carries a paused goal on");
+  await f.action({ action: "resume" });
+  await f.finish("met", "done");
+  await f.emit("before_agent_start", { messageType: "user", prompt: peer });
+  assert.equal(f.goal.state, "met"); assert.equal(f.goal.text, "Port the ledger to gRPC");
+});
