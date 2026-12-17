@@ -250,11 +250,15 @@ final class OrchestratorOwner: @unchecked Sendable {
         let words = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: " ", maxSplits: 1)
         guard let verb = words.first, verb == "stop" || verb == "resume" else { return request }
         var initiative: InitiativeID?
-        if words.count == 2 && !["the team", "team", "everything"].contains(String(words[1])) {
-            guard let match = team.initiatives.first(where: { $0.title.lowercased() == words[1] }) else {
+        if words.count == 2 {
+            // A real initiative wins over a reserved word, so "Stop Team" cannot stop the lead
+            // when someone named an initiative that. Plain "stop" still means the whole team.
+            let name = words[1].trimmingCharacters(in: .whitespaces)
+            if let match = team.initiatives.first(where: { $0.title.lowercased() == name }) {
+                initiative = match.id
+            } else if !["the team", "team", "everything"].contains(name) {
                 throw OrchestrationError("Name an existing initiative, or say \(verb) for the whole team.")
             }
-            initiative = match.id
         }
         return verb == "stop" ? .stop(id, operationID: operation, expectedRevision: revision, initiativeID: initiative)
             : .resume(id, operationID: operation, expectedRevision: revision, initiativeID: initiative)
@@ -300,6 +304,12 @@ final class OrchestratorOwner: @unchecked Sendable {
         let digest = try OrchestratorReceipt.fingerprint(command)
         if let seen = team.receipts[operation] {
             guard seen.digest == digest else { throw OrchestrationError("Conflicting operation.") }
+            // Worker reports are not bound to an assignment by their payload. Never acknowledge
+            // another attempt's record as this attempt's own.
+            if Self.isWorkerReport(command), let work = turn.assignment, let attempt = turn.attempt,
+               !seen.reply.hasSuffix("Assignment: \(work.rawValue). Attempt: \(attempt.rawValue).") {
+                throw OrchestrationError("That operation belongs to a different attempt.")
+            }
             return seen.reply
         }
         let entry: OrchestratorEntry
@@ -334,6 +344,13 @@ final class OrchestratorOwner: @unchecked Sendable {
         try persist(&team, entries: [entry], in: db)
         try dispatch(&team, in: db)
         return reply
+    }
+
+    private static func isWorkerReport(_ command: OrchestratorTool) -> Bool {
+        switch command {
+        case .progress, .evidence: return true
+        default: return false
+        }
     }
 
     // No unseen transfer to another provider. The configured default establishes the lead's
@@ -509,7 +526,13 @@ final class OrchestratorOwner: @unchecked Sendable {
                                      text: team.summary.stopped ? "Lead stopped." : RPCThreadState.clippedText(detail, limit: 16_384)))
                 // A lead can review a verifier while forgetting the original author.
                 // Only remind after all dependencies finish, never on a failed lead turn.
-                if !failed, team.turns.isEmpty, team.updates.isEmpty, let pending = team.awaitingVerdict {
+                // A turn parked for an unavailable model cannot finish soon; it must not hold back
+                // the reminder, which is single-shot and so cannot spin.
+                let busy = team.turns.contains { turn in
+                    guard let work = turn.assignment, !turn.delivered, let i = try? team.index(work) else { return true }
+                    return team.assignments[i].phase != .waiting
+                }
+                if !failed, !busy, team.updates.isEmpty, let pending = team.awaitingVerdict {
                     team.awaitingVerdict = nil
                     for job in team.assignments where pending[job.id] == job.attemptID && job.phase == .reported && team.permits(job) {
                         team.updates.append(job.id)

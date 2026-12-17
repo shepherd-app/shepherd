@@ -365,4 +365,67 @@ struct OrchestratorOwnerTests {
         }
         #expect(try f.read().assignments.first?.phase == .reported)
     }
+
+    private func reviewLaunches(_ f: Fixture) -> [OrchestratorOwner.Launch] {
+        f.effects.withValue { effects in
+            effects.compactMap { if case let .launch(launch) = $0, launch.turn.reviewEvent { return launch }; return nil }
+        }
+    }
+
+    @Test(arguments: ["Team", "Everything", "the team"]) func anInitiativeNamedLikeAReservedWordIsScopedNotTheWholeTeam(_ name: String) throws {
+        let f = try Fixture()
+        _ = try f.assign("Ada", group: name)
+        _ = try f.assign("Bo", group: "Other")
+        let stopped = try f.send("Stop \(name)")
+        #expect(stopped.leads.first?.stopped == false)
+        #expect(stopped.initiatives.map(\.stopped) == [true, false])
+        #expect(stopped.assignments.last?.phase == .queued)
+        f.owner.finish(try #require(f.workers.first?.turn.agent), result: .success("Interrupted"))
+        let resumed = try f.send("Resume \(name)")
+        #expect(resumed.initiatives.map(\.stopped) == [false, false])
+        // Without such an initiative the same words still mean the whole team.
+        let g = try Fixture()
+        #expect(try g.send("Stop the team").leads.first?.stopped == true)
+    }
+
+    @Test func aWaitingModelDoesNotSuppressTheMissedVerdictReminderForOtherWork() throws {
+        let f = try Fixture()
+        let job = try f.assign("Kai")
+        _ = try f.assign("Lia", model: "missing/model")
+        let worker = try #require(f.workers.first?.turn.agent)
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "Checked 170", outcome: .passed), agent: worker, spaces: [])
+        f.owner.finish(worker, result: .success("Passed"))
+        f.owner.finish(f.lead, result: .success("Ready"))
+        let review = try #require(reviewLaunches(f).last)
+        f.owner.finish(review.turn.agent, result: .success("Forgot to submit a verdict"))
+        let reminders = reviewLaunches(f)
+        #expect(reminders.count == 2)
+        #expect(reminders.last?.prompt.contains(job.attemptID.rawValue) == true)
+        let count = f.effects.withValue { $0.count }
+        f.owner.finish(try #require(reminders.last).turn.agent, result: .success("Still no verdict"))
+        #expect(f.effects.withValue { $0.count } == count, "The reminder is single-shot")
+        #expect(try f.read().assignments.map(\.phase) == [.reported, .waiting])
+    }
+
+    @Test func aReplacementAttemptCannotReplayAnEarlierAttemptsEvidenceReceipt() throws {
+        let f = try Fixture()
+        let job = try f.assign("Kai")
+        let first = try #require(f.workers.first?.turn.agent)
+        let command = OrchestratorTool.evidence(operationID: UUID(), text: "Checked 170", outcome: .passed)
+        let receipt = try f.owner.tool(command, agent: first, spaces: [])
+        #expect(try f.owner.tool(command, agent: first, spaces: []) == receipt, "The same attempt may retry")
+        f.owner.finish(first, result: .success("Done"))
+        _ = try f.owner.tool(.followUp(operationID: UUID(), assignmentID: job.id, prompt: "Retry", model: nil),
+                             agent: f.lead, spaces: [f.space])
+        let replacement = try #require(f.workers.last?.turn.agent)
+        #expect(throws: OrchestrationError.self) { try f.owner.tool(command, agent: replacement, spaces: []) }
+        f.owner.finish(replacement, result: .success("Done"))
+        let latest = try #require(f.read().assignments.first)
+        #expect(latest.check == nil)
+        #expect(throws: OrchestrationError.self) {
+            try f.owner.tool(.review(operationID: UUID(), assignmentID: job.id, attemptID: latest.attemptID,
+                                     evidence: "I checked the result", outcome: .passed), agent: f.lead, spaces: [])
+        }
+        #expect(try f.read().assignments.first?.phase != .verified)
+    }
 }
