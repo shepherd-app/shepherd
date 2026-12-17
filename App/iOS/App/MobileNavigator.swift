@@ -151,7 +151,10 @@ final class MobileNavigator {
         let docked = hingeClosed == nil ? MobileLayout.sidebarWidth : MobileLayout.duoSidebarWidth
         let crowded = sidePane.isOpen && padSelection != nil
             && !PadSplitLayout.sidebarFitsBesidePane(window: window.width, sidebar: docked)
-        return PadSplitLayout.sidebarOverlays(window: window) || crowded
+        // Keep Work beside the lead when both fit the window but not a third, docked column.
+        let workWidth = MobileLayout.orchestratorConversationMinWidth + MobileLayout.orchestratorInspectorWidth
+        let needsWorkSpace = padOrchestratorHost != nil && window.width >= workWidth && window.width - docked < workWidth
+        return PadSplitLayout.sidebarOverlays(window: window) || crowded || needsWorkSpace
     }
 
     /// The columns the layout calls for: where the sidebar overlays, the thread alone, but with no thread chosen the sidebar stays

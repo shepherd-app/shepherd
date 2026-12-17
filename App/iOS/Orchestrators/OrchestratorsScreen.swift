@@ -68,7 +68,7 @@ struct OrchestratorsScreen: View {
             }
         }
         .refreshable { for owner in owners { await store.session(owner.id)?.client.refresh() } }
-        .task(id: scenePhase == .active) {
+        .task(id: scenePhase == .active ? store.listed : []) {
             guard scenePhase == .active else { return }
             await store.keepFreshAll()
         }

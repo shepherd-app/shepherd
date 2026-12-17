@@ -48,7 +48,7 @@ struct OrchestratorSidebarSection: View {
                 }
             }
         }
-        .task(id: scenePhase == .active) {
+        .task(id: scenePhase == .active ? store.listed : []) {
             guard scenePhase == .active else { return }
             await store.keepFreshAll()
         }

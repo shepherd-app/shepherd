@@ -16,20 +16,38 @@ extension OrchestratorTone {
     }
 }
 
-/// The team's work, grouped by initiative: who has what, and where it stands. Choosing a row opens that assignment's record.
+/// The team's work, grouped by status: who has what, and where it stands. Choosing a row opens that assignment's record.
 struct OrchestratorWorkList: View {
     let client: OrchestratorClient
+    private enum Tab: String, CaseIterable { case work = "Work", files = "Files", usage = "Usage" }
+    @State private var tab: Tab = .work
     @State private var query = ""
     @FocusState private var searching: Bool
 
     var body: some View {
-        let groups = OrchestratorPresentation.groups(client.thread, query: query)
+        let groups = OrchestratorPresentation.sections(OrchestratorPresentation.groups(client.thread, query: query))
+        let activity = (client.thread?.activity ?? []).filter { $0.kind == (tab == .files ? .file : .usage) }
         ScrollView {
             VStack(alignment: .leading, spacing: MobileLayout.sectionSpacing) {
-                if client.thread?.assignments.isEmpty == false {
+                Picker("Inspector", selection: $tab) {
+                    ForEach(Tab.allCases, id: \.self) { option in Text(option.rawValue).tag(option) }
+                }
+                .pickerStyle(.segmented)
+                if tab == .work && client.thread?.assignments.isEmpty == false {
                     SHTouchSearchField("Search work or engineers", text: $query, focus: $searching)
                 }
-                if groups.isEmpty && !query.isEmpty {
+                if tab != .work {
+                    if activity.isEmpty {
+                        Text(tab == .files ? "No file edits recorded yet." : "No model usage recorded yet.")
+                            .font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
+                    }
+                    ForEach(activity.reversed()) { entry in
+                        let row = OrchestratorPresentation.assignment(entry.assignmentID, in: client.thread)
+                        let line = OrchestratorLine(id: entry.id, kind: entry.kind, text: entry.text,
+                                                    engineer: row?.engineer, assignment: entry.assignmentID)
+                        OrchestratorLineView(line: line, selected: false) { client.inspect($0) }
+                    }
+                } else if groups.isEmpty && !query.isEmpty {
                     SHEmptyState(Text("No matching work"), message: "Try a different name or task.") {}
                         .frame(maxWidth: .infinity)
                 } else if groups.isEmpty {
@@ -37,17 +55,19 @@ struct OrchestratorWorkList: View {
                         .frame(maxWidth: .infinity)
                         .padding(.top, SH.Space.xxl)
                 }
-                ForEach(groups) { group in
-                    VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                        SettingsCaption(group.stopped ? "\(group.title) · Stopped" : group.title, count: group.rows.count)
-                        SettingsCard {
-                            ForEach(group.rows) { row in
-                                Button { client.inspect(row.id) } label: {
-                                    SettingsRow(row.title, subtitle: row.line, subtitleMono: false, leading: .state(row.tone.state),
-                                                selected: client.inspecting == row.id)
+                ForEach(tab == .work ? OrchestratorPresentation.Section.allCases : []) { section in
+                    if let rows = groups[section] {
+                        VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                            SettingsCaption(section.rawValue, count: rows.count)
+                            SettingsCard {
+                                ForEach(rows) { row in
+                                    Button { client.inspect(row.id) } label: {
+                                        SettingsRow(row.title, subtitle: row.line, subtitleMono: false, leading: .state(row.tone.state),
+                                                    selected: client.inspecting == row.id)
+                                    }
+                                    .buttonStyle(.shRow(radius: 0))
+                                    .accessibilityLabel("\(row.title), \(row.line)")
                                 }
-                                .buttonStyle(.shRow(radius: 0))
-                                .accessibilityLabel("\(row.title), \(row.line)")
                             }
                         }
                     }
@@ -141,12 +161,30 @@ struct OrchestratorInspector: View {
     }
 }
 
+/// Pushing a destination cancels the covered chat's refresh task. The visible screen must
+/// read the selection itself, including the first page of an engineer's evidence.
+private struct OrchestratorDrillRefresh: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    let client: OrchestratorClient
+
+    func body(content: Content) -> some View {
+        content.task(id: scenePhase == .active ? ObjectIdentifier(client) : nil) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await client.refresh()
+                try? await Task.sleep(for: MobileLayout.orchestratorRefresh)
+            }
+        }
+    }
+}
+
 /// Work, full screen from the conversation (the phone's drill-in).
 struct OrchestratorWorkScreen: View {
     let client: OrchestratorClient
 
     var body: some View {
         OrchestratorWorkList(client: client)
+            .modifier(OrchestratorDrillRefresh(client: client))
             .navigationTitle("Work")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)
@@ -159,6 +197,7 @@ struct OrchestratorEvidenceScreen: View {
 
     var body: some View {
         OrchestratorEvidence(client: client)
+            .modifier(OrchestratorDrillRefresh(client: client))
             .navigationTitle(OrchestratorPresentation.assignment(client.inspecting, in: client.thread)?.title ?? "Record")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(.hidden, for: .tabBar)

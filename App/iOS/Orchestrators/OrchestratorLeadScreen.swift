@@ -138,7 +138,8 @@ private struct OrchestratorConversation: View {
                     .frame(maxWidth: MobileLayout.threadMaxWidth, alignment: .leading)
                     .frame(maxWidth: .infinity)
                 }
-                .defaultScrollAnchor(.bottom)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(.top, for: .alignment)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -170,7 +171,7 @@ private struct OrchestratorComposer: View {
     var body: some View {
         let empty = client.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(alignment: .bottom, spacing: SH.Space.s) {
-            TextField("Message the lead", text: $client.draft, axis: .vertical)
+            TextField("Message the Orchestrator", text: $client.draft, axis: .vertical)
                 .font(.sh(.body))
                 .foregroundStyle(Color.sh.textPrimary)
                 .lineLimit(1...6)

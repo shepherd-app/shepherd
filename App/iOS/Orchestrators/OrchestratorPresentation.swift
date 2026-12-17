@@ -50,6 +50,21 @@ struct OrchestratorLine: Identifiable, Equatable {
 }
 
 enum OrchestratorPresentation {
+    enum Section: String, CaseIterable, Identifiable {
+        case active = "In progress", waiting = "Waiting", completed = "Completed"
+        var id: Self { self }
+    }
+
+    static func sections(_ groups: [OrchestratorWorkGroup]) -> [Section: [OrchestratorWorkRow]] {
+        Dictionary(grouping: groups.flatMap(\.rows)) { row in
+            switch row.phase {
+            case .reported, .running, .stopping: .active
+            case .queued, .waiting, .failed, .unknown: .waiting
+            case .verified, .stopped: .completed
+            }
+        }
+    }
+
     static func phaseLabel(_ phase: OrchestratorAssignment.Phase) -> String {
         switch phase {
         case .queued: "Queued"
@@ -68,7 +83,8 @@ enum OrchestratorPresentation {
         switch phase {
         case .running, .stopping, .unknown: .working
         case .queued, .waiting: .waiting
-        case .reported, .verified: .done
+        case .reported: .working
+        case .verified: .done
         case .failed: .failed
         case .stopped: .stopped
         }
