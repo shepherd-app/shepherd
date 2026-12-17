@@ -201,6 +201,29 @@ struct OrchestratorRecoveryTests {
         }
         // Rowan's outcome is unknown, so nobody may write in the Space it may still be editing.
         #expect(launches().filter { $0.space != nil }.isEmpty)
-        #expect(try next.request(.read(f.id)).assignments.map(\.phase) == [.unknown, .queued])
+        let retained = try next.request(.read(f.id)).assignments
+        #expect(retained.map(\.phase) == [.unknown, .queued])
+        #expect(retained.last?.attemptID != taylor.attemptID)
+        #expect(retained.last?.detail == "Waiting for earlier writer to stop")
+
+        // A different checkout may continue. Its correction must use its own
+        // session, new attempt and prompt, never the interrupted instructions.
+        let otherURL = f.root.appendingPathComponent("Other")
+        try FileManager.default.createDirectory(at: otherURL, withIntermediateDirectories: false)
+        let other = Space(name: "Other", path: otherURL.path)
+        _ = try next.tool(.assign(operationID: UUID(), engineer: "Taylor", expertise: "Sound", initiative: "Sounds",
+                                  spaceID: other.id, title: "Sound check", prompt: "First pass", model: nil),
+                          agent: lead.turn.agent, spaces: [other])
+        let pass = try #require(launches().last)
+        let work = try #require(pass.turn.assignment)
+        next.finish(pass.turn.agent, result: .success("Done"))
+        _ = try next.tool(.followUp(operationID: UUID(), assignmentID: work, prompt: "Check chimes", model: nil),
+                          agent: lead.turn.agent, spaces: [other])
+        let workers = launches().filter { $0.space != nil }
+        #expect(workers.count == 2)
+        let fresh = try #require(workers.last)
+        #expect(fresh.turn.assignment == work && fresh.turn.session == work.rawValue)
+        #expect(fresh.turn.attempt != pass.turn.attempt)
+        #expect(fresh.prompt.contains("Check chimes") && !fresh.prompt.contains("Check replay"))
     }
 }
