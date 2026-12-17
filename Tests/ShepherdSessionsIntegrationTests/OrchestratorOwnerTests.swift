@@ -50,6 +50,60 @@ struct OrchestratorOwnerTests {
         }
     }
 
+    @Test func twoLeadsInOneSpaceNeverShareAWriterOrPrivateTeamHistory() throws {
+        let f = try Fixture()
+        let original = try f.assign("Rowan", model: "stub/model-b")
+        let first = try #require(f.workers.first)
+        let token = "NovemberReproduction"
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: token), agent: first.turn.agent, spaces: [])
+        let second = OrchestratorID()
+        _ = try f.owner.request(.message(second, operationID: UUID(), expectedRevision: 0, text: "Investigate a crash"))
+        guard case let .launch(lead) = f.effects.withValue({ $0.last }) else { Issue.record("Missing second lead"); return }
+        #expect(lead.team == second)
+        let assign = OrchestratorTool.assign(operationID: UUID(), engineer: "Rowan", expertise: "Crash reports",
+                                              initiative: nil, spaceID: f.space.id, title: original.title, prompt: "Trace crash", model: nil)
+        let receipt = try f.owner.tool(assign, agent: lead.turn.agent, spaces: [f.space])
+        #expect(try f.owner.tool(assign, agent: lead.turn.agent, spaces: [f.space]) == receipt)
+        #expect(f.workers.count == 1)
+        #expect(try f.owner.request(.read(second)).assignments.map(\.phase) == [.queued])
+        #expect(try f.owner.tool(.recall(query: token), agent: f.lead, spaces: []).contains(token))
+        #expect(try !f.owner.tool(.recall(query: token), agent: lead.turn.agent, spaces: []).contains(token))
+        #expect(throws: OrchestrationError.self) {
+            try f.owner.request(.history(second, assignmentID: original.id, before: nil))
+        }
+        f.owner.finish(first.turn.agent, result: .success("Reported"))
+        let other = try #require(f.workers.last)
+        #expect(f.workers.count == 2 && other.team == second)
+        #expect(!other.prompt.contains(token))
+        #expect(try f.owner.request(.read(second)).engineers.first?.id != original.engineerID)
+    }
+
+    @Test func thirtyIndependentFoldersCanRunWhileASharedWriterWaitsAndStopCancelsTheQueue() throws {
+        let f = try Fixture()
+        for i in 0..<30 {
+            let dir = f.root.appendingPathComponent("Space-\(i)")
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+            let space = Space(name: "Atlas \(i)", path: dir.path)
+            let command = OrchestratorTool.assign(operationID: UUID(), engineer: "Engineer \(i)", expertise: "Investigation",
+                                                  initiative: nil, spaceID: space.id, title: "Replay \(i)", prompt: "Inspect", model: nil)
+            _ = try f.owner.tool(command, agent: f.lead, spaces: [space])
+            if i == 0 {
+                _ = try f.owner.tool(.assign(operationID: UUID(), engineer: "Reviewer", expertise: "Review", initiative: nil,
+                                             spaceID: space.id, title: "Review", prompt: "Verify", model: nil), agent: f.lead, spaces: [space])
+            }
+        }
+        let before = try f.read()
+        #expect(before.leads.first?.working == 30)
+        #expect(before.assignments.filter { $0.phase == .queued }.map(\.title) == ["Review"])
+        #expect(Set(f.workers.map(\.turn.folder)).count == 30)
+        _ = try f.send("stop")
+        for worker in f.workers { f.owner.finish(worker.turn.agent, result: .success("Late result")) }
+        #expect(f.workers.count == 30)
+        let after = try f.read()
+        #expect(after.assignments.count == 31 && after.assignments.allSatisfy { $0.phase == .stopped })
+        #expect(after.leads.first?.working == 0)
+    }
+
     @Test func progressDoesNotInvalidateADraftButANewerDirectionDoes() throws {
         let f = try Fixture()
         let revision = try #require(f.read().leads.first?.revision)

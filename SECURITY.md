@@ -48,8 +48,10 @@ Shepherd Nightly, or wherever `SHEPHERD_SUPPORT_DIR` points).
   agent. A process an agent starts, such as its bash tool, can read `SHEPHERD_SOCKET` and the
   other agents' ids, and is refused for status, names, terminals, messages to peers, review,
   design requests and the browser, and cannot displace the real connection.
-- **What is not covered.** The automation requests name no agent, so any process running as the
-  same macOS user that can reach the socket can list, create, edit, start and stop automations.
+- **What is not covered.** Automation requests name no agent. On the legacy host, any process
+  running as the same macOS user that can reach the socket can list or change automations.
+  On an Orchestrator host, listing stays unbound, but mutations require a live ordinary `pi`
+  connection. Private team processes cannot use the automation extension.
   A same-user process that takes over an agent's own `pi` (a debugger, injection) is that agent.
   This is same-user IPC, not a sandbox. Keep `SHEPHERD_SUPPORT_DIR` private and under your own
   control.

@@ -107,6 +107,7 @@ final class OrchestratorRunner: @unchecked Sendable {
     private final class Run: @unchecked Sendable {
         let agent: AgentID
         let session: RPCSession
+        let marker: String
         let completion: @Sendable (Result<String, Error>) -> Void
         var result: Result<String, Error>?
         var lastAssistant: RPCMessage?
@@ -118,9 +119,10 @@ final class OrchestratorRunner: @unchecked Sendable {
         var delivered = false
         var stderrTail: [String] = []
 
-        init(agent: AgentID, session: RPCSession, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+        init(agent: AgentID, session: RPCSession, marker: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             self.agent = agent
             self.session = session
+            self.marker = marker
             self.completion = completion
         }
     }
@@ -157,8 +159,10 @@ final class OrchestratorRunner: @unchecked Sendable {
         guard runs[agent] == nil else { throw OrchestratorTurnFailure.busy }
         let command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
                                                    lead: lead, socket: socket, extensionPath: try extensionPath())
-        let rpc = try RPCSession(params: CreateSessionParams(cwd: cwd, command: command.argv, env: command.env, runtime: .rpc), queue: queue)
-        let run = Run(agent: agent, session: rpc, completion: completion)
+        let marker = UUID().uuidString
+        let params = CreateSessionParams(cwd: cwd, command: command.argv, env: command.env, runtime: .rpc)
+        let rpc = try RPCSession(params: params, queue: queue, processMarker: marker)
+        let run = Run(agent: agent, session: rpc, marker: marker, completion: completion)
         runs[agent] = run
         rpc.onEvent = { [weak self, weak run] event in
             guard let self, let run else { return }
@@ -200,6 +204,19 @@ final class OrchestratorRunner: @unchecked Sendable {
             terminate(run)
         } else {
             conclude(run, .failure(OrchestratorTurnFailure.stopped), turnMayRun: !run.turnEnded)
+        }
+    }
+
+    /// The server is dropping its reference. Do not depend on a future timeout (or on
+    /// the runner surviving until it fires) to kill or reap an unresponsive turn.
+    func shutdown(reapDeadline: DispatchTime) {
+        let pending = Array(runs.values).filter { !$0.delivered }
+        for run in pending where run.session.isAlive { run.session.signalProcessGroup(SIGKILL) }
+        for run in pending {
+            run.result = .failure(OrchestratorTurnFailure.stopped)
+            run.concluding = true
+            run.session.shutdown(reapDeadline: reapDeadline)
+            deliver(run)
         }
     }
 
@@ -302,9 +319,20 @@ final class OrchestratorRunner: @unchecked Sendable {
     private func deliver(_ run: Run) {
         guard current(run) else { return }
         run.delivered = true
-        runs[run.agent] = nil
-        // Whatever handed us the process must not outlive the turn.
         run.session.onEvent = nil
-        run.completion(run.result ?? .failure(OrchestratorTurnFailure.exited(code: nil, detail: "")))
+        // A child can leave pi's process group. Keep the writer reservation until an
+        // off-queue sweep of this activation's marker has also confirmed its exit.
+        let sweep = ThreadProcessSweep(markers: [run.marker])
+        Task.detached { [self] in
+            let report = await sweep.run()
+            queue.async { [self] in
+                runs[run.agent] = nil
+                guard report.complete else {
+                    run.completion(.failure(OrchestratorTurnFailure.exitUnconfirmed))
+                    return
+                }
+                run.completion(run.result ?? .failure(OrchestratorTurnFailure.exited(code: nil, detail: "")))
+            }
+        }
     }
 }

@@ -91,6 +91,33 @@ struct OrchestratorRunnerTests {
         #expect(ids == ["session-\(agent.rawValue)", "session-\(agent.rawValue)"])
     }
 
+    @Test(arguments: [false, true])
+    func stopReapsTheEngineerAndItsDetachedJobBeforeCompletion(shuttingDown: Bool) async throws {
+        let fixture = try Fixture(), agent = AgentID()
+        let cwd = try fixture.cwd("background")
+        let dir = URL(fileURLWithPath: cwd)
+        try Data().write(to: dir.appendingPathComponent("ignore-abort"))
+        let file = dir.appendingPathComponent("fleet-child-pid")
+        let task = Task { await fixture.turn(agent, cwd: cwd, lead: false, prompt: "flaky-hold fleet-close-background fleet-detached") }
+        defer { fixture.stop(agent) }
+        func child() -> pid_t? { (try? String(contentsOf: file, encoding: .utf8)).flatMap(Int32.init) }
+        try await eventually("the detached job to report its pid") { child() != nil }
+        let pi = try #require(fixture.pid(agent))
+        let job = try #require(child())
+        #expect(kill(job, 0) == 0)
+        if shuttingDown {
+            fixture.queue.sync { fixture.runner.shutdown(reapDeadline: .now() + .seconds(2)) }
+        } else {
+            fixture.stop(agent)
+        }
+        let result = await task.value
+        guard case .failure(let error) = result, case .stopped? = error as? OrchestratorTurnFailure else {
+            Issue.record("Stop was not confirmed: \(result)"); return
+        }
+        #expect(fixture.isGone(pi))
+        #expect(fixture.isGone(job))
+    }
+
     @Test func anEngineerKeepsItsCodingTools() async throws {
         let fixture = try Fixture(), agent = AgentID()
         let cwd = try fixture.cwd("engineer")

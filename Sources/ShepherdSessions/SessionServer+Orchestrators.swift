@@ -145,10 +145,10 @@ final class OrchestratorRuntime: @unchecked Sendable {
         perform({ $0.finish(agent, result: result) }, completion: { _ in })
     }
 
-    func shutdown() {
+    func shutdown(reapDeadline: DispatchTime) {
         closed = true
         pressureTask?.cancel()
         preparing.removeAll()
-        for agent in agents { runner.stop(agent) }
+        runner.shutdown(reapDeadline: reapDeadline)
     }
 }

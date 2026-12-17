@@ -35,6 +35,19 @@ struct OrchestratorLifecycleTests {
         #expect(page.entries.filter { $0.kind == .evidence }.map(\.text) == ["Observed one alert.", "Verified one alert."])
     }
 
+    @Test func anUnboundProcessCannotScheduleWorkOutsideTheTeam() async throws {
+        let remote = try RemoteHost(orchestrators: true); defer { remote.stop() }
+        remote.host.useRealPeerCheck()
+        let client = try ExtensionClient(path: remote.host.socketPath)
+        try client.send(.createAutomation(id: 1, name: "Unowned", prompt: "Check", cwd: remote.host.dir.path,
+                                          enabled: false, start: false))
+        guard case .error(1, "wrong_process", _) = try await client.reply() else {
+            Issue.record("Accepted an unbound automation request")
+            return
+        }
+        #expect(remote.server.state.automations.isEmpty)
+    }
+
     @Test func viewerToLeadToEngineerToVerifiedResult() async throws {
         try StubPi.installAsEngine()
         let remote = try RemoteHost(orchestrators: true); defer { remote.stop() }

@@ -2890,8 +2890,6 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
-        orchestratorRuntime?.shutdown()
-        orchestratorRuntime = nil
         // Statuses and completions are kept live only (`updateLive`): write them for the next host.
         if isStarted { try? store.update { _ in } }
         // A stopped host holds no links and watches no files: its fleet ends with it.
@@ -2935,6 +2933,8 @@ public final class SessionServer: @unchecked Sendable {
             session.signalProcessGroup(SIGKILL)
         }
         let reapDeadline = DispatchTime.now() + .seconds(2)
+        orchestratorRuntime?.shutdown(reapDeadline: reapDeadline)
+        orchestratorRuntime = nil
         for session in sessions.values {
             session.shutdown(reapDeadline: reapDeadline)
         }
@@ -6390,6 +6390,20 @@ public final class SessionServer: @unchecked Sendable {
             guard case .orchestrator(_, let sender, _) = message, sender == agent else {
                 refuse(message, on: client)
                 return
+            }
+        }
+        // These legacy extension frames have no sender field. On a host that can
+        // run private teams, only an ordinary live pi can mutate unattended work;
+        // never infer authority from a reachable socket or a child's parent ID.
+        if orchestratorRuntime != nil {
+            switch message {
+            case .createAutomation, .updateAutomation, .deleteAutomation, .startAutomation, .stopAutomation:
+                guard let pid = client.peerPID, sessions.values.contains(where: { entry in
+                    guard case .rpc(let session, _) = entry, session.isAlive, session.processIdentifier == pid,
+                          let id = agentID(forSession: session.id) ?? session.launchAgentID else { return false }
+                    return isPiProcess(pid, ofAgent: id)
+                }) else { refuse(message, on: client); return }
+            default: break
             }
         }
         if let agentID = message.speaksFor, !connection(client, speaksFor: agentID) {
