@@ -95,6 +95,7 @@ extension SessionServer {
 
     func projectHistoryRead<T: Sendable>(_ read: @escaping @Sendable (ProjectHistoryStore) throws -> T) async throws -> T {
         let url = try await enqueue {
+            try self.requireLogicalProjectsNotRetired()
             try self.store.requireWritable()
             return self.store.url
         }

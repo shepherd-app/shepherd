@@ -43,6 +43,8 @@ extension SessionServer {
         case .pause, .cancel, .snapshot, .publicationRead: requiresEnabled = false
         }
         do {
+            // Even a cancel would write a tombstone receipt, and any request opens project history.
+            try requireLogicalProjectsNotRetired()
             try requireStarted()
             if requiresEnabled { try requireProjectsEnabled() }
             // The history connection can create its database even on a read.

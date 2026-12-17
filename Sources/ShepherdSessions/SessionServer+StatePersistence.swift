@@ -114,7 +114,7 @@ extension SessionServer {
             let holdsProjectWriter = attempt > 0
             if holdsProjectWriter { try await acquireProjectRuntimeWriter(bounded: false) }
             defer { if holdsProjectWriter { releaseProjectRuntimeWriter() } }
-            let preparation = try await enqueue { () -> (ShepherdState, ShepherdState, UInt64, URL, Bool)? in
+            let preparation = try await enqueue { () -> (ShepherdState, ShepherdState, UInt64, URL, Bool, LegacyProjectFreeze?)? in
                 if cancelled() { throw CancellationError() }
                 try self.requireStarted()
                 do { try self.store.requireWritable() }
@@ -128,16 +128,16 @@ extension SessionServer {
                 guard candidate != before else { return nil }
                 let version = self.store.version
                 self.stateWritePrepared?()
-                return (before, candidate, version, self.store.url, !self.store.historyPrepared)
+                return (before, candidate, version, self.store.url, !self.store.historyPrepared, self.store.legacyFreeze)
             }
-            guard let (before, candidate, version, url, prepareHistory) = preparation else { return }
+            guard let (before, candidate, version, url, prepareHistory, freeze) = preparation else { return }
             let staged: StateStore.LogicalProjectsStage
             do {
                 staged = try await withCheckedThrowingContinuation { continuation in
                     logicalProjectFiles.async {
                         let phase = Self.storageSignposter.beginInterval("State staging", id: Self.storageSignposter.makeSignpostID())
                         defer { Self.storageSignposter.endInterval("State staging", phase) }
-                        do { continuation.resume(returning: try StateStore.stageUpdate(candidate, before: before, at: url, prepareHistory: prepareHistory)) }
+                        do { continuation.resume(returning: try StateStore.stageUpdate(candidate, before: before, at: url, prepareHistory: prepareHistory, freeze: freeze)) }
                         catch { continuation.resume(throwing: error) }
                     }
                 }

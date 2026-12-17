@@ -1044,6 +1044,10 @@ public final class SessionServer: @unchecked Sendable {
     /// The support folder the extension socket is in: where the local socket and token go.
     public var supportDirectory: URL { URL(fileURLWithPath: socketPath).deletingLastPathComponent() }
     let store: StateStore
+    /// Whether this host keeps the legacy logical Projects retired (`LegacyProjectFreeze`): their records
+    /// are held out of the workspace at load and written back untouched, and nothing of them runs, is
+    /// offered or accepts a request. Fixed at init; see `retiresLogicalProjectsByDefault`.
+    public let retiresLogicalProjects: Bool
     // ponytail: serialize workspace writes during explicit folder IO; per-project reservations
     // can replace this if concurrent large transfers become necessary.
     var projectFolderOperation = false
@@ -1402,7 +1406,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Delete with it) only while it serves designs. Server queue.
     private var offeredCapabilities: [String] {
         let designs = advertisedCapabilities.contains(RemoteProtocol.designsCapability)
-        return advertisedCapabilities.filter {
+        let offered = advertisedCapabilities.filter {
             (isStarted || ($0 != RemoteProtocol.logicalProjectsCapability && $0 != RemoteProtocol.logicalProjectAutomationsCapability && $0 != RemoteProtocol.logicalProjectArchiveCapability && $0 != RemoteProtocol.logicalProjectFilesCapability
                                 && $0 != RemoteProtocol.projectConversationThinkingCapability))
                 && (!([RemoteProtocol.logicalProjectRuntimeCapability, RemoteProtocol.projectWorkerCapability, RemoteProtocol.projectMessageImagesCapability, RemoteProtocol.projectUsageCapability].contains($0)) || (isStarted && onProjectRuntimeRequest != nil && onProjectRuntimeLaunch != nil))
@@ -1418,6 +1422,8 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.threadGroupsCapability || threadGroupsEnabled)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
         }
+        // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
+        return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
     }
 
     /// What the host offers `client`: `files.v1` only to a client that listed it in `hello`. Server queue.
@@ -1591,9 +1597,11 @@ public final class SessionServer: @unchecked Sendable {
                 refreshesModelCatalog: Bool = false,
                 skillsDirectory: URL? = nil, piSkills: PiSkillsSource = .ownHome,
                 trash: @escaping ChangesService.Trash = ChangesService.systemTrash,
-                triggerSource: AutomationTriggers.Source? = nil, forgeRunner: ForgeService.Runner? = nil) {
+                triggerSource: AutomationTriggers.Source? = nil, forgeRunner: ForgeService.Runner? = nil,
+                retiresLogicalProjects: Bool = SessionServer.retiresLogicalProjectsByDefault) {
         self.socketPath = socketPath
-        self.store = StateStore(url: stateURL, readOnly: true)
+        self.retiresLogicalProjects = retiresLogicalProjects
+        self.store = StateStore(url: stateURL, readOnly: true, retiresLogicalProjects: retiresLogicalProjects)
         self.pi = pi
         self.hooks = HookCatalog(home: HookCatalog.home(fallback: pi.userHome), support: pi.home.deletingLastPathComponent())
         self.projects = ProjectSettingsStore(historyURL: stateURL.deletingLastPathComponent().appendingPathComponent("projects.json"),
@@ -2476,6 +2484,7 @@ public final class SessionServer: @unchecked Sendable {
         // Copies of design references whose agent or grant is gone (a send the app quit during).
         var kept: [AgentID: Set<UUID>] = [:]
         for agent in store.committed.agents { kept[agent.id] = Set(agent.designGrants.compactMap(\.payload)) }
+        for (agent, payloads) in queue.sync(execute: { retiredDesignPayloads }) { kept[agent] = payloads }
         designReferencePayloads.prune(keeping: kept)
     }
 
@@ -2800,10 +2809,12 @@ public final class SessionServer: @unchecked Sendable {
         }
         guard !store.didRecover else { return }
         // Runs still open died with the previous launch, their agents with them.
-        runLog.closeOpenRuns(keeping: Set(store.state.agents.filter { $0.automationOrigin != nil }.map(\.id)))
-        do { try agentRecovery.prune(keeping: Set(store.state.agents.map(\.id))) }
+        // Retired Project agents are not in the active state, but their run, recovery and change history is theirs to keep.
+        let retired = retiredAgentIDs
+        runLog.closeOpenRuns(keeping: Set(store.state.agents.filter { $0.automationOrigin != nil }.map(\.id)).union(retired))
+        do { try agentRecovery.prune(keeping: Set(store.state.agents.map(\.id)).union(retired)) }
         catch { ShepherdLog.warning("Could not prune agent recovery checkpoints") }
-        changes.pruneTurns(keeping: Set(store.state.agents.map(\.id)))
+        changes.pruneTurns(keeping: Set(store.state.agents.map(\.id)).union(retired))
     }
 
     private func acceptOnQueue() {

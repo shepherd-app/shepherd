@@ -139,6 +139,7 @@ extension SessionServer {
     }
 
     private func requireProjectPlacementAdmission(_ request: ProjectExecutionRequest) throws {
+        try requireLogicalProjectsNotRetired()
         switch request {
         case .execute, .resume, .answer:
             try requireProjectsEnabled()
