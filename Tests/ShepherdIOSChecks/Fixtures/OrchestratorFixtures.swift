@@ -185,7 +185,7 @@ enum OrchestratorFixtures {
     }
 
     /// Wait for a settled screen and activate once. An accepted press is not proof of navigation.
-    private static func press(anyOf labels: [String], prefix: Bool = false, _ what: String, goingBack: Bool = false,
+    static func press(anyOf labels: [String], prefix: Bool = false, _ what: String, goingBack: Bool = false,
                               until effect: () -> Bool) async {
         var pressed = false
         await FixtureCheck.wait(what, seconds: 12) {

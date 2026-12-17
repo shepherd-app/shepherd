@@ -37,7 +37,13 @@ extension MobileOrchestrators {
             store: client.composerStore(for: lead), composer: session.composer(for: lead),
             placeholder: "Message the Orchestrator", enabled: connected, failure: nil,
             conversation: .init(
-                send: { [client] text, images in await client.send(to: lead, text: text, images: images) },
+                send: { [weak self, client] text, images in
+                    guard self?.session(host)?.client === client,
+                          await client.send(to: lead, text: text, images: images) else { return false }
+                    // A replacement connection inherited the attachments and a copy of the draft.
+                    // Leave both for its idempotent retry, even if this old connection now answers.
+                    return self?.session(host)?.client === client
+                },
                 carriesImages: client.acceptsImages,
                 model: model,
                 // The thinking level that goes with the new model is the client's to keep or clamp (`chooseModel`).

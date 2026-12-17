@@ -76,9 +76,15 @@ enum OrchestratorComposerFixtures {
             case .list: return .orchestrators(id: id, result: .init(leads: record.leads))
             case .read(let lead): return .orchestrators(id: id, result: record.read(lead))
             case .history: return .orchestrators(id: id, result: .init())
+            default: return nil
+            }
+        }
+        host.accepts = { request in
+            guard case .orchestrators(let id, let op) = request else { return nil }
+            switch op {
             case .message(let lead, _, _, let text):
                 return .orchestrators(id: id, result: record.accept(.init(lead: lead, text: text, images: 0, compose: false)))
-            case .compose(let lead, _, _, let text, let images, let model, let thinking, let tier):
+            case .compose(let lead, _, _, let text, let images, let model, let thinking, let tier) where composer:
                 return .orchestrators(id: id, result: record.accept(.init(lead: lead, text: text, images: images.count, model: model,
                                                                           thinking: thinking, tier: tier, compose: true)))
             default: return nil
@@ -112,8 +118,7 @@ enum OrchestratorComposerFixtures {
 
     /// Presses a row of the picker and waits for the client to say it took.
     private static func pick(_ label: String, prefix: Bool = true, until applied: () -> Bool) async {
-        await TriggerFlowCheck.press(label, prefix: prefix)
-        await FixtureCheck.wait("\"\(label)\" is applied", seconds: 8) { applied() }
+        await OrchestratorFixtures.press(anyOf: [label], prefix: prefix, "\"\(label)\" is applied", until: applied)
     }
 
     static let screens: [FixtureScreen] = {
@@ -142,47 +147,61 @@ enum OrchestratorComposerFixtures {
                 await FixtureCheck.wait("the image waits beside the field", seconds: 8) {
                     app.orchestrators.session(FixtureData.studio)?.composer(for: atlas.id).attachments.count == 1
                 }
-                await TriggerFlowCheck.press("Send")
-                await FixtureCheck.wait("the host took the image", seconds: 8) { sendRecord.sent.count == 1 }
+                await OrchestratorFixtures.press(anyOf: ["Send"], "the host took the image") { sendRecord.sent.count == 1 }
                 let first = sendRecord.sent.first
                 check(first?.compose == true && first?.images == 1 && first?.text.isEmpty == true && first?.model == nil,
                       "an image alone is sent as a compose with no model pick")
-                check(app.orchestrators.session(FixtureData.studio)?.composer(for: atlas.id).attachments.isEmpty == true,
-                      "the accepted image left the composer")
+                await FixtureCheck.wait("the accepted image left the composer", seconds: 8) {
+                    app.orchestrators.session(FixtureData.studio)?.composer(for: atlas.id).attachments.isEmpty == true
+                }
                 await FixtureCheck.wait("the transcript shows the image count", seconds: 8) { TriggerFlowCheck.element("1 image", prefix: true) != nil }
 
                 // The picker: a model with thinking, then a level.
-                await TriggerFlowCheck.press("Model, ", prefix: true)
-                await pick("anthropic/claude-sonnet") { client.composerModel == "anthropic/claude-sonnet" }
-                await TriggerFlowCheck.press("Model, ", prefix: true)
+                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
+                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
+                }
+                await pick("anthropic/claude-sonnet") {
+                    client.composerModel == "anthropic/claude-sonnet" && TriggerFlowCheck.element("Cancel") == nil
+                }
+                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
+                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
+                }
                 await FixtureCheck.wait("the thinking section is offered", seconds: 8) { TriggerFlowCheck.element("Thinking") != nil }
                 await pick("High", until: { client.composerThinking == "high" })
                 check(client.supportsComposer && client.catalog?.models == models, "the picker lists the host's real models")
-                await TriggerFlowCheck.press("Cancel")
+                await OrchestratorFixtures.press(anyOf: ["Cancel"], "Close the picker") {
+                    TriggerFlowCheck.element("Cancel") == nil
+                }
 
                 // A model that takes speed but no images and no thinking: the pick follows to the next message.
-                await TriggerFlowCheck.press("Model, ", prefix: true)
-                await pick("openai/gpt-5") { client.composerModel == "openai/gpt-5" }
+                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
+                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
+                }
+                await pick("openai/gpt-5") {
+                    client.composerModel == "openai/gpt-5" && TriggerFlowCheck.element("Cancel") == nil
+                }
                 check(client.composerThinking == nil, "a model without thinking drops the level")
                 check(!client.acceptsImages, "the model without images turns attachments off")
                 await FixtureCheck.wait("the + goes with the images", seconds: 8) { TriggerFlowCheck.element("Attach images") == nil }
-                await TriggerFlowCheck.press("Model, ", prefix: true)
+                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
+                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
+                }
                 await FixtureCheck.wait("the speed section is offered", seconds: 8) { TriggerFlowCheck.element("Speed") != nil }
                 await pick("Fast", until: { client.composerServiceTier == .fast })
-                await TriggerFlowCheck.press("Cancel")
+                await OrchestratorFixtures.press(anyOf: ["Cancel"], "Close the picker") {
+                    TriggerFlowCheck.element("Cancel") == nil
+                }
 
                 // The next message carries the picks; Stop stays a word to the lead.
                 client.composerStore(for: atlas.id).draft = "Use the faster model for the replay"
-                await TriggerFlowCheck.press("Send")
-                await FixtureCheck.wait("the host took the picks", seconds: 8) { sendRecord.sent.count == 2 }
+                await OrchestratorFixtures.press(anyOf: ["Send"], "the host took the picks") { sendRecord.sent.count == 2 }
                 let second = sendRecord.sent.last
                 check(second?.compose == true && second?.model == "openai/gpt-5" && second?.thinking == nil && second?.tier == .fast
                       && second?.images == 0, "the next message carries the model and speed")
                 await FixtureCheck.wait("the pick is the lead's now", seconds: 8) {
-                    client.composerModel == "openai/gpt-5" && client.composerServiceTier == .fast
+                    client.draft.isEmpty && client.composerModel == "openai/gpt-5" && client.composerServiceTier == .fast
                 }
-                await TriggerFlowCheck.press("Stop")
-                await FixtureCheck.wait("Stop reached the lead", seconds: 8) { sendRecord.sent.last?.text == "stop" }
+                await OrchestratorFixtures.press(anyOf: ["Stop"], "Stop reached the lead") { sendRecord.sent.last?.text == "stop" }
                 check(sendRecord.sent.last?.lead == atlas.id && sendRecord.sent.last?.compose == false, "Stop is a plain message to this lead")
             }),
 
@@ -224,8 +243,7 @@ enum OrchestratorComposerFixtures {
                 check(client.draft == "Check the badge count" && session.composer(for: atlas.id).attachments.count == 1,
                       "Atlas keeps its draft and its image")
                 check(client.composerStore(for: harbor.id).draft == "Is the release signed?", "Harbor keeps its draft")
-                await TriggerFlowCheck.press("Send")
-                await FixtureCheck.wait("the host took Atlas's message", seconds: 8) { switchRecord.sent.count == 1 }
+                await OrchestratorFixtures.press(anyOf: ["Send"], "the host took Atlas's message") { switchRecord.sent.count == 1 }
                 check(switchRecord.sent.first?.lead == atlas.id && switchRecord.sent.first?.images == 1
                       && switchRecord.sent.first?.text == "Check the badge count", "only Atlas got its words and image")
             }),
@@ -238,8 +256,7 @@ enum OrchestratorComposerFixtures {
                 check(TriggerFlowCheck.element("Model, ", prefix: true) == nil, "no model chip where the lead's model cannot be chosen")
                 check(TriggerFlowCheck.element("Attach images") == nil, "no + where images cannot be sent")
                 client.composerStore(for: atlas.id).draft = "Words only"
-                await TriggerFlowCheck.press("Send")
-                await FixtureCheck.wait("the host took the words", seconds: 8) { olderRecord.sent.count == 1 }
+                await OrchestratorFixtures.press(anyOf: ["Send"], "the host took the words") { olderRecord.sent.count == 1 }
                 check(olderRecord.sent.first?.compose == false && olderRecord.sent.first?.text == "Words only", "text goes as a plain message")
             }),
         ]

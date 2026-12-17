@@ -103,7 +103,7 @@ struct FixtureHostData {
 
     private var commonCapabilities: [String] {
         RemoteProtocol.capabilities.filter {
-            $0 != RemoteProtocol.orchestratorsCapability
+            $0 != RemoteProtocol.orchestratorsCapability && $0 != RemoteProtocol.orchestratorComposerCapability
                 && (designs != nil || !RemoteProtocol.designCapabilities.contains($0))
                 && (forge != nil || ($0 != RemoteProtocol.forgeCapability && $0 != RemoteProtocol.forgeBrowseCapability))
                 && (fleet != nil || ($0 != RemoteProtocol.fleetViewCapability && $0 != RemoteProtocol.fleetFollowCapability && $0 != RemoteProtocol.fleetUpdateViewCapability))
