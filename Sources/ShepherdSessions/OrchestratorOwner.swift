@@ -90,6 +90,24 @@ final class OrchestratorOwner: @unchecked Sendable {
         self.directory = directory; self.effect = effect
     }
 
+    /// Serialized with message admission, catalog wakeups and worker exits. A lead
+    /// can be waiting for its model without any subprocess or running assignment.
+    func requireIdle() throws {
+        let db = try store()
+        inspectInterruptedWriters()
+        guard live.isEmpty, waiting.isEmpty, unconfirmed.isEmpty else {
+            throw OrchestrationError(SessionServer.stopOrchestratorsFirst)
+        }
+        for summary in try db.list() {
+            let team = try load(summary.id, from: db)
+            if !team.turns.isEmpty || team.assignments.contains(where: {
+                [.queued, .waiting, .running, .stopping, .unknown].contains($0.phase)
+            }) {
+                throw OrchestrationError(SessionServer.stopOrchestratorsFirst)
+            }
+        }
+    }
+
     func setModels(_ listing: ModelListing) {
         models = listing
         wakeWaiting()

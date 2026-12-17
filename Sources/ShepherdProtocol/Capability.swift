@@ -142,6 +142,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let projectWorktrees = Capability("logicalProjects.worktrees.v1")
     public static let projects = Capability("projects.v1")
     public static let projectsExperiment = Capability("experiments.projects.v1")
+    public static let orchestratorsExperiment = Capability("experiments.orchestrators.v1")
     public static let projectsV2 = Capability("projects.v2")
     public static let pullRequestLink = Capability("pullrequest.link.v1")
     public static let pushMute = Capability("push.mute.v1")

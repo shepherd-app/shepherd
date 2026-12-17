@@ -43,11 +43,11 @@ struct SidebarContent: View {
             designs: designs.available,
             threadGroups: hosts.hosts.contains { $0.supports(RemoteProtocol.threadGroupsCapability) },
             // Orchestrators stand where Projects did (`OrchestratorSidebarSection`); the old rows are not listed beside them.
-            projects: orchestrators.replacesProjects ? [] : projects.rows.compactMap { row in
+            projects: orchestrators.entry != .projects ? [] : projects.rows.compactMap { row in
                 guard let project = projects.model.project(row.ref), let page = projects.pages[row.ref] else { return nil }
                 return SidebarLogicalProject(ref: row.ref, project: project, page: page, hostName: row.owner, selected: row.ref == shownProject)
             },
-            showsProjects: !orchestrators.replacesProjects && (projects.serving || !projects.rows.isEmpty),
+            showsProjects: orchestrators.entry == .projects,
             archivedProjectsShown: sidebar.showsArchivedProjects,
             selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,

@@ -567,9 +567,11 @@ final class ShepherdViewModel {
     var settingsScrollTarget: String?
     @ObservationIgnored var madeProjects: ProjectsModel?
     @ObservationIgnored var madeLogicalProjects: LogicalProjectsModel?
-    /// The Orchestrators the local host serves (`orchestrators`), and whether it ever offered them this launch.
+    /// The Orchestrators the local host serves (`orchestrators`), and what that host last said about them this launch.
     @ObservationIgnored var madeOrchestrators: OrchestratorsModel?
-    @ObservationIgnored var orchestratorsOffered = false
+    @ObservationIgnored var orchestratorsRemembered: LocalHostOrchestrators?
+    /// The Experiments switch's pending change and refusal (`setOrchestratorsEnabled`).
+    let orchestratorsSwitch = OrchestratorsSwitch()
     /// The Project whose page or settings the main column shows (ProjectLead boards). Ephemeral.
     var selectedLogicalProject: LogicalProjectRef?
     var logicalProjectSettingsTab: LogicalProjectSettingsTab = .general
@@ -879,6 +881,7 @@ final class ShepherdViewModel {
         self.remoteHosts.onProjectionChanged = { [weak self] in
             self?.refreshProjectHosts()
             guard let self else { return }
+            self.localHostOrchestratorsMayHaveChanged()
             self.syncLocalHostChildren()
             self.reconcilePendingRenames()
             self.reconcileSidebarCompletions()

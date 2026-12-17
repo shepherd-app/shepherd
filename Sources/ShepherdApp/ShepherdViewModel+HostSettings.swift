@@ -81,6 +81,7 @@ enum HostSettingsMapping {
             queueDelivery: agents.queueDelivery,
             goalsEnabled: experiments.goals,
             projectsEnabled: experiments.projects,
+            orchestratorsEnabled: experiments.orchestrators,
             worktreeBase: worktrees.baseMode == .head ? .head : .fresh,
             fetchBeforeCreating: worktrees.fetchBeforeCreate,
             generatePRDescriptions: worktrees.generatePRDescription,
@@ -142,6 +143,7 @@ enum HostSettingsMapping {
         case .goalCrossProviderEvaluation: break // Legacy: goals no longer use a checker model.
         case .goalsEnabled(let on): app.goalsEnabled = on
         case .projectsEnabled(let on): app.projectsEnabled = on
+        case .orchestratorsEnabled(let on): app.orchestratorsEnabled = on
         case .worktreeBase(let base): app.worktreeBaseMode = base == .head ? .head : .fresh
         case .fetchBeforeCreating(let on): app.worktreeFetchBeforeCreate = on
         case .generatePRDescriptions(let on): app.worktreeGeneratePRDescription = on

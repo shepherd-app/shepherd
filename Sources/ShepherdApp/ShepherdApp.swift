@@ -264,6 +264,7 @@ extension ShepherdHost {
                                          listener: ((UInt16?, Error?) -> Void)? = nil) {
         settings.adoptHostPreferences(HostSettingsStore(file: server.supportDirectory.appendingPathComponent("host-preferences.json")))
         settings.followOtherProcesses()
+        server.configureOrchestrators(enabled: settings.orchestratorsEnabled)
         server.setProjectsEnabled(settings.projectsEnabled)
         settings.onProjectsChange = { [weak server] in server?.setProjectsEnabled($0) }
         server.setThreadGroupsEnabled(settings.threadGroupsEnabled)

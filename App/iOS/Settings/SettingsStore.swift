@@ -115,7 +115,7 @@ final class SettingsStore {
     }
 
     /// The capabilities of the experiments a client switches per host.
-    static let hostExperiments = [RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability,
+    static let hostExperiments = [RemoteProtocol.goalExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
                                   RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability,
                                   RemoteProtocol.threadGroupsExperimentCapability]
 
@@ -127,7 +127,7 @@ final class SettingsStore {
     /// Experiments' value counts enabled features, rather than the hosts that serve them.
     var experimentsValue: String? {
         let on: [(String, (HostSettings) -> Bool)] = [
-            (RemoteProtocol.goalExperimentCapability, \.goalsEnabled), (RemoteProtocol.projectsExperimentCapability, \.projectsEnabled),
+            (RemoteProtocol.goalExperimentCapability, \.goalsEnabled),
             (RemoteProtocol.designToolExperimentCapability, \.designToolEnabled),
             (RemoteProtocol.computerUseExperimentCapability, \.computerUseEnabled),
             (RemoteProtocol.threadGroupsExperimentCapability, \.threadGroupsEnabled),
@@ -135,7 +135,9 @@ final class SettingsStore {
         let hostCount = on.filter { capability, isOn in
             hosts.contains { $0.serves(capability) && hostSettings.settings(of: $0).map(isOn) == true }
         }.count
-        let count = (suggestions.isOn(hosts) ? 1 : 0) + hostCount
+        // Orchestrators are on where the host serves them now, not where a setting says so.
+        let orchestrators = hosts.contains { $0.serves(RemoteProtocol.orchestratorsExperimentCapability) && $0.supports(.orchestrators) }
+        let count = (suggestions.isOn(hosts) ? 1 : 0) + hostCount + (orchestrators ? 1 : 0)
         guard !suggestions.hosts(hosts).isEmpty || !experimentHosts.isEmpty else { return nil }
         return count == 0 ? "Off" : "\(count) on"
     }

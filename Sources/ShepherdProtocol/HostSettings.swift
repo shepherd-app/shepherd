@@ -93,6 +93,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var goalsEnabled: Bool
     /// Settings ▸ Experiments ▸ Projects, default off on each owner and executor.
     public var projectsEnabled: Bool
+    /// Per-host opt-in. A legacy Projects preference never enables Orchestrators.
+    public var orchestratorsEnabled: Bool
 
     public var worktreeBase: WorktreeBase
     public var fetchBeforeCreating: Bool
@@ -192,7 +194,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
                 defaultModel: String? = nil, defaultThinking: ThinkingLevel = .medium,
                 defaultServiceTier: ServiceTier = .standard, textGenerationModel: String? = nil, visionModel: String? = nil, compactAtPercent: Int? = nil,
                 queueDelivery: NativeQueueMode = .all,
-                goalCrossProviderEvaluation: Bool = false, goalsEnabled: Bool = false, projectsEnabled: Bool = false,
+                goalCrossProviderEvaluation: Bool = false, goalsEnabled: Bool = false, projectsEnabled: Bool = false, orchestratorsEnabled: Bool = false,
                 worktreeBase: WorktreeBase = .fresh, fetchBeforeCreating: Bool = true, commitRemainingWork: Bool = true,
                 generatePRDescriptions: Bool = true, deleteLocalBranch: Bool = true, mergePRAutomatically: Bool = false,
                 mergeMethod: MergeMethod = .squash, closeOnMerge: Bool = false, backgroundService: Bool? = nil,
@@ -219,6 +221,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         self.goalCrossProviderEvaluation = goalCrossProviderEvaluation
         self.goalsEnabled = goalsEnabled
         self.projectsEnabled = projectsEnabled
+        self.orchestratorsEnabled = orchestratorsEnabled
         self.worktreeBase = worktreeBase
         self.fetchBeforeCreating = fetchBeforeCreating
         self.commitRemainingWork = commitRemainingWork
@@ -258,7 +261,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case shepherdVersion, piVersion, defaultModel, defaultThinking, defaultServiceTier, textGenerationModel, visionModel, compactAtPercent
-        case queueDelivery, goalCrossProviderEvaluation, goalsEnabled, projectsEnabled
+        case queueDelivery, goalCrossProviderEvaluation, goalsEnabled, projectsEnabled, orchestratorsEnabled
         case worktreeBase, fetchBeforeCreating, commitRemainingWork, generatePRDescriptions
         case deleteLocalBranch, mergePRAutomatically, mergeMethod, closeOnMerge, backgroundService, listenerPort, listenerProblem, listenerProblemDetail, bundledExtensions, installedExtensions
         case updatePiDaily, updateExtensionsDaily, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores
@@ -281,6 +284,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         goalCrossProviderEvaluation = try c.decodeIfPresent(Bool.self, forKey: .goalCrossProviderEvaluation) ?? false
         goalsEnabled = try c.decodeIfPresent(Bool.self, forKey: .goalsEnabled) ?? false
         projectsEnabled = try c.decodeIfPresent(Bool.self, forKey: .projectsEnabled) ?? false
+        orchestratorsEnabled = try c.decodeIfPresent(Bool.self, forKey: .orchestratorsEnabled) ?? false
         worktreeBase = try c.decode(WorktreeBase.self, forKey: .worktreeBase)
         fetchBeforeCreating = try c.decode(Bool.self, forKey: .fetchBeforeCreating)
         commitRemainingWork = try c.decodeIfPresent(Bool.self, forKey: .commitRemainingWork) ?? true
@@ -334,6 +338,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case .goalCrossProviderEvaluation(let on): goalCrossProviderEvaluation = on
         case .goalsEnabled(let on): goalsEnabled = on
         case .projectsEnabled(let on): projectsEnabled = on
+        case .orchestratorsEnabled(let on): orchestratorsEnabled = on
         case .worktreeBase(let base): worktreeBase = base
         case .fetchBeforeCreating(let on): fetchBeforeCreating = on
         case .commitRemainingWork(let on): commitRemainingWork = on
@@ -401,6 +406,7 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
     case goalCrossProviderEvaluation(Bool)
     case goalsEnabled(Bool)
     case projectsEnabled(Bool)
+    case orchestratorsEnabled(Bool)
     case worktreeBase(HostSettings.WorktreeBase)
     case fetchBeforeCreating(Bool)
     /// Legacy: older clients' Finalize settings. A host ignores `commitRemainingWork`,
@@ -458,6 +464,7 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
         switch self {
         case .goalsEnabled: RemoteProtocol.goalExperimentCapability
         case .projectsEnabled: RemoteProtocol.projectsExperimentCapability
+        case .orchestratorsEnabled: RemoteProtocol.orchestratorsExperimentCapability
         case .fleetWeight: RemoteProtocol.fleetViewCapability
         case .fleetThreadsCanSend, .fleetThreadCap, .fleetAutoDispatch, .fleetBatteryCountsHalf: RemoteProtocol.fleetDispatchCapability
         case .fleetUncommitted, .fleetSnapshotExcludes: RemoteProtocol.fleetSnapshotCapability

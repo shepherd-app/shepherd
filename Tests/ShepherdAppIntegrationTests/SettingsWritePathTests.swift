@@ -396,6 +396,7 @@ struct SettingsWritePathTests {
             flip(K.mcpProjectConfig, \.mcpProjectConfig),
             flip(K.goalsEnabled, \.goalsEnabled),
             flip(K.projectsEnabled, \.projectsEnabled),
+            flip(K.orchestratorsEnabled, \.orchestratorsEnabled),
             flip(K.designToolEnabled, \.designToolEnabled),
             flip(K.computerUseEnabled, \.computerUseEnabled),
             flip(K.threadGroupsEnabled, \.threadGroupsEnabled),
@@ -427,7 +428,7 @@ struct SettingsWritePathTests {
         func kind(_ change: HostSettingChange) {
             switch change {
             case .defaultModel, .defaultThinking, .defaultServiceTier, .textGenerationModel, .visionModel, .namingModel, .compactAtPercent,
-                 .queueDelivery, .goalCrossProviderEvaluation, .goalsEnabled, .projectsEnabled, .worktreeBase, .fetchBeforeCreating,
+                 .queueDelivery, .goalCrossProviderEvaluation, .goalsEnabled, .projectsEnabled, .orchestratorsEnabled, .worktreeBase, .fetchBeforeCreating,
                  .commitRemainingWork, .generatePRDescriptions, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod, .closeOnMerge,
                  .bundledExtension, .updatePiDaily, .updateExtensionsDaily, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap,
                  .fleetUncommitted, .fleetSnapshotExcludes, .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf,
@@ -483,6 +484,8 @@ struct SettingsWritePathTests {
             ("mcpProjectConfig", .mcpProjectConfig(true)),
             ("slashCommand", .slashCommand(name: "fix-tests", on: false)),
             ("slashCommand.refused", .slashCommand(name: "", on: false)),
+            // This compatibility host must refuse the new switch. The retired host is exercised in HostModeSettingsTests.
+            ("orchestratorsEnabled", .orchestratorsEnabled(true)),
         ]
         list.forEach { kind($0.1) }
         return list

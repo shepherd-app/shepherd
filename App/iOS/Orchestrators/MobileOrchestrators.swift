@@ -12,8 +12,10 @@ final class MobileOrchestrators {
         let id: UUID
         let name: String
         let connected: Bool
-        /// The host serves Orchestrators (`Capability.orchestrators`).
+        /// The host serves Orchestrators now (`Capability.orchestrators`): its switch is on.
         let supported: Bool
+        /// The host has the Orchestrators switch (`Capability.orchestratorsExperiment`): it never serves legacy Projects.
+        var updated = false
     }
 
     /// One host's conversation state.
@@ -47,12 +49,22 @@ final class MobileOrchestrators {
     /// A connected host serves Orchestrators: one can be started here.
     var serving: Bool { owners.contains { $0.connected && $0.supported } }
 
-    /// Orchestrators stand where Projects did: on a phone's tab, in the sidebar, in Go to. With no host that serves them, an older
-    /// host's Projects are shown as they were.
-    var replacesProjects: Bool {
-        OrchestratorPresentation.replacesProjects(serving: serving, hasSession: !sessions.isEmpty,
-                                                  projectsServing: projects.serving, hasProjects: !projects.rows.isEmpty)
+    /// What stands where Projects did (the phone's tab, the sidebar, Go to): Orchestrators while a host serves them, an older
+    /// host's Projects as they were, and neither when only hosts with the Orchestrators switch are paired and it is off.
+    var entry: OrchestratorPresentation.ProjectsEntry {
+        // A host with the switch never serves legacy Projects, whatever it advertises.
+        let retired = Set(owners.filter(\.updated).map(\.id))
+        let projectsServing = projects.owners.contains { $0.connected && $0.supported && !retired.contains($0.id) }
+        let hasProjects = projects.rows.contains { row in
+            if case .host(let id) = row.ref.home { return !retired.contains(id) }
+            return true
+        }
+        return OrchestratorPresentation.entry(serving: serving, hasSession: !sessions.isEmpty, projectsServing: projectsServing,
+                                              hasProjects: hasProjects)
     }
+
+    /// Orchestrators stand where Projects did.
+    var replacesProjects: Bool { entry == .orchestrators }
 
     func owner(_ host: UUID) -> Owner? { owners.first { $0.id == host } }
 
@@ -108,7 +120,8 @@ final class MobileOrchestrators {
             for host in hosts.hosts {
                 let client = host.connectedClient
                 let supported = host.supports(Capability.orchestrators.rawValue)
-                owners.append(.init(id: host.id, name: host.name, connected: client != nil, supported: supported))
+                owners.append(.init(id: host.id, name: host.name, connected: client != nil, supported: supported,
+                                    updated: host.supports(RemoteProtocol.orchestratorsExperimentCapability)))
                 // A host that dropped keeps what it showed, offline; one that no longer serves Orchestrators shows none.
                 guard supported else { continue }
                 let old = live[host.id]

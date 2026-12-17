@@ -184,4 +184,15 @@ enum OrchestratorPresentation {
     static func replacesProjects(serving: Bool, hasSession: Bool, projectsServing: Bool, hasProjects: Bool) -> Bool {
         serving || (hasSession && !projectsServing && !hasProjects)
     }
+
+    /// What stands where Projects were: Orchestrators while a host serves them, an older host's Projects, or nothing. A host that
+    /// offers the Orchestrators switch never serves legacy Projects. No host is not evidence of a legacy host.
+    enum ProjectsEntry: Equatable { case orchestrators, projects, none }
+
+    static func entry(serving: Bool, hasSession: Bool, projectsServing: Bool, hasProjects: Bool) -> ProjectsEntry {
+        if replacesProjects(serving: serving, hasSession: hasSession, projectsServing: projectsServing, hasProjects: hasProjects) {
+            return .orchestrators
+        }
+        return projectsServing || hasProjects ? .projects : .none
+    }
 }

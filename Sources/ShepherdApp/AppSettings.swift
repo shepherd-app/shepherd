@@ -127,6 +127,7 @@ final class AppSettings {
         static let skippedConfirmations = "shepherd.confirmations.skipped"
         static let goalsEnabled = "shepherd.experiments.goals"
         static let projectsEnabled = "shepherd.experiments.projects"
+        static let orchestratorsEnabled = "shepherd.experiments.orchestrators"
         static let designToolEnabled = "shepherd.experiments.designTool"
         static let computerUseEnabled = "shepherd.experiments.computerUse"
         static let threadGroupsEnabled = "shepherd.experiments.threadGroups"
@@ -157,13 +158,13 @@ final class AppSettings {
             worktreeBaseMode, worktreeFetchBeforeCreate,
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
-            goalsEnabled, projectsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
+            goalsEnabled, projectsEnabled, orchestratorsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
             filesWordWrap, filesMarkdownPreview,
         ]
 
-        /// What Reset settings clears: everything but Remote's listener, which only its own
-        /// switch turns on or off (a reset must not stop serving at the next launch).
-        static let resettable = all.filter { ![remoteListenerEnabled, remoteListenerPort].contains($0) }
+        /// Keep the listener and host-owned experiment. A reset must not bypass
+        /// the host's active-work check or disable either service on restart.
+        static let resettable = all.filter { ![remoteListenerEnabled, remoteListenerPort, orchestratorsEnabled].contains($0) }
     }
 
     enum Defaults {
@@ -610,7 +611,16 @@ final class AppSettings {
     }
     @ObservationIgnored var onGoalsChange: ((Bool) -> Void)?
 
-    /// Settings > Experiments > Projects. Turning it off pauses work and preserves project data.
+    /// Only the host writes this preference after checking for active work.
+    /// Clients use the negotiated capability, never a local binding to this key.
+    var orchestratorsEnabled: Bool {
+        didSet {
+            store.set(orchestratorsEnabled, forKey: Key.orchestratorsEnabled)
+            hostPreferences?.update { $0.experiments.orchestrators = orchestratorsEnabled }
+        }
+    }
+
+    /// Legacy Projects preference, retained for older hosts.
     var projectsEnabled: Bool {
         didSet {
             store.set(projectsEnabled, forKey: Key.projectsEnabled)
@@ -844,6 +854,7 @@ final class AppSettings {
         var experiments = StoredHostPreferences.Experiments()
         experiments.goals = goalsEnabled
         experiments.projects = projectsEnabled
+        experiments.orchestrators = orchestratorsEnabled
         experiments.designTool = designToolEnabled
         experiments.computerUse = computerUseEnabled
         experiments.threadGroups = threadGroupsEnabled
@@ -892,6 +903,7 @@ final class AppSettings {
             .flatMap(ServiceTier.init(rawValue:)) ?? Defaults.serviceTier
         goalsEnabled = store.object(forKey: Key.goalsEnabled) as? Bool ?? false
         projectsEnabled = store.object(forKey: Key.projectsEnabled) as? Bool ?? false
+        orchestratorsEnabled = store.object(forKey: Key.orchestratorsEnabled) as? Bool ?? false
         fleetWeights = (store.dictionary(forKey: Key.fleetWeights) as? [String: String] ?? [:]).compactMapValues(FleetSendWeight.init(rawValue:))
         fleetThreadsCanSend = store.object(forKey: Key.fleetThreadsCanSend) as? Bool ?? false
         fleetThreadCap = HostSettings.clampedThreadCap(store.object(forKey: Key.fleetThreadCap) as? Int ?? HostSettings.fleetThreadCapDefault)

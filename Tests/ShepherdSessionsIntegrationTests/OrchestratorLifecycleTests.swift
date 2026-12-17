@@ -128,6 +128,43 @@ struct OrchestratorLifecycleTests {
         #expect(kill(child, 0) == -1 && errno == ESRCH)
     }
 
+    @Test func cannotDisableUntilStopAndCannotUseAStaleConnectionAfterward() async throws {
+        try StubPi.installAsEngine()
+        let remote = try RemoteHost(orchestrators: true)
+        defer { remote.stop() }
+        let kept = Locked(HostSettings(orchestratorsEnabled: true))
+        remote.server.onRemoteHostSettings = { request, completion in
+            if case .change(let change) = request { kept.withValue { $0.apply(change) } }
+            completion(.success(kept.current))
+        }
+        let mac = try await remote.typed(), phone = try await remote.typed()
+        defer { mac.disconnect(); phone.disconnect() }
+        #expect(mac.supports(.orchestratorsExperiment) && !mac.supports(.projectsExperiment))
+        let id = OrchestratorID()
+        let sent = try await mac.orchestrators(.message(id, operationID: UUID(), expectedRevision: 0, text: "stall"))
+        let revision = try #require(sent.leads.first?.revision)
+        do {
+            _ = try await phone.hostSettings(.change(.orchestratorsEnabled(false)))
+            Issue.record("Disabled an active lead")
+        } catch RemoteHostClientError.rejected(let code, let message) {
+            #expect(code == "settings_failed" && message == SessionServer.stopOrchestratorsFirst)
+        }
+        #expect(kept.current.orchestratorsEnabled && mac.supports(.orchestrators))
+        _ = try await mac.orchestrators(.stop(id, operationID: UUID(), expectedRevision: revision, initiativeID: nil))
+        try await eventually("stopped lead") { await remote.server.hostUpdateIsIdle() }
+        let off = try await phone.hostSettings(.change(.orchestratorsEnabled(false)))
+        #expect(!off.orchestratorsEnabled && !kept.current.orchestratorsEnabled)
+        try await eventually("Mac loses only the runtime") { !mac.supports(.orchestrators) && mac.supports(.orchestratorsExperiment) }
+        let stale = try await remote.raw()
+        try stale.send(.orchestrators(id: 9, request: .resume(id, operationID: UUID(), expectedRevision: revision, initiativeID: nil)))
+        guard case .error(9, _, _) = try await stale.next() else { Issue.record("Accepted a stale request"); return }
+        #expect(try await mac.hostSettings(.change(.orchestratorsEnabled(true))).orchestratorsEnabled)
+        try await eventually("phone can reopen the team") { phone.supports(.orchestrators) }
+        let saved = try await phone.orchestrators(.read(id))
+        #expect(saved.leads.first?.stopped == true)
+        #expect(await remote.server.hostUpdateIsIdle())
+    }
+
     @Test func stopSurvivesRestartAndCannotBeUndoneByRetry() async throws {
         try StubPi.installAsEngine()
         let remote = try RemoteHost(orchestrators: true)

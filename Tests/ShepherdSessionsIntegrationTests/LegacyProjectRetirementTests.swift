@@ -126,8 +126,15 @@ struct LegacyProjectRetirementTests {
         return (dir, seed, try Data(contentsOf: dir.appendingPathComponent("state.json")), try untouched(dir))
     }
 
-    @Test func theSwitchIsOffUntilTheCutover() {
-        #expect(!SessionServer.retiresLogicalProjectsByDefault)
+    @Test func retiringProjectsDoesNotOptIntoOrchestrators() throws {
+        let dir = try makeScratchDirectory("retired-default")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let server = SessionServer(socketPath: dir.appendingPathComponent("s.sock").path,
+                                   stateURL: dir.appendingPathComponent("state.json"))
+        try server.start()
+        defer { server.stop() }
+        #expect(server.retiresLogicalProjects)
+        #expect(!server.queue.sync { server.orchestratorsAvailable })
     }
 
     @Test func aRestartedHostServesNoProjectAndKeepsEveryRecordThroughUnrelatedWrites() async throws {

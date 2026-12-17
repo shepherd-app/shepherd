@@ -449,6 +449,7 @@ enum RemoteSamples {
         .defaultModel("openai/gpt-5"), .defaultModel(nil), .defaultThinking(.low), .queueDelivery(.all),
         .defaultServiceTier(.fast), .textGenerationModel("openai/gpt-5-mini"), .textGenerationModel(nil), .namingModel("openai/gpt-5-mini"), .compactAtPercent(70), .compactAtPercent(nil),
         .goalCrossProviderEvaluation(true), .goalCrossProviderEvaluation(false), .goalsEnabled(true), .goalsEnabled(false), .projectsEnabled(true), .projectsEnabled(false),
+        .orchestratorsEnabled(true), .orchestratorsEnabled(false),
         .fleetWeight(hostID: RemoteSamples.fleetHost, weight: .prefer), .fleetWeight(hostID: RemoteSamples.fleetHost, weight: .manualOnly),
         .fleetThreadsCanSend(true), .fleetThreadCap(5), .fleetAutoDispatch(true), .fleetAutoDispatch(false), .fleetBatteryCountsHalf(false),
         .worktreeBase(.fresh), .fetchBeforeCreating(true), .commitRemainingWork(false), .generatePRDescriptions(false),
@@ -1443,6 +1444,9 @@ struct RemoteReplyTests {
 
     @Test func legacyOrNullProjectsExperimentSettingsAlwaysDefaultOff() throws {
         var json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(RemoteSamples.hostSettings)) as? [String: Any])
+        json.removeValue(forKey: "orchestratorsEnabled")
+        let legacy = try JSONDecoder().decode(HostSettings.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(legacy.projectsEnabled && !legacy.orchestratorsEnabled)
         json.removeValue(forKey: "projectsEnabled")
         var expected = RemoteSamples.hostSettings
         expected.projectsEnabled = false
@@ -1681,7 +1685,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.browserTabsCapability,
             RemoteProtocol.nativeServiceTierCapability, RemoteProtocol.nativeImagesCapability,
             RemoteProtocol.createAgentServiceTierCapability, RemoteProtocol.createAgentIDCapability,
-            RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability,
+            RemoteProtocol.nativeGoalCapability, RemoteProtocol.goalExperimentCapability, RemoteProtocol.projectsExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
             RemoteProtocol.designToolExperimentCapability,
             RemoteProtocol.computerUseExperimentCapability,
             RemoteProtocol.threadGroupsExperimentCapability,

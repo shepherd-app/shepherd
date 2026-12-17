@@ -20,7 +20,7 @@ struct SettingsView: View {
     private var query: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     /// The search's hits; a server found by name is a hit on Tools.
-    private var hits: [SettingsSearchHit] { SettingsSection.hits(for: query, rows: [.tools: vm.mcp.rows.map(\.name)]) }
+    private var hits: [SettingsSearchHit] { SettingsSection.hits(for: query, rows: [.tools: vm.mcp.rows.map(\.name)], experiment: vm.experimentsSwitchRow) }
 
     /// Pages with a hit, or whose name matches; every page when not searching.
     private var matchingSections: [SettingsSection] {
@@ -249,7 +249,7 @@ struct SettingsView: View {
         case .advanced: AdvancedSettings(vm: vm)
         case .experiments:
             ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: vm.settings,
-                                showsProjects: !vm.orchestratorsAvailable, page: Binding(get: { vm.experimentsPage }, set: { vm.experimentsPage = $0 })) { vm.settingsSection = .instructions }
+                                showsProjects: vm.legacyProjectsServed, orchestrators: vm.orchestratorsExperimentRow, page: Binding(get: { vm.experimentsPage }, set: { vm.experimentsPage = $0 })) { vm.settingsSection = .instructions }
         }
     }
 
@@ -592,6 +592,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                          "All settings": ["reset", "defaults"],
                          "Share diagnostics": ["telemetry", "privacy", "errors", "crash", "performance", "memory"]]
         case .experiments: ["Projects": ["coordinate", "project work", "new project"],
+                            "Orchestrators": ["team", "engineers", "manage", "lead", "delegate", "orchestrator"],
                             "Suggested instructions": ["lessons", "learned"], "Learn from": ["threads", "automations"],
                             "Design tool": ["designs", "boards", "mockups"],
                             "Computer use": ["apps", "click", "type", "control", "desktop", "permissions"],
@@ -602,9 +603,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     /// Items matching `query` by title or keyword; every item when the section's name matches.
     /// `rows` are the page's own rows found by name (MCP servers' servers).
-    func matches(for query: String, rows: [String] = []) -> [String] {
+    /// `experiment` is the row this Mac's host has where Experiments lists Projects.
+    func matches(for query: String, rows: [String] = [], experiment: ExperimentsSwitchRow = .projects) -> [String] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
+        let items = self == .experiments ? self.items.compactMap { $0 == "Projects" ? experiment.title : $0 } : self.items
         if title.localizedCaseInsensitiveContains(query) { return items }
         return items.filter { item in
             item.localizedCaseInsensitiveContains(query)
@@ -614,10 +617,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
     /// Every hit for `query`, page by page in nav order; a hit is named by its page and title.
     /// `rows` are pages' own rows found by name (Tools' MCP servers).
-    static func hits(for query: String, rows: [SettingsSection: [String]] = [:]) -> [SettingsSearchHit] {
+    static func hits(for query: String, rows: [SettingsSection: [String]] = [:],
+                     experiment: ExperimentsSwitchRow = .projects) -> [SettingsSearchHit] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return allCases.flatMap { section in
-            section.matches(for: query).map { SettingsSearchHit(section: section, item: $0) }
+            section.matches(for: query, experiment: experiment).map { SettingsSearchHit(section: section, item: $0) }
                 + (needle.isEmpty ? [] : (rows[section] ?? []).filter { $0.localizedCaseInsensitiveContains(needle) }
                     .map { SettingsSearchHit(section: section, item: $0, isServer: true) })
         }

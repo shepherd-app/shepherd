@@ -73,6 +73,7 @@ public struct StoredHostPreferences: Codable, Equatable, Sendable {
     public struct Experiments: Codable, Equatable, Sendable {
         public var goals = false
         public var projects = false
+        public var orchestrators = false
         public var designTool = false
         public var computerUse = false
         public var threadGroups = false

@@ -57,6 +57,7 @@ public struct AccessibilityNode {
     public var label: String? { string("accessibilityLabel") }
     /// A menu button's title where SwiftUI's element has one (macOS 26's does not answer it).
     public var title: String? { string("accessibilityTitle") }
+    public var help: String? { string("accessibilityHelp") }
     public var role: String? { string("accessibilityRole") }
     public var value: String? { string("accessibilityValue") }
     public var isSelected: Bool { flag("isAccessibilitySelected") }

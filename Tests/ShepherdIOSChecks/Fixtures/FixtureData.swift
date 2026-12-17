@@ -89,14 +89,24 @@ struct FixtureHostData {
     var fleetID: UUID? = nil
 
     /// Everything this build knows, `designs.v1` only while the host has designs to serve, and
-    /// `issuesAndPRs.v1` only while it answers them.
+    /// `issuesAndPRs.v1` only while it answers them. An updated host: it has the Orchestrators switch
+    /// (`experiments.orchestrators.v1`) and serves them (`orchestrators.v1`) only while the switch is on, so never by default.
     var defaultCapabilities: [String] {
+        commonCapabilities.filter { !RemoteProtocol.logicalProjectCapabilities.contains($0) }
+    }
+
+    private var commonCapabilities: [String] {
         RemoteProtocol.capabilities.filter {
             $0 != RemoteProtocol.orchestratorsCapability
                 && (designs != nil || !RemoteProtocol.designCapabilities.contains($0))
                 && (forge != nil || ($0 != RemoteProtocol.forgeCapability && $0 != RemoteProtocol.forgeBrowseCapability))
                 && (fleet != nil || ($0 != RemoteProtocol.fleetViewCapability && $0 != RemoteProtocol.fleetFollowCapability && $0 != RemoteProtocol.fleetUpdateViewCapability))
         }
+    }
+
+    /// A host from before the Orchestrators switch: it keeps Projects and offers neither the switch nor Orchestrators.
+    var legacyCapabilities: [String] {
+        commonCapabilities.filter { $0 != RemoteProtocol.orchestratorsExperimentCapability }
     }
 }
 

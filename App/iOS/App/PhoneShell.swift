@@ -28,6 +28,7 @@ struct PhoneShell: View {
         @Bindable var navigator = navigator
         // Home's badge is the Needs you count (lantern: see `init`).
         let needsYou = SidebarThreads.of(hosts).groups(HomeFeed.of(hosts).model).needsYou.count
+        let entry = orchestrators.entry
         TabView(selection: $navigator.tab) {
             Tab("Home", systemImage: "house", value: MobileNavigator.Tab.home) {
                 NavigationStack(path: $navigator.homePath) {
@@ -40,16 +41,19 @@ struct PhoneShell: View {
                     DesignsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
-            // Orchestrators stand where Projects did once a host serves them; an older host's Projects stay as they were.
-            Tab(value: MobileNavigator.Tab.projects) {
-                NavigationStack(path: $navigator.projectsPath) {
-                    ProjectsTabRoot().modifier(DuoClosedColumn()).mobileDestinations()
-                }
-            } label: {
-                if orchestrators.replacesProjects {
-                    Label("Orchestrators", systemImage: "bubble.left.and.bubble.right")
-                } else {
-                    Label("Projects", systemImage: "square.stack.3d.up")
+            // Orchestrators stand where Projects did while a host serves them; an older host's Projects stay as they were; a host
+            // with the Orchestrators switch off leaves neither.
+            if entry != .none {
+                Tab(value: MobileNavigator.Tab.projects) {
+                    NavigationStack(path: $navigator.projectsPath) {
+                        ProjectsTabRoot().modifier(DuoClosedColumn()).mobileDestinations()
+                    }
+                } label: {
+                    if entry == .orchestrators {
+                        Label("Orchestrators", systemImage: "bubble.left.and.bubble.right")
+                    } else {
+                        Label("Projects", systemImage: "square.stack.3d.up")
+                    }
                 }
             }
             Tab("Loops", systemImage: SHGlyph.loops.symbolName, value: MobileNavigator.Tab.automations) {
@@ -60,6 +64,12 @@ struct PhoneShell: View {
                     SettingsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
+        }
+        // The switch turned off (here or from another device) while its tab was open: back to Home, with nothing left pushed.
+        .onChange(of: entry, initial: true) { _, entry in
+            guard entry == .none else { return }
+            navigator.projectsPath = []
+            if navigator.tab == .projects { navigator.tab = .home }
         }
     }
 

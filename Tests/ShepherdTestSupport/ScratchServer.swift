@@ -50,6 +50,7 @@ public final class ScratchServer: @unchecked Sendable {
         // where a test asks for it with `useRealPeerCheck()`.
         server.extensionPeerCheck = { _, _ in true }
         try server.start()
+        if orchestrators { server.configureOrchestrators(enabled: true) }
     }
 
     /// Serves extension messages only from the pi process the server started for the agent they

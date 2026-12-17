@@ -75,7 +75,7 @@ struct SearchPalette: View {
             await preview.follow(store.selected?.thread, hosts: hosts)
         }
         // Orchestrators replace Projects in Go to as everywhere else once a host serves them.
-        .onChange(of: orchestrators.replacesProjects ? [] : projects.rows, initial: true) { _, rows in if goTo { store.goToProjects = rows } }
+        .onChange(of: orchestrators.entry == .projects ? projects.rows : [], initial: true) { _, rows in if goTo { store.goToProjects = rows } }
         .task(id: goTo ? navigator.selectedThread : nil) {
             guard goTo, let ref = navigator.selectedThread, let host = hosts.host(ref.host),
                   host.supports(RemoteProtocol.filesCapability), let client = host.connectedClient else { return }

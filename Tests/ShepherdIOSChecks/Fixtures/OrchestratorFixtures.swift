@@ -7,7 +7,7 @@ import ShepherdRemote
 @MainActor
 enum OrchestratorFixtures {
     // The simulator resolves the host and the screen separately. Both need the same entry IDs.
-    static var screens: [FixtureScreen] { base + flows }
+    static var screens: [FixtureScreen] { base + flows + OrchestratorSwitchFixtures.screens }
 
     private static let base: [FixtureScreen] = {
         let lead = OrchestratorSummary(name: "Atlas delivery", revision: 8, working: 1)

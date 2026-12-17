@@ -19,8 +19,9 @@ enum LogicalProjectSettingsTab: String, CaseIterable, Identifiable {
 
 extension ShepherdViewModel {
     /// This Mac's switch. Every Project entry point in the UI reads it; the host gates the requests themselves.
-    /// Orchestrators take the Projects' place wherever the host offers them: every Project entry point reads this.
-    var projectsEnabled: Bool { settings.projectsEnabled && !orchestratorsAvailable }
+    /// Only a host that still serves Projects (one without the Orchestrators switch) and has said so: an updated host
+    /// never does, whatever this Mac's old preference says, and none is drawn before the host's hello.
+    var projectsEnabled: Bool { settings.projectsEnabled && legacyProjectsServed }
 
     /// The pages that exist only while Projects is on.
     var isProjectDestination: Bool { destination == .project }

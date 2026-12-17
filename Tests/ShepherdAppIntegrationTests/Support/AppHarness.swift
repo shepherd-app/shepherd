@@ -37,6 +37,7 @@ final class AppHarness {
         scratch = try ScratchServer(dir: directory, orchestrators: orchestrators, modelCatalog: modelCatalog, pi: setup, triggerSource: triggerSource,
                                     forgeRunner: forgeRunner)
         settings = AppSettings(store: defaults)
+        if orchestrators { settings.orchestratorsEnabled = true }
         keybindings = KeybindingsStore(store: defaults)
         themeManager = ThemeManager(store: defaults, environmentTheme: nil, systemColorScheme: .dark)
         // A client polls its hosts' subagents every 3 s; tests that wait on a change would sit
