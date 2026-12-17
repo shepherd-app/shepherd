@@ -167,7 +167,7 @@ struct OrchestratorFlowTests {
             rig.window.layout()
             return chip()?.label == "Model settings: anthropic/claude-sonnet-4-5" && rig.control("Attach file") != nil
         }
-        #expect(rig.control("Send")?.isEnabled == false, "an empty composer sends nothing")
+        #expect(rig.control("Send") == nil && rig.control("Stop")?.isEnabled == true, "the working lead offers Stop instead of an empty send")
         #expect(rig.control("Starting the agent") == nil && rig.control("Waiting for the agent") == nil, "no agent is starting")
 
         // An image alone is a message.
@@ -206,7 +206,10 @@ struct OrchestratorFlowTests {
         try await eventuallyOnMain("Speed to be offered") {
             rig.window.layout(); return rig.client.offeredServiceTiers == [.standard, .fast]
         }
-        try rig.press("Model settings: \(pick)")
+        // Choosing a level leaves the normal thread popover open. A native click outside
+        // dismisses it, but an accessibility press on Send need not do so.
+        rig.window.layout()
+        if rig.window.element("All models\u{2026}") == nil { try rig.press("Model settings: \(pick)") }
         try await eventuallyOnMain("the Speed segments") { rig.window.layout(); return !rig.window.buttons(in: "Speed").isEmpty }
         try rig.window.press("Fast", in: "Speed")
         try await eventuallyOnMain("the tier") { rig.client.composerServiceTier == .fast }
@@ -220,6 +223,13 @@ struct OrchestratorFlowTests {
         _ = rig.client.chooseModel("acme/text-only", thinking: nil)
         try await eventuallyOnMain("attach to go") { rig.window.layout(); return rig.control("Attach file") == nil }
         #expect(!rig.client.acceptsImages)
+        try await rig.waitForControl("Stop")
+        try rig.press("Stop")
+        try await eventuallyOnMain("the team stops and Send returns") {
+            rig.window.layout()
+            return host.sent.last?.text == "stop" && rig.client.leads.first?.stopped == true
+                && rig.control("Send")?.isEnabled == false && rig.control("Stop") == nil
+        }
     }
 
     @MainActor

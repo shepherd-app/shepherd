@@ -53,6 +53,12 @@ struct FixtureHostData {
     var withoutThinking: [String]? = nil
     /// The levels models.json configures per model (`ModelListing.thinkingLevels`).
     var thinkingLevels: [String: [String]]? = nil
+    /// The speed tiers `listModels` says each model offers (`ModelListing.serviceTiers`).
+    var serviceTiers: [String: [String]]? = nil
+    /// The models `listModels` says take no images; nil answers as an older host does.
+    var withoutImages: [String]? = nil
+    /// The model `listModels` names as the host's default; nil is the first listed.
+    var defaultModel: String? = nil
     /// Answers a request before the default handler (agent queries, transcripts, …); nil
     /// falls through.
     var reply: (@Sendable (RemoteRequest) -> RemoteReply?)? = nil

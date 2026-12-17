@@ -171,6 +171,9 @@ struct OrchestratorComposer: View {
             send: { text, images in await client.send(to: lead, text: text, images: images) },
             refusal: { client.error })
         if client.supportsComposer {
+            if client.canStop {
+                send.stopTeam = { Task { await client.send(to: lead, text: "stop", images: []) } }
+            }
             send.model = ProjectConversationModel(
                 current: client.composerModel, thinking: client.composerThinking,
                 // A pick that finishes after another lead was opened is not that lead's: it changes nothing there.
@@ -201,8 +204,8 @@ private struct OrchestratorEntryView: View {
         switch entry.kind {
         case .person:
             VStack(alignment: .trailing, spacing: SH.Space.xs) {
-                if !entry.text.isEmpty {
-                    Text(entry.text).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).textSelection(.enabled)
+                if !entry.messageText.isEmpty {
+                    Text(entry.messageText).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).textSelection(.enabled)
                 }
                 // The transcript records how many images went with the message, never the images.
                 if let count = entry.imageCount, count > 0 {

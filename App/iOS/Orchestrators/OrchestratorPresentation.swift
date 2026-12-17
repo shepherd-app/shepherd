@@ -40,6 +40,8 @@ struct OrchestratorLine: Identifiable, Equatable {
     let engineer: String?
     /// Where its evidence opens, for a line that is about one assignment's work.
     let assignment: AssignmentID?
+    /// How many images the message carried, as the host recorded it (never the images themselves).
+    var images: Int? = nil
 
     /// Whether the line is the person's own words.
     var fromPerson: Bool { kind == .person }
@@ -159,7 +161,8 @@ enum OrchestratorPresentation {
             .sorted { a, b in a.element.date != b.element.date ? a.element.date < b.element.date : a.offset < b.offset }
             .map { _, entry in
                 let engineer = entry.assignmentID.flatMap { assigned[$0] }.flatMap { engineers[$0] }
-                return OrchestratorLine(id: entry.id, kind: entry.kind, text: entry.text, engineer: engineer, assignment: entry.assignmentID)
+                return OrchestratorLine(id: entry.id, kind: entry.kind, text: entry.messageText, engineer: engineer, assignment: entry.assignmentID,
+                                        images: entry.imageCount)
             }
     }
 

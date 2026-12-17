@@ -43,6 +43,11 @@ const server = http.createServer(async (req, res) => {
       function: { name: "propose_title", arguments: JSON.stringify({ title }) } }] }));
     return finish("tool_calls");
   }
+  if (text.startsWith("composer probe")) {
+    const images = Array.isArray(last.content) ? last.content.filter(part => part.type === "image_url" && part.image_url.url.startsWith("data:image/png;base64,")) : [];
+    res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));
+    return finish("stop");
+  }
   // Run the real extension and wire, without relying on a model to decide which tool to call.
   const delegate = /^delegate replay ([\da-f-]+)$/.exec(text);
   const worker = text.includes("Assignment from your lead: run the replay check");

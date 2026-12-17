@@ -7,7 +7,7 @@ import ShepherdRemote
 @MainActor
 enum OrchestratorFixtures {
     // The simulator resolves the host and the screen separately. Both need the same entry IDs.
-    static var screens: [FixtureScreen] { base + flows + OrchestratorSwitchFixtures.screens }
+    static var screens: [FixtureScreen] { base + flows + OrchestratorSwitchFixtures.screens + OrchestratorComposerFixtures.screens }
 
     private static let base: [FixtureScreen] = {
         let lead = OrchestratorSummary(name: "Atlas delivery", revision: 8, working: 1)
@@ -109,7 +109,7 @@ enum OrchestratorFixtures {
     }
 
     /// Opens the lead the way a person does: the row on a phone, the sidebar selection on an iPad.
-    private static func openLead(_ app: MobileApp, _ lead: OrchestratorSummary, last: UUID?) async {
+    static func openLead(_ app: MobileApp, _ lead: OrchestratorSummary, last: UUID?) async {
         SidebarAutomationsCheck.enableAccessibility()
         let owner = FixtureData.studio
         await FixtureCheck.wait("host connected to the lead", seconds: 10) { app.orchestrators.session(owner) != nil }
@@ -117,7 +117,7 @@ enum OrchestratorFixtures {
             await FixtureCheck.wait("fixture lead is available", seconds: 15) {
                 app.orchestrators.session(owner)?.client.leads.first?.id == lead.id
             }
-            await press(anyOf: [lead.name], prefix: true, "pressed \"\(lead.name)\"") { TriggerFlowCheck.element("Message") != nil }
+            await press(anyOf: [lead.name], prefix: true, "pressed \"\(lead.name)\"") { TriggerFlowCheck.element("Message to agent") != nil }
         } else {
             app.orchestrators.select(lead.id, host: owner)
             app.navigator.openOrchestrator(host: owner)
@@ -217,7 +217,7 @@ enum OrchestratorFixtures {
     }
 
     private static func waitForChat(_ lead: OrchestratorSummary) async {
-        await FixtureCheck.wait("the composer is back", seconds: 8) { TriggerFlowCheck.element("Message") != nil }
+        await FixtureCheck.wait("the composer is back", seconds: 8) { TriggerFlowCheck.element("Message to agent") != nil }
         await FixtureCheck.wait("the lead's name is intact", seconds: 8) { TriggerFlowCheck.element(lead.name, prefix: true) != nil }
     }
 
@@ -340,8 +340,8 @@ enum OrchestratorFixtures {
             FixtureScreen(name: "orchestrator-work-return-chat", hosts: [shortHost], tab: .projects, prepare: { app in
                 await listAndBack(app)
                 // With the inspector beside the chat the composer never left; otherwise the list is a screen over it.
-                if TriggerFlowCheck.element("Message") == nil {
-                    await press(anyOf: [lead.name, "Back"], "Back from Work to the chat", goingBack: true) { TriggerFlowCheck.element("Message") != nil }
+                if TriggerFlowCheck.element("Message to agent") == nil {
+                    await press(anyOf: [lead.name, "Back"], "Back from Work to the chat", goingBack: true) { TriggerFlowCheck.element("Message to agent") != nil }
                 }
                 await waitForChat(lead)
                 TriggerFlowCheck.check(inspecting(app, nil), "no record is open on the chat")

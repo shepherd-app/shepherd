@@ -100,7 +100,12 @@ struct OrchestratorComposerTests {
         let model = OrchestratorsModel(client: client, host: RemoteHostClient())
         let input = model.input(for: a)
         #expect(model.input(for: a) === input && model.input(for: b) !== input)
+        let picture = ImageAttachment(name: "sketch.png", image: NativeImage(mimeType: "image/png", data: Data([1])))
+        input.attachments.add([(picture.name, picture)])
         let next = OrchestratorsModel(client: client, host: RemoteHostClient(), carrying: model)
-        #expect(next.input(for: a) === input)
+        #expect(next.input(for: a) !== input)
+        input.attachments.removeAll() // The old connection acknowledges Send after replacement.
+        #expect(next.input(for: a).attachments.items == [picture])
+        #expect(next.input(for: b).attachments.items.isEmpty)
     }
 }

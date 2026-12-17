@@ -96,6 +96,15 @@ public struct OrchestratorEntry: Identifiable, Hashable, Codable, Sendable {
     /// A transcript records attachment count, never the image bytes.
     public var imageCount: Int?
 
+    /// Older viewers receive the attachment note in plain text. Rich viewers draw it once as a label.
+    public var messageText: String {
+        guard kind == .person, let imageCount else { return text }
+        let note = imageCount == 1 ? "1 image attached" : "\(imageCount) images attached"
+        if text == note { return "" }
+        let suffix = "\n\n" + note
+        return text.hasSuffix(suffix) ? String(text.dropLast(suffix.count)) : text
+    }
+
     public init(id: UUID = UUID(), kind: Kind, text: String, assignmentID: AssignmentID? = nil,
                 attemptID: AttemptID? = nil, date: Date = Date()) {
         self.id = id; self.kind = kind; self.text = text; self.assignmentID = assignmentID

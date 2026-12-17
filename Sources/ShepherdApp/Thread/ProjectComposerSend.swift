@@ -17,6 +17,8 @@ struct ProjectComposerSend {
     var carriesImages: Bool = true
     /// An archived Project takes no message at all (the owner refuses one): Send stays off until Unarchive, where a paused one holds it.
     var sendDisabled = false
+    /// A lead can stop its team without a native thread to abort.
+    var stopTeam: (() -> Void)?
     var send: (String, [NativeImage]) async -> Bool
     /// Why the last send was refused, for the composer's own failed line. nil when it has nothing to say.
     var refusal: () -> String? = { nil }

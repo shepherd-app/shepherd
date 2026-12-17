@@ -1029,7 +1029,7 @@ struct Composer: View, Equatable {
     private var controlsModel: ComposerControlsModel {
         let working = running
         let draftEmpty = !store.hasDraft && input.attachments.isEmpty && input.capture == nil
-        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working, hasInput: !draftEmpty)
+        let stops = NativeSendChoice.stopsInPlaceOfSend(running: working || projectSend?.stopTeam != nil, hasInput: !draftEmpty)
         return ComposerControlsModel(
             active: active, canAttach: canAttach, attachFull: input.attachments.isFull,
             model: modelName, modelQualified: modelID.map { catalog?.isAmbiguous($0) ?? false } ?? false,
@@ -1041,7 +1041,7 @@ struct Composer: View, Equatable {
                                                   hostReportsStalls: store.hostReportsStalls(), waitedPastDelay: startingShown),
             busy: store.busy, stops: stops, sendMenu: working && !draftEmpty && !store.busy,
             sendRinged: menu == .send, contextOpen: menu == .context,
-            actionEnabled: stops ? active && store.supports("abort") : canSend,
+            actionEnabled: stops ? active && (projectSend?.stopTeam != nil || store.supports("abort")) : canSend,
             actionHelp: stops ? stopHelp : sendHelp(working: working),
             hooks: hookPresenter?.indicator(cwd: hookDirectory),
             dictation: dictates ? (dictationLive != nil) : nil)
@@ -1067,7 +1067,8 @@ struct Composer: View, Equatable {
     }
 
     private var stopHelp: String {
-        store.hasLiveSubagents ? "Stop the agent and its subagents" : "Stop the agent's turn"
+        if projectSend?.stopTeam != nil { return "Stop the Orchestrator and its engineers" }
+        return store.hasLiveSubagents ? "Stop the agent and its subagents" : "Stop the agent's turn"
     }
 
     private func sendHelp(working: Bool) -> String {
@@ -1081,6 +1082,7 @@ struct Composer: View, Equatable {
     }
 
     private func stop() {
+        if let stopTeam = projectSend?.stopTeam { stopTeam(); return }
         guard store.subagents.count(where: { !$0.isTerminal }) > 1 else { Task { await store.abortAll() }; return }
         switch AppSettings.shared.skipped(.stopAll) {
         case StopAllDialog.stopAgentLabel?: Task { await store.abort() }

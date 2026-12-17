@@ -57,19 +57,28 @@ enum OrchestratorTurn {
     /// Project coordinator's launch, which also leaves out context files and project
     /// configuration). An engineer has pi's coding tools and a space's own configuration
     /// (the user's home folder excepted), as any thread does.
-    static func command(home: PiHome, agent: AgentID, session: String, cwd: String, model: String?, lead: Bool,
+    ///
+    /// `thinking` and `model` start a fresh session; a resumed one keeps its own (`PiLaunch.agent`), so a turn that
+    /// must change them says so over RPC (`OrchestratorRunner.start(reassert:)`). `serviceTier` raises only the
+    /// lead's own requests: a raised tier loads the service tier extension beside the Orchestrator's, nothing else.
+    static func command(home: PiHome, agent: AgentID, session: String, cwd: String, model: String?, thinking: String? = nil,
+                        serviceTier: ServiceTier? = nil, lead: Bool,
                         socket: String, extensionPath: String) throws -> SessionCommand {
-        var line = try PiLaunch.agent(home: home, cwd: cwd, sessionID: session, model: model, thinking: nil, extensions: [],
+        var line = try PiLaunch.agent(home: home, cwd: cwd, sessionID: session, model: model, thinking: thinking, extensions: [],
                                       untrustedProject: PiLaunch.isHomeFolder(cwd, userHome: home.userHome), coordinator: lead, privateAssignment: !lead)
         // `coordinator` already says `--no-extensions`; an engineer's launch must too, so nothing
         // pi discovers (the pi home's extensions, a project's) loads beside the one it is given.
         if !lead { line.script += " --no-extensions" }
         line.script += " --no-mcp -e \(PiLaunch.quoted(extensionPath))"
-        let env = [
+        var env = [
             "SHEPHERD_AGENT_ID": agent.rawValue,
             "SHEPHERD_SOCKET": socket,
             roleKey: lead ? leadRole : engineerRole,
         ]
+        if lead, let serviceTier, serviceTier != .standard {
+            line.script += " -e \(PiLaunch.quoted(ServiceTierExtension.path(in: home)))"
+            env.merge(ServiceTierExtension.environment(for: agent, in: home)) { _, value in value }
+        }
         return SessionCommand(argv: line.argv, env: env)
     }
 
@@ -120,6 +129,8 @@ final class OrchestratorRunner: @unchecked Sendable {
         var receipt: URL?
         var earliestBirth: UInt64?
         var temporary: URL?
+        /// This turn's service tier file, written before pi started and removed when the turn is over.
+        var usesTierFile = false
 
         init(agent: AgentID, session: RPCSession, marker: UUID, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             self.agent = agent
@@ -138,6 +149,8 @@ final class OrchestratorRunner: @unchecked Sendable {
     var observedModel: ((AgentID, String?) -> Void)?
     var activity: ((AgentID, OrchestratorEntry.Kind, String) -> Void)?
 
+    /// Added to every turn's pi environment, for tests to watch the stub; empty in the app.
+    var extraEnvironment: [String: String] = [:]
     /// How long pi may take to acknowledge the prompt: its start-up counts.
     var promptTimeout: TimeInterval = 120
     /// How long a turn that has ended, been cancelled or been stopped may take to settle before pi is killed.
@@ -157,12 +170,27 @@ final class OrchestratorRunner: @unchecked Sendable {
     /// Throws, with nothing started, when the agent's previous turn has not completed, the session folder
     /// is outside the pi home, the extension is not installed or pi cannot be spawned. Call after
     /// `PiSetup.prepare()` has succeeded. Server queue.
-    func start(agent: AgentID, session: String, cwd: String, model: String?, lead: Bool, prompt: String,
+    ///
+    /// `images` go with the prompt. `reassert` (the lead's person-chosen model or level) sends `set_model` and
+    /// `set_thinking_level` before the prompt, so a resumed session follows the choice instead of its saved one; a
+    /// refusal ends the turn rather than letting it run on another model. `serviceTier` applies to a lead only.
+    func start(agent: AgentID, session: String, cwd: String, model: String?, thinking: String? = nil, serviceTier: ServiceTier? = nil,
+               reassert: Bool = false, images: [NativeImage] = [], lead: Bool, prompt: String,
                processMarker: UUID = UUID(), exitReceipt: URL? = nil, directoryFD: Int32? = nil,
                completion: @escaping @Sendable (Result<String, Error>) -> Void) throws {
         guard runs[agent] == nil else { throw OrchestratorTurnFailure.busy }
-        let command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
+        let raised = lead && serviceTier.map { $0 != .standard } == true
+        var command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
+                                                   thinking: thinking, serviceTier: serviceTier,
                                                    lead: lead, socket: socket, extensionPath: try extensionPath())
+        command.env.merge(extraEnvironment) { _, value in value }
+        if raised, let serviceTier {
+            do { try ServiceTierFile.write(serviceTier, for: agent, in: setup.files) }
+            catch {
+                ServiceTierFile.remove(for: agent, in: setup.files)
+                throw OrchestrationError("Fast speed could not be prepared. Nothing was sent.")
+            }
+        }
         let marker = processMarker.uuidString
         let fd = lead || directoryFD != nil ? nil : open(cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         defer { if let fd, fd >= 0 { close(fd) } }
@@ -176,9 +204,11 @@ final class OrchestratorRunner: @unchecked Sendable {
             rpc = try RPCSession(params: params, queue: queue, workBudget: .shared, processMarker: marker, directoryFD: directoryFD ?? fd)
         } catch {
             if let scope { try? FileManager.default.removeItem(at: scope.temporary) }
+            if raised { ServiceTierFile.remove(for: agent, in: setup.files) }
             throw error
         }
         let run = Run(agent: agent, session: rpc, marker: processMarker, completion: completion)
+        run.usesTierFile = raised
         run.receipt = exitReceipt
         run.temporary = scope?.temporary
         run.earliestBirth = earliestBirth
@@ -197,7 +227,41 @@ final class OrchestratorRunner: @unchecked Sendable {
             self.exited(run, code: code)
         }
         rpc.start()
-        rpc.request(.prompt(message: prompt), timeout: promptTimeout) { [weak self, weak run] result in
+        var settings: [(RPCCommand, String)] = []
+        if reassert {
+            if let model, let slash = model.firstIndex(of: "/"), slash > model.startIndex, model.index(after: slash) < model.endIndex {
+                settings.append((.setModel(provider: String(model[..<slash]), modelId: String(model[model.index(after: slash)...])), "switch to \(model)"))
+            } else if model != nil {
+                conclude(run, .failure(OrchestratorTurnFailure.rejected("the model is not provider/id")), turnMayRun: false)
+                return
+            }
+            if let thinking { settings.append((.setThinkingLevel(level: thinking), "set reasoning to \(thinking)")) }
+        }
+        send(settings[...], prompt: prompt, images: images, run: run)
+    }
+
+    /// The turn's first words to pi, in order: each setting must be taken before the next goes, and the prompt last.
+    private func send(_ settings: ArraySlice<(RPCCommand, String)>, prompt: String, images: [NativeImage], run: Run) {
+        guard current(run), !run.concluding else { return }
+        if let (command, what) = settings.first {
+            run.session.request(command, timeout: promptTimeout) { [weak self, weak run] result in
+                guard let self, let run else { return }
+                switch result {
+                case .success(let response) where response.success:
+                    self.send(settings.dropFirst(), prompt: prompt, images: images, run: run)
+                case .success(let response):
+                    self.conclude(run, .failure(OrchestratorTurnFailure.rejected("pi could not \(what): \(response.error ?? "no reason given")")), turnMayRun: false)
+                case .failure(.timeout):
+                    self.conclude(run, .failure(OrchestratorTurnFailure.timeout), turnMayRun: false)
+                case .failure(.exited):
+                    break // `exited` reports it, with what pi wrote last
+                case .failure(let error):
+                    self.conclude(run, .failure(OrchestratorTurnFailure.rejected(error.description)), turnMayRun: false)
+                }
+            }
+            return
+        }
+        let taken: (Result<RPCResponse, RPCError>) -> Void = { [weak self, weak run] result in
             guard let self, let run else { return }
             switch result {
             case .success(let response) where response.success:
@@ -211,6 +275,20 @@ final class OrchestratorRunner: @unchecked Sendable {
             case .failure(let error):
                 self.conclude(run, .failure(OrchestratorTurnFailure.rejected(error.description)), turnMayRun: false)
             }
+        }
+        if images.isEmpty {
+            run.session.request(.prompt(message: prompt), timeout: promptTimeout, completion: taken)
+        } else {
+            // Encoding the pictures is slow and never runs on this queue; the frame is admitted back on it only
+            // if the turn is still the current one and not being stopped.
+            run.session.requestPrepared(type: "prompt", timeout: promptTimeout,
+                                        preparationBytes: prompt.utf8.count * 12 + images.reduce(0) { $0 + $1.data.count } * 6 + 64 * 1024,
+                                        prepare: { .prompt(message: prompt, images: images.map { RPCImage(data: $0.data.base64EncodedString(), mimeType: $0.mimeType) }) },
+                                        isCurrent: { [weak self, weak run] in
+                                            guard let self, let run else { return false }
+                                            return self.current(run) && !run.concluding
+                                        },
+                                        onAdmitted: {}, onLateResponse: nil, completion: taken)
         }
     }
 
@@ -359,6 +437,8 @@ final class OrchestratorRunner: @unchecked Sendable {
             let confirmed = report.confirmedEmpty || (report.complete && (!needsProof || sweep.confirmsExit()))
             if !confirmed { ShepherdLog.warning("Orchestrator: \(report.summary)") }
             if confirmed, let temporary = run.temporary { try? FileManager.default.removeItem(at: temporary) }
+            // The speed file belongs to this one turn. Gone, a straggling pi reads Standard.
+            if run.usesTierFile { ServiceTierFile.remove(for: run.agent, in: setup.files) }
             if confirmed, let receipt {
                 do { try OrchestratorOwner.exitProof(run.marker).write(to: receipt, options: .atomic) }
                 catch { ShepherdLog.warning("Could not record a writer exit for recovery.") }

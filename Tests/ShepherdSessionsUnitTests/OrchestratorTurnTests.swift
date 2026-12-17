@@ -32,6 +32,28 @@ struct OrchestratorTurnTests {
 
     func script(_ command: SessionCommand) -> String { command.argv[3] }
 
+    func choice(lead: Bool, thinking: String? = nil, tier: ServiceTier? = nil) throws -> SessionCommand {
+        try OrchestratorTurn.command(home: Self.home, agent: Self.agent, session: "sess-1", cwd: PiLaunchTests.cwd, model: "anthropic/claude-sonnet-4-5",
+                                     thinking: thinking, serviceTier: tier, lead: lead, socket: "/tmp/s.sock", extensionPath: Self.extensionPath)
+    }
+
+    @Test func aLeadStartsItsFreshSessionAtTheChosenLevel() throws {
+        #expect(script(try choice(lead: true, thinking: "high")).contains(" --thinking 'high'"))
+        #expect(!script(try choice(lead: true)).contains("--thinking"))
+    }
+
+    @Test func fastSpeedLoadsTheServiceTierExtensionForTheLeadAndNobodyElse() throws {
+        let tier = ServiceTierExtension.path(in: Self.home)
+        let fast = try choice(lead: true, tier: .fast)
+        #expect(script(fast).hasSuffix(" -e '\(tier)'"))
+        #expect(script(fast).components(separatedBy: " -e ").count == 3, "the Orchestrator's and the tier's, no other")
+        #expect(fast.env[ServiceTierExtension.environmentKey] == ServiceTierFile.url(for: Self.agent, in: Self.home)?.path)
+        for command in [try choice(lead: true), try choice(lead: true, tier: .standard), try choice(lead: false, tier: .fast)] {
+            #expect(script(command).components(separatedBy: " -e ").count == 2)
+            #expect(command.env[ServiceTierExtension.environmentKey] == nil)
+        }
+    }
+
     @Test func leadHasNoBuiltInToolsAndOnlyTheOrchestratorExtension() throws {
         let command = try launch(lead: true, model: "anthropic/claude-sonnet-4-5")
         let script = script(command)

@@ -36,7 +36,13 @@ final class OrchestratorsModel {
             query = old.query
             folded = old.folded
             anchors = old.anchors
-            inputs = old.inputs
+            // Do not let a late Send on the old connection remove attachments from the restored draft.
+            inputs = old.inputs.mapValues { previous in
+                let input = ThreadInput()
+                input.attachments = previous.attachments
+                input.capture = previous.capture
+                return input
+            }
             client.restoreSession(from: old.client)
         }
     }
