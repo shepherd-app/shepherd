@@ -146,6 +146,10 @@ struct OrchestratorFlowTests {
             Issue.record("Evidence nodes: \(rig.window.elements().compactMap { $0.label ?? $0.value }.suffix(28)); entries: \(rig.client.inspection?.entries.count ?? -1)")
             throw error
         }
+        let editors = rig.window.elements().filter { $0.role == "AXTextArea" || $0.role == "AXTextField" }
+        #expect(editors.count == 1, "evidence is read-only; only the lead composer accepts text")
+        #expect(editors.first?.value == rig.client.draft)
+        #expect(rig.labels().filter { $0 == "Send" }.count == 1)
         #expect(host.sent.isEmpty, "opening evidence sends nothing to the lead")
         #expect(rig.client.draft == "Ask Kai whether iPhone matches")
 
@@ -343,11 +347,13 @@ struct OrchestratorFlowTests {
         #expect(rig.control(running) == nil)
         #expect(!host.entries(host.leadID).contains { $0.text == "Look into the delay" }, "the held message has not landed")
 
-        // The held message still lands once the host takes it, and the stop is not undone.
+        // A late success must not clear a newer unsent draft or undo the stop.
+        rig.client.draft = "Ask me before restarting"
         held.open()
         try await eventuallyOnMain("the held message to land") {
             rig.client.thread?.entries.contains { $0.kind == .person && $0.text == "Look into the delay" } == true
         }
+        #expect(rig.client.draft == "Ask me before restarting")
         #expect(rig.client.leads.first?.stopped == true && rig.client.error == nil)
     }
 }
