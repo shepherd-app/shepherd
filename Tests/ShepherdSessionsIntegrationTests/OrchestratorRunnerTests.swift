@@ -190,7 +190,7 @@ struct OrchestratorRunnerTests {
         // A complete scan is not always possible on macOS. Require positive
         // proof from the runner that reaped this exact activation instead.
         let receipt = try #require(original.exitReceipt)
-        #expect(try Data(contentsOf: receipt) == Data(original.marker.uuidString.utf8))
+        #expect(try Data(contentsOf: receipt) == OrchestratorOwner.exitProof(original.marker))
         #expect(stub.pid(agent) == nil)
         owner.queue.async { owner.inspectInterruptedWriters() }
         try await eventually("the new assignment to launch after a complete, empty scan") {

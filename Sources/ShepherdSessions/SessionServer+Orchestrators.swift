@@ -133,10 +133,12 @@ final class OrchestratorRuntime: @unchecked Sendable {
                                 throw OrchestrationError("Space moved or disappeared before launch.")
                             }
                         }
-                        let cwd = try launch.validatedDirectory()
+                        let directory = try launch.openDirectory()
+                        defer { if let directory { close(directory) } }
+                        let cwd = turn.folder
                         try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model,
                                               lead: launch.space == nil, prompt: launch.prompt, processMarker: launch.marker,
-                                              exitReceipt: launch.exitReceipt) { [weak self] result in
+                                              exitReceipt: launch.exitReceipt, directoryFD: directory) { [weak self] result in
                             self?.finished(turn.agent, result)
                         }
                     } catch { self.finished(turn.agent, .failure(error)) }

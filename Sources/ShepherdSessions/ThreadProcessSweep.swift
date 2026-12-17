@@ -10,6 +10,7 @@ struct ThreadProcessSweep: Sendable {
     let markers: Set<String>
     var bashScopes: Set<UUID>? = nil
     var tracked: Set<OwnedProcessTree.Birth> = []
+    var earliestBirth: UInt64? = nil
 
     struct Report: Sendable {
         var found = 0
@@ -88,18 +89,37 @@ struct ThreadProcessSweep: Sendable {
         let bashEntries = bashScopes.map { Set($0.map { Array("\(Self.bashKey)=\($0.uuidString.lowercased())".utf8) }) }
         return pids.prefix(used / MemoryLayout<pid_t>.stride).compactMap { pid in
             guard pid > 1, pid != getpid() else { return nil }
-            guard let info = Self.info(pid) else { incomplete = true; return nil }
+            guard let info = Self.info(pid) else {
+                // Some system helpers deny proc_pidinfo. The kernel's public
+                // process snapshot still gives a birth time and zombie status.
+                var snapshot = kinfo_proc()
+                var bytes = MemoryLayout<kinfo_proc>.size
+                var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+                if sysctl(&query, 4, &snapshot, &bytes, nil, 0) == 0 {
+                    let proc = snapshot.kp_proc
+                    if bytes == 0 || proc.p_stat == SZOMB { return nil }
+                    if let earliestBirth, proc.p_starttime.tv_sec < earliestBirth { return nil }
+                }
+                if kill(pid, 0) == 0 || errno != ESRCH { incomplete = true }
+                return nil
+            }
             guard info.pbi_status != UInt32(SZOMB) else { return nil }
-            guard let identity = Self.token(pid) else { incomplete = true; return nil }
+            // An unrelated protected process already running before spawn cannot inherit this launch's marker.
+            if let earliestBirth, info.pbi_start_tvsec < earliestBirth { return nil }
+            let identity = Self.token(pid)
             var mib = [CTL_KERN, KERN_PROCARGS2, pid]
             var size = buffer.count
             guard buffer.withUnsafeMutableBytes({ sysctl(&mib, 3, $0.baseAddress, &size, nil, 0) }) == 0,
                   let matches = Self.matches(buffer, size: size, threadEntries: threadEntries, bashEntries: bashEntries) else {
-                incomplete = true
+                if kill(pid, 0) == 0 || errno != ESRCH {
+                    if Self.info(pid)?.pbi_status != UInt32(SZOMB) { incomplete = true }
+                }
                 return nil
             }
             guard matches else { return nil }
-            guard Self.token(pid)?.val.7 == identity.val.7 else { incomplete = true; return nil }
+            // A task port can be denied for unrelated protected processes whose
+            // environment is readable. Require both tokens before acting on a match.
+            guard let identity, Self.token(pid)?.val.7 == identity.val.7 else { incomplete = true; return nil }
             if tracked.contains(OwnedProcessTree.Birth(info)) { trackedMatches.insert(Self.identityKey(identity)) }
             return identity
         }
@@ -132,7 +152,6 @@ struct ThreadProcessSweep: Sendable {
 
     private static let bashPrefix = Array("\(bashKey)=".utf8)
 
-    /// Called off the server queue. No wait and no scan on successful Bash return.
     /// After an interrupted host, absence of a PID alone is not sufficient:
     /// descendants can keep writing. This inspection never signals a process.
     func confirmsExit() -> Bool {
@@ -143,6 +162,7 @@ struct ThreadProcessSweep: Sendable {
         return matches?.isEmpty == true && !incomplete
     }
 
+    /// Called off the server queue. No wait and no scan on successful Bash return.
     func run() async -> Report {
         var found = Set<UInt64>(), attempted = Set<UInt64>(), forced = Set<UInt64>()
         var survivors = [audit_token_t]()
@@ -168,11 +188,18 @@ struct ThreadProcessSweep: Sendable {
             survivors = await Self.waitForExit(remaining, until: .now + .seconds(1))
         }
         var alive = Set(survivors.filter(Self.live).map(Self.identityKey))
-        if let matches = matchingProcesses(incomplete: &report.incompleteInspection, trackedMatches: &trackedMatches) {
-            alive.formUnion(matches.map(Self.identityKey))
-        } else {
-            report.enumerated = false
-        }
+        // A process between fork and exec may not have a readable environment yet.
+        // Only a full, fresh final scan can clear an earlier inspection gap.
+        let deadline = ContinuousClock.now + .milliseconds(400)
+        repeat {
+            var incomplete = false
+            let matches = matchingProcesses(incomplete: &incomplete, trackedMatches: &trackedMatches)
+            report.enumerated = matches != nil
+            report.incompleteInspection = incomplete
+            if let matches { alive.formUnion(matches.map(Self.identityKey)) }
+            if report.complete || !alive.isEmpty || earliestBirth == nil || Task.isCancelled { break }
+            try? await Task.sleep(for: .milliseconds(20))
+        } while ContinuousClock.now < deadline
         found.formUnion(alive)
         report.found = found.subtracting(trackedMatches).count
         report.exited = attempted.subtracting(alive).subtracting(trackedMatches).count

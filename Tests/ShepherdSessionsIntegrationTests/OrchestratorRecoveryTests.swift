@@ -151,6 +151,49 @@ struct OrchestratorRecoveryTests {
         #expect(try await liveAgents(remote.server).isEmpty)
     }
 
+    @Test func queuedLeadMessagesNeverReuseAnInterruptedSession() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        _ = try f.send("What's the latest?")
+        let db = try OrchestratorStore(directory: f.root.appendingPathComponent("orchestrators"))
+        func readTeam() throws -> OrchestratorTeam {
+            try JSONDecoder().decode(OrchestratorTeam.self, from: #require(try db.load(f.id)))
+        }
+        let previous = try readTeam().leadSession
+        f.owner.finish(f.lead, result: .failure(OrchestratorTurnFailure.exitUnconfirmed))
+        let team = try readTeam()
+        #expect(team.leadSession != previous)
+        #expect(team.turns.map(\.session) == [team.leadSession])
+        let recovered = OrchestratorOwner(directory: f.root.appendingPathComponent("orchestrators")) { _ in
+            Issue.record("Do not replay queued messages on restart")
+        }
+        _ = try recovered.request(.read(f.id))
+        #expect(try readTeam().turns.isEmpty)
+    }
+
+    @Test func interruptedLegacyWritersWithNoMarkerStayHeldUntilAReboot() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        let work = try f.assign("Kai")
+        let directory = f.root.appendingPathComponent("orchestrators")
+        let db = try OrchestratorStore(directory: directory)
+        func rewriteBoot(_ boot: UUID?) throws {
+            var team = try JSONDecoder().decode(OrchestratorTeam.self, from: #require(try db.load(f.id)))
+            team.writerMarkers = nil
+            team.writerBoots = boot.map { [work.id.rawValue: $0] }
+            let previous = team.summary.revision
+            team.summary.revision += 1
+            try db.save(summary: team.summary, expectedRevision: previous, state: JSONEncoder().encode(team), entries: [])
+        }
+        func restart() throws -> OrchestratorAssignment.Phase? {
+            let next = OrchestratorOwner(directory: directory) { _ in Issue.record("Never replay legacy work") }
+            return try next.request(.read(f.id)).assignments.first?.phase
+        }
+        try rewriteBoot(nil)
+        #expect(try restart() == .unknown)
+        #expect(try restart() == .unknown)
+        try rewriteBoot(UUID())
+        #expect(try restart() == .stopped)
+    }
+
     @Test func onlyTheMatchingReapReceiptReleasesAnInterruptedWriter() throws {
         let f = try OrchestratorOwnerTests.Fixture()
         _ = try f.assign("Rowan")
@@ -164,7 +207,7 @@ struct OrchestratorRecoveryTests {
         }
         try Data(UUID().uuidString.utf8).write(to: receipt)
         #expect(try restart().assignments.first?.phase == .unknown)
-        try Data(launch.marker.uuidString.utf8).write(to: receipt)
+        try OrchestratorOwner.exitProof(launch.marker).write(to: receipt)
         #expect(try restart().assignments.first?.phase == .stopped)
         #expect(!FileManager.default.fileExists(atPath: receipt.path))
         #expect(try restart().assignments.first?.phase == .stopped)
@@ -174,11 +217,17 @@ struct OrchestratorRecoveryTests {
         let f = try OrchestratorOwnerTests.Fixture()
         _ = try f.assign("Rowan")
         let launch = try #require(f.workers.first)
-        _ = try launch.validatedDirectory()
+        let descriptor = try #require(try launch.openDirectory())
+        defer { close(descriptor) }
+        var original = stat()
+        try #require(fstat(descriptor, &original) == 0)
         let fm = FileManager.default
         try fm.moveItem(atPath: f.space.path, toPath: f.space.path + "-previous")
         try fm.createDirectory(atPath: f.space.path, withIntermediateDirectories: false)
-        #expect(throws: OrchestrationError.self) { try launch.validatedDirectory() }
+        #expect(throws: OrchestrationError.self) { try launch.openDirectory() }
+        var pinned = stat()
+        try #require(fstat(descriptor, &pinned) == 0)
+        #expect(pinned.st_ino == original.st_ino)
     }
 
     @Test func aScopedStopSurvivesACrashAndOnlyFreshWorkResumesOnTheNextOwner() throws {

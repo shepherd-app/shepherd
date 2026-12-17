@@ -30,7 +30,7 @@ struct OrchestratorDelivery: Codable, Sendable {
     let assignment: AssignmentID?
     let attempt: AttemptID?
     let prompt: String
-    let session: String
+    var session: String
     let folder: String
     var model: String?
     var delivered = false

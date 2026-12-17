@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -15,13 +16,17 @@ final class OrchestratorOwner: @unchecked Sendable {
         let keys: [String]
         let exitReceipt: URL?
 
-        func validatedDirectory() throws -> String {
-            guard space != nil else { return turn.folder }
-            let resolved = URL(fileURLWithPath: turn.folder).resolvingSymlinksInPath().path
-            guard OrchestratorOwner.writerKeys(resolved) == keys else {
+        /// Keep the validated inode pinned until posix_spawn has changed directory.
+        func openDirectory() throws -> Int32? {
+            guard space != nil else { return nil }
+            let fd = open(turn.folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+            var info = stat()
+            guard fd >= 0, fstat(fd, &info) == 0,
+                  keys.contains("node:\(info.st_dev):\(info.st_ino)") else {
+                if fd >= 0 { close(fd) }
                 throw OrchestrationError("The Space changed while preparing the engineer. Try again.")
             }
-            return resolved
+            return fd
         }
     }
 
@@ -69,8 +74,13 @@ final class OrchestratorOwner: @unchecked Sendable {
         return buffer.withUnsafeBufferPointer { UUID(uuidString: String(cString: $0.baseAddress!)) }
     }()
 
+    static func exitProof(_ marker: UUID) -> Data {
+        Data(SHA256.hash(data: Data(marker.uuidString.utf8)))
+    }
+
     private func receipt(_ marker: UUID) -> URL {
-        directory.appendingPathComponent("exit-\(marker.uuidString)")
+        let name = Self.exitProof(marker).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent("exit-\(name)")
     }
     private var waiting = Set<OrchestratorID>()
     private var models: ModelListing?
@@ -105,17 +115,25 @@ final class OrchestratorOwner: @unchecked Sendable {
             }
             var entries = team.interruptForRestart()
             var consumed: [URL] = []
+            var adopted = false
             for i in team.assignments.indices where team.assignments[i].phase == .unknown {
                 let key = team.assignments[i].id.rawValue
+                if let old = team.writerBoots?[key], let boot = Self.boot, old != boot {
+                    entries.append(Self.markExited(&team, index: i))
+                    continue
+                }
+                if team.writerBoots?[key] == nil, let boot = Self.boot {
+                    if team.writerBoots == nil { team.writerBoots = [:] }
+                    team.writerBoots?[key] = boot
+                    adopted = true
+                }
                 guard let marker = team.writerMarkers?[key] else { continue }
                 let url = receipt(marker)
-                let oldBoot = team.writerBoots?[key]
-                let rebooted = oldBoot != nil && Self.boot != nil && oldBoot != Self.boot
-                guard rebooted || (try? Data(contentsOf: url)) == Data(marker.uuidString.utf8) else { continue }
+                guard (try? Data(contentsOf: url)) == Self.exitProof(marker) else { continue }
                 entries.append(Self.markExited(&team, index: i))
                 consumed.append(url)
             }
-            if !entries.isEmpty { try persist(&team, entries: entries, in: opened) }
+            if adopted || !entries.isEmpty { try persist(&team, entries: entries, in: opened) }
             for url in consumed { try? FileManager.default.removeItem(at: url) }
             for job in team.assignments where [.running, .stopping, .unknown].contains(job.phase) {
                 unconfirmed.insert(job.id)
@@ -456,7 +474,12 @@ final class OrchestratorOwner: @unchecked Sendable {
             }
             if uncertain {
                 team.held = true
-                if turn.assignment == nil { team.leadSession = UUID().uuidString.lowercased() }
+                if turn.assignment == nil {
+                    team.leadSession = UUID().uuidString.lowercased()
+                    for i in team.turns.indices where team.turns[i].assignment == nil && !team.turns[i].delivered {
+                        team.turns[i].session = team.leadSession
+                    }
+                }
             }
             var consumed: URL?
             // Only a confirmed exit releases the folder. An unconfirmed one stays reserved until
@@ -491,7 +514,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         for (work, identity) in interrupted where inspecting.insert(work).inserted {
             let url = receipt(identity.marker)
             DispatchQueue.global(qos: .utility).async { [weak self] in
-                let exited = (try? Data(contentsOf: url)) == Data(identity.marker.uuidString.utf8)
+                let exited = (try? Data(contentsOf: url)) == Self.exitProof(identity.marker)
                     || ThreadProcessSweep(markers: [identity.marker.uuidString]).confirmsExit()
                 self?.queue.async { [weak self] in
                     self?.inspecting.remove(work)
