@@ -7,7 +7,7 @@ import Testing
 @testable import ShepherdSessions
 
 /// Retired logical Projects, on a real server restarted over a real scratch workspace: the old records
-/// are held out of everything that runs, and survive every ordinary write byte for byte.
+/// are held out of everything that runs, and retain their original JSON values through ordinary writes.
 @Suite("C-RETIRE", .integrationTimeLimit)
 struct LegacyProjectRetirementTests {
     typealias Pair = (agent: Agent, tab: ShepherdCore.Tab)

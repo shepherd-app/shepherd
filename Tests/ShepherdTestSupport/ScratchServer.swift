@@ -42,14 +42,13 @@ public final class ScratchServer: @unchecked Sendable {
                                skillsDirectory: self.dir.appendingPathComponent("agent-skills", isDirectory: true),
                                piSkills: piSkills.map { .reader($0) } ?? .off,
                                trash: { url in try ScratchServer.moveToTrash(url, trash: trash) },
-                               triggerSource: triggerSource, forgeRunner: forgeRunner)
+                               triggerSource: triggerSource, forgeRunner: forgeRunner, retiresLogicalProjects: orchestrators)
         let broadcasts = broadcasts
         server.onStateChanged = { state in broadcasts.withValue { $0.append(state) } }
         // A test's raw `ExtensionClient` is not an agent's pi, so it may speak as any agent here.
         // The real rule (a connection speaks only for the agent whose pi opened it) is under test
         // where a test asks for it with `useRealPeerCheck()`.
         server.extensionPeerCheck = { _, _ in true }
-        server.servesOrchestrators = orchestrators
         try server.start()
     }
 

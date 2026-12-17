@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdCore
 
 /// The legacy logical-Project records of a saved workspace, held out of the active state as the raw
 /// JSON they were saved in, fields this build does not model included.
@@ -6,7 +7,7 @@ import Foundation
 /// The workspace splits at load, before recovery, startup cleanup or any Project service looks at it:
 /// the active state (what the server, its clients and every service see) has no Project, receipt,
 /// coordinator, worker, owned automation or hidden Project Space. Every save then goes through
-/// `merged(_:)`, which writes the active records and puts the frozen ones back verbatim, so no ordinary
+/// `merged(_:)`, which writes the active records and restores the frozen JSON values, so no ordinary
 /// write, undo, rename or recovery can alter or drop them, and none of them is ever decoded, validated,
 /// pruned or settled again. Membership follows ownership markers and recorded task and receipt
 /// references, never names or paths, so ordinary threads that share a Project's folder stay active.

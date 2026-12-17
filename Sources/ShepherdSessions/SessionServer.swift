@@ -1092,8 +1092,6 @@ public final class SessionServer: @unchecked Sendable {
     private var isStarted = false
     var orchestratorRuntime: OrchestratorRuntime?
     var orchestratorsAvailable: Bool { isStarted && orchestratorRuntime != nil }
-    /// Installed at startup by hosts that have cut over from logical Projects.
-    public var servesOrchestrators = false
     // start/stop also visit independent stores off the server queue.
     private let lifecycleLock = NSLock()
     private var acceptSource: DispatchSourceRead?
@@ -2453,7 +2451,7 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
-                if servesOrchestrators && !repair && !recovered {
+                if retiresLogicalProjects && !repair && !recovered {
                     orchestratorRuntime = OrchestratorRuntime(server: self)
                 }
                 pushNotifications.load()
