@@ -72,10 +72,13 @@ struct OrchestratorPresentationCheck {
         precondition(OrchestratorPresentation.summary(OrchestratorSummary(name: "Notifications")) == nil)
         precondition(OrchestratorPresentation.name(nil) == "New Orchestrator" && OrchestratorPresentation.name(.init(name: "  ")) == "New Orchestrator")
 
-        precondition(OrchestratorPresentation.replacesProjects(serving: true, projectsServing: true, hasProjects: true))
-        precondition(!OrchestratorPresentation.replacesProjects(serving: false, projectsServing: true, hasProjects: false),
+        precondition(OrchestratorPresentation.replacesProjects(serving: true, hasSession: true, projectsServing: true, hasProjects: true))
+        precondition(!OrchestratorPresentation.replacesProjects(serving: false, hasSession: true, projectsServing: true, hasProjects: false),
                      "An older host's Projects stay while no host serves Orchestrators")
-        precondition(OrchestratorPresentation.replacesProjects(serving: false, projectsServing: false, hasProjects: false))
+        precondition(!OrchestratorPresentation.replacesProjects(serving: false, hasSession: false, projectsServing: false, hasProjects: false),
+                     "An unpaired device or a host without either capability keeps the Projects empty state")
+        precondition(OrchestratorPresentation.replacesProjects(serving: false, hasSession: true, projectsServing: false, hasProjects: false),
+                     "A previously connected Orchestrator stays visible offline")
 
         print("PASS: Orchestrator work groups, conversation lines, and wording")
     }

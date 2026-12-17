@@ -180,8 +180,8 @@ enum OrchestratorPresentation {
         return groups(result).flatMap(\.rows).first { $0.id == id }
     }
 
-    /// Hosts that serve Orchestrators replace Projects; with none connected that does, an older host's Projects stay as they were.
-    static func replacesProjects(serving: Bool, projectsServing: Bool, hasProjects: Bool) -> Bool {
-        serving || !(projectsServing || hasProjects)
+    /// A disconnected lead can stay visible, but an empty Projects list is not proof of Orchestrator support.
+    static func replacesProjects(serving: Bool, hasSession: Bool, projectsServing: Bool, hasProjects: Bool) -> Bool {
+        serving || (hasSession && !projectsServing && !hasProjects)
     }
 }

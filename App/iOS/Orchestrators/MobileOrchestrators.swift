@@ -50,7 +50,8 @@ final class MobileOrchestrators {
     /// Orchestrators stand where Projects did: on a phone's tab, in the sidebar, in Go to. With no host that serves them, an older
     /// host's Projects are shown as they were.
     var replacesProjects: Bool {
-        OrchestratorPresentation.replacesProjects(serving: serving, projectsServing: projects.serving, hasProjects: !projects.rows.isEmpty)
+        OrchestratorPresentation.replacesProjects(serving: serving, hasSession: !sessions.isEmpty,
+                                                  projectsServing: projects.serving, hasProjects: !projects.rows.isEmpty)
     }
 
     func owner(_ host: UUID) -> Owner? { owners.first { $0.id == host } }
