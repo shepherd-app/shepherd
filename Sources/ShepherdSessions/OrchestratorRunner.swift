@@ -60,7 +60,7 @@ enum OrchestratorTurn {
     static func command(home: PiHome, agent: AgentID, session: String, cwd: String, model: String?, lead: Bool,
                         socket: String, extensionPath: String) throws -> SessionCommand {
         var line = try PiLaunch.agent(home: home, cwd: cwd, sessionID: session, model: model, thinking: nil, extensions: [],
-                                      untrustedProject: PiLaunch.isHomeFolder(cwd, userHome: home.userHome), coordinator: lead)
+                                      untrustedProject: PiLaunch.isHomeFolder(cwd, userHome: home.userHome), coordinator: lead, privateAssignment: !lead)
         // `coordinator` already says `--no-extensions`; an engineer's launch must too, so nothing
         // pi discovers (the pi home's extensions, a project's) loads beside the one it is given.
         if !lead { line.script += " --no-extensions" }
@@ -101,8 +101,7 @@ enum OrchestratorTurn {
 /// is called on it, once, and only after the subprocess has exited (or was abandoned after its
 /// kill timed out), so the next turn never resumes a session file a leftover pi still writes.
 ///
-/// The session lives where every Shepherd pi session does: `setup.sessionDirectory(forCwd: cwd)`,
-/// in `<timestamp>_<session>.jsonl`, with `session` as pi's `--session-id`.
+/// Each assignment has its own pi session directory. A lead uses the regular folder for its cwd.
 final class OrchestratorRunner: @unchecked Sendable {
     private final class Run: @unchecked Sendable {
         let agent: AgentID
@@ -120,6 +119,7 @@ final class OrchestratorRunner: @unchecked Sendable {
         var stderrTail: [String] = []
         var receipt: URL?
         var earliestBirth: UInt64?
+        var temporary: URL?
 
         init(agent: AgentID, session: RPCSession, marker: UUID, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             self.agent = agent
@@ -164,11 +164,23 @@ final class OrchestratorRunner: @unchecked Sendable {
         let command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
                                                    lead: lead, socket: socket, extensionPath: try extensionPath())
         let marker = processMarker.uuidString
-        let params = CreateSessionParams(cwd: cwd, command: command.argv, env: command.env, runtime: .rpc)
+        let fd = lead || directoryFD != nil ? nil : open(cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        defer { if let fd, fd >= 0 { close(fd) } }
+        let scope = lead ? nil : try OrchestratorWriteScope(home: setup.files, cwd: cwd, session: session,
+                                                             directoryFD: directoryFD ?? fd)
+        let launch = scope?.wrap(command) ?? command
+        let params = CreateSessionParams(cwd: cwd, command: launch.argv, env: launch.env, runtime: .rpc)
         let earliestBirth = UInt64(Date().timeIntervalSince1970) - 1
-        let rpc = try RPCSession(params: params, queue: queue, workBudget: .shared, processMarker: marker, directoryFD: directoryFD)
+        let rpc: RPCSession
+        do {
+            rpc = try RPCSession(params: params, queue: queue, workBudget: .shared, processMarker: marker, directoryFD: directoryFD ?? fd)
+        } catch {
+            if let scope { try? FileManager.default.removeItem(at: scope.temporary) }
+            throw error
+        }
         let run = Run(agent: agent, session: rpc, marker: processMarker, completion: completion)
         run.receipt = exitReceipt
+        run.temporary = scope?.temporary
         run.earliestBirth = earliestBirth
         runs[agent] = run
         rpc.onEvent = { [weak self, weak run] event in
@@ -346,6 +358,7 @@ final class OrchestratorRunner: @unchecked Sendable {
             let report = await sweep.run()
             let confirmed = report.complete && (!needsProof || !report.incompleteInspection || sweep.confirmsExit())
             if !confirmed { ShepherdLog.warning("Orchestrator: \(report.summary)") }
+            if confirmed, let temporary = run.temporary { try? FileManager.default.removeItem(at: temporary) }
             if confirmed, let receipt {
                 do { try OrchestratorOwner.exitProof(run.marker).write(to: receipt, options: .atomic) }
                 catch { ShepherdLog.warning("Could not record a writer exit for recovery.") }

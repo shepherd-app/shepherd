@@ -24,9 +24,16 @@ coordinate disclosure through the private advisory.
 
 Shepherd runs coding agents with your permissions. Each agent is a `pi` process started by the
 app as your macOS user. The agent's tools, its extensions, and any native subagents it starts can
-read and write whatever you can. Shepherd adds no sandbox. The workflow runner in the native
-subagent extension is restricted JavaScript execution, not an OS sandbox. Run untrusted work in an OS-contained
+normally read and write whatever you can. The workflow runner in the native subagent extension
+is restricted JavaScript execution, not an OS sandbox. Run untrusted work in an OS-contained
 environment.
+
+Orchestrator engineers are an exception for direct filesystem writes. On macOS each assignment
+runs under a write profile inherited by its child processes. It allows the assigned Space, the
+engineer's session and temporary directory, pi's two read locks, and `/dev/null`. An existing
+hard link shared outside the Space prevents launch. The preflight cannot prevent concurrent
+changes by another process. This does not restrict reads, network access or requests to other
+services, and is not an isolation boundary for untrusted code.
 
 Adding a space is the decision to run its configuration. A space's `.shepherd/` and `.pi/` settings,
 skills, prompts, extensions, MCP servers and subagent profiles load with no separate approval, so

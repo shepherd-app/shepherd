@@ -123,6 +123,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
             // immediately on this queue, before the process gets any prompt.
             DispatchQueue.global(qos: .userInitiated).async {
                 let issue = server.pi.prepare()
+                let links = Result { if launch.space != nil { try OrchestratorWriteScope.checkLinks(in: turn.folder) } }
                 self.queue.async {
                     guard !self.closed, self.preparing.remove(turn.agent) != nil else { return }
                     do {
@@ -133,6 +134,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
                                 throw OrchestrationError("Space moved or disappeared before launch.")
                             }
                         }
+                        try links.get()
                         let directory = try launch.openDirectory()
                         defer { if let directory { close(directory) } }
                         let cwd = turn.folder

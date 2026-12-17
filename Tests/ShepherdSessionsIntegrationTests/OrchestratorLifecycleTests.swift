@@ -87,7 +87,7 @@ struct OrchestratorLifecycleTests {
         #expect(second.assignments.last?.engineerID == job.engineerID)
         #expect(second.assignments.last?.id != job.id)
         #expect(second.assignments.last?.attemptID != job.attemptID)
-        let launches = StubPi.launches().filter {
+        let launches = StubPi.launches(in: folder).filter {
             $0.env["SHEPHERD_SOCKET"] == remote.host.socketPath && $0.env["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer"
         }
         #expect(launches.count == 2)

@@ -118,11 +118,44 @@ struct OrchestratorRunnerTests {
         #expect(fixture.isGone(job))
     }
 
+    @Test func theWriteBoundaryIncludesHardLinksEvenInHiddenFolders() throws {
+        let root = try makeScratchDirectory("space-links")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manager = FileManager.default
+        let space = root.appendingPathComponent("Atlas")
+        let hidden = space.appendingPathComponent(".data")
+        try manager.createDirectory(at: hidden, withIntermediateDirectories: true)
+        let file = space.appendingPathComponent("revenue")
+        try Data("before".utf8).write(to: file)
+        try manager.linkItem(at: file, to: hidden.appendingPathComponent("internal"))
+        try OrchestratorWriteScope.checkLinks(in: space.path)
+        try manager.linkItem(at: file, to: root.appendingPathComponent("outside"))
+        #expect(throws: OrchestrationError.self) { try OrchestratorWriteScope.checkLinks(in: space.path) }
+    }
+
+    @Test func onlyTheAssignedFolderAndPrivateScratchAreWritable() async throws {
+        let f = try Fixture()
+        let cwd = try f.cwd("Atlas (Sample) #1")
+        let folder = URL(fileURLWithPath: cwd)
+        let sentinel = f.root.appendingPathComponent("outside")
+        try Data("unchanged".utf8).write(to: sentinel)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("escape"), withDestinationURL: f.root)
+        let result = try await f.turn(AgentID(), cwd: cwd, lead: false, prompt: "assignment-boundary-test").get()
+        #expect(result.hasPrefix("Hello"))
+        #expect(try String(contentsOf: sentinel, encoding: .utf8) == "unchanged")
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("child").path))
+        for name in ["inside", "child"] {
+            let data = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
+            #expect(data.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
+        }
+    }
+
     @Test func anEngineerKeepsItsCodingTools() async throws {
         let fixture = try Fixture(), agent = AgentID()
         let cwd = try fixture.cwd("engineer")
         _ = try await fixture.turn(agent, cwd: cwd, lead: false, prompt: "hello").get()
-        let launch = try fixture.launch(of: agent)
+        let launch = try #require(StubPi.launches(in: URL(fileURLWithPath: cwd)).first)
+        #expect(launch.env["SHEPHERD_AGENT_ID"] == agent.rawValue)
         #expect(launch.env["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer")
         #expect(!launch.argv.contains("--no-builtin-tools"))
         #expect(launch.argv.contains("--no-extensions"))
@@ -167,7 +200,7 @@ struct OrchestratorRunnerTests {
         async let active = stub.turn(agent, cwd: original.turn.folder, lead: false, prompt: "stall", marker: original.marker, receipt: original.exitReceipt)
         defer { stub.stop(agent) }
         try await eventually("the original worker to become live") {
-            StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }
+            StubPi.launches(in: URL(fileURLWithPath: original.turn.folder)).contains { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }
         }
         let check = ThreadProcessSweep(markers: [original.marker.uuidString])
         #expect(!check.confirmsExit())

@@ -1,0 +1,88 @@
+import Darwin
+import Foundation
+import ShepherdCore
+
+/// The kernel applies the same filesystem rules to pi, its coding tools and their descendants.
+/// This is write confinement, not a read or network sandbox. Do not retry without the profile.
+struct OrchestratorWriteScope {
+    private static let profile = """
+        (version 1)
+        (allow default)
+        (deny file-write* (with no-log))
+        (allow file-write-data (literal "/dev/null"))
+        (allow file-write* (subpath (param "SPACE")) (subpath (param "SESSION")) (subpath (param "TEMP")))
+        (allow file-write* (literal (param "AUTH_LOCK")) (literal (param "SETTINGS_LOCK")))
+        """
+
+    // A path-based sandbox cannot tell that an inode also has a name outside
+    // the permitted tree. Count every link, without following symlinks.
+    static func checkLinks(in folder: String) throws {
+        struct File: Hashable { let device: dev_t; let inode: ino_t }
+        var remaining = [File: Int]()
+        let root = URL(fileURLWithPath: folder).resolvingSymlinksInPath()
+        let unreadable = OrchestrationError("Cannot verify the Space's file links. Check folder access and try again.")
+        guard folder.hasPrefix("/"), root.path != "/" else { throw unreadable }
+        var failed = false
+        guard let contents = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [], errorHandler: { _, _ in
+            failed = true
+            return false
+        }) else { throw unreadable }
+        for case let url as URL in contents {
+            var file = stat()
+            guard lstat(url.path, &file) == 0 else { throw unreadable }
+            guard file.st_mode & S_IFMT == S_IFREG, file.st_nlink > 1 else { continue }
+            let key = File(device: file.st_dev, inode: file.st_ino)
+            let count = (remaining[key] ?? Int(file.st_nlink)) - 1
+            remaining[key] = count == 0 ? nil : count
+        }
+        guard !failed else { throw unreadable }
+        guard remaining.isEmpty else {
+            throw OrchestrationError("The Space has files hard-linked outside its folder. Use a copy without shared files.")
+        }
+    }
+
+    let temporary: URL
+    private let arguments: [String]
+
+    init(home: PiHome, cwd: String, session: String, directoryFD: Int32?) throws {
+        let space = PiHome.canonical(cwd)
+        var pathInfo = stat(), pinned = stat()
+        guard cwd.hasPrefix("/"), space != "/", stat(space, &pathInfo) == 0,
+              let directoryFD, fstat(directoryFD, &pinned) == 0,
+              pathInfo.st_dev == pinned.st_dev, pathInfo.st_ino == pinned.st_ino else {
+            throw OrchestrationError("Could not pin this engineer's Space for writing.")
+        }
+        let base = PiHome.canonical(home.directory.path)
+        let folder = home.orchestratorSession(session)
+        guard !session.isEmpty, !session.contains("/"), session != ".", session != "..",
+              PiHome.canonical(folder.path) == base + "/orchestrator-sessions/" + session,
+              !PiHome.isInside(base, space), !PiHome.isInside(space, base) else {
+            throw OrchestrationError("This assignment would expose Shepherd's private files for writing.")
+        }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-turn-" + UUID().uuidString)
+        guard mkdir(tmp.path, 0o700) == 0 else { throw OrchestrationError("Cannot prepare private temporary storage.") }
+        temporary = tmp
+        // Parameters are data, never interpolated into the sandbox language. pi's read locks
+        // are directories beside the JSON files. The files themselves stay read-only.
+        arguments = ["/usr/bin/sandbox-exec", "-D", "SPACE=" + space,
+                     "-D", "SESSION=" + base + "/orchestrator-sessions/" + session,
+                     "-D", "TEMP=" + PiHome.canonical(tmp.path),
+                     "-D", "AUTH_LOCK=" + base + "/auth.json.lock",
+                     "-D", "SETTINGS_LOCK=" + base + "/settings.json.lock", "-p", Self.profile]
+    }
+
+    func wrap(_ command: SessionCommand) -> SessionCommand {
+        var result = command
+        result.argv = arguments + command.argv
+        for key in ["TMPDIR", "TMP", "TEMP"] { result.env[key] = temporary.path }
+        return result
+    }
+}
+
+extension PiHome {
+    func orchestratorSession(_ id: String) -> URL {
+        directory.appendingPathComponent("orchestrator-sessions").appendingPathComponent(id)
+    }
+}

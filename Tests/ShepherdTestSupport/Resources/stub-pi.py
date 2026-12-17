@@ -1612,6 +1612,9 @@ if goal_file:
 def record_launch():
     # The engine wrapper StubPi installs names the file: argv, cwd and environment, one line.
     path = os.environ.get("STUB_PI_LAUNCH_LOG")
+    # Sandboxed engineers cannot append to the global test process log.
+    if path and os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer":
+        path = os.path.join(os.getcwd(), ".stub-launches")
     if not path:
         return
     env = {k: v for k, v in os.environ.items() if k != "STUB_PI_LAUNCH_LOG"}
@@ -1989,6 +1992,22 @@ for raw in sys.stdin.buffer:
             emit({"type": "agent_settled"})
     elif t == "prompt":
         message = re.sub(r"(^|\s)\$b-mode(?=\s|$)", r"\1/skill:b-mode", take_input_mark(cmd.get("message", "")))
+        if message == "assignment-boundary-test":
+            import subprocess
+            with open("inside", "w") as f:
+                f.write("ok")
+            with open(os.path.join(os.environ["TMPDIR"], "scratch"), "w") as f:
+                f.write("ok")
+            for target in ["../outside", "escape/outside", "../support/pi/settings.json"]:
+                try:
+                    with open(target, "w") as f:
+                        f.write("wrong")
+                except PermissionError:
+                    pass
+                else:
+                    raise AssertionError("out-of-scope write accepted")
+            assert subprocess.call(["/bin/sh", "-c", "echo ok > child && ! (echo no > ../child)"]) == 0
+            message = "hello"
         if message.startswith("preflight-compact"):
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
             continue
