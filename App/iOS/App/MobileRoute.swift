@@ -34,6 +34,18 @@ extension View {
     /// Resolves pushed routes in a navigation stack. Every stack in the app applies it once.
     /// `hidesBack`: the iPad's first pushed screen beside its sidebar, which the boards draw without a Back.
     func mobileDestinations(hidesBack: Bool = false) -> some View {
-        navigationDestination(for: MobileRoute.self) { $0.destination.modifier(DuoTopEdge()).modifier(DuoClosedColumn()).navigationBarBackButtonHidden(hidesBack) }
+        navigationDestination(for: MobileRoute.self) { route in
+            Group {
+                switch route {
+                case .designs(.design), .settings(.host):
+                    // These screens use the system title, which still needs its top inset beside Duo's rail.
+                    route.destination
+                default:
+                    route.destination.modifier(DuoTopEdge())
+                }
+            }
+            .modifier(DuoClosedColumn())
+            .navigationBarBackButtonHidden(hidesBack)
+        }
     }
 }

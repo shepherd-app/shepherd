@@ -199,7 +199,7 @@ struct BranchNameSheet: View {
                     .focused($focused)
                     .shField(focused: focused, mono: true)
                     .onSubmit(save)
-                if let problem, name != branch { Text(problem).font(.sh(.caption)).foregroundStyle(Color.sh.failed).textSelection(.enabled) }
+                if let problem, !name.isEmpty, name != branch { Text(problem).font(.sh(.caption)).foregroundStyle(Color.sh.failed).textSelection(.enabled) }
             }
             .padding(.top, SHCardSheetMetrics.labelTop)
         } actions: {

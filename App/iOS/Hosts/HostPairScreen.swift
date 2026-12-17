@@ -111,6 +111,7 @@ struct PairForm: View {
         .listRowBackground(Color.sh.bgRaised)
         .font(.sh(.ui))
         .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
     }
 
     @ViewBuilder private var status: some View {

@@ -57,7 +57,7 @@ struct PiSignInSettings: View {
             .shControlScale(.settings)
             .onChange(of: auth.focus, initial: true) {
                 guard let focus = auth.focus else { return }
-                withAnimation(SH.Motion.content.animation(reduceMotion: false)) { proxy.scrollTo(focus, anchor: .center) }
+                withSHAnimation(.scroll) { proxy.scrollTo(focus, anchor: .center) }
                 auth.focus = nil
             }
         }

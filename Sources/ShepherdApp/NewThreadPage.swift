@@ -20,6 +20,7 @@ struct NewThreadPage: View {
     /// Send has waited past `AppLayout.startingIndicatorDelay` for the thread to show: only then does it say "Starting…".
     @State private var startingShown = false
     @State private var menu: Menu?
+    @State private var placeMenuHeight = SHPlaceMenuMetrics.maxHeight
     @State private var picker: ModelPickerState?
     @State private var dropTargeted = false
     @State private var picking = false
@@ -145,6 +146,7 @@ struct NewThreadPage: View {
                 dismissMention()
             }
         }
+        .coordinateSpace(.named("new-thread-page"))
         .background(Color.sh.bgWindow)
         .shAnimation(.content, value: draft.notice(vm))
         .alert("New branch", isPresented: $namingBranch) {
@@ -340,6 +342,11 @@ struct NewThreadPage: View {
             return true
         }
         .background { if mentionShown || commandQuery != nil { ComposerMenuRegion(dismissal: dismissal) } }
+        .onGeometryChange(for: CGFloat.self) { proxy in
+            guard let page = proxy.bounds(of: .named("new-thread-page")) else { return SHPlaceMenuMetrics.maxHeight }
+            let room = page.maxY - proxy.size.height - 2 * (AppLayout.menuGap + SHPopMenuMetrics.padding)
+            return min(SHPlaceMenuMetrics.maxHeight, max(0, room))
+        } action: { placeMenuHeight = $0 }
         .overlay(alignment: .bottomLeading) { menus }
         .overlay(alignment: .bottomLeading) { mentionMenu }
     }
@@ -512,7 +519,7 @@ struct NewThreadPage: View {
             worktree: offers ? SHPlaceWorktree(isOn: draft.worktree, caption: NewThreadRules.worktreeCaption(base: base ?? ""),
                                                branch: local ? draft.worktreeBranch?.title ?? "new from \(base.map(BranchCardGitReader.baseName) ?? "default")" : nil,
                                                base: local ? base ?? "Default" : nil) : nil,
-            maxHeight: SHPlaceMenuMetrics.maxHeight,
+            maxHeight: placeMenuHeight,
             onChoose: { option in
                 if let place = NewThreadPlaces.place(option) { draft.choose(host: place.host, space: place.space, vm: vm) }
                 menu = nil

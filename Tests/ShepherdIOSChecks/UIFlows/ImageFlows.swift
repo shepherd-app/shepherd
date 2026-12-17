@@ -43,6 +43,8 @@ final class ImageFlows: FlowCase {
         let watched = [title, composer, send]
         let chip = FlowElement(name: "attached") { $0.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Remove '")).firstMatch }
         guard chip.find(app).waitForExistence(timeout: 12) else { dump("attached"); return XCTFail("the picture never reached the composer") }
+        let removeFrame = chip.find(app).frame
+        XCTAssertGreaterThanOrEqual(min(removeFrame.width, removeFrame.height), 44, "Remove attachment needs a full touch target")
         if let stamp = ((try? String(contentsOf: log, encoding: .utf8)) ?? "").split(separator: "\n").first.flatMap({ Double($0.split(separator: " ")[0]) }) {
             logUntouched("untouched-attach", start: stamp, end: stamp + 2)
         }

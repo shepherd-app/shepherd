@@ -6,8 +6,7 @@ import SwiftUI
 import Testing
 @testable import ShepherdApp
 
-/// First-run setup, one render per step (OnboardingWelcome, OnboardingSignIn, OnboardingSpace, OnboardingFleet,
-/// OnboardingReady), light and dark, over the desktop the boards draw.
+/// First-run setup at the board size and the smallest supported window.
 @Suite("Onboarding previews", .serialized, .mainActorExclusive, .enabled(if: Preview.enabled))
 @MainActor
 struct OnboardingPreviewTests {
@@ -29,6 +28,10 @@ struct OnboardingPreviewTests {
         while model.step < step { model.next() }
         if step == .ready { model.added(space.id) }
         try await Preview.render("onboarding-\(step)", size: CGSize(width: 1440, height: 900)) {
+            OnboardingOverlay(vm: vm)
+        }
+        let minimum = CGSize(width: AppLayout.windowMinWidth, height: AppLayout.windowMinHeight)
+        try await Preview.render("onboarding-\(step)-minimum", size: minimum) {
             OnboardingOverlay(vm: vm)
         }
     }

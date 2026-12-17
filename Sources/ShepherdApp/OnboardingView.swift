@@ -65,6 +65,7 @@ struct OnboardingOverlay: View {
             ZStack {
                 OnboardingWall()
                 OnboardingView(vm: vm)
+                    .padding(.horizontal, SH.Space.xl)
             }
             .ignoresSafeArea()
             .transition(.opacity)
@@ -109,7 +110,8 @@ struct OnboardingView: View {
             .padding(.horizontal, AppLayout.onboardingSides)
             foot
         }
-        .frame(width: AppLayout.onboardingWidth, height: AppLayout.onboardingHeight)
+        .frame(maxWidth: AppLayout.onboardingWidth)
+        .frame(height: AppLayout.onboardingHeight)
         .background(Color.sh.bgWindow.opacity(0.82), in: RoundedRectangle(cornerRadius: AppLayout.onboardingRadius))
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: AppLayout.onboardingRadius))
         .clipShape(RoundedRectangle(cornerRadius: AppLayout.onboardingRadius))
@@ -475,6 +477,8 @@ private struct OnboardingBackStyle: ButtonStyle {
         configuration.label.font(.sh(.ui)).foregroundStyle(Color.sh.textSecondary).padding(.horizontal, SH.Space.m).padding(.vertical, SH.Space.s)
             .background(hovering ? Color.sh.bgHover : .clear, in: RoundedRectangle(cornerRadius: SH.Radius.s))
             .contentShape(Rectangle()).onHover { hovering = $0 }.opacity(configuration.isPressed ? 0.6 : 1)
+            .shFocusRing()
+            .shAnimation(.hover, value: hovering)
     }
 }
 
@@ -494,5 +498,7 @@ private struct OnboardingButtonStyle: ButtonStyle {
             }
             .opacity(enabled ? 1 : AppLayout.spaceBarOffOpacity + 0.05).contentShape(Capsule()).onHover { hovering = $0 }
             .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .shFocusRing(radius: AppLayout.onboardingButtonHeight / 2)
+            .shAnimation(.hover, value: hovering)
     }
 }
