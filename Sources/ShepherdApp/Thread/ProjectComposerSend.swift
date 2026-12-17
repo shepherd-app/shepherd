@@ -62,8 +62,19 @@ struct ProjectConversationModel {
     /// Saves a reasoning level as the Project's; nil where the owner cannot keep one (an older remote owner), which leaves the coordinator's
     /// live thread its own setting while it serves, as before.
     var chooseThinking: ((String) async -> Bool)? = nil
+    /// The conversation's own speed, where its owner keeps one (an Orchestrator's lead); nil leaves speed to the thread, as in any other.
+    var speed: ProjectConversationSpeed? = nil
     /// What the chip says while no model is named: the launch will use the default.
     static let defaultName = "Default model"
+}
+
+/// A conversation owner's speed setting: what the chip and the Speed menu show and set. The owner accepts a pick or refuses it.
+struct ProjectConversationSpeed {
+    var current: ServiceTier
+    /// The tiers the owner offers for the conversation's model, Standard first; Speed shows only past one.
+    var offered: [ServiceTier]
+    /// Saves a pick for the next message; true only when the owner took it.
+    var choose: (ServiceTier) -> Bool
 }
 
 extension EnvironmentValues {

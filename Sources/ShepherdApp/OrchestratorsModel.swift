@@ -23,6 +23,8 @@ final class OrchestratorsModel {
     var folded: Set<OrchestratorWork.Group.ID> = []
     /// The topmost transcript entry in view, per lead: a lead left and returned to shows the same place.
     var anchors: [OrchestratorID: UUID] = [:]
+    /// Each lead's composer attachments and capture, kept while another lead is open (its words live in the client's store).
+    @ObservationIgnored private var inputs: [OrchestratorID: ThreadInput] = [:]
     @ObservationIgnored private var viewers = 0
     @ObservationIgnored private var pump: Task<Void, Never>?
 
@@ -34,6 +36,7 @@ final class OrchestratorsModel {
             query = old.query
             folded = old.folded
             anchors = old.anchors
+            inputs = old.inputs
             client.restoreSession(from: old.client)
         }
     }
@@ -60,6 +63,15 @@ final class OrchestratorsModel {
     }
 
     func closeInspection() { client.inspect(nil) }
+
+    /// The lead's composer input (images, capture): one per lead, so a lead left and returned to keeps what was attached and
+    /// another lead never sends it.
+    func input(for lead: OrchestratorID) -> ThreadInput {
+        if let input = inputs[lead] { return input }
+        let input = ThreadInput()
+        inputs[lead] = input
+        return input
+    }
 
     // MARK: Refresh while visible
 

@@ -124,35 +124,63 @@ private struct OrchestratorConversation: View {
         }
     }
 
-    private var composer: some View {
-        let draft = Binding(get: { client.draft }, set: { client.draft = $0 })
-        let empty = client.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return HStack(alignment: .bottom, spacing: SH.Space.m) {
-            TextField("Message the Orchestrator", text: draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .lineLimit(1...8)
-                .font(.sh(.body))
-                .foregroundStyle(Color.sh.textPrimary)
-                .onSubmit { send() }
-                .accessibilityLabel("Message the Orchestrator")
-            Button { send() } label: { Image(systemName: "arrow.up") }
-                .buttonStyle(.shIcon)
-                .disabled(empty)
-                .shHelp("Send")
-                .accessibilityLabel("Send")
+    @ViewBuilder private var composer: some View {
+        if let lead = client.selected {
+            OrchestratorComposer(model: model, lead: lead)
         }
-        .padding(SH.Space.l)
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-        .shBorder(Color.sh.lineStrong, radius: SH.Radius.l)
-        .frame(maxWidth: SHLeadMetrics.columnWidth)
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, SHLeadMetrics.columnSidePadding)
-        .padding(.bottom, SH.Space.l)
+    }
+}
+
+/// The lead's composer: the same `Composer` every thread uses (field, images, dictation, model and reasoning chips, Send), wired the
+/// way a Project's conversation wires it (`ProjectComposerSend`). A send goes to this lead only, whichever lead is open when the host
+/// answers, and a model or reasoning pick applies to this lead's next message, never to an engineer. Keyed by the lead, so its field,
+/// attachments, dictation and menus stay with it while another lead is open.
+struct OrchestratorComposer: View {
+    @Bindable var model: OrchestratorsModel
+    let lead: OrchestratorID
+
+    private var client: OrchestratorClient { model.client }
+
+    var body: some View {
+        let store = client.composerStore(for: lead)
+        Composer(store: store, input: model.input(for: lead), allowsLocalFiles: false, active: true, isFocused: true, agentName: nil,
+                 hasTurns: !(client.thread?.entries.isEmpty ?? true), gutter: AppLayout.gutter, listModels: models)
+            .equatable()
+            .environment(\.projectComposerSend, send)
+            .id(lead)
+            // Nothing starts for a lead until its first message: the field is ready, not "Starting the agent".
+            .task(id: lead) { if !store.ready { store.offline = true } }
     }
 
-    private func send() {
-        // The client admits a stop even while an earlier message is still in flight.
-        Task { await client.send() }
+    /// The host's own models and reasoning levels, as another host's thread lists them.
+    private var models: () async -> ModelCatalog {
+        { [client, host = model.host] in
+            await client.loadCatalog()
+            guard let listing = client.catalog else { return .empty }
+            return await ModelCatalog.derive(listing, hostTakesAllLevels: host.supports(.thinkingLevels))
+        }
+    }
+
+    private var send: ProjectComposerSend { Self.wiring(client: client, lead: lead) }
+
+    /// What the shared composer is given for one lead. Every closure names `lead`, never the client's current selection.
+    static func wiring(client: OrchestratorClient, lead: OrchestratorID) -> ProjectComposerSend {
+        // A host without the composer takes words only: no images, and no model or reasoning chip that would not reach it.
+        var send = ProjectComposerSend(
+            placeholder: "Message the Orchestrator", carriesImages: client.supportsComposer && client.acceptsImages,
+            send: { text, images in await client.send(to: lead, text: text, images: images) },
+            refusal: { client.error })
+        if client.supportsComposer {
+            send.model = ProjectConversationModel(
+                current: client.composerModel, thinking: client.composerThinking,
+                // A pick that finishes after another lead was opened is not that lead's: it changes nothing there.
+                choose: { model, level in client.selected == lead && client.chooseModel(model, thinking: level) },
+                chooseThinking: { level in client.selected == lead && client.chooseThinking(level) },
+                speed: ProjectConversationSpeed(
+                    current: client.composerServiceTier, offered: client.offeredServiceTiers,
+                    choose: { tier in client.selected == lead && client.chooseServiceTier(tier) }))
+        }
+        return send
     }
 }
 
@@ -172,10 +200,19 @@ private struct OrchestratorEntryView: View {
     var body: some View {
         switch entry.kind {
         case .person:
-            Text(entry.text).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).textSelection(.enabled)
-                .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)
-                .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            VStack(alignment: .trailing, spacing: SH.Space.xs) {
+                if !entry.text.isEmpty {
+                    Text(entry.text).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).textSelection(.enabled)
+                }
+                // The transcript records how many images went with the message, never the images.
+                if let count = entry.imageCount, count > 0 {
+                    Label(count == 1 ? "1 image" : "\(count) images", systemImage: "photo")
+                        .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
+                }
+            }
+            .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)
+            .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
+            .frame(maxWidth: .infinity, alignment: .trailing)
         case .lead:
             Text(entry.text).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)

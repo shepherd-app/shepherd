@@ -28,7 +28,9 @@ struct OrchestratorPreviewTests {
             .init(kind: .person, text: "Will that delay new notifications?"),
             .init(kind: .lead, text: "No. We check the delivery ID instead of waiting. Rowan’s replay test now shows one alert. Kai is checking the same case on iPhone.")
         ])
-        let client = OrchestratorClient { request in
+        let listing = ModelListing(models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5"], defaultModel: "anthropic/claude-sonnet-4-5",
+                                   serviceTiers: ["openai/gpt-5": ["standard", "fast"]])
+        let client = OrchestratorClient(transport: { request in
             switch request {
             case .list: return .init(leads: [lead])
             case .read(lead.id): return thread
@@ -38,7 +40,7 @@ struct OrchestratorPreviewTests {
             ])
             default: throw PreviewError("Inspector attempted an unexpected command")
             }
-        }
+        }, catalog: listing)
         let model = OrchestratorsModel(client: client, host: RemoteHostClient())
         func render(_ name: String) async throws {
             await client.refresh()
@@ -46,7 +48,9 @@ struct OrchestratorPreviewTests {
                 OrchestratorPage(model: model, chrome: .init()).background(Color.sh.bgWindow)
             }
         }
+        // The lead's composer is the thread composer, with the host's model, reasoning and speed (Speed shows for gpt-5).
         model.newLead()
+        #expect(client.chooseModel("openai/gpt-5", thinking: "high") && client.chooseServiceTier(.fast))
         try await render("blank")
         model.select(lead.id)
         try await render("work")

@@ -121,7 +121,160 @@ struct OrchestratorFlowTests {
         expectScenarioCompleted(result)
     }
 
+    /// The lead's composer is the one every thread has: attach, image-only send, the host's model picker with reasoning, and a
+    /// pick that reaches this lead's next message alone. A text-only model takes the attach control away.
+    @Test func theComposerIsTheThreadComposerWithImagesAndModelControls() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { try await Self.fullComposer() }
+        }
+        expectScenarioCompleted(result)
+    }
+
+    /// Each lead keeps its own words and images while another is open, and a send accepted late clears only its own lead.
+    @Test func leadsKeepTheirOwnAttachmentsAndALateAcceptanceReachesNoOtherLead() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { try await Self.perLeadInput() }
+        }
+        expectScenarioCompleted(result)
+    }
+
+    /// An older host takes words only: the same composer, with no attach control and no model chip that would not reach it.
+    @Test func anOlderHostKeepsTheComposerTextOnly() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { try await Self.textOnly() }
+        }
+        expectScenarioCompleted(result)
+    }
+
     // MARK: Scenarios
+
+    private static let catalog = ModelListing(
+        models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5", "acme/text-only"], defaultModel: "anthropic/claude-sonnet-4-5",
+        serviceTiers: ["openai/gpt-5": ["standard", "fast"]], withoutImages: ["acme/text-only"])
+
+    private static func png() -> ImageAttachment {
+        ImageAttachment(name: "shot.png", image: NativeImage(mimeType: "image/png", data: Data([1, 2, 3])))
+    }
+
+    @MainActor
+    private static func fullComposer() async throws {
+        let host = OrchestratorFixtureHost.atlas()
+        let rig = try await Rig(host: host, selecting: host.leadID, catalog: catalog)
+        defer { rig.stop() }
+        let lead = host.leadID
+        func chip() -> Control? { rig.window.controls().first { $0.label?.hasPrefix("Model settings:") == true } }
+        try await eventuallyOnMain("the thread composer's controls") {
+            rig.window.layout()
+            return chip()?.label == "Model settings: anthropic/claude-sonnet-4-5" && rig.control("Attach file") != nil
+        }
+        #expect(rig.control("Send")?.isEnabled == false, "an empty composer sends nothing")
+        #expect(rig.control("Starting the agent") == nil && rig.control("Waiting for the agent") == nil, "no agent is starting")
+
+        // An image alone is a message.
+        let input = rig.model.input(for: lead)
+        input.attachments.add([("shot.png", png())])
+        try await rig.waitForControl("Send")
+        try rig.press("Send")
+        try await eventuallyOnMain("the image-only message at the lead") { host.sent.count == 1 }
+        #expect(host.sent[0].lead == lead && host.sent[0].text.isEmpty && host.sent[0].images == 1 && host.sent[0].model == nil)
+        try await eventuallyOnMain("the image to leave the composer and show as sent") {
+            rig.window.layout()
+            return input.attachments.isEmpty && rig.shows("1 image")
+        }
+
+        // The host's own picker, with reasoning, applies to this lead's next message.
+        try rig.press("Model settings: anthropic/claude-sonnet-4-5")
+        try await eventuallyOnMain("the settings popover") { rig.window.layout(); return rig.window.element("All models\u{2026}") != nil }
+        try rig.press("All models\u{2026}")
+        let pick = "openai/gpt-5"
+        try await eventuallyOnMain("the host's models") {
+            rig.window.layout(); return rig.window.controls().contains { $0.label?.hasPrefix(pick + ", ") == true && $0.isEnabled }
+        }
+        try rig.press(try #require(rig.window.controls().first { $0.label?.hasPrefix(pick + ", ") == true }?.label))
+        try await eventuallyOnMain("the pick") { rig.window.layout(); return rig.client.composerModel == pick && chip()?.label == "Model settings: \(pick)" }
+        #expect(host.sent.count == 1, "choosing sends nothing and changes no engineer")
+        try rig.press("Model settings: \(pick)")
+        try await eventuallyOnMain("the Thinking segments") { rig.window.layout(); return !rig.window.buttons(in: "Thinking").isEmpty }
+        try rig.window.press("High", in: "Thinking")
+        try await eventuallyOnMain("the level") { rig.client.composerThinking == "high" }
+        try await rig.send("Use the larger model for this")
+        try await eventuallyOnMain("the message with its settings") { host.sent.count == 2 }
+        #expect(host.sent[1].model == pick && host.sent[1].thinking == "high" && host.sent[1].images == 0)
+        #expect(host.sent[1].tier == .standard, "a chosen model names its speed")
+
+        // Speed is the same settings: the Speed menu is offered for this model and its pick rides the next message.
+        try await eventuallyOnMain("Speed to be offered") {
+            rig.window.layout(); return rig.client.offeredServiceTiers == [.standard, .fast]
+        }
+        try rig.press("Model settings: \(pick)")
+        try await eventuallyOnMain("the Speed segments") { rig.window.layout(); return !rig.window.buttons(in: "Speed").isEmpty }
+        try rig.window.press("Fast", in: "Speed")
+        try await eventuallyOnMain("the tier") { rig.client.composerServiceTier == .fast }
+        #expect(host.sent.count == 2, "choosing speed sends nothing")
+        try await rig.send("Now faster")
+        try await eventuallyOnMain("the fast message") { host.sent.count == 3 }
+        #expect(host.sent[2].tier == .fast && host.sent[2].model == pick && host.sent[2].thinking == "high")
+        try await eventuallyOnMain("the host to keep them") { rig.client.leads.first?.model == pick && rig.client.composerModel == pick }
+
+        // A model that takes no images leaves no way to attach one.
+        _ = rig.client.chooseModel("acme/text-only", thinking: nil)
+        try await eventuallyOnMain("attach to go") { rig.window.layout(); return rig.control("Attach file") == nil }
+        #expect(!rig.client.acceptsImages)
+    }
+
+    @MainActor
+    private static func perLeadInput() async throws {
+        let host = OrchestratorFixtureHost.atlas()
+        let rig = try await Rig(host: host, selecting: host.leadID, catalog: catalog)
+        defer { rig.stop() }
+        let atlas = host.leadID
+        try await rig.waitForControl("Attach file")
+        rig.model.input(for: atlas).attachments.add([("shot.png", png())])
+        rig.client.draft = "Look at this"
+        try await rig.waitForControl("Send")
+
+        // Another lead starts empty and keeps its own words.
+        rig.model.newLead()
+        let fresh = try #require(rig.client.selected)
+        try await eventuallyOnMain("the other lead's empty composer") {
+            rig.window.layout(); return rig.control("Send")?.isEnabled == false && rig.control("Attach file") != nil
+        }
+        #expect(rig.client.draft.isEmpty && rig.model.input(for: fresh).attachments.isEmpty)
+        rig.client.draft = "Plan the release"
+        rig.model.select(atlas)
+        try await rig.waitForControl("Send")
+        #expect(rig.client.draft == "Look at this" && rig.model.input(for: atlas).attachments.images.count == 1)
+
+        // Send to Atlas, then leave while the host holds the reply: the late acceptance clears Atlas only.
+        let held = Gate()
+        host.hold = held
+        try rig.press("Send")
+        try await eventuallyOnMain("the message at the host") { host.sent.count == 1 }
+        rig.model.select(fresh)
+        #expect(rig.client.draft == "Plan the release")
+        held.open()
+        try await eventuallyOnMain("the acceptance") { host.entries(atlas).contains { $0.imageCount == 1 } }
+        try await eventuallyOnMain("Atlas's composer to be cleared") { rig.model.input(for: atlas).attachments.isEmpty }
+        #expect(rig.client.draft == "Plan the release" && rig.client.selected == fresh, "the open lead's words stay")
+        #expect(host.sent.map(\.lead) == [atlas] && host.sent[0].images == 1, "nothing went to the other lead")
+        rig.model.select(atlas)
+        #expect(rig.client.draft.isEmpty)
+    }
+
+    @MainActor
+    private static func textOnly() async throws {
+        let host = OrchestratorFixtureHost.atlas()
+        let rig = try await Rig(host: host, selecting: host.leadID)
+        defer { rig.stop() }
+        try await eventuallyOnMain("the composer") { rig.window.layout(); return rig.control("Send") != nil }
+        #expect(!rig.client.supportsComposer)
+        #expect(rig.control("Attach file") == nil, "no attach where the host takes no images")
+        #expect(!rig.labels().contains { $0.hasPrefix("Model settings:") }, "no model chip that would reach nothing")
+        try await rig.send("Words only")
+        try await eventuallyOnMain("a plain message") { host.sent.map(\.text) == ["Words only"] }
+        #expect(host.requests.contains { if case .message = $0 { true } else { false } })
+        #expect(!host.requests.contains { if case .compose = $0 { true } else { false } })
+    }
 
     @MainActor
     private static func openEvidence() async throws {
@@ -369,12 +522,12 @@ private final class Rig {
     let window: OffscreenWindow
     var client: OrchestratorClient { model.client }
 
-    init(host: OrchestratorFixtureHost, selecting lead: OrchestratorID) async throws {
+    init(host: OrchestratorFixtureHost, selecting lead: OrchestratorID, catalog: ModelListing? = nil) async throws {
         AccessibilityNode.enable()
         let app = try AppHarness()
         _ = try await app.start()
         let connection = try #require(try app.remoteHosts.thisMacHost(), "this Mac's host connection")
-        let client = OrchestratorClient(transport: { try await host.transport($0) })
+        let client = OrchestratorClient(transport: { try await host.transport($0) }, catalog: catalog)
         client.select(lead)
         await client.refresh()
         let model = OrchestratorsModel(client: client, host: connection)
@@ -423,7 +576,13 @@ private final class Rig {
 @MainActor
 private final class OrchestratorFixtureHost {
     struct Down: LocalizedError { var errorDescription: String? { "Host unreachable" } }
-    struct Sent: Equatable { let lead: OrchestratorID; let operation: UUID; let revision: Int; let text: String }
+    struct Sent: Equatable {
+        let lead: OrchestratorID; let operation: UUID; let revision: Int; let text: String
+        var images = 0
+        var model: String?
+        var thinking: String?
+        var tier: ServiceTier?
+    }
 
     private(set) var requests: [OrchestratorRequest] = []
     private(set) var sent: [Sent] = []
@@ -496,10 +655,41 @@ private final class OrchestratorFixtureHost {
         return lowered == "stop" || lowered.hasPrefix("stop ")
     }
 
+    private func take(lead: OrchestratorID, operation: UUID, text: String, images: Int, model: String?, thinking: String?, tier: ServiceTier?) async -> OrchestratorResult {
+        if let hold, !Self.isStop(text) { await hold.wait() }
+        guard accepted.insert(operation).inserted else { return OrchestratorResult() }
+        if !leadSummaries.contains(where: { $0.id == lead }) {
+            leadSummaries.append(OrchestratorSummary(id: lead, name: String(text.prefix(24)), revision: 0))
+        }
+        let index = leadSummaries.firstIndex { $0.id == lead }!
+        leadSummaries[index].revision += 1
+        leadSummaries[index].updatedAt = stamp()
+        if let model { leadSummaries[index].model = model; leadSummaries[index].thinking = thinking; leadSummaries[index].serviceTier = tier }
+        var person = OrchestratorEntry(kind: .person, text: text, date: stamp())
+        if images > 0 { person.imageCount = images }
+        transcripts[lead, default: []].append(person)
+        if Self.isStop(text) {
+            leadSummaries[index].stopped = true
+            leadSummaries[index].working = 0
+            for position in assignments.indices where [.running, .queued, .waiting].contains(assignments[position].phase) {
+                assignments[position].phase = .stopped
+                assignments[position].detail = "Stopped"
+            }
+        } else {
+            transcripts[lead, default: []].append(OrchestratorEntry(kind: .lead, text: "Understood.", date: stamp()))
+        }
+        return OrchestratorResult(leads: [leadSummaries[index]])
+    }
+
     func transport(_ request: OrchestratorRequest) async throws -> OrchestratorResult {
         requests.append(request)
-        if case .message(let lead, let operation, let revision, let text) = request {
+        switch request {
+        case .message(let lead, let operation, let revision, let text):
             sent.append(Sent(lead: lead, operation: operation, revision: revision, text: text))
+        case .compose(let lead, let operation, let revision, let text, let images, let model, let thinking, let tier):
+            sent.append(Sent(lead: lead, operation: operation, revision: revision, text: text, images: images.count,
+                             model: model, thinking: thinking, tier: tier))
+        default: break
         }
         if down { throw Down() }
         switch request {
@@ -513,26 +703,9 @@ private final class OrchestratorFixtureHost {
         case .history(_, let assignment, _):
             return OrchestratorResult(entries: assignment.flatMap { records[$0] } ?? [])
         case .message(let lead, let operation, _, let text):
-            if let hold, !Self.isStop(text) { await hold.wait() }
-            guard accepted.insert(operation).inserted else { return OrchestratorResult() }
-            if !leadSummaries.contains(where: { $0.id == lead }) {
-                leadSummaries.append(OrchestratorSummary(id: lead, name: String(text.prefix(24)), revision: 0))
-            }
-            let index = leadSummaries.firstIndex { $0.id == lead }!
-            leadSummaries[index].revision += 1
-            leadSummaries[index].updatedAt = stamp()
-            transcripts[lead, default: []].append(OrchestratorEntry(kind: .person, text: text, date: stamp()))
-            if Self.isStop(text) {
-                leadSummaries[index].stopped = true
-                leadSummaries[index].working = 0
-                for position in assignments.indices where [.running, .queued, .waiting].contains(assignments[position].phase) {
-                    assignments[position].phase = .stopped
-                    assignments[position].detail = "Stopped"
-                }
-            } else {
-                transcripts[lead, default: []].append(OrchestratorEntry(kind: .lead, text: "Understood.", date: stamp()))
-            }
-            return OrchestratorResult()
+            return await take(lead: lead, operation: operation, text: text, images: 0, model: nil, thinking: nil, tier: nil)
+        case .compose(let lead, let operation, _, let text, let images, let model, let thinking, let tier):
+            return await take(lead: lead, operation: operation, text: text, images: images.count, model: model, thinking: thinking, tier: tier)
         case .stop, .resume:
             return OrchestratorResult()
         }
