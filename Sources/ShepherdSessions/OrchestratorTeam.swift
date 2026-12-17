@@ -49,6 +49,8 @@ struct OrchestratorTeam: Codable {
     var observedModels: [AttemptID: String] = [:]
     var leadSession = UUID().uuidString.lowercased()
     var held = false
+    /// The last accepted viewer instruction, excluding intervening worker events.
+    var directionRevision: Int?
     var updates: [AssignmentID] = []
     var verifiedSources: [AttemptID: UUID] = [:]
 
@@ -166,6 +168,9 @@ struct OrchestratorTeam: Codable {
                 learning.record(assignment: id, attempt: assignments[i].attemptID, task: assignments[i].title,
                                 model: actual, verified: false)
             }
+            // A lead can correct a report in the same turn in which it arrived. Do not
+            // re-label the old review notification with the correction’s new attempt ID.
+            updates.removeAll { $0 == id }
             turns.removeAll { $0.assignment == id && !$0.delivered }
             assignments[i].attemptID = .init(); assignments[i].phase = .queued
             assignments[i].updatedAt = Date(); assignments[i].detail = "Queued correction"
@@ -187,6 +192,7 @@ struct OrchestratorTeam: Codable {
             throw OrchestrationError("Review needs a settled result and recorded evidence for this exact attempt.")
         }
         let text = try Self.text(evidence, max: 4_096)
+        updates.removeAll { $0 == id }
         assignments[i].phase = .verified; assignments[i].detail = "Verified"; assignments[i].updatedAt = Date()
         if let actual = observedModels[attempt] {
             learning.record(assignment: id, attempt: attempt, task: assignments[i].title, model: actual, verified: true)

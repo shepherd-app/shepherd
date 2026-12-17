@@ -50,6 +50,21 @@ struct OrchestratorOwnerTests {
         }
     }
 
+    @Test func progressDoesNotInvalidateADraftButANewerDirectionDoes() throws {
+        let f = try Fixture()
+        let revision = try #require(f.read().leads.first?.revision)
+        _ = try f.assign("Mira")
+        let worker = try #require(f.workers.first?.turn.agent)
+        f.owner.recordActivity(worker, kind: .usage, detail: "101 output")
+        let instruction = OrchestratorRequest.message(f.id, operationID: UUID(), expectedRevision: revision, text: "Prioritize delivery.")
+        _ = try f.owner.request(instruction)
+        #expect(throws: OrchestrationError.self) {
+            try f.owner.request(.message(f.id, operationID: UUID(), expectedRevision: revision, text: "Prioritize search."))
+        }
+        _ = try f.owner.request(instruction)
+        #expect(try f.read().entries.filter { $0.text == "Prioritize delivery." }.count == 1)
+    }
+
     @Test func stopsWinOverNewProgressAndCancellationNeverGrantsReview() throws {
         let f = try Fixture()
         let work = try f.assign("Rowan", group: "Replay")
@@ -113,6 +128,27 @@ struct OrchestratorOwnerTests {
         #expect(launch.prompt.contains("Notification IDs are stable on reconnect."))
         #expect(!launch.prompt.contains("Raw output"))
         #expect(launch.prompt.components(separatedBy: "Check replay").count == 2)
+    }
+
+    @Test func correctingAnEarlyResultDoesNotAskTheLeadToReviewWorkStillRunning() throws {
+        let f = try Fixture()
+        let work = try f.assign("Rowan")
+        let first = try #require(f.workers.first?.turn.agent)
+        f.owner.finish(first, result: .success("First result"))
+        _ = try f.owner.tool(.followUp(operationID: UUID(), assignmentID: work.id, prompt: "Correct the test", model: nil),
+                             agent: f.lead, spaces: [f.space])
+        f.owner.finish(f.lead, result: .success("Rechecking"))
+        func reviews() -> [OrchestratorOwner.Launch] {
+            f.effects.withValue { events in
+                events.compactMap { if case let .launch(launch) = $0, launch.turn.reviewEvent { return launch }; return nil }
+            }
+        }
+        #expect(reviews().isEmpty)
+        let second = try #require(f.workers.last)
+        f.owner.finish(second.turn.agent, result: .success("Corrected result"))
+        #expect(reviews().count == 1)
+        #expect(reviews().first?.prompt.contains("Corrected result") == true)
+        #expect(reviews().first?.prompt.contains("First result") == false)
     }
 
     @Test func aCorrectionNeedsItsOwnEvidenceAndOldCallbacksCannotChangeIt() throws {

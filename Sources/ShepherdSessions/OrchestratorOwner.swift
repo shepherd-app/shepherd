@@ -135,11 +135,13 @@ final class OrchestratorOwner: @unchecked Sendable {
                 return try snapshot(team, in: db)
             }
             let direction = try resolve(request, in: team)
-            // A worker's progress between typing and sending must never veto a hard stop.
-            if expected != team.summary.revision {
+            // A busy team may emit dozens of updates between reads. Only intervening viewer
+            // instructions invalidate a direction, and even those cannot veto a stop.
+            if expected < (team.directionRevision ?? team.summary.revision) || expected > team.summary.revision {
                 guard case .stop = direction else { throw OrchestrationError("The team changed. Refresh and try again.") }
             }
             let entries = try team.accept(direction, folder: folder(id).path)
+            team.directionRevision = team.summary.revision + 1
             team.receipts[operation] = .init(digest: digest, reply: "Accepted")
             try persist(&team, entries: entries, in: db)
             if case .stop(_, _, _, let initiative) = direction {
