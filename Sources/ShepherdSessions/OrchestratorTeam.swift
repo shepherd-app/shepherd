@@ -51,6 +51,8 @@ struct OrchestratorTeam: Codable {
     var held = false
     /// Folder keys of engineers that may still be writing, by assignment. Absent in older stores.
     var writerFolders: [String: [String]]?
+    var writerMarkers: [String: UUID]?
+    var writerBoots: [String: UUID]?
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
     var updates: [AssignmentID] = []
@@ -219,6 +221,10 @@ struct OrchestratorTeam: Codable {
             case .running, .stopping: assignments[i].phase = .unknown; assignments[i].detail = "Interrupted; outcome not confirmed"
             default: continue
             }
+        }
+        // Never reopen a pi session whose previous process might still be live.
+        if turns.contains(where: { $0.assignment == nil && $0.delivered }) {
+            leadSession = UUID().uuidString.lowercased()
         }
         turns.removeAll(); updates.removeAll()
         return [.init(kind: .failure, text: "The host restarted. Earlier work was not replayed.")]

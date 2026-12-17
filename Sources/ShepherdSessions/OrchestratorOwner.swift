@@ -11,6 +11,18 @@ final class OrchestratorOwner: @unchecked Sendable {
         let turn: OrchestratorDelivery
         let space: SpaceID?
         let prompt: String
+        let marker: UUID
+        let keys: [String]
+        let exitReceipt: URL?
+
+        func validatedDirectory() throws -> String {
+            guard space != nil else { return turn.folder }
+            let resolved = URL(fileURLWithPath: turn.folder).resolvingSymlinksInPath().path
+            guard OrchestratorOwner.writerKeys(resolved) == keys else {
+                throw OrchestrationError("The Space changed while preparing the engineer. Try again.")
+            }
+            return resolved
+        }
     }
 
     enum Effect: Sendable {
@@ -45,8 +57,21 @@ final class OrchestratorOwner: @unchecked Sendable {
     /// Durable writer exclusion: folder identity key -> the assignment that may still be writing
     /// there. Rebuilt from every team's stored state, so it survives restarts and spans leads. A key
     /// leaves only when that assignment's process exit is confirmed; an unknown outcome keeps it.
-    private var reserved: [String: AssignmentID] = [:]
+    private var reserved: [String: Set<AssignmentID>] = [:]
     private var unconfirmed = Set<AssignmentID>()
+    private var interrupted: [AssignmentID: (team: OrchestratorID, marker: UUID)] = [:]
+    private var inspecting = Set<AssignmentID>()
+    private var missingFolder = false
+    private static let boot: UUID? = {
+        var buffer = [CChar](repeating: 0, count: 64)
+        var size = buffer.count
+        guard sysctlbyname("kern.bootsessionuuid", &buffer, &size, nil, 0) == 0 else { return nil }
+        return buffer.withUnsafeBufferPointer { UUID(uuidString: String(cString: $0.baseAddress!)) }
+    }()
+
+    private func receipt(_ marker: UUID) -> URL {
+        directory.appendingPathComponent("exit-\(marker.uuidString)")
+    }
     private var waiting = Set<OrchestratorID>()
     private var models: ModelListing?
     private var pressure = "Not sampled"
@@ -78,12 +103,31 @@ final class OrchestratorOwner: @unchecked Sendable {
                 if team.writerFolders == nil { team.writerFolders = [:] }
                 team.writerFolders?[work.rawValue] = Self.writerKeys(turn.folder)
             }
-            let entries = team.interruptForRestart()
+            var entries = team.interruptForRestart()
+            var consumed: [URL] = []
+            for i in team.assignments.indices where team.assignments[i].phase == .unknown {
+                let key = team.assignments[i].id.rawValue
+                guard let marker = team.writerMarkers?[key] else { continue }
+                let url = receipt(marker)
+                let oldBoot = team.writerBoots?[key]
+                let rebooted = oldBoot != nil && Self.boot != nil && oldBoot != Self.boot
+                guard rebooted || (try? Data(contentsOf: url)) == Data(marker.uuidString.utf8) else { continue }
+                entries.append(Self.markExited(&team, index: i))
+                consumed.append(url)
+            }
             if !entries.isEmpty { try persist(&team, entries: entries, in: opened) }
+            for url in consumed { try? FileManager.default.removeItem(at: url) }
             for job in team.assignments where [.running, .stopping, .unknown].contains(job.phase) {
                 unconfirmed.insert(job.id)
-                reserved["space:\(job.spaceID.rawValue)"] = job.id
-                for key in team.writerFolders?[job.id.rawValue] ?? [] { reserved[key] = job.id }
+                reserved["space:\(job.spaceID.rawValue)", default: []].insert(job.id)
+                guard let keys = team.writerFolders?[job.id.rawValue], !keys.isEmpty else {
+                    // An older host already discarded the delivery. A different
+                    // Space ID is not proof of a different directory.
+                    missingFolder = true
+                    continue
+                }
+                for key in keys { reserved[key, default: []].insert(job.id) }
+                if let marker = team.writerMarkers?[job.id.rawValue] { interrupted[job.id] = (team.summary.id, marker) }
             }
         }
         database = opened
@@ -301,6 +345,8 @@ final class OrchestratorOwner: @unchecked Sendable {
         for index in team.turns.indices where !team.turns[index].delivered {
             var turn = team.turns[index]
             var space: SpaceID?
+            let marker = UUID()
+            var launchKeys: [String] = []
             var prompt = turn.prompt
             if let work = turn.assignment {
                 let i = try team.index(work)
@@ -314,17 +360,22 @@ final class OrchestratorOwner: @unchecked Sendable {
                     continue
                 }
                 // Match by every alias: resolved path and directory identity (device and inode).
-                let keys = Self.writerKeys(turn.folder) + ["space:\(job.spaceID.rawValue)"]
-                let conflicts = keys.compactMap { occupied[$0] }
-                if !conflicts.isEmpty {
-                    if conflicts.contains(where: unconfirmed.contains), job.detail != "Waiting for earlier writer to stop" {
+                launchKeys = Self.writerKeys(turn.folder)
+                let keys = launchKeys + ["space:\(job.spaceID.rawValue)"]
+                let conflicts = keys.flatMap { occupied[$0] ?? [] }
+                if missingFolder || !conflicts.isEmpty {
+                    if missingFolder || conflicts.contains(where: unconfirmed.contains), job.detail != "Waiting for earlier writer to stop" {
                         team.assignments[i].phase = .queued
                         team.assignments[i].detail = "Waiting for earlier writer to stop"
                         changed = true
                     }
                     continue
                 }
-                for key in keys { occupied[key] = job.id }
+                for key in keys { occupied[key, default: []].insert(job.id) }
+                if team.writerMarkers == nil { team.writerMarkers = [:] }
+                team.writerMarkers?[job.id.rawValue] = marker
+                if team.writerBoots == nil { team.writerBoots = [:] }
+                team.writerBoots?[job.id.rawValue] = Self.boot
                 if team.writerFolders == nil { team.writerFolders = [:] }
                 team.writerFolders?[job.id.rawValue] = keys
                 space = job.spaceID
@@ -348,7 +399,8 @@ final class OrchestratorOwner: @unchecked Sendable {
             turn.delivered = true
             team.turns[index] = turn
             changed = true
-            launches.append(.init(team: id, turn: turn, space: space, prompt: prompt))
+            launches.append(.init(team: id, turn: turn, space: space, prompt: prompt, marker: marker,
+                                  keys: launchKeys, exitReceipt: space == nil ? nil : receipt(marker)))
         }
         // The reservation is committed with the launch and before the process can start.
         if changed { try persist(&team, entries: [], in: db) }
@@ -402,25 +454,87 @@ final class OrchestratorOwner: @unchecked Sendable {
                 entry = .init(kind: failed && !team.summary.stopped ? .failure : .lead,
                               text: team.summary.stopped ? "Lead stopped." : clipped)
             }
-            if uncertain { team.held = true }
+            if uncertain {
+                team.held = true
+                if turn.assignment == nil { team.leadSession = UUID().uuidString.lowercased() }
+            }
+            var consumed: URL?
             // Only a confirmed exit releases the folder. An unconfirmed one stays reserved until
             // a later reconciliation, across restarts, and for every lead.
             var released: AssignmentID?
             if !uncertain, let work = turn.assignment, team.writerFolders?[work.rawValue] != nil {
                 team.writerFolders?[work.rawValue] = nil
+                consumed = team.writerMarkers?.removeValue(forKey: work.rawValue).map(receipt)
+                team.writerBoots?[work.rawValue] = nil
                 released = work
             }
             try persist(&team, entries: [entry], in: db)
-            if let released { reserved = reserved.filter { $0.value != released } }
+            if let consumed { try? FileManager.default.removeItem(at: consumed) }
+            if let released { release(released) }
             if uncertain {
                 // A missing exit is not a database failure. Hold the team and its folder,
                 // but keep unrelated teams and read-only inspection available.
-                if let work = turn.assignment { unconfirmed.insert(work) }
+                if let work = turn.assignment {
+                    unconfirmed.insert(work)
+                    if let marker = team.writerMarkers?[work.rawValue] { interrupted[work] = (id, marker) }
+                }
                 return
             }
             try dispatch(&team, in: db)
             wakeWaiting()
         } catch { closeAdmission() }
+    }
+
+    /// Only the process-owning runtime asks for reconciliation. A read, an old
+    /// callback, a timeout or a directory change is never evidence of exit.
+    func inspectInterruptedWriters() {
+        for (work, identity) in interrupted where inspecting.insert(work).inserted {
+            let url = receipt(identity.marker)
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                let exited = (try? Data(contentsOf: url)) == Data(identity.marker.uuidString.utf8)
+                    || ThreadProcessSweep(markers: [identity.marker.uuidString]).confirmsExit()
+                self?.queue.async { [weak self] in
+                    self?.inspecting.remove(work)
+                    if exited { self?.confirmedExit(work, marker: identity.marker) }
+                }
+            }
+        }
+    }
+
+    func confirmedExit(_ work: AssignmentID, marker: UUID) {
+        guard let record = interrupted[work], record.marker == marker else { return }
+        do {
+            let db = try store()
+            var team = try load(record.team, from: db)
+            let i = try team.index(work)
+            guard team.assignments[i].phase == .unknown, team.writerMarkers?[work.rawValue] == marker else { return }
+            let note = Self.markExited(&team, index: i)
+            try persist(&team, entries: [note], in: db)
+            try? FileManager.default.removeItem(at: receipt(marker))
+            release(work)
+            wakeWaiting()
+        } catch { closeAdmission() }
+    }
+
+    private static func markExited(_ team: inout OrchestratorTeam, index i: Int) -> OrchestratorEntry {
+        let work = team.assignments[i].id
+        team.writerMarkers?[work.rawValue] = nil
+        team.writerFolders?[work.rawValue] = nil
+        team.writerBoots?[work.rawValue] = nil
+        team.assignments[i].phase = .stopped
+        team.assignments[i].detail = "Writer exited; result unknown"
+        team.assignments[i].updatedAt = Date()
+        return .init(kind: .failure, text: "The interrupted writer exited. No result was assumed.",
+                     assignmentID: work, attemptID: team.assignments[i].attemptID)
+    }
+
+    private func release(_ work: AssignmentID) {
+        unconfirmed.remove(work)
+        interrupted[work] = nil
+        for key in reserved.keys where reserved[key]?.contains(work) == true {
+            reserved[key]?.remove(work)
+            if reserved[key]?.isEmpty == true { reserved[key] = nil }
+        }
     }
 
     /// Every name by which the same folder can be reached: the resolved path, and its device and inode

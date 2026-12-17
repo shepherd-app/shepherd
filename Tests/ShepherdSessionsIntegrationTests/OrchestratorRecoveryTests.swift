@@ -151,11 +151,45 @@ struct OrchestratorRecoveryTests {
         #expect(try await liveAgents(remote.server).isEmpty)
     }
 
+    @Test func onlyTheMatchingReapReceiptReleasesAnInterruptedWriter() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        _ = try f.assign("Rowan")
+        let launch = try #require(f.workers.first)
+        let receipt = try #require(launch.exitReceipt)
+        func restart() throws -> OrchestratorResult {
+            let next = OrchestratorOwner(directory: f.root.appendingPathComponent("orchestrators")) { _ in
+                Issue.record("A restart must never replay a delivery.")
+            }
+            return try next.request(.read(f.id))
+        }
+        try Data(UUID().uuidString.utf8).write(to: receipt)
+        #expect(try restart().assignments.first?.phase == .unknown)
+        try Data(launch.marker.uuidString.utf8).write(to: receipt)
+        #expect(try restart().assignments.first?.phase == .stopped)
+        #expect(!FileManager.default.fileExists(atPath: receipt.path))
+        #expect(try restart().assignments.first?.phase == .stopped)
+    }
+
+    @Test func aMovedFolderIsRejectedEvenIfItsPathStillExists() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        _ = try f.assign("Rowan")
+        let launch = try #require(f.workers.first)
+        _ = try launch.validatedDirectory()
+        let fm = FileManager.default
+        try fm.moveItem(atPath: f.space.path, toPath: f.space.path + "-previous")
+        try fm.createDirectory(atPath: f.space.path, withIntermediateDirectories: false)
+        #expect(throws: OrchestrationError.self) { try launch.validatedDirectory() }
+    }
+
     @Test func aScopedStopSurvivesACrashAndOnlyFreshWorkResumesOnTheNextOwner() throws {
         let f = try OrchestratorOwnerTests.Fixture()
         let rowan = try f.assign("Rowan", group: "Replay")
         let taylor = try f.assign("Taylor", group: "Sounds")
         let rowanAgent = try #require(f.workers.first?.turn.agent)
+        guard case let .launch(previousLead) = f.effects.withValue({ $0.first }) else {
+            Issue.record("Missing first lead")
+            return
+        }
         #expect(f.workers.count == 1, "Sounds waits for the shared writer")
         _ = try f.send("Stop Replay")
         #expect(try f.read().assignments.map(\.phase) == [.stopping, .queued])
@@ -187,6 +221,7 @@ struct OrchestratorRecoveryTests {
 
         _ = try next.request(.message(f.id, operationID: UUID(), expectedRevision: revision(), text: "Continue with sounds"))
         let lead = try #require(launches().last { $0.space == nil })
+        #expect(lead.turn.session != previousLead.turn.session, "An interrupted session may still have a writer")
         #expect(launches().count == 1)
         _ = try next.tool(.followUp(operationID: UUID(), assignmentID: taylor.id, prompt: "Check chimes", model: nil),
                           agent: lead.turn.agent, spaces: [f.space])

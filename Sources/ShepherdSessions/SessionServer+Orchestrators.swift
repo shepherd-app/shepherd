@@ -84,7 +84,10 @@ final class OrchestratorRuntime: @unchecked Sendable {
             self.queue.async {
                 self.refreshing = false
                 guard !self.closed else { return }
-                owner.queue.async { owner.setModels(listing) }
+                owner.queue.async {
+                    owner.setModels(listing)
+                    owner.inspectInterruptedWriters()
+                }
             }
         }
     }
@@ -130,8 +133,10 @@ final class OrchestratorRuntime: @unchecked Sendable {
                                 throw OrchestrationError("Space moved or disappeared before launch.")
                             }
                         }
-                        try self.runner.start(agent: turn.agent, session: turn.session, cwd: turn.folder, model: turn.model,
-                                              lead: launch.space == nil, prompt: launch.prompt) { [weak self] result in
+                        let cwd = try launch.validatedDirectory()
+                        try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model,
+                                              lead: launch.space == nil, prompt: launch.prompt, processMarker: launch.marker,
+                                              exitReceipt: launch.exitReceipt) { [weak self] result in
                             self?.finished(turn.agent, result)
                         }
                     } catch { self.finished(turn.agent, .failure(error)) }

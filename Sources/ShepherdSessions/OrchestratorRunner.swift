@@ -118,6 +118,7 @@ final class OrchestratorRunner: @unchecked Sendable {
         var terminated = false
         var delivered = false
         var stderrTail: [String] = []
+        var receipt: URL?
 
         init(agent: AgentID, session: RPCSession, marker: String, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
             self.agent = agent
@@ -156,14 +157,15 @@ final class OrchestratorRunner: @unchecked Sendable {
     /// is outside the pi home, the extension is not installed or pi cannot be spawned. Call after
     /// `PiSetup.prepare()` has succeeded. Server queue.
     func start(agent: AgentID, session: String, cwd: String, model: String?, lead: Bool, prompt: String,
-               completion: @escaping @Sendable (Result<String, Error>) -> Void) throws {
+               processMarker: UUID = UUID(), exitReceipt: URL? = nil, completion: @escaping @Sendable (Result<String, Error>) -> Void) throws {
         guard runs[agent] == nil else { throw OrchestratorTurnFailure.busy }
         let command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
                                                    lead: lead, socket: socket, extensionPath: try extensionPath())
-        let marker = UUID().uuidString
+        let marker = processMarker.uuidString
         let params = CreateSessionParams(cwd: cwd, command: command.argv, env: command.env, runtime: .rpc)
         let rpc = try RPCSession(params: params, queue: queue, processMarker: marker)
         let run = Run(agent: agent, session: rpc, marker: marker, completion: completion)
+        run.receipt = exitReceipt
         runs[agent] = run
         rpc.onEvent = { [weak self, weak run] event in
             guard let self, let run else { return }
@@ -217,6 +219,10 @@ final class OrchestratorRunner: @unchecked Sendable {
             run.result = .failure(OrchestratorTurnFailure.stopped)
             run.concluding = true
             run.session.shutdown(reapDeadline: reapDeadline)
+            let pid = run.session.processIdentifier
+            if pid > 0, kill(pid, 0) == 0 || errno != ESRCH {
+                run.result = .failure(OrchestratorTurnFailure.exitUnconfirmed)
+            }
             deliver(run)
         }
     }
@@ -324,10 +330,20 @@ final class OrchestratorRunner: @unchecked Sendable {
         // A child can leave pi's process group. Keep the writer reservation until an
         // off-queue sweep of this activation's marker has also confirmed its exit.
         let sweep = ThreadProcessSweep(markers: [run.marker])
+        // Host shutdown may drop the delivery callback. Publish exit proof before
+        // the shutdown barrier, but never for an abandoned child.
+        let receipt: URL?
+        if case .failure(let error) = run.result, error as? OrchestratorTurnFailure == .exitUnconfirmed {
+            receipt = nil
+        } else { receipt = run.receipt }
         sweeps.enter()
         Task.detached { [self] in
             let report = await sweep.run()
             if !report.complete { ShepherdLog.warning("Orchestrator: \(report.summary)") }
+            if report.complete, let receipt {
+                do { try Data(run.marker.utf8).write(to: receipt, options: .atomic) }
+                catch { ShepherdLog.warning("Could not record a writer exit for recovery.") }
+            }
             sweeps.leave()
             // Shutdown waits for the sweep, never for this queue or delivery callback.
             queue.async { [self] in

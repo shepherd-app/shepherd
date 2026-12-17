@@ -133,6 +133,16 @@ struct ThreadProcessSweep: Sendable {
     private static let bashPrefix = Array("\(bashKey)=".utf8)
 
     /// Called off the server queue. No wait and no scan on successful Bash return.
+    /// After an interrupted host, absence of a PID alone is not sufficient:
+    /// descendants can keep writing. This inspection never signals a process.
+    func confirmsExit() -> Bool {
+        guard !markers.isEmpty else { return false }
+        var incomplete = false
+        var tracked = Set<UInt64>()
+        let matches = matchingProcesses(incomplete: &incomplete, trackedMatches: &tracked)
+        return matches?.isEmpty == true && !incomplete
+    }
+
     func run() async -> Report {
         var found = Set<UInt64>(), attempted = Set<UInt64>(), forced = Set<UInt64>()
         var survivors = [audit_token_t]()

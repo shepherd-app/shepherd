@@ -35,11 +35,11 @@ struct OrchestratorRunnerTests {
         }
 
         /// One turn's result, once the runner reports it.
-        func turn(_ agent: AgentID, cwd: String, lead: Bool = true, prompt: String) async -> Result<String, Error> {
+        func turn(_ agent: AgentID, cwd: String, lead: Bool = true, prompt: String, marker: UUID = UUID(), receipt: URL? = nil) async -> Result<String, Error> {
             await withCheckedContinuation { continuation in
                 queue.async {
                     do {
-                        try self.runner.start(agent: agent, session: "session-\(agent.rawValue)", cwd: cwd, model: nil, lead: lead, prompt: prompt) {
+                        try self.runner.start(agent: agent, session: "session-\(agent.rawValue)", cwd: cwd, model: nil, lead: lead, prompt: prompt, processMarker: marker, exitReceipt: receipt) {
                             continuation.resume(returning: $0)
                         }
                     } catch {
@@ -156,6 +156,51 @@ struct OrchestratorRunnerTests {
             return
         }
         #expect(code == 3)
+    }
+
+    @Test func aRestartWaitsForTheRealWriterAndOnlyThenAdmitsTheQueuedReplacement() async throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        let job = try f.assign("Rowan")
+        let original = try #require(f.workers.first)
+        let stub = try Fixture()
+        let agent = original.turn.agent
+        async let active = stub.turn(agent, cwd: original.turn.folder, lead: false, prompt: "stall", marker: original.marker, receipt: original.exitReceipt)
+        defer { stub.stop(agent) }
+        try await eventually("the original worker to become live") {
+            StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }
+        }
+        let check = ThreadProcessSweep(markers: [original.marker.uuidString])
+        #expect(!check.confirmsExit())
+        let effects = Locked<[OrchestratorOwner.Launch]>([])
+        let owner = OrchestratorOwner(directory: f.root.appendingPathComponent("orchestrators")) { event in
+            if case .launch(let launch) = event { effects.withValue { $0.append(launch) } }
+        }
+        owner.setModels(ScratchServer.standInModels)
+        let other = OrchestratorID()
+        _ = try owner.request(.message(other, operationID: UUID(), expectedRevision: 0, text: "Follow up"))
+        let lead = try #require(effects.withValue { $0.first })
+        _ = try owner.tool(.assign(operationID: UUID(), engineer: "Kai", expertise: "Delivery", initiative: nil,
+                                   spaceID: f.space.id, title: "Inspect", prompt: "Inspect", model: nil),
+                           agent: lead.turn.agent, spaces: [f.space])
+        owner.confirmedExit(job.id, marker: UUID())
+        #expect(try owner.request(.read(other)).assignments.first?.phase == .queued)
+        #expect(effects.withValue { $0.count } == 1)
+        stub.stop(agent)
+        _ = await active
+        // A complete scan is not always possible on macOS. Require positive
+        // proof from the runner that reaped this exact activation instead.
+        let receipt = try #require(original.exitReceipt)
+        #expect(try Data(contentsOf: receipt) == Data(original.marker.uuidString.utf8))
+        #expect(stub.pid(agent) == nil)
+        owner.queue.async { owner.inspectInterruptedWriters() }
+        try await eventually("the new assignment to launch after a complete, empty scan") {
+            effects.withValue { $0.count == 2 }
+        }
+        let launched = try #require(effects.withValue { $0.last })
+        #expect(launched.space == f.space.id && launched.turn.assignment != job.id)
+        #expect(launched.marker != original.marker)
+        let state = try owner.queue.sync { try owner.request(.read(f.id)) }
+        #expect(state.assignments.first?.phase == .stopped)
     }
 
     @Test func aSecondTurnWhileOneRunsIsRefusedAndStartsNothing() async throws {
