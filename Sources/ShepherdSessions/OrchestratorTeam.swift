@@ -15,6 +15,9 @@ struct OrchestrationError: Error, LocalizedError, CustomStringConvertible, Senda
 struct OrchestratorReceipt: Codable {
     let digest: Data
     let reply: String
+    /// Only worker operations need this binding. Older receipts have no trustworthy attempt.
+    var attempt: AttemptID?
+    var rejection: String?
 
     static func fingerprint(_ payload: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
@@ -216,9 +219,16 @@ struct OrchestratorTeam: Codable {
         let text = try Self.text(evidence, max: 4_096)
         if passed { try Self.rejectContradictedPass(text) }
         updates.removeAll { $0 == id }
+        // Waiting for independent checks isn't a failed review. Keep the attempt
+        // reviewable without ever changing the engineer's own evidence or verdict.
+        if outcome == .inconclusive {
+            assignments[i].detail = "Review inconclusive"
+            assignments[i].updatedAt = Date()
+            return .init(kind: .progress, text: "Review inconclusive: " + text, assignmentID: id, attemptID: attempt)
+        }
         awaitingVerdict?[id] = nil
         assignments[i].phase = passed ? .verified : .failed
-        assignments[i].detail = passed ? "Verified" : outcome == .failed ? "Review failed" : "Review inconclusive"
+        assignments[i].detail = passed ? "Verified" : "Review failed"
         assignments[i].updatedAt = Date()
         if let actual = observedModels[attempt] {
             learning.record(assignment: id, attempt: attempt, task: assignments[i].title, model: actual, verified: passed)
@@ -246,7 +256,8 @@ struct OrchestratorTeam: Codable {
     }
 }
 
-/// Reads free-form check output the way a person skims it: the last current result decides.
+/// A separate green check cannot cancel a failure. Distinguish a previous run
+/// and a documented fix from a report combining unrelated results.
 enum EvidenceReading {
     private static let sentenceBreak = "([.;!?])\\s+"
     private static let history = #"\b(?:earlier|previously|before|prior|originally|initially|formerly|baseline|used to)\b|\b(?:had|was|were)\s+(?:been\s+)?(?:fail|exit)"#
@@ -256,9 +267,10 @@ enum EvidenceReading {
     private static let exitFailure = #"\bexit(?:s|ed|ing)?(?:\s+(?:with|code|status|value))*\s*[:=]?\s*-?[1-9]\d*\b"#
     private static let failing = [
         exitFailure,
-        #"\bnon-?zero\b"#,
+        #"\bnon-?zero\s+(?:exit|status|failure|error)"#,
+        #"\b(?:exit|status)(?:\s+code)?\s*(?:of|was|:|=)?\s*non-?zero\b"#,
         #"\b[1-9]\d*\s+(?:\w+\s+)?(?:failed|failures?|failing)\b"#,
-        #"\w*(?:test|check|build|suite|run|command|assertion|case)s?\b[^.;\n]{0,40}\b(?:fail(?:ed|s|ing|ures?)|errored|crashed)\b"#,
+        #"\b\w{0,80}(?:test|check|build|suite|run|command|assertion|case)s?\b[^.;\n]{0,40}\b(?:fail(?:ed|s|ing|ures?)|errored|crashed)\b"#,
         #"^\s*(?:✘|✗|✖|✕|fail\b|failed\b|failure\b|error\b)"#,
         #"\bnot\s+(?:pass|passing|passed|working|fixed)\b|\bno\s+(?:\w+\s+)?passing\b|\bstill\s+(?:broken|fail\w*)\b"#,
     ]
@@ -268,13 +280,17 @@ enum EvidenceReading {
     ]
 
     static func endsInFailure(_ text: String) -> Bool {
-        var last: Bool?
+        var unresolved = false
         let broken = text.replacingOccurrences(of: sentenceBreak, with: "$1\n", options: .regularExpression)
         for line in broken.split(whereSeparator: \.isNewline) {
             guard let current = current(String(line).lowercased()), let failed = reading(current) else { continue }
-            last = failed
+            if failed {
+                unresolved = true
+            } else if unresolved, current.range(of: #"\b(?:fixed|after the fix|with the fix|reran|rerun|retested|after fixing)\b"#, options: .regularExpression) != nil {
+                unresolved = false
+            }
         }
-        return last == true
+        return unresolved
     }
 
     /// The part of a sentence that describes this attempt now. A sentence about an earlier run

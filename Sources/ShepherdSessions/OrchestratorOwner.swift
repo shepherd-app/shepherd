@@ -306,12 +306,13 @@ final class OrchestratorOwner: @unchecked Sendable {
             guard seen.digest == digest else { throw OrchestrationError("Conflicting operation.") }
             // Worker reports are not bound to an assignment by their payload. Never acknowledge
             // another attempt's record as this attempt's own.
-            if Self.isWorkerReport(command), let work = turn.assignment, let attempt = turn.attempt,
-               !seen.reply.hasSuffix("Assignment: \(work.rawValue). Attempt: \(attempt.rawValue).") {
+            if seen.attempt != turn.attempt {
                 throw OrchestrationError("That operation belongs to a different attempt.")
             }
+            if let rejection = seen.rejection { throw OrchestrationError(rejection) }
             return seen.reply
         }
+        var rejection: String?
         let entry: OrchestratorEntry
         switch command {
         case .assign, .followUp: entry = try team.delegate(command, spaces: spaces)
@@ -323,16 +324,21 @@ final class OrchestratorOwner: @unchecked Sendable {
             let text = try OrchestratorTeam.text(raw)
             let kind: OrchestratorEntry.Kind
             if case .evidence(_, _, let outcome) = command {
-                if outcome == .passed { try OrchestratorTeam.rejectContradictedPass(text) }
+                // Don't discard a failed check just because its label is wrong. A previous
+                // pass would otherwise stand alone if this worker exits before correcting it.
+                if outcome == .passed {
+                    do { try OrchestratorTeam.rejectContradictedPass(text) }
+                    catch let error as OrchestrationError { rejection = error.description }
+                }
                 // No later passing check can erase a failure or an unverified result.
                 // Only a new attempt starts a fresh set of checks.
-                let check = outcome ?? .inconclusive
+                let check = rejection == nil ? (outcome ?? .inconclusive) : .inconclusive
                 switch team.assignments[i].check {
                 case .failed: break
                 case .inconclusive where check != .failed: break
                 default: team.assignments[i].check = check
                 }
-                kind = check == .failed ? .failure : .evidence
+                kind = rejection != nil || check == .failed ? .failure : .evidence
             } else {
                 kind = .progress
                 team.assignments[i].detail = String(text.prefix(128))
@@ -341,17 +347,11 @@ final class OrchestratorOwner: @unchecked Sendable {
         default: throw OrchestrationError("Expected a team command.")
         }
         let reply = "Recorded \(entry.id). Assignment: \(entry.assignmentID?.rawValue ?? "none"). Attempt: \(entry.attemptID?.rawValue ?? "none")."
-        team.receipts[operation] = .init(digest: digest, reply: reply)
+        team.receipts[operation] = .init(digest: digest, reply: reply, attempt: turn.attempt, rejection: rejection)
         try persist(&team, entries: [entry], in: db)
+        if let rejection { throw OrchestrationError(rejection) }
         try dispatch(&team, in: db)
         return reply
-    }
-
-    private static func isWorkerReport(_ command: OrchestratorTool) -> Bool {
-        switch command {
-        case .progress, .evidence: return true
-        default: return false
-        }
     }
 
     // No unseen transfer to another provider. The configured default establishes the lead's
@@ -438,7 +438,7 @@ final class OrchestratorOwner: @unchecked Sendable {
                 turn.model = turn.model ?? team.learning.suggestions(for: job.title, available: allowedModels).first ?? models?.defaultModel
                 team.assignments[i].model = turn.model
                 team.assignments[i].phase = .running; team.assignments[i].detail = "Working"; team.assignments[i].updatedAt = Date()
-                prompt = "You are \(engineer.name). Expertise: \(engineer.expertise)\nAssignment from your lead: \(prompt)\n\nBefore finishing this attempt, including verification-only work, call orchestrator_evidence with your observed checks, expected vs actual results and outcome. A chat reply is not a recorded check. Do not claim success without proof."
+                prompt = "You are \(engineer.name). Expertise: \(engineer.expertise)\nWrite only in the assigned Space. Use $TMPDIR for scratch files, never hard-coded paths under /tmp.\nAssignment from your lead: \(prompt)\n\nBefore finishing this attempt, including verification-only work, call orchestrator_evidence with your observed checks, expected vs actual results and outcome. A chat reply is not a recorded check. Do not claim success without proof."
                 let related = team.assignments.reversed().filter {
                     $0.engineerID == engineer.id && $0.id != job.id && $0.spaceID == space && $0.phase == .verified
                 }
@@ -497,6 +497,11 @@ final class OrchestratorOwner: @unchecked Sendable {
                 if let attempt = turn.attempt, let first = calls.first, let actual = first,
                    calls.allSatisfy({ $0 == actual }) {
                     team.observedModels[attempt] = actual
+                }
+                // A final report can invalidate an earlier check (e.g. a second suite failed).
+                if !failed, !stopped, team.assignments[i].check == .passed,
+                   EvidenceReading.endsInFailure(detail) {
+                    team.assignments[i].check = .inconclusive
                 }
                 let failedCheck = team.assignments[i].check == .failed
                 team.assignments[i].phase = uncertain ? .unknown : stopped ? .stopped : (failed || failedCheck) ? .failed : .reported

@@ -236,6 +236,30 @@ struct OrchestratorOwnerTests {
         #expect(reviews().first?.prompt.contains("First result") == false)
     }
 
+    @Test func pendingReviewCanFinishAfterIndependentChecks() throws {
+        let f = try Fixture()
+        let author = try f.assign("Soren")
+        let verifier = try f.assign("Rhea")
+        for i in 0..<2 {
+            let worker = try #require(f.workers.last)
+            _ = try f.owner.tool(.evidence(operationID: UUID(), text: "Case \(i) passed", outcome: .passed),
+                                 agent: worker.turn.agent, spaces: [])
+            f.owner.finish(worker.turn.agent, result: .success("Checked case \(i)"))
+            if i == 0 {
+                _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: author.id, attemptID: author.attemptID,
+                                             evidence: "Awaiting independent checks", outcome: .inconclusive), agent: f.lead, spaces: [])
+                #expect(try f.read().assignments.first?.phase == .reported)
+                f.owner.finish(f.lead, result: .success("Awaiting verification"))
+            }
+        }
+        guard case let .launch(review) = f.effects.withValue({ $0.last }) else { Issue.record("No review"); return }
+        for job in [verifier, author] {
+            _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: job.id, attemptID: job.attemptID,
+                                         evidence: "Checked both cases", outcome: .passed), agent: review.turn.agent, spaces: [])
+        }
+        #expect(try f.read().assignments.map(\.phase) == [.verified, .verified])
+    }
+
     @Test func reviewingOnlyTheVerifierWakesTheLeadOnceForTheAuthor() throws {
         let f = try Fixture()
         let author = try f.assign("Rowan")

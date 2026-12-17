@@ -23,6 +23,12 @@ struct OrchestratorVerdictConsistencyTests {
         "No passing checks; still broken.",
         "swift test ** TEST FAILED **",
         "Earlier run passed. After the change: 1 failed",
+        "Module A: 2 tests failed. Lint passed.",
+        "Integration tests failed. Unit tests passed.",
+        "✖ 2 failing. 7 passing.",
+        "Test failed: assertion error. Output file saved successfully.",
+        "Checks: exit 1. Upload: exit 0.",
+        "Assertion failed. No other failures.",
     ]) func endsInFailure(_ text: String) {
         #expect(EvidenceReading.endsInFailure(text), "\(text)")
     }
@@ -56,7 +62,7 @@ struct OrchestratorVerdictConsistencyTests {
         #expect(throws: OrchestrationError.self) {
             try report(f, w, "FAIL: expected 170; got 100. The only test failed. Exit 1.")
         }
-        // Nothing was recorded, so the honest report and a later pass are still possible.
+        // The rejection does not end the attempt. An explicit failure still takes precedence.
         #expect(try f.read().assignments.first?.phase == .running)
         try report(f, w, "FAIL: expected 170; got 100. The only test failed. Exit 1.", .failed)
         f.owner.finish(w, result: .success("No passing checks; still broken."))
@@ -82,6 +88,21 @@ struct OrchestratorVerdictConsistencyTests {
         // A failure stays failed no matter how many passing reports follow it.
         #expect(try f.read().assignments.first?.check == .failed)
         #expect(throws: OrchestrationError.self) { try review(f, job, "Module A and B passed") }
+    }
+
+    @Test func aRejectedContradictionCannotLeaveAPriorPassInForce() throws {
+        let f = try Fixture(); let job = try f.assign("Kai"); let w = try #require(f.workers.first?.turn.agent)
+        try report(f, w, "Unit suite: 23 passed.")
+        let conflict = OrchestratorTool.evidence(operationID: UUID(), text: "Integration: 2 tests failed. Exit 1.", outcome: .passed)
+        for _ in 0..<2 {
+            #expect(throws: OrchestrationError.self) { try f.owner.tool(conflict, agent: w, spaces: []) }
+        }
+        try report(f, w, "Lint passed.")
+        f.owner.finish(w, result: .success("Done"))
+        #expect(try f.read().assignments.first?.check != .passed)
+        #expect(throws: OrchestrationError.self) { try review(f, job, "Read the successful unit results") }
+        let evidence = try f.owner.request(.history(f.id, assignmentID: job.id, before: nil))
+        #expect(evidence.entries.filter { $0.kind == .failure && $0.text.contains("2 tests failed") }.count == 1)
     }
 
     @Test func leadCannotPassOnEvidenceThatEndsInFailure() throws {
