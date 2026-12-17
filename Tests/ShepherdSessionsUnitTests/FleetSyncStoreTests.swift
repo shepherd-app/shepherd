@@ -336,23 +336,22 @@ struct FleetSyncStoreTests {
         let u2 = "setting:host.u2"
         let first = try #require(a.appendLocal(unit: Self.unit, change: .value("a1"), seed: false, name: "A"))
         let gone = try #require(a.appendLocal(unit: u2, change: .value("gone"), seed: false, name: "A"))
-        _ = b.receive(first); _ = b.receive(gone)
-        _ = a.appendLocal(unit: Self.unit, change: .value("a2"), seed: false, name: "A")
-        _ = a.appendLocal(unit: u2, change: .deletion, seed: false, name: "A")
+        let a2 = try #require(a.appendLocal(unit: Self.unit, change: .value("a2"), seed: false, name: "A"))
+        let deletion = try #require(a.appendLocal(unit: u2, change: .deletion, seed: false, name: "A"))
+        for op in [first, gone, a2, deletion] { _ = b.receive(op) }
         clock.tick()
-        // B, still on the old copies, writes the unit later than A did, while behind.
+        // B writes the unit later than A did, and A has not seen it: B's op is past A's fold in seq.
         let divergent = try #require(b.appendLocal(unit: Self.unit, change: .value("b1"), seed: false, name: "B"))
         a.setKnownPeers([Self.macB])
         a.notePeerCapability(Self.macB, compactCapable: true)
         a.noteAck(Self.macB, FleetVersionVector([Self.macA: 4]))
-        clock.tick(FleetStore.compactionStaleAge + 1)
-        #expect(a.compact(now: clock.now), "B silent past the bound, its ack no longer bounds the fold")
-        #expect(a.foldedOps.map(\.unit) == [Self.unit], "the dropped tombstone is not in the snapshot")
+        #expect(a.compact(now: clock.now))
+        #expect(a.foldedOps.map(\.unit) == [Self.unit], "B acked the deletion, so its tombstone left the fold")
 
         #expect(b.installSnapshot(base: a.base, ops: a.foldedOps))
         #expect(b.winner(of: Self.unit) == divergent, "B's later write still decides, the snapshot's lost to it")
         #expect(b.winner(of: u2) == nil, "the deleted unit does not come back on B")
-        #expect(b.history(of: u2).map(\.change) == [.value("gone")], "B's copy of it is in B's history")
+        #expect(b.history(of: u2).contains { $0.change == .value("gone") }, "B's copy of it is in B's history")
         #expect(b.history(of: Self.unit).contains { $0.change == .value("a2") }, "the snapshot winner B outvoted is kept too")
         #expect(b.vector[Self.macA] == 4 && b.base[Self.macA] == 4)
 

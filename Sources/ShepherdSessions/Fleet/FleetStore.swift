@@ -22,7 +22,9 @@ struct FleetHistoryEntry: Codable, Equatable {
 /// The logs are bounded by compaction: `compact(now:)` folds every op each known peer has acked
 /// (or that is older than `compactionStaleAge`) into `snapshot.json`, the latest op per unit up
 /// to `base`, and the log files keep only the tail after `base`. A peer still behind `base` is
-/// handed the snapshot (`installSnapshot`) and then the tail. `acks.json` holds what each peer
+/// handed the snapshot (`installSnapshot`) and then the tail. A deletion tombstone leaves the
+/// fold only once every known peer acked past it — an acked peer has already cleared its copy,
+/// so dropping it cannot resurrect anything here or there. `acks.json` holds what each peer
 /// last said it holds, when it was first and last seen, and whether it can take a snapshot.
 ///
 /// Not thread safe: it belongs to the server queue, like the rest of the fleet's state. The
@@ -125,6 +127,13 @@ final class FleetStore {
         }
         batches.append(current)
         return batches.enumerated().map { (ops: $0.element, final: $0.offset == batches.count - 1) }
+    }
+
+    /// Every op held past `floor`: folded winners beyond it plus the tail, in (origin, seq) order.
+    /// For renumbering a resync to a peer that cannot take the snapshot itself.
+    func heldOps(past floor: FleetVersionVector) -> [FleetOp] {
+        (foldedOps.filter { $0.seq > floor[$0.mac] } + logs.values.flatMap { $0 }.filter { $0.seq > floor[$0.mac] })
+            .sorted { ($0.mac.uuidString, $0.seq) < ($1.mac.uuidString, $1.seq) }
     }
 
     /// The ops of every origin that `other` lacks, in order per origin, at most `limit` of them and about `bytes` encoded.
@@ -295,7 +304,7 @@ final class FleetStore {
             }
         }
         let retained = folded.values.filter { op in
-            if case .deletion = op.change { return !isDroppableTombstone(op, others: others, nowMs: nowMs) }
+            if case .deletion = op.change { return !isDroppableTombstone(op, others: others) }
             return true
         }.sorted { ($0.mac.uuidString, $0.seq) < ($1.mac.uuidString, $1.seq) }
         guard floor != base || retained != foldedOps else { return false }
@@ -307,18 +316,12 @@ final class FleetStore {
         return true
     }
 
-    /// Whether a deletion tombstone can leave the snapshot: every known peer has acked past it,
-    /// or it is older than `compactionStaleAge` and every peer that has not is a snapshot-capable
-    /// peer silent that long (it drops its stale copy when it installs the snapshot).
-    private func isDroppableTombstone(_ op: FleetOp, others: Set<UUID>, nowMs: Double) -> Bool {
-        func covers(_ peer: UUID) -> Bool { (acks[peer]?.vector[op.mac] ?? 0) >= op.seq }
-        if others.allSatisfy(covers) { return true }
-        guard Double(op.hlc.wallMs) <= nowMs - Self.compactionStaleAge * 1000 else { return false }
-        return others.allSatisfy { peer in
-            if covers(peer) { return true }
-            guard let ack = acks[peer], ack.compactCapable else { return false }
-            return nowMs - (ack.lastSeenMs > 0 ? ack.lastSeenMs : ack.firstSeenMs) > Self.compactionStaleAge * 1000
-        }
+    /// Whether a deletion tombstone can leave the snapshot: every known peer has acked past it.
+    /// Acked means the peer took the deletion (or a fold still holding it) and cleared its copy,
+    /// so no returning peer can resurrect the unit from it. A peer that has not acked — however
+    /// long silent — keeps the tombstone in the fold until it resyncs and acks.
+    private func isDroppableTombstone(_ op: FleetOp, others: Set<UUID>) -> Bool {
+        others.allSatisfy { (acks[$0]?.vector[op.mac] ?? 0) >= op.seq }
     }
 
     /// Takes a peer's snapshot: folds `ops` (one winner per unit up to `base`) together with what
