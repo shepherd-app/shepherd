@@ -7,7 +7,7 @@
 // socket's peer to the live session and role (`speaksFor`), so an ID chosen here would not be trusted anyway.
 //
 // Wire (ShepherdProtocol/OrchestratorWire.swift): one JSON line to SHEPHERD_SOCKET,
-//   {"type":"orchestrator","id":<Int>,"agent":"<SHEPHERD_AGENT_ID>","request":<OrchestratorTool>}
+//   {"type":"orchestrator","id":<Int>,"agentID":"<SHEPHERD_AGENT_ID>","request":<OrchestratorTool>}
 // answered by one line {"type":"orchestrator","id":<same>,"text":"..."} or {"type":"error","id","code","message"}.
 // `request` is Swift's synthesized enum shape: {"team":{}}, {"recall":{"query":"..."}}, {"assign":{...}}, and so on; an
 // absent optional is an omitted key, never null.
@@ -69,7 +69,7 @@ export default function orchestrator(pi: ExtensionAPI) {
     socket.on("end", () => finish(new Error("The Orchestrator host disconnected")));
     socket.on("connect", () => {
       sent = true;
-      socket.write(JSON.stringify({ type: "orchestrator", id, agent: agentID, request: tool }) + "\n");
+      socket.write(JSON.stringify({ type: "orchestrator", id, agentID, request: tool }) + "\n");
     });
     const read = textLines(line => {
       try {

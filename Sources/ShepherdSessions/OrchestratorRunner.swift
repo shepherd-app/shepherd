@@ -16,6 +16,8 @@ enum OrchestratorTurnFailure: Error, Equatable, CustomStringConvertible {
     case provider(String)
     /// pi refused or never took the prompt.
     case rejected(String)
+    /// The owner must retain the workspace reservation until an exit is confirmed.
+    case exitUnconfirmed
     /// pi never acknowledged the prompt.
     case timeout
     /// pi exited without finishing the turn. `detail` is the end of its stderr.
@@ -29,6 +31,7 @@ enum OrchestratorTurnFailure: Error, Equatable, CustomStringConvertible {
         case .provider(let message): message
         case .rejected(let message): "pi did not take the prompt: \(message)"
         case .timeout: "pi did not acknowledge the prompt in time."
+        case .exitUnconfirmed: "The process did not confirm exit. The outcome is unknown."
         case .exited(let code, let detail):
             "pi exited (\(code.map(String.init) ?? "signal")) before the turn finished" + (detail.isEmpty ? "." : ": \(detail)")
         }
@@ -126,6 +129,7 @@ final class OrchestratorRunner: @unchecked Sendable {
     private let socket: String
     private let extensionPath: () throws -> String
     private var runs: [AgentID: Run] = [:]
+    var observedModel: ((AgentID, String?) -> Void)?
 
     /// How long pi may take to acknowledge the prompt: its start-up counts.
     var promptTimeout: TimeInterval = 120
@@ -218,6 +222,8 @@ final class OrchestratorRunner: @unchecked Sendable {
         switch event {
         case .messageEnd(let message) where message.role == "assistant":
             run.lastAssistant = message
+            let actual = message.provider.flatMap { provider in message.model.map { provider + "/" + $0 } }
+            observedModel?(run.agent, actual)
         case .agentEnd(let messages, let willRetry):
             guard !willRetry else { return }
             run.turnEnded = true
@@ -265,6 +271,7 @@ final class OrchestratorRunner: @unchecked Sendable {
         queue.asyncAfter(deadline: deadline) { [weak self, weak run] in
             guard let self, let run, self.current(run) else { return }
             ShepherdLog.warning("orchestrator turn for \(run.agent.rawValue): pi did not exit after being killed; abandoning it")
+            run.result = .failure(OrchestratorTurnFailure.exitUnconfirmed)
             run.session.shutdown()
             self.deliver(run)
         }

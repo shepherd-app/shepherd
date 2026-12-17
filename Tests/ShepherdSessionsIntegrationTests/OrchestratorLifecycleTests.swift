@@ -1,0 +1,89 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+import ShepherdTestSupport
+@testable import ShepherdSessions
+
+@Suite("Orchestrator lifecycle", .integrationTimeLimit)
+struct OrchestratorLifecycleTests {
+    @Test func viewerToLeadToEngineerToVerifiedResult() async throws {
+        try StubPi.installAsEngine()
+        let remote = try RemoteHost(orchestrators: true); defer { remote.stop() }
+        remote.host.useRealPeerCheck()
+        let viewer = try await remote.typed(); defer { viewer.disconnect() }
+        #expect(viewer.supports(.orchestrators))
+        let folder = remote.host.dir.appendingPathComponent("atlas")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let space = Space(name: "Atlas", path: folder.path)
+        try await remote.server.addSpace(space)
+        let lead = OrchestratorID(), key = UUID()
+        let text = "fixture-delegate:\(space.id.rawValue)"
+        let send = OrchestratorRequest.message(lead, operationID: key, expectedRevision: 0, text: text)
+        _ = try await viewer.orchestrators(send)
+        _ = try await viewer.orchestrators(send)
+        try await eventually("the lead to inspect and verify the engineer's report") {
+            let state = try await viewer.orchestrators(.read(lead))
+            return state.assignments.first?.phase == .verified && state.entries.last?.text == "Verified replay."
+        }
+        let first = try await viewer.orchestrators(.read(lead))
+        #expect(first.entries.filter { $0.kind == .person }.count == 1)
+        #expect(first.assignments.count == 1)
+        let job = try #require(first.assignments.first)
+        let details = try await viewer.orchestrators(.history(lead, assignmentID: job.id, before: nil))
+        #expect(details.entries.map(\.text) == ["fixture-delegate:replay", "Replay check: one alert.", "Replay test passed.", "Confirmed a single alert on replay."])
+        #expect(details.entries.allSatisfy { $0.attemptID == job.attemptID })
+        #expect(remote.server.state.agents.isEmpty)
+        let revision = try #require(first.leads.first?.revision)
+        _ = try await viewer.orchestrators(.message(lead, operationID: UUID(), expectedRevision: revision, text: text))
+        try await eventually("a new assignment for the returning engineer") {
+            let state = try await viewer.orchestrators(.read(lead))
+            return state.assignments.count == 2 && state.assignments.allSatisfy { $0.phase == .verified }
+                && state.entries.filter { $0.text == "Verified replay." }.count == 2
+        }
+        let second = try await viewer.orchestrators(.read(lead))
+        #expect(second.engineers.count == 1)
+        #expect(second.assignments.last?.engineerID == job.engineerID)
+        #expect(second.assignments.last?.id != job.id)
+        #expect(second.assignments.last?.attemptID != job.attemptID)
+        let launches = StubPi.launches().filter {
+            $0.env["SHEPHERD_SOCKET"] == remote.host.socketPath && $0.env["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer"
+        }
+        #expect(launches.count == 2)
+        for launch in launches {
+            #expect(URL(fileURLWithPath: launch.cwd).resolvingSymlinksInPath().path == folder.resolvingSymlinksInPath().path)
+        }
+        let sessionIDs = launches.compactMap { $0.argv.drop { $0 != "--session-id" }.dropFirst().first }
+        #expect(Set(sessionIDs).count == 2)
+        #expect(sessionIDs == second.assignments.map { $0.id.rawValue })
+    }
+
+    @Test func stopSurvivesRestartAndCannotBeUndoneByRetry() async throws {
+        try StubPi.installAsEngine()
+        let remote = try RemoteHost(orchestrators: true)
+        var restarted = false
+        defer { if !restarted { remote.stop() } }
+        let viewer = try await remote.typed(); defer { viewer.disconnect() }
+        let id = OrchestratorID(), op = UUID()
+        let first = try await viewer.orchestrators(.message(id, operationID: op, expectedRevision: 0, text: "stall"))
+        try await eventually("a private lead session") { try await !remote.server.enqueue { remote.server.orchestratorRuntime?.agents.isEmpty ?? true } }
+        let revision = try #require(first.leads.first?.revision)
+        let stopped = try await viewer.orchestrators(.message(id, operationID: UUID(), expectedRevision: revision, text: "Stop"))
+        #expect(stopped.leads.first?.stopped == true)
+        try await eventually("confirmed interruption") { await remote.server.hostUpdateIsIdle() }
+        remote.host.stop(keepFiles: true)
+        restarted = true
+        let host = try ScratchServer(dir: remote.host.dir, orchestrators: true); defer { host.stop() }
+        let tokenPath = host.dir.appendingPathComponent("new-token")
+        let port = try host.server.startRemoteListener(port: 0, tokenURL: tokenPath)
+        let token = try String(contentsOf: tokenPath, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        let client = RemoteHostClient(); defer { client.disconnect() }
+        _ = try await client.connect(host: "127.0.0.1", port: port, token: token, clientName: "after-restart")
+        let loaded = try await client.orchestrators(.read(id))
+        #expect(loaded.leads.first?.stopped == true)
+        let retry = try await client.orchestrators(.message(id, operationID: op, expectedRevision: 0, text: "stall"))
+        #expect(retry == loaded)
+        #expect(await host.server.hostUpdateIsIdle())
+    }
+}

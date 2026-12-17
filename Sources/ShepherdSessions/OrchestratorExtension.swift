@@ -1,4 +1,5 @@
 import Foundation
+import ShepherdProtocol
 
 /// Installs the bundled Orchestrator extension: the lead's tools (read the team, recall, assign, follow up,
 /// review) or an engineer's (report progress and evidence), chosen by `SHEPHERD_ORCHESTRATOR_ROLE`.

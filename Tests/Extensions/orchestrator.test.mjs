@@ -62,7 +62,7 @@ test('a lead has exactly its five tools, sends the typed requests, and is limite
   await tools.get('orchestrator_follow_up').execute('c5', { assignmentID: 'a-1', prompt: 'Also cover retries' });
   await tools.get('orchestrator_review').execute('c6', { assignmentID: 'a-1', attemptID: 't-1', evidence: 'Ran the replay at abc123: 11s, passes.' });
 
-  calls.forEach((call, index) => { assert.equal(call.id, index + 1); assert.equal(call.type, 'orchestrator'); assert.equal(call.agent, 'agent-1'); assert.equal(Object.keys(call).sort().join(), 'agent,id,request,type'); });
+  calls.forEach((call, index) => { assert.equal(call.id, index + 1); assert.equal(call.type, 'orchestrator'); assert.equal(call.agentID, 'agent-1'); assert.equal(Object.keys(call).sort().join(), 'agentID,id,request,type'); });
   assert.deepEqual(calls[0].request, { team: {} });
   assert.deepEqual(calls[1].request, { recall: { query: 'two-second delay' } });
   const [assign, rich, followUp, review] = calls.slice(2).map(call => call.request);
@@ -96,7 +96,7 @@ test('an engineer has only progress and evidence, and cannot start peers', async
   await tools.get('orchestrator_evidence').execute('e1', { text: 'abc123: replay 11s, passes' });
   assert.deepEqual(calls[0].request, { progress: { operationID: calls[0].request.progress.operationID, text: 'Reproduced; fixing' } });
   assert.deepEqual(calls[1].request, { evidence: { operationID: calls[1].request.evidence.operationID, text: 'abc123: replay 11s, passes' } });
-  assert.equal(calls[0].agent, 'agent-1');
+  assert.equal(calls[0].agentID, 'agent-1');
   assert.equal(hooks.get('tool_call')({ toolName: 'bash' }), undefined);
   for (const toolName of ['agent_spawn', 'agent_send', 'agent_steer', 'agent_interrupt', 'shepherd_schedule']) assert.equal(hooks.get('tool_call')({ toolName }).block, true, toolName);
 });

@@ -1,0 +1,123 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdTestSupport
+@testable import ShepherdSessions
+
+/// A deterministic process adapter lets these tests hold a delivery at the precise boundary a
+/// stop, missing model or late worker callback races. The store and folder reservations are real.
+@Suite("Orchestrator owner", .integrationTimeLimit)
+struct OrchestratorOwnerTests {
+    final class Fixture {
+        let root: URL
+        let owner: OrchestratorOwner
+        let effects = Locked<[OrchestratorOwner.Effect]>([])
+        let id = OrchestratorID()
+        let space: Space
+        let lead: AgentID
+
+        init() throws {
+            root = try makeScratchDirectory("team")
+            let effects = effects
+            owner = OrchestratorOwner(directory: root.appendingPathComponent("orchestrators")) { effect in
+                effects.withValue { $0.append(effect) }
+            }
+            space = Space(name: "Atlas", path: root.appendingPathComponent("Atlas").path)
+            try FileManager.default.createDirectory(atPath: space.path, withIntermediateDirectories: false)
+            owner.setModels(ScratchServer.standInModels)
+            _ = try owner.request(.message(id, operationID: UUID(), expectedRevision: 0, text: "Investigate notifications"))
+            guard case let .launch(launch) = effects.withValue({ $0.first }) else { throw OrchestrationError("No lead") }
+            lead = launch.turn.agent
+        }
+
+        deinit { try? FileManager.default.removeItem(at: root) }
+        var workers: [OrchestratorOwner.Launch] {
+            effects.withValue { effects in
+                effects.compactMap { if case let .launch(launch) = $0, launch.space != nil { return launch }; return nil }
+            }
+        }
+        func read() throws -> OrchestratorResult { try owner.request(.read(id)) }
+        func send(_ text: String) throws -> OrchestratorResult {
+            let revision = try #require(read().leads.first?.revision)
+            return try owner.request(.message(id, operationID: UUID(), expectedRevision: revision, text: text))
+        }
+        @discardableResult func assign(_ name: String, group: String? = nil, model: String? = nil) throws -> OrchestratorAssignment {
+            _ = try owner.tool(.assign(operationID: UUID(), engineer: name, expertise: "Replay handling", initiative: group,
+                                       spaceID: space.id, title: "Fix duplicate alerts", prompt: "Check replay", model: model),
+                               agent: lead, spaces: [space])
+            return try #require(read().assignments.last)
+        }
+    }
+
+    @Test func stopsWinOverNewProgressAndCancellationNeverGrantsReview() throws {
+        let f = try Fixture()
+        let work = try f.assign("Rowan", group: "Replay")
+        let worker = try #require(f.workers.first?.turn.agent)
+        _ = try f.assign("Taylor", group: "Sounds")
+        #expect(f.workers.count == 1)
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "one alert"), agent: worker, spaces: [])
+        _ = try f.owner.request(.message(f.id, operationID: UUID(), expectedRevision: 1, text: "Stop Replay"))
+        #expect(f.effects.withValue { $0.contains { if case .stop(worker) = $0 { true } else { false } } })
+        #expect(throws: OrchestrationError.self) { try f.owner.tool(.progress(operationID: UUID(), text: "late"), agent: worker, spaces: []) }
+        f.owner.finish(worker, result: .success("too late"))
+        #expect(try f.read().assignments.map(\.phase) == [.stopped, .running])
+        #expect(f.workers.count == 2)
+        #expect(throws: OrchestrationError.self) { try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: work.attemptID, evidence: "late"), agent: f.lead, spaces: []) }
+        #expect(throws: OrchestrationError.self) { try f.assign("Rowan", group: "replay") }
+        _ = try f.send("Resume Replay")
+        #expect(f.workers.count == 2, "Resume alone does not replay cancelled work")
+    }
+
+    @Test func unavailableModelWaitsWithoutBlockingOtherWorkAndCannotWakeAfterStop() throws {
+        let f = try Fixture()
+        #expect(try f.assign("Rowan", group: "Search", model: "stub/future").phase == .waiting)
+        #expect(try f.assign("Taylor").phase == .running)
+        _ = try f.send("stop Search")
+        let worker = try #require(f.workers.last?.turn.agent)
+        f.owner.finish(worker, result: .success("Reported"))
+        f.owner.setModels(.init(models: ["stub/model-a", "stub/future"], defaultModel: "stub/model-a"))
+        #expect(f.workers.count == 1)
+        #expect(try f.read().assignments.map(\.phase) == [.stopped, .reported])
+    }
+
+    @Test func returningEngineerGetsReviewedEvidenceNotOldInstructions() throws {
+        let f = try Fixture()
+        let original = try f.assign("Rowan", model: "stub/model-b")
+        let worker = try #require(f.workers.last?.turn.agent)
+        f.owner.observe(worker, model: "stub/model-b")
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: "Raw output not for the next task"), agent: worker, spaces: [])
+        f.owner.finish(worker, result: .success("Ready for review"))
+        _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: original.id, attemptID: original.attemptID,
+                                     evidence: "Notification IDs are stable on reconnect."), agent: f.lead, spaces: [])
+        let next = try f.assign("Rowan")
+        let launch = try #require(f.workers.last)
+        #expect(next.engineerID == original.engineerID)
+        #expect(next.model == "stub/model-b", "Recent verified work should inform selection on a similar task")
+        #expect(launch.turn.session != original.id.rawValue)
+        #expect(launch.prompt.contains("Notification IDs are stable on reconnect."))
+        #expect(!launch.prompt.contains("Raw output"))
+        #expect(launch.prompt.components(separatedBy: "Check replay").count == 2)
+    }
+
+    @Test func aCorrectionNeedsItsOwnEvidenceAndOldCallbacksCannotChangeIt() throws {
+        let f = try Fixture()
+        let work = try f.assign("Rowan")
+        let worker = try #require(f.workers.first?.turn.agent)
+        let evidence = OrchestratorTool.evidence(operationID: UUID(), text: "first test failed")
+        _ = try f.owner.tool(evidence, agent: worker, spaces: [])
+        f.owner.finish(worker, result: .success("Reported"))
+        _ = try f.owner.tool(.followUp(operationID: UUID(), assignmentID: work.id, prompt: "Try again", model: nil), agent: f.lead, spaces: [f.space])
+        let correction = try #require(f.workers.last)
+        #expect(correction.turn.session == f.workers.first?.turn.session)
+        #expect(correction.turn.attempt != work.attemptID)
+        f.owner.finish(worker, result: .success("outdated"))
+        #expect(try f.read().assignments.first?.phase == .running)
+        f.owner.finish(correction.turn.agent, result: .success("Fixed"))
+        let current = try #require(correction.turn.attempt)
+        for attempt in [work.attemptID, current] {
+            #expect(throws: OrchestrationError.self) { try f.owner.tool(.review(operationID: UUID(), assignmentID: work.id, attemptID: attempt, evidence: "done"), agent: f.lead, spaces: []) }
+        }
+        #expect(try f.read().assignments.first?.phase == .reported)
+    }
+}

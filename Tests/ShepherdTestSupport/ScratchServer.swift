@@ -28,7 +28,7 @@ public final class ScratchServer: @unchecked Sendable {
     /// never this machine's pi.
     /// `pi` is the process's (`PiSetup.app`: the scratch home and "your pi" the test isolation
     /// set) unless a test brings its own home and "your pi".
-    public init(dir: URL? = nil, modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels },
+    public init(dir: URL? = nil, orchestrators: Bool = false, modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels },
                 piSkills: SkillsStore.PiSkillsReader? = nil, pi: PiSetup = .app,
                 triggerSource: AutomationTriggers.Source = ScratchServer.noGitHub,
                 forgeRunner: @escaping ForgeService.Runner = ScratchServer.noForge) throws {
@@ -49,6 +49,7 @@ public final class ScratchServer: @unchecked Sendable {
         // The real rule (a connection speaks only for the agent whose pi opened it) is under test
         // where a test asks for it with `useRealPeerCheck()`.
         server.extensionPeerCheck = { _, _ in true }
+        server.servesOrchestrators = orchestrators
         try server.start()
     }
 

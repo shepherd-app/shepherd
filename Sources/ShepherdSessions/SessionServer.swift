@@ -661,6 +661,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Ordinary turns and queues already have durable, bounded recovery. Other owners must
     /// settle first: restarting them is not permission to replay tools or resume automation.
     private var hostUpdateBlocker: String? {
+        if orchestratorRuntime?.busy == true { return "Stop active Orchestrator work before updating." }
         // The paused flag survives restart; run admission does not. A dormant Project is not busy.
         if let project = store.state.projects.first(where: { project in
             (!project.paused && projectRunStarts[project.id] != nil) || project.interruptPending
@@ -1085,6 +1086,10 @@ public final class SessionServer: @unchecked Sendable {
     private var listenFD: Int32 = -1
     private var ownershipFD: Int32 = -1
     private var isStarted = false
+    var orchestratorRuntime: OrchestratorRuntime?
+    var orchestratorsAvailable: Bool { isStarted && orchestratorRuntime != nil }
+    /// Installed at startup by hosts that have cut over from logical Projects.
+    public var servesOrchestrators = false
     // start/stop also visit independent stores off the server queue.
     private let lifecycleLock = NSLock()
     private var acceptSource: DispatchSourceRead?
@@ -2440,6 +2445,9 @@ public final class SessionServer: @unchecked Sendable {
             if !repair { try finishStart(recovered: recovered) }
             queue.sync {
                 isStarted = true
+                if servesOrchestrators && !repair && !recovered {
+                    orchestratorRuntime = OrchestratorRuntime(server: self)
+                }
                 pushNotifications.load()
                 acceptOnQueue()
                 if !repair && !recovered { recoverCommittedProjectPublications() }
@@ -2873,6 +2881,8 @@ public final class SessionServer: @unchecked Sendable {
     }
 
     private func stopOnQueue() {
+        orchestratorRuntime?.shutdown()
+        orchestratorRuntime = nil
         // Statuses and completions are kept live only (`updateLive`): write them for the next host.
         if isStarted { try? store.update { _ in } }
         // A stopped host holds no links and watches no files: its fleet ends with it.
@@ -6366,6 +6376,13 @@ public final class SessionServer: @unchecked Sendable {
         }
         // A connection speaks only for the agent whose pi opened it, whatever the message says:
         // asked before anything is read, so a refused hello can neither register nor displace.
+        // Private processes are not ordinary peers, even if they handcraft another tool's envelope.
+        if let pid = client.peerPID, let runtime = orchestratorRuntime, let agent = runtime.agent(for: pid) {
+            guard case .orchestrator(_, let sender, _) = message, sender == agent else {
+                refuse(message, on: client)
+                return
+            }
+        }
         if let agentID = message.speaksFor, !connection(client, speaksFor: agentID) {
             refuse(message, on: client)
             return
@@ -12293,6 +12310,7 @@ public final class SessionServer: @unchecked Sendable {
     /// while the app is still binding, and its hello must not be lost to that order.
     private func isPiProcess(_ pid: pid_t?, ofAgent agentID: AgentID) -> Bool {
         guard let pid else { return false }
+        if orchestratorRuntime?.runner.owns(agentID, pid: pid) == true { return true }
         if let session = rpcThread(forAgent: agentID)?.session, session.isAlive, session.processIdentifier == pid { return true }
         for case .rpc(let session, _) in sessions.values where session.isAlive && session.processIdentifier == pid {
             return session.launchAgentID == agentID && self.agentID(forSession: session.id) == nil

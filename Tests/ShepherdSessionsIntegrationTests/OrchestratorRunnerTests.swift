@@ -135,7 +135,9 @@ struct OrchestratorRunnerTests {
         let fixture = try Fixture(), agent = AgentID()
         let cwd = try fixture.cwd("busy")
         async let first = fixture.turn(agent, cwd: cwd, prompt: "stall")
-        try await eventually("the first turn's pi") { fixture.pid(agent) != nil }
+        try await eventually("the first pi to record its launch") {
+            StubPi.launches().contains { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }
+        }
         let second = await fixture.turn(agent, cwd: cwd, prompt: "hello")
         #expect(throws: OrchestratorTurnFailure.busy) { try second.get() }
         #expect(StubPi.launches().filter { $0.env["SHEPHERD_AGENT_ID"] == agent.rawValue }.count == 1)
