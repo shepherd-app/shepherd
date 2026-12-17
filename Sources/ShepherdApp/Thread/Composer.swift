@@ -903,6 +903,9 @@ struct Composer: View, Equatable {
         if let projectSend { return projectSend.placeholder }
         if let workerStyle { return workerStyle.placeholder }
         if designChat { return "Describe a change, or click something on the canvas to comment…" }
+        // With Goal on, the next message is the goal, and while it runs a message steers it (GoalChip board).
+        if store.goal?.state == .ready { return "Describe the goal" }
+        if store.goal?.isActive == true { return "Steer the goal" }
         // As the iPhone and iPad say it: "$" opens the skills where pi has any.
         let skills = store.commands.contains { $0.source == "skill" }
         if !hasTurns { return skills ? "Describe the task, / for commands, $ for skills" : "Describe the task, or / for commands" }

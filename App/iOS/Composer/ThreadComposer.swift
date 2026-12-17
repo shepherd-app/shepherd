@@ -306,6 +306,9 @@ struct ThreadComposer: View {
             attachments(state)
         }
         let placeholder = project?.placeholder ?? (designChat ? MobileLayout.padDesignComposerPlaceholder
+            // With Goal on, the next message is the goal, and while it runs a message steers it (GoalChip board).
+            : store.goal?.state == .ready ? "Describe the goal…"
+            : store.goal?.isActive == true ? "Steer the goal…"
             : store.running ? "Queue a follow-up…"
             : !wide || commands(store).isEmpty ? "Follow up…"
             : store.commands.contains(where: { $0.source == "skill" }) ? "Follow up, / for commands, $ for skills…"
