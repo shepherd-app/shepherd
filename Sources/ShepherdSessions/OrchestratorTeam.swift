@@ -49,6 +49,8 @@ struct OrchestratorTeam: Codable {
     var observedModels: [AttemptID: String] = [:]
     var leadSession = UUID().uuidString.lowercased()
     var held = false
+    /// Folder keys of engineers that may still be writing, by assignment. Absent in older stores.
+    var writerFolders: [String: [String]]?
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
     var updates: [AssignmentID] = []

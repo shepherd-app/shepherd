@@ -42,7 +42,10 @@ final class OrchestratorOwner: @unchecked Sendable {
         guard live[agent] != nil else { return }
         observations[agent, default: []].append(model)
     }
-    private var writers: [String: AgentID] = [:]
+    /// Durable writer exclusion: folder identity key -> the assignment that may still be writing
+    /// there. Rebuilt from every team's stored state, so it survives restarts and spans leads. A key
+    /// leaves only when that assignment's process exit is confirmed; an unknown outcome keeps it.
+    private var reserved: [String: String] = [:]
     private var waiting = Set<OrchestratorID>()
     private var models: ModelListing?
     private var pressure = "Not sampled"
@@ -69,6 +72,12 @@ final class OrchestratorOwner: @unchecked Sendable {
             var team = try JSONDecoder().decode(OrchestratorTeam.self, from: data)
             let entries = team.interruptForRestart()
             if !entries.isEmpty { try persist(&team, entries: entries, in: opened) }
+            for (work, keys) in team.writerFolders ?? [:] { for key in keys { reserved[key] = work } }
+            // Work recorded without a folder identity cannot be matched to a path. Fail closed on its Space.
+            for job in team.assignments where [.running, .stopping, .unknown].contains(job.phase)
+                && team.writerFolders?[job.id.rawValue] == nil {
+                reserved["space:\(job.spaceID.rawValue)"] = job.id.rawValue
+            }
         }
         database = opened
         return opened
@@ -263,7 +272,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         guard models != nil else { waiting.insert(id); return }
         var launches: [Launch] = []
         var changed = false
-        var occupied = Set(writers.keys)
+        var occupied = reserved
         var leadBusy = team.turns.contains { $0.assignment == nil && $0.delivered }
         if !leadBusy, !team.updates.isEmpty, !team.turns.contains(where: { $0.assignment == nil }) {
             // Include exact sources even when the main conversation has moved past this assignment.
@@ -297,8 +306,13 @@ final class OrchestratorOwner: @unchecked Sendable {
                     }
                     continue
                 }
-                let path = URL(fileURLWithPath: turn.folder).resolvingSymlinksInPath().standardizedFileURL.path
-                guard occupied.insert(path).inserted else { continue }
+                // Match by every alias: resolved path and directory identity (device and inode).
+                let keys = Self.writerKeys(turn.folder) + ["space:\(job.spaceID.rawValue)"]
+                guard keys.allSatisfy({ occupied[$0] == nil }) else { continue }
+                for key in keys { occupied[key] = job.id.rawValue }
+                var folders = team.writerFolders ?? [:]
+                folders[job.id.rawValue] = keys
+                team.writerFolders = folders
                 space = job.spaceID
                 turn.model = turn.model ?? team.learning.suggestions(for: job.title, available: allowedModels).first ?? models?.defaultModel
                 team.assignments[i].model = turn.model
@@ -322,14 +336,12 @@ final class OrchestratorOwner: @unchecked Sendable {
             changed = true
             launches.append(.init(team: id, turn: turn, space: space, prompt: prompt))
         }
+        // The reservation is committed with the launch and before the process can start.
         if changed { try persist(&team, entries: [], in: db) }
+        reserved = occupied
         if team.turns.contains(where: { !$0.delivered }) { waiting.insert(id) } else { waiting.remove(id) }
         for launch in launches {
             live[launch.turn.agent] = id
-            if launch.space != nil {
-                let path = URL(fileURLWithPath: launch.turn.folder).resolvingSymlinksInPath().standardizedFileURL.path
-                writers[path] = launch.turn.agent
-            }
             effect(.launch(launch))
         }
     }
@@ -342,7 +354,6 @@ final class OrchestratorOwner: @unchecked Sendable {
             uncertain = true
         } else {
             uncertain = false
-            writers = writers.filter { $0.value != agent }
         }
         do {
             let db = try store()
@@ -378,11 +389,29 @@ final class OrchestratorOwner: @unchecked Sendable {
                               text: team.summary.stopped ? "Lead stopped." : clipped)
             }
             if uncertain { team.held = true }
+            // Only a confirmed exit releases the folder. An unconfirmed one stays reserved until
+            // a later reconciliation, across restarts, and for every lead.
+            var released: String?
+            if !uncertain, let work = turn.assignment, team.writerFolders?[work.rawValue] != nil {
+                team.writerFolders?[work.rawValue] = nil
+                released = work.rawValue
+            }
             try persist(&team, entries: [entry], in: db)
+            if let released { reserved = reserved.filter { $0.value != released } }
             if uncertain { closeAdmission(); return }
             try dispatch(&team, in: db)
             wakeWaiting()
         } catch { closeAdmission() }
+    }
+
+    /// Every name by which the same folder can be reached: the resolved path, and its device and inode
+    /// (which also covers case differences and firmlinks).
+    static func writerKeys(_ folder: String) -> [String] {
+        let path = URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
+        var keys = ["path:\(path)"]
+        var info = stat()
+        if stat(path, &info) == 0 { keys.append("node:\(info.st_dev):\(info.st_ino)") }
+        return keys
     }
 
     private func wakeWaiting() {

@@ -199,12 +199,8 @@ struct OrchestratorRecoveryTests {
                                   spaceID: f.space.id, title: "Replay again", prompt: "Retry", model: nil),
                           agent: lead.turn.agent, spaces: [f.space])
         }
-        let workers = launches().filter { $0.space != nil }
-        #expect(workers.count == 1)
-        let fresh = try #require(workers.first)
-        #expect(fresh.turn.assignment == taylor.id && fresh.turn.session == taylor.id.rawValue)
-        #expect(fresh.turn.attempt != taylor.attemptID)
-        #expect(fresh.prompt.contains("Check chimes") && !fresh.prompt.contains("Check replay"))
-        #expect(try next.request(.read(f.id)).assignments.map(\.phase) == [.unknown, .running])
+        // Rowan's outcome is unknown, so nobody may write in the Space it may still be editing.
+        #expect(launches().filter { $0.space != nil }.isEmpty)
+        #expect(try next.request(.read(f.id)).assignments.map(\.phase) == [.unknown, .queued])
     }
 }
