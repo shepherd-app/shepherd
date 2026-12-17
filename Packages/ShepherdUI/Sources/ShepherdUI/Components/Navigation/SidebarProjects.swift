@@ -250,6 +250,7 @@ public struct SHProjectsHeader<MenuContent: View>: View, Equatable {
     let title: String
     let menu: (() -> MenuContent)?
     let add: (() -> Void)?
+    let addLabel: String
     let hasMenu: Bool
     @Environment(\.shDensity) private var density
 
@@ -258,11 +259,12 @@ public struct SHProjectsHeader<MenuContent: View>: View, Equatable {
         self.title = title
         self.menu = menu
         self.add = nil
+        self.addLabel = ""
         self.hasMenu = hasMenu
     }
 
     public nonisolated static func == (a: SHProjectsHeader, b: SHProjectsHeader) -> Bool {
-        a.title == b.title && a.hasMenu == b.hasMenu && (a.add == nil) == (b.add == nil)
+        a.title == b.title && a.hasMenu == b.hasMenu && a.addLabel == b.addLabel && (a.add == nil) == (b.add == nil)
     }
 
     public var body: some View {
@@ -278,8 +280,8 @@ public struct SHProjectsHeader<MenuContent: View>: View, Equatable {
                     Image(systemName: "plus").font(.system(size: SHProjectMetrics.addGlyph, weight: .medium))
                 }
                 .buttonStyle(.shIcon(size: SHSidebarMetrics.sectionAction, tint: .sh.textTertiary))
-                .shHelp("New project")
-                .accessibilityLabel("New project")
+                .shHelp(addLabel)
+                .accessibilityLabel(addLabel)
             } else if let menu, hasMenu {
                 Menu(content: menu) {
                     Image(systemName: "plus").font(.system(size: SHProjectMetrics.addGlyph, weight: .medium))
@@ -300,8 +302,9 @@ public struct SHProjectsHeader<MenuContent: View>: View, Equatable {
 
 extension SHProjectsHeader where MenuContent == EmptyView {
     /// The Projects header: a `+` that runs `add`.
-    public init(_ title: String, add: @escaping () -> Void) {
+    public init(_ title: String, addLabel: String = "New project", add: @escaping () -> Void) {
         self.title = title
+        self.addLabel = addLabel
         self.menu = nil
         self.add = add
         self.hasMenu = false

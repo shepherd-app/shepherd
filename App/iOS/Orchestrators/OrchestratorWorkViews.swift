@@ -117,7 +117,7 @@ struct OrchestratorEvidence: View {
                 }
                 if lines.isEmpty {
                     if client.loading {
-                        ProgressView().frame(maxWidth: .infinity)
+                        SHBusyLabel("Loading evidence…").frame(maxWidth: .infinity)
                     } else if client.error == nil {
                         Text("Nothing recorded yet.").font(.sh(.body)).foregroundStyle(Color.sh.textSecondary)
                     }

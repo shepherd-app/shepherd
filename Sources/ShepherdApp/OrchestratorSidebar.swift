@@ -24,7 +24,7 @@ private struct OrchestratorLeadList: View {
         let rows = OrchestratorLeadRow.rows(leads: model.client.leads, selected: model.client.selected,
                                             showing: vm.shownDestination == .project)
         VStack(alignment: .leading, spacing: 0) {
-            SHProjectsHeader("Orchestrators", add: { vm.newOrchestrator() })
+            SHProjectsHeader("Orchestrators", addLabel: "New Orchestrator", add: { vm.newOrchestrator() })
             ForEach(rows) { row in
                 SHLeadProjectRow(row.name, selected: row.selected, summary: row.summary)
                     .equatable()

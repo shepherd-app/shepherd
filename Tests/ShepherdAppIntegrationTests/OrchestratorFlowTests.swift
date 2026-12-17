@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
@@ -14,6 +15,69 @@ import Testing
 /// Each scenario runs in its own process (`AccessibilityNode.enable()`), on scratch paths, with fictional names.
 @Suite("Orchestrator flow", .integrationTimeLimit)
 struct OrchestratorFlowTests {
+    private struct LeadWindow: View {
+        let vm: ShepherdViewModel
+        let model: OrchestratorsModel
+
+        var body: some View {
+            HStack {
+                OrchestratorSidebarSection(vm: vm).frame(width: 230)
+                if vm.shownDestination == .project {
+                    OrchestratorPage(model: model, chrome: PageHeaderChrome())
+                }
+            }
+        }
+    }
+
+    @Test func sidebarCreatesARealLeadAndAcceptsTheWorkersEvidence() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { @MainActor in
+                AccessibilityNode.enable()
+                try StubPi.installAsEngine()
+                let app = try AppHarness(orchestrators: true)
+                defer { app.stop() }
+                app.scratch.useRealPeerCheck()
+                let folder = app.dir.appendingPathComponent("Atlas")
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let space = Space(name: "Atlas", path: folder.path)
+                let vm = try await app.start(with: ShepherdState(spaces: [space]))
+                let model = try #require(vm.orchestrators)
+                let client = model.client
+                let window = OffscreenWindow(size: CGSize(width: 1460, height: 900), dark: false,
+                    LeadWindow(vm: vm, model: model))
+                defer { window.close() }
+                try window.press("New Orchestrator")
+                try await eventuallyOnMain("new blank thread") {
+                    client.selected != nil && window.controls().contains { $0.label == "Send" }
+                }
+                #expect(client.leads.isEmpty && client.draft.isEmpty)
+                @MainActor func send(_ text: String) async throws {
+                    client.draft = text
+                    try await eventuallyOnMain("enabled send") { window.controls().contains { $0.label == "Send" && $0.isEnabled } }
+                    try window.press("Send")
+                }
+                try await send("fixture-delegate:\(space.id.rawValue)")
+                try await eventuallyOnMain("reviewed replay in the Work pane") {
+                    window.controls().contains { $0.label == "Replay, Rowan, verified" }
+                }
+                try window.press("Replay, Rowan, verified")
+                try await eventuallyOnMain("exact worker and lead evidence") {
+                    client.inspection?.entries.filter { $0.kind == .evidence }.map(\.text) ==
+                        ["Replay check: one alert.", "Confirmed a single alert on replay."]
+                }
+                try window.press("Back to work")
+                try await send("Stop")
+                try await eventuallyOnMain("team stop") { client.thread?.leads.first?.stopped == true }
+                try await send("Resume")
+                try await eventuallyOnMain("team resume") { client.thread?.leads.first?.stopped == false }
+                #expect(client.thread?.assignments.count == 1)
+                #expect(client.leads.count == 1)
+                #expect(app.server.state.agents.isEmpty)
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
     /// Pressing the evidence in the conversation opens that assignment's own record beside it; Back, Hide and Show keep the
     /// place and the unsent draft, and opening evidence sends nothing to the lead.
     @Test func evidenceOpensItsRecordAndHidingShowingAndBackKeepTheConversation() async {
@@ -76,7 +140,12 @@ struct OrchestratorFlowTests {
         await rig.client.refresh()
         #expect(host.requests.contains(.history(host.leadID, assignmentID: host.replay.id, before: nil)))
         try await rig.waitForControl("Back to work")
-        try await eventuallyOnMain("the evidence itself, not a restatement") { rig.shows("Full log: eleven-second replay") }
+        do {
+            try await eventuallyOnMain("the evidence itself, not a restatement", timeout: .seconds(5)) { rig.shows("Full log: eleven-second replay") }
+        } catch {
+            Issue.record("Evidence nodes: \(rig.window.elements().compactMap { $0.label ?? $0.value }.suffix(28)); entries: \(rig.client.inspection?.entries.count ?? -1)")
+            throw error
+        }
         #expect(host.sent.isEmpty, "opening evidence sends nothing to the lead")
         #expect(rig.client.draft == "Ask Kai whether iPhone matches")
 
@@ -262,9 +331,14 @@ struct OrchestratorFlowTests {
 
         // Stop is not held behind it.
         try await rig.send("stop")
-        try await eventuallyOnMain("the stop to reach the host and the work to show stopped") {
-            host.sent.map(\.text) == ["Look into the delay", "stop"] && rig.client.leads.first?.stopped == true
-                && rig.control("Test reconnecting on iPhone, Kai, stopped") != nil
+        do {
+            try await eventuallyOnMain("the stop to reach the host and the work to show stopped", timeout: .seconds(5)) {
+                host.sent.map(\.text) == ["Look into the delay", "stop"] && rig.client.leads.first?.stopped == true
+                    && rig.control("Test reconnecting on iPhone, Kai, stopped") != nil
+            }
+        } catch {
+            Issue.record("Stop state: \(host.sent.map(\.text)), \(rig.labels()), \(rig.client.leads.first?.stopped == true)")
+            throw error
         }
         #expect(rig.control(running) == nil)
         #expect(!host.entries(host.leadID).contains { $0.text == "Look into the delay" }, "the held message has not landed")

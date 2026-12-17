@@ -89,7 +89,7 @@ private struct OrchestratorConversation: View {
         let entries = OrchestratorTranscript.ordered(client.thread?.entries ?? [])
         if entries.isEmpty {
             if client.loading && client.leads.contains(where: { $0.id == client.selected }) && client.thread == nil {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                SHBusyLabel("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 SHEmptyState(Text(OrchestratorLeadRow.blankName),
                              message: "Say what you want done. The lead answers, or brings in engineers and reports back here.") {}
@@ -325,15 +325,20 @@ private struct OrchestratorWorkPane: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         } else {
             ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: SH.Space.m) {
+                // Moving assignments between sections must replace the accessible rows as
+                // well as their headers. A lazy section can retain the pre-stop status.
+                VStack(alignment: .leading, spacing: SH.Space.m) {
                     ForEach(work.statusGroups) { group in
-                        groupHeader(group)
-                        if !model.folded.contains(group.id) {
-                            ForEach(group.rows) { row in
-                                Button { model.inspect(row.id) } label: { OrchestratorWorkRow(row: row) }
-                                    .buttonStyle(.plain)
-                                    .accessibilityLabel("\(row.title), \(row.engineer), \(row.phaseWord)")
+                        Section {
+                            if !model.folded.contains(group.id) {
+                                ForEach(group.rows) { row in
+                                    Button { model.inspect(row.id) } label: { OrchestratorWorkRow(row: row) }
+                                        .buttonStyle(.plain)
+                                        .accessibilityLabel("\(row.title), \(row.engineer), \(row.phaseWord)")
+                                }
                             }
+                        } header: {
+                            groupHeader(group)
                         }
                     }
                 }
@@ -352,7 +357,7 @@ private struct OrchestratorWorkPane: View {
                 Text(group.title).font(.sh(.caption, weight: .medium)).lineLimit(1)
                 Text("\(group.rows.count)").font(.sh(.caption))
                 Spacer(minLength: 0)
-                Image(systemName: open ? "chevron.down" : "chevron.right")
+                SHTurningChevron(isOpen: open)
                     .font(.sh(.caption, weight: .medium)).accessibilityHidden(true)
             }
             .foregroundStyle(Color.sh.textSecondary)
@@ -460,7 +465,8 @@ private struct OrchestratorAssignmentDetail: View {
                             Text(entry.text).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
                                 .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("\(entry.kind.rawValue.capitalized): \(entry.text)")
                     }
                 }
                 .padding(.horizontal, SHLeadMetrics.paneHeaderInset)

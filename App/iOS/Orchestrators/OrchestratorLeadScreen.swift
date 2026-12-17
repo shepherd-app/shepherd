@@ -100,7 +100,7 @@ private struct OrchestratorLeadContent: View {
             .toolbar {
                 if !wide {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { showsWork = true } label: { Label("Work", systemImage: "list.bullet.rectangle") }
+                        Button { showsWork = true } label: { Label("Work", systemImage: SHGlyph.reviewQueue.symbolName) }
                             .badge(working)
                             .accessibilityValue(working > 0 ? "\(working) working" : "")
                     }
@@ -133,7 +133,7 @@ private struct OrchestratorConversation: View {
         Group {
             if lines.isEmpty {
                 if client.loading, client.selected != nil, client.thread == nil {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    SHBusyLabel("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     SHEmptyState(Text("New Orchestrator"),
                                  message: "Say what you want done. The lead replies, or brings in engineers and plans the work as it goes.") {}
@@ -201,7 +201,7 @@ private struct OrchestratorComposer: View {
                 .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.xxl))
                 .accessibilityLabel("Message")
             Button { Task { await client.send() } } label: {
-                Image(systemName: "arrow.up").font(.system(size: 15, weight: .semibold))
+                Image(systemName: "arrow.up").font(.sh(.body, weight: .semibold))
             }
             .buttonStyle(.glassProminent)
             .buttonBorderShape(.circle)

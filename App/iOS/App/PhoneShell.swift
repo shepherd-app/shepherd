@@ -41,11 +41,15 @@ struct PhoneShell: View {
                 }
             }
             // Orchestrators stand where Projects did once a host serves them; an older host's Projects stay as they were.
-            Tab(orchestrators.replacesProjects ? "Orchestrators" : "Projects",
-                systemImage: orchestrators.replacesProjects ? "bubble.left.and.bubble.right" : "square.stack.3d.up",
-                value: MobileNavigator.Tab.projects) {
+            Tab(value: MobileNavigator.Tab.projects) {
                 NavigationStack(path: $navigator.projectsPath) {
                     ProjectsTabRoot().modifier(DuoClosedColumn()).mobileDestinations()
+                }
+            } label: {
+                if orchestrators.replacesProjects {
+                    Label("Orchestrators", systemImage: "bubble.left.and.bubble.right")
+                } else {
+                    Label("Projects", systemImage: "square.stack.3d.up")
                 }
             }
             Tab("Loops", systemImage: SHGlyph.loops.symbolName, value: MobileNavigator.Tab.automations) {
