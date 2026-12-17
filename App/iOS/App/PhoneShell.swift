@@ -8,6 +8,7 @@ import ShepherdUI
 struct PhoneShell: View {
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
+    @Environment(MobileOrchestrators.self) private var orchestrators
 
     /// Home's badge in lantern, as the boards draw it (the system's red otherwise): SwiftUI has no tint for a tab's badge, so the
     /// tab bar's own appearance carries it, its background left to the system.
@@ -39,9 +40,12 @@ struct PhoneShell: View {
                     DesignsScreen().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
-            Tab("Projects", systemImage: "square.stack.3d.up", value: MobileNavigator.Tab.projects) {
+            // Orchestrators stand where Projects did once a host serves them; an older host's Projects stay as they were.
+            Tab(orchestrators.replacesProjects ? "Orchestrators" : "Projects",
+                systemImage: orchestrators.replacesProjects ? "bubble.left.and.bubble.right" : "square.stack.3d.up",
+                value: MobileNavigator.Tab.projects) {
                 NavigationStack(path: $navigator.projectsPath) {
-                    ProjectsScreen().modifier(DuoClosedColumn()).mobileDestinations()
+                    ProjectsTabRoot().modifier(DuoClosedColumn()).mobileDestinations()
                 }
             }
             Tab("Loops", systemImage: SHGlyph.loops.symbolName, value: MobileNavigator.Tab.automations) {

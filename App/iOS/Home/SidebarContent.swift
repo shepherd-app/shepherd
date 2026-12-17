@@ -15,6 +15,7 @@ struct SidebarContent: View {
     @Environment(MobileHosts.self) private var hosts
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileProjects.self) private var projects
+    @Environment(MobileOrchestrators.self) private var orchestrators
     @Environment(\.shSidebarRoomy) private var roomy
     @Environment(\.shSidebarCard) private var card
     /// Hardware-keyboard list focus (pad only): the container takes focus while the navigator
@@ -41,11 +42,12 @@ struct SidebarContent: View {
             selected: pad ? navigator.selectedThread.map { .remote(RemoteAgentRef(hostID: $0.host, agentID: $0.agent)) } : nil,
             designs: designs.available,
             threadGroups: hosts.hosts.contains { $0.supports(RemoteProtocol.threadGroupsCapability) },
-            projects: projects.rows.compactMap { row in
+            // Orchestrators stand where Projects did (`OrchestratorSidebarSection`); the old rows are not listed beside them.
+            projects: orchestrators.replacesProjects ? [] : projects.rows.compactMap { row in
                 guard let project = projects.model.project(row.ref), let page = projects.pages[row.ref] else { return nil }
                 return SidebarLogicalProject(ref: row.ref, project: project, page: page, hostName: row.owner, selected: row.ref == shownProject)
             },
-            showsProjects: projects.serving || !projects.rows.isEmpty,
+            showsProjects: !orchestrators.replacesProjects && (projects.serving || !projects.rows.isEmpty),
             archivedProjectsShown: sidebar.showsArchivedProjects,
             selectedAutomation: pushed == .home(.automations) ? automations.chosen : nil,
             forgePins: pins.pins, forgePinsProblem: forgeShown ? forge.pinsProblems.first?.message : nil,
@@ -79,6 +81,11 @@ struct SidebarContent: View {
             }
             .padding(.vertical, SHSidebarMetrics.destinationsPadding)
             .padding(.horizontal, inset)
+            // The phone's Orchestrators are its tab.
+            if !phone, orchestrators.replacesProjects {
+                OrchestratorSidebarSection()
+                    .padding(.horizontal, inset)
+            }
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(listing.items) { item in
                     SidebarItem(item: item, forgeHosts: pins.hosts, done: listing.done, phone: phone,

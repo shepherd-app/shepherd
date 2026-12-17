@@ -80,6 +80,10 @@ xcrun swiftc "${flags[@]}" -lShepherdCore -lShepherdProtocol -lShepherdRemote -p
 DYLD_LIBRARY_PATH="$build" "$build/project-history-check"
 
 xcrun swiftc "${flags[@]}" -lShepherdCore -lShepherdProtocol -lShepherdRemote -parse-as-library \
+    App/iOS/Orchestrators/OrchestratorPresentation.swift Tests/ShepherdIOSChecks/OrchestratorPresentationCheck.swift -o "$build/orchestrator-presentation-check"
+DYLD_LIBRARY_PATH="$build" "$build/orchestrator-presentation-check"
+
+xcrun swiftc "${flags[@]}" -lShepherdCore -lShepherdProtocol -lShepherdRemote -parse-as-library \
     App/iOS/Forge/ForgeRows.swift Tests/ShepherdIOSChecks/ForgeRowsCheck.swift -o "$build/forge-rows-check"
 DYLD_LIBRARY_PATH="$build" "$build/forge-rows-check"
 

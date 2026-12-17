@@ -1,0 +1,163 @@
+import Foundation
+import Observation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+
+/// Orchestrators belong to a paired host. The phone owns presentation, the draft and the selection; the host's read model
+/// (`OrchestratorClient`) is made once per connection and kept across reconnects, so a draft or an open conversation survives them.
+@MainActor @Observable
+final class MobileOrchestrators {
+    struct Owner: Identifiable, Equatable {
+        let id: UUID
+        let name: String
+        let connected: Bool
+        /// The host serves Orchestrators (`Capability.orchestrators`).
+        let supported: Bool
+    }
+
+    /// One host's conversation state.
+    final class Session {
+        let client: OrchestratorClient
+        let transport: ObjectIdentifier
+        var drafts = OrchestratorDraftMemory()
+
+        init(client: OrchestratorClient, transport: ObjectIdentifier) {
+            self.client = client
+            self.transport = transport
+        }
+    }
+
+    private(set) var owners: [Owner] = []
+    /// Written only while tracking the hosts, never from a view's body.
+    private(set) var sessions: [UUID: Session] = [:]
+    /// What tracking reads back, so it never observes what it writes.
+    @ObservationIgnored private var live: [UUID: Session] = [:]
+    @ObservationIgnored private var knownOwners: [Owner] = []
+    /// Hosts being read now: a sidebar, a list and a conversation all keep fresh, but one read at a time goes out.
+    @ObservationIgnored private var reading: Set<UUID> = []
+    @ObservationIgnored let hosts: MobileHosts
+    @ObservationIgnored private let projects: MobileProjects
+
+    init(hosts: MobileHosts, projects: MobileProjects) {
+        self.hosts = hosts
+        self.projects = projects
+        track()
+    }
+
+    /// A connected host serves Orchestrators: one can be started here.
+    var serving: Bool { owners.contains { $0.connected && $0.supported } }
+
+    /// Orchestrators stand where Projects did: on a phone's tab, in the sidebar, in Go to. With no host that serves them, an older
+    /// host's Projects are shown as they were.
+    var replacesProjects: Bool {
+        OrchestratorPresentation.replacesProjects(serving: serving, projectsServing: projects.serving, hasProjects: !projects.rows.isEmpty)
+    }
+
+    func owner(_ host: UUID) -> Owner? { owners.first { $0.id == host } }
+
+    func session(_ host: UUID) -> Session? { sessions[host] }
+
+    /// The hosts that have leads to list, and where a new one can start, in the order they were paired.
+    var listed: [Owner] { owners.filter { sessions[$0.id] != nil } }
+
+    // MARK: Actions
+
+    /// Opens a lead's conversation in this host's client, the draft left in the one it replaces kept where it was.
+    func select(_ id: OrchestratorID, host: UUID) {
+        guard let session = sessions[host] else { return }
+        let client = session.client
+        let (from, draft) = (client.selected, client.draft)
+        client.select(id)
+        client.draft = session.drafts.move(from: from, draft: draft, to: id)
+    }
+
+    /// A blank conversation: no name, folder or team. Nothing starts until the first send.
+    func startNew(host: UUID) {
+        guard let session = sessions[host] else { return }
+        let client = session.client
+        let (from, draft) = (client.selected, client.draft)
+        client.newLead()
+        client.draft = session.drafts.move(from: from, draft: draft, to: client.selected)
+    }
+
+    /// Reads the host's leads and the open conversation again while a screen shows them; ends with the task.
+    func keepFresh(host: UUID) async {
+        while !Task.isCancelled {
+            if let session = sessions[host], owner(host)?.connected == true, reading.insert(host).inserted {
+                await session.client.refresh()
+                reading.remove(host)
+            }
+            try? await Task.sleep(for: MobileLayout.orchestratorRefresh)
+        }
+    }
+
+    func keepFreshAll() async {
+        await withTaskGroup(of: Void.self) { group in
+            for owner in owners where owner.supported {
+                group.addTask { [self] in await keepFresh(host: owner.id) }
+            }
+        }
+    }
+
+    func forget(_ host: UUID) {
+        live[host] = nil
+        sessions[host] = nil
+        knownOwners.removeAll { $0.id == host }
+        owners.removeAll { $0.id == host }
+    }
+
+    // MARK: Hosts
+
+    private func track() {
+        withObservationTracking {
+            var next: [UUID: Session] = [:]
+            var owners: [Owner] = []
+            for host in hosts.hosts {
+                let client = host.connectedClient
+                let supported = host.supports(Capability.orchestrators.rawValue)
+                owners.append(.init(id: host.id, name: host.name, connected: client != nil, supported: supported))
+                // A host that dropped keeps what it showed, offline; one that no longer serves Orchestrators shows none.
+                guard supported else { continue }
+                let old = live[host.id]
+                guard let client else {
+                    if let old { next[host.id] = old }
+                    continue
+                }
+                let transport = ObjectIdentifier(client)
+                if let old, old.transport == transport {
+                    next[host.id] = old
+                    continue
+                }
+                let session = Session(client: OrchestratorClient(client: client), transport: transport)
+                if let old {
+                    // A new connection to the same host: the same conversation and the same words.
+                    session.drafts = old.drafts
+                    if let selected = old.client.selected { session.client.select(selected) }
+                    session.client.draft = old.client.draft
+                }
+                next[host.id] = session
+            }
+            if knownOwners != owners {
+                knownOwners = owners
+                self.owners = owners
+            }
+            if Set(live.keys) != Set(next.keys) || live.contains(where: { next[$0.key] !== $0.value }) {
+                live = next
+                sessions = next
+            }
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in self?.track() }
+        }
+    }
+}
+
+extension MobileLayout {
+    /// How often an open Orchestrator screen reads the host again.
+    static let orchestratorRefresh: Duration = .seconds(3)
+    /// The inspector beside the conversation (iPad, an open iPhone Duo): the Mac's right pane.
+    static let orchestratorInspectorWidth: CGFloat = 380
+    /// The conversation's least width beside the inspector. Narrower windows use the phone's drill-in.
+    static let orchestratorConversationMinWidth: CGFloat = 420
+    static let orchestratorComposerMaxHeight: CGFloat = 160
+}

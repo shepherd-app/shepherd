@@ -1,0 +1,179 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+
+/// What the Orchestrator screens show, derived from the host's read: pure values, no views, so the grouping, wording and draft
+/// memory are checked without a simulator (`OrchestratorPresentationCheck`).
+enum OrchestratorTone: Equatable, Sendable {
+    case working, waiting, done, failed, stopped, idle
+}
+
+struct OrchestratorWorkRow: Identifiable, Equatable {
+    let id: AssignmentID
+    let engineer: String
+    let title: String
+    let phase: OrchestratorAssignment.Phase
+    let detail: String
+    let model: String?
+
+    var tone: OrchestratorTone { OrchestratorPresentation.tone(phase) }
+    var status: String { OrchestratorPresentation.phaseLabel(phase) }
+    /// "Rowan · Working" over the title; the detail and model follow when the host said them.
+    var line: String { [engineer, status, model].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+}
+
+struct OrchestratorWorkGroup: Identifiable, Equatable {
+    /// nil is work with no initiative, which is first-class.
+    let initiative: InitiativeID?
+    let title: String
+    let stopped: Bool
+    let rows: [OrchestratorWorkRow]
+    var id: String { initiative?.rawValue ?? "" }
+}
+
+/// One line of the lead's conversation.
+struct OrchestratorLine: Identifiable, Equatable {
+    let id: UUID
+    let kind: OrchestratorEntry.Kind
+    let text: String
+    /// The engineer who said or produced it, when its assignment is known.
+    let engineer: String?
+    /// Where its evidence opens, for a line that is about one assignment's work.
+    let assignment: AssignmentID?
+
+    /// Whether the line is the person's own words.
+    var fromPerson: Bool { kind == .person }
+    /// Whether it opens an assignment's actual record (read-only).
+    var opensEvidence: Bool { assignment != nil && Self.openable.contains(kind) }
+
+    private static let openable: Set<OrchestratorEntry.Kind> = [.progress, .evidence, .engineer, .file, .usage, .failure]
+}
+
+enum OrchestratorPresentation {
+    static func phaseLabel(_ phase: OrchestratorAssignment.Phase) -> String {
+        switch phase {
+        case .queued: "Queued"
+        case .waiting: "Waiting"
+        case .running: "Working"
+        case .reported: "Reported"
+        case .verified: "Verified"
+        case .failed: "Failed"
+        case .stopping: "Stopping"
+        case .stopped: "Stopped"
+        case .unknown: "Unconfirmed"
+        }
+    }
+
+    static func tone(_ phase: OrchestratorAssignment.Phase) -> OrchestratorTone {
+        switch phase {
+        case .running, .stopping, .unknown: .working
+        case .queued, .waiting: .waiting
+        case .reported, .verified: .done
+        case .failed: .failed
+        case .stopped: .stopped
+        }
+    }
+
+    /// Live work first, then what failed, then what finished, then what was stopped.
+    private static func rank(_ phase: OrchestratorAssignment.Phase) -> Int {
+        switch phase {
+        case .running, .stopping, .unknown: 0
+        case .waiting, .queued: 1
+        case .failed: 2
+        case .reported, .verified: 3
+        case .stopped: 4
+        }
+    }
+
+    /// The row's second line in a list of leads: "3 working", "Stopped", or nothing for a quiet lead.
+    static func summary(_ lead: OrchestratorSummary) -> String? {
+        if lead.stopped { return "Stopped" }
+        return lead.working > 0 ? "\(lead.working) working" : nil
+    }
+
+    static func name(_ lead: OrchestratorSummary?) -> String {
+        guard let name = lead?.name.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return "New Orchestrator" }
+        return name
+    }
+
+    /// The assignments grouped by initiative, in the order the host listed the initiatives; work with none last.
+    static func groups(_ result: OrchestratorResult?) -> [OrchestratorWorkGroup] {
+        guard let result else { return [] }
+        let engineers = Dictionary(result.engineers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        func row(_ assignment: OrchestratorAssignment) -> OrchestratorWorkRow {
+            .init(id: assignment.id, engineer: engineers[assignment.engineerID] ?? "Engineer", title: assignment.title,
+                  phase: assignment.phase, detail: assignment.detail, model: assignment.model)
+        }
+        func ordered(_ assignments: [OrchestratorAssignment]) -> [OrchestratorWorkRow] {
+            assignments.enumerated()
+                .sorted { a, b in
+                    let (x, y) = (rank(a.element.phase), rank(b.element.phase))
+                    if x != y { return x < y }
+                    if a.element.updatedAt != b.element.updatedAt { return a.element.updatedAt > b.element.updatedAt }
+                    return a.offset < b.offset
+                }
+                .map { row($0.element) }
+        }
+        var groups: [OrchestratorWorkGroup] = []
+        for initiative in result.initiatives {
+            let members = result.assignments.filter { $0.initiativeID == initiative.id }
+            if members.isEmpty { continue }
+            groups.append(.init(initiative: initiative.id, title: initiative.title, stopped: initiative.stopped, rows: ordered(members)))
+        }
+        let known = Set(result.initiatives.map(\.id))
+        // An assignment whose initiative the host did not list is still work: it sits with the unorganized.
+        let loose = result.assignments.filter { $0.initiativeID.map { !known.contains($0) } ?? true }
+        if !loose.isEmpty { groups.append(.init(initiative: nil, title: groups.isEmpty ? "Work" : "Other work", stopped: false, rows: ordered(loose))) }
+        return groups
+    }
+
+    /// The conversation oldest first, so the newest sits above the composer; ties keep the host's order.
+    static func lines(_ result: OrchestratorResult?) -> [OrchestratorLine] {
+        guard let result else { return [] }
+        let engineers = Dictionary(result.engineers.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let assigned = Dictionary(result.assignments.map { ($0.id, $0.engineerID) }, uniquingKeysWith: { first, _ in first })
+        return result.entries.enumerated()
+            .sorted { a, b in a.element.date != b.element.date ? a.element.date < b.element.date : a.offset < b.offset }
+            .map { _, entry in
+                let engineer = entry.assignmentID.flatMap { assigned[$0] }.flatMap { engineers[$0] }
+                return OrchestratorLine(id: entry.id, kind: entry.kind, text: entry.text, engineer: engineer, assignment: entry.assignmentID)
+            }
+    }
+
+    /// An assignment's own record: its entries, read in the lead's context so engineers keep their names.
+    static func evidence(_ inspection: OrchestratorResult?, context: OrchestratorResult?) -> [OrchestratorLine] {
+        guard let inspection else { return [] }
+        var merged = inspection
+        if let context {
+            if merged.engineers.isEmpty { merged.engineers = context.engineers }
+            if merged.assignments.isEmpty { merged.assignments = context.assignments }
+        }
+        return lines(merged)
+    }
+
+    /// The assignment being inspected, as the inspector heads it.
+    static func assignment(_ id: AssignmentID?, in result: OrchestratorResult?) -> OrchestratorWorkRow? {
+        guard let id else { return nil }
+        return groups(result).flatMap(\.rows).first { $0.id == id }
+    }
+
+    /// Hosts that serve Orchestrators replace Projects; with none connected that does, an older host's Projects stay as they were.
+    static func replacesProjects(serving: Bool, projectsServing: Bool, hasProjects: Bool) -> Bool {
+        serving || !(projectsServing || hasProjects)
+    }
+}
+
+/// The draft a person left in each conversation, kept when they look at another one: switching never loses or mixes words. `nil` is
+/// the blank conversation that starts no agent until it is sent.
+struct OrchestratorDraftMemory: Equatable {
+    private var saved: [OrchestratorID?: String] = [:]
+
+    /// Leaves `from` with `draft` kept and returns the words that belong in `to`.
+    mutating func move(from: OrchestratorID?, draft: String, to: OrchestratorID?) -> String {
+        if from == to { return draft }
+        saved[from] = draft.isEmpty ? nil : draft
+        return saved[to] ?? ""
+    }
+
+    mutating func clear(_ id: OrchestratorID?) { saved[id] = nil }
+}

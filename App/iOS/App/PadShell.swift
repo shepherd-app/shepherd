@@ -153,7 +153,10 @@ private struct PadDetailRoot: View {
                     .accessibilityHidden(!active)
                     .disabled(!active)
             }
-            if selected == nil { PadOverview() }
+            if selected == nil {
+                // An Orchestrator's conversation, when the sidebar chose one; else the overview.
+                if let host = navigator.padOrchestratorHost { OrchestratorLeadScreen(host: host) } else { PadOverview() }
+            }
         }
         .onChange(of: selected, initial: true) { _, ref in
             guard let ref else { return }

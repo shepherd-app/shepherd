@@ -8,7 +8,7 @@ struct ProjectsDestination: View {
 
     var body: some View {
         switch route {
-        case .list: ProjectsScreen()
+        case .list: ProjectsTabRoot()
         case .project(let ref): ProjectScreen(ref: ref)
         case .tasks(let ref): ProjectTasksScreen(ref: ref)
         case .task(let ref, let task): ProjectTaskScreen(ref: ref, task: task)
@@ -18,6 +18,15 @@ struct ProjectsDestination: View {
         case .create(let host): NewProjectScreen(host: host)
         case .assign(let ref): AssignProjectTaskScreen(ref: ref)
         }
+    }
+}
+
+/// The Projects tab's root, and the iPad's list screen: Orchestrators once a host serves them, else an older host's Projects.
+struct ProjectsTabRoot: View {
+    @Environment(MobileOrchestrators.self) private var orchestrators
+
+    var body: some View {
+        if orchestrators.replacesProjects { OrchestratorsScreen() } else { ProjectsScreen() }
     }
 }
 
