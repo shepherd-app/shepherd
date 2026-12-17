@@ -17,6 +17,7 @@ struct ExperimentsSettings: View {
     var instructions: InstructionsModel
     /// This Mac's experiment switches.
     var settings: AppSettings
+    let showsProjects: Bool
     /// Opens Settings ▸ Instructions (where the lines go).
     let openInstructions: () -> Void
     /// The drill-in open, owned by the view model so Esc and the back button reach it.
@@ -26,11 +27,13 @@ struct ExperimentsSettings: View {
 
     static let feedbackURL = URL(string: "https://github.com/shepherd-app/shepherd/issues/new?title=Suggested%20instructions%3A%20")!
 
-    init(model: SuggestionsModel, instructions: InstructionsModel, settings: AppSettings, page: Binding<ExperimentsPage?> = .constant(nil),
+    init(model: SuggestionsModel, instructions: InstructionsModel, settings: AppSettings, showsProjects: Bool = true,
+         page: Binding<ExperimentsPage?> = .constant(nil),
          openInstructions: @escaping () -> Void) {
         self.model = model
         self.instructions = instructions
         self.settings = settings
+        self.showsProjects = showsProjects
         _page = page
         self.openInstructions = openInstructions
         bindable = settings
@@ -155,8 +158,10 @@ struct ExperimentsSettings: View {
                 SettingsRow(title: "Goals", subtitle: "Keep an agent going until a check passes") {
                     SettingsSwitch(label: "Goals", isOn: $bindable.goalsEnabled)
                 }
-                SettingsRow(title: "Projects", subtitle: "One conversation that runs many threads") {
-                    SettingsSwitch(label: "Projects", isOn: $bindable.projectsEnabled)
+                if showsProjects {
+                    SettingsRow(title: "Projects", subtitle: "One conversation that runs many threads") {
+                        SettingsSwitch(label: "Projects", isOn: $bindable.projectsEnabled)
+                    }
                 }
                 SettingsRow(title: "Thread groups", subtitle: "Put threads in named groups, in their own sidebar section. Agents can group threads too.") {
                     SettingsSwitch(label: "Thread groups", isOn: $bindable.threadGroupsEnabled)

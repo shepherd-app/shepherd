@@ -249,7 +249,7 @@ struct SettingsView: View {
         case .advanced: AdvancedSettings(vm: vm)
         case .experiments:
             ExperimentsSettings(model: vm.suggestions, instructions: vm.instructions, settings: vm.settings,
-                                page: Binding(get: { vm.experimentsPage }, set: { vm.experimentsPage = $0 })) { vm.settingsSection = .instructions }
+                                showsProjects: !vm.orchestratorsAvailable, page: Binding(get: { vm.experimentsPage }, set: { vm.experimentsPage = $0 })) { vm.settingsSection = .instructions }
         }
     }
 
