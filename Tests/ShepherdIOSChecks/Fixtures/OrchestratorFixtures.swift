@@ -129,21 +129,42 @@ enum OrchestratorFixtures {
 
     /// Presses the first activatable control with this label. The toolbar, a back button and a heading can share one.
     @discardableResult
-    private static func activate(_ label: String) -> Bool {
+    private static func activate(_ label: String, goingBack: Bool) -> Bool {
         let matches = SidebarAutomationsCheck.all.filter { $0.accessibilityLabel == label }
-            .filter { !$0.accessibilityTraits.contains(.selected) && !$0.accessibilityFrame.isEmpty }
+            .filter { $0.accessibilityTraits.contains(.button) && !$0.accessibilityTraits.contains(.selected)
+                && !$0.accessibilityFrame.isEmpty && !$0.accessibilityTraits.contains(.notEnabled) }
             .sorted { $0.accessibilityFrame.minY < $1.accessibilityFrame.minY }
         for item in matches {
+            // A native Back item can expose a child button whose activation
+            // reports success but does nothing. Ask UIKit to handle VoiceOver's
+            // escape gesture on its visible navigation bar in that case.
+            if goingBack, let view = item as? UIView {
+                var up: UIView? = view
+                while let current = up {
+                    if let bar = current as? UINavigationBar, bar.backItem != nil {
+                        if bar.accessibilityPerformEscape() { return true }
+                        if let nav = bar.delegate as? UINavigationController, nav.accessibilityPerformEscape() { return true }
+                    }
+                    up = current.superview
+                }
+            }
+            if let button = item as? UIControl, button.isEnabled, button.allControlEvents.contains(.touchUpInside) {
+                button.sendActions(for: .touchUpInside)
+                return true
+            }
             if item.accessibilityActivate() { return true }
-            if let button = item as? UIControl, button.isEnabled { button.sendActions(for: .primaryActionTriggered); return true }
+            if let button = item as? UIControl, button.isEnabled, button.allControlEvents.contains(.primaryActionTriggered) {
+                button.sendActions(for: .primaryActionTriggered)
+                return true
+            }
         }
         return false
     }
 
-    private static func press(anyOf labels: [String], _ what: String) async {
+    private static func press(anyOf labels: [String], _ what: String, goingBack: Bool = false) async {
         var pressed = false
         await FixtureCheck.wait(what, seconds: 8) {
-            for label in labels where activate(label) { pressed = true; return true }
+            for label in labels where activate(label, goingBack: goingBack) { pressed = true; return true }
             return false
         }
         TriggerFlowCheck.check(pressed, what)
@@ -158,6 +179,17 @@ enum OrchestratorFixtures {
             await press(anyOf: ["Work"], "Work opens the list")
         }
         await FixtureCheck.wait("the Work list rows are drawn", seconds: 8) { TriggerFlowCheck.element(title, prefix: true) != nil }
+    }
+
+    private static func waitForRecord(_ assignment: OrchestratorAssignment) async {
+        await FixtureCheck.wait("settled evidence destination", seconds: 8) {
+            @MainActor func settled(_ controller: UIViewController) -> Bool {
+                controller.transitionCoordinator == nil && controller.children.allSatisfy(settled)
+            }
+            let controllers = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .flatMap(\.windows).compactMap(\.rootViewController)
+            return TriggerFlowCheck.element(assignment.detail, prefix: true) != nil && controllers.allSatisfy(settled)
+        }
     }
 
     private static func waitForChat(_ lead: OrchestratorSummary) async {
@@ -201,15 +233,14 @@ enum OrchestratorFixtures {
             title: "Ignore replayed notifications", phase: .reported, detail: "Ready for review")
         let test = OrchestratorAssignment(engineerID: kai.id, initiativeID: group.id, spaceID: space,
             title: "Test reconnecting on iPhone", phase: .running, detail: "Checking delayed deliveries")
+        let question = OrchestratorEntry(kind: .person, text: "I got the same notification twice when I went back online. Can you fix it?")
+        let diagnosis = OrchestratorEntry(kind: .lead, text: "Rowan found the cause. Reconnecting replays the last delivery.")
         let card = OrchestratorEntry(kind: .evidence,
             text: "ReplayTests: delivered the same ID twice, saw one alert.",
             assignmentID: replay.id, attemptID: replay.attemptID)
         let closing = OrchestratorEntry(kind: .lead, text: "Kai is checking the same case on iPhone.")
         let transcript = OrchestratorResult(leads: [lead], engineers: [rowan, kai], initiatives: [group],
-            assignments: [replay, test], entries: [
-                .init(kind: .person, text: "I got the same notification twice when I went back online. Can you fix it?"),
-                .init(kind: .lead, text: "Rowan found the cause. Reconnecting replays the last delivery."),
-                card, closing])
+            assignments: [replay, test], entries: [question, diagnosis, card, closing])
         let shortHost = host(lead: lead, result: transcript) { assignment in
             [OrchestratorEntry(kind: assignment.id == replay.id ? .evidence : .progress, text: assignment.detail,
                                assignmentID: assignment.id, attemptID: assignment.attemptID)]
@@ -234,9 +265,10 @@ enum OrchestratorFixtures {
                 detail: n == 4 ? waitDetail : "\(OrchestratorPresentation.phaseLabel(phase)) on step \(n)",
                 model: n == 4 ? unavailable : nil, updatedAt: Date().addingTimeInterval(-Double(n) * 120))
         }
+        let statusRequest = OrchestratorEntry(kind: .person, text: "Where is the release?")
         let busyClosing = OrchestratorEntry(kind: .lead, text: "Thirty assignments are moving. Task 04 is waiting for its model.")
         let busy = OrchestratorResult(leads: [busyLead], engineers: people, initiatives: groups, assignments: assignments,
-            entries: [.init(kind: .person, text: "Where is the release?"), busyClosing])
+            entries: [statusRequest, busyClosing])
         let busyHost = host(lead: busyLead, result: busy) { assignment in
             [OrchestratorEntry(kind: assignment.phase == .failed ? .failure : .progress, text: assignment.detail,
                                assignmentID: assignment.id, attemptID: assignment.attemptID)]
@@ -246,7 +278,7 @@ enum OrchestratorFixtures {
         let finished = assignments[5]
 
         // Work opened from the chat, one record, back to Work, back to the chat.
-        func listAndBack(_ app: MobileApp) async {
+        @MainActor func listAndBack(_ app: MobileApp) async {
             await openLead(app, lead, last: closing.id)
             await showWork(test.title)
             TriggerFlowCheck.check(TriggerFlowCheck.element(replay.title, prefix: true) != nil, "the list shows the reported assignment")
@@ -254,7 +286,8 @@ enum OrchestratorFixtures {
             await FixtureCheck.wait("the record was fetched", seconds: 8) {
                 app.orchestrators.session(FixtureData.studio)?.client.inspection?.entries.last?.attemptID == replay.attemptID
             }
-            await press(anyOf: ["Work"], "Back from the record to Work")
+            await waitForRecord(replay)
+            await press(anyOf: ["Work", "Back"], "Back from the record to Work", goingBack: true)
             await FixtureCheck.wait("the Work list is back", seconds: 8) {
                 inspecting(app, nil) && TriggerFlowCheck.element(test.title, prefix: true) != nil
             }
@@ -274,7 +307,8 @@ enum OrchestratorFixtures {
                 await FixtureCheck.wait("the card's record was fetched", seconds: 8) {
                     app.orchestrators.session(FixtureData.studio)?.client.inspection?.entries.last?.attemptID == replay.attemptID
                 }
-                await press(anyOf: ["Work", lead.name], "Back from the record to the chat")
+                await waitForRecord(replay)
+                await press(anyOf: [lead.name, "Back", "Work"], "Back from the record to the chat", goingBack: true)
                 await FixtureCheck.wait("the record closed", seconds: 8) { inspecting(app, nil) }
                 await waitForChat(lead)
             }),
@@ -282,7 +316,7 @@ enum OrchestratorFixtures {
             FixtureScreen(name: "orchestrator-work-return-chat", hosts: [shortHost], tab: .projects, prepare: { app in
                 await listAndBack(app)
                 // With the inspector beside the chat the composer never left; otherwise the list is a screen over it.
-                if TriggerFlowCheck.element("Message") == nil { await press(anyOf: [lead.name], "Back from Work to the chat") }
+                if TriggerFlowCheck.element("Message") == nil { await press(anyOf: [lead.name, "Back"], "Back from Work to the chat", goingBack: true) }
                 await waitForChat(lead)
                 TriggerFlowCheck.check(inspecting(app, nil), "no record is open on the chat")
             }),
@@ -317,7 +351,9 @@ enum OrchestratorFixtures {
             FixtureScreen(name: "orchestrator-busy-search", hosts: [busyHost], tab: .projects, prepare: { app in
                 await openLead(app, busyLead, last: busyClosing.id)
                 await showWork(running.title)
-                TriggerFlowCheck.check(enter("unavailable", intoFieldNamed: "Search work or engineers"), "typed into the search field")
+                await FixtureCheck.wait("type in the rendered search field", seconds: 8) {
+                    enter("unavailable", intoFieldNamed: "Search work or engineers")
+                }
                 await FixtureCheck.wait("search leaves only the waiting row", seconds: 8) {
                     TriggerFlowCheck.element(stuck.title, prefix: true) != nil && TriggerFlowCheck.element(running.title, prefix: true) == nil
                 }
