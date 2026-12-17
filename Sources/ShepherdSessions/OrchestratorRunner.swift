@@ -356,7 +356,7 @@ final class OrchestratorRunner: @unchecked Sendable {
         sweeps.enter()
         Task.detached { [self] in
             let report = await sweep.run()
-            let confirmed = report.complete && (!needsProof || !report.incompleteInspection || sweep.confirmsExit())
+            let confirmed = report.confirmedEmpty || (report.complete && (!needsProof || sweep.confirmsExit()))
             if !confirmed { ShepherdLog.warning("Orchestrator: \(report.summary)") }
             if confirmed, let temporary = run.temporary { try? FileManager.default.removeItem(at: temporary) }
             if confirmed, let receipt {

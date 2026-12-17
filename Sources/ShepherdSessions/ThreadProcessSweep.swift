@@ -22,6 +22,7 @@ struct ThreadProcessSweep: Sendable {
         var incompleteInspection = false
 
         var complete: Bool { enumerated && unconfirmed == 0 }
+        var confirmedEmpty: Bool { complete && !incompleteInspection }
         var summary: String {
             var text = "Marked process sweep: \(found) escapees found; \(exited) escapees confirmed exited after signaling; SIGKILL sent to \(forced) escapees after SIGTERM; \(trackedMatches) already tracked; \(unconfirmed) marked processes not confirmed stopped."
             if !enumerated { text += " Could not enumerate all process IDs." }
@@ -197,7 +198,9 @@ struct ThreadProcessSweep: Sendable {
             report.enumerated = matches != nil
             report.incompleteInspection = incomplete
             if let matches { alive.formUnion(matches.map(Self.identityKey)) }
-            if report.complete || !alive.isEmpty || earliestBirth == nil || Task.isCancelled { break }
+            // Report.complete only counts known survivors. An unreadable process
+            // still needs a fresh scan before a private writer can be released.
+            if report.confirmedEmpty || !alive.isEmpty || earliestBirth == nil || Task.isCancelled { break }
             try? await Task.sleep(for: .milliseconds(20))
         } while ContinuousClock.now < deadline
         found.formUnion(alive)

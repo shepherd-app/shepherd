@@ -7,6 +7,20 @@ import Testing
 /// What an Orchestrator turn launches and reads (`OrchestratorTurn`), with no process.
 @Suite("Orchestrator turn")
 struct OrchestratorTurnTests {
+    @Test func anUnreadableProcessIsNotAnEmptyWriterScan() {
+        var scan = ThreadProcessSweep.Report()
+        scan.incompleteInspection = true
+        #expect(!scan.confirmedEmpty)
+        scan.incompleteInspection = false
+        scan.enumerated = false
+        #expect(!scan.confirmedEmpty)
+        scan.enumerated = true
+        scan.unconfirmed = 1
+        #expect(!scan.confirmedEmpty)
+        scan.unconfirmed = 0
+        #expect(scan.confirmedEmpty)
+    }
+
     static let home = PiLaunchTests.home
     static let agent = AgentID(rawValue: "agent-1")
     static let extensionPath = "/Users/me/Library/Application Support/Shepherd/orchestrator's.ts"
