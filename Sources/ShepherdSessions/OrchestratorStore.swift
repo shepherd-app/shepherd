@@ -158,12 +158,16 @@ final class OrchestratorStore {
     /// page after it, as returned. The returned cursor is nil when nothing older remains.
     /// With no assignment: the main conversation, everything except instructions and engineer messages
     /// (progress and evidence stay). With an assignment: everything linked to it.
-    func history(_ id: OrchestratorID, assignmentID: AssignmentID?, before: UUID?, limit: Int, conversationOnly: Bool = false) throws -> (entries: [OrchestratorEntry], before: UUID?) {
+    func history(_ id: OrchestratorID, assignmentID: AssignmentID?, before: UUID?, limit: Int, conversationOnly: Bool = false, reviewAttempt: AttemptID? = nil) throws -> (entries: [OrchestratorEntry], before: UUID?) {
         let limit = min(max(limit, 1), Self.maxPage)
         var values: [Value] = [.text(id.rawValue)]
         var filter = ""
         if let assignmentID {
             filter += " AND assignment=?"; values.append(.text(assignmentID.rawValue))
+            if let reviewAttempt {
+                filter += " AND attempt=? AND kind IN ('engineer','evidence','failure')"
+                values.append(.text(reviewAttempt.rawValue))
+            }
         } else {
             filter += " AND kind NOT IN ('instruction','engineer')"
             if conversationOnly { filter += " AND kind NOT IN ('file','usage')" }

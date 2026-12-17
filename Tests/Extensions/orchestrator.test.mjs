@@ -44,9 +44,9 @@ async function launch(t, role, reply = request => ({ type: 'orchestrator', id: r
   return { calls, tools, hooks, active };
 }
 
-test('a lead has exactly its five tools, sends the typed requests, and is limited to them', async t => {
+test('a lead has exactly its six tools, sends the typed requests, and is limited to them', async t => {
   const { calls, tools, hooks, active } = await launch(t, 'lead', request => ({ type: 'orchestrator', id: request.id, text: `reply ${request.id}` }));
-  const names = ['orchestrator_team', 'orchestrator_recall', 'orchestrator_assign', 'orchestrator_follow_up', 'orchestrator_review'];
+  const names = ['orchestrator_team', 'orchestrator_recall', 'orchestrator_report', 'orchestrator_assign', 'orchestrator_follow_up', 'orchestrator_review'];
   assert.deepEqual([...tools.keys()], names);
 
   hooks.get('session_start')();
@@ -63,6 +63,11 @@ test('a lead has exactly its five tools, sends the typed requests, and is limite
   assert.ok(tools.get('orchestrator_review').parameters.required.includes('outcome'));
   await tools.get('orchestrator_review').execute('c6', { assignmentID: 'a-1', attemptID: 't-1', evidence: 'Ran the replay at abc123: 11s, passes.', outcome: 'passed' });
 
+  const report = { assignmentID: 'a-1', attemptID: 't-1' };
+  await tools.get('orchestrator_report').execute('c7', report);
+  await tools.get('orchestrator_report').execute('c8', { ...report, before: 'cursor' });
+  assert.deepEqual(calls[6].request, { report });
+  assert.deepEqual(calls[7].request, { report: { ...report, before: 'cursor' } });
   calls.forEach((call, index) => { assert.equal(call.id, index + 1); assert.equal(call.type, 'orchestrator'); assert.equal(call.agentID, 'agent-1'); assert.equal(Object.keys(call).sort().join(), 'agentID,id,request,type'); });
   assert.deepEqual(calls[0].request, { team: {} });
   assert.deepEqual(calls[1].request, { recall: { query: 'two-second delay' } });

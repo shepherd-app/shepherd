@@ -56,6 +56,8 @@ struct OrchestratorTeam: Codable {
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
     var updates: [AssignmentID] = []
+    /// Unanswered report attempts get at most one reminder once the team is idle.
+    var awaitingVerdict: [AssignmentID: AttemptID]?
 
     static func text(_ text: String, max: Int = 16_384) throws -> String {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -88,6 +90,7 @@ struct OrchestratorTeam: Codable {
             let target = try setStop(true, initiative: initiative)
             let affected = Set(assignments.filter { initiative == nil || $0.initiativeID == initiative }.map(\.id))
             updates.removeAll { affected.contains($0) }
+            awaitingVerdict = awaitingVerdict?.filter { !affected.contains($0.key) }
             turns.removeAll { turn in
                 !turn.delivered && (initiative == nil || turn.assignment.map(affected.contains) == true)
             }
@@ -174,6 +177,7 @@ struct OrchestratorTeam: Codable {
             // A lead can correct a report in the same turn in which it arrived. Do not
             // re-label the old review notification with the correction’s new attempt ID.
             updates.removeAll { $0 == id }
+            awaitingVerdict?[id] = nil
             turns.removeAll { $0.assignment == id && !$0.delivered }
             assignments[i].attemptID = .init(); assignments[i].phase = .queued
             assignments[i].check = nil
@@ -202,6 +206,7 @@ struct OrchestratorTeam: Codable {
         }
         let text = try Self.text(evidence, max: 4_096)
         updates.removeAll { $0 == id }
+        awaitingVerdict?[id] = nil
         assignments[i].phase = passed ? .verified : .failed
         assignments[i].detail = passed ? "Verified" : outcome == .failed ? "Review failed" : "Review inconclusive"
         assignments[i].updatedAt = Date()
@@ -226,7 +231,7 @@ struct OrchestratorTeam: Codable {
         if turns.contains(where: { $0.assignment == nil && $0.delivered }) {
             leadSession = UUID().uuidString.lowercased()
         }
-        turns.removeAll(); updates.removeAll()
+        turns.removeAll(); updates.removeAll(); awaitingVerdict = nil
         return [.init(kind: .failure, text: "The host restarted. Earlier work was not replayed.")]
     }
 }

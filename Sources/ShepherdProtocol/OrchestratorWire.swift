@@ -33,6 +33,7 @@ public struct OrchestratorResult: Codable, Hashable, Sendable {
 public enum OrchestratorTool: Codable, Hashable, Sendable {
     case team
     case recall(query: String)
+    case report(assignmentID: AssignmentID, attemptID: AttemptID, before: UUID?)
     case assign(operationID: UUID, engineer: String, expertise: String, initiative: String?, spaceID: SpaceID,
                 title: String, prompt: String, model: String?)
     case followUp(operationID: UUID, assignmentID: AssignmentID, prompt: String, model: String?)

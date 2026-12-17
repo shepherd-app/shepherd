@@ -236,6 +236,75 @@ struct OrchestratorOwnerTests {
         #expect(reviews().first?.prompt.contains("First result") == false)
     }
 
+    @Test func reviewingOnlyTheVerifierWakesTheLeadOnceForTheAuthor() throws {
+        let f = try Fixture()
+        let author = try f.assign("Rowan")
+        let verifier = try f.assign("Toni")
+        for i in 0..<2 {
+            let agent = try #require(f.workers.last?.turn.agent)
+            _ = try f.owner.tool(.evidence(operationID: UUID(), text: "Replay case \(i) passed", outcome: .passed), agent: agent, spaces: [])
+            f.owner.finish(agent, result: .success("Checked case \(i)"))
+        }
+        f.owner.finish(f.lead, result: .success("Reviewing"))
+        guard case let .launch(first) = f.effects.withValue({ $0.last }) else { Issue.record("No review"); return }
+        _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: verifier.id, attemptID: verifier.attemptID,
+                                     evidence: "Checked case 1", outcome: .passed), agent: first.turn.agent, spaces: [])
+        f.owner.finish(first.turn.agent, result: .success("Toni's review passed"))
+        guard case let .launch(reminder) = f.effects.withValue({ $0.last }) else { Issue.record("No reminder"); return }
+        #expect(reminder.turn.agent != first.turn.agent)
+        #expect(reminder.prompt.contains(author.attemptID.rawValue))
+        #expect(!reminder.prompt.contains(verifier.attemptID.rawValue))
+        let count = f.effects.withValue { $0.count }
+        f.owner.finish(reminder.turn.agent, result: .success("No decision"))
+        #expect(f.effects.withValue { $0.count } == count, "A missed decision must not start an endless retry loop")
+        #expect(try f.read().assignments.map(\.phase) == [.reported, .verified])
+    }
+
+    @Test func reportBeyondTheOriginalByteLimitRetainsEveryScalarAndFinalFailure() throws {
+        let f = try Fixture()
+        let job = try f.assign("Rowan")
+        let worker = try #require(f.workers.first)
+        let text = String(repeating: "x", count: 16_383) + "🧪" + String(repeating: "界", count: 6_000) + "last test failed"
+        f.owner.finish(f.lead, result: .success("Waiting"))
+        f.owner.finish(worker.turn.agent, result: .success(text))
+        let history = try f.owner.request(.history(f.id, assignmentID: job.id, before: nil))
+        #expect(history.entries.filter { $0.kind == .engineer }.map(\.text).joined() == text)
+        guard case let .launch(review) = f.effects.withValue({ $0.last }) else { Issue.record("No review"); return }
+        #expect(review.prompt.contains("last test failed"))
+        #expect(review.prompt.contains("orchestrator_report"))
+    }
+
+    @Test func reviewRetainsTheLastCheckAndCanPagePastProgressWithoutLeakingAttempts() throws {
+        let f = try Fixture()
+        let work = try f.assign("Rowan")
+        let worker = try #require(f.workers.first?.turn.agent)
+        let result = String(repeating: "detail ", count: 200) + "last case: nonadjacent replay passed"
+        let evidence = String(repeating: "x", count: 15_500) + "check: 820, expected 820"
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: evidence, outcome: .passed), agent: worker, spaces: [])
+        let newest = OrchestratorTool.report(assignmentID: work.id, attemptID: work.attemptID, before: nil)
+        #expect(throws: OrchestrationError.self) { try f.owner.tool(newest, agent: worker, spaces: []) }
+        for _ in 0..<14 {
+            _ = try f.owner.tool(.progress(operationID: UUID(), text: "Checking"), agent: worker, spaces: [])
+        }
+        f.owner.finish(f.lead, result: .success("Waiting for evidence"))
+        f.owner.finish(worker, result: .success(result))
+        guard case let .launch(review) = f.effects.withValue({ $0.last }) else {
+            Issue.record("Missing lead review"); return
+        }
+        #expect(review.prompt.contains(result))
+        #expect(review.prompt.contains("orchestrator_report before"))
+        let history = try f.owner.request(.history(f.id, assignmentID: work.id, before: nil))
+        let cursor = try #require(history.entries.last?.id)
+        #expect(review.prompt.contains(cursor.uuidString))
+        let command = OrchestratorTool.report(assignmentID: work.id, attemptID: work.attemptID, before: cursor)
+        let earlier = try f.owner.tool(command, agent: review.turn.agent, spaces: [])
+        #expect(earlier.contains("check: 820, expected 820"))
+        #expect(!earlier.contains("Checking"))
+        _ = try f.owner.tool(.followUp(operationID: UUID(), assignmentID: work.id, prompt: "Check again", model: nil),
+                             agent: review.turn.agent, spaces: [f.space])
+        #expect(throws: OrchestrationError.self) { try f.owner.tool(newest, agent: review.turn.agent, spaces: []) }
+    }
+
     @Test func aFailedCheckCannotBeOutvotedAndOnlyACorrectionCanPass() throws {
         let f = try Fixture()
         let work = try f.assign("Rowan")
