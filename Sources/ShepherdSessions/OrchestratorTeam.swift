@@ -67,6 +67,15 @@ struct OrchestratorTeam: Codable {
         return NativeRedaction.projectData(value)
     }
 
+    /// A passed verdict, from an engineer or the lead, whose own text ends on a failing result
+    /// is a mislabel, not a pass. Only the last current result counts, so a corrected pass that
+    /// cites an earlier failure still stands. Anything unclear is accepted: this is a guard
+    /// against an obvious contradiction, not a judge of the evidence.
+    static func rejectContradictedPass(_ text: String) throws {
+        guard EvidenceReading.endsInFailure(text) else { return }
+        throw OrchestrationError("This passed verdict contradicts its evidence, which ends in a failing test or nonzero exit. Record the outcome as failed, or rerun and report the final passing result.")
+    }
+
     func index(_ id: AssignmentID) throws -> Int {
         guard let i = assignments.firstIndex(where: { $0.id == id }) else {
             throw OrchestrationError("This assignment does not belong to the team.")
@@ -205,6 +214,7 @@ struct OrchestratorTeam: Codable {
             throw OrchestrationError("This attempt lacks passing evidence. Request a correction with fresh checks.")
         }
         let text = try Self.text(evidence, max: 4_096)
+        if passed { try Self.rejectContradictedPass(text) }
         updates.removeAll { $0 == id }
         awaitingVerdict?[id] = nil
         assignments[i].phase = passed ? .verified : .failed
@@ -233,5 +243,57 @@ struct OrchestratorTeam: Codable {
         }
         turns.removeAll(); updates.removeAll(); awaitingVerdict = nil
         return [.init(kind: .failure, text: "The host restarted. Earlier work was not replayed.")]
+    }
+}
+
+/// Reads free-form check output the way a person skims it: the last current result decides.
+enum EvidenceReading {
+    private static let sentenceBreak = "([.;!?])\\s+"
+    private static let history = #"\b(?:earlier|previously|before|prior|originally|initially|formerly|baseline|used to)\b|\b(?:had|was|were)\s+(?:been\s+)?(?:fail|exit)"#
+    private static let stillCurrent = #"\b(?:still|again|remains?|currently)\b"#
+    private static let turn = #"\b(?:now|but|then|however|after(?:\s+the\s+\w+)?|re-?runs?|re-?running)\b[\s:,-]*"#
+    private static let none = #"\b(?:0|no|zero|none)\s+(?:\w+\s+)?(?:fail\w*|errors?)\b"#
+    private static let exitFailure = #"\bexit(?:s|ed|ing)?(?:\s+(?:with|code|status|value))*\s*[:=]?\s*-?[1-9]\d*\b"#
+    private static let failing = [
+        exitFailure,
+        #"\bnon-?zero\b"#,
+        #"\b[1-9]\d*\s+(?:\w+\s+)?(?:failed|failures?|failing)\b"#,
+        #"\w*(?:test|check|build|suite|run|command|assertion|case)s?\b[^.;\n]{0,40}\b(?:fail(?:ed|s|ing|ures?)|errored|crashed)\b"#,
+        #"^\s*(?:✘|✗|✖|✕|fail\b|failed\b|failure\b|error\b)"#,
+        #"\bnot\s+(?:pass|passing|passed|working|fixed)\b|\bno\s+(?:\w+\s+)?passing\b|\bstill\s+(?:broken|fail\w*)\b"#,
+    ]
+    private static let passing = [
+        #"\bexit(?:s|ed|ing)?(?:\s+(?:with|code|status|value))*\s*[:=]?\s*0\b"#,
+        #"\bpass(?:ed|es|ing)?\b|✔|✓|\bsucceed(?:ed|s)?\b|\bsuccessful\b|\ballclear\b"#,
+    ]
+
+    static func endsInFailure(_ text: String) -> Bool {
+        var last: Bool?
+        let broken = text.replacingOccurrences(of: sentenceBreak, with: "$1\n", options: .regularExpression)
+        for line in broken.split(whereSeparator: \.isNewline) {
+            guard let current = current(String(line).lowercased()), let failed = reading(current) else { continue }
+            last = failed
+        }
+        return last == true
+    }
+
+    /// The part of a sentence that describes this attempt now. A sentence about an earlier run
+    /// counts only from the point where it turns to the present.
+    private static func current(_ line: String) -> String? {
+        guard line.range(of: history, options: .regularExpression) != nil,
+              line.range(of: stillCurrent, options: .regularExpression) == nil else { return line }
+        var tail: String?
+        var from = line.startIndex
+        while let hit = line.range(of: turn, options: .regularExpression, range: from..<line.endIndex) {
+            tail = String(line[hit.upperBound...]); from = hit.upperBound
+        }
+        return tail
+    }
+
+    private static func reading(_ line: String) -> Bool? {
+        let line = line.replacingOccurrences(of: none, with: " allclear ", options: .regularExpression)
+        if failing.contains(where: { line.range(of: $0, options: .regularExpression) != nil }) { return true }
+        if passing.contains(where: { line.range(of: $0, options: .regularExpression) != nil }) { return false }
+        return nil
     }
 }

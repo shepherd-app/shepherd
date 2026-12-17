@@ -1,0 +1,104 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdTestSupport
+@testable import ShepherdSessions
+
+/// A passed verdict whose own evidence ends on a failing test or nonzero exit is a mislabel.
+/// A corrected pass that cites an earlier failure is still a pass.
+@Suite("Orchestrator verdict consistency", .integrationTimeLimit)
+struct OrchestratorVerdictConsistencyTests {
+    typealias Fixture = OrchestratorOwnerTests.Fixture
+
+    @Test(arguments: [
+        "FAIL: expected 170; got 100. The only test failed. Exit 1.",
+        "ReplayTests FAILED: two notifications instead of one.",
+        "Test run with 3 tests failed after 0.2 seconds",
+        "Executed 5 tests, with 1 failure (0 unexpected)",
+        "12 passed, 1 failed",
+        "12 tests passed in module A.\nOverall: exited with code 2",
+        "Previously exit 0 on the old branch. Now exit 1: expected 170, got 100.",
+        "Rerun after the fix: the test still fails, exit 1",
+        "No passing checks; still broken.",
+        "swift test ** TEST FAILED **",
+        "Earlier run passed. After the change: 1 failed",
+    ]) func endsInFailure(_ text: String) {
+        #expect(EvidenceReading.endsInFailure(text), "\(text)")
+    }
+
+    @Test(arguments: [
+        "swift test: 12 tests, 0 failed. Exit 0.",
+        "Checked 170 on revision abc123; expected 170, actual 170.",
+        "Executed 5 tests, with 0 failures (0 unexpected)",
+        "Earlier the test failed with exit 1. After the fix the rerun passed, exit 0.",
+        "Before the fix this exited 1; now exits 0.",
+        "The first attempt failed (exit 1). Fixed the off-by-one, reran: all 12 tests passed. Exit 0.",
+        "All 12 tests passed. The earlier exit 1 was a typo in my command.",
+        "No tests failed. I reproduced the original failure first, then confirmed the fix.",
+        "Checked that the test fails without the fix; with the fix it passes.",
+        "",
+    ]) func doesNotRejectFixedOrClearPasses(_ text: String) {
+        #expect(!EvidenceReading.endsInFailure(text), "\(text)")
+    }
+
+    func report(_ f: Fixture, _ worker: AgentID, _ text: String, _ outcome: OrchestratorAssignment.Check? = .passed) throws {
+        _ = try f.owner.tool(.evidence(operationID: UUID(), text: text, outcome: outcome), agent: worker, spaces: [])
+    }
+    func review(_ f: Fixture, _ job: OrchestratorAssignment, _ text: String,
+                _ outcome: OrchestratorAssignment.Check = .passed) throws {
+        _ = try f.owner.tool(.review(operationID: UUID(), assignmentID: job.id, attemptID: job.attemptID,
+                                     evidence: text, outcome: outcome), agent: f.lead, spaces: [])
+    }
+
+    @Test func engineerCannotReportAFinalFailureAsPassed() throws {
+        let f = try Fixture(); let job = try f.assign("Kai"); let w = try #require(f.workers.first?.turn.agent)
+        #expect(throws: OrchestrationError.self) {
+            try report(f, w, "FAIL: expected 170; got 100. The only test failed. Exit 1.")
+        }
+        // Nothing was recorded, so the honest report and a later pass are still possible.
+        #expect(try f.read().assignments.first?.phase == .running)
+        try report(f, w, "FAIL: expected 170; got 100. The only test failed. Exit 1.", .failed)
+        f.owner.finish(w, result: .success("No passing checks; still broken."))
+        #expect(throws: OrchestrationError.self) { try review(f, job, "I checked the result") }
+        #expect(try f.read().assignments.first?.phase != .verified)
+    }
+
+    @Test func correctedPassThatCitesAnEarlierFailureIsAccepted() throws {
+        let f = try Fixture(); let job = try f.assign("Kai"); let w = try #require(f.workers.first?.turn.agent)
+        try report(f, w, "The first run failed with exit 1: expected 170, got 100. After the fix the rerun passed. Exit 0.")
+        f.owner.finish(w, result: .success("Done"))
+        try review(f, job, "Reread the rerun: it failed before the fix, then 12 tests passed with exit 0.")
+        #expect(try f.read().assignments.first?.phase == .verified)
+    }
+
+    @Test func aLaterFailingReportDoesNotRideOnAnEarlierPass() throws {
+        let f = try Fixture(); let job = try f.assign("Kai"); let w = try #require(f.workers.first?.turn.agent)
+        try report(f, w, "Module A: 12 tests passed. Exit 0.")
+        #expect(throws: OrchestrationError.self) { try report(f, w, "Module B: 1 failed, 4 passed. Exit 1.") }
+        try report(f, w, "Module B: 1 failed, 4 passed. Exit 1.", .failed)
+        try report(f, w, "Module B rerun: all passed. Exit 0.")
+        f.owner.finish(w, result: .success("Done"))
+        // A failure stays failed no matter how many passing reports follow it.
+        #expect(try f.read().assignments.first?.check == .failed)
+        #expect(throws: OrchestrationError.self) { try review(f, job, "Module A and B passed") }
+    }
+
+    @Test func leadCannotPassOnEvidenceThatEndsInFailure() throws {
+        let f = try Fixture(); let job = try f.assign("Kai"); let w = try #require(f.workers.first?.turn.agent)
+        try report(f, w, "Checked 170 on revision abc123. Exit 0.")
+        f.owner.finish(w, result: .success("Done"))
+        #expect(throws: OrchestrationError.self) { try review(f, job, "Earlier exit 0, but the replay test failed. Exit 1.") }
+        #expect(try f.read().assignments.first?.phase == .reported)
+        try review(f, job, "The only failing test was a typo I fixed earlier. Reread the report: 170 matches, exit 0.")
+        #expect(try f.read().assignments.first?.phase == .verified)
+    }
+
+    @Test func leadMayRecordTheFailureItself() throws {
+        let f = try Fixture(); let job = try f.assign("Kai"); let w = try #require(f.workers.first?.turn.agent)
+        try report(f, w, "Checked 170 on revision abc123. Exit 0.")
+        f.owner.finish(w, result: .success("Done"))
+        try review(f, job, "Replay test failed on my rerun. Exit 1.", .failed)
+        #expect(try f.read().assignments.first?.phase == .failed)
+    }
+}

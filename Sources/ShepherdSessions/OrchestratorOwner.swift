@@ -323,6 +323,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             let text = try OrchestratorTeam.text(raw)
             let kind: OrchestratorEntry.Kind
             if case .evidence(_, _, let outcome) = command {
+                if outcome == .passed { try OrchestratorTeam.rejectContradictedPass(text) }
                 // No later passing check can erase a failure or an unverified result.
                 // Only a new attempt starts a fresh set of checks.
                 let check = outcome ?? .inconclusive
