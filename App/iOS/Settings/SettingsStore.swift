@@ -116,6 +116,7 @@ final class SettingsStore {
 
     /// The capabilities of the experiments a client switches per host.
     static let hostExperiments = [RemoteProtocol.goalExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
+                                  RemoteProtocol.projectsExperimentCapability,
                                   RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability,
                                   RemoteProtocol.threadGroupsExperimentCapability]
 
@@ -128,6 +129,7 @@ final class SettingsStore {
     var experimentsValue: String? {
         let on: [(String, (HostSettings) -> Bool)] = [
             (RemoteProtocol.goalExperimentCapability, \.goalsEnabled),
+            (RemoteProtocol.projectsExperimentCapability, \.projectsEnabled),
             (RemoteProtocol.designToolExperimentCapability, \.designToolEnabled),
             (RemoteProtocol.computerUseExperimentCapability, \.computerUseEnabled),
             (RemoteProtocol.threadGroupsExperimentCapability, \.threadGroupsEnabled),

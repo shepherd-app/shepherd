@@ -86,6 +86,10 @@ struct OrchestratorsScreen: View {
                 }
             }
         }
+        // The tab can stay visible for a second Mac after this one turns off.
+        .onChange(of: pushed.map { store.session($0) == nil } ?? false) { _, gone in
+            if gone { pushed = nil }
+        }
         .navigationDestination(item: $pushed) { host in
             OrchestratorLeadScreen(host: host).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
         }

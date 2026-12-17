@@ -34,6 +34,9 @@ final class MobileOrchestrators {
     private(set) var sessions: [UUID: Session] = [:]
     /// What tracking reads back, so it never observes what it writes.
     @ObservationIgnored private var live: [UUID: Session] = [:]
+    // A host may turn off from another device while a draft or a retry is pending.
+    // Keep those private to that pairing without offering the conversation while off.
+    @ObservationIgnored private var hidden: [UUID: Session] = [:]
     @ObservationIgnored private var knownOwners: [Owner] = []
     /// Hosts being read now: a sidebar, a list and a conversation all keep fresh, but one read at a time goes out.
     @ObservationIgnored private var reading: Set<UUID> = []
@@ -105,6 +108,7 @@ final class MobileOrchestrators {
     }
 
     func forget(_ host: UUID) {
+        hidden[host] = nil
         live[host] = nil
         sessions[host] = nil
         knownOwners.removeAll { $0.id == host }
@@ -123,8 +127,11 @@ final class MobileOrchestrators {
                 owners.append(.init(id: host.id, name: host.name, connected: client != nil, supported: supported,
                                     updated: host.supports(RemoteProtocol.orchestratorsExperimentCapability)))
                 // A host that dropped keeps what it showed, offline; one that no longer serves Orchestrators shows none.
-                guard supported else { continue }
-                let old = live[host.id]
+                guard supported else {
+                    if let current = live[host.id] { hidden[host.id] = current }
+                    continue
+                }
+                let old = live[host.id] ?? hidden.removeValue(forKey: host.id)
                 guard let client else {
                     if let old { next[host.id] = old }
                     continue
@@ -142,6 +149,7 @@ final class MobileOrchestrators {
                 next[host.id] = session
             }
             if knownOwners != owners {
+                hidden = hidden.filter { id, _ in owners.contains { $0.id == id } }
                 knownOwners = owners
                 self.owners = owners
             }

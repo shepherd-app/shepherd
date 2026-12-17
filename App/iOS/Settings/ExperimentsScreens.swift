@@ -174,6 +174,9 @@ private struct HostExperiments: View {
             }
             if host.serves(RemoteProtocol.orchestratorsExperimentCapability) {
                 OrchestratorsExperimentRow(host: host, hostSettings: hostSettings)
+            } else if host.serves(RemoteProtocol.projectsExperimentCapability) {
+                ExperimentRow(title: "Projects", isOn: settings.projectsEnabled, label: "Projects on \(host.name)",
+                              text: "Coordinate work across threads and spaces. Turning this off pauses project work and keeps your projects and files.") { post(.projectsEnabled($0)) }
             }
             if host.serves(RemoteProtocol.designToolExperimentCapability) {
                 ExperimentRow(title: "Design tool", isOn: settings.designToolEnabled, label: "Design tool on \(host.name)",

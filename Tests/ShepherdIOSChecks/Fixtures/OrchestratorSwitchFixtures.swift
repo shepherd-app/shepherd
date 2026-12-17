@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
@@ -97,6 +98,13 @@ enum OrchestratorSwitchFixtures {
                 SidebarAutomationsCheck.enableAccessibility()
                 let store = SettingsStore.of(app.hosts)
                 let label = "Orchestrators on Studio"
+                @MainActor func pressSwitch() async {
+                    // The capabilities push can arrive before the settings reply.
+                    await FixtureCheck.wait("the switch to accept another press", seconds: 8) {
+                        TriggerFlowCheck.element(label)?.accessibilityTraits.contains(.notEnabled) == false
+                    }
+                    await TriggerFlowCheck.press(label)
+                }
                 @MainActor func check(_ ok: Bool, _ what: String) { TriggerFlowCheck.check(ok, what) }
                 @MainActor func served() -> Bool { app.hosts.host(owner)?.supports(RemoteProtocol.orchestratorsCapability) == true }
                 @MainActor func checkEnabled() async {
@@ -118,12 +126,12 @@ enum OrchestratorSwitchFixtures {
                       "with the switch off there is neither a Projects nor an Orchestrators entry")
 
                 // On: the host announces it, and Orchestrators stand where Projects were.
-                await TriggerFlowCheck.press(label)
+                await pressSwitch()
                 await checkEnabled()
                 check(state.enabled && store.hostSettings.problem == nil, "the host turned Orchestrators on without a problem")
 
                 // Refused while an engineer works: the host's words, and the switch stays on.
-                await TriggerFlowCheck.press(label)
+                await pressSwitch()
                 await FixtureCheck.wait("the host's refusal", seconds: 12) { store.hostSettings.problem == refusal }
                 await FixtureCheck.wait("the refusal on the page", seconds: 8) { TriggerFlowCheck.element(refusal, prefix: true) != nil }
                 check(state.refusals == 1 && served() && state.enabled && app.orchestrators.entry == .orchestrators,
@@ -143,17 +151,20 @@ enum OrchestratorSwitchFixtures {
                     await client.send()
                 }
                 await FixtureCheck.wait("the work to stop", seconds: 8) { !state.working }
-                await TriggerFlowCheck.press(label)
+                let unsent = "Check the retry path next."
+                app.orchestrators.session(owner)?.client.draft = unsent
+                await pressSwitch()
                 await FixtureCheck.wait("the host to stop serving Orchestrators", seconds: 12) {
                     !served() && app.orchestrators.entry == .none && app.orchestrators.session(owner) == nil
                 }
                 check(!state.enabled && store.hostSettings.problem == nil, "after Stop the host turned Orchestrators off")
 
                 // On again: the same lead and conversation come back.
-                await TriggerFlowCheck.press(label)
+                await pressSwitch()
                 await checkEnabled()
                 app.orchestrators.select(leadID, host: owner)
                 await app.orchestrators.session(owner)?.client.refresh()
+                check(app.orchestrators.session(owner)?.client.draft == unsent, "the unsent draft survives the switch")
                 check(state.enabled && app.orchestrators.session(owner)?.client.thread?.entries.contains(where: { $0.id == reply.id }) == true,
                       "turned on again with the conversation intact")
             }, setup: { state.reset() }),

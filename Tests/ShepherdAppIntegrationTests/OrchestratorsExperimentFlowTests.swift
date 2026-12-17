@@ -4,6 +4,7 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdTestSupport
+import ShepherdUI
 import Testing
 @testable import ShepherdApp
 
@@ -24,6 +25,8 @@ struct OrchestratorsExperimentFlowTests {
                                     showsProjects: vm.legacyProjectsServed, orchestrators: vm.orchestratorsExperimentRow,
                                     openInstructions: {})
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .background(Color.sh.bgWindow)
         }
     }
 
@@ -41,27 +44,40 @@ struct OrchestratorsExperimentFlowTests {
     private static func pressTheSwitch() async throws {
         AccessibilityNode.enable()
         try StubPi.installAsEngine()
-        // A host with the switch, on to begin with; this Mac's old Projects preference is on too.
-        let app = try AppHarness(orchestrators: true)
+        // The Mac has Projects on, but has never opted into Orchestrators.
+        let app = try AppHarness(retireProjects: true)
         defer { app.stop() }
         app.settings.projectsEnabled = true
         let vm = try await app.start()
-        let window = OffscreenWindow(size: CGSize(width: 1010, height: 730), dark: true, Surfaces(vm: vm))
+        let size = CGSize(width: 1010, height: 730)
+        let window = OffscreenWindow(size: size, dark: true, deckHosting: true, Surfaces(vm: vm))
         func capture(_ name: String) throws {
             guard let dir = ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_DIR"] else { return }
-            let host = window.host
-            window.layout()
-            let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
-            host.cacheDisplay(in: host.bounds, to: bitmap)
-            let png = try #require(bitmap.representation(using: .png, properties: [:]))
-            try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent("experiment-\(name).png"))
+            // Render the settled state in each appearance, not a frame of the switch animation.
+            for dark in [false, true] {
+                let shot = OffscreenWindow(size: size, dark: dark, deckHosting: true, Surfaces(vm: vm))
+                defer { shot.close() }
+                let host = shot.host
+                let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: bitmap)
+                let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                let file = "experiment-\(name)-\(dark ? "dark" : "light").png"
+                try png.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
+            }
         }
         defer { window.close() }
 
         // On: the Orchestrators row is where Projects was, with no Projects row, whatever the old preference says.
         try await eventuallyOnMain("the Orchestrators switch to attach") { switchNode(window, "Orchestrators") != nil }
         #expect(switchNode(window, "Projects") == nil, "an updated host has no Projects row")
-        #expect(vm.orchestratorsAvailable && !vm.projectsEnabled && !vm.legacyProjectsServed)
+        #expect(!vm.orchestratorsAvailable && !vm.projectsEnabled && !vm.legacyProjectsServed)
+        #expect(!window.controls().contains { $0.label == "New Orchestrator" })
+        try capture("default")
+        try window.press("Orchestrators", role: #require(switchNode(window, "Orchestrators")?.role))
+        try await eventuallyOnMain("the first opt-in to finish") {
+            vm.orchestratorsAvailable && vm.orchestratorsExperimentRow?.canChange == true &&
+            window.controls().contains { $0.label == "New Orchestrator" }
+        }
         #expect(window.controls().contains { $0.label == "New Orchestrator" }, "the sidebar section is drawn")
         let control = try #require(window.controls().first { $0.label == "Orchestrators" && $0.role == switchNode(window, "Orchestrators")?.role })
         #expect(ControlPress.undersized([control], minimum: .desktop).isEmpty, "the Orchestrators switch is \(control)")
@@ -101,7 +117,6 @@ struct OrchestratorsExperimentFlowTests {
                 "off never falls back to Projects, even with the old preference on")
         #expect(app.settings.projectsEnabled, "the old preference is left as it was")
         try await eventuallyOnMain("switch is ready again") { vm.orchestratorsExperimentRow?.canChange == true }
-        window.host.appearance = NSAppearance(named: .aqua)
         try capture("off")
         let row = try #require(vm.orchestratorsExperimentRow, "the host still has the switch")
         #expect(!row.isOn && row.canChange, "the row reads off and can be turned on again")
@@ -115,6 +130,9 @@ struct OrchestratorsExperimentFlowTests {
             return window.controls().contains { $0.label == "New Orchestrator" }
         }
         #expect(vm.destination == nil && vm.shownDestination != .project, "turning it on reopened a page")
+        await vm.orchestrators?.client.refresh()
+        #expect(vm.orchestrators?.client.leads.first?.stopped == true)
+        #expect(await app.server.hostUpdateIsIdle())
         #expect(!vm.projectsEnabled && switchNode(window, "Projects") == nil)
     }
 }

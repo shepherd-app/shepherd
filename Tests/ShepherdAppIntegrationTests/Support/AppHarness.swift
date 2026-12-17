@@ -26,7 +26,7 @@ final class AppHarness {
 
     /// Each harness gets its own pi home; pass `.app` explicitly to share process history.
     /// `directory` is a scratch directory the test already filled (a saved `state.json` for a cold launch).
-    init(directory existing: URL? = nil, orchestrators: Bool = false, pi: PiSetup? = nil, modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels },
+    init(directory existing: URL? = nil, orchestrators: Bool = false, retireProjects: Bool = false, pi: PiSetup? = nil, modelCatalog: @escaping SessionServer.ModelCatalog = { ScratchServer.standInModels },
          triggerSource: AutomationTriggers.Source = ScratchServer.noGitHub,
          forgeRunner: @escaping ForgeService.Runner = ScratchServer.noForge) throws {
         // Focus tracking reads NSApp even in model-only tests; no window is created.
@@ -34,7 +34,7 @@ final class AppHarness {
         let directory = try existing ?? makeScratchDirectory("srv")
         let setup = pi ?? PiSetup(engine: PiSetup.app.engine, home: directory.appendingPathComponent("pi"),
                                   userHome: PiSetup.app.userHome)
-        scratch = try ScratchServer(dir: directory, orchestrators: orchestrators, modelCatalog: modelCatalog, pi: setup, triggerSource: triggerSource,
+        scratch = try ScratchServer(dir: directory, orchestrators: orchestrators, retireProjects: retireProjects, modelCatalog: modelCatalog, pi: setup, triggerSource: triggerSource,
                                     forgeRunner: forgeRunner)
         settings = AppSettings(store: defaults)
         if orchestrators { settings.orchestratorsEnabled = true }
