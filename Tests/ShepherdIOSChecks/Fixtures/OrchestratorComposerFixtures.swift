@@ -117,7 +117,34 @@ enum OrchestratorComposerFixtures {
     }
 
     /// Presses a row of the picker and waits for the client to say it took.
+    private static func openPicker() async {
+        await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
+            TriggerFlowCheck.element("Cancel") != nil
+        }
+    }
+
+    // In a half-height sheet the reasoning levels can take the entire visible list.
+    // Scroll the sheet, not the conversation behind it, until the requested row is on screen.
     private static func pick(_ label: String, prefix: Bool = true, until applied: () -> Bool) async {
+        func list(in view: UIView) -> UICollectionView? {
+            if let list = view as? UICollectionView { return list }
+            for subview in view.subviews { if let list = list(in: subview) { return list } }
+            return nil
+        }
+        await FixtureCheck.wait("Reveal \(label)", seconds: 8) {
+            if TriggerFlowCheck.element(label, prefix: prefix) != nil { return true }
+            for scene in UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }) {
+                for window in scene.windows where !window.isHidden {
+                    guard let sheet = window.rootViewController?.presentedViewController,
+                          sheet.transitionCoordinator == nil, let list = list(in: sheet.view) else { continue }
+                    let end = list.contentSize.height + list.adjustedContentInset.bottom - list.bounds.height
+                    if end > list.contentOffset.y {
+                        list.setContentOffset(CGPoint(x: 0, y: min(end, list.contentOffset.y + 90)), animated: false)
+                    }
+                }
+            }
+            return false
+        }
         await OrchestratorFixtures.press(anyOf: [label], prefix: prefix, "\"\(label)\" is applied", until: applied)
     }
 
@@ -157,15 +184,11 @@ enum OrchestratorComposerFixtures {
                 await FixtureCheck.wait("the transcript shows the image count", seconds: 8) { TriggerFlowCheck.element("1 image", prefix: true) != nil }
 
                 // The picker: a model with thinking, then a level.
-                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
-                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
-                }
+                await openPicker()
                 await pick("anthropic/claude-sonnet") {
                     client.composerModel == "anthropic/claude-sonnet" && TriggerFlowCheck.element("Cancel") == nil
                 }
-                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
-                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
-                }
+                await openPicker()
                 await FixtureCheck.wait("the thinking section is offered", seconds: 8) { TriggerFlowCheck.element("Thinking") != nil }
                 await pick("High", until: { client.composerThinking == "high" })
                 check(client.supportsComposer && client.catalog?.models == models, "the picker lists the host's real models")
@@ -174,18 +197,14 @@ enum OrchestratorComposerFixtures {
                 }
 
                 // A model that takes speed but no images and no thinking: the pick follows to the next message.
-                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
-                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
-                }
+                await openPicker()
                 await pick("openai/gpt-5") {
                     client.composerModel == "openai/gpt-5" && TriggerFlowCheck.element("Cancel") == nil
                 }
                 check(client.composerThinking == nil, "a model without thinking drops the level")
                 check(!client.acceptsImages, "the model without images turns attachments off")
                 await FixtureCheck.wait("the + goes with the images", seconds: 8) { TriggerFlowCheck.element("Attach images") == nil }
-                await OrchestratorFixtures.press(anyOf: ["Model, "], prefix: true, "Open the model picker") {
-                    TriggerFlowCheck.element("anthropic/claude-sonnet", prefix: true) != nil
-                }
+                await openPicker()
                 await FixtureCheck.wait("the speed section is offered", seconds: 8) { TriggerFlowCheck.element("Speed") != nil }
                 await pick("Fast", until: { client.composerServiceTier == .fast })
                 await OrchestratorFixtures.press(anyOf: ["Cancel"], "Close the picker") {
