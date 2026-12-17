@@ -432,4 +432,196 @@ struct FleetSyncTests {
         }
     }
 
+    // MARK: Compaction
+
+    /// The op log on disk stays bounded across many edits: peers ack, the fold advances, and
+    /// `ops-*.ndjson` holds the tail only. On a build without compaction this grows without bound.
+    @Test func theOpLogStaysBoundedAfterManyEdits() async throws {
+        let (a, b) = try await Self.pair()
+        defer { a.stop(); b.stop() }
+        func logBytes() -> Int {
+            guard let store = a.server.fleetStoreDirectory,
+                  let names = try? FileManager.default.contentsOfDirectory(atPath: store.path) else { return 0 }
+            return names.filter { $0.hasPrefix("ops-") }.reduce(0) { sum, name in
+                sum + ((try? FileManager.default.attributesOfItem(atPath: store.appendingPathComponent(name).path)[.size] as? NSNumber)?.intValue ?? 0)
+            }
+        }
+        for index in 0..<200 {
+            let text = "edit \(index) \(String(repeating: "x", count: 180))"
+            try await a.save(.agents, text)
+            try await b.waitForText(.agents, text)
+        }
+        try await eventually("both Macs to settle") {
+            try await [a.syncStatus(), b.syncStatus()].allSatisfy { $0.peers.allSatisfy { $0.state == .inSync } }
+        }
+        try await eventually("A's op log to fold down to its tail") { logBytes() <= 16 * 1024 }
+        #expect(a.server.fleetSyncWinner(Self.agents) == b.server.fleetSyncWinner(Self.agents))
+    }
+
+    @Test func aPeerOfflineAcrossACompactionConvergesFromTheSnapshot() async throws {
+        let (a, b) = try await Self.pair()
+        defer { a.stop() }
+        a.change(.defaultModel("acme/model-1"))
+        try await eventually("B to apply the setting") { b.settings.current.defaultModel == "acme/model-1" }
+        try await a.save(.agents, "before the mini sleeps")
+        try await b.waitForText(.agents, "before the mini sleeps")
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await eventually("A to see B go") { try await a.read().peers.first?.link != .connected }
+
+        a.change(.defaultModel(nil))
+        try await a.save(.agents, "written while the mini was away")
+        let aID = try #require(try await a.read().hostID)
+        a.server.fleetCompactSyncStore(asOf: Date().addingTimeInterval(31 * 24 * 3600))
+        #expect(a.server.fleetSyncBase()[aID] > 0, "the fold moved past B's ack while it was gone")
+
+        let back = try await Mac("Mac mini", dir: dir, port: port)
+        defer { back.stop() }
+        try await back.waitForText(.agents, "written while the mini was away")
+        try await eventually("B to take the deletion from the snapshot") { back.settings.current.defaultModel == nil }
+        #expect(back.server.fleetSyncWinner(FleetHostSetting.defaultModel.unit)?.change == .value("null"),
+                "the setting A cleared while B was gone came over the snapshot")
+        try await a.waitForLink(to: back)
+        try await eventually("both in sync") {
+            try await [a.syncStatus(), back.syncStatus()].allSatisfy { $0.peers.allSatisfy { $0.state == .inSync } }
+        }
+    }
+
+    @Test func concurrentEditsAcrossACompactionKeepTheLaterWriteAndTheLoserInHistory() async throws {
+        let (a, b) = try await Self.pair()
+        defer { a.stop() }
+        try await a.save(.agents, "base")
+        try await b.waitForText(.agents, "base")
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await eventually("A to see B go") { try await a.read().peers.first?.link != .connected }
+
+        try await a.save(.agents, "A's offline edit")
+        a.server.fleetCompactSyncStore(asOf: Date().addingTimeInterval(31 * 24 * 3600))
+        try Data("B's offline edit".utf8).write(to: dir.appendingPathComponent("instructions/AGENTS.md"))
+        let back = try await Mac("Mac mini", dir: dir, port: port)
+        defer { back.stop() }
+        try await a.waitForLink(to: back)
+
+        // B's write was scanned when it came back, after A's: the later write wins on both, as before compaction.
+        try await a.waitForText(.agents, "B's offline edit")
+        try await back.waitForText(.agents, "B's offline edit")
+        func kept(_ mac: Mac) -> [String] {
+            mac.server.fleetSyncHistory(Self.agents).map { entry in
+                switch entry.change {
+                case .value(let text): return text
+                case .blob(let hash, _): return (try? String(contentsOf: mac.server.fleetStoreDirectory!.appendingPathComponent("blobs/\(hash)"), encoding: .utf8)) ?? ""
+                case .deletion: return ""
+                }
+            }
+        }
+        try await eventually("the loser kept on both Macs") {
+            kept(a).contains("A's offline edit") && kept(back).contains("A's offline edit")
+        }
+        #expect(a.server.fleetSyncWinner(Self.agents) == back.server.fleetSyncWinner(Self.agents))
+    }
+
+    @Test func threeMacsConvergeAcrossACompaction() async throws {
+        let a = try await Mac("MacBook Pro"), b = try await Mac("Mac mini"), c = try await Mac("Mac Studio")
+        defer { a.stop(); b.stop(); c.stop() }
+        try await a.pair(with: b)
+        try await a.pair(with: c)
+        for (one, other) in [(a, b), (b, a), (a, c), (c, a), (b, c), (c, b)] { try await one.waitForLink(to: other) }
+
+        try await a.save(.agents, "from the MacBook Pro")
+        try await b.waitForText(.agents, "from the MacBook Pro")
+        try await c.waitForText(.agents, "from the MacBook Pro")
+        try await b.save(.appendSystem, "from the mini")
+        try await a.waitForText(.appendSystem, "from the mini")
+        try await c.waitForText(.appendSystem, "from the mini")
+        try await eventually("all settled before") {
+            try await [a.syncStatus(), b.syncStatus(), c.syncStatus()].allSatisfy { $0.peers.allSatisfy { $0.state == .inSync } }
+        }
+        for mac in [a, b, c] { mac.server.fleetCompactSyncStore(asOf: Date()) }
+        #expect(!a.server.fleetSyncBase().seqs.isEmpty, "the fold happened")
+
+        try await c.save(.agents, "from the Studio after the fold")
+        try await a.waitForText(.agents, "from the Studio after the fold")
+        try await b.waitForText(.agents, "from the Studio after the fold")
+        a.change(.defaultModel("acme/model-2"))
+        try await eventually("the setting on B and C") {
+            b.settings.current.defaultModel == "acme/model-2" && c.settings.current.defaultModel == "acme/model-2"
+        }
+        #expect(a.server.fleetSyncWinner(Self.agents) == b.server.fleetSyncWinner(Self.agents))
+        #expect(b.server.fleetSyncWinner(Self.agents) == c.server.fleetSyncWinner(Self.agents))
+    }
+
+    // MARK: An old Mac (no fleet.sync.compact.v1)
+
+    /// Stands in for a host from before snapshots: it neither offers the capability nor lists it in hello.
+    static func oldPrepare(_ server: SessionServer) {
+        server.advertisedCapabilities.removeAll { $0 == RemoteProtocol.fleetSyncCompactCapability }
+        server.fleetLinkOptions = SessionServer.FleetLinkOptions(dialer: { client, route, token, peer, clientName in
+            _ = try await client.connect(host: route.host, port: route.port, token: token, clientName: clientName,
+                                         capabilities: RemoteProtocol.fleetLinkClientCapabilities.filter { $0 != RemoteProtocol.fleetSyncCompactCapability },
+                                         expectingHostID: peer, fetchesState: false)
+        })
+    }
+
+    @Test func anOldMacStillSyncsAndItsAckBoundsTheFold() async throws {
+        let a = try await Mac("MacBook Pro")
+        let b = try await Mac("Mac mini", prepare: Self.oldPrepare)
+        defer { a.stop() }
+        try await a.pair(with: b)
+        try await a.waitForLink(to: b)
+        try await b.waitForLink(to: a)
+        try await a.save(.agents, "for an old Mac")
+        try await b.waitForText(.agents, "for an old Mac")
+        try await b.save(.appendSystem, "from an old Mac")
+        try await a.waitForText(.appendSystem, "from an old Mac")
+        try await eventually("both settled") {
+            try await [a.syncStatus(), b.syncStatus()].allSatisfy { $0.peers.allSatisfy { $0.state == .inSync } }
+        }
+
+        let (dir, port) = (b.host.dir, b.port)
+        b.stop(keepFiles: true)
+        try await eventually("A to see B go") { try await a.read().peers.first?.link != .connected }
+        try await a.save(.agents, "while the old Mac was away")
+        let aID = try #require(try await a.read().hostID)
+        let latest = try #require(a.server.fleetSyncWinner(Self.agents)).seq
+        a.server.fleetCompactSyncStore(asOf: Date().addingTimeInterval(31 * 24 * 3600))
+        #expect(a.server.fleetSyncBase()[aID] < latest, "however old the ops, the fold stops at the old Mac's ack")
+
+        let back = try await Mac("Mac mini", dir: dir, port: port, prepare: Self.oldPrepare)
+        defer { back.stop() }
+        try await back.waitForText(.agents, "while the old Mac was away")
+        // It took A's real ops (the very same op), never a snapshot: A cannot send one to it.
+        #expect(back.server.fleetSyncWinner(Self.agents) == a.server.fleetSyncWinner(Self.agents))
+        try await back.save(.appendSystem, "old Mac again")
+        try await a.waitForText(.appendSystem, "old Mac again")
+    }
+
+    @Test func anOldMacJoiningAfterACompactionResyncsFromRenumberedWinners() async throws {
+        let (a, c) = try await Self.pair()
+        defer { a.stop(); c.stop() }
+        try await a.save(.agents, "before the fold")
+        try await c.waitForText(.agents, "before the fold")
+        try await eventually("A and the Studio settled") {
+            try await a.syncStatus().peers.allSatisfy { $0.state == .inSync }
+        }
+        a.server.fleetCompactSyncStore(asOf: Date())
+        let aID = try #require(try await a.read().hostID)
+        #expect(a.server.fleetSyncBase()[aID] > 0, "A folded before the old Mac paired")
+        try await a.save(.agents, "after the fold")
+
+        let b = try await Mac("MacBook Air", prepare: Self.oldPrepare)
+        defer { b.stop() }
+        try await a.pair(with: b)
+        try await a.waitForLink(to: b)
+        try await b.waitForLink(to: a)
+        try await b.waitForText(.agents, "after the fold")
+        #expect(b.server.fleetSyncWinner(Self.agents)?.change == a.server.fleetSyncWinner(Self.agents)?.change
+                && b.server.fleetSyncWinner(Self.agents)?.hlc == a.server.fleetSyncWinner(Self.agents)?.hlc,
+                "same winning write, renumbered in the old Mac's log")
+        try await b.save(.appendSystem, "from the old Mac")
+        try await a.waitForText(.appendSystem, "from the old Mac")
+        try await a.save(.appendSystem, "to the old Mac")
+        try await b.waitForText(.appendSystem, "to the old Mac")
+    }
+
 }

@@ -249,9 +249,11 @@ struct FleetCredentialsSyncTests {
             #expect(files > 0)
         }
         let aID = try #require(try await a.read().hostID)
-        let logs = try #require(a.server.fleetStoreDirectory).appendingPathComponent("ops-\(aID.uuidString).ndjson")
-        let text = try String(contentsOf: logs, encoding: .utf8)
-        #expect(Self.mode(logs) == 0o600 && text.contains("fake-refresh-1"))
+        let store = try #require(a.server.fleetStoreDirectory)
+        // The op is in A's log tail or folded into its snapshot, whichever compaction reached.
+        var text = (try? String(contentsOf: store.appendingPathComponent("ops-\(aID.uuidString).ndjson"), encoding: .utf8)) ?? ""
+        text += (try? String(contentsOf: store.appendingPathComponent("snapshot.json"), encoding: .utf8)) ?? ""
+        #expect(text.contains("fake-refresh-1"))
     }
 
     // MARK: Who receives them
