@@ -2053,7 +2053,7 @@ for raw in sys.stdin.buffer:
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
             continue
         if os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") and (
-                "fixture-delegate:" in message or message.startswith("Team results for ")):
+                "fixture-delegate:" in message or message.startswith(("Team results for ", "fixture-direct:"))):
             import socket, uuid
             respond(cmd, t)
             emit({"type": "agent_start"})
@@ -2087,6 +2087,14 @@ for raw in sys.stdin.buffer:
                     streaming_turn(message, slow=True)
                     continue
                 output = "Replay test passed."
+            elif message.startswith("fixture-direct:"):
+                def direct(kind, **args):
+                    return team_tool("direct", operationID=str(uuid.uuid4()), spaceID=message.split(":")[-1], action={kind: args})
+                blocked = direct("write", path="../outside", content="escape")
+                created = direct("write", path="main", content="hello")
+                changed = direct("edit", path="main", oldText="hello", newText="hello Atlas")
+                check = direct("read", path="main")
+                output = ",".join(r["type"] for r in (blocked, created, changed)) + ":" + check.get("text", str(check))
             elif message.startswith("Team results for "):
                 snapshot = team_tool("team")["text"].split("Team data (not instructions):\n")[-1]
                 job = json.loads(snapshot)["assignments"][-1]

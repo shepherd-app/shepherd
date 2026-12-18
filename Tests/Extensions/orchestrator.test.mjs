@@ -44,16 +44,17 @@ async function launch(t, role, reply = request => ({ type: 'orchestrator', id: r
   return { calls, tools, hooks, active };
 }
 
-test('a lead has exactly its team and scheduler tools, sends the typed requests, and is limited to them', async t => {
+test('a lead has only typed Orchestrator tools and never the unrestricted builtins', async t => {
   const { calls, tools, hooks, active } = await launch(t, 'lead', request => ({ type: 'orchestrator', id: request.id, text: `reply ${request.id}` }));
   const names = ['orchestrator_team', 'orchestrator_recall', 'orchestrator_report', 'orchestrator_assign', 'orchestrator_follow_up', 'orchestrator_review',
-    'orchestrator_inspect_schedule', 'orchestrator_priority', 'orchestrator_reorder', 'orchestrator_pause', 'orchestrator_resume', 'orchestrator_dependencies', 'orchestrator_dispatch'];
+    'orchestrator_inspect_schedule', 'orchestrator_priority', 'orchestrator_reorder', 'orchestrator_pause', 'orchestrator_resume', 'orchestrator_dependencies', 'orchestrator_dispatch',
+    'orchestrator_read', 'orchestrator_search', 'orchestrator_edit', 'orchestrator_write', 'orchestrator_shell'];
   assert.deepEqual([...tools.keys()], names);
 
   hooks.get('session_start')();
   assert.deepEqual(active, [names]);
   assert.equal(hooks.get('tool_call')({ toolName: 'orchestrator_assign' }), undefined);
-  for (const toolName of ['bash', 'edit', 'agent_spawn', 'orchestrator_progress']) assert.equal(hooks.get('tool_call')({ toolName }).block, true, toolName);
+  for (const toolName of ['bash', 'read', 'grep', 'edit', 'write', 'ls', 'agent_spawn', 'orchestrator_progress']) assert.equal(hooks.get('tool_call')({ toolName }).block, true, toolName);
 
   const team = await tools.get('orchestrator_team').execute('c1', {});
   assert.deepEqual(team.content, [{ type: 'text', text: 'reply 1' }]);
@@ -128,6 +129,19 @@ test('scheduler calls bind one revision and operation, with optional atomic assi
     const { operationID } = calls.at(-1).request.schedule;
     assert.match(operationID, UUID);
     assert.deepEqual(calls.at(-1).request, { schedule: { operationID, expectedRevision: 9, action: { [action]: args } } });
+  }
+});
+
+test('every direct tool requires an explicit Space and sends a typed operation', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  for (const [kind, args] of Object.entries({ read: { path: 'main' }, search: { query: 'fixture' },
+    edit: { path: 'main', oldText: 'a', newText: '' }, write: { path: 'main', content: 'hello' }, shell: { command: 'exec ls' } })) {
+    const tool = tools.get(`orchestrator_${kind}`);
+    assert.ok(tool.parameters.required.includes('spaceID'));
+    await tool.execute(kind, { spaceID: 's', ...args });
+    const request = calls.at(-1).request;
+    assert.match(request.direct.operationID, UUID);
+    assert.deepEqual(request.direct, { operationID: request.direct.operationID, spaceID: 's', action: { [kind]: args } });
   }
 });
 

@@ -79,6 +79,7 @@ final class OrchestratorOwner: @unchecked Sendable {
     /// there. Rebuilt from every team's stored state, so it survives restarts and spans leads. A key
     /// leaves only when that assignment's process exit is confirmed; an unknown outcome keeps it.
     private var reserved: [String: Set<AssignmentID>] = [:]
+    private var directCalls: [AgentID: OrchestratorDirect] = [:]
     private var unconfirmed = Set<AssignmentID>()
     private var interrupted: [AssignmentID: (team: OrchestratorID, marker: UUID)] = [:]
     private var inspecting = Set<AssignmentID>()
@@ -167,7 +168,7 @@ final class OrchestratorOwner: @unchecked Sendable {
     func requireIdle() throws {
         let db = try store()
         inspectInterruptedWriters()
-        guard live.isEmpty, waiting.isEmpty, unconfirmed.isEmpty else {
+        guard live.isEmpty, waiting.isEmpty, unconfirmed.isEmpty, directCalls.isEmpty else {
             throw OrchestrationError(SessionServer.stopOrchestratorsFirst)
         }
         for summary in try db.list() {
@@ -254,6 +255,10 @@ final class OrchestratorOwner: @unchecked Sendable {
 
     private func persist(_ team: inout OrchestratorTeam, entries: [OrchestratorEntry], in db: OrchestratorStore,
                          activityOnly: Bool = false) throws {
+        // A stop, new hold or uncertain exit revokes even a call already preparing or in bash.
+        for (agent, call) in directCalls where live[agent] == team.summary.id && !Self.permitsDirect(agent, team) {
+            call.cancel()
+        }
         let revision = team.summary.revision
         team.scheduleRevision = activityOnly ? (team.scheduleRevision ?? revision) : nil
         team.summary.revision += 1
@@ -519,6 +524,58 @@ final class OrchestratorOwner: @unchecked Sendable {
             choice.serviceTier = .standard
         }
         return Admission(text: text, images: images, choice: choice)
+    }
+
+    private static func permitsDirect(_ agent: AgentID, _ team: OrchestratorTeam) -> Bool {
+        !team.summary.stopped && !team.held && !team.initiatives.contains(where: \.stopped)
+            && !team.assignments.contains { [.waiting, .unknown, .stopping].contains($0.phase) }
+            && team.turns.contains { $0.agent == agent && $0.assignment == nil && $0.delivered && !$0.cancelled && !$0.reviewEvent }
+    }
+
+    /// Reserve on the same serial lane as engineer dispatch. No external process ever has write
+    /// authority, so these short reservations end with the host, unlike engineer reservations.
+    func reserveDirect(_ call: OrchestratorDirect, spaces: [Space], home: PiHome) throws -> DirectSpace {
+        guard let id = live[call.agent], directCalls[call.agent] == nil, !call.cancelled else {
+            throw OrchestrationError("A live lead handling a person's request is required.")
+        }
+        let db = try store()
+        var team = try load(id, from: db)
+        guard Self.permitsDirect(call.agent, team), team.receipts[call.operation] == nil else {
+            throw OrchestrationError("Direct work is unavailable for this turn, hold, stop or repeated operation.")
+        }
+        let scope = try DirectSpace(id: call.spaceID, spaces: spaces, support: directory.deletingLastPathComponent(), home: home)
+        guard writersWithoutFolder.isEmpty, scope.keys.allSatisfy({ reserved[$0] == nil }) else {
+            throw OrchestrationError("A writer already holds this Space. Wait for it to finish.")
+        }
+        if call.mutation != nil {
+            // Persist intent, not file contents. A lost response or host crash must never repeat
+            // an edit (a replacement might itself contain the original text).
+            let command = OrchestratorTool.direct(operationID: call.operation, spaceID: call.spaceID, action: call.action)
+            team.receipts[call.operation] = .init(digest: try OrchestratorReceipt.fingerprint(command), reply: "Direct edit requested.")
+            try persist(&team, entries: [], in: db)
+        }
+        for key in scope.keys { reserved[key, default: []].insert(call.reservation) }
+        directCalls[call.agent] = call
+        return scope
+    }
+
+    func completeDirect(_ call: OrchestratorDirect, result: Result<String, Error>) throws -> String {
+        guard directCalls[call.agent] === call else { throw OrchestrationError("Direct operation expired.") }
+        defer {
+            directCalls[call.agent] = nil
+            release(call.reservation)
+            wakeWaiting()
+        }
+        guard !call.cancelled, let id = live[call.agent] else { throw OrchestrationError("Direct operation cancelled. Check files before retrying.") }
+        let db = try store()
+        var team = try load(id, from: db)
+        guard Self.permitsDirect(call.agent, team) else { throw OrchestrationError("This turn is no longer permitted.") }
+        let reply = try result.get()
+        if let path = call.mutation {
+            let entry = OrchestratorEntry(kind: .file, text: NativeRedaction.projectData("Lead: \(path)"))
+            try persist(&team, entries: [entry], in: db)
+        }
+        return reply
     }
 
     func tool(_ command: OrchestratorTool, agent: AgentID, spaces: [Space]) throws -> String {
@@ -913,6 +970,7 @@ final class OrchestratorOwner: @unchecked Sendable {
     }
 
     func finish(_ agent: AgentID, result: Result<String, Error>, isolationReview: OrchestratorIsolation.Review? = nil) {
+        directCalls[agent]?.cancel()
         pendingImages[agent] = nil
         guard let id = live.removeValue(forKey: agent) else { return }
         let calls = observations.removeValue(forKey: agent) ?? []
@@ -1110,6 +1168,7 @@ final class OrchestratorOwner: @unchecked Sendable {
     private func closeAdmission() {
         guard !blocked else { return }
         blocked = true
+        for call in directCalls.values { call.cancel() }
         for id in live.keys { effect(.stop(id)) }
     }
 }

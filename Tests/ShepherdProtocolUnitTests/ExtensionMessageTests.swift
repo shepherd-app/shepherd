@@ -47,6 +47,8 @@ struct ExtensionMessageTests {
         .orchestrator(id: 87, agent: agent, request: .inspectSchedule),
         .orchestrator(id: 88, agent: agent, request: .schedule(operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000013")!,
                                               expectedRevision: 1, action: .reorder(assignmentIDs: [AssignmentID(rawValue: "work")]))),
+        .orchestrator(id: 87, agent: agent, request: .direct(operationID: UUID(), spaceID: SpaceID(rawValue: "s1"),
+                                                            action: .edit(path: "main", oldText: "a", newText: "b"))),
         .orchestrator(id: 86, agent: agent, request: .progress(operationID: UUID(uuidString: "00000000-0000-0000-0000-000000000012")!, text: "Half done")),
         .projectContext(id: 81, agentID: agent, projectID: ProjectID(rawValue: "project"),
                         request: .readFile(spaceID: SpaceID(rawValue: "s1"), path: "docs/notes.md", offset: 16384, sha256: String(repeating: "a", count: 64))),

@@ -52,6 +52,7 @@ struct OrchestratorWriteScope {
             return false
         }) else { throw unreadable }
         for case let url as URL in contents {
+            try Task.checkCancellation()
             var file = stat()
             guard lstat(url.path, &file) == 0 else { throw unreadable }
             guard file.st_mode & S_IFMT == S_IFREG, file.st_nlink > 1 else { continue }

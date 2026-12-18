@@ -39,6 +39,14 @@ public enum BoundedCommand {
     public static func run(_ argv: [String], directory: URL? = nil,
                     environment: [String: String] = ProcessInfo.processInfo.environment,
                     input: Data? = nil, timeout: TimeInterval, outputLimit: Int = 64 << 20) throws -> Result {
+        try run(argv, directory: directory, directoryFD: nil, environment: environment, input: input,
+                timeout: timeout, outputLimit: outputLimit)
+    }
+
+    /// Pin a checked working directory through spawn. The observer sees only the owned leader.
+    static func run(_ argv: [String], directory: URL? = nil, directoryFD: Int32?, environment: [String: String],
+                    input: Data? = nil, timeout: TimeInterval, outputLimit: Int,
+                    didSpawn: (@Sendable (pid_t) -> Void)? = nil) throws -> Result {
         precondition(!argv.isEmpty && timeout.isFinite && timeout > 0 && timeout <= 86_400)
         precondition(outputLimit >= 0)
         try Task.checkCancellation()
@@ -58,7 +66,8 @@ public enum BoundedCommand {
         try checked(posix_spawn_file_actions_adddup2(&actions, pipes[0][0], STDIN_FILENO))
         try checked(posix_spawn_file_actions_adddup2(&actions, pipes[1][1], STDOUT_FILENO))
         try checked(posix_spawn_file_actions_adddup2(&actions, pipes[2][1], STDERR_FILENO))
-        if let directory { try checked(posix_spawn_file_actions_addchdir(&actions, directory.path)) }
+        if let directoryFD { try checked(posix_spawn_file_actions_addfchdir_np(&actions, directoryFD)) }
+        else if let directory { try checked(posix_spawn_file_actions_addchdir(&actions, directory.path)) }
         // Same ownership and inherited-signal rules as RPCSession.spawn.
         var attr: posix_spawnattr_t?
         try checked(posix_spawnattr_init(&attr))
@@ -79,6 +88,7 @@ public enum BoundedCommand {
             return (code, pid)
         }
         guard code == 0 else { throw Failure.spawn(code) }
+        didSpawn?(pid)
         for (i, end) in [(0, 0), (1, 1), (2, 1)] { Darwin.close(pipes[i][end]); pipes[i][end] = -1 }
         let inputFD = pipes[0][1], outputFD = pipes[1][0], errorFD = pipes[2][0]
         var reaped = false

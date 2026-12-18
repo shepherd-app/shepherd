@@ -49,11 +49,21 @@ public struct OrchestratorResult: Codable, Hashable, Sendable {
     }
 }
 
+/// One short operation, never a change to a lead's working directory or tool permissions.
+public enum OrchestratorDirectAction: Codable, Hashable, Sendable {
+    case read(path: String)
+    case search(query: String)
+    case edit(path: String, oldText: String, newText: String)
+    case write(path: String, content: String)
+    case shell(command: String)
+}
+
 /// Authenticated by the extension socket, never by a team ID chosen by a model.
 public enum OrchestratorTool: Codable, Hashable, Sendable {
     case team
     case inspectSchedule
     case schedule(operationID: UUID, expectedRevision: Int, action: OrchestratorScheduleAction)
+    case direct(operationID: UUID, spaceID: SpaceID, action: OrchestratorDirectAction)
     case recall(query: String)
     case report(assignmentID: AssignmentID, attemptID: AttemptID, before: UUID?)
     case assign(operationID: UUID, engineer: String, expertise: String, initiative: String?, spaceID: SpaceID,

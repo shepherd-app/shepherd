@@ -40,9 +40,22 @@ extension SessionServer {
         runtime.perform({ try $0.request(request) }, completion: completion)
     }
 
-    func orchestratorTool(_ request: OrchestratorTool, agent: AgentID, completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+    func orchestratorTool(_ request: OrchestratorTool, agent: AgentID, client: ExtensionConnection? = nil,
+                          completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard let runtime = orchestratorRuntime, runtime.agents.contains(agent), !drainingForUpdate else {
             completion(.failure(OrchestrationError("The agent is no longer running."))); return
+        }
+        if case .direct(let operation, let space, let action) = request {
+            guard let client, client.directCall == nil, runtime.enabled == true, !runtime.changingExperiment else {
+                completion(.failure(OrchestrationError("Direct tools are unavailable."))); return
+            }
+            let call = OrchestratorDirect(agent: agent, operation: operation, spaceID: space, action: action)
+            client.directCall = call
+            runtime.runDirect(call, spaces: store.state.spaces, home: pi.files) { result in
+                client.directCall = nil
+                completion(result)
+            }
+            return
         }
         let spaces = store.state.spaces.filter { !$0.hidden }
         runtime.perform({ try $0.tool(request, agent: agent, spaces: spaces) }, completion: completion)
@@ -58,6 +71,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
     var enabled: Bool?
     var changingExperiment = false
     private(set) var agents = Set<AgentID>()
+    private var directCalls: [AgentID: OrchestratorDirect] = [:]
     private var pending = 0
     private var refreshing = false
     private var catalogReady = false
@@ -66,7 +80,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
     private var preparing = Set<AgentID>()
     private var creating = [AgentID: Task<Void, Never>]()
     private var pressureTask: Task<Void, Never>?
-    var busy: Bool { !agents.isEmpty || pending > 0 || !catalogWaiters.isEmpty }
+    var busy: Bool { !agents.isEmpty || !directCalls.isEmpty || pending > 0 || !catalogWaiters.isEmpty }
 
     private var invalidating = false
     private lazy var owner = OrchestratorOwner(directory: directory, changed: { [weak self] stream in
@@ -121,6 +135,43 @@ final class OrchestratorRuntime: @unchecked Sendable {
                 self.pending -= 1
                 completion(self.closed ? .failure(OrchestrationError("The host stopped.")) : result)
             }
+        }
+    }
+
+    func cancelDirectCalls() {
+        for call in directCalls.values { call.cancel() }
+    }
+
+    func runDirect(_ call: OrchestratorDirect, spaces: [Space], home: PiHome,
+                   completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+        guard !closed, directCalls[call.agent] == nil else {
+            completion(.failure(OrchestrationError("Use one direct tool at a time."))); return
+        }
+        directCalls[call.agent] = call
+        perform({ try $0.reserveDirect(call, spaces: spaces, home: home) }) { [self] result in
+            switch result {
+            case .failure(let error):
+                directCalls[call.agent] = nil
+                completion(.failure(error))
+            case .success(let scope):
+                guard let server, !server.drainingForUpdate, agents.contains(call.agent),
+                      server.store.state.spaces == spaces else {
+                    call.cancel()
+                    finishDirect(call, .failure(CancellationError()), completion)
+                    return
+                }
+                call.start(in: scope) { result in
+                    self.queue.async { self.finishDirect(call, result, completion) }
+                }
+            }
+        }
+    }
+
+    private func finishDirect(_ call: OrchestratorDirect, _ result: Result<String, Error>,
+                              _ completion: @escaping @Sendable (Result<String, Error>) -> Void) {
+        perform({ try $0.completeDirect(call, result: result) }) { [self] outcome in
+            directCalls[call.agent] = nil
+            completion(outcome)
         }
     }
 
@@ -260,11 +311,13 @@ final class OrchestratorRuntime: @unchecked Sendable {
 
     private func finished(_ agent: AgentID, _ result: Result<String, Error>, isolationReview: OrchestratorIsolation.Review? = nil) {
         guard !closed, agents.remove(agent) != nil else { return }
+        directCalls[agent]?.cancel()
         perform({ $0.finish(agent, result: result, isolationReview: isolationReview) }, completion: { _ in })
     }
 
     func shutdown(reapDeadline: DispatchTime) {
         closed = true
+        cancelDirectCalls()
         catalogLoaded()   // wake pending sends so they can report the shutdown
         pressureTask?.cancel()
         for task in creating.values { task.cancel() }

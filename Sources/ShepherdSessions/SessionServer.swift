@@ -120,6 +120,7 @@ public final class SessionServer: @unchecked Sendable {
 
     final class ExtensionConnection {
         let fd: Int32
+        var directCall: OrchestratorDirect?
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
         var directoryReads: [Int: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -6377,6 +6378,7 @@ public final class SessionServer: @unchecked Sendable {
             ShepherdLog.connection("\(client.isLocal ? "local app" : "remote client") on fd \(client.fd) disconnected: \(reason) "
                 + "(\(client.queuedReplyBytes) B unwritten)")
         }
+        client.directCall?.cancel()
         hostUpdateRequests[.client(client.fd)] = nil
         let parked = parkedForUpdate.filter { $0.value.fd == client.fd }.keys
         if !parked.isEmpty {
@@ -6535,7 +6537,7 @@ public final class SessionServer: @unchecked Sendable {
         switch message {
         case .orchestrator(let id, let agent, let request):
             // The owner decides the caller's team and role from the live thread; the connection already speaks for `agent`.
-            orchestratorTool(request, agent: agent) { result in
+            orchestratorTool(request, agent: agent, client: client) { result in
                 self.queue.async {
                     guard self.clients[client.fd] === client else { return }
                     switch result {
@@ -8470,6 +8472,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue, after a successfully persisted commit (including an off-queue staged one).
     func stateDidCommit(before: ShepherdState) {
         let state = store.state
+        if before.spaces != state.spaces { orchestratorRuntime?.cancelDirectCalls() }
         refreshExecutionSpaceAuthority(before: before.spaces)
         refreshNativeRecoveryAuthority(before: before)
         for old in before.projects {
