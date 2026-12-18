@@ -123,7 +123,7 @@ struct KestrelThreadTests {
     }
 
     /// Its conversation is in that harness's format: pi must not open the thread and start a new one in its place.
-    @Test @MainActor func aThreadWhoseHarnessThisHostLacksSaysSoInsteadOfStartingOnPi() async throws {
+    @Test func aThreadWhoseHarnessThisHostLacksSaysSoInsteadOfStartingOnPi() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread()
