@@ -89,7 +89,10 @@ struct OrchestratorIsolationTests {
         _ = try f.owner.tool(command(f, "Mira"), agent: f.lead, spaces: [f.space])
         let second = try prepare(f)
         #expect(Set(f.workers.map(\.turn.folder)).count == 3)
-        #expect(try f.assign("Queued").phase == .queued)
+        // Explicitly shared: without that choice, a writer here would get its own worktree instead of waiting.
+        _ = try f.owner.tool(.assign(operationID: UUID(), engineer: "Queued", expertise: "Editing", initiative: nil, spaceID: f.space.id,
+                                     title: "Queued", prompt: "Edit", model: nil, isolated: false), agent: f.lead, spaces: [f.space])
+        #expect(try f.read().assignments.last?.phase == .queued)
         #expect(try f.read().assignments.map(\.phase) == [.running, .running, .running, .queued])
         #expect(try String(contentsOfFile: second.turn.folder + "/tracked", encoding: .utf8) == "base")
         let review = try #require(first.isolation).review()

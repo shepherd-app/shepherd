@@ -64,7 +64,13 @@ final class DirectSpace: Sendable {
         let root = PiHome.canonical(space.path)
         let user = PiHome.canonical(home.userHome)
         let system = ["/System", "/usr", "/etc", "/private/etc", "/bin", "/sbin", "/dev", "/Applications", "/Library", "/var/root", "/private/var/root", user + "/Library"]
-        let protected = [support.path, home.directory.path] + spaces.filter { $0.id != id }.map(\.path)
+        let placeholders = Self.placeholders(in: spaces)
+        // A literal "~" can mean the account home or the agents' HOME; protect both readings.
+        let protected = [support.path, home.directory.path] + spaces.filter { $0.id != id && !placeholders.contains($0.id) }
+            .flatMap { other -> [String] in
+                guard other.path == "~" || other.path.hasPrefix("~/") else { return [other.path] }
+                return [other.path, home.userHome + other.path.dropFirst()]
+            }
         guard root.split(separator: "/").count >= 3, !root.contains("/."),
               !PiHome.isInside(user, root), !system.contains(where: { PiHome.isInside(root, $0) }),
               !protected.contains(where: {
@@ -81,6 +87,22 @@ final class DirectSpace: Sendable {
         }
         directory = fd; path = root
         keys = ["space:\(id.rawValue)", "path:\(root)", "node:\(info.st_dev):\(info.st_ino)"]
+    }
+
+    /// The server's own reserved Designs, Projects and Automations Spaces: the one it selects for each
+    /// role, hidden, holding only that role, at the literal "~" it creates them with. They name no folder,
+    /// so they never overlap a project under home. A duplicate, a mixed role, a concrete or other
+    /// "~" path, or a hidden Space chosen by name stays protected.
+    static func placeholders(in spaces: [Space]) -> Set<SpaceID> {
+        let roles: [(Space) -> Bool] = [
+            { $0.holdsDesigns && !$0.holdsProjects && !$0.holdsThreads },
+            { $0.holdsProjects && !$0.holdsDesigns && !$0.holdsThreads },
+            \.holdsAutomations,
+        ]
+        let selected: [(Space) -> Bool] = [\.holdsDesigns, \.holdsProjects, \.holdsAutomations]
+        return Set(zip(selected, roles).compactMap { select, only in
+            spaces.first(where: select).flatMap { $0.hidden && $0.path == "~" && only($0) ? $0.id : nil }
+        })
     }
 
     deinit { close(directory) }

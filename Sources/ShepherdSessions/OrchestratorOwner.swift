@@ -239,7 +239,10 @@ final class OrchestratorOwner: @unchecked Sendable {
                     writersWithoutFolder.insert(job.id)
                     continue
                 }
-                for key in keys { reserved[key, default: []].insert(job.id) }
+                // Older hosts stored the URL-resolved spelling ("/var/…" for an existing folder, "/private/var/…" for an
+                // absent one). Also hold today's spelling, and the node of a folder created since, so a reservation
+                // made before an upgrade or before its folder existed still excludes every current alias.
+                for key in Self.restoredKeys(keys) + Self.restoredAncestry(keys) { reserved[key, default: []].insert(job.id) }
             }
         }
         database = opened
@@ -544,7 +547,9 @@ final class OrchestratorOwner: @unchecked Sendable {
             throw OrchestrationError("Direct work is unavailable for this turn, hold, stop or repeated operation.")
         }
         let scope = try DirectSpace(id: call.spaceID, spaces: spaces, support: directory.deletingLastPathComponent(), home: home)
-        guard writersWithoutFolder.isEmpty, scope.keys.allSatisfy({ reserved[$0] == nil }) else {
+        let keys = scope.keys + Self.ancestorKeys(scope.path)
+        guard writersWithoutFolder.isEmpty, scope.keys.allSatisfy({ reserved[$0] == nil }),
+              Self.nestedHolders(of: keys, in: reserved).isEmpty else {
             throw OrchestrationError("A writer already holds this Space. Wait for it to finish.")
         }
         if call.mutation != nil {
@@ -554,7 +559,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             team.receipts[call.operation] = .init(digest: try OrchestratorReceipt.fingerprint(command), reply: "Direct edit requested.")
             try persist(&team, entries: [], in: db)
         }
-        for key in scope.keys { reserved[key, default: []].insert(call.reservation) }
+        for key in keys { reserved[key, default: []].insert(call.reservation) }
         directCalls[call.agent] = call
         return scope
     }
@@ -672,6 +677,8 @@ final class OrchestratorOwner: @unchecked Sendable {
         var reply = "Recorded \(entry.id). Assignment: \(entry.assignmentID?.rawValue ?? "none"). Attempt: \(entry.attemptID?.rawValue ?? "none")."
         if let work = entry.assignmentID, case .instruction = entry.kind, let isolation = team.isolations?[work.rawValue] {
             reply += " Isolated writer. \(isolation.guidance)"
+        } else if let work = entry.assignmentID, case .instruction = entry.kind, team.automaticCheckouts?[work.rawValue] == .pending {
+            reply += " Automatic checkout: the shared Space if no other writer holds it when this starts; otherwise, in a Git Space with a committed HEAD, a separate retained worktree from that HEAD, without the Space's uncommitted changes. Otherwise it queues. The choice is recorded and kept for follow-ups; orchestrator_team shows any worktree. Assign with isolated: false when the work needs uncommitted changes in the Space."
         }
         if let work = entry.assignmentID, case .instruction = entry.kind,
            let pinned = team.assignments[try team.index(work)].model, !catalogModels.contains(pinned) {
@@ -746,6 +753,8 @@ final class OrchestratorOwner: @unchecked Sendable {
         var launchKeys: [String] = []
         var reservationKeys: [String] = []
         var selected: String?
+        /// An automatic writer whose shared checkout another writer holds: its managed worktree, when it may have one.
+        var isolation: OrchestratorIsolation?
     }
 
     private func decision(_ job: OrchestratorAssignment, turn: OrchestratorDelivery?, in team: OrchestratorTeam,
@@ -787,15 +796,47 @@ final class OrchestratorOwner: @unchecked Sendable {
         // but never takes or waits for the Space's writer reservation.
         result.launchKeys = Self.writerKeys(turn.folder)
         if !job.isReadOnly {
-            result.reservationKeys = job.isolated == true ? result.launchKeys : result.launchKeys + ["space:\(job.spaceID.rawValue)"]
-            let conflicts = result.reservationKeys.flatMap { occupied[$0] ?? [] }
-            if !writersWithoutFolder.isEmpty || conflicts.contains(where: unconfirmed.contains) {
-                result.blockers.append("Waiting for earlier writer to stop")
-            }
+            result.reservationKeys = (job.isolated == true ? result.launchKeys : result.launchKeys + ["space:\(job.spaceID.rawValue)"])
+                + Self.ancestorKeys(turn.folder)
+            // Ancestor keys never match each other (siblings share ancestors); they only meet a folder's node.
+            let conflicts = result.reservationKeys.filter { !$0.hasPrefix(Self.within) }.flatMap { occupied[$0] ?? [] }
+                + Self.nestedHolders(of: result.reservationKeys, in: occupied)
+            // Only an automatic writer held by nothing but live writers is placed now, and only it is told why it
+            // still queues; anything else holding it is listed already, and its checkout is chosen once that clears.
+            let automatic = team.automaticCheckouts?[job.id.rawValue] == .pending && result.blockers.isEmpty
+            let uncertain = !writersWithoutFolder.isEmpty || conflicts.contains(where: unconfirmed.contains)
+            if uncertain { result.blockers.append("Waiting for earlier writer to stop") }
             let writers = conflicts.filter { !unconfirmed.contains($0) }
-            if !writers.isEmpty { result.blockers.append(Self.queueReason(writers, in: team)) }
+            var fallback: String?
+            if automatic, uncertain {
+                fallback = "an earlier writer's exit is unconfirmed, so no worktree is chosen around it."
+            } else if automatic, !writers.isEmpty {
+                fallback = automaticFallback(job, writers: writers)
+                if fallback == nil {
+                    switch OrchestratorIsolation.placement(source: turn.folder, assignment: job.id, directory: directory) {
+                    case .success(let plan): result.isolation = plan
+                    case .failure(let unavailable): fallback = unavailable.reason
+                    }
+                }
+            }
+            if !writers.isEmpty, result.isolation == nil { result.blockers.append(Self.queueReason(writers, in: team)) }
+            if let fallback { result.blockers.append("Queued for the shared checkout: " + fallback) }
         }
         return result
+    }
+
+    static let unsupportedIsolation = "automatic isolation needs this Space to be a Git checkout's own root folder, outside team storage, with a committed HEAD. It runs in this Space when the writer ahead of it finishes."
+
+    /// Why an automatic writer held only by live writers still waits for the shared checkout, or nil when it may take a
+    /// worktree. Stops, holds, pauses, models and unknown exits never get this far. Work that depends on other work may
+    /// need that work's uncommitted edits, and the lead's own direct edit is brief.
+    private func automaticFallback(_ job: OrchestratorAssignment, writers: [AssignmentID]) -> String? {
+        if !(job.schedule?.dependencies ?? []).isEmpty {
+            return "it depends on other work, and a worktree would not include that work's uncommitted edits."
+        }
+        let direct = Set(directCalls.values.map(\.reservation))
+        if writers.contains(where: direct.contains) { return "the lead is editing this Space directly." }
+        return nil
     }
 
     private func scheduleItems(_ team: OrchestratorTeam) throws -> [OrchestratorScheduleItem] {
@@ -821,6 +862,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         guard models != nil else { waiting.insert(id); return }
         var launches: [Launch] = []
         var changed = false
+        var entries: [OrchestratorEntry] = []
         var occupied = reserved
         var leadBusy = team.turns.contains { $0.assignment == nil && $0.delivered }
         if !leadBusy, !team.updates.isEmpty, !team.turns.contains(where: { $0.assignment == nil }) {
@@ -868,15 +910,45 @@ final class OrchestratorOwner: @unchecked Sendable {
             var reassert = false
             if let work = turn.assignment {
                 let i = try team.index(work)
-                let job = team.assignments[i]
+                var job = team.assignments[i]
                 guard team.permits(job), turn.attempt == job.attemptID,
                       let engineer = team.engineers.first(where: { $0.id == job.engineerID }) else { continue }
-                let gate = decision(job, turn: turn, in: team, occupied: occupied)
+                var gate = decision(job, turn: turn, in: team, occupied: occupied)
+                if let isolation = gate.isolation {
+                    // Its shared checkout is taken: plan the managed worktree, unless something already holds that folder.
+                    let path = isolation.worktree.path
+                    gate.launchKeys = Self.writerKeys(path)
+                    gate.reservationKeys = gate.launchKeys + Self.ancestorKeys(path)
+                    let taken = gate.reservationKeys.filter { !$0.hasPrefix(Self.within) }.flatMap { occupied[$0] ?? [] }
+                        + Self.nestedHolders(of: gate.reservationKeys, in: occupied)
+                    if !taken.isEmpty {
+                        let detail = "Waiting for another writer to leave this assignment's worktree folder."
+                        if job.phase != .queued || job.detail != detail {
+                            team.assignments[i].phase = .queued; team.assignments[i].detail = detail; changed = true
+                        }
+                        continue
+                    }
+                }
                 if let detail = gate.blockers.first {
                     if job.phase != gate.phase || job.detail != detail {
                         team.assignments[i].phase = gate.phase; team.assignments[i].detail = detail; changed = true
                     }
                     continue
+                }
+                if team.automaticCheckouts?[work.rawValue] == .pending {
+                    // Settled with this launch, in the same commit, so a restart or follow-up keeps this checkout.
+                    if let isolation = gate.isolation {
+                        team.automaticCheckouts?[work.rawValue] = .isolated
+                        team.assignments[i].isolated = true
+                        if team.isolations == nil { team.isolations = [:] }
+                        team.isolations?[work.rawValue] = isolation
+                        turn.folder = isolation.worktree.path
+                        job = team.assignments[i]
+                        entries.append(.init(kind: .progress, text: Self.automaticIsolationNote(isolation),
+                                             assignmentID: work, attemptID: turn.attempt))
+                    } else {
+                        team.automaticCheckouts?[work.rawValue] = .shared
+                    }
                 }
                 launchKeys = gate.launchKeys
                 let keys = gate.reservationKeys
@@ -893,9 +965,13 @@ final class OrchestratorOwner: @unchecked Sendable {
                 turn.model = gate.selected
                 reassert = true
                 team.assignments[i].model = turn.model
-                team.assignments[i].phase = .running; team.assignments[i].detail = "Working"; team.assignments[i].updatedAt = Date()
+                team.assignments[i].phase = .running; team.assignments[i].updatedAt = Date()
+                team.assignments[i].detail = job.isolated == true ? "Working in an isolated worktree" : "Working"
+                let automatic = team.automaticCheckouts?[work.rawValue] == .isolated
+                    ? " The host chose this worktree because another writer holds the shared checkout. Uncommitted changes in the original Space, including that writer's, are not here; if the task needs them, report that instead of recreating them."
+                    : ""
                 let scope = job.isolated == true
-                    ? "Your assigned Space is this isolated Git worktree, starting from committed HEAD only. Edit here, never in the original Space. Git metadata is outside your write scope; do not stage, commit, integrate or remove this checkout. Report changed paths and conflicts. Use $TMPDIR for scratch files."
+                    ? "Your assigned Space is this isolated Git worktree, starting from committed HEAD only. Edit here, never in the original Space. Git metadata is outside your write scope; do not stage, commit, integrate or remove this checkout. Report changed paths and conflicts. Use $TMPDIR for scratch files." + automatic
                     : readOnly ? "This assignment is read-only: the system blocks every write to the Space and every other folder, from your tools and shell commands alike. Only $TMPDIR is writable; put any build output, scratch copies or logs there. Never try to work around a denied write; report it."
                     : "Write only in the assigned Space. Use $TMPDIR for scratch files, never hard-coded paths under /tmp."
                 prompt = "You are \(engineer.name). Expertise: \(engineer.expertise)\n\(scope)\nAssignment from your lead: \(prompt)\n\nBefore finishing this attempt, including verification-only work, call orchestrator_evidence with observed checks on the CURRENT work, expected vs actual results and outcome. If comparing against old or intentionally broken copies, report those separately via orchestrator_progress, even if the assignment asks for one combined report. Never omit current failures. A chat reply is not a recorded check."
@@ -935,7 +1011,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             launches.append(launch)
         }
         // The reservation is committed with the launch and before the process can start.
-        if changed { try persist(&team, entries: [], in: db) }
+        if changed { try persist(&team, entries: entries, in: db) }
         reserved = occupied
         if team.turns.contains(where: { !$0.delivered }) { waiting.insert(id) } else { waiting.remove(id) }
         for launch in launches {
@@ -956,13 +1032,15 @@ final class OrchestratorOwner: @unchecked Sendable {
               team.assignments[i].attemptID == turn.attempt, team.writerMarkers?[work.rawValue] == launch.marker,
               team.isolations?[work.rawValue]?.worktree.path == prepared.worktree.path,
               let keys = prepared.keys, keys == Self.writerKeys(turn.folder),
-              keys.allSatisfy({ reserved[$0]?.subtracting([work]).isEmpty != false }) else {
+              keys.allSatisfy({ reserved[$0]?.subtracting([work]).isEmpty != false }),
+              Self.nestedHolders(of: keys + Self.ancestorKeys(turn.folder), in: reserved).allSatisfy({ $0 == work }) else {
             throw OrchestrationError("Isolated assignment stopped or its checkout changed before launch.")
         }
-        team.writerFolders?[work.rawValue] = keys
+        let held = keys + Self.ancestorKeys(turn.folder)
+        team.writerFolders?[work.rawValue] = held
         team.isolations?[work.rawValue] = prepared
         try persist(&team, entries: [], in: db)
-        for key in keys { reserved[key, default: []].insert(work) }
+        for key in held { reserved[key, default: []].insert(work) }
         var pinned = launch
         pinned.keys = keys
         pinned.isolation = prepared
@@ -1150,14 +1228,123 @@ final class OrchestratorOwner: @unchecked Sendable {
         return "Waiting for \(holder) to finish writing in this folder. One writer at a time; read-only work is not held."
     }
 
+    static let within = "within:"
+
+    static func automaticIsolationNote(_ isolation: OrchestratorIsolation) -> String {
+        "Automatic checkout: another writer holds the shared checkout, so this writer runs in a separate Git worktree, "
+            + "branch \(isolation.worktree.branch) at \(isolation.worktree.path), from the Space's committed HEAD (recorded when Git creates it). "
+            + "Uncommitted changes in the Space, including other writers' edits in progress, are not included. "
+            + "Nothing is integrated, committed or removed automatically; every later attempt keeps this worktree."
+    }
+
+    /// The device and inode of every existing folder above `folder`, up to but not including "/". A folder's
+    /// identity, unlike its spelling, is the same through firmlinks ("/System/Volumes/Data/Users/…" is
+    /// "/Users/…"), case differences and symlinked parents, so nesting is found whichever way a Space is named.
+    ///
+    /// Each existing folder above also gives a `relative` key: its identity and the rest of the path from it. A folder
+    /// that does not exist yet (a planned checkout) is named only that way, so once it is made, the same folder or one
+    /// inside it is recognised through any spelling of the folders that already existed.
+    static func ancestorKeys(_ folder: String) -> [String] { identityKeys(PiHome.canonical(folder)) }
+
+    static let relative = "under:"
+
+    /// `within` and `relative` keys for the folders above `path`, taken as spelled: only real directories count (a
+    /// symlink is never followed), so a link put in place later can't extend a hold to an unrelated folder.
+    private static func identityKeys(_ path: String) -> [String] {
+        var keys: [String] = []
+        var rest: [String] = []
+        var current = path
+        while current != "/" && !current.isEmpty {
+            rest.insert((current as NSString).lastPathComponent, at: 0)
+            current = (current as NSString).deletingLastPathComponent
+            guard current != "/" && !current.isEmpty else { break }
+            var info = stat()
+            guard lstat(current, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { continue }
+            keys.append(within + "\(info.st_dev):\(info.st_ino)")
+            keys.append(relative + "\(info.st_dev):\(info.st_ino)/" + rest.joined(separator: "/"))
+        }
+        return keys
+    }
+
+    /// Holders of folders that contain, or sit inside, one of `keys`' folders. Spaces can nest (a repository and
+    /// one of its subfolders), and two writers there edit the same files even though no key matches exactly.
+    /// Identity first: my ancestor matching a holder's folder, or a holder's ancestor matching my folder. Paths
+    /// cover reservations made before a folder existed or stored by an older host without ancestors; they are
+    /// compared exactly, so unrelated folders that differ only in case on a case-sensitive volume stay separate.
+    static func nestedHolders(of keys: [String], in occupied: [String: Set<AssignmentID>]) -> [AssignmentID] {
+        var holders: [AssignmentID] = []
+        for key in keys {
+            if key.hasPrefix(within) {
+                holders += occupied["node:" + key.dropFirst(within.count)] ?? []
+            } else if key.hasPrefix("node:") {
+                holders += occupied[within + key.dropFirst(5)] ?? []
+            }
+        }
+        // The same folder, or one inside the other, below a folder both reach: "under:<node>/a" and "under:<node>/a/b".
+        let below = keys.filter { $0.hasPrefix(relative) }.map { String($0.dropFirst(relative.count)) }
+        for (key, ids) in occupied where key.hasPrefix(relative) && !below.isEmpty {
+            let other = String(key.dropFirst(relative.count))
+            if below.contains(where: { PiHome.isInside($0, other) || PiHome.isInside(other, $0) }) { holders += ids }
+        }
+        let mine = keys.filter { $0.hasPrefix("path:") }.map { String($0.dropFirst(5)) }
+        for (key, ids) in occupied where key.hasPrefix("path:") && !mine.isEmpty {
+            let other = String(key.dropFirst(5))
+            if mine.contains(where: { $0 != other && (PiHome.isInside($0, other) || PiHome.isInside(other, $0)) }) {
+                holders += ids
+            }
+        }
+        return holders
+    }
+
     /// Every name by which the same folder can be reached: the resolved path, and its device and inode
-    /// (which also covers case differences and firmlinks).
+    /// (which also covers case differences and firmlinks). The path is `realpath` of the deepest existing
+    /// ancestor plus the rest, as `DirectSpace` names it, so it stays the same when the folder is created
+    /// later (`URL.resolvingSymlinksInPath` gives "/private/var/…" for an absent folder and "/var/…" once it exists).
     static func writerKeys(_ folder: String) -> [String] {
-        let path = URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
+        let path = PiHome.canonical(folder)
         var keys = ["path:\(path)"]
         var info = stat()
         if stat(path, &info) == 0 { keys.append("node:\(info.st_dev):\(info.st_ino)") }
         return keys
+    }
+
+    /// Today's spelling of a path an older host stored. Its `URL.resolvingSymlinksInPath` dropped "/private" from
+    /// an existing folder under /var, /tmp or /etc; nothing else differs, so no other symlink is followed here.
+    static func currentSpelling(_ path: String) -> String {
+        ["/var", "/tmp", "/etc"].contains { path == $0 || path.hasPrefix($0 + "/") } ? "/private" + path : path
+    }
+
+    /// Persisted keys plus today's spelling of each stored path, for reservations restored after a restart. A folder
+    /// created since (reserved before it existed) also gets its node, but only while the stored path still reaches it
+    /// without a symlink, so a link put there later can't extend the hold to an unrelated folder.
+    static func restoredKeys(_ stored: [String]) -> [String] {
+        var keys = stored
+        for key in stored where key.hasPrefix("path:") {
+            let path = "path:" + currentSpelling(String(key.dropFirst(5)))
+            let current = writerKeys(String(path.dropFirst(5)))
+            for alias in current.first == path ? current : [path] where !keys.contains(alias) { keys.append(alias) }
+        }
+        return keys
+    }
+
+    /// The folders above each stored path, as they are now, for a restored reservation. Older hosts stored no
+    /// ancestry, and a folder planned before it existed may have gained some; without these a parent or child reached
+    /// through another spelling (the Data volume's) would not be held. Only real directories count (`identityKeys`).
+    static func restoredAncestry(_ stored: [String]) -> [String] {
+        var keys: [String] = []
+        for key in stored where key.hasPrefix("path:") {
+            for alias in identityKeys(currentSpelling(String(key.dropFirst(5)))) where !stored.contains(alias) && !keys.contains(alias) {
+                keys.append(alias)
+            }
+        }
+        return keys
+    }
+
+    /// Whether keys persisted by this or an older host name the folder whose keys are `current` now: the same
+    /// path and node, allowing only an older host's spelling of that path. A replaced, renamed or redirected
+    /// folder fails.
+    static func sameFolder(_ stored: [String]?, _ current: [String]) -> Bool {
+        stored?.map { $0.hasPrefix("path:") ? "path:" + currentSpelling(String($0.dropFirst(5))) : $0 } == current
     }
 
     private func wakeWaiting() {
