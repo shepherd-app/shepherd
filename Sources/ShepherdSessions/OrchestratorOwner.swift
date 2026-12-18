@@ -1015,7 +1015,13 @@ final class OrchestratorOwner: @unchecked Sendable {
                 }
                 let failedCheck = team.assignments[i].check == .failed
                 team.assignments[i].phase = uncertain ? .unknown : stopped ? .stopped : (failed || failedCheck) ? .failed : .reported
-                team.assignments[i].detail = stopped ? "Stopped" : failedCheck ? "Check failed" : failed ? "Failed" : "Ready for review"
+                let failureReason: String
+                if case .failure(let failure as OrchestratorTurnFailure) = result {
+                    failureReason = failure.scheduleReason
+                } else {
+                    failureReason = "Failed. Open the conversation for details."
+                }
+                team.assignments[i].detail = stopped ? "Stopped" : failedCheck ? "Check failed" : failed ? failureReason : "Ready for review"
                 team.assignments[i].updatedAt = Date()
                 if uncertain { team.assignments[i].detail = "Exit not confirmed" }
                 if !stopped && !uncertain {

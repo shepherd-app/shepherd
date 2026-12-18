@@ -20,8 +20,24 @@ enum OrchestratorTurnFailure: Error, Equatable, CustomStringConvertible {
     case exitUnconfirmed
     /// pi never acknowledged the prompt.
     case timeout
-    /// pi exited without finishing the turn. `detail` is the end of its stderr.
+    /// pi exited without finishing the turn. Only standalone fixtures may include stderr.
     case exited(code: Int32?, detail: String)
+
+    /// Summaries travel with every queue listing. Don't copy a provider's HTTP body into them.
+    var scheduleReason: String {
+        switch self {
+        case .provider(let message):
+            if message.contains("Authentication failed for ") || message.contains("invalid_grant") ||
+                message.contains("OAuth refresh failed") || message.contains("sign-in connection") {
+                return "Authentication failed. Check provider sign-in on the host, then retry this assignment."
+            }
+            return "Provider request failed. Open the conversation for details."
+        case .consentRequested: return "A decision is required. Open the conversation for details."
+        case .rejected: return "Prompt refused. Check the model and reasoning level, then retry."
+        case .exited: return "Process exited. Check the model, provider extension and sign-in on the host."
+        case .busy, .stopped, .exitUnconfirmed, .timeout: return description
+        }
+    }
 
     var description: String {
         switch self {

@@ -21,6 +21,21 @@ struct OrchestratorScheduleTests {
         try #require(f.read().schedule).filter { $0.position != nil }.map(\.id)
     }
 
+    @Test func failedSignInHasASafeActionableReasonAndCannotBeDispatchedAgain() throws {
+        let f = try Fixture()
+        let job = try f.assign("Rowan")
+        let agent = try #require(f.workers.first?.turn.agent)
+        f.owner.finish(agent, result: .failure(OrchestratorTurnFailure.provider("Authentication failed for fixture. private-detail")))
+        let page = try f.read()
+        let row = try #require(page.schedule?.first { $0.id == job.id })
+        #expect(row.position == nil)
+        let reason = try #require(row.blockers.first)
+        #expect(reason.contains("sign-in") && !reason.contains("private-detail"))
+        #expect(page.assignments.first?.detail == reason)
+        try control(f, .dispatch)
+        #expect(f.workers.count == 1)
+    }
+
     @Test func priorityAndOrderPersistThroughWakeupsAndNeverPreempt() throws {
         let f = try Fixture()
         let first = try f.assign("First"), a = try f.assign("A"), b = try f.assign("B"), c = try f.assign("C")
