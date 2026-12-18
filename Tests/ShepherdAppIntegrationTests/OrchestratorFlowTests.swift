@@ -300,7 +300,12 @@ struct OrchestratorFlowTests {
                                 "the evidence card is a control: \(rig.labels())")
         try rig.press(card)
         #expect(rig.client.inspecting == host.replay.id)
-        await rig.client.refresh()
+        let leadStore = rig.client.threadStore(for: host.leadID)
+        let engineerStore = rig.client.threadStore(for: host.leadID, assignmentID: host.replay.id)
+        try await eventuallyOnMain("two native thread views to load distinct histories without a manual refresh") {
+            leadStore.ready && engineerStore.ready && !leadStore.listRows.isEmpty && !engineerStore.listRows.isEmpty
+        }
+        #expect(leadStore !== engineerStore)
         #expect(host.requests.contains(.history(host.leadID, assignmentID: host.replay.id, before: nil)))
         try await rig.waitForControl("Back to work")
         do {

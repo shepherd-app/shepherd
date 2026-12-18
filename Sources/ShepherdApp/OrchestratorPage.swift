@@ -104,13 +104,14 @@ private struct OrchestratorNativeThread: View {
     var body: some View {
         let store = client.threadStore(for: lead, assignmentID: assignment)
         let conversation = OrchestratorsModel.Conversation(lead: lead, assignment: assignment)
+        let bookmark = model.bookmark(for: conversation)
         ThreadView(store: store, active: true, isFocused: assignment == nil,
                    request: client.threadRequest(for: lead, assignmentID: assignment),
                    listModels: assignment == nil ? models : nil,
                    retainedInput: assignment == nil ? model.input(for: lead) : nil,
-                   bookmark: model.bookmark(for: conversation))
+                   bookmark: bookmark)
             .environment(\.orchestratorThread, OrchestratorThreadStyle(model: model, conversation: conversation))
-            .environment(\.projectComposerSend, assignment == nil ? OrchestratorComposer.wiring(client: client, lead: lead) : nil)
+            .environment(\.projectComposerSend, assignment == nil ? OrchestratorComposer.wiring(client: client, lead: lead, bookmark: bookmark) : nil)
             .id(ObjectIdentifier(store))
     }
 
@@ -122,17 +123,20 @@ private struct OrchestratorNativeThread: View {
             return await ModelCatalog.derive(listing, hostTakesAllLevels: host.supports(.thinkingLevels))
         }
     }
-
 }
 
 @MainActor enum OrchestratorComposer {
     /// What the shared composer is given for one lead. Every closure names `lead`, never the client's current selection.
-    static func wiring(client: OrchestratorClient, lead: OrchestratorID) -> ProjectComposerSend {
+    static func wiring(client: OrchestratorClient, lead: OrchestratorID, bookmark: ThreadBookmark? = nil) -> ProjectComposerSend {
         // A host without the composer takes words only: no images, and no model or reasoning chip that would not reach it.
         var send = ProjectComposerSend(
             placeholder: "Message the Orchestrator", carriesImages: client.supportsComposer && client.acceptsImages,
             inboxOnly: true,
-            send: { text, images in await client.send(to: lead, text: text, images: images) },
+            send: { text, images in
+                guard await client.send(to: lead, text: text, images: images) else { return false }
+                bookmark?.sentCount &+= 1
+                return true
+            },
             refusal: { client.error },
             emptyState: {
                 AnyView(SHEmptyState(Text(OrchestratorLeadRow.blankName),

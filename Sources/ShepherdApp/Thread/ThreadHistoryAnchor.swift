@@ -4,12 +4,14 @@ import SwiftUI
 
 /// For a thread mounted only while open. Remember a measured row and its offset, not the document height
 /// or a retained view. Following readers always return to the current tail.
-@MainActor final class ThreadBookmark {
+@MainActor @Observable final class ThreadBookmark {
     struct Place: Equatable {
         let rowID: String
         let top: CGFloat
     }
-    var saved: Place?
+    @ObservationIgnored var saved: Place?
+    /// Sends accepted by the conversation owner, not the native pi session.
+    var sentCount = 0
 }
 
 /// Only the boundary row has a native marker. A prepend keeps its measured viewport offset,

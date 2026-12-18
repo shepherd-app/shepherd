@@ -119,6 +119,65 @@ struct OrchestratorComposerCheck {
         let first = await slow.value
         precondition(first, "The first message was accepted")
 
+        await checkConversations()
         print("PASS: Orchestrator composer wording, picks, images and stop")
+    }
+
+    @MainActor private static func checkConversations() async {
+        let lead = OrchestratorSummary(name: "Atlas")
+        let first = OrchestratorAssignment(engineerID: .init(), spaceID: .init(), title: "Replay", phase: .running)
+        let second = OrchestratorAssignment(engineerID: .init(), spaceID: .init(), title: "Verify", phase: .running)
+        let keys = [nil, first.id, second.id].map { OrchestratorComposerPolicy.agent(lead.id, assignment: $0) }
+        precondition(Set(keys).count == 3, "Lead and each engineer restore separate positions, even on one host")
+        let drafts = [OrchestratorID(), OrchestratorID(), OrchestratorID(), lead.id]
+        let rows = OrchestratorDraftRow.rows(drafts, listed: [lead]) { id in
+            if id == drafts[0] { return ("  Make a plan ", 0) }
+            if id == drafts[1] { return ("", 2) }
+            return (id == lead.id ? "already listed" : " ", 0)
+        }
+        precondition(rows == [.init(id: drafts[0], preview: "Make a plan"), .init(id: drafts[1], preview: "2 images")],
+                     "Unsent text and image-only conversations stay reachable after switching; blank or listed leads don't duplicate")
+
+        let cards = [first, second].map { OrchestratorEntry(kind: .progress, text: "Checking", assignmentID: $0.id) }
+        let message = OrchestratorEntry(kind: .lead, text: "**Report**\n\n```swift\nlet count = 1\n```")
+        let answer = OrchestratorEntry(kind: .engineer, text: "**Reading**", assignmentID: first.id, attemptID: first.attemptID)
+        let older = OrchestratorEntry(kind: .person, text: "Start")
+        let client = OrchestratorClient { request in
+            switch request {
+            case .list: return .init(leads: [lead])
+            case .read(lead.id):
+                return .init(leads: [lead], assignments: [first, second], entries: [cards[0], message, cards[1]], before: cards[0].id)
+            case .history(lead.id, nil, cards[0].id): return .init(entries: [older])
+            case .history(lead.id, first.id, nil):
+                var record = OrchestratorResult(entries: [.init(kind: .instruction, text: "Review")])
+                record.stream = .init(lead: lead.id, entry: answer, sequence: 1)
+                return record
+            default: preconditionFailure("Unexpected host action")
+            }
+        }
+        client.select(lead.id)
+        client.inspect(first.id)
+        await client.refresh()
+        for assignment in [nil, first.id] {
+            let store = client.threadStore(for: lead.id, assignmentID: assignment)
+            let request = client.threadRequest(for: lead.id, assignmentID: assignment)
+            let run = Task { await store.run(request: request) }
+            let deadline = ContinuousClock.now + .seconds(5)
+            while !store.ready && ContinuousClock.now < deadline { await Task.yield() }
+            precondition(store.ready, "Native thread never started")
+            guard let row = store.rows.last, let items = row.presentation?.items else { preconditionFailure("Missing native row") }
+            if assignment == nil {
+                let ids = OrchestratorPresentation.noteEntries(in: row)
+                precondition(items.compactMap { ids[$0.id] } == cards.map(\.id), "Matching progress text opens the correct assignment by entry ID")
+                guard items.count == 3, case .prose = items[1] else { preconditionFailure("Markdown remains in the native turn between cards") }
+                await store.loadOlder()
+                precondition(store.rows.first?.id == older.id.uuidString && store.olderCursor == nil, "Native pagination prepends the correct lead page")
+            } else {
+                precondition(row.live && row.turn.messages.last?.entryID == answer.id.uuidString, "The engineer's live reply is in its own native row")
+            }
+            run.cancel()
+            await run.value
+        }
+        print("PASS: Orchestrator drafts, conversation keys, native replies and assignment card identity")
     }
 }

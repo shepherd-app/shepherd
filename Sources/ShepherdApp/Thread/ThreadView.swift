@@ -244,7 +244,15 @@ struct ThreadView: View {
                             // Counts the column's content (the rows' wrappers and its environment) being built again.
                             let _ = SHRenderProbe.tick("thread.column")
                             if orchestrator == nil { notices }
-                            if rows.isEmpty && !(orchestrator != nil && running) {
+                            else if let style = orchestrator, store.olderCursor != nil {
+                                // A short page can't scroll out of the follow band. Keep the explicit history control
+                                // as well as native automatic paging, including a retry after a failed prepend.
+                                Button(style.inspecting ? "Earlier" : "Earlier messages") { loadHistoryPage() }
+                                    .buttonStyle(.sh(.secondary, size: .s))
+                                    .disabled(store.loadingOlder || !store.ready)
+                                    .frame(maxWidth: .infinity)
+                            }
+                            if rows.isEmpty && (orchestrator == nil || !running) {
                                 if orchestrator?.inspecting == true {
                                     if store.ready { quiet("Nothing recorded for this work yet.") }
                                 } else if let project = projectSend?.emptyState { project() }
@@ -411,7 +419,7 @@ struct ThreadView: View {
                     .onScrollPhaseChange { old, phase, context in
                         scrollPhaseChanged(from: old, to: phase, distance: Self.distanceFromBottom(context.geometry))
                     }
-                    .onChange(of: store.sentCount) { _, _ in
+                    .onChange(of: store.sentCount &+ (bookmark?.sentCount ?? 0)) { _, _ in
                         // A send that goes in now re-attaches to the tail: the echoed turn is the last
                         // thing in the thread, and the reply streams in under it. A follow-up that
                         // waits in Up next leaves the reader where they are, now and when it goes.
@@ -1090,6 +1098,10 @@ struct ThreadView: View {
 
     private func loadVisibleHistory() {
         guard historyPaging.takeRequest(session: store.sessionKey, cursor: store.olderCursor, enabled: historyEnabled) else { return }
+        loadHistoryPage()
+    }
+
+    private func loadHistoryPage() {
         #if DEBUG
         let measuredScroll = measuredHistory != nil ? tailGuard.scrollView() : nil
         #else
