@@ -162,7 +162,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let terminalStart = Capability("terminal.start.v1")
     public static let thinkingLevels = Capability("thinking.levels.v1")
     public static let threadGroupsExperiment = Capability("experiments.threadGroups.v1")
-    public static let kestrelExperiment = Capability("experiments.kestrel.v1")
+    public static let agentEngine = Capability("experiments.agentEngine.v1")
     /// Offered while Thread groups is on: clients list the groups and offer Add to Group (`RemoteAgentAction.setGroup`).
     public static let threadGroups = Capability("threadGroups.v1")
     public static let upload = Capability("session.upload.v1")

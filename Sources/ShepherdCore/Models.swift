@@ -152,12 +152,16 @@ public enum SessionRuntime: String, Codable, Hashable, Sendable {
     case rpc
 }
 
-/// The agent harness a thread runs on. A thread keeps the one it started on: each saves the conversation in its own format.
-public enum AgentEngine: String, Codable, Hashable, Sendable, CaseIterable {
+/// The agent harness a thread runs on, by its id. A thread keeps the one it started on: each saves the conversation in
+/// its own format. Open, so a thread on a harness this build does not have keeps its id (and says so when started).
+public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
+    public var rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
     /// The pi engine Shepherd ships.
-    case pi
+    public static let pi = AgentEngine(rawValue: "pi")
     /// Kestrel, linked into Shepherd (Settings ▸ Experiments ▸ Kestrel engine).
-    case kestrel
+    public static let kestrel = AgentEngine(rawValue: "kestrel")
 }
 
 public struct Agent: Codable, Hashable, Sendable, Identifiable {
@@ -276,8 +280,10 @@ public struct Agent: Codable, Hashable, Sendable, Identifiable {
     /// Macs share a group by its id, so every device that lists them draws one group. Persisted, written only when set.
     public var group: ThreadGroup? = nil
     /// The harness this thread runs on, set when it is created and never changed: nil is pi. Persisted, written only when set.
-    /// An engine this build does not know (a newer build's) reads as pi.
     public var engine: AgentEngine? = nil
+
+    /// Whether pi runs this thread: Shepherd's extensions report its status and name it. Any other harness has neither.
+    public var runsOnPi: Bool { engine == nil || engine == .pi }
 
     /// What the host says of the latest completion: true once it was opened on some device, false
     /// while it wasn't, nil when the host doesn't track it (an older host: each device decides).

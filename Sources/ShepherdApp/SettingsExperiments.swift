@@ -155,6 +155,9 @@ struct ExperimentsSettings: View {
                 suggestionsGroup
             }
             SettingsGroup(title: "", footnote: "Experiments can change or go away.") {
+                SettingsRow(title: "Kestrel engine", subtitle: "New threads run on Kestrel, a Swift agent built into Shepherd, instead of Pi. Threads you already have stay on the engine they started on.") {
+                    SettingsSwitch(label: "Kestrel engine", isOn: $bindable.kestrelEnabled)
+                }
                 SettingsRow(title: "Design tool", subtitle: "Boards and design systems") {
                     SettingsSwitch(label: "Design tool", isOn: $bindable.designToolEnabled)
                 }

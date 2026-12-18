@@ -634,6 +634,9 @@ final class RPCThreadState {
     var captureSettledTurn: ((@escaping () -> Void) -> Void)?
     var onUserMessageConsumed: ((UUID?, String) -> Void)?
     var onActualTurnSettled: (() -> Void)?
+    /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
+    /// an engine with no extensions (Kestrel) has only this.
+    var onRunState: ((Bool) -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
     private var turnSequence = 0
@@ -899,6 +902,7 @@ final class RPCThreadState {
             watchForStall()
             // A buffered start can arrive after Stop. Only newly authorized input clears it.
             settleAwaitingSteers = false
+            onRunState?(true)
             if !items.isEmpty {
                 yieldGoalToQueue()
                 onUserInputWhileRunning?()
@@ -968,6 +972,7 @@ final class RPCThreadState {
             settled()
             requestFold()
             refreshSkillsIfIdle()
+            onRunState?(false)
         case .messageStart(let message) where message.role == "user":
             onTurnEvent?(.message(timestamp: message.timestamp, text: DesignViewRecord.strippingFence(from: message.content.compactMap { block -> String? in
                 if case .text(let text) = block { return text }

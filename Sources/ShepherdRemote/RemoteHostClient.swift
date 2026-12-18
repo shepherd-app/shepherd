@@ -1345,7 +1345,7 @@ public final class RemoteHostClient: @unchecked Sendable {
             case .designToolEnabled: "toggle the Design tool experiment"
             case .computerUseEnabled: "toggle the Computer use experiment"
             case .threadGroupsEnabled: "toggle the Thread groups experiment"
-            case .kestrelEnabled: "toggle the Kestrel engine experiment"
+            case .newThreadEngine: "change the engine new threads start on"
             case .threadsStartThreads, .subThreadPlace: "change what threads a thread starts"
             case .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand, .closeOnMerge: "change this setting"
             default: "change this default"

@@ -117,7 +117,7 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
-        if agent.engine == .kestrel { return try await spawnKestrelAgent(spawn) }
+        if let engine = agent.engine, !agent.runsOnPi { return try await spawnHarnessAgent(spawn, engine: engine) }
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
             await fleetCredentialFence()
@@ -174,44 +174,45 @@ extension SessionServer {
             resuming: resuming)
     }
 
-    /// Spawns a Kestrel thread's engine (`KestrelLaunch`): no pi home, extensions or MCP. Its model is the thread's, else
-    /// the space's or the host's default, since Kestrel's session does not keep one; a model Kestrel can't run keeps the
-    /// thread's place with the reason.
+    /// Spawns the harness of a thread that is not pi's (`AgentHarness`): no pi home, extensions or MCP. Its model is the
+    /// thread's, else the space's or the host's default, since only pi's session keeps one. A harness this host does not
+    /// have, or one that can't run the thread as it is, keeps the thread's place with the reason.
     @MainActor
-    private func spawnKestrelAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
-        let agent = spawn.agent, cwd = spawn.cwd, engine = kestrel
+    private func spawnHarnessAgent(_ spawn: AgentSpawn, engine: AgentEngine) async throws -> SessionInfo? {
+        let agent = spawn.agent, cwd = spawn.cwd
         var command = spawn.problem.map(AgentLaunch.refusedCommand)
         if command == nil {
-            let inherited = await projects.launchDefaults(for: cwd)
-            // The catalog asks pi: only a thread with no model of its own, in a space with none, waits for it.
-            var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
-            if model == nil {
-                let catalog = modelCatalog
-                model = await Task.detached { catalog().defaultModel }.value
-            }
-            let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
             do {
-                command = try KestrelLaunch.command(for: agent, cwd: cwd, engine: engine, model: model, thinking: thinking,
-                                                    userHome: pi.userHome, socketPath: socketPath)
+                guard let harness = harnesses[engine] else {
+                    throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
+                }
+                let inherited = await projects.launchDefaults(for: cwd)
+                // The catalog asks pi: only a thread with no model of its own, in a space with none, waits for it.
+                var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
+                if model == nil {
+                    let catalog = modelCatalog
+                    model = await Task.detached { catalog().defaultModel }.value
+                }
+                let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                command = try harness.command(for: agent, cwd: cwd, launch: AgentHarnessLaunch(
+                    model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath))
             } catch {
-                // Said in the thread as the engine's own last words (`NativeStartProblem.Kind.exited`).
-                command = SessionCommand(argv: KestrelLaunch.refused(String(describing: error)).argv, env: [:])
+                command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])
             }
         }
         StartTimeline.mark("spawn.command-built", agent.id.rawValue)
-        guard spawn.stillWanted() else { return nil }
+        guard spawn.stillWanted(), let started = command else { return nil }
         let releaseCheckout = try spawn.reserveCheckout?(cwd)
         defer { releaseCheckout?() }
-        guard let started = command else { return nil }
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
     }
 
-    /// A Kestrel thread's model and thinking level live in its agent record, since its session keeps neither: an
-    /// accepted change is saved for its next start.
-    func rememberKestrelSetting(_ request: NativeThreadRequest, result: NativeThreadResult, agentID: AgentID) async {
-        guard case .accepted = result, state.agents.first(where: { $0.id == agentID })?.engine == .kestrel else { return }
+    /// A thread on a harness other than pi keeps its model and thinking level in its agent record, since only pi's
+    /// session keeps them: an accepted change is saved for its next start.
+    func rememberHarnessSetting(_ request: NativeThreadRequest, result: NativeThreadResult, agentID: AgentID) async {
+        guard case .accepted = result, state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }
         switch request {
         case .setModel(_, _, _, let model):
             try? await mutateStateOffQueue { state in

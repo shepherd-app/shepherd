@@ -133,11 +133,6 @@ public enum KestrelLaunch {
         return PiLaunch.Line(script: script)
     }
 
-    /// A line that starts nothing and says why, so the thread keeps its place with the reason.
-    public static func refused(_ reason: String) -> PiLaunch.Line {
-        PiLaunch.Line(script: "print -r -u2 -- \(PiLaunch.quoted(reason)); exit \(PiLaunch.refusedExitCode)")
-    }
-
     /// The command an agent's Kestrel starts with, after writing the instructions it starts with. Whether its session is
     /// new is the caller's to read before (`KestrelEngine.sessionFile`).
     public static func command(for agent: Agent, cwd: String, engine: KestrelEngine, model: String?, thinking: ThinkingLevel?,

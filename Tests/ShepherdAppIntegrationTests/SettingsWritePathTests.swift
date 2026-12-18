@@ -432,7 +432,7 @@ struct SettingsWritePathTests {
                  .commitRemainingWork, .generatePRDescriptions, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod, .closeOnMerge,
                  .bundledExtension, .updatePiDaily, .updateExtensionsDaily, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap,
                  .fleetUncommitted, .fleetSnapshotExcludes, .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf,
-                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .threadGroupsEnabled, .loopsEnabled, .subagentDefaults,
+                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .threadGroupsEnabled, .newThreadEngine, .loopsEnabled, .subagentDefaults,
                  .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand: break
             }
         }
@@ -477,6 +477,7 @@ struct SettingsWritePathTests {
             ("subThreadPlace", .subThreadPlace(.worktree)),
             ("computerUseEnabled", .computerUseEnabled(true)),
             ("threadGroupsEnabled", .threadGroupsEnabled(true)),
+            ("newThreadEngine", .newThreadEngine(.kestrel)),
             ("subagentDefaults", .subagentDefaults(.init(concurrency: 8, model: "acme/child", thinking: .high, context: .fork))),
             ("subagentDefaults.aboveRange", .subagentDefaults(.init(concurrency: 99))),
             ("worktreeDeleteAction", .worktreeDeleteAction(.keepWorktree)),

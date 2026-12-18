@@ -913,10 +913,11 @@ public final class SessionServer: @unchecked Sendable {
     var projectsEnabled = false
     /// Settings ▸ Experiments ▸ Thread groups: `agent_group` is refused while it is off (`setThreadGroupsEnabled`).
     var threadGroupsEnabled = false
-    /// Settings ▸ Experiments ▸ Kestrel engine: a new thread runs on Kestrel instead of pi (`setKestrelEnabled`).
-    var kestrelEnabled = false
-    /// What starts Kestrel and where its threads keep their files. Tests name a built engine and a scratch folder.
-    public var kestrel = KestrelEngine.app
+    /// The harness a new thread starts on (`setNewThreadEngine`): pi unless Settings ▸ Experiments ▸ Kestrel engine is on.
+    var newThreadEngine = AgentEngine.pi
+    /// The harnesses besides pi that can run a thread, by id (`AgentHarness`). Set before the server starts; tests name
+    /// a built engine and a scratch folder.
+    public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()]
     var projectsGeneration: UInt64 = 0
     var projectReadAuthority: [ProjectID: UUID] = [:]
     // Current visible executor routes only. Removal/replacement rotates that Space's grant, not its peers'.
@@ -2407,10 +2408,10 @@ public final class SessionServer: @unchecked Sendable {
     /// Settings ▸ Experiments ▸ Goals applies to live controllers without restarting pi.
     /// Settings ▸ Experiments ▸ Thread groups, from the app: `threadGroups.v1` is offered while it is on, and connected clients are told as it
     /// switches; off, `agent_group` is refused. The threads keep their groups either way.
-    /// Settings ▸ Experiments ▸ Kestrel engine, from the app: threads started from now on run on Kestrel. A thread keeps
-    /// the engine it started on, so switching changes none that exist.
-    public func setKestrelEnabled(_ enabled: Bool) {
-        queue.async { self.kestrelEnabled = enabled }
+    /// The harness threads started from now on run on, from the app's settings. A thread keeps the engine it started on,
+    /// so switching changes none that exist.
+    public func setNewThreadEngine(_ engine: AgentEngine) {
+        queue.async { self.newThreadEngine = engine }
     }
 
     public func setThreadGroupsEnabled(_ enabled: Bool) {
@@ -3051,7 +3052,7 @@ public final class SessionServer: @unchecked Sendable {
     public func nativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
         guard let sent = request.designReferences, !sent.isEmpty else {
             let result = try await dispatchNativeThread(agentID: agentID, request: request)
-            await rememberKestrelSetting(request, result: result, agentID: agentID)
+            await rememberHarnessSetting(request, result: result, agentID: agentID)
             return result
         }
         // Design references: resolved at the version each pins and kept with the message, fenced
@@ -11331,8 +11332,20 @@ public final class SessionServer: @unchecked Sendable {
                 server.pushIfSettled(agentID: agentID, thread: thread)
                 if server.continueOnSwitchedAccount.remove(agentID) != nil { server.continueSwitchedTurn(agentID, thread: thread) }
             }
+            // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs, and
+            // one started empty wears its first message until it is renamed (`AgentHarness`).
+            thread.onRunState = { [weak serverWeak] running in
+                guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
+                      server.store.state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }
+                server.applyAgentStatus(agentID: agentID, status: running ? .working : .done)
+            }
             thread.onTurnEvent = { [weak serverWeak] event in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                if case .message(_, let text) = event,
+                   let agent = server.store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi,
+                   !agent.nameIsFinal, agent.name == NewAgentConfig.provisionalName(for: nil) {
+                    server.applyAgentName(agentID: agentID, name: NewAgentConfig.provisionalName(for: text), sessionID: nil, provisional: true)
+                }
                 switch event {
                 case .started:
                     server.rpcThread(forAgent: agentID)?.pushAwaitingStart = false

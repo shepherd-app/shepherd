@@ -91,7 +91,8 @@ extension SessionServer {
         creatingAgents.insert(id)
         defer { creatingAgents.remove(id) }
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
-        if KestrelLaunch.runs(config), (try? await enqueue({ self.kestrelEnabled })) == true { agent.engine = .kestrel }
+        // The harness new threads start on, where it can run this one; else pi.
+        if let engine = try? await enqueue({ self.newThreadEngine }), harnesses[engine]?.runs(config) == true { agent.engine = engine }
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
         if let prepare {

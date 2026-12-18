@@ -77,7 +77,8 @@ public struct StoredHostPreferences: Codable, Equatable, Sendable {
         public var designTool = false
         public var computerUse = false
         public var threadGroups = false
-        public var kestrel = false
+        /// The harness new threads start on, by id (`AgentEngine`).
+        public var engine = AgentEngine.pi.rawValue
 
         public init() {}
     }

@@ -23,6 +23,8 @@ struct KestrelThreadTests {
 
         _ = try await thread.send("hello", from: ready)
         var settled = try await thread.settled("the reply") { $0.messages.last?.blocks.last?.text == "ok" }
+        // With no status extension, the sidebar's Done comes from the engine's own settle.
+        try await eventually("the thread to read as done") { kestrel.host.server.state.agents.first { $0.id == thread.agent.id }?.status == .done }
         #expect(settled.messages.map(\.role) == ["user", "assistant"])
         #expect(settled.stats?.contextTokens == 100, "the context the provider reported")
 
@@ -129,8 +131,8 @@ struct KestrelHost {
         engine.environment = ["HARNESS_BASE_URL": "http://127.0.0.1:\(port)/v1", "HARNESS_API_KEY": "fixture-key",
                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         let host = try ScratchServer(dir: directory)
-        host.server.kestrel = engine
-        host.server.setKestrelEnabled(enabled)
+        host.server.harnesses[.kestrel] = KestrelHarness(engine)
+        host.server.setNewThreadEngine(enabled ? .kestrel : .pi)
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))
         return KestrelHost(host: host, engine: engine, project: project, provider: provider, providerInput: input)
     }
@@ -161,8 +163,8 @@ struct KestrelHost {
     func restart() async throws -> KestrelHost {
         host.stop(keepFiles: true)
         let next = try ScratchServer(dir: host.dir)
-        next.server.kestrel = engine
-        next.server.setKestrelEnabled(true)
+        next.server.harnesses[.kestrel] = KestrelHarness(engine)
+        next.server.setNewThreadEngine(.kestrel)
         return KestrelHost(host: next, engine: engine, project: project, provider: provider, providerInput: providerInput)
     }
 
