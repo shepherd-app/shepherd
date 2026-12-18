@@ -89,5 +89,16 @@ struct OrchestratorAuthTests {
         let persisted = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: auth)) as? [String: [String: Any]])
         #expect(persisted["private-test"]?["refresh"] as? String == "fixture-new")
         #expect(try await turn(lead: false) == "authorized")
+
+        try Data("export default () => { throw Error('private-fixture-detail') }".utf8).write(to: provider)
+        do {
+            _ = try await turn(lead: false)
+            Issue.record("An unavailable provider was used")
+        } catch let failure as OrchestratorTurnFailure {
+            #expect(failure.description.contains("private-test/quill"))
+            #expect(failure.description.contains("signed in"))
+            #expect(!failure.description.contains("private-fixture-detail"))
+            #expect(!failure.description.contains(home.path))
+        }
     }
 }

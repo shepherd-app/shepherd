@@ -253,6 +253,7 @@ final class OrchestratorRunner: @unchecked Sendable {
             throw error
         }
         let run = Run(agent: agent, session: rpc, marker: processMarker, completion: completion)
+        run.expectedModel = model
         run.usesTierFile = raised
         run.receipt = exitReceipt
         run.temporary = scope?.temporary
@@ -263,7 +264,9 @@ final class OrchestratorRunner: @unchecked Sendable {
             self.handle(event, run)
         }
         rpc.onStderr = { [weak run] line in
-            guard let run else { return }
+            // A provider can include credentials, local paths or a large bundle
+            // source line in stderr. Never forward it into the team log.
+            guard !bundled, let run else { return }
             run.stderrTail.append(String(line.prefix(500)))
             if run.stderrTail.count > 6 { run.stderrTail.removeFirst() }
         }
@@ -281,7 +284,6 @@ final class OrchestratorRunner: @unchecked Sendable {
                 return
             }
             if let thinking { settings.append((.setThinkingLevel(level: thinking), "set reasoning to \(thinking)")) }
-            run.expectedModel = model
             run.expectedThinking = thinking
             settings.append((.getState, "verify the selected model and reasoning level"))
         }
@@ -500,7 +502,14 @@ final class OrchestratorRunner: @unchecked Sendable {
     private func exited(_ run: Run, code: Int32?) {
         guard current(run) else { return }
         if run.result == nil {
-            run.result = .failure(OrchestratorTurnFailure.exited(code: code, detail: run.stderrTail.joined(separator: "\n")))
+            let detail: String
+            if setup.files.engine.packageDirectory != nil {
+                let model = run.expectedModel ?? "the selected model"
+                detail = "Check that \(model) is available, its provider extension loads, and you're signed in on the host. Then retry."
+            } else {
+                detail = run.stderrTail.joined(separator: "\n")
+            }
+            run.result = .failure(OrchestratorTurnFailure.exited(code: code, detail: detail))
         }
         deliver(run)
     }
