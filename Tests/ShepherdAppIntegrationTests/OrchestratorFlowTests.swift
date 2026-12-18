@@ -366,7 +366,7 @@ struct OrchestratorFlowTests {
 
         // Folding a group hides its rows and keeps the others; unfolding brings them back.
         try rig.press("Waiting, 1 assignments, open")
-        #expect(rig.model.folded == [.waiting])
+        #expect(rig.model.folded == [.status(.waiting)])
         try await eventuallyOnMain("the folded row to leave") { rig.control(reviewRow) == nil && rig.control(replayRow) != nil }
         try rig.press("Waiting, 1 assignments, folded")
         #expect(rig.model.folded.isEmpty)

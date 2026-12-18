@@ -21,7 +21,7 @@ enum OrchestratorFixtures {
         let transcript = OrchestratorResult(leads: [lead], engineers: [rowan, kai], initiatives: [group],
             assignments: [replay, test], entries: [
                 .init(kind: .person, text: "I got the same notification twice when I went back online. Can you fix it?"),
-                .init(kind: .lead, text: "Rowan found the cause. Reconnecting replays the last delivery, and the phone treats it as a new one."),
+                .init(kind: .lead, text: "## Duplicate delivery\nReconnecting replays the last **delivery ID**, and the phone treats it as a new one.\n\n```swift\nguard seen.insert(id).inserted else { return }\n```"),
                 .init(kind: .person, text: "Will the fix delay new notifications?"),
                 .init(kind: .lead, text: "No. We check the delivery ID instead of waiting. Rowan’s replay test now shows one alert. Kai is checking the same case on iPhone.")
             ])
@@ -94,6 +94,7 @@ enum OrchestratorFixtures {
                              history: @escaping (OrchestratorAssignment) -> [OrchestratorEntry]) -> FixtureHostData {
         var host = FixtureHostData(id: FixtureData.studio, name: "Studio", state: ShepherdState())
         host.capabilities = host.defaultCapabilities + [RemoteProtocol.orchestratorsCapability]
+        if result.schedule != nil { host.capabilities?.append(RemoteProtocol.orchestratorSchedulerCapability) }
         host.reply = { request in
             guard case .orchestrators(let id, let op) = request else { return nil }
             switch op {
@@ -291,8 +292,11 @@ enum OrchestratorFixtures {
         }
         let statusRequest = OrchestratorEntry(kind: .person, text: "Where is the release?")
         let busyClosing = OrchestratorEntry(kind: .lead, text: "Thirty assignments are moving. Task 04 is waiting for its model.")
-        let busy = OrchestratorResult(leads: [busyLead], engineers: people, initiatives: groups, assignments: assignments,
+        var busy = OrchestratorResult(leads: [busyLead], engineers: people, initiatives: groups, assignments: assignments,
             entries: [statusRequest, busyClosing])
+        busy.schedule = assignments.filter { $0.phase == .waiting || $0.phase == .queued }.enumerated().map { index, work in
+            .init(work, position: index + 1, blockers: [work.detail])
+        }
         let busyHost = host(lead: busyLead, result: busy) { assignment in
             [OrchestratorEntry(kind: assignment.phase == .failed ? .failure : .progress, text: assignment.detail,
                                assignmentID: assignment.id, attemptID: assignment.attemptID)]
