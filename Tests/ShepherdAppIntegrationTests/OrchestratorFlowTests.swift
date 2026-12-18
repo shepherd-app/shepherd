@@ -177,6 +177,9 @@ struct OrchestratorFlowTests {
         try rig.press("Send")
         try await eventuallyOnMain("the image-only message at the lead") { host.sent.count == 1 }
         #expect(host.sent[0].lead == lead && host.sent[0].text.isEmpty && host.sent[0].images == 1 && host.sent[0].model == nil)
+        try await eventuallyOnMain("the image-only message reaches the native thread") {
+            rig.client.composerStore(for: lead).snapshot?.messages.last(where: { $0.role == "user" })?.blocks.first?.text == "1 image"
+        }
         try await eventuallyOnMain("the image to leave the composer and show as sent") {
             rig.window.layout()
             return input.attachments.isEmpty && rig.shows("1 image")
@@ -356,6 +359,7 @@ struct OrchestratorFlowTests {
     @MainActor
     private static func workPane() async throws {
         let host = OrchestratorFixtureHost.atlas()
+        host.scheduler = true
         let rig = try await Rig(host: host, selecting: host.leadID)
         defer { rig.stop() }
         let replayRow = "Ignore replayed notifications, Rowan, reported"
@@ -363,6 +367,29 @@ struct OrchestratorFlowTests {
         let reviewRow = "Review with Opus, Mira, waiting"
         try await rig.waitForControl(reviewRow)
         #expect(rig.control(replayRow) != nil && rig.control(testRow) != nil)
+
+        try await rig.waitForControl("Dispatch eligible")
+        try rig.press("Dispatch eligible")
+        try await eventuallyOnMain("dispatch of the current lead's queue without changing the pin") {
+            host.requests.contains {
+                if case .schedule(host.leadID, _, 4, .dispatch) = $0 { return true }
+                return false
+            } && !rig.client.loading
+        }
+        #expect(rig.control(reviewRow) != nil)
+        if let path = ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_DIR"] {
+            for dark in [false, true] {
+                let shot = OffscreenWindow(size: CGSize(width: 1440, height: 900), dark: dark,
+                                           OrchestratorPage(model: rig.model, chrome: PageHeaderChrome()))
+                defer { shot.close() }
+                shot.layout()
+                let view = shot.host
+                let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("schedule-\(dark ? "dark" : "light").png"))
+            }
+        }
 
         // Folding a group hides its rows and keeps the others; unfolding brings them back.
         try rig.press("Waiting, 1 assignments, open")
@@ -603,6 +630,7 @@ private final class OrchestratorFixtureHost {
     private(set) var sent: [Sent] = []
     /// Every request fails, as an unreachable host does.
     var down = false
+    var scheduler = false
     /// An ordinary message waits here before the host takes it.
     var hold: Gate?
 
@@ -666,8 +694,7 @@ private final class OrchestratorFixtureHost {
     }
 
     private static func isStop(_ text: String) -> Bool {
-        let lowered = text.lowercased()
-        return lowered == "stop" || lowered.hasPrefix("stop ")
+        OrchestratorControl(text, initiatives: [])?.isStop == true
     }
 
     private func take(lead: OrchestratorID, operation: UUID, text: String, images: Int, model: String?, thinking: String?, tier: ServiceTier?) async -> OrchestratorResult {
@@ -713,8 +740,12 @@ private final class OrchestratorFixtureHost {
         case .read(let id):
             guard let summary = leadSummaries.first(where: { $0.id == id }) else { return OrchestratorResult() }
             let ours = id == leadID
-            return OrchestratorResult(leads: [summary], engineers: ours ? engineers : [], initiatives: ours ? initiatives : [],
-                                      assignments: ours ? assignments : [], entries: transcripts[id] ?? [])
+            var result = OrchestratorResult(leads: [summary], engineers: ours ? engineers : [], initiatives: ours ? initiatives : [],
+                                            assignments: ours ? assignments : [], entries: transcripts[id] ?? [])
+            if ours, scheduler {
+                result.schedule = [.init(review, position: 1, blockers: [review.detail])]
+            }
+            return result
         case .history(_, let assignment, _):
             return OrchestratorResult(entries: assignment.flatMap { records[$0] } ?? [])
         case .message(let lead, let operation, _, let text):

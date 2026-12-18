@@ -62,6 +62,7 @@ struct UserTurn: View, Equatable {
     /// Follows the last time and always shows: "from parent" in a child's transcript.
     var note: String?
     @State private var hover: MessageHover
+    @Environment(\.orchestratorThread) private var orchestrator
 
     /// A thread's user turn: each bubble with its own time.
     init(turn: NativeTurn, hover: MessageHover? = nil) {
@@ -126,6 +127,10 @@ struct UserTurn: View, Equatable {
                                 SentImages(refs: bubble.imageRefs, names: bubble.imageRefs.indices.map { "Image \($0 + 1)" }, origin: "Sent by you")
                             }
                         }
+                        // On macOS, combining selectable text with a hidden timestamp
+                        // can leave a plain bubble with no spoken text.
+                        .accessibilityLabel(Text(verbatim: bubble.text), isEnabled: orchestrator != nil)
+                        .accessibilityValue(Text(verbatim: bubble.caption ?? ""), isEnabled: orchestrator != nil)
                         }
                     }
                     .opacity(bubble.pending ? 0.7 : 1)
