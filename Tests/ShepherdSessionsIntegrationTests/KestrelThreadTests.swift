@@ -60,6 +60,42 @@ struct KestrelThreadTests {
         #expect(next.messages.filter { $0.role == "user" }.count == 2)
     }
 
+    @Test func aMessageSentWhileItWorksWaitsItsTurnAndAnOpeningPromptStartsTheThread() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        var config = kestrel.config()
+        config.initialPrompt = "slow please"
+        let thread = try await kestrel.thread(kestrel.host.server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard))
+        let running = try await thread.snapshot("the opening prompt's reply streaming") { s in
+            s.running && s.provisional.contains { $0.role == "assistant" && $0.blocks.first?.text.contains("word1") == true }
+        }
+        _ = try await thread.send("hello", from: running)
+        let done = try await thread.settled("both replies") { s in
+            s.messages.count == 4 && s.messages.last?.blocks.last?.text == "ok"
+        }
+        #expect(done.messages.map(\.role) == ["user", "assistant", "user", "assistant"])
+        #expect(done.messages[1].blocks.first?.text.contains("word59") == true, "the first run finished before the queued message went")
+        #expect(done.queue?.items.isEmpty != false)
+    }
+
+    @Test func compactNowSummarizesTheConversationAndKeepsItInTheThread() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let thread = try await kestrel.startThread()
+        var snapshot = try await thread.ready()
+        for prompt in ["hello", "think about it", "hello"] {
+            _ = try await thread.send(prompt, from: snapshot)
+            snapshot = try await thread.settled("a reply") { $0.messages.count > snapshot.messages.count && $0.messages.last?.role == "assistant" }
+        }
+        let result = try await thread.request(.compact(expectedSessionID: snapshot.piSessionID, generation: snapshot.generation, operationID: UUID()))
+        #expect(result.failureCode == nil)
+        let compacted = try await thread.settled("the summary's row") { s in s.messages.contains { $0.compaction != nil } }
+        #expect(compacted.messages.filter { $0.role == "user" }.count == 3, "the messages it summarized stay in the thread")
+        _ = try await thread.send("hello", from: compacted)
+        let next = try await thread.settled("a reply after the compaction") { $0.messages.last?.blocks.last?.text == "ok" && $0.messages.last?.compaction == nil && $0.messages.count > compacted.messages.count }
+        #expect(next.messages.filter { $0.role == "user" }.count == 4)
+    }
+
     @Test func itsConversationIsThereAfterTheHostRestarts() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -86,6 +122,20 @@ struct KestrelThreadTests {
         #expect(kestrel.host.server.state.agents.first { $0.id == id }?.engine == nil)
     }
 
+    /// Its conversation is in that harness's format: pi must not open the thread and start a new one in its place.
+    @Test @MainActor func aThreadWhoseHarnessThisHostLacksSaysSoInsteadOfStartingOnPi() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let thread = try await kestrel.startThread()
+        _ = try await thread.ready()
+        let restarted = try await kestrel.restart()
+        defer { restarted.stop() }
+        restarted.host.server.harnesses = [:]
+        let reopened = try await restarted.respawn(thread.agent)
+        let problem = try await reopened.snapshot("why it can't start") { $0.startProblem != nil }
+        #expect(problem.startProblem?.lines.contains { $0.contains("runs on kestrel, which this Shepherd doesn't have") } == true)
+    }
+
     @Test func aModelKestrelCannotRunKeepsTheThreadWithTheReason() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -109,7 +159,7 @@ struct KestrelHost {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }()
 
-    static func launch(enabled: Bool = true) async throws -> KestrelHost {
+    static func launch(enabled: Bool = true, pi: PiSetup = .app) async throws -> KestrelHost {
         let directory = try makeScratchDirectory("kestrel")
         let project = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -130,7 +180,7 @@ struct KestrelHost {
         engine.endpointProviders = ["fixture"]
         engine.environment = ["HARNESS_BASE_URL": "http://127.0.0.1:\(port)/v1", "HARNESS_API_KEY": "fixture-key",
                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
-        let host = try ScratchServer(dir: directory)
+        let host = try ScratchServer(dir: directory, modelCatalog: { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }, pi: pi)
         host.server.harnesses[.kestrel] = KestrelHarness(engine)
         host.server.setNewThreadEngine(enabled ? .kestrel : .pi)
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))
@@ -152,7 +202,7 @@ struct KestrelHost {
         return try thread(id)
     }
 
-    private func thread(_ id: AgentID) throws -> KestrelThread {
+    func thread(_ id: AgentID) throws -> KestrelThread {
         let agent = try #require(host.server.state.agents.first { $0.id == id })
         let tab = try #require(host.server.state.tabs.first { $0.id == agent.tabID })
         let session = try #require(agent.paneID.flatMap { tab.layout.leaf(withID: $0)?.sessionID })
@@ -205,5 +255,62 @@ struct KestrelThread {
     /// The first snapshot with the engine idle, nothing in flight, and `condition` true.
     func settled(_ what: String, where condition: (NativeThreadSnapshot) -> Bool) async throws -> NativeThreadSnapshot {
         try await snapshot(what) { !$0.running && $0.provisional.isEmpty && condition($0) }
+    }
+}
+
+/// How long a thread takes to become usable and to show its first words on each engine, measured the same way on the
+/// same host: `startNewAgent` to the first snapshot that can take a message, then a send to the first streamed text.
+/// Both engines are started as the app starts them (pi with the extensions an ordinary thread loads) against the
+/// scripted provider, so no network or model is in the number. Opt-in; prints a table.
+///
+///     SHEPHERD_ENGINE_SMOKE=.build/pi-engine KESTREL_TIMING=1 scripts/check.py ShepherdSessionsIntegrationTests KestrelTimingTests
+@Suite("Thread start, pi against Kestrel", .integrationTimeLimit,
+       .enabled(if: ProcessInfo.processInfo.environment["KESTREL_TIMING"] == "1" && EngineSmoke.engine != nil,
+                "set KESTREL_TIMING=1 and SHEPHERD_ENGINE_SMOKE"))
+struct KestrelTimingTests {
+    @Test func measuresThreadStartAndFirstWords() async throws {
+        let runs = ProcessInfo.processInfo.environment["KESTREL_TIMING_RUNS"].flatMap(Int.init) ?? 7
+        let kestrel = try await KestrelHost.launch(pi: PiSetup(engine: .bundled(try #require(EngineSmoke.engine)),
+                                                              home: try makeScratchDirectory("timing-pi").appendingPathComponent("pi")))
+        defer { kestrel.stop() }
+        let home = kestrel.host.server.pi.files
+        try home.install()
+        let port = try #require(kestrel.engine.environment["HARNESS_BASE_URL"])
+        try """
+            {"providers":{"fixture":{"baseUrl":"\(port)","api":"openai-completions","apiKey":"fixture-key",\
+            "models":[{"id":"fixture","name":"fixture","reasoning":true,"input":["text"],"contextWindow":64000,"maxTokens":1024}]}}}
+            """.write(to: home.directory.appendingPathComponent("models.json"), atomically: true, encoding: .utf8)
+
+        var rows: [(String, [Double], [Double])] = []
+        for engine in [AgentEngine.pi, .kestrel, .pi, .kestrel] {
+            var ready: [Double] = [], words: [Double] = []
+            for _ in 0..<runs {
+                kestrel.host.server.setNewThreadEngine(engine)
+                let clock = ContinuousClock()
+                let started = clock.now
+                let thread = try await kestrel.startThread()
+                #expect((thread.agent.engine ?? .pi) == engine)
+                let snapshot = try await thread.ready()
+                ready.append(Self.milliseconds(clock.now - started))
+                let sent = clock.now
+                _ = try await thread.send("slow please", from: snapshot)
+                _ = try await thread.snapshot("the first words") { s in s.provisional.contains { $0.role == "assistant" && !$0.blocks.isEmpty } }
+                words.append(Self.milliseconds(clock.now - sent))
+                let running = try await thread.snapshot("a snapshot to stop") { _ in true }
+                _ = try await thread.request(.abort(expectedSessionID: running.piSessionID, generation: running.generation, operationID: UUID()))
+                _ = try await thread.snapshot("the stop") { !$0.running }
+                try await kestrel.host.server.deleteAgent(thread.agent.id)
+            }
+            rows.append((engine.rawValue, ready, words))
+        }
+        func median(_ values: [Double]) -> Int { Int(values.sorted()[values.count / 2].rounded()) }
+        print("KESTREL-TIMING engine | start to usable (median ms, min–max) | send to first words (median ms, min–max) | runs")
+        for (name, ready, words) in rows {
+            print("KESTREL-TIMING \(name) | \(median(ready)) (\(Int(ready.min()!))–\(Int(ready.max()!))) | \(median(words)) (\(Int(words.min()!))–\(Int(words.max()!))) | \(runs)")
+        }
+    }
+
+    private static func milliseconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
     }
 }
