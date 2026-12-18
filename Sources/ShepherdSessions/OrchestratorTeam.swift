@@ -73,6 +73,9 @@ struct OrchestratorTeam: Codable {
     var isolations: [String: OrchestratorIsolation]?
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
+    /// Revision before a run of activity-only records. A lead's own token usage is logged between
+    /// its inspection and its next tool call, but cannot change a scheduling decision.
+    var scheduleRevision: Int?
     var updates: [AssignmentID] = []
     /// Unanswered report attempts get at most one reminder once the team is idle.
     var awaitingVerdict: [AssignmentID: AttemptID]?

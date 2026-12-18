@@ -67,7 +67,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             guard let turn = team.turns.first(where: { $0.agent == agent && $0.delivered }) else { return }
             let entry = OrchestratorEntry(kind: kind, text: NativeRedaction.projectData(String(detail.prefix(768))),
                                           assignmentID: turn.assignment, attemptID: turn.attempt)
-            try persist(&team, entries: [entry], in: db)
+            try persist(&team, entries: [entry], in: db, activityOnly: true)
         } catch { closeAdmission() }
     }
 
@@ -252,8 +252,10 @@ final class OrchestratorOwner: @unchecked Sendable {
         return team
     }
 
-    private func persist(_ team: inout OrchestratorTeam, entries: [OrchestratorEntry], in db: OrchestratorStore) throws {
+    private func persist(_ team: inout OrchestratorTeam, entries: [OrchestratorEntry], in db: OrchestratorStore,
+                         activityOnly: Bool = false) throws {
         let revision = team.summary.revision
+        team.scheduleRevision = activityOnly ? (team.scheduleRevision ?? revision) : nil
         team.summary.revision += 1
         team.summary.working = team.assignments.filter { $0.phase == .running || $0.phase == .stopping }.count
         let busy = !team.turns.isEmpty

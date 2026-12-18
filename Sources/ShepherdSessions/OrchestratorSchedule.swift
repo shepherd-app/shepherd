@@ -10,14 +10,18 @@ extension OrchestratorTeam {
     }
 
     var dispatchIndices: [Int] {
-        let priorities = Dictionary(uniqueKeysWithValues: assignments.map { ($0.id, $0.schedule?.priority ?? 0) })
+        var priorities: [AssignmentID: Int] = [:]
+        for job in assignments { priorities[job.id] = job.schedule?.priority ?? 0 }
         let pending = pendingIndices.sorted { lhs, rhs in
             let a = turns[lhs].assignment.flatMap { priorities[$0] } ?? 0
             let b = turns[rhs].assignment.flatMap { priorities[$0] } ?? 0
             return a == b ? lhs < rhs : a > b
         }
-        // The lead isn't competing with engineers. Preserve the lead's original FIFO ordering.
-        return turns.indices.filter { !turns[$0].delivered && turns[$0].assignment == nil } + pending
+        var ordered = pending.makeIterator()
+        return turns.indices.compactMap { index in
+            if turns[index].delivered { return nil }
+            return turns[index].assignment == nil ? index : ordered.next()
+        }
     }
 
     mutating func setSchedule(_ options: OrchestratorScheduleOptions, for id: AssignmentID) throws {
@@ -41,17 +45,20 @@ extension OrchestratorTeam {
     /// Called only after a receipt miss, by the owner on behalf of a live lead or a viewer.
     /// Unlike a chat draft, these decisions depend on exactly the queue the caller inspected.
     mutating func schedule(_ action: OrchestratorScheduleAction, expectedRevision: Int) throws -> OrchestratorEntry {
-        guard expectedRevision == summary.revision else { throw OrchestrationError("The queue changed. Refresh and try again.") }
+        guard expectedRevision >= (scheduleRevision ?? summary.revision), expectedRevision <= summary.revision else {
+            throw OrchestrationError("The queue changed. Refresh and try again.")
+        }
         guard !summary.stopped, !held else { throw OrchestrationError("The team is stopped or held.") }
         switch action {
         case .dispatch:
             return .init(kind: .progress, text: "Requested dispatch of eligible assignments.")
         case .reorder(let ids):
             let slots = pendingIndices
-            let pending = Dictionary(uniqueKeysWithValues: slots.compactMap { slot in
-                turns[slot].assignment.map { ($0, turns[slot]) }
-            })
-            guard !ids.isEmpty, ids.count == slots.count, Set(ids) == Set(pending.keys) else {
+            var pending: [AssignmentID: OrchestratorDelivery] = [:]
+            for slot in slots {
+                if let id = turns[slot].assignment { pending[id] = turns[slot] }
+            }
+            guard !ids.isEmpty, ids.count == slots.count, ids.count == pending.count, Set(ids) == Set(pending.keys) else {
                 throw OrchestrationError("Reorder needs every pending assignment exactly once.")
             }
             for (slot, id) in zip(slots, ids) {

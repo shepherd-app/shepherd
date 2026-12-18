@@ -51,6 +51,50 @@ struct OrchestratorClientTests {
         client = OrchestratorClient(transport: { try await host.transport($0) })
     }
 
+    @Test func schedulingFencesTheDisplayedQueuePreservesDraftAndRetriesOneOperation() async throws {
+        var team = OrchestratorResult(leads: [lead])
+        team.schedule = []
+        let listed = lead
+        host.handler = { request in
+            switch request {
+            case .list: return .init(leads: [listed])
+            case .read: return team
+            default: throw Down()
+            }
+        }
+        client.select(lead.id)
+        await client.refresh()
+        client.draft = "An unrelated instruction"
+        #expect(client.supportsScheduler)
+        #expect(!(await client.schedule(.dispatch)))
+        #expect(client.error == "Host unreachable")
+        let replacement = OrchestratorClient(transport: host.transport)
+        replacement.restoreSession(from: client)
+        team.leads[0].revision += 1
+        host.handler = { _ in team }
+        #expect(await replacement.schedule(.dispatch))
+        let controls = host.requests.filter { if case .schedule = $0 { true } else { false } }
+        #expect(controls.count == 2 && controls.first == controls.last)
+        guard case .schedule(let target, _, let revision, .dispatch) = controls.first else {
+            Issue.record("No scheduling request"); return
+        }
+        #expect(target == lead.id && revision == lead.revision)
+        #expect(replacement.thread?.leads.first?.revision == lead.revision + 1)
+        #expect(replacement.draft == "An unrelated instruction" && host.messages.isEmpty)
+    }
+
+    @Test func oldHostsNeverReceiveSchedulerCommandsOrChatFallback() async {
+        let legacy = OrchestratorResult(leads: [lead])
+        host.handler = { _ in legacy }
+        client.select(lead.id)
+        await client.refresh()
+        let before = host.requests
+        #expect(!client.supportsScheduler)
+        #expect(!(await client.schedule(.dispatch)))
+        #expect(host.requests == before)
+        #expect(client.error?.contains("Update") == true)
+    }
+
     // MARK: Lead composer
 
     private var vision: ModelListing {
