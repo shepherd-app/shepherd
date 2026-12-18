@@ -73,10 +73,14 @@ struct OrchestratorWorkTests {
         let snapshot = OrchestratorResult(engineers: [rowan, mira], initiatives: [first, second], assignments: [
             assignment(rowan, "Replay", .reported, initiative: first.id),
             assignment(rowan, "Archive", .waiting, initiative: second.id),
+            assignment(mira, "Build", .failed),
+            assignment(mira, "Confirm stop", .unknown),
             assignment(mira, "Test", .verified),
         ])
         let work = OrchestratorWork(snapshot)
-        #expect(work.statusGroups.map(\.title) == ["In progress", "Waiting", "Completed"])
+        #expect(work.statusGroups.map(\.title) == ["In progress", "Needs attention", "Waiting", "Completed"])
+        #expect(work.statusGroups.first { $0.title == "Needs attention" }?.rows.map(\.phase) == [.unknown, .failed])
+        #expect(work.statusGroups.first { $0.title == "Waiting" }?.rows.map(\.phase) == [.waiting])
         #expect(OrchestratorWork(snapshot, query: "Rowan").statusGroups.flatMap(\.rows).map(\.title) == ["Replay", "Archive"])
     }
 

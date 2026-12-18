@@ -20,8 +20,24 @@ enum OrchestratorTurnFailure: Error, Equatable, CustomStringConvertible {
     case exitUnconfirmed
     /// pi never acknowledged the prompt.
     case timeout
-    /// pi exited without finishing the turn. `detail` is the end of its stderr.
+    /// pi exited without finishing the turn. Only standalone fixtures may include stderr.
     case exited(code: Int32?, detail: String)
+
+    /// Summaries travel with every queue listing. Don't copy a provider's HTTP body into them.
+    var scheduleReason: String {
+        switch self {
+        case .provider(let message):
+            if message.contains("Authentication failed for ") || message.contains("invalid_grant") ||
+                message.contains("OAuth refresh failed") || message.contains("sign-in connection") {
+                return "Authentication failed. Check provider sign-in on the host, then retry this assignment."
+            }
+            return "Provider request failed. Open the conversation for details."
+        case .consentRequested: return "A decision is required. Open the conversation for details."
+        case .rejected: return "Prompt refused. Check the model and reasoning level, then retry."
+        case .exited: return "Process exited. Check the model, provider extension and sign-in on the host."
+        case .busy, .stopped, .exitUnconfirmed, .timeout: return description
+        }
+    }
 
     var description: String {
         switch self {
@@ -102,6 +118,34 @@ enum OrchestratorTurn {
     }
 }
 
+/// Only visible assistant prose enters the viewer stream. In particular, an engineer's
+/// `message_start(user)` is a host-generated launch prompt, not a transcript entry.
+struct OrchestratorAssistant {
+    private var raw = RPCMessage(role: "assistant", content: [])
+    private var bytes = 0
+    private var acceptsUpdates = true
+
+    mutating func start(_ message: RPCMessage) {
+        self = Self()
+        acceptsUpdates = message.role == "assistant"
+    }
+
+    mutating func update(_ delta: RPCAssistantDelta) -> Bool {
+        guard acceptsUpdates, ["text_start", "text_delta", "text_end"].contains(delta.type),
+              let index = delta.contentIndex, (0..<1024).contains(index) else { return false }
+        // Limit only the transient preview. The authoritative reply is paged in full at settle.
+        let size = (delta.delta?.utf8.count ?? 0) + (delta.content?.utf8.count ?? 0)
+        guard bytes + size <= 64 * 1024 else { return false }
+        bytes += size
+        RPCThreadState.apply(delta, to: &raw)
+        return true
+    }
+
+    var text: String {
+        raw.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined()
+    }
+}
+
 /// Runs one Orchestrator turn at a time per agent, each in a fresh `pi --mode rpc` that resumes the
 /// agent's session and exits when the turn has settled. Either role loads only the Orchestrator
 /// extension (`OrchestratorExtension`), which speaks for the agent from this subprocess (`owns`).
@@ -119,6 +163,11 @@ final class OrchestratorRunner: @unchecked Sendable {
         let completion: @Sendable (Result<String, Error>) -> Void
         var result: Result<String, Error>?
         var lastAssistant: RPCMessage?
+        var expectedModel: String?
+        var expectedThinking: String?
+        var assistant = OrchestratorAssistant()
+        var publishing = false
+        var completedProse: String?
         var writes: [String: String] = [:]
         var turnEnded = false
         var settled = false
@@ -148,6 +197,7 @@ final class OrchestratorRunner: @unchecked Sendable {
     private var runs: [AgentID: Run] = [:]
     var observedModel: ((AgentID, String?) -> Void)?
     var activity: ((AgentID, OrchestratorEntry.Kind, String) -> Void)?
+    var assistantText: ((AgentID, String, Bool) -> Void)?
 
     /// Added to every turn's pi environment, for tests to watch the stub; empty in the app.
     var extraEnvironment: [String: String] = [:]
@@ -171,14 +221,16 @@ final class OrchestratorRunner: @unchecked Sendable {
     /// is outside the pi home, the extension is not installed or pi cannot be spawned. Call after
     /// `PiSetup.prepare()` has succeeded. Server queue.
     ///
-    /// `images` go with the prompt. `reassert` (the lead's person-chosen model or level) sends `set_model` and
-    /// `set_thinking_level` before the prompt, so a resumed session follows the choice instead of its saved one; a
-    /// refusal ends the turn rather than letting it run on another model. `serviceTier` applies to a lead only.
+    /// `images` go with the prompt. `reassert` applies the selected model and level over RPC even on a resumed
+    /// session. Verify both before sending: pi can acknowledge a level but silently clamp it to another one.
+    /// `serviceTier` applies to a lead only.
     func start(agent: AgentID, session: String, cwd: String, model: String?, thinking: String? = nil, serviceTier: ServiceTier? = nil,
-               reassert: Bool = false, images: [NativeImage] = [], lead: Bool, prompt: String,
+               reassert: Bool = false, images: [NativeImage] = [], lead: Bool, readOnly: Bool = false, prompt: String,
                processMarker: UUID = UUID(), exitReceipt: URL? = nil, directoryFD: Int32? = nil,
                completion: @escaping @Sendable (Result<String, Error>) -> Void) throws {
         guard runs[agent] == nil else { throw OrchestratorTurnFailure.busy }
+        // Read-only confinement exists only for engineers; never start one unconfined.
+        guard !(readOnly && lead) else { throw OrchestrationError("A lead cannot run a read-only assignment.") }
         let raised = lead && serviceTier.map { $0 != .standard } == true
         var command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
                                                    thinking: thinking, serviceTier: serviceTier,
@@ -192,22 +244,32 @@ final class OrchestratorRunner: @unchecked Sendable {
             }
         }
         let marker = processMarker.uuidString
-        let fd = lead || directoryFD != nil ? nil : open(cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        // A standalone test engine has no SDK or shared credentials. For bundled pi only
+        // the broker starts a login shell: rc files could repopulate ambient provider keys.
+        let bundled = setup.files.engine.packageDirectory != nil
+        if bundled { command.argv[1] = "-f" }
+        let scopeRequired = !lead || bundled
+        let fd = !scopeRequired || directoryFD != nil ? nil : open(cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         defer { if let fd, fd >= 0 { close(fd) } }
-        let scope = lead ? nil : try OrchestratorWriteScope(home: setup.files, cwd: cwd, session: session,
-                                                             directoryFD: directoryFD ?? fd)
+        let scope = !scopeRequired ? nil : try OrchestratorWriteScope(home: setup.files, cwd: cwd, session: session,
+                                                             directoryFD: directoryFD ?? fd, readOnly: readOnly || lead, lead: lead)
         let launch = scope?.wrap(command) ?? command
-        let params = CreateSessionParams(cwd: cwd, command: launch.argv, env: launch.env, runtime: .rpc)
+        var params = CreateSessionParams(cwd: cwd, command: launch.argv, env: launch.env, runtime: .rpc)
         let earliestBirth = UInt64(Date().timeIntervalSince1970) - 1
         let rpc: RPCSession
         do {
-            rpc = try RPCSession(params: params, queue: queue, workBudget: .shared, processMarker: marker, directoryFD: directoryFD ?? fd)
+            let auth = try OrchestratorAuth.open(home: setup.files, model: model)
+            defer { try? auth?.close() }
+            if auth != nil { params.env?["SHEPHERD_ORCHESTRATOR_AUTH"] = "1" }
+            rpc = try RPCSession(params: params, queue: queue, workBudget: .shared, processMarker: marker,
+                                 directoryFD: directoryFD ?? fd, providerFD: auth?.fileDescriptor)
         } catch {
             if let scope { try? FileManager.default.removeItem(at: scope.temporary) }
             if raised { ServiceTierFile.remove(for: agent, in: setup.files) }
             throw error
         }
         let run = Run(agent: agent, session: rpc, marker: processMarker, completion: completion)
+        run.expectedModel = model
         run.usesTierFile = raised
         run.receipt = exitReceipt
         run.temporary = scope?.temporary
@@ -218,7 +280,9 @@ final class OrchestratorRunner: @unchecked Sendable {
             self.handle(event, run)
         }
         rpc.onStderr = { [weak run] line in
-            guard let run else { return }
+            // A provider can include credentials, local paths or a large bundle
+            // source line in stderr. Never forward it into the team log.
+            guard !bundled, let run else { return }
             run.stderrTail.append(String(line.prefix(500)))
             if run.stderrTail.count > 6 { run.stderrTail.removeFirst() }
         }
@@ -236,6 +300,8 @@ final class OrchestratorRunner: @unchecked Sendable {
                 return
             }
             if let thinking { settings.append((.setThinkingLevel(level: thinking), "set reasoning to \(thinking)")) }
+            run.expectedThinking = thinking
+            settings.append((.getState, "verify the selected model and reasoning level"))
         }
         send(settings[...], prompt: prompt, images: images, run: run)
     }
@@ -248,6 +314,20 @@ final class OrchestratorRunner: @unchecked Sendable {
                 guard let self, let run else { return }
                 switch result {
                 case .success(let response) where response.success:
+                    if case .getState = command {
+                        let actual = response.data?["model"]
+                        let model = actual?["provider"]?.stringValue.flatMap { provider in
+                            actual?["id"]?.stringValue.map { provider + "/" + $0 }
+                        }
+                        if let expected = run.expectedModel, model != expected {
+                            self.conclude(run, .failure(OrchestratorTurnFailure.rejected("pi did not confirm model \(expected).")), turnMayRun: false)
+                            return
+                        }
+                        if let expected = run.expectedThinking, response.data?["thinkingLevel"]?.stringValue != expected {
+                            self.conclude(run, .failure(OrchestratorTurnFailure.rejected("pi did not confirm reasoning level \(expected).")), turnMayRun: false)
+                            return
+                        }
+                    }
                     self.send(settings.dropFirst(), prompt: prompt, images: images, run: run)
                 case .success(let response):
                     self.conclude(run, .failure(OrchestratorTurnFailure.rejected("pi could not \(what): \(response.error ?? "no reason given")")), turnMayRun: false)
@@ -340,8 +420,34 @@ final class OrchestratorRunner: @unchecked Sendable {
     private func handle(_ event: RPCEvent, _ run: Run) {
         guard current(run) else { return }
         switch event {
+        case .messageStart(let message):
+            if message.role == "assistant", !run.concluding {
+                // A following assistant proves the preceding prose was intermediate, not
+                // the answer that `finish` commits. Never append the final reply twice.
+                if let previous = run.completedProse { assistantText?(run.agent, previous, true) }
+                run.completedProse = nil
+                run.lastAssistant = nil
+                assistantText?(run.agent, "", false)
+            }
+            run.assistant.start(message)
+        case .messageUpdate(let delta):
+            guard !run.concluding, run.assistant.update(delta), !run.publishing else { break }
+            run.publishing = true
+            queue.asyncAfter(deadline: .now() + .milliseconds(65)) { [weak self, weak run] in
+                guard let self, let run, self.current(run), !run.concluding, run.publishing else { return }
+                run.publishing = false
+                self.assistantText?(run.agent, run.assistant.text, false)
+            }
         case .messageEnd(let message) where message.role == "assistant":
+            run.publishing = false
             run.lastAssistant = message
+            if !run.concluding, case .success(let text) = OrchestratorTurn.answer(messages: [message], fallback: nil) {
+                run.completedProse = text.isEmpty ? nil : text
+                assistantText?(run.agent, text, false)
+            } else {
+                run.completedProse = nil
+                assistantText?(run.agent, "", false)
+            }
             let actual = message.provider.flatMap { provider in message.model.map { provider + "/" + $0 } }
             observedModel?(run.agent, actual)
             if let usage = message.usage {
@@ -412,7 +518,14 @@ final class OrchestratorRunner: @unchecked Sendable {
     private func exited(_ run: Run, code: Int32?) {
         guard current(run) else { return }
         if run.result == nil {
-            run.result = .failure(OrchestratorTurnFailure.exited(code: code, detail: run.stderrTail.joined(separator: "\n")))
+            let detail: String
+            if setup.files.engine.packageDirectory != nil {
+                let model = run.expectedModel ?? "the selected model"
+                detail = "Check that \(model) is available, its provider extension loads, and you're signed in on the host. Then retry."
+            } else {
+                detail = run.stderrTail.joined(separator: "\n")
+            }
+            run.result = .failure(OrchestratorTurnFailure.exited(code: code, detail: detail))
         }
         deliver(run)
     }

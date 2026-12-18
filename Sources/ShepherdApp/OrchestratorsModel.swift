@@ -21,8 +21,14 @@ final class OrchestratorsModel {
     var query = ""
     /// Groups the person folded, session-only.
     var folded: Set<OrchestratorWork.Group.ID> = []
-    /// The topmost transcript entry in view, per lead: a lead left and returned to shows the same place.
-    var anchors: [OrchestratorID: UUID] = [:]
+    /// A detached reader keeps a separate native bookmark for each conversation, including inspections.
+    struct Conversation: Hashable {
+        let lead: OrchestratorID
+        let assignment: AssignmentID?
+    }
+    @ObservationIgnored private var bookmarks: [Conversation: ThreadBookmark] = [:]
+    /// Unsent conversations aren't in the host's list yet. Keep their sidebar identities until accepted.
+    private var drafts: [OrchestratorID] = []
     /// Each lead's composer attachments and capture, kept while another lead is open (its words live in the client's store).
     @ObservationIgnored private var inputs: [OrchestratorID: ThreadInput] = [:]
     @ObservationIgnored private var viewers = 0
@@ -35,7 +41,8 @@ final class OrchestratorsModel {
             paneOpen = old.paneOpen
             query = old.query
             folded = old.folded
-            anchors = old.anchors
+            bookmarks = old.bookmarks
+            drafts = old.drafts
             // Do not let a late Send on the old connection remove attachments from the restored draft.
             inputs = old.inputs.mapValues { previous in
                 let input = ThreadInput()
@@ -53,22 +60,59 @@ final class OrchestratorsModel {
     /// while another lead is open clears, so a message that was taken never comes back.
     func select(_ id: OrchestratorID) {
         guard client.selected != id else { return }
+        rememberDraft()
         client.select(id)
-        client.inspect(nil)
+        refreshSelection()
     }
 
     /// A blank conversation: nothing starts until the first message is sent.
     func newLead() {
+        rememberDraft()
         client.newLead()
+        refreshSelection()
     }
 
     /// Opens one assignment's work in the pane: the one inspector, whichever row or link asked.
     func inspect(_ id: AssignmentID) {
         paneOpen = true
+        guard client.inspecting != id else { return }
         client.inspect(id)
+        refreshSelection()
     }
 
-    func closeInspection() { client.inspect(nil) }
+    func closeInspection() {
+        client.inspect(nil)
+        refreshSelection()
+    }
+
+    func bookmark(for conversation: Conversation) -> ThreadBookmark {
+        if let bookmark = bookmarks[conversation] { return bookmark }
+        let bookmark = ThreadBookmark()
+        bookmarks[conversation] = bookmark
+        return bookmark
+    }
+
+    private func rememberDraft() {
+        guard let lead = client.selected, !client.leads.contains(where: { $0.id == lead }) else { return }
+        drafts.removeAll { $0 == lead }
+        if hasDraft(lead) { drafts.insert(lead, at: 0) }
+    }
+
+    private func hasDraft(_ lead: OrchestratorID) -> Bool {
+        client.composerStore(for: lead).hasDraft || inputs[lead]?.attachments.isEmpty == false || inputs[lead]?.capture != nil
+    }
+
+    func leadRows(showing: Bool) -> [OrchestratorLeadRow] {
+        let listed = OrchestratorLeadRow.rows(leads: client.leads, selected: client.selected, showing: showing)
+        let known = Set(listed.map(\.id))
+        let unsent = drafts.compactMap { id -> OrchestratorLeadRow? in
+            guard !known.contains(id), hasDraft(id) else { return nil }
+            let text = client.composerStore(for: id).draft.trimmingCharacters(in: .whitespacesAndNewlines)
+            return OrchestratorLeadRow(id: id, name: text.isEmpty ? OrchestratorLeadRow.blankName : String(text.prefix(60)),
+                                       summary: "Draft", selected: false, isNew: true)
+        }
+        return listed.prefix(while: \.isNew) + unsent + listed.drop(while: \.isNew)
+    }
 
     /// The lead's composer input (images, capture): one per lead, so a lead left and returned to keeps what was attached and
     /// another lead never sends it.
@@ -81,14 +125,20 @@ final class OrchestratorsModel {
 
     // MARK: Refresh while visible
 
-    /// A surface that shows leads or a conversation appeared: the host is read again every few seconds until the last one goes.
+    /// Sidebar and page share a bootstrap read. A live host pushes later changes, but opening a different
+    /// conversation (or replacing the connection) needs a fresh page even when nothing changed on the host.
     func appear() {
         viewers += 1
-        guard pump == nil else { return }
-        pump = Task { @MainActor [weak self] in
+        if viewers == 1 { refreshSelection() }
+    }
+
+    private func refreshSelection() {
+        guard viewers > 0 else { return }
+        pump?.cancel()
+        pump = Task { [client] in
             while !Task.isCancelled {
-                guard let self else { return }
-                await self.client.refresh()
+                await client.refresh()
+                if client.supportsLiveThreads { return }
                 try? await Task.sleep(for: .seconds(3))
             }
         }
@@ -149,7 +199,7 @@ struct OrchestratorWork: Equatable {
     }
 
     struct Group: Identifiable, Equatable {
-        enum ID: Hashable { case initiative(InitiativeID), unassigned, inProgress, waiting, completed }
+        enum ID: Hashable { case initiative(InitiativeID), unassigned, status(OrchestratorWorkSection) }
         let id: ID
         let title: String
         let stopped: Bool
@@ -164,17 +214,10 @@ struct OrchestratorWork: Equatable {
 
     /// Conversation and team search keep initiative names; the inspector leads with what is happening now.
     var statusGroups: [Group] {
-        let sections: [(Group.ID, String)] = [(.inProgress, "In progress"), (.waiting, "Waiting"), (.completed, "Completed")]
-        let rows = Dictionary(grouping: groups.flatMap(\.rows)) { row -> Group.ID in
-            switch row.phase {
-            case .reported, .running, .stopping: .inProgress
-            case .queued, .waiting, .failed, .unknown: .waiting
-            case .verified, .stopped: .completed
-            }
-        }
-        return sections.compactMap { key, title in
-            guard let matches = rows[key] else { return nil }
-            return Group(id: key, title: title, stopped: false, rows: matches)
+        let rows = Dictionary(grouping: groups.flatMap(\.rows)) { OrchestratorWorkSection($0.phase) }
+        return OrchestratorWorkSection.allCases.compactMap { section in
+            guard let matches = rows[section] else { return nil }
+            return Group(id: .status(section), title: section.rawValue, stopped: false, rows: matches)
         }
     }
 

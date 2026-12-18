@@ -15,8 +15,10 @@ struct OrchestratorsScreen: View {
 
     var body: some View {
         let owners = store.listed
-        let blank = owners.contains { Self.blank($0, store: store) != nil }
-        let empty = owners.allSatisfy { store.session($0.id)?.client.leads.isEmpty != false } && !blank
+        let empty = owners.allSatisfy { owner in
+            guard let session = store.session(owner.id) else { return true }
+            return session.client.leads.isEmpty && session.drafts.isEmpty
+        }
         Group {
             if empty {
                 SHEmptyState(Text("No Orchestrators"), message: Self.emptyMessage(store.owners)) {
@@ -33,11 +35,11 @@ struct OrchestratorsScreen: View {
                         ForEach(owners) { owner in
                             if let session = store.session(owner.id) {
                                 VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
-                                    SettingsCaption(owner.name, count: session.client.leads.count)
+                                    SettingsCaption(owner.name, count: session.client.leads.count + session.drafts.count)
                                     SettingsCard {
-                                        if let draft = Self.blank(owner, store: store) {
-                                            Button { open(owner.id, lead: nil) } label: {
-                                                SettingsRow("New Orchestrator", subtitle: draft, subtitleMono: false,
+                                        ForEach(session.drafts) { draft in
+                                            Button { open(owner.id, lead: draft.id) } label: {
+                                                SettingsRow("New Orchestrator", subtitle: draft.preview, subtitleMono: false,
                                                             leading: .symbol("bubble.left.and.bubble.right"), trailing: .meta("Draft"),
                                                             selected: false, dimmed: !owner.connected)
                                             }
@@ -95,21 +97,12 @@ struct OrchestratorsScreen: View {
         }
     }
 
-    /// A blank conversation holding words the person has not sent yet, so a draft is never out of reach.
-    private static func blank(_ owner: MobileOrchestrators.Owner, store: MobileOrchestrators) -> String? {
-        guard let client = store.session(owner.id)?.client, client.selected != nil || !client.draft.isEmpty,
-              !client.leads.contains(where: { $0.id == client.selected }) else { return nil }
-        let text = client.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? nil : text
-    }
-
     private static func ordered(_ leads: [OrchestratorSummary]) -> [OrchestratorSummary] {
         leads.sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    private func open(_ host: UUID, lead: OrchestratorID?) {
-        // The blank conversation is already the client's selection: opening it changes nothing.
-        if let lead { store.select(lead, host: host) }
+    private func open(_ host: UUID, lead: OrchestratorID) {
+        store.select(lead, host: host)
         if navigator.layout == .pad { navigator.openOrchestrator(host: host) } else { pushed = host }
     }
 

@@ -2,6 +2,7 @@ import SwiftUI
 import ShepherdCore
 import ShepherdProtocol
 import ShepherdRemote
+import ShepherdSidebar
 import ShepherdUI
 
 // An Orchestrator's page (Shepherd · Orchestrators): one conversation with the lead, and a Work pane beside it that inspects the
@@ -18,6 +19,7 @@ struct OrchestratorDestination: View {
         VStack(spacing: 0) {
             if let model = vm.orchestrators {
                 OrchestratorPage(model: model, chrome: chrome)
+                    .id(ObjectIdentifier(model))
             } else {
                 PlainHeader(title: "Orchestrator", leadingInset: chrome.leadingInset, showSidebar: chrome.showSidebar)
                 SHEmptyState(Text("Orchestrators aren't available"), message: "Shepherd is reconnecting to this Mac's host.") {}
@@ -73,83 +75,44 @@ private struct OrchestratorConversation: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            transcript
             if let error = client.error {
                 SHBanner(.failed, title: "Couldn't reach the Orchestrator", message: error, stacked: true) {
-                    Button("Try again") { Task { await client.refresh() } }.buttonStyle(.sh(.secondary, size: .s))
+                    Button("Try again") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary, size: .s))
                 }
                 .padding(.horizontal, SHLeadMetrics.columnSidePadding)
                 .padding(.bottom, SH.Space.m)
             }
-            composer
-        }
-    }
-
-    @ViewBuilder private var transcript: some View {
-        let entries = OrchestratorTranscript.ordered(client.thread?.entries ?? [])
-        if entries.isEmpty {
-            if client.loading && client.leads.contains(where: { $0.id == client.selected }) && client.thread == nil {
-                SHBusyLabel("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                SHEmptyState(Text(OrchestratorLeadRow.blankName),
-                             message: "Say what you want done. The lead answers, or brings in engineers and reports back here.") {}
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        } else {
-            let selected = client.selected
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: SH.Space.l) {
-                    if client.thread?.before != nil {
-                        Button("Earlier messages") { Task { await client.earlier(inspection: false) } }
-                            .buttonStyle(.sh(.secondary, size: .s))
-                            .frame(maxWidth: .infinity)
-                    }
-                    ForEach(entries) { entry in
-                        OrchestratorEntryView(entry: entry, work: client.thread) { model.inspect($0) }
-                            .id(entry.id)
-                    }
+            if let lead = client.selected {
+                // Don't replace a returning reader's paged history with an empty bootstrap snapshot.
+                if client.thread == nil, client.error == nil, client.leads.contains(where: { $0.id == lead }) {
+                    SHBusyLabel("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    OrchestratorNativeThread(model: model, lead: lead, assignment: nil)
                 }
-                .scrollTargetLayout()
-                .frame(maxWidth: SHLeadMetrics.columnWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, SHLeadMetrics.columnSidePadding)
-                .padding(.vertical, SHLeadMetrics.columnTopPadding)
             }
-            .defaultScrollAnchor(.bottom)
-            .defaultScrollAnchor(.top, for: .alignment)
-            .scrollPosition(id: Binding(get: { selected.flatMap { model.anchors[$0] } },
-                                        set: { if let selected, let id = $0 { model.anchors[selected] = id } }))
-            // One mounted scroller per lead: another lead starts at its own place, and this one returns to its own.
-            .id(selected)
-        }
-    }
-
-    @ViewBuilder private var composer: some View {
-        if let lead = client.selected {
-            OrchestratorComposer(model: model, lead: lead)
         }
     }
 }
 
-/// The lead's composer: the same `Composer` every thread uses (field, images, dictation, model and reasoning chips, Send), wired the
-/// way a Project's conversation wires it (`ProjectComposerSend`). A send goes to this lead only, whichever lead is open when the host
-/// answers, and a model or reasoning pick applies to this lead's next message, never to an engineer. Keyed by the lead, so its field,
-/// attachments, dictation and menus stay with it while another lead is open.
-struct OrchestratorComposer: View {
-    @Bindable var model: OrchestratorsModel
+/// Both columns use the real native thread. Only the lead installs a composer, with its own inbox and retained input.
+private struct OrchestratorNativeThread: View {
+    let model: OrchestratorsModel
     let lead: OrchestratorID
-
+    let assignment: AssignmentID?
     private var client: OrchestratorClient { model.client }
 
     var body: some View {
-        let store = client.composerStore(for: lead)
-        Composer(store: store, input: model.input(for: lead), allowsLocalFiles: false, active: true, isFocused: true, agentName: nil,
-                 hasTurns: !(client.thread?.entries.isEmpty ?? true), gutter: AppLayout.gutter, listModels: models)
-            .equatable()
-            .environment(\.projectComposerSend, send)
-            .id(lead)
-            // Nothing starts for a lead until its first message: the field is ready, not "Starting the agent".
-            .task(id: lead) { if !store.ready { store.offline = true } }
+        let store = client.threadStore(for: lead, assignmentID: assignment)
+        let conversation = OrchestratorsModel.Conversation(lead: lead, assignment: assignment)
+        let bookmark = model.bookmark(for: conversation)
+        ThreadView(store: store, active: true, isFocused: assignment == nil,
+                   request: client.threadRequest(for: lead, assignmentID: assignment),
+                   listModels: assignment == nil ? models : nil,
+                   retainedInput: assignment == nil ? model.input(for: lead) : nil,
+                   bookmark: bookmark)
+            .environment(\.orchestratorThread, OrchestratorThreadStyle(model: model, conversation: conversation))
+            .environment(\.projectComposerSend, assignment == nil ? OrchestratorComposer.wiring(client: client, lead: lead, bookmark: bookmark) : nil)
+            .id(ObjectIdentifier(store))
     }
 
     /// The host's own models and reasoning levels, as another host's thread lists them.
@@ -160,16 +123,25 @@ struct OrchestratorComposer: View {
             return await ModelCatalog.derive(listing, hostTakesAllLevels: host.supports(.thinkingLevels))
         }
     }
+}
 
-    private var send: ProjectComposerSend { Self.wiring(client: client, lead: lead) }
-
+@MainActor enum OrchestratorComposer {
     /// What the shared composer is given for one lead. Every closure names `lead`, never the client's current selection.
-    static func wiring(client: OrchestratorClient, lead: OrchestratorID) -> ProjectComposerSend {
+    static func wiring(client: OrchestratorClient, lead: OrchestratorID, bookmark: ThreadBookmark? = nil) -> ProjectComposerSend {
         // A host without the composer takes words only: no images, and no model or reasoning chip that would not reach it.
         var send = ProjectComposerSend(
             placeholder: "Message the Orchestrator", carriesImages: client.supportsComposer && client.acceptsImages,
-            send: { text, images in await client.send(to: lead, text: text, images: images) },
-            refusal: { client.error })
+            inboxOnly: true,
+            send: { text, images in
+                guard await client.send(to: lead, text: text, images: images) else { return false }
+                bookmark?.sentCount &+= 1
+                return true
+            },
+            refusal: { client.error },
+            emptyState: {
+                AnyView(SHEmptyState(Text(OrchestratorLeadRow.blankName),
+                                     message: "Say what you want done. The lead answers, or brings in engineers and reports back here.") {})
+            }, columnWidth: AppLayout.threadMaxWidth)
         if client.supportsComposer {
             if client.canStop {
                 send.stopTeam = { Task { await client.send(to: lead, text: "stop", images: []) } }
@@ -187,9 +159,34 @@ struct OrchestratorComposer: View {
     }
 }
 
-/// One entry of the conversation. What the team did is a quiet line that opens its assignment's work; evidence is a card whose
-/// text is the evidence itself, never a restatement.
-private struct OrchestratorEntryView: View {
+extension EnvironmentValues {
+    @Entry var orchestratorThread: OrchestratorThreadStyle? = nil
+}
+
+/// Viewer log notes have one block each. Associate native note items with their source IDs in order, never by matching prose.
+struct OrchestratorThreadStyle {
+    let model: OrchestratorsModel
+    let conversation: OrchestratorsModel.Conversation
+    var inspecting: Bool { conversation.assignment != nil }
+
+    static func noteIDs(_ row: NativeThreadRow) -> [String: String] {
+        guard let items = row.presentation?.items else { return [:] }
+        let notes = items.compactMap { item -> String? in
+            guard case .note(let id, _) = item else { return nil }
+            return id
+        }
+        let entries = row.turn.messages.lazy.filter { $0.role == "custom" }.map(\.entryID)
+        return Dictionary(uniqueKeysWithValues: zip(notes, entries))
+    }
+
+    @MainActor func entry(_ id: String) -> OrchestratorEntry? {
+        guard let entryID = UUID(uuidString: id) else { return nil }
+        return model.client.threadEntry(entryID, for: conversation.lead, assignmentID: conversation.assignment)
+    }
+}
+
+/// Only typed team notes override a native turn's default note. Prose, bubbles and streaming code stay native.
+struct OrchestratorEntryView: View {
     let entry: OrchestratorEntry
     let work: OrchestratorResult?
     let open: (AssignmentID) -> Void
@@ -202,23 +199,6 @@ private struct OrchestratorEntryView: View {
 
     var body: some View {
         switch entry.kind {
-        case .person:
-            VStack(alignment: .trailing, spacing: SH.Space.xs) {
-                if !entry.messageText.isEmpty {
-                    Text(entry.messageText).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).textSelection(.enabled)
-                }
-                // The transcript records how many images went with the message, never the images.
-                if let count = entry.imageCount, count > 0 {
-                    Label(count == 1 ? "1 image" : "\(count) images", systemImage: "photo")
-                        .font(.sh(.caption)).foregroundStyle(Color.sh.textSecondary)
-                }
-            }
-            .padding(.horizontal, SH.Space.l).padding(.vertical, SH.Space.m)
-            .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-            .frame(maxWidth: .infinity, alignment: .trailing)
-        case .lead:
-            Text(entry.text).font(.sh(.body)).foregroundStyle(Color.sh.textPrimary).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
         case .failure:
             linked(symbol: "exclamationmark.triangle", label: engineer.map { "\($0) failed" } ?? "Failed", emphasis: true)
         case .evidence, .file:
@@ -282,6 +262,8 @@ private struct OrchestratorWorkPane: View {
                 if let activity {
                     activityList(activity)
                 } else {
+                    OrchestratorScheduleHeader(client: client)
+                        .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                     SHSearchField("Find work or an engineer", text: $model.query)
                         .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
                         .padding(.vertical, SH.Space.m)
@@ -371,10 +353,12 @@ private struct OrchestratorWorkPane: View {
                     ForEach(work.statusGroups) { group in
                         Section {
                             if !model.folded.contains(group.id) {
-                                ForEach(group.rows) { row in
-                                    Button { model.inspect(row.id) } label: { OrchestratorWorkRow(row: row) }
-                                        .buttonStyle(.plain)
-                                        .accessibilityLabel("\(row.title), \(row.engineer), \(row.phaseWord)")
+                                ForEach(client.orderedWork(group.rows)) { row in
+                                    OrchestratorScheduledRow(client: client, id: row.id, open: { model.inspect(row.id) }) { open in
+                                        Button(action: open) { OrchestratorWorkRow(row: row) }
+                                            .buttonStyle(.plain)
+                                            .accessibilityLabel("\(row.title), \(row.engineer), \(row.phaseWord)")
+                                    }
                                 }
                             }
                         } header: {
@@ -481,39 +465,11 @@ private struct OrchestratorAssignmentDetail: View {
                     .padding(.bottom, SH.Space.m)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            history
-        }
-    }
-
-    @ViewBuilder private var history: some View {
-        let entries = OrchestratorTranscript.ordered(client.inspection?.entries ?? [])
-        if entries.isEmpty {
-            Text(client.loading ? "Reading this work…" : "Nothing recorded for this work yet.")
-                .font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textTertiary)
-                .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        } else {
-            ScrollView(.vertical) {
-                LazyVStack(alignment: .leading, spacing: SH.Space.l) {
-                    if client.inspection?.before != nil {
-                        Button("Earlier") { Task { await client.earlier(inspection: true) } }
-                            .buttonStyle(.sh(.secondary, size: .s))
-                    }
-                    ForEach(entries) { entry in
-                        VStack(alignment: .leading, spacing: SH.Space.xs) {
-                            Text(entry.kind.rawValue.capitalized).font(.sh(.caption, weight: .medium)).foregroundStyle(Color.sh.textTertiary)
-                            Text(entry.text).font(.sh(.ui, weight: .regular)).foregroundStyle(Color.sh.textPrimary)
-                                .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("\(entry.kind.rawValue.capitalized): \(entry.text)")
-                    }
-                }
-                .padding(.horizontal, SHLeadMetrics.paneHeaderInset)
-                .padding(.bottom, SH.Space.l)
+            if let lead = client.selected, client.inspection != nil {
+                OrchestratorNativeThread(model: model, lead: lead, assignment: id)
+            } else if client.error == nil {
+                SHBusyLabel("Reading this work…").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .defaultScrollAnchor(.bottom)
-            .defaultScrollAnchor(.top, for: .alignment)
         }
     }
 }

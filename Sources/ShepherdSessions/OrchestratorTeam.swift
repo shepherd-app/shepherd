@@ -36,7 +36,7 @@ struct OrchestratorDelivery: Codable, Sendable {
     var session: String
     let folder: String
     var model: String?
-    /// The lead's reasoning level, pinned with `model` when the turn was queued. Absent on older stores.
+    /// The turn's reasoning level, pinned with `model` when queued. Absent on older stores.
     var thinking: String?
     var serviceTier: ServiceTier?
     var delivered = false
@@ -69,8 +69,13 @@ struct OrchestratorTeam: Codable {
     var writerFolders: [String: [String]]?
     var writerMarkers: [String: UUID]?
     var writerBoots: [String: UUID]?
+    /// Private folder identities survive release of the writer reservation, for corrections.
+    var isolations: [String: OrchestratorIsolation]?
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
+    /// Revision before a run of activity-only records. A lead's own token usage is logged between
+    /// its inspection and its next tool call, but cannot change a scheduling decision.
+    var scheduleRevision: Int?
     var updates: [AssignmentID] = []
     /// Unanswered report attempts get at most one reminder once the team is idle.
     var awaitingVerdict: [AssignmentID: AttemptID]?
@@ -138,6 +143,7 @@ struct OrchestratorTeam: Codable {
             }
             let target = try setStop(false, initiative: initiative)
             return [.init(kind: .person, text: "Resume \(target)"), .init(kind: .progress, text: "Ready for new instructions. Earlier work was not replayed.")]
+        case let .schedule(_, _, expected, action): return [try schedule(action, expectedRevision: expected)]
         case .read, .history, .list: throw OrchestrationError("Expected a direction, not a read.")
         }
     }
@@ -175,17 +181,30 @@ struct OrchestratorTeam: Codable {
         return initiatives[i].title
     }
 
-    mutating func delegate(_ command: OrchestratorTool, spaces: [Space]) throws -> OrchestratorEntry {
+    /// Unlike free text, a model ID must never be trimmed, redacted into another ID or fuzzy-matched.
+    private static func pin(_ model: String) throws -> String {
+        let parts = model.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty }), !model.contains(where: \.isNewline),
+              try text(model, max: 256) == model else {
+            throw OrchestrationError("Use the exact provider/id from orchestrator_team.")
+        }
+        return model
+    }
+
+    mutating func delegate(_ command: OrchestratorTool, spaces: [Space], directory: URL,
+                           selectModel: (OrchestratorAssignment, OrchestratorLearning) throws -> String?) throws -> OrchestratorEntry {
         let assignment: OrchestratorAssignment
         let instruction: String
         let folder: String
         switch command {
-        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model):
+        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model, readOnly, thinking, isolated, schedule):
+            guard isolated != true || readOnly != true else {
+                throw OrchestrationError("Choose either a read-only assignment or an isolated writer, not both.")
+            }
             let name = try Self.text(rawName, max: 128)
             guard let space = spaces.first(where: { !$0.hidden && $0.id == spaceID }) else {
                 throw OrchestrationError("Select a current Space on this Mac.")
             }
-            folder = space.path
             let engineer: OrchestratorEngineer
             if let current = engineers.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
                 engineer = current
@@ -203,17 +222,32 @@ struct OrchestratorTeam: Codable {
                     initiatives.append(item); initiative = item.id
                 }
             }
-            assignment = .init(engineerID: engineer.id, initiativeID: initiative, spaceID: spaceID,
-                               title: try Self.text(title, max: 256), model: try model.map { try Self.text($0, max: 256) })
+            var job = OrchestratorAssignment(engineerID: engineer.id, initiativeID: initiative, spaceID: spaceID,
+                                             title: try Self.text(title, max: 256), model: try model.map(Self.pin),
+                                             readOnly: readOnly == true ? true : nil, thinking: thinking)
+            if isolated == true {
+                let isolation = try OrchestratorIsolation(source: space.path, assignment: job.id, directory: directory)
+                job.isolated = true
+                if isolations == nil { isolations = [:] }
+                isolations?[job.id.rawValue] = isolation
+                folder = isolation.worktree.path
+            } else { folder = space.path }
+            assignment = job
             assignments.append(assignment)
+            if let schedule { try setSchedule(schedule, for: assignment.id) }
             instruction = prompt
-        case let .followUp(_, id, prompt, model):
+        case let .followUp(_, id, prompt, model, thinking):
             let i = try index(id)
             guard [.reported, .verified, .failed, .stopped].contains(assignments[i].phase),
                   let space = spaces.first(where: { !$0.hidden && $0.id == assignments[i].spaceID }) else {
                 throw OrchestrationError("Follow up only after this attempt settles in its original Space.")
             }
-            folder = space.path
+            if assignments[i].isolated == true {
+                guard let isolation = isolations?[id.rawValue], isolation.source == space.path else {
+                    throw OrchestrationError("The original Space changed. Inspect the retained worktree before continuing.")
+                }
+                folder = isolation.worktree.path
+            } else { folder = space.path }
             if assignments[i].phase == .reported, let actual = observedModels[assignments[i].attemptID] {
                 learning.record(assignment: id, attempt: assignments[i].attemptID, task: assignments[i].title,
                                 model: actual, verified: false)
@@ -226,14 +260,17 @@ struct OrchestratorTeam: Codable {
             assignments[i].attemptID = .init(); assignments[i].phase = .queued
             assignments[i].check = nil
             assignments[i].updatedAt = Date(); assignments[i].detail = "Queued correction"
-            if let model { assignments[i].model = try Self.text(model, max: 256) }
+            if let model { assignments[i].model = try Self.pin(model) }
+            if let thinking { assignments[i].thinking = thinking }
             assignment = assignments[i]; instruction = prompt
         default: throw OrchestrationError("Expected an assignment or correction.")
         }
         guard permits(assignment) else { throw OrchestrationError("The person stopped this work.") }
+        let model = try selectModel(assignment, learning)
+        assignments[try index(assignment.id)].model = model
         let text = try Self.text(instruction)
         turns.append(.init(assignment: assignment.id, attempt: assignment.attemptID, prompt: text,
-                           session: assignment.id.rawValue, folder: folder, model: assignment.model))
+                           session: assignment.id.rawValue, folder: folder, model: model, thinking: assignment.thinking))
         return .init(kind: .instruction, text: text, assignmentID: assignment.id, attemptID: assignment.attemptID)
     }
 

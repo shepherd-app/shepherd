@@ -359,8 +359,21 @@ final class ThreadTailGuard {
         }
     }
 
-    #if DEBUG
-    var measuredHistoryForTests: ThreadMeasuredHistory?
+    /// SwiftUI can report stale targets. Keep only a currently visible native row; cache it before the
+    /// view detaches, when the scroll view and row probes still have a window.
+    private(set) var readerPlace: ThreadBookmark.Place?
+
+    func rememberPlace() {
+        guard let scroll = scrollView() else { return }
+        var first: ThreadBookmark.Place?
+        for id in visible where rowIDs.contains(id) {
+            guard let top = rowTop(id, in: scroll), top < first?.top ?? .infinity,
+                  let marker = rowMarkers.object(forKey: id as NSString), top + marker.bounds.height > 0,
+                  top < scroll.contentView.bounds.height else { continue }
+            first = .init(rowID: id, top: top)
+        }
+        if let first { readerPlace = first }
+    }
 
     func rowTop(_ id: String, in scroll: NSScrollView) -> CGFloat? {
         guard let marker = rowMarkers.object(forKey: id as NSString), marker.enclosingScrollView === scroll,
@@ -368,6 +381,9 @@ final class ThreadTailGuard {
         let clip = scroll.contentView
         return marker.convert(marker.bounds, to: clip).minY - clip.bounds.minY
     }
+
+    #if DEBUG
+    var measuredHistoryForTests: ThreadMeasuredHistory?
 
     /// Reuse the already-mounted row markers. Target visibility can be stale during a jump.
     func scrollTraceRows(in scroll: NSScrollView) -> [String: NSRect] {

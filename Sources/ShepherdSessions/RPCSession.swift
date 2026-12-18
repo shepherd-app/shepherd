@@ -180,7 +180,8 @@ final class RPCSession: @unchecked Sendable {
         queue: DispatchQueue,
         workBudget: ThreadReadCache,
         processMarker: String? = nil,
-        directoryFD: Int32? = nil
+        directoryFD: Int32? = nil,
+        providerFD: Int32? = nil
     ) throws {
         self.id = id
         self.queue = queue
@@ -195,6 +196,16 @@ final class RPCSession: @unchecked Sendable {
         var env = ProcessInfo.processInfo.environment
         if let extra = params.env {
             env.merge(extra) { _, new in new }
+        }
+        if providerFD != nil {
+            // Pass runtime identity, not login credentials, to private pi and all its shell tools.
+            let allowed: Set<String> = [
+                "HOME", "USER", "LOGNAME", "SHELL", "PATH", "LANG", "LC_ALL", "LC_CTYPE",
+                "TMPDIR", "TMP", "TEMP", "TZ", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+                "SHEPHERD_AGENT_ID", "SHEPHERD_SOCKET", "SHEPHERD_ORCHESTRATOR_ROLE",
+                "SHEPHERD_ORCHESTRATOR_AUTH", ServiceTierExtension.environmentKey,
+            ]
+            env = env.filter { allowed.contains($0.key) }
         }
         env[ThreadProcessSweep.threadKey] = processMarker
         env.removeValue(forKey: ThreadProcessSweep.bashKey)
@@ -255,6 +266,12 @@ final class RPCSession: @unchecked Sendable {
             }
         } else {
             try checked(posix_spawn_file_actions_addchdir(&actions, params.cwd), "posix_spawn_file_actions_addchdir")
+        }
+
+        // Only the private Orchestrator engine has a provider channel. Install
+        // it after fchdir in case the pinned directory itself was descriptor 3.
+        if let providerFD {
+            try checked(posix_spawn_file_actions_adddup2(&actions, providerFD, 3), "provider channel")
         }
 
         // The app may ignore SIGTERM/SIGINT (dispatch signal sources); SIG_IGN

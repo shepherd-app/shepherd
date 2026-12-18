@@ -1619,7 +1619,13 @@ def record_launch():
         return
     env = {k: v for k, v in os.environ.items() if k != "STUB_PI_LAUNCH_LOG"}
     line = json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "env": env, "extensions": configured_extensions()}) + "\n"
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    except PermissionError:
+        # A read-only engineer may not write even this note into its Space.
+        if os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer":
+            return
+        raise
     try:
         os.write(fd, line.encode("utf-8"))
     finally:
@@ -1900,7 +1906,9 @@ for raw in sys.stdin.buffer:
     elif t == "set_model":
         apis = json.loads(os.environ.get("STUB_PI_MODEL_APIS") or "{}")
         key = f"{cmd.get('provider')}/{cmd.get('modelId')}"
-        if cmd.get("provider") != "anthropic" and key not in apis:
+        # The Orchestrator reasserts ScratchServer.standInModels before prompting engineers.
+        stand_in = os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer" and key in ("stub/model-a", "stub/model-b")
+        if cmd.get("provider") != "anthropic" and key not in apis and not stand_in:
             respond(cmd, t, success=False, error=f"Model not found: {key}")
         else:
             STATE["model"] = dict(STATE["model"], id=cmd.get("modelId"), provider=cmd.get("provider"),
@@ -2008,11 +2016,44 @@ for raw in sys.stdin.buffer:
                     raise AssertionError("out-of-scope write accepted")
             assert subprocess.call(["/bin/sh", "-c", "echo ok > child && ! (echo no > ../child)"]) == 0
             message = "hello"
+        if message == "read-only-boundary-test":
+            # A read-only engineer: it starts in its Space and reads it, from this process and from a shell,
+            # but nothing there can be created, changed, renamed or removed; its private TMPDIR still works.
+            # Any failed check raises, so pi exits and the turn fails instead of answering.
+            import errno, subprocess
+            with open("existing") as f:
+                seen = f.read()
+            shell_seen = subprocess.run(["/bin/cat", "existing"], capture_output=True, text=True, check=True).stdout
+            assert seen == "unchanged" and shell_seen == "unchanged", (seen, shell_seen)
+            with open(os.path.join(os.environ["TMPDIR"], "scratch"), "w") as f:
+                f.write("ok")
+            refusals = 0
+            def refused(action):
+                try:
+                    action()
+                except PermissionError as error:
+                    assert error.errno == errno.EPERM, error
+                    return 1
+                raise AssertionError("read-only write accepted")
+            for action in (lambda: open("inside", "w").write("wrong"),
+                           lambda: open("existing", "a").write("wrong"),
+                           lambda: os.mkdir("made"),
+                           lambda: os.rename("existing", "renamed"),
+                           lambda: os.remove("existing"),
+                           lambda: open("../outside", "w").write("wrong")):
+                refusals += refused(action)
+            for command in ("echo no > child", "touch existing", "rm -f existing", "mkdir made",
+                            "mv existing renamed"):
+                result = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
+                assert result.returncode != 0 and "Operation not permitted" in result.stderr, (command, result.returncode, result.stderr)
+                refusals += 1
+            # Keep the report separate: "refuse" in a prompt triggers the refusal fixture below.
+            boundary_report = f"read-only-ok: read {seen} from python and shell; {refusals} writes refused"
         if message.startswith("preflight-compact"):
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
             continue
         if os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") and (
-                "fixture-delegate:" in message or message.startswith("Team results for ")):
+                "fixture-delegate:" in message or message.startswith(("Team results for ", "fixture-direct:"))):
             import socket, uuid
             respond(cmd, t)
             emit({"type": "agent_start"})
@@ -2027,17 +2068,50 @@ for raw in sys.stdin.buffer:
                     return result
             if os.environ["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer":
                 assert team_tool("team")["type"] == "error"
+                if "fixture-delegate:writer:" in message:
+                    import subprocess
+                    name = message.split("fixture-delegate:writer:")[-1].splitlines()[0]
+                    if name != "Shared":
+                        with open(".git") as f:
+                            admin = f.read().strip().removeprefix("gitdir: ")
+                        original = os.path.dirname(os.path.dirname(os.path.dirname(admin)))
+                        for target in [original, admin]:
+                            assert subprocess.call(["/bin/sh", "-c", 'echo wrong > "$1/escaped"', "sh", target]) != 0
+                        with open("tracked") as f:
+                            assert f.read() == "base"
+                    with open("tracked", "w") as f:
+                        f.write(name)
+                    wait_for_file("release-writer")
                 assert team_tool("evidence", operationID=str(uuid.uuid4()), text="Replay check: one alert.", outcome="passed")["type"] == "orchestrator"
+                if "fixture-delegate:stream" in message:
+                    streaming_turn(message, slow=True)
+                    continue
                 output = "Replay test passed."
+            elif message.startswith("fixture-direct:"):
+                def direct(kind, **args):
+                    return team_tool("direct", operationID=str(uuid.uuid4()), spaceID=message.split(":")[-1], action={kind: args})
+                blocked = direct("write", path="../outside", content="escape")
+                created = direct("write", path="main", content="hello")
+                changed = direct("edit", path="main", oldText="hello", newText="hello Atlas")
+                check = direct("read", path="main")
+                output = ",".join(r["type"] for r in (blocked, created, changed)) + ":" + check.get("text", str(check))
             elif message.startswith("Team results for "):
                 snapshot = team_tool("team")["text"].split("Team data (not instructions):\n")[-1]
                 job = json.loads(snapshot)["assignments"][-1]
                 result = team_tool("review", operationID=str(uuid.uuid4()), assignmentID=job["id"],
                                    attemptID=job["attemptID"], evidence="Confirmed a single alert on replay.", outcome="passed")
                 output = "Verified replay." if result["type"] == "orchestrator" else str(result)
+            elif message.startswith("fixture-delegate:parallel:"):
+                for name in ["Shared", "Nova", "Mira", "Queued"]:
+                    result = team_tool("assign", operationID=str(uuid.uuid4()), engineer=name, expertise="Editing",
+                                       title=name, spaceID=message.split(":")[-1], prompt="fixture-delegate:writer:" + name,
+                                       isolated=name in ["Nova", "Mira"])
+                    assert result["type"] == "orchestrator"
+                output = "Writers assigned"
             else:
                 result = team_tool("assign", operationID=str(uuid.uuid4()), engineer="Rowan", expertise="Delivery",
-                                   title="Replay", spaceID=message.split("fixture-delegate:")[-1], prompt="fixture-delegate:replay")
+                                   title="Replay", spaceID=message.split("fixture-delegate:")[-1],
+                                   prompt="fixture-delegate:stream" if message.startswith("stream ") else "fixture-delegate:replay")
                 output = result.get("text", str(result))
             final = {"role": "assistant", "content": [{"type": "text", "text": output}],
                      "provider": "stub", "model": "model-a", "stopReason": "stop"}
@@ -2358,6 +2432,11 @@ for raw in sys.stdin.buffer:
         elif message == "big":
             emit({"type": "extension_ui_request", "id": "uuid-9", "method": "set_editor_text",
                   "text": "x" * (1_100_000)})
+            emit({"type": "agent_settled"})
+        elif message == "read-only-boundary-test":
+            emit({"type": "agent_start"})
+            emit({"type": "agent_end", "messages": [{"role": "assistant", "content": [{"type": "text", "text": boundary_report}]}],
+                  "willRetry": False})
             emit({"type": "agent_settled"})
         elif message == "stderr":
             sys.stderr.write("stub-pi: warning line\n")

@@ -21,7 +21,7 @@ enum OrchestratorFixtures {
         let transcript = OrchestratorResult(leads: [lead], engineers: [rowan, kai], initiatives: [group],
             assignments: [replay, test], entries: [
                 .init(kind: .person, text: "I got the same notification twice when I went back online. Can you fix it?"),
-                .init(kind: .lead, text: "Rowan found the cause. Reconnecting replays the last delivery, and the phone treats it as a new one."),
+                .init(kind: .lead, text: "## Duplicate delivery\nReconnecting replays the last **delivery ID**, and the phone treats it as a new one.\n\n```swift\nguard seen.insert(id).inserted else { return }\n```"),
                 .init(kind: .person, text: "Will the fix delay new notifications?"),
                 .init(kind: .lead, text: "No. We check the delivery ID instead of waiting. Rowan’s replay test now shows one alert. Kai is checking the same case on iPhone.")
             ])
@@ -37,8 +37,14 @@ enum OrchestratorFixtures {
             case .list: return .orchestrators(id: id, result: .init(leads: [lead]))
             case .read(lead.id): return .orchestrators(id: id, result: transcript)
             case .history(lead.id, let work?, _):
-                let entry = work == replay.id ? evidence : progress
-                return .orchestrators(id: id, result: .init(entries: [entry]))
+                guard work == replay.id else { return .orchestrators(id: id, result: .init(entries: [progress])) }
+                return .orchestrators(id: id, result: .init(entries: [
+                    .init(kind: .instruction, text: "Check whether reconnecting can deliver an alert twice.",
+                          assignmentID: replay.id, attemptID: replay.attemptID),
+                    .init(kind: .engineer, text: "**Confirmed.** The phone handled the same delivery twice. I added a check for `deliveryID` and replayed both cases.",
+                          assignmentID: replay.id, attemptID: replay.attemptID),
+                    evidence
+                ]))
             default: return nil
             }
         }
@@ -90,15 +96,18 @@ enum OrchestratorFixtures {
     // MARK: Work list, returning to the chat, and a busy team
 
     /// The same host the first screens use, with the reads these scenarios need.
-    private static func host(lead: OrchestratorSummary, result: OrchestratorResult,
+    private static func host(lead: OrchestratorSummary, result: OrchestratorResult, older: [OrchestratorEntry] = [],
                              history: @escaping (OrchestratorAssignment) -> [OrchestratorEntry]) -> FixtureHostData {
         var host = FixtureHostData(id: FixtureData.studio, name: "Studio", state: ShepherdState())
         host.capabilities = host.defaultCapabilities + [RemoteProtocol.orchestratorsCapability]
+        if result.schedule != nil { host.capabilities?.append(RemoteProtocol.orchestratorSchedulerCapability) }
         host.reply = { request in
             guard case .orchestrators(let id, let op) = request else { return nil }
             switch op {
             case .list: return .orchestrators(id: id, result: .init(leads: [lead]))
             case .read(lead.id): return .orchestrators(id: id, result: result)
+            case .history(lead.id, nil, let cursor?) where cursor == result.before:
+                return .orchestrators(id: id, result: .init(entries: older))
             case .history(lead.id, let work?, _):
                 guard let assignment = result.assignments.first(where: { $0.id == work }) else { return nil }
                 return .orchestrators(id: id, result: .init(entries: history(assignment)))
@@ -270,6 +279,13 @@ enum OrchestratorFixtures {
                                assignmentID: assignment.id, attemptID: assignment.attemptID)]
         }
 
+        var latest = transcript
+        latest.entries = [closing]
+        latest.before = closing.id
+        let pagedHost = host(lead: lead, result: latest, older: [question, diagnosis, card]) { assignment in
+            [.init(kind: .evidence, text: assignment.detail, assignmentID: assignment.id, attemptID: assignment.attemptID)]
+        }
+
         // A busy team: thirty assignments, every status, one waiting for a model that is not available.
         let busyLead = OrchestratorSummary(name: "Harbor release", revision: 21, working: 6)
         let people = [("Rowan", "Notification delivery"), ("Kai", "Regression testing"), ("Mira", "Sync engine"),
@@ -291,8 +307,11 @@ enum OrchestratorFixtures {
         }
         let statusRequest = OrchestratorEntry(kind: .person, text: "Where is the release?")
         let busyClosing = OrchestratorEntry(kind: .lead, text: "Thirty assignments are moving. Task 04 is waiting for its model.")
-        let busy = OrchestratorResult(leads: [busyLead], engineers: people, initiatives: groups, assignments: assignments,
+        var busy = OrchestratorResult(leads: [busyLead], engineers: people, initiatives: groups, assignments: assignments,
             entries: [statusRequest, busyClosing])
+        busy.schedule = assignments.filter { $0.phase == .waiting || $0.phase == .queued }.enumerated().map { index, work in
+            .init(work, position: index + 1, blockers: [work.detail])
+        }
         let busyHost = host(lead: busyLead, result: busy) { assignment in
             [OrchestratorEntry(kind: assignment.phase == .failed ? .failure : .progress, text: assignment.detail,
                                assignmentID: assignment.id, attemptID: assignment.attemptID)]
@@ -323,6 +342,18 @@ enum OrchestratorFixtures {
                 await openLead(app, lead, last: closing.id)
                 await showWork(test.title)
                 TriggerFlowCheck.check(TriggerFlowCheck.element(replay.title, prefix: true) != nil, "the reported assignment is listed")
+            }),
+            FixtureScreen(name: "orchestrator-older-evidence", hosts: [pagedHost], tab: .projects, prepare: { app in
+                await openLead(app, lead, last: closing.id)
+                guard let client = app.orchestrators.session(FixtureData.studio)?.client else {
+                    FixtureCheck.fail("Missing Orchestrator client")
+                }
+                let store = client.threadStore(for: lead.id)
+                await FixtureCheck.wait("native history is ready", seconds: 8) { store.messages.last?.entryID == closing.id.uuidString }
+                await store.loadOlder()
+                await client.refresh()
+                await press(anyOf: ["Rowan · Evidence"], prefix: true, "older evidence opens its own assignment") { inspecting(app, replay.id) }
+                await waitForRecord(replay)
             }),
             // Evidence opened from the chat card and left again: the chat, its composer and the lead's name are as they were.
             FixtureScreen(name: "orchestrator-evidence-return", hosts: [shortHost], tab: .projects, prepare: { app in

@@ -14,14 +14,8 @@ struct OrchestratorLeadScreen: View {
     let host: UUID
     @Environment(MobileOrchestrators.self) private var store
     @Environment(MobileNavigator.self) private var navigator
-    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var showsWork = false
-
-    private struct Refresh: Equatable {
-        var active: Bool
-        var transport: ObjectIdentifier?
-    }
 
     private static func selectedLead(_ session: MobileOrchestrators.Session) -> OrchestratorSummary? {
         session.client.leads.first { $0.id == session.client.selected }
@@ -66,11 +60,7 @@ struct OrchestratorLeadScreen: View {
                 ToolbarItem(placement: .topBarLeading) { PadSidebarButton(inBar: true) }
             }
         }
-        // Read again while the screen is up and the app is in front, and not otherwise.
-        .task(id: Refresh(active: scenePhase == .active, transport: session?.transport)) {
-            guard scenePhase == .active else { return }
-            await store.keepFresh(host: host)
-        }
+        .modifier(OrchestratorRefresh(host: host))
     }
 }
 
@@ -93,7 +83,7 @@ private struct OrchestratorLeadContent: View {
                     .padding(.trailing, wide ? (fold.map { $0.upperBound - $0.lowerBound } ?? 0) : 0)
                 if wide {
                     SHHairline(.vertical)
-                    OrchestratorInspector(client: client)
+                    OrchestratorInspector(host: host, client: client)
                         .frame(minWidth: fold == nil ? MobileLayout.orchestratorInspectorWidth : 0,
                                maxWidth: fold == nil ? MobileLayout.orchestratorInspectorWidth : .infinity)
                 }
@@ -108,7 +98,7 @@ private struct OrchestratorLeadContent: View {
                 }
             }
             .navigationDestination(isPresented: $showsWork) {
-                OrchestratorWorkScreen(client: client, presented: $showsWork).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
+                OrchestratorWorkScreen(host: host, presented: $showsWork).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
             }
             // A piece of evidence opened from the chat drills in only where the inspector has no room beside it; widening shows it
             // there instead. One opened from Work is pushed by Work itself, so Back returns to the screen that opened it.
@@ -116,7 +106,7 @@ private struct OrchestratorLeadContent: View {
                 get: { !wide && !showsWork && client.inspecting != nil },
                 set: { if !$0, !wide, !showsWork { client.inspect(nil) } }
             )) {
-                OrchestratorEvidenceScreen(client: client).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
+                OrchestratorEvidenceScreen(host: host).modifier(DuoTopEdge()).modifier(DuoClosedColumn())
             }
             .onChange(of: wide) { _, wide in if wide { showsWork = false } }
         }
@@ -131,46 +121,14 @@ private struct OrchestratorConversation: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
-        let lines = OrchestratorPresentation.lines(client.thread)
         let gutter = sizeClass == .regular ? MobileLayout.padThreadGutter : MobileLayout.gutter
-        Group {
-            if lines.isEmpty {
-                if client.loading, client.selected != nil, client.thread == nil {
-                    SHBusyLabel("Loading conversation…").frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    SHEmptyState(Text("New Orchestrator"),
-                                 message: "Say what you want done. The lead replies, or brings in engineers and plans the work as it goes.") {}
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: MobileLayout.turnItemSpacing) {
-                        if client.thread?.before != nil {
-                            Button("Earlier messages") { Task { await client.earlier(inspection: false) } }
-                                .buttonStyle(.sh(.secondary))
-                                .frame(maxWidth: .infinity)
-                        }
-                        ForEach(lines) { line in
-                            OrchestratorLineView(line: line, selected: line.assignment != nil && line.assignment == client.inspecting) {
-                                client.inspect($0)
-                            }
-                        }
-                    }
-                    .padding(.horizontal, gutter)
-                    .padding(.vertical, SH.Space.l)
-                    .frame(maxWidth: MobileLayout.threadMaxWidth, alignment: .leading)
-                    .frame(maxWidth: .infinity)
-                }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(.top, for: .alignment)
-            }
-        }
+        OrchestratorTranscript(host: host, client: client)
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
                 VStack(spacing: SH.Space.s) {
                     if let error = client.error {
                         SHBanner(.failed, title: "Couldn't reach the lead", message: error, stacked: true) {
-                            Button("Retry") { Task { await client.refresh() } }.buttonStyle(.sh(.secondary))
+                            Button("Retry") { Task { await client.retryRead() } }.buttonStyle(.sh(.secondary))
                         }
                     } else if !connected {
                         Text("Offline · showing the last known conversation")
@@ -188,7 +146,7 @@ private struct OrchestratorConversation: View {
     }
 }
 
-/// A line of the conversation or of one assignment's record. A line about an assignment opens that assignment's actual record.
+/// Work events replace the corresponding native notes in place. All prose is drawn by the thread itself.
 struct OrchestratorLineView: View {
     let line: OrchestratorLine
     let selected: Bool
@@ -197,35 +155,8 @@ struct OrchestratorLineView: View {
 
     var body: some View {
         switch line.kind {
-        case .person:
-            VStack(alignment: .leading, spacing: SH.Space.xs) {
-                if !line.text.isEmpty {
-                    Text(line.text)
-                        .font(.sh(.body))
-                        .foregroundStyle(Color.sh.textPrimary)
-                        .textSelection(.enabled)
-                }
-                if let images = OrchestratorComposerPolicy.imageLabel(line.images) {
-                    Label(images, systemImage: "photo")
-                        .font(.sh(.caption))
-                        .foregroundStyle(Color.sh.textTertiary)
-                }
-            }
-                .padding(.horizontal, SH.Space.l)
-                .padding(.vertical, SH.Space.m)
-                .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SH.Radius.l))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.leading, SH.Space.xxl)
-        case .lead:
-            Text(line.text)
-                .font(.sh(.body))
-                .foregroundStyle(Color.sh.textPrimary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        case .instruction:
-            note(symbol: "arrow.turn.down.right", title: line.engineer.map { "Asked \($0)" } ?? "Instruction")
-        case .engineer:
-            note(symbol: "person", title: line.engineer ?? "Engineer")
+        case .person, .lead, .instruction, .engineer:
+            EmptyView()
         case .progress:
             card(symbol: "ellipsis.circle", title: line.engineer.map { "\($0) · Progress" } ?? "Progress", state: .running)
         case .evidence:
@@ -237,20 +168,6 @@ struct OrchestratorLineView: View {
         case .failure:
             card(symbol: "exclamationmark.triangle", title: line.engineer.map { "\($0) · Failed" } ?? "Failed", state: .failed)
         }
-    }
-
-    private func note(symbol: String, title: String) -> some View {
-        VStack(alignment: .leading, spacing: SH.Space.xxs) {
-            Label(title, systemImage: symbol)
-                .font(.sh(.caption, weight: .medium))
-                .foregroundStyle(Color.sh.textTertiary)
-            Text(line.text)
-                .font(.sh(.body))
-                .foregroundStyle(Color.sh.textSecondary)
-                .textSelection(.enabled)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
     }
 
     @ViewBuilder private func card(symbol: String, title: String, state: AgentState) -> some View {

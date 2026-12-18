@@ -27,7 +27,7 @@ enum PeerCheckouts {
     // `status` can call configured clean filters, even without index writes. Allow only Apple's git
     // (including the executable its system shim selects), with no filesystem writes or network.
     // An unsupported tool location or sandbox failure yields unknown, not an unrestricted retry.
-    private static let profile = #"""
+    static let profile = #"""
         (version 1)
         (allow default)
         (deny process-exec (with no-log))
@@ -38,15 +38,19 @@ enum PeerCheckouts {
         (deny network* (with no-log))
         """#
 
-    private static func status(in directory: String, timeout: TimeInterval) -> Observation {
-        let cwd = (directory as NSString).expandingTildeInPath
-        guard cwd.hasPrefix("/"), !cwd.utf8.contains(0) else { return .unknown }
+    static var environment: [String: String] {
         var environment = ProcessInfo.processInfo.environment.filter { key, _ in
             !key.hasPrefix("GIT_") || ["GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"].contains(key)
         }
         environment["GIT_TERMINAL_PROMPT"] = "0"
         environment["GIT_ALLOW_PROTOCOL"] = ""
         environment["GIT_NO_LAZY_FETCH"] = "1"
+        return environment
+    }
+
+    private static func status(in directory: String, timeout: TimeInterval) -> Observation {
+        let cwd = (directory as NSString).expandingTildeInPath
+        guard cwd.hasPrefix("/"), !cwd.utf8.contains(0) else { return .unknown }
         let argv = ["/usr/bin/sandbox-exec", "-p", profile, "/usr/bin/git", "--no-optional-locks", "-C", cwd,
                     "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.splitIndex=false",
                     "status", "--porcelain=v2", "--branch", "--ahead-behind", "-z",
