@@ -70,6 +70,17 @@ extension FixtureCatalog {
                               await NewThreadFixtures.form { $0.panel = .model }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
                           }),
+            // The picker where the host has Kestrel on: each section names its harness.
+            FixtureScreen(name: "newthread-models-harnesses", hosts: NewThreadFixtures.hosts().map { host in
+                              var host = host
+                              host.newThreadModels = host.models + ["kestrel:anthropic/claude-opus", "kestrel:anthropic/claude-sonnet"]
+                              return host
+                          },
+                          routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
+                          prepare: { app in
+                              await NewThreadFixtures.form { $0.panel = .model }
+                              if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                          }),
             FixtureScreen(name: "newthread-folders", hosts: NewThreadFixtures.hosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,
                           prepare: { app in

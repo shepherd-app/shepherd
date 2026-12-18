@@ -49,6 +49,8 @@ struct FixtureHostData {
     /// Answers hello as a host that doesn't know the token does: `shared_token_retired` ("Pair again"), then it closes.
     var refusesToken = false
     var models: [String] = ["anthropic/claude-opus", "anthropic/claude-sonnet", "openai/gpt-5"]
+    /// What New thread's picker offers where another harness is on (`ModelListing.newThreadModels`); nil is pi alone.
+    var newThreadModels: [String]? = nil
     /// The models `listModels` says take no thinking level; nil answers as an older host does.
     var withoutThinking: [String]? = nil
     /// The levels models.json configures per model (`ModelListing.thinkingLevels`).

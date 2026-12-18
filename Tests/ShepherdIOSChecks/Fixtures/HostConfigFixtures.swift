@@ -10,6 +10,8 @@ extension FixtureCatalog {
     static var hostConfig: [FixtureScreen] {
         [
             FixtureScreen(name: "settings-experiments-hosts", hosts: FixtureData.configuredHosts(), routes: [.settings(.experiments)], tab: .settings),
+            // Settings ▸ Harnesses: a switch per harness on each host; Studio has Kestrel on.
+            FixtureScreen(name: "settings-harnesses", hosts: FixtureData.configuredHosts(), routes: [.settings(.harnesses)], tab: .settings),
             FixtureScreen(name: "settings-agents-subagents", hosts: FixtureData.configuredHosts(), routes: [.settings(.agents)], tab: .settings),
             // Agents' foot: the Subagents card ends with Profiles, which opens them.
             FixtureScreen(name: "settings-agents-profiles", hosts: FixtureData.configuredHosts(), routes: [.settings(.agents)], tab: .settings,
@@ -51,6 +53,7 @@ extension FixtureData {
             guard host.id == studio else { return host }
             var settings = hostSettings()
             settings.goalsEnabled = true
+            if let kestrel = settings.harnesses.firstIndex(where: { $0.id == "kestrel" }) { settings.harnesses[kestrel].on = true }
             settings.subagentDefaults = HostSettings.SubagentDefaults(concurrency: 6, model: "anthropic/claude-sonnet", thinking: .low, context: .fork)
             host.hostSettings = settings
             host.reply = { request in
