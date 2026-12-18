@@ -39,7 +39,7 @@ final class OrchestratorDirect: @unchecked Sendable {
         lock.withLock {
             task = Task.detached(priority: .userInitiated) { [self] in
                 let result = Result {
-                    guard !cancelled else { throw CancellationError() }
+                    guard !cancelled, mutation == nil else { throw CancellationError() }
                     return try scope.run(action, didSpawn: didSpawn)
                 }
                 completion(result)
@@ -72,8 +72,9 @@ final class DirectSpace: Sendable {
                   return PiHome.isInside(root, other) || PiHome.isInside(other, root)
               }) else { throw Self.denied }
         let fd = open(root, O_DIRECTORY | O_RDONLY | O_NOFOLLOW_ANY | O_CLOEXEC)
-        var info = stat(), source = stat()
-        guard fd >= 0, fstat(fd, &info) == 0, info.st_uid == geteuid(), stat(space.path, &source) == 0,
+        var info = stat(), source = stat(), volume = statfs()
+        guard fd >= 0, fstatfs(fd, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0,
+              fstat(fd, &info) == 0, info.st_uid == geteuid(), stat(space.path, &source) == 0,
               source.st_dev == info.st_dev, source.st_ino == info.st_ino else {
             if fd >= 0 { close(fd) }
             throw Self.denied
@@ -91,7 +92,8 @@ final class DirectSpace: Sendable {
               current.st_dev == pinned.st_dev, current.st_ino == pinned.st_ino else { throw Self.denied }
     }
 
-    func run(_ action: OrchestratorDirectAction, didSpawn: (@Sendable (pid_t) -> Void)? = nil) throws -> String {
+    func run(_ action: OrchestratorDirectAction, didSpawn: (@Sendable (pid_t) -> Void)? = nil,
+             cancelled: () -> Bool = { false }) throws -> String {
         try checkRoot()
         let output: String
         switch action {
@@ -110,12 +112,12 @@ final class DirectSpace: Sendable {
                       before.range(of: old, options: [.literal, .backwards]) == range else {
                     throw OrchestrationError("Edit needs one exact unique match. Read the file again.")
                 }
-                try save(before.replacingCharacters(in: range, with: new), parent: parent, name: leaf, expected: info)
+                try save(before.replacingCharacters(in: range, with: new), parent: parent, name: leaf, expected: info, cancelled: cancelled)
                 return "Edited one match."
             }
         case let .write(name, content):
             return try file(name) { parent, leaf in
-                try save(content, parent: parent, name: leaf, expected: nil)
+                try save(content, parent: parent, name: leaf, expected: nil, cancelled: cancelled)
                 return "Created file."
             }
         }
@@ -127,7 +129,7 @@ final class DirectSpace: Sendable {
         let parts = relative.components(separatedBy: "/")
         guard relative.utf8.count <= 1024, !relative.utf8.contains(0),
               parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") }), let name = parts.last else { throw Self.denied }
-        var parent = dup(directory)
+        var parent = fcntl(directory, F_DUPFD_CLOEXEC, 0)
         guard parent >= 0 else { throw Self.denied }
         defer { close(parent) }
         for component in parts.dropLast() {
@@ -153,14 +155,15 @@ final class DirectSpace: Sendable {
 
     /// Stage beside the target. No truncation on failure and no writes through the old inode.
     /// New files are exclusive; edits recheck the exact file read before the atomic replacement.
-    private func save(_ text: String, parent: Int32, name: String, expected: stat?) throws {
+    private func save(_ text: String, parent: Int32, name: String, expected: stat?, cancelled: () -> Bool) throws {
         var folder = stat(), root = stat()
         guard text.utf8.count <= Self.limit, !text.utf8.contains(0), fstat(parent, &folder) == 0,
               fstat(directory, &root) == 0, folder.st_dev == root.st_dev else { throw Self.denied }
         let temp = ".shepherd-direct-" + UUID().uuidString
         let fd = openat(parent, temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw Self.denied }
-        defer { close(fd); unlinkat(parent, temp, 0) }
+        var committed = false
+        defer { close(fd); if !committed { unlinkat(parent, temp, 0) } }
         try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: Data(text.utf8))
         if let expected {
             var current = stat()
@@ -171,9 +174,14 @@ final class DirectSpace: Sendable {
                   current.st_ctimespec.tv_nsec == expected.st_ctimespec.tv_nsec else { throw Self.denied }
         }
         try checkRoot()
+        var location = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(parent, F_GETPATH, &location) == 0,
+              location.withUnsafeBufferPointer({ PiHome.isInside(String(cString: $0.baseAddress!), path) }),
+              !cancelled() else { throw Self.denied }
         guard renameatx_np(parent, temp, parent, name, expected == nil ? UInt32(RENAME_EXCL) : 0) == 0 else {
             throw OrchestrationError("Could not save. Write only creates new files; edit existing files instead.")
         }
+        committed = true
     }
 
     // system.sb supplies the OS runtime bootstrap, not filesystem authority. Override its grants
@@ -192,7 +200,7 @@ final class DirectSpace: Sendable {
         """#
 
     private func shell(_ args: [String], search: Bool, didSpawn: (@Sendable (pid_t) -> Void)?) throws -> String {
-        try OrchestratorWriteScope.checkLinks(in: path)
+        try OrchestratorWriteScope.checkLinks(in: path, deadline: .now() + 4)
         try checkRoot()
         let argv = ["/usr/bin/sandbox-exec", "-D", "SPACE=" + path, "-p", Self.profile, "/bin/bash", "--noprofile", "--norc"] + args
         let result = try BoundedCommand.run(argv, directoryFD: directory,

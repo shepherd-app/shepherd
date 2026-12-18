@@ -40,13 +40,13 @@ extension SessionServer {
         runtime.perform({ try $0.request(request) }, completion: completion)
     }
 
-    func orchestratorTool(_ request: OrchestratorTool, agent: AgentID, client: ExtensionConnection? = nil,
+    func orchestratorTool(_ request: OrchestratorTool, agent: AgentID, client: ExtensionConnection,
                           completion: @escaping @Sendable (Result<String, Error>) -> Void) {
         guard let runtime = orchestratorRuntime, runtime.agents.contains(agent), !drainingForUpdate else {
             completion(.failure(OrchestrationError("The agent is no longer running."))); return
         }
         if case .direct(let operation, let space, let action) = request {
-            guard let client, client.directCall == nil, runtime.enabled == true, !runtime.changingExperiment else {
+            guard client.directCall == nil, runtime.enabled == true, !runtime.changingExperiment else {
                 completion(.failure(OrchestrationError("Direct tools are unavailable."))); return
             }
             let call = OrchestratorDirect(agent: agent, operation: operation, spaceID: space, action: action)
@@ -157,19 +157,24 @@ final class OrchestratorRuntime: @unchecked Sendable {
                 guard let server, !server.drainingForUpdate, agents.contains(call.agent),
                       server.store.state.spaces == spaces else {
                     call.cancel()
-                    finishDirect(call, .failure(CancellationError()), completion)
+                    finishDirect(call, completion) { throw CancellationError() }
                     return
                 }
-                call.start(in: scope) { result in
-                    self.queue.async { self.finishDirect(call, result, completion) }
+                if call.mutation != nil {
+                    // Commit this one bounded local file on the owner's lane, serialized with Stop.
+                    finishDirect(call, completion) { try scope.run(call.action, cancelled: { call.cancelled }) }
+                } else {
+                    call.start(in: scope) { result in
+                        self.queue.async { self.finishDirect(call, completion) { try result.get() } }
+                    }
                 }
             }
         }
     }
 
-    private func finishDirect(_ call: OrchestratorDirect, _ result: Result<String, Error>,
-                              _ completion: @escaping @Sendable (Result<String, Error>) -> Void) {
-        perform({ try $0.completeDirect(call, result: result) }) { [self] outcome in
+    private func finishDirect(_ call: OrchestratorDirect, _ completion: @escaping @Sendable (Result<String, Error>) -> Void,
+                              operation: @escaping @Sendable () throws -> String) {
+        perform({ try $0.completeDirect(call, operation: operation) }) { [self] outcome in
             directCalls[call.agent] = nil
             completion(outcome)
         }

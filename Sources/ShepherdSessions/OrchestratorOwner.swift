@@ -559,7 +559,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         return scope
     }
 
-    func completeDirect(_ call: OrchestratorDirect, result: Result<String, Error>) throws -> String {
+    func completeDirect(_ call: OrchestratorDirect, operation: () throws -> String) throws -> String {
         guard directCalls[call.agent] === call else { throw OrchestrationError("Direct operation expired.") }
         defer {
             directCalls[call.agent] = nil
@@ -570,7 +570,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         let db = try store()
         var team = try load(id, from: db)
         guard Self.permitsDirect(call.agent, team) else { throw OrchestrationError("This turn is no longer permitted.") }
-        let reply = try result.get()
+        let reply = try operation()
         if let path = call.mutation {
             let entry = OrchestratorEntry(kind: .file, text: NativeRedaction.projectData("Lead: \(path)"))
             try persist(&team, entries: [entry], in: db)

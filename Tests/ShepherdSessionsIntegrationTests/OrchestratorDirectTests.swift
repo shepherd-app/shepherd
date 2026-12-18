@@ -101,7 +101,7 @@ struct OrchestratorDirectTests {
                                            spaceID: space.id, title: "Replay", prompt: "Check", model: nil)
         _ = try f.owner.tool(work, agent: f.lead, spaces: [space])
         #expect(f.workers.isEmpty)
-        #expect(throws: CancellationError.self) { try f.owner.completeDirect(call, result: .failure(CancellationError())) }
+        #expect(throws: CancellationError.self) { try f.owner.completeDirect(call) { throw CancellationError() } }
         let engineer = try #require(f.workers.first?.turn.agent)
         #expect(throws: OrchestrationError.self) { try reserve(f.lead) }
         #expect(throws: OrchestrationError.self) { try reserve(engineer) }
@@ -112,6 +112,16 @@ struct OrchestratorDirectTests {
         #expect(review.turn.reviewEvent)
         #expect(throws: OrchestrationError.self) { try reserve(review.turn.agent) }
         #expect(throws: OrchestrationError.self) { try reserve(f.lead) }
+    }
+
+    @Test func stopBetweenReservationAndCommitNeverRunsTheWrite() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        let space = Space(name: "Atlas", path: try scratch.make().path)
+        let call = OrchestratorDirect(agent: f.lead, operation: UUID(), spaceID: space.id, action: .write(path: "new", content: "x"))
+        let scope = try f.owner.reserveDirect(call, spaces: [space], home: PiSetup.app.files)
+        _ = try f.send("Stop")
+        #expect(throws: OrchestrationError.self) { try f.owner.completeDirect(call) { try scope.run(call.action) } }
+        #expect(!FileManager.default.fileExists(atPath: space.path + "/new"))
     }
 
     @Test(arguments: ["stop", "initiative", "hold"])
@@ -138,7 +148,7 @@ struct OrchestratorDirectTests {
             result.current != nil && kill(running, 0) == -1 && errno == ESRCH
         }
         let outcome = try #require(result.current)
-        #expect(throws: OrchestrationError.self) { try f.owner.completeDirect(active, result: outcome) }
+        #expect(throws: OrchestrationError.self) { try f.owner.completeDirect(active) { try outcome.get() } }
         #expect(throws: OrchestrationError.self) { try f.owner.reserveDirect(call(), spaces: [space], home: home) }
     }
 }

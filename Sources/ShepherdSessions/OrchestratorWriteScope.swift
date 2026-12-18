@@ -40,7 +40,7 @@ struct OrchestratorWriteScope {
 
     // A path-based sandbox cannot tell that an inode also has a name outside
     // the permitted tree. Count every link, without following symlinks.
-    static func checkLinks(in folder: String) throws {
+    static func checkLinks(in folder: String, deadline: DispatchTime? = nil) throws {
         struct File: Hashable { let device: dev_t; let inode: ino_t }
         var remaining = [File: Int]()
         let root = URL(fileURLWithPath: folder).resolvingSymlinksInPath()
@@ -52,7 +52,10 @@ struct OrchestratorWriteScope {
             return false
         }) else { throw unreadable }
         for case let url as URL in contents {
-            try Task.checkCancellation()
+            if let deadline {
+                try Task.checkCancellation()
+                guard DispatchTime.now() < deadline else { throw unreadable }
+            }
             var file = stat()
             guard lstat(url.path, &file) == 0 else { throw unreadable }
             guard file.st_mode & S_IFMT == S_IFREG, file.st_nlink > 1 else { continue }

@@ -66,7 +66,7 @@ public enum BoundedCommand {
         try checked(posix_spawn_file_actions_adddup2(&actions, pipes[0][0], STDIN_FILENO))
         try checked(posix_spawn_file_actions_adddup2(&actions, pipes[1][1], STDOUT_FILENO))
         try checked(posix_spawn_file_actions_adddup2(&actions, pipes[2][1], STDERR_FILENO))
-        if let directoryFD { try checked(posix_spawn_file_actions_addfchdir_np(&actions, directoryFD)) }
+        if let directoryFD { try checked(posix_spawn_file_actions_addfchdir(&actions, directoryFD)) }
         else if let directory { try checked(posix_spawn_file_actions_addchdir(&actions, directory.path)) }
         // Same ownership and inherited-signal rules as RPCSession.spawn.
         var attr: posix_spawnattr_t?
