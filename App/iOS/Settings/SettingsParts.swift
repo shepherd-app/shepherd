@@ -192,11 +192,12 @@ struct SettingsRow: View, Equatable {
     let chevron: Bool
     let selected: Bool
     let dimmed: Bool
+    let wrapsText: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
     init(_ title: String, subtitle: String? = nil, subtitleMono: Bool = false, subtitleTone: AgentState? = nil,
          leading: SettingsRow.Leading = .none, trailing: SettingsRow.Trailing = .none, chevron: Bool = true,
-         selected: Bool = false, dimmed: Bool = false) {
+         selected: Bool = false, dimmed: Bool = false, wrapsText: Bool = false) {
         self.title = title
         self.subtitle = subtitle
         self.subtitleMono = subtitleMono
@@ -206,12 +207,13 @@ struct SettingsRow: View, Equatable {
         self.chevron = chevron
         self.selected = selected
         self.dimmed = dimmed
+        self.wrapsText = wrapsText
     }
 
     nonisolated static func == (a: SettingsRow, b: SettingsRow) -> Bool {
         a.title == b.title && a.subtitle == b.subtitle && a.subtitleMono == b.subtitleMono && a.subtitleTone == b.subtitleTone
             && a.leading == b.leading && a.trailing == b.trailing && a.chevron == b.chevron
-            && a.selected == b.selected && a.dimmed == b.dimmed
+            && a.selected == b.selected && a.dimmed == b.dimmed && a.wrapsText == b.wrapsText
     }
 
     var body: some View {
@@ -222,12 +224,12 @@ struct SettingsRow: View, Equatable {
                 Text(title)
                     .font(.sh(.ui, weight: selected ? .semibold : .medium))
                     .foregroundStyle(sh.textPrimary)
-                    .lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    .lineLimit(wrapsText ? nil : (typeSize.isAccessibilitySize ? 3 : 1))
                 if let subtitle {
                     Text(subtitle)
                         .font(subtitleMono ? .shMono(MobileLayout.settingsNoteCodeSize) : .shSans(MobileLayout.settingsCaptionSize))
                         .foregroundStyle(subtitleTone?.textColor ?? sh.textSecondary)
-                        .lineLimit(typeSize.isAccessibilitySize ? SHListMetrics.accessibilityStatusLines : 1)
+                        .lineLimit(wrapsText ? nil : (typeSize.isAccessibilitySize ? SHListMetrics.accessibilityStatusLines : 1))
                 }
                 if typeSize.isAccessibilitySize { SettingsRowValue(trailing: trailing) }
             }

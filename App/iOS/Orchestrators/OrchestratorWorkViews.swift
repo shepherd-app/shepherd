@@ -66,7 +66,7 @@ struct OrchestratorWorkList: View {
                                     OrchestratorScheduledRow(client: client, id: row.id) {
                                         Button { client.inspect(row.id) } label: {
                                             SettingsRow(row.title, subtitle: row.line, subtitleMono: false, leading: .state(row.tone.state),
-                                                        selected: client.inspecting == row.id)
+                                                        selected: client.inspecting == row.id, wrapsText: true)
                                         }
                                         .buttonStyle(.shRow(radius: 0))
                                         .accessibilityLabel("\(row.title), \(row.line)")
