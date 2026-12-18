@@ -24,9 +24,17 @@ public final class OrchestratorClient {
     public private(set) var leads: [OrchestratorSummary] = []
     public private(set) var selected: OrchestratorID?
     /// The selected lead's newest entries, with the earlier-page cursor in `before`.
-    public private(set) var thread: OrchestratorResult?
+    public private(set) var thread: OrchestratorResult? {
+        didSet {
+            guard oldValue != thread, let selected else { return }
+            native.invalidate(stores[selected])
+            native.inspector?.store.revisionAvailable()
+        }
+    }
     /// The entries of one assignment, while one is being inspected.
-    public private(set) var inspection: OrchestratorResult?
+    public private(set) var inspection: OrchestratorResult? {
+        didSet { if inspection != oldValue { native.invalidate(native.inspector?.store) } }
+    }
     public private(set) var inspecting: AssignmentID?
     public private(set) var error: String?
     /// A request is in flight.
@@ -122,7 +130,9 @@ public final class OrchestratorClient {
         return chooseModel(model, thinking: level)
     }
 
-    @ObservationIgnored private let transport: Transport
+    @ObservationIgnored let transport: Transport
+    @ObservationIgnored var native = OrchestratorThreads()
+    public var supportsLiveThreads: Bool { host?.supports(.orchestratorThreads) == true }
     /// Bumped when the selection or inspection target changes; an older request's answer is dropped.
     @ObservationIgnored private var epoch = 0
     @ObservationIgnored private var started = 0
@@ -156,6 +166,7 @@ public final class OrchestratorClient {
             }
             return try await client.orchestrators(request)
         }
+        client.observeOrchestrators(self)
     }
 
     /// For tests and other transports.
@@ -199,6 +210,7 @@ public final class OrchestratorClient {
     public func inspect(_ id: AssignmentID?) {
         guard id != inspecting else { return }
         epoch += 1
+        native.select(lead: selected, assignment: id)
         inspecting = id
         inspection = nil
         pagingInspection = false
@@ -206,6 +218,7 @@ public final class OrchestratorClient {
 
     private func switchTo(_ id: OrchestratorID) {
         epoch += 1
+        native.select(lead: id, assignment: nil)
         selected = id
         thread = nil
         inspection = nil
@@ -219,14 +232,39 @@ public final class OrchestratorClient {
 
     /// Reloads the list, the selected lead's newest page and the inspected assignment's newest page.
     /// Pages loaded earlier stay. Safe to call repeatedly while the view is visible.
-    public func refresh() async {
+    public func refresh() async { await refresh(isPush: false) }
+
+    /// Live text replaces a local tail without another read. A durable change invalidates
+    /// the list and selected pages together. Several hints in flight owe only one more read.
+    func changed(_ stream: OrchestratorStream?) {
+        guard supportsLiveThreads else { return }
+        if let stream {
+            let work = stream.entry.assignmentID
+            guard selected == stream.lead, work == nil || inspecting == work else { return }
+            let store = work == nil ? stores[stream.lead] : native.inspector?.store
+            native.receive(stream, scope: .init(lead: stream.lead, assignment: work), store: store)
+            return
+        }
+        native.dirty = true
+        guard !native.refreshing else { return }
+        native.refreshing = true
+        Task { [weak self] in
+            while let self, self.native.dirty {
+                self.native.dirty = false
+                await self.refresh(isPush: true)
+            }
+            self?.native.refreshing = false
+        }
+    }
+
+    private func refresh(isPush: Bool) async {
         started += 1
         let sequence = started
         let epoch = epoch
         let lead = selected
         let assignment = inspecting
-        begin()
-        defer { end() }
+        if !isPush { begin() }
+        defer { if !isPush { end() } }
         do {
             let list = try await transport(.list)
             var read: OrchestratorResult?
@@ -240,10 +278,14 @@ public final class OrchestratorClient {
             }
             guard epoch == self.epoch, sequence > applied else { return }
             applied = sequence
-            leads = list.leads
-            thread = read.map { Self.merged(thread, $0) }
-            if assignment != nil { inspection = history.map { Self.merged(inspection, $0) } }
-            error = nil
+            if leads != list.leads { leads = list.leads }
+            let next = read.map { Self.merged(thread, $0) }
+            if thread != next { thread = next }
+            if assignment != nil {
+                let page = history.map { Self.merged(inspection, $0) }
+                if inspection != page { inspection = page }
+            }
+            if !isPush { error = nil }
         } catch {
             guard epoch == self.epoch, !(error is CancellationError) else { return }
             self.error = Self.words(error)

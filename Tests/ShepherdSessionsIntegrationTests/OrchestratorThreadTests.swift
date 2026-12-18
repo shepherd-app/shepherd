@@ -1,0 +1,115 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+import ShepherdRemote
+import ShepherdTestSupport
+import Testing
+@testable import ShepherdSessions
+
+@Suite("Orchestrator native thread transport", .integrationTimeLimit)
+struct OrchestratorThreadTests {
+    /// The viewing connection never sends or periodically reloads the list. A separate viewer
+    /// starts work, then the stub blocks twice until the native store has drawn each replacement.
+    @MainActor @Test(arguments: [false, true])
+    func aSecondViewerFollowsTheAssistantThroughSettlement(engineer: Bool) async throws {
+        try StubPi.installAsEngine()
+        let remote = try RemoteHost(orchestrators: true)
+        defer { remote.stop() }
+        remote.host.useRealPeerCheck()
+        let author = try await remote.typed(); defer { author.disconnect() }
+        let viewer = try await remote.typed(); defer { viewer.disconnect() }
+        let lead = OrchestratorID()
+        let client = OrchestratorClient(client: viewer)
+        #expect(client.supportsLiveThreads)
+        client.select(lead)
+        await client.refresh()
+        let folder = remote.host.dir.appendingPathComponent("Atlas")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let space = Space(name: "Atlas", path: folder.path)
+        if engineer { try await remote.server.addSpace(space) }
+        let prompt = engineer ? "stream fixture-delegate:\(space.id.rawValue)" : "slow"
+        _ = try await author.orchestrators(.message(lead, operationID: UUID(), expectedRevision: 0, text: prompt))
+        try await eventuallyOnMain("the committed lead or assignment without a poll") {
+            engineer ? client.thread?.assignments.first?.phase == .running : client.thread?.stream != nil
+        }
+        var work: AssignmentID?
+        if engineer {
+            work = try #require(client.thread?.assignments.first?.id)
+            client.inspect(work)
+            await client.refresh()
+        }
+        let store = client.threadStore(for: lead, assignmentID: work)
+        let request = client.threadRequest(for: lead, assignmentID: work)
+        let viewing = Task { await store.run(request: request) }
+        defer { viewing.cancel() }
+        let partial = "Hello line\u{2028}sep"
+        try await eventuallyOnMain("first text delta before message_end") {
+            store.snapshot?.provisional.first?.blocks.first?.text == partial
+        }
+        let live = try #require(store.snapshot?.provisional.first)
+        #expect(live.status == "streaming" && store.snapshot?.running == true)
+        // A late reader rejoins at the same partial, while a legacy reader gets only
+        // committed entries. Neither can disturb the first viewer's subscription.
+        let joined = try await author.orchestrators(engineer ? .history(lead, assignmentID: work, before: nil) : .read(lead))
+        #expect(joined.stream?.entry.id.uuidString == live.entryID && joined.stream?.entry.text == partial)
+        let legacy = try await remote.typed(capabilities: RemoteProtocol.clientCapabilities.filter { $0 != RemoteProtocol.orchestratorThreadsCapability })
+        defer { legacy.disconnect() }
+        let oldPage = try await legacy.orchestrators(engineer ? .history(lead, assignmentID: work, before: nil) : .read(lead))
+        #expect(oldPage.stream == nil && !oldPage.entries.contains { $0.id.uuidString == live.entryID })
+        let shown = store.snapshot?.messages.flatMap(\.blocks).map(\.text) ?? []
+        #expect(shown.contains(engineer ? "fixture-delegate:stream" : "slow"))
+        #expect(!shown.joined().contains("Before finishing this attempt"))
+        let cwd = engineer ? folder : remote.host.dir.appendingPathComponent("orchestrators/\(lead.rawValue)")
+        try Data().write(to: cwd.appendingPathComponent("continue-1"))
+        let final = partial + " world"
+        try await eventuallyOnMain("a replacement pushed while the tool is held") {
+            store.snapshot?.provisional.first?.blocks.first?.text == final
+        }
+        #expect(store.snapshot?.provisional.map(\.entryID) == [live.entryID])
+        try Data().write(to: cwd.appendingPathComponent("continue-2"))
+        try await eventuallyOnMain("one committed reply without a provisional twin") {
+            store.snapshot?.provisional.isEmpty == true && store.snapshot?.running == false
+                && store.snapshot?.messages.contains { $0.entryID == live.entryID } == true
+        }
+        let replies = store.snapshot?.messages.filter { $0.role == "assistant" } ?? []
+        #expect(replies.map(\.entryID) == [live.entryID])
+        #expect(replies.flatMap(\.blocks).map(\.text) == [final])
+    }
+
+    @Test func settlePagesAllLeadProseAndRestartDropsOnlyUnfinishedOutput() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        let initial = try #require(f.read().stream)
+        f.owner.assistantText(f.lead, text: "Checking API_KEY=abcdefghijklmnop", intermediate: false)
+        let draft = try #require(f.read().stream)
+        #expect(draft.entry.id == initial.entry.id && draft.sequence > initial.sequence)
+        #expect(draft.entry.text == "Checking [redacted]")
+        f.owner.assistantText(f.lead, text: "Looking at replay.", intermediate: true)
+        let replyID = try #require(f.read().stream?.entry.id)
+        let full = String(repeating: "🌊x", count: 85_000)
+        f.owner.finish(f.lead, result: .success(full))
+        f.owner.assistantText(f.lead, text: "stale", intermediate: false)
+        var page = try f.read()
+        #expect(page.stream == nil && page.before != nil)
+        var entries = page.entries
+        while let cursor = page.before {
+            page = try f.owner.request(.history(f.id, assignmentID: nil, before: cursor))
+            #expect(page.stream == nil)
+            entries = page.entries + entries
+        }
+        #expect(Set(entries.map(\.id)).count == entries.count)
+        let prose = entries.filter { $0.kind == .lead }
+        #expect(prose.first?.text == "Looking at replay.")
+        #expect(prose.dropFirst().first?.id == replyID)
+        #expect(prose.dropFirst().map(\.text).joined() == full)
+        _ = try f.send("New work")
+        guard case .launch(let launch) = f.effects.withValue({ $0.last }) else { Issue.record("No launch"); return }
+        f.owner.assistantText(launch.turn.agent, text: "incomplete", intermediate: false)
+        let recovered = OrchestratorOwner(directory: f.root.appendingPathComponent("orchestrators")) { _ in
+            Issue.record("Recovery must not replay a turn")
+        }
+        let history = try recovered.request(.read(f.id))
+        #expect(history.stream == nil && history.entries.last?.kind == .failure)
+        #expect(!history.entries.contains { $0.text == "incomplete" })
+        #expect(history.entries.contains { $0.id == prose.last?.id })
+    }
+}

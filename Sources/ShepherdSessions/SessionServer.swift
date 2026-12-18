@@ -186,6 +186,9 @@ public final class SessionServer: @unchecked Sendable {
         /// `designChanged` for these.
         var watchedDesigns: Set<DesignID> = []
         var watchedExecutions: Set<ProjectExecutionKey> = []
+        // Only a successful newest-page read subscribes this connection to replacements.
+        var watchedLead: OrchestratorID?
+        var watchedAssignment: AssignmentID?
         var watchedThreads: Set<AgentID> = []
         var revisedThreads: Set<AgentID> = []
         var threadHintScheduled = false
@@ -1421,6 +1424,7 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorRuntime?.enabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
                 && ($0 != RemoteProtocol.orchestratorComposerCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.orchestratorThreadsCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -4488,12 +4492,23 @@ public final class SessionServer: @unchecked Sendable {
         case .orchestrators(let id, let request):
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`); the owner answers on this queue, now or later.
             orchestratorRequest(request) { result in
-                self.queue.async {
-                    guard self.clients[client.fd] === client else { return }
-                    switch result {
-                    case .success(let value): self.send(.orchestrators(id: id, result: value), to: client)
-                    case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
-                    }
+                // Already on the server queue. Register in this same turn so a delta behind
+                // the snapshot on the owner queue cannot overtake the registration.
+                guard self.clients[client.fd] === client else { return }
+                switch result {
+                case .success(var value):
+                    if client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
+                        switch request {
+                        case .read(let lead):
+                            if client.watchedLead != lead { client.watchedAssignment = nil }
+                            client.watchedLead = lead
+                        case .history(let lead, let assignment, nil) where client.watchedLead == lead:
+                            client.watchedAssignment = assignment
+                        default: break
+                        }
+                    } else { value.stream = nil }
+                    self.send(.orchestrators(id: id, result: value), to: client)
+                case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
                 }
             }
         case .projects(let id, let request):
@@ -5848,6 +5863,21 @@ public final class SessionServer: @unchecked Sendable {
             }
         default:
             break
+        }
+    }
+
+    /// Committed state invalidates every connected viewer's list. Only the reader of a lead
+    /// or its inspected assignment needs the transient assistant text. Server queue.
+    func orchestratorsChanged(_ stream: OrchestratorStream?) {
+        guard orchestratorsAvailable,
+              let payload = try? NDJSON.encode(RemoteReply.orchestratorsChanged(stream: stream)) else { return }
+        for client in clients.values where client.isRemote && client.authenticated && client.fleetPeerID == nil
+            && client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
+            if let stream {
+                guard client.watchedLead == stream.lead,
+                      stream.entry.assignmentID == nil || client.watchedAssignment == stream.entry.assignmentID else { continue }
+            }
+            enqueuePayload(payload, to: client)
         }
     }
 

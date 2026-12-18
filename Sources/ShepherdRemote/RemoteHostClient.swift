@@ -62,6 +62,9 @@ public final class RemoteHostClient: @unchecked Sendable {
     public var newerStateQueued: Bool { queuedStateEvents > 0 }
     /// PTY output (replay or live) for an attached session. Main queue.
     public var onNativeThreadChanged: ((AgentID) -> Void)?
+    /// A connection can serve several surfaces. Observers must not keep a discarded surface alive.
+    @MainActor private lazy var orchestratorViewers = NSHashTable<OrchestratorClient>.weakObjects()
+    @MainActor func observeOrchestrators(_ viewer: OrchestratorClient) { orchestratorViewers.add(viewer) }
     public var onOutput: ((SessionID, Data) -> Void)?
     /// Completion must follow downstream parser consumption, including retirement on detach.
     public var onOutputConsumed: ((SessionID, Data, @escaping @Sendable () -> Void) -> Void)?
@@ -205,6 +208,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         case exited(SessionID, Int32?)
         case designChanged(DesignID, UInt64?, UInt64?)
         case designSystemsChanged
+        case orchestratorsChanged(OrchestratorStream?)
         case fleetViewChanged
         case projectExecutionChanged(ProjectExecutionKey, UInt64)
         case capabilities(Set<String>)
@@ -1981,6 +1985,8 @@ public final class RemoteHostClient: @unchecked Sendable {
             push(.designChanged(designID, revision, commentsRevision))
         case .designSystemsChanged:
             push(.designSystemsChanged)
+        case .orchestratorsChanged(let stream):
+            push(.orchestratorsChanged(stream))
         case .fleetViewChanged:
             push(.fleetViewChanged)
         case .tunnel(let frame):
@@ -2051,6 +2057,7 @@ public final class RemoteHostClient: @unchecked Sendable {
         func replaces(_ previous: PushedEvent) -> Bool {
             switch (previous, event) {
             case (.nativeThreadChanged(let a), .nativeThreadChanged(let b)): return a == b
+            case (.orchestratorsChanged(let a), .orchestratorsChanged(let b)): return a?.entry.id == b?.entry.id
             case (.state, .state), (.capabilities, .capabilities), (.designSystemsChanged, .designSystemsChanged), (.fleetViewChanged, .fleetViewChanged), (.appsChanged, .appsChanged): return true
             case (.designChanged(let a, _, _), .designChanged(let b, _, _)): return a == b
             case (.projectExecutionChanged(let a, _), .projectExecutionChanged(let b, _)): return a == b
@@ -2158,6 +2165,10 @@ public final class RemoteHostClient: @unchecked Sendable {
                 guard self.connectionGeneration == generation else { finish(); return }
                 switch queued.event {
                 case .nativeThreadChanged(let agentID): self.onNativeThreadChanged?(agentID)
+                case .orchestratorsChanged(let stream):
+                    MainActor.assumeIsolated {
+                        for viewer in self.orchestratorViewers.allObjects { viewer.changed(stream) }
+                    }
                 case .state(let state):
                     self.adjustQueuedStates(by: -1)
                     self.onStateChanged?(state)

@@ -1042,11 +1042,11 @@ struct RemoteReplyTests {
         case .nativeThreadChanged, .fleetDigest, .nativeThread, .uploadResult, .creationOptions, .helloOk, .agentResult, .ok, .paneOpened, .error,
              .state, .stateChanged, .attached, .output, .sessionExited, .dirListing, .models, .spaceAdded,
              .agentCreated, .automationResult, .forgeResult, .instructions, .suggestions, .dictation, .hostSettings, .hostInventory, .hostUpdate, .skills, .hooks, .projects, .logicalProjects, .projectExecution, .projectExecutionChanged, .design, .designChanged, .designSystemsChanged, .fleetViewChanged,
-             .logicalProjectRuntime, .orchestrators, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
+             .logicalProjectRuntime, .orchestrators, .orchestratorsChanged, .capabilitiesChanged, .tunnel, .browserClaimed, .browserDrive, .designRelay, .agentNotify, .appRelay, .settingsChanged, .fleetIdentity, .fleetPaired, .fleetResult, .fleetSyncReply, .fleetRepoManifestAck, .fleetSnapshotAck, .fleetDevices, .fleetPressureSample, .fleetCheckReport, .fleetDispatchAccepted, .fleetDispatchState, .fleetPeerCall, .toolFinished, .threadNotice, .agentStartProblem, .automationsChanged, .automationNotify, .designNotesChanged, .designGitChanged, .designImportProgress, .hostConfig, .apps, .appsChanged, .pullRequestLinks:
             return Wire.caseName(reply)
         }
     }
-    static let caseCount = 71
+    static let caseCount = 72
 
     static let samples: [RemoteReply] = [
         .nativeThreadChanged(agentID: S.agent),
@@ -1059,6 +1059,10 @@ struct RemoteReplyTests {
                                                   offerID: S.op, offeredVersion: "2", busyThreads: 2, waitingForIdle: true)),
         .logicalProjectRuntime(id: 81, result: .project(Wire.project(named: "Owner"))),
         .orchestrators(id: 83, result: OrchestratorResult()),
+        .orchestratorsChanged(stream: nil),
+        .orchestratorsChanged(stream: .init(lead: .init(rawValue: "lead"),
+                                            entry: .init(id: S.op, kind: .engineer, text: "Checking", assignmentID: .init(rawValue: "work"),
+                                                         attemptID: .init(rawValue: "attempt"), date: Date(timeIntervalSince1970: 100)), sequence: 3)),
         .orchestrators(id: 84, result: OrchestratorResult(engineers: [OrchestratorEngineer(id: EngineerID(rawValue: "eng"), name: "Rowan", expertise: "Swift")])),
         .nativeThread(id: 80, result: .accepted(operationID: S.op)),
         .nativeThread(id: 136, result: .snapshot(value: NativeThreadSnapshot(
@@ -1701,7 +1705,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.fleetCapability, RemoteProtocol.fleetPressureCapability, RemoteProtocol.fleetCheckCapability, RemoteProtocol.fleetDispatchCapability, RemoteProtocol.fleetDispatchCloseCapability, RemoteProtocol.fleetDispatchRenameCapability,
             RemoteProtocol.fleetSyncCapability, RemoteProtocol.fleetSyncCompactCapability, RemoteProtocol.fleetSnapshotCapability, RemoteProtocol.fleetMoveCapability, RemoteProtocol.fleetRendezvousCapability, RemoteProtocol.fleetLinkCapability, RemoteProtocol.fleetPairLinkCapability, RemoteProtocol.fleetUpdateCapability,
             RemoteProtocol.fleetDesignsCapability, RemoteProtocol.fleetDispatchLoopCapability,
-            RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorComposerCapability,
+            RemoteProtocol.orchestratorsCapability, RemoteProtocol.orchestratorComposerCapability, RemoteProtocol.orchestratorThreadsCapability,
             // Offered to every client, a device included.
             RemoteProtocol.fleetViewCapability, RemoteProtocol.fleetFollowCapability, RemoteProtocol.fleetMoveViewCapability, RemoteProtocol.fleetUpdateViewCapability,
             // Offered whenever the host runs, and never to a client device (FleetAccess).
@@ -1739,6 +1743,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.logicalProjectsCapability == "logicalProjects.v1")
         #expect(RemoteProtocol.orchestratorsCapability == "orchestrators.v1")
         #expect(RemoteProtocol.orchestratorComposerCapability == "orchestrators.composer.v1")
+        #expect(RemoteProtocol.orchestratorThreadsCapability == "orchestrators.threads.v1")
         #expect(RemoteProtocol.projectSummariesCapability == "logicalProjects.summaries.v1")
         #expect(RemoteProtocol.projectMessageImagesCapability == "logicalProjectRuntime.images.v1")
         #expect(RemoteProtocol.projectConversationThinkingCapability == "logicalProjects.conversationThinking.v1")

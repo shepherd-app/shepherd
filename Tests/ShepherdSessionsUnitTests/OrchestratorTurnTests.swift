@@ -85,6 +85,30 @@ struct OrchestratorTurnTests {
         #expect(script(try launch(lead: false, cwd: "/Users/me")).contains(" --no-approve"))
     }
 
+    @Test func onlyAssistantTextIsVisibleAndBlockEndsReplaceDeltas() throws {
+        func delta(_ json: String) throws -> RPCAssistantDelta {
+            try JSONDecoder().decode(RPCAssistantDelta.self, from: Data(json.utf8))
+        }
+        var stream = OrchestratorAssistant()
+        let text = try delta(#"{"type":"text_delta","contentIndex":1,"delta":"Checking"}"#)
+        stream.start(.init(role: "user", content: [.text("Private wakeup")]))
+        let leaked = stream.update(text)
+        #expect(!leaked)
+        #expect(stream.text.isEmpty)
+        stream.start(.init(role: "assistant", content: []))
+        let thinking = try delta(#"{"type":"thinking_delta","contentIndex":0,"delta":"Hidden"}"#)
+        let tool = try delta(#"{"type":"toolcall_delta","contentIndex":1,"delta":"Private argument"}"#)
+        let thought = stream.update(thinking)
+        let argument = stream.update(tool)
+        let displayed = stream.update(text)
+        #expect(!thought && !argument && displayed)
+        #expect(stream.text == "Checking")
+        let end = try delta(#"{"type":"text_end","contentIndex":1,"content":"Checked."}"#)
+        let replaced = stream.update(end)
+        #expect(replaced)
+        #expect(stream.text == "Checked.")
+    }
+
     @Test func theAnswerIsTheLastAssistantText() {
         let first = RPCMessage(role: "assistant", content: [.text("draft")])
         let last = RPCMessage(role: "assistant", content: [.text("Done. "), .toolCall(id: "c", name: "t", arguments: nil), .text("Shipped.")])

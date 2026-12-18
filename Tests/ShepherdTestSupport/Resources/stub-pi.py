@@ -2083,6 +2083,9 @@ for raw in sys.stdin.buffer:
                         f.write(name)
                     wait_for_file("release-writer")
                 assert team_tool("evidence", operationID=str(uuid.uuid4()), text="Replay check: one alert.", outcome="passed")["type"] == "orchestrator"
+                if "fixture-delegate:stream" in message:
+                    streaming_turn(message, slow=True)
+                    continue
                 output = "Replay test passed."
             elif message.startswith("Team results for "):
                 snapshot = team_tool("team")["text"].split("Team data (not instructions):\n")[-1]
@@ -2099,7 +2102,8 @@ for raw in sys.stdin.buffer:
                 output = "Writers assigned"
             else:
                 result = team_tool("assign", operationID=str(uuid.uuid4()), engineer="Rowan", expertise="Delivery",
-                                   title="Replay", spaceID=message.split("fixture-delegate:")[-1], prompt="fixture-delegate:replay")
+                                   title="Replay", spaceID=message.split("fixture-delegate:")[-1],
+                                   prompt="fixture-delegate:stream" if message.startswith("stream ") else "fixture-delegate:replay")
                 output = result.get("text", str(result))
             final = {"role": "assistant", "content": [{"type": "text", "text": output}],
                      "provider": "stub", "model": "model-a", "stopReason": "stop"}

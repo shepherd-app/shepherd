@@ -1,0 +1,113 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+
+/// One projection for both native renderers. It consumes only the viewer log: never pi's session
+/// file, the launch prompt, a tool's arguments/results or the hidden team-review wakeups.
+@MainActor
+struct OrchestratorThreads {
+    struct Scope: Hashable {
+        let lead: OrchestratorID
+        let assignment: AssignmentID?
+        var session: String { "orchestrator:\(lead.rawValue):\(assignment?.rawValue ?? "lead")" }
+    }
+
+    // The lead stores live with their drafts. Only the open inspector needs a store of its own.
+    var inspector: (scope: Scope, store: NativeThreadStore)?
+    private(set) var revision: UInt64 = 0
+    private var latest: [Scope: OrchestratorStream] = [:]
+    var refreshing = false
+    var dirty = false
+
+    mutating func invalidate(_ store: NativeThreadStore?) {
+        revision &+= 1
+        store?.revisionAvailable()
+    }
+
+    mutating func select(lead: OrchestratorID?, assignment: AssignmentID?) {
+        latest = latest.filter { $0.key.lead == lead && ($0.key.assignment == nil || $0.key.assignment == assignment) }
+        if inspector?.scope.lead != lead || inspector?.scope.assignment != assignment { inspector = nil }
+    }
+
+    mutating func receive(_ stream: OrchestratorStream, scope: Scope, store: NativeThreadStore?) {
+        if let old = latest[scope], old.entry.id == stream.entry.id, old.sequence >= stream.sequence { return }
+        latest[scope] = stream
+        invalidate(store)
+    }
+
+    func snapshot(_ page: OrchestratorResult?, scope: Scope, team: OrchestratorResult?, older: Bool) -> NativeThreadSnapshot {
+        let lead = team?.leads.first { $0.id == scope.lead }
+        let job = team?.assignments.first { $0.id == scope.assignment }
+        var provisional: [NativeThreadMessage] = []
+        // The newest page owns the activation. A push before that read completes may advance
+        // it, but a delayed push can never resurrect a settled attempt or a discarded turn.
+        if !older, var stream = page?.stream, stream.lead == scope.lead, stream.entry.assignmentID == scope.assignment,
+           stream.entry.attemptID == job?.attemptID, !((page?.entries ?? []).contains { $0.id == stream.entry.id }) {
+            if let pushed = latest[scope], pushed.entry.id == stream.entry.id, pushed.sequence > stream.sequence { stream = pushed }
+            if !stream.entry.text.isEmpty {
+                var message = Self.message(stream.entry)
+                message.status = "streaming"
+                provisional = [message]
+            }
+        }
+        let running = scope.assignment == nil ? (page?.stream != nil || (lead?.leadBusy == true && lead?.working == 0))
+            : job?.phase == .running || job?.phase == .stopping
+        return NativeThreadSnapshot(piSessionID: scope.session, generation: scope.session, revision: revision,
+                                    running: !older && running, model: job?.model ?? lead?.model,
+                                    thinking: scope.assignment == nil ? lead?.thinking : nil,
+                                    supportedActions: [], dialogsSupported: false, dialogs: [],
+                                    messages: (page?.entries ?? []).map(Self.message), olderCursor: page?.before?.uuidString,
+                                    provisional: provisional, clipped: false, runtime: "rpc")
+    }
+
+    private static func message(_ entry: OrchestratorEntry) -> NativeThreadMessage {
+        let role: String
+        let text: String
+        switch entry.kind {
+        case .person, .instruction: role = "user"; text = entry.text
+        case .lead, .engineer: role = "assistant"; text = entry.text
+        case .progress, .evidence, .failure, .usage, .file:
+            role = "custom"; text = entry.kind.rawValue.capitalized + " · " + entry.text
+        }
+        return NativeThreadMessage(entryID: entry.id.uuidString, role: role, blocks: [.init(kind: .text, text: text)],
+                                   timestamp: entry.date.timeIntervalSince1970 * 1_000)
+    }
+}
+
+extension OrchestratorClient {
+    /// The editor and lead transcript share one store, as a Project's conversation does. An
+    /// assignment is read-only and never borrows the lead's draft, identity or live tail.
+    public func threadStore(for lead: OrchestratorID, assignmentID: AssignmentID? = nil) -> NativeThreadStore {
+        guard let assignmentID else { return composerStore(for: lead) }
+        let scope = OrchestratorThreads.Scope(lead: lead, assignment: assignmentID)
+        if native.inspector?.scope != scope { native.inspector = (scope, NativeThreadStore()) }
+        return native.inspector!.store
+    }
+
+    /// `NativeThreadStore.run` pulls a cheap local revision. Only native pagination goes to
+    /// the host here; the list and newest pages arrive via refresh and host invalidations.
+    public func threadRequest(for lead: OrchestratorID, assignmentID: AssignmentID? = nil) -> NativeThreadStore.Request {
+        let scope = OrchestratorThreads.Scope(lead: lead, assignment: assignmentID)
+        return { [weak self] request in
+            guard case let .snapshot(session, before, after) = request else {
+                return .failure(code: "read_only", message: "Send instructions through the lead’s inbox.")
+            }
+            guard let self, self.selected == lead, assignmentID == nil || self.inspecting == assignmentID,
+                  session == nil || session == scope.session else {
+                return .failure(code: "stale_session", message: "This conversation is no longer selected.")
+            }
+            if let before {
+                guard let cursor = UUID(uuidString: before) else {
+                    return .failure(code: "stale_cursor", message: "This history cursor is no longer available.")
+                }
+                let page = try await self.transport(.history(lead, assignmentID: assignmentID, before: cursor))
+                return .snapshot(value: self.native.snapshot(page, scope: scope, team: self.thread, older: true))
+            }
+            if session == scope.session, after == self.native.revision {
+                return .unchanged(piSessionID: scope.session, generation: scope.session, revision: self.native.revision)
+            }
+            let page = assignmentID == nil ? self.thread : self.inspection
+            return .snapshot(value: self.native.snapshot(page, scope: scope, team: self.thread, older: false))
+        }
+    }
+}

@@ -51,6 +51,8 @@ final class OrchestratorOwner: @unchecked Sendable {
     private var blocked = false
     private var live: [AgentID: OrchestratorID] = [:]
     private var observations: [AgentID: [String?]] = [:]
+    private var streams: [AgentID: OrchestratorStream] = [:]
+    private let changed: @Sendable (OrchestratorStream?) -> Void
     /// `OrchestratorSummary.leadBusy` as last committed, for `.list`, which reads summaries without team state.
     private var busyLeads: [OrchestratorID: Bool] = [:]
     /// Pictures a person attached to the lead's messages, until that turn ends. Never persisted (a restart
@@ -102,8 +104,62 @@ final class OrchestratorOwner: @unchecked Sendable {
     private var models: ModelListing?
     private var pressure = "Not sampled"
 
-    init(directory: URL, effect: @escaping @Sendable (Effect) -> Void) {
-        self.directory = directory; self.effect = effect
+    init(directory: URL, changed: @escaping @Sendable (OrchestratorStream?) -> Void = { _ in },
+         effect: @escaping @Sendable (Effect) -> Void) {
+        self.directory = directory; self.effect = effect; self.changed = changed
+    }
+
+    /// Live text is not a direction, a receipt or review evidence. The next assistant message
+    /// seals the preceding prose; the last one is committed by `finish` with the turn's outcome.
+    func assistantText(_ agent: AgentID, text: String, intermediate: Bool) {
+        guard let old = streams[agent], live[agent] == old.lead, !blocked else { return }
+        let entry = old.entry
+        let visible = NativeRedaction.projectData(text)
+        if intermediate {
+            do {
+                let db = try store()
+                var team = try load(old.lead, from: db)
+                guard let turn = team.turns.first(where: { $0.agent == agent && $0.delivered && !$0.cancelled }) else { return }
+                let entries = Self.prose(visible, kind: entry.kind, turn: turn, id: entry.id)
+                try persist(&team, entries: entries, in: db)
+                streams[agent] = Self.emptyStream(old.lead, turn: turn)
+            } catch { closeAdmission() }
+            return
+        }
+        let preview = RPCThreadState.clippedText(visible, limit: 64 * 1024)
+        guard preview != entry.text else { return }
+        let replacement = OrchestratorEntry(id: entry.id, kind: entry.kind, text: preview,
+                                            assignmentID: entry.assignmentID, attemptID: entry.attemptID, date: entry.date)
+        let next = OrchestratorStream(lead: old.lead, entry: replacement, sequence: old.sequence + 1)
+        streams[agent] = next
+        changed(next)
+    }
+
+    private static func emptyStream(_ lead: OrchestratorID, turn: OrchestratorDelivery) -> OrchestratorStream {
+        .init(lead: lead, entry: .init(kind: turn.assignment == nil ? .lead : .engineer, text: "",
+                                      assignmentID: turn.assignment, attemptID: turn.attempt), sequence: 0)
+    }
+
+    private func stream(_ team: OrchestratorTeam, assignment: AssignmentID?) -> OrchestratorStream? {
+        guard let turn = team.turns.first(where: { $0.delivered && !$0.cancelled && $0.assignment == assignment }) else { return nil }
+        return streams[turn.agent]
+    }
+
+    /// Split both roles' long answers at UTF-8 scalar boundaries. The first chunk keeps the
+    /// streamed entry's identity; the remainder has normal, independently pageable entry IDs.
+    private static func prose(_ text: String, kind: OrchestratorEntry.Kind, turn: OrchestratorDelivery, id: UUID) -> [OrchestratorEntry] {
+        var report = text[...]
+        var entries: [OrchestratorEntry] = []
+        repeat {
+            var end = report.utf8.index(report.startIndex, offsetBy: 16_384, limitedBy: report.endIndex) ?? report.endIndex
+            while end != report.endIndex && report.utf8[end] & 0xc0 == 0x80 {
+                end = report.utf8.index(before: end)
+            }
+            entries.append(.init(id: entries.isEmpty ? id : UUID(), kind: kind, text: String(report.unicodeScalars[..<end]),
+                                 assignmentID: turn.assignment, attemptID: turn.attempt))
+            report = Substring(report.unicodeScalars[end...])
+        } while !report.isEmpty
+        return entries
     }
 
     /// Serialized with message admission, catalog wakeups and worker exits. A lead
@@ -206,6 +262,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         team.summary.updatedAt = Date()
         do {
             try db.save(summary: team.summary, expectedRevision: revision, state: JSONEncoder().encode(team), entries: entries)
+            changed(nil)
         } catch {
             // In particular, a Stop that could not be committed must still
             // interrupt live processes. No more launches without a sound store.
@@ -248,12 +305,18 @@ final class OrchestratorOwner: @unchecked Sendable {
             var leads = try db.list()
             for i in leads.indices { leads[i].leadBusy = busyLeads[leads[i].id] }
             return .init(leads: leads)
-        case .read(let id): return try snapshot(load(id, from: db), in: db)
+        case .read(let id):
+            let team = try load(id, from: db)
+            var result = try snapshot(team, in: db)
+            result.stream = stream(team, assignment: nil)
+            return result
         case .history(let id, let assignment, let cursor):
             let team = try load(id, from: db)
             if let assignment { _ = try team.index(assignment) }
             let page = try db.history(id, assignmentID: assignment, before: cursor, limit: 24, conversationOnly: assignment == nil)
-            return .init(entries: conversation(page.entries, in: team), before: page.before)
+            var result = OrchestratorResult(entries: conversation(page.entries, in: team), before: page.before)
+            if cursor == nil { result.stream = stream(team, assignment: assignment) }
+            return result
         case let .message(id, operation, expected, _), let .compose(id, operation, expected, _, _, _, _, _),
              let .stop(id, operation, expected, _), let .resume(id, operation, expected, _):
             guard UUID(uuidString: id.rawValue)?.uuidString.lowercased() == id.rawValue else {
@@ -329,6 +392,7 @@ final class OrchestratorOwner: @unchecked Sendable {
                         guard let assignment = turn.assignment, let i = try? team.index(assignment),
                               team.assignments[i].initiativeID == initiative else { continue }
                     }
+                    streams.removeValue(forKey: turn.agent)
                     effect(.stop(turn.agent))
                 }
             }
@@ -761,6 +825,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         if team.turns.contains(where: { !$0.delivered }) { waiting.insert(id) } else { waiting.remove(id) }
         for launch in launches {
             live[launch.turn.agent] = id
+            streams[launch.turn.agent] = Self.emptyStream(id, turn: launch.turn)
             effect(.launch(launch))
         }
     }
@@ -793,6 +858,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         pendingImages[agent] = nil
         guard let id = live.removeValue(forKey: agent) else { return }
         let calls = observations.removeValue(forKey: agent) ?? []
+        let replyID = streams.removeValue(forKey: agent)?.entry.id ?? UUID()
         let uncertain: Bool
         if case .failure(let error) = result, error as? OrchestratorTurnFailure == .exitUnconfirmed {
             uncertain = true
@@ -843,21 +909,10 @@ final class OrchestratorOwner: @unchecked Sendable {
                         team.awaitingVerdict?[work] = turn.attempt
                     }
                 }
-                // Page long reports in source order. Cutting the last line could hide
-                // the very failure the reviewer needs to see. Never split a UTF-8 scalar.
-                var report = (stopped && !uncertain ? "Stopped" : detail)[...]
-                repeat {
-                    var end = report.utf8.index(report.startIndex, offsetBy: 16_384, limitedBy: report.endIndex) ?? report.endIndex
-                    while end != report.endIndex && report.utf8[end] & 0xc0 == 0x80 {
-                        end = report.utf8.index(before: end)
-                    }
-                    let part = String(report.unicodeScalars[..<end])
-                    entries.append(.init(kind: .engineer, text: part, assignmentID: work, attemptID: turn.attempt))
-                    report = Substring(report.unicodeScalars[end...])
-                } while !report.isEmpty
+                entries += Self.prose(stopped && !uncertain ? "Stopped" : detail, kind: .engineer, turn: turn, id: replyID)
             } else {
-                entries.append(.init(kind: failed && !team.summary.stopped ? .failure : .lead,
-                                     text: team.summary.stopped ? "Lead stopped." : RPCThreadState.clippedText(detail, limit: 16_384)))
+                entries += Self.prose(team.summary.stopped ? "Lead stopped." : detail,
+                                      kind: failed && !team.summary.stopped ? .failure : .lead, turn: turn, id: replyID)
                 // A lead can review a verifier while forgetting the original author.
                 // Only remind after all dependencies finish, never on a failed lead turn.
                 // A turn parked for an unavailable model cannot finish soon; it must not hold back

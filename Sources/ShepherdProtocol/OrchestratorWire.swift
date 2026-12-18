@@ -14,7 +14,21 @@ public enum OrchestratorRequest: Codable, Hashable, Sendable {
     case resume(OrchestratorID, operationID: UUID, expectedRevision: Int, initiativeID: InitiativeID?)
 }
 
+/// A replacement, never an append. A fresh viewer gets this same value with the newest page.
+/// The entry ID fences one activation; the sequence also fences a page racing a newer push.
+public struct OrchestratorStream: Codable, Hashable, Sendable {
+    public let lead: OrchestratorID
+    public let entry: OrchestratorEntry
+    public let sequence: UInt64
+
+    public init(lead: OrchestratorID, entry: OrchestratorEntry, sequence: UInt64) {
+        self.lead = lead; self.entry = entry; self.sequence = sequence
+    }
+}
+
 public struct OrchestratorResult: Codable, Hashable, Sendable {
+    /// The visible assistant text in progress, separate from committed entries and their cursor.
+    public var stream: OrchestratorStream?
     public var leads: [OrchestratorSummary]
     public var engineers: [OrchestratorEngineer]
     public var initiatives: [OrchestratorInitiative]

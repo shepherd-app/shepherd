@@ -68,8 +68,23 @@ final class OrchestratorRuntime: @unchecked Sendable {
     private var pressureTask: Task<Void, Never>?
     var busy: Bool { !agents.isEmpty || pending > 0 || !catalogWaiters.isEmpty }
 
-    private lazy var owner = OrchestratorOwner(directory: directory) { [weak self] effect in
+    private var invalidating = false
+    private lazy var owner = OrchestratorOwner(directory: directory, changed: { [weak self] stream in
+        self?.queue.async { [weak self] in self?.changed(stream) }
+    }) { [weak self] effect in
         self?.queue.async { [weak self] in self?.apply(effect) }
+    }
+
+    private func changed(_ stream: OrchestratorStream?) {
+        guard !closed else { return }
+        if let stream { server?.orchestratorsChanged(stream); return }
+        guard !invalidating else { return }
+        invalidating = true
+        queue.asyncAfter(deadline: .now() + .milliseconds(50)) { [weak self] in
+            guard let self, !self.closed else { return }
+            self.invalidating = false
+            self.server?.orchestratorsChanged(nil)
+        }
     }
 
     init(server: SessionServer) {
@@ -77,6 +92,11 @@ final class OrchestratorRuntime: @unchecked Sendable {
         queue = server.queue
         directory = server.store.url.deletingLastPathComponent().appendingPathComponent("orchestrators", isDirectory: true)
         runner = OrchestratorRunner(queue: server.queue, setup: server.pi, socket: server.socketPath)
+        runner.assistantText = { [weak self] agent, text, intermediate in
+            guard let self, !self.closed else { return }
+            let owner = self.owner
+            owner.queue.async { owner.assistantText(agent, text: text, intermediate: intermediate) }
+        }
         runner.activity = { [weak self] agent, kind, detail in
             guard let self, !self.closed else { return }
             let owner = self.owner

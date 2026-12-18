@@ -102,6 +102,34 @@ enum OrchestratorTurn {
     }
 }
 
+/// Only visible assistant prose enters the viewer stream. In particular, an engineer's
+/// `message_start(user)` is a host-generated launch prompt, not a transcript entry.
+struct OrchestratorAssistant {
+    private var raw = RPCMessage(role: "assistant", content: [])
+    private var bytes = 0
+    private var acceptsUpdates = true
+
+    mutating func start(_ message: RPCMessage) {
+        self = Self()
+        acceptsUpdates = message.role == "assistant"
+    }
+
+    mutating func update(_ delta: RPCAssistantDelta) -> Bool {
+        guard acceptsUpdates, ["text_start", "text_delta", "text_end"].contains(delta.type),
+              let index = delta.contentIndex, (0..<1024).contains(index) else { return false }
+        // Limit only the transient preview. The authoritative reply is paged in full at settle.
+        let size = (delta.delta?.utf8.count ?? 0) + (delta.content?.utf8.count ?? 0)
+        guard bytes + size <= 64 * 1024 else { return false }
+        bytes += size
+        RPCThreadState.apply(delta, to: &raw)
+        return true
+    }
+
+    var text: String {
+        raw.content.compactMap { if case .text(let text) = $0 { text } else { nil } }.joined()
+    }
+}
+
 /// Runs one Orchestrator turn at a time per agent, each in a fresh `pi --mode rpc` that resumes the
 /// agent's session and exits when the turn has settled. Either role loads only the Orchestrator
 /// extension (`OrchestratorExtension`), which speaks for the agent from this subprocess (`owns`).
@@ -121,6 +149,9 @@ final class OrchestratorRunner: @unchecked Sendable {
         var lastAssistant: RPCMessage?
         var expectedModel: String?
         var expectedThinking: String?
+        var assistant = OrchestratorAssistant()
+        var publishing = false
+        var completedProse: String?
         var writes: [String: String] = [:]
         var turnEnded = false
         var settled = false
@@ -150,6 +181,7 @@ final class OrchestratorRunner: @unchecked Sendable {
     private var runs: [AgentID: Run] = [:]
     var observedModel: ((AgentID, String?) -> Void)?
     var activity: ((AgentID, OrchestratorEntry.Kind, String) -> Void)?
+    var assistantText: ((AgentID, String, Bool) -> Void)?
 
     /// Added to every turn's pi environment, for tests to watch the stub; empty in the app.
     var extraEnvironment: [String: String] = [:]
@@ -365,8 +397,34 @@ final class OrchestratorRunner: @unchecked Sendable {
     private func handle(_ event: RPCEvent, _ run: Run) {
         guard current(run) else { return }
         switch event {
+        case .messageStart(let message):
+            if message.role == "assistant", !run.concluding {
+                // A following assistant proves the preceding prose was intermediate, not
+                // the answer that `finish` commits. Never append the final reply twice.
+                if let previous = run.completedProse { assistantText?(run.agent, previous, true) }
+                run.completedProse = nil
+                run.lastAssistant = nil
+                assistantText?(run.agent, "", false)
+            }
+            run.assistant.start(message)
+        case .messageUpdate(let delta):
+            guard !run.concluding, run.assistant.update(delta), !run.publishing else { break }
+            run.publishing = true
+            queue.asyncAfter(deadline: .now() + .milliseconds(65)) { [weak self, weak run] in
+                guard let self, let run, self.current(run), !run.concluding, run.publishing else { return }
+                run.publishing = false
+                self.assistantText?(run.agent, run.assistant.text, false)
+            }
         case .messageEnd(let message) where message.role == "assistant":
+            run.publishing = false
             run.lastAssistant = message
+            if !run.concluding, case .success(let text) = OrchestratorTurn.answer(messages: [message], fallback: nil) {
+                run.completedProse = text.isEmpty ? nil : text
+                assistantText?(run.agent, text, false)
+            } else {
+                run.completedProse = nil
+                assistantText?(run.agent, "", false)
+            }
             let actual = message.provider.flatMap { provider in message.model.map { provider + "/" + $0 } }
             observedModel?(run.agent, actual)
             if let usage = message.usage {
