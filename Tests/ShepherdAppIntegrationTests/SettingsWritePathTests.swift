@@ -400,6 +400,7 @@ struct SettingsWritePathTests {
             flip(K.designToolEnabled, \.designToolEnabled),
             flip(K.computerUseEnabled, \.computerUseEnabled),
             flip(K.threadGroupsEnabled, \.threadGroupsEnabled),
+            flip(K.newThreadEngine, \.kestrelEnabled),
             flip(K.screenCaptureEnabled, \.screenCaptureEnabled),
             next(K.captureSendTo, \.captureSendTo),
             next(K.captureKeepVideo, \.captureKeepVideo),
