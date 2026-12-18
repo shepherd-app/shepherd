@@ -482,8 +482,10 @@ struct OrchestratorFlowTests {
         // Work with nothing recorded says so, and Back is there.
         try rig.press(reviewRow)
         #expect(rig.client.inspecting == host.review.id)
-        await rig.client.refresh()
-        try await eventuallyOnMain("the empty record") { rig.shows("Nothing recorded for this work yet.") }
+        try await eventuallyOnMain("the scheduled row loads its record without a manual refresh") {
+            host.requests.contains(.history(host.leadID, assignmentID: host.review.id, before: nil))
+                && rig.shows("Nothing recorded for this work yet.")
+        }
         try rig.press("Back to work")
         try await rig.waitForControl(reviewRow)
         #expect(host.sent.isEmpty)

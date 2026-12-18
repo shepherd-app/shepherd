@@ -354,8 +354,8 @@ private struct OrchestratorWorkPane: View {
                         Section {
                             if !model.folded.contains(group.id) {
                                 ForEach(client.orderedWork(group.rows)) { row in
-                                    OrchestratorScheduledRow(client: client, id: row.id) {
-                                        Button { model.inspect(row.id) } label: { OrchestratorWorkRow(row: row) }
+                                    OrchestratorScheduledRow(client: client, id: row.id, open: { model.inspect(row.id) }) { open in
+                                        Button(action: open) { OrchestratorWorkRow(row: row) }
                                             .buttonStyle(.plain)
                                             .accessibilityLabel("\(row.title), \(row.engineer), \(row.phaseWord)")
                                     }

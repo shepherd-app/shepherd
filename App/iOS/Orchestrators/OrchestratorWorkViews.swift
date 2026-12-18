@@ -63,8 +63,8 @@ struct OrchestratorWorkList: View {
                             SettingsCaption(section.rawValue, count: rows.count)
                             SettingsCard {
                                 ForEach(client.orderedWork(rows)) { row in
-                                    OrchestratorScheduledRow(client: client, id: row.id) {
-                                        Button { client.inspect(row.id) } label: {
+                                    OrchestratorScheduledRow(client: client, id: row.id, open: { client.inspect(row.id) }) { open in
+                                        Button(action: open) {
                                             SettingsRow(row.title, subtitle: row.line, subtitleMono: false, leading: .state(row.tone.state),
                                                         selected: client.inspecting == row.id, wrapsText: true)
                                         }

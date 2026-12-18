@@ -32,6 +32,17 @@ struct PendingAssignments {
     }
 }
 
+extension OrchestratorClient {
+    // A drop or menu action can run after the user has changed leads or received
+    // another queue. Don't apply the old gesture to a newly selected team.
+    @discardableResult
+    func schedule(_ action: OrchestratorScheduleAction, displayed team: OrchestratorResult) async -> Bool {
+        guard let lead = team.leads.first, !lead.stopped, selected == lead.id,
+              thread?.leads.first?.revision == lead.revision else { return false }
+        return await schedule(action)
+    }
+}
+
 public struct OrchestratorScheduleHeader: View {
     let client: OrchestratorClient
 
@@ -42,7 +53,7 @@ public struct OrchestratorScheduleHeader: View {
             HStack {
                 Text("Schedule").font(.sh(.ui, weight: .medium))
                 Spacer(minLength: SH.Space.m)
-                Button("Dispatch eligible") { Task { await client.schedule(.dispatch) } }
+                Button("Dispatch eligible") { Task { await client.schedule(.dispatch, displayed: team) } }
                     .buttonStyle(.plain)
                     .foregroundStyle(Color.sh.running)
                     .disabled(team.leads.first?.stopped == true || team.schedule?.contains(where: { $0.position != nil }) != true)
@@ -56,12 +67,15 @@ public struct OrchestratorScheduleHeader: View {
 public struct OrchestratorScheduledRow<Content: View>: View {
     let client: OrchestratorClient
     let id: AssignmentID
+    let open: () -> Void
     let content: Content
 
-    public init(client: OrchestratorClient, id: AssignmentID, @ViewBuilder content: () -> Content) {
+    public init(client: OrchestratorClient, id: AssignmentID, open: @escaping () -> Void,
+                @ViewBuilder content: (@escaping () -> Void) -> Content) {
         self.client = client
         self.id = id
-        self.content = content()
+        self.open = open
+        self.content = content(open)
     }
 
     public var body: some View {
@@ -75,12 +89,12 @@ public struct OrchestratorScheduledRow<Content: View>: View {
                     .draggable(prefix + id.rawValue)
                     .accessibilityHidden(true)
                 content
-                OrchestratorActions(client: client, item: item, team: team, queue: queue)
+                OrchestratorActions(client: client, item: item, team: team, queue: queue, open: open)
             }
             .dropDestination(for: String.self) { items, _ in
                 guard items.count == 1, let payload = items.first, payload.hasPrefix(prefix),
                       let action = queue.move(.init(rawValue: String(payload.dropFirst(prefix.count))), to: id) else { return false }
-                Task { await client.schedule(action) }
+                Task { await client.schedule(action, displayed: team) }
                 return true
             }
         } else {
@@ -94,13 +108,14 @@ private struct OrchestratorActions: View {
     let item: OrchestratorScheduleItem
     let team: OrchestratorResult
     let queue: PendingAssignments
+    let open: () -> Void
 
     var body: some View {
         let id = item.id
         let destinations = queue.destinations(for: id)
         let title = team.assignments.first { $0.id == id }?.title ?? "Assignment"
         Menu {
-            Button("Open Conversation") { client.inspect(id) }
+            Button("Open Conversation", action: open)
             Divider()
             if let first = destinations.first {
                 Button("Move to Top") { if let action = queue.move(id, to: first) { submit(action) } }
@@ -145,10 +160,6 @@ private struct OrchestratorActions: View {
     }
 
     private func submit(_ action: OrchestratorScheduleAction) {
-        let lead = team.leads.first
-        Task {
-            guard let lead, client.selected == lead.id, client.thread?.leads.first?.revision == lead.revision else { return }
-            await client.schedule(action)
-        }
+        Task { await client.schedule(action, displayed: team) }
     }
 }

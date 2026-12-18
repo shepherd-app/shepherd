@@ -91,6 +91,18 @@ struct OrchestratorThreadTests {
         }
         let live = try #require(store.snapshot?.provisional.first)
         #expect(live.status == "streaming" && store.snapshot?.running == true)
+        // Disconnect a real observer, leaving an unsent draft and this conversation
+        // selected. Its replacement must catch up across the gap with no replay.
+        let originalConnection = try await remote.typed()
+        let original = OrchestratorClient(client: originalConnection)
+        original.select(lead)
+        original.inspect(work)
+        await original.refresh()
+        original.draft = "Keep this unsent"
+        let originalPage = engineer ? original.inspection : original.thread
+        #expect(originalPage?.stream?.entry.id.uuidString == live.entryID)
+        originalConnection.disconnect()
+
         // A late reader rejoins at the same partial, while a legacy reader gets only
         // committed entries. Neither can disturb the first viewer's subscription.
         let joined = try await author.orchestrators(engineer ? .history(lead, assignmentID: work, before: nil) : .read(lead))
@@ -109,6 +121,19 @@ struct OrchestratorThreadTests {
             store.snapshot?.provisional.first?.blocks.first?.text == final
         }
         #expect(store.snapshot?.provisional.map(\.entryID) == [live.entryID])
+        let replacementConnection = try await remote.typed()
+        defer { replacementConnection.disconnect() }
+        let replacement = OrchestratorClient(client: replacementConnection)
+        replacement.restoreSession(from: original)
+        await replacement.refresh()
+        #expect(replacement.selected == lead && replacement.inspecting == work)
+        let restored = replacement.threadStore(for: lead, assignmentID: work)
+        let resumed = Task { await restored.run(request: replacement.threadRequest(for: lead, assignmentID: work)) }
+        defer { resumed.cancel() }
+        try await eventuallyOnMain("the replacement viewer recovers the missed delta") {
+            restored.snapshot?.provisional.first?.blocks.first?.text == final
+        }
+        #expect(restored.snapshot?.provisional.map(\.entryID) == [live.entryID])
         try Data().write(to: cwd.appendingPathComponent("continue-2"))
         try await eventuallyOnMain("one committed reply without a provisional twin") {
             store.snapshot?.provisional.isEmpty == true && store.snapshot?.running == false
@@ -117,6 +142,11 @@ struct OrchestratorThreadTests {
         let replies = store.snapshot?.messages.filter { $0.role == "assistant" } ?? []
         #expect(replies.map(\.entryID) == [live.entryID])
         #expect(replies.flatMap(\.blocks).map(\.text) == [final])
+        try await eventuallyOnMain("the restored viewer settles from a push, without another refresh") {
+            restored.snapshot?.provisional.isEmpty == true && restored.snapshot?.running == false
+                && restored.messages.filter { $0.role == "assistant" } == replies
+        }
+        #expect(replacement.draft == "Keep this unsent")
     }
 
     @Test func settlePagesAllLeadProseAndRestartDropsOnlyUnfinishedOutput() throws {
