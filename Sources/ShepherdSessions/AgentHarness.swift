@@ -115,7 +115,7 @@ public struct KestrelHarness: AgentHarness {
     }
 }
 
-/// Which harnesses are on and what they offer, read off the server queue by the model listing (`SessionServer.offeredModels`).
+/// Which harnesses are on and what they offer New thread, read off the server queue (`SessionServer.offeredModels`).
 final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
@@ -136,26 +136,22 @@ final class HarnessOffer: @unchecked Sendable {
 }
 
 extension ModelListing {
-    /// This listing with another harness's models after it, each led by the harness's id (`AgentEngine.qualified`).
-    func adding(_ other: ModelListing, of engine: AgentEngine) -> ModelListing {
+    /// Offers New thread another harness's models after the ones it has, each led by the harness's id
+    /// (`AgentEngine.qualified`), with what the pickers show of them.
+    mutating func add(_ other: ModelListing, of engine: AgentEngine) {
         func ids(_ list: [String]?) -> [String] { (list ?? []).map(engine.qualified) }
-        func keyed<Value>(_ map: [String: Value]?) -> [String: Value] {
-            Dictionary((map ?? [:]).map { (engine.qualified($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
-        }
         func merged<Value>(_ mine: [String: Value]?, _ theirs: [String: Value]?) -> [String: Value]? {
-            let all = (mine ?? [:]).merging(keyed(theirs)) { first, _ in first }
+            var all = mine ?? [:]
+            for (id, value) in theirs ?? [:] { all[engine.qualified(id)] = value }
             return all.isEmpty ? nil : all
         }
-        var result = self
-        result.models += ids(other.models)
-        result.defaultModel = defaultModel ?? other.defaultModel.map(engine.qualified)
-        // nil is "the host does not say", which keeps every control: only say what is known.
-        if withoutThinking != nil || !(other.withoutThinking ?? []).isEmpty || models.isEmpty { result.withoutThinking = (withoutThinking ?? []) + ids(other.withoutThinking) }
-        if withoutImages != nil || models.isEmpty { result.withoutImages = (withoutImages ?? []) + ids(other.withoutImages) }
-        result.thinkingLevels = merged(thinkingLevels, other.thinkingLevels)
-        result.serviceTiers = merged(serviceTiers, other.serviceTiers)
-        result.contexts = merged(contexts, other.contexts)
-        return result
+        newThreadModels = (newThreadModels ?? []) + ids(other.models)
+        // nil is "the host does not say", which keeps every control: only add to what is said.
+        if let plain = other.withoutThinking, !plain.isEmpty { withoutThinking = (withoutThinking ?? []) + ids(plain) }
+        if let blind = other.withoutImages, !blind.isEmpty, withoutImages != nil { withoutImages = (withoutImages ?? []) + ids(blind) }
+        thinkingLevels = merged(thinkingLevels, other.thinkingLevels)
+        serviceTiers = merged(serviceTiers, other.serviceTiers)
+        contexts = merged(contexts, other.contexts)
     }
 }
 

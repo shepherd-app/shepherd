@@ -1604,13 +1604,16 @@ public final class SessionServer: @unchecked Sendable {
     /// sheet. Blocking (asking pi shells out): call it off the main thread and the server queue.
     public func modelListing() -> ModelListing { offeredModels() }
 
-    /// The models a picker offers: pi's, then each other harness's that is on, led by its id. A harness that is off
-    /// offers none. Blocking, as `modelListing` is.
+    /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
+    /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
+    /// `modelListing` is.
     func offeredModels() -> ModelListing {
-        var listing = harnessOffer.isOn(.pi) ? modelCatalog() : ModelListing(models: [], defaultModel: nil)
-        for harness in harnesses.values.sorted(by: { $0.name < $1.name }) where harnessOffer.isOn(harness.id) {
-            listing = listing.adding(harnessOffer.models(of: harness), of: harness.id)
-        }
+        var listing = modelCatalog()
+        let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
+        let piOn = harnessOffer.isOn(.pi)
+        guard !others.isEmpty || !piOn else { return listing }
+        listing.newThreadModels = piOn ? listing.models : []
+        for harness in others { listing.add(harnessOffer.models(of: harness), of: harness.id) }
         return listing
     }
 
@@ -1625,7 +1628,8 @@ public final class SessionServer: @unchecked Sendable {
                 self?.queue.async {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
-                                 serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages))
+                                 serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
+                                 newThreadModels: listing.newThreadModels))
                 }
             }
         default:

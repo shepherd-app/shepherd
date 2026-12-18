@@ -49,6 +49,7 @@ extension SettingsPreviewTests {
         case quitDialog
         case revertFileDialog
         case actionErrorDialog
+        case settingsHarnesses
         case settingsAdvancedSkippedConfirmations
         case settingsAdvancedEditorsByType
         case settingsAdvancedBackgroundServiceOff
@@ -108,6 +109,7 @@ extension SettingsPreviewTests {
         case .quitDialog: try await quitDialog()
         case .revertFileDialog: try await revertFileDialog()
         case .actionErrorDialog: try await actionErrorDialog()
+        case .settingsHarnesses: try await settingsHarnesses()
         case .settingsAdvancedSkippedConfirmations: try await settingsAdvancedSkippedConfirmations()
         case .settingsAdvancedEditorsByType: try await settingsAdvancedEditorsByType()
         case .settingsAdvancedBackgroundServiceOff: try await settingsAdvancedBackgroundServiceOff()

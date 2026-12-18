@@ -481,7 +481,9 @@ struct NewThreadModelPicker: View {
                     SHGroupCard { hostDefaultRow }
                 }
                 ForEach(model.modelGroups) { group in
-                    NewThreadSection(group.provider.isEmpty ? "Other" : group.provider) {
+                    // Where the host offers another harness's models, each section names its harness: "Kestrel · Anthropic".
+                    NewThreadSection(group.provider.isEmpty ? "Other" : NativeModelChoices.mixesHarnesses(model.modelOptions)
+                                     ? NativeModelChoices.sectionTitle(group.provider, mixed: true) : group.provider) {
                         SHGroupCard {
                             ForEach(group.models) { option in row(option) }
                         }

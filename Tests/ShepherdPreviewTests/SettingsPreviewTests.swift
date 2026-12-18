@@ -954,6 +954,17 @@ struct SettingsPreviewTests {
     }
 
     /// Settings ▸ Advanced with confirmations turned off by "Don't ask again", worktree's included.
+    /// Settings ▸ Harnesses (HarnessSettingsMac): a switch per harness, Kestrel turned on.
+    func settingsHarnesses() async throws {
+        let workspace = try PreviewWorkspace()
+        defer { workspace.stop() }
+        workspace.vm.settings.harnesses = ["kestrel": true]
+        workspace.vm.settingsSection = .harnesses
+        try await Preview.render("settings-harnesses", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) {
+            SettingsView(vm: workspace.vm)
+        }
+    }
+
     func settingsAdvancedSkippedConfirmations() async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }

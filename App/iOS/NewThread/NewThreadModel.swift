@@ -361,9 +361,11 @@ final class NewThreadModel {
                 defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking)
                 hostDefaultModel = options.model
                 // A catalog failure leaves the editable defaults usable.
-                if let listing = try? await client.listModels(), defaults.requestID == requestID {
+                if let listing = try? await client.listModels().forNewThreads, defaults.requestID == requestID {
                     modelOptions = listing.models
                     models = listing
+                    // Where another harness is on: the model, and so the harness, the last new thread used.
+                    if !defaults.modelEdited, let last = LastNewThreadModel.opening(listing, host: hostID, current: defaults.model) { defaults.model = last }
                     rankModels()
                 }
             } catch {
@@ -423,6 +425,7 @@ final class NewThreadModel {
         guard let creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
         starting = true
         errorText = nil
+        if let model = creation.model { LastNewThreadModel.record(model, host: hostID) }
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens

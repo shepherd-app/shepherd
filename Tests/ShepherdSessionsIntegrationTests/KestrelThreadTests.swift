@@ -124,15 +124,21 @@ struct KestrelThreadTests {
 
         server.harnesses = [.kestrel: ListedHarness()]
         server.setHarnesses([:])
-        #expect(server.modelListing().models == ["fixture/fixture"], "a harness is off until it is turned on")
+        let plain = server.modelListing()
+        #expect(plain.models == ["fixture/fixture"] && plain.newThreadModels == nil, "a harness is off until it is turned on")
+        #expect(plain.forNewThreads == plain)
+
         server.setHarnesses(["kestrel": true])
         let both = server.modelListing()
-        #expect(both.models == ["fixture/fixture", "kestrel:acme/large", "kestrel:acme/small"])
-        #expect(both.defaultModel == "fixture/fixture" && both.withoutThinking == ["kestrel:acme/small"])
+        #expect(both.models == ["fixture/fixture"], "every other picker still offers pi's models only")
+        #expect(both.forNewThreads.models == ["fixture/fixture", "kestrel:acme/large", "kestrel:acme/small"])
+        #expect(both.forNewThreads.defaultModel == "fixture/fixture" && both.withoutThinking == ["kestrel:acme/small"])
         #expect(both.thinkingLevels == ["kestrel:acme/large": ["off", "high"]] && both.contexts == ["kestrel:acme/large": "200K"])
+
         server.setHarnesses(["kestrel": true, "pi": false])
         let alone = server.modelListing()
-        #expect(alone.models == ["kestrel:acme/large", "kestrel:acme/small"] && alone.defaultModel == "kestrel:acme/large")
+        #expect(alone.models == ["fixture/fixture"], "pi still runs what only it can: automations, titles")
+        #expect(alone.forNewThreads.models == ["kestrel:acme/large", "kestrel:acme/small"] && alone.forNewThreads.defaultModel == "kestrel:acme/large")
     }
 
     /// A design's agent needs tools only pi's extensions give it: picking another harness's model for one is refused.

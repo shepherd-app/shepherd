@@ -163,7 +163,7 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
     /// Kestrel, linked into Shepherd (Settings ▸ Harnesses).
     public static let kestrel = AgentEngine(rawValue: "kestrel")
 
-    /// `model` ("provider/id") as a picker lists it for this harness: pi's bare, as ever; another's led by its id
+    /// `model` ("provider/id") as the New thread picker lists it for this harness: pi's bare, as ever; another's led by its id
     /// ("kestrel:anthropic/claude-sonnet"). Picking a model so picks its harness.
     public func qualified(_ model: String) -> String { self == .pi ? model : rawValue + ":" + model }
 
