@@ -5,13 +5,29 @@ import ShepherdCore
 /// The kernel applies the same filesystem rules to pi, its coding tools and their descendants.
 /// This is write confinement, not a read or network sandbox. Do not retry without the profile.
 struct OrchestratorWriteScope {
-    private static let profile = """
+    private static let writerProfile = """
         (version 1)
         (allow default)
         (deny file-write* (with no-log))
         (allow file-write-data (literal "/dev/null"))
         (allow file-write* (subpath (param "SPACE")) (subpath (param "SESSION")) (subpath (param "TEMP")))
         (allow file-write* (literal (param "AUTH_LOCK")) (literal (param "SETTINGS_LOCK")))
+        """
+
+    /// The kernel rules for an engineer: a writer may write its Space; a reader may not.
+    static func profile(readOnly: Bool) -> String { readOnly ? readOnlyProfile : writerProfile }
+
+    /// A read-only assignment: the same rules without the Space, and a final deny for it, since in
+    /// SBPL the last matching rule wins. Nothing under the Space is writable even if another permitted
+    /// path were inside it.
+    private static let readOnlyProfile = """
+        (version 1)
+        (allow default)
+        (deny file-write* (with no-log))
+        (allow file-write-data (literal "/dev/null"))
+        (allow file-write* (subpath (param "SESSION")) (subpath (param "TEMP")))
+        (allow file-write* (literal (param "AUTH_LOCK")) (literal (param "SETTINGS_LOCK")))
+        (deny file-write* (subpath (param "SPACE")) (with no-log))
         """
 
     // A path-based sandbox cannot tell that an inode also has a name outside
@@ -44,7 +60,11 @@ struct OrchestratorWriteScope {
     let temporary: URL
     private let arguments: [String]
 
-    init(home: PiHome, cwd: String, session: String, directoryFD: Int32?) throws {
+    let readOnly: Bool
+
+    /// `readOnly` denies every write in the Space; it never falls back to the writer profile.
+    init(home: PiHome, cwd: String, session: String, directoryFD: Int32?, readOnly: Bool = false) throws {
+        self.readOnly = readOnly
         let space = PiHome.canonical(cwd)
         var pathInfo = stat(), pinned = stat()
         guard cwd.hasPrefix("/"), space != "/", stat(space, &pathInfo) == 0,
@@ -67,6 +87,11 @@ struct OrchestratorWriteScope {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-turn-" + UUID().uuidString)
         guard mkdir(tmp.path, 0o700) == 0 else { throw OrchestrationError("Cannot prepare private temporary storage.") }
         temporary = tmp
+        // The private temporary folder must not be a second name inside a read-only Space.
+        if readOnly, PiHome.isInside(space, PiHome.canonical(tmp.path)) || PiHome.isInside(PiHome.canonical(tmp.path), space) {
+            try? FileManager.default.removeItem(at: tmp)
+            throw OrchestrationError("Cannot keep this read-only engineer's temporary files outside its Space.")
+        }
         // Parameters are data, never interpolated into the sandbox language. pi's read locks
         // are directories beside the JSON files. The files themselves stay read-only.
         for name in ["auth.json.lock", "settings.json.lock"] {
@@ -81,7 +106,7 @@ struct OrchestratorWriteScope {
                      "-D", "SESSION=" + base + "/orchestrator-sessions/" + session,
                      "-D", "TEMP=" + PiHome.canonical(tmp.path),
                      "-D", "AUTH_LOCK=" + base + "/auth.json.lock",
-                     "-D", "SETTINGS_LOCK=" + base + "/settings.json.lock", "-p", Self.profile]
+                     "-D", "SETTINGS_LOCK=" + base + "/settings.json.lock", "-p", Self.profile(readOnly: readOnly)]
     }
 
     func wrap(_ command: SessionCommand) -> SessionCommand {

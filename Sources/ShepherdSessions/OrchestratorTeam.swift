@@ -180,7 +180,7 @@ struct OrchestratorTeam: Codable {
         let instruction: String
         let folder: String
         switch command {
-        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model):
+        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model, readOnly):
             let name = try Self.text(rawName, max: 128)
             guard let space = spaces.first(where: { !$0.hidden && $0.id == spaceID }) else {
                 throw OrchestrationError("Select a current Space on this Mac.")
@@ -204,7 +204,8 @@ struct OrchestratorTeam: Codable {
                 }
             }
             assignment = .init(engineerID: engineer.id, initiativeID: initiative, spaceID: spaceID,
-                               title: try Self.text(title, max: 256), model: try model.map { try Self.text($0, max: 256) })
+                               title: try Self.text(title, max: 256), model: try model.map { try Self.text($0, max: 256) },
+                               readOnly: readOnly == true ? true : nil)
             assignments.append(assignment)
             instruction = prompt
         case let .followUp(_, id, prompt, model):

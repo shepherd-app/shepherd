@@ -175,10 +175,12 @@ final class OrchestratorRunner: @unchecked Sendable {
     /// `set_thinking_level` before the prompt, so a resumed session follows the choice instead of its saved one; a
     /// refusal ends the turn rather than letting it run on another model. `serviceTier` applies to a lead only.
     func start(agent: AgentID, session: String, cwd: String, model: String?, thinking: String? = nil, serviceTier: ServiceTier? = nil,
-               reassert: Bool = false, images: [NativeImage] = [], lead: Bool, prompt: String,
+               reassert: Bool = false, images: [NativeImage] = [], lead: Bool, readOnly: Bool = false, prompt: String,
                processMarker: UUID = UUID(), exitReceipt: URL? = nil, directoryFD: Int32? = nil,
                completion: @escaping @Sendable (Result<String, Error>) -> Void) throws {
         guard runs[agent] == nil else { throw OrchestratorTurnFailure.busy }
+        // Read-only confinement exists only for engineers; never start one unconfined.
+        guard !(readOnly && lead) else { throw OrchestrationError("A lead cannot run a read-only assignment.") }
         let raised = lead && serviceTier.map { $0 != .standard } == true
         var command = try OrchestratorTurn.command(home: setup.files, agent: agent, session: session, cwd: cwd, model: model,
                                                    thinking: thinking, serviceTier: serviceTier,
@@ -195,7 +197,7 @@ final class OrchestratorRunner: @unchecked Sendable {
         let fd = lead || directoryFD != nil ? nil : open(cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         defer { if let fd, fd >= 0 { close(fd) } }
         let scope = lead ? nil : try OrchestratorWriteScope(home: setup.files, cwd: cwd, session: session,
-                                                             directoryFD: directoryFD ?? fd)
+                                                             directoryFD: directoryFD ?? fd, readOnly: readOnly)
         let launch = scope?.wrap(command) ?? command
         let params = CreateSessionParams(cwd: cwd, command: launch.argv, env: launch.env, runtime: .rpc)
         let earliestBirth = UInt64(Date().timeIntervalSince1970) - 1

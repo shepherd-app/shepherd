@@ -183,7 +183,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
                         let cwd = turn.folder
                         try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model, thinking: turn.thinking,
                                               serviceTier: turn.serviceTier, reassert: launch.reassert, images: launch.images,
-                                              lead: launch.space == nil, prompt: launch.prompt, processMarker: launch.marker,
+                                              lead: launch.space == nil, readOnly: launch.readOnly, prompt: launch.prompt, processMarker: launch.marker,
                                               exitReceipt: launch.exitReceipt, directoryFD: directory) { [weak self] result in
                             self?.finished(turn.agent, result)
                         }

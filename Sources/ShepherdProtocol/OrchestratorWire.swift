@@ -38,7 +38,7 @@ public enum OrchestratorTool: Codable, Hashable, Sendable {
     case recall(query: String)
     case report(assignmentID: AssignmentID, attemptID: AttemptID, before: UUID?)
     case assign(operationID: UUID, engineer: String, expertise: String, initiative: String?, spaceID: SpaceID,
-                title: String, prompt: String, model: String?)
+                title: String, prompt: String, model: String?, readOnly: Bool? = nil)
     case followUp(operationID: UUID, assignmentID: AssignmentID, prompt: String, model: String?)
     case review(operationID: UUID, assignmentID: AssignmentID, attemptID: AttemptID, evidence: String,
                 outcome: OrchestratorAssignment.Check? = nil)

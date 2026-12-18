@@ -35,11 +35,11 @@ struct OrchestratorRunnerTests {
         }
 
         /// One turn's result, once the runner reports it.
-        func turn(_ agent: AgentID, cwd: String, lead: Bool = true, prompt: String, marker: UUID = UUID(), receipt: URL? = nil) async -> Result<String, Error> {
+        func turn(_ agent: AgentID, cwd: String, lead: Bool = true, readOnly: Bool = false, prompt: String, marker: UUID = UUID(), receipt: URL? = nil) async -> Result<String, Error> {
             await withCheckedContinuation { continuation in
                 queue.async {
                     do {
-                        try self.runner.start(agent: agent, session: "session-\(agent.rawValue)", cwd: cwd, model: nil, lead: lead, prompt: prompt, processMarker: marker, exitReceipt: receipt) {
+                        try self.runner.start(agent: agent, session: "session-\(agent.rawValue)", cwd: cwd, model: nil, lead: lead, readOnly: readOnly, prompt: prompt, processMarker: marker, exitReceipt: receipt) {
                             continuation.resume(returning: $0)
                         }
                     } catch {
@@ -160,6 +160,29 @@ struct OrchestratorRunnerTests {
             let data = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
             #expect(data.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
         }
+    }
+
+    @Test func aReadOnlyEngineerCannotChangeItsSpaceFromToolsOrShell() async throws {
+        let f = try Fixture()
+        let cwd = try f.cwd("Atlas")
+        let existing = URL(fileURLWithPath: cwd).appendingPathComponent("existing")
+        try Data("unchanged".utf8).write(to: existing)
+        // The stub answers only after it read the Space from Python and a shell and saw every write refused
+        // with EPERM; any failed check ends pi and fails the turn.
+        let result = try await f.turn(AgentID(), cwd: cwd, lead: false, readOnly: true, prompt: "read-only-boundary-test").get()
+        #expect(result == "read-only-ok: read unchanged from python and shell; 11 writes refused")
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "unchanged")
+        let contents = try FileManager.default.contentsOfDirectory(atPath: cwd)
+        #expect(contents == ["existing"], "nothing created in the Space: \(contents)")
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("outside").path))
+    }
+
+    @Test func aLeadIsNeverStartedReadOnly() async throws {
+        let f = try Fixture()
+        let agent = AgentID()
+        let result = await f.turn(agent, cwd: try f.cwd("lead"), lead: true, readOnly: true, prompt: "hello")
+        #expect(throws: OrchestrationError.self) { try result.get() }
+        #expect(f.pid(agent) == nil, "nothing was started")
     }
 
     @Test func anEngineerKeepsItsCodingTools() async throws {

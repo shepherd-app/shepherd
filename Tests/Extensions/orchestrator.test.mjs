@@ -82,6 +82,20 @@ test('a lead has exactly its six tools, sends the typed requests, and is limited
   assert.equal(new Set(operations).size, 4);
 });
 
+test('readOnly reaches the host only as an explicit true', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  const assign = tools.get('orchestrator_assign');
+  assert.equal(assign.parameters.properties.readOnly.type, 'boolean');
+  assert.ok(!assign.parameters.required.includes('readOnly'));
+  const base = { engineer: 'Mira', expertise: 'review', spaceID: 's', title: 'Review', prompt: 'Read it' };
+  await assign.execute('r1', { ...base, readOnly: true });
+  await assign.execute('r2', { ...base, readOnly: false });
+  await assign.execute('r3', base);
+  const [reader, explicitWriter, writer] = calls.map(call => call.request.assign);
+  assert.equal(reader.readOnly, true);
+  assert.ok(!('readOnly' in explicitWriter) && !('readOnly' in writer), 'false or absent is a writer and is omitted');
+});
+
 test('the same tool call keeps its operation ID, and a different call does not', async t => {
   const { calls, tools } = await launch(t, 'lead');
   const args = { engineer: 'Rowan', expertise: 'x', spaceID: 's', title: 't', prompt: 'p' };

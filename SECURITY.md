@@ -32,7 +32,9 @@ Orchestrator engineers are an exception for direct filesystem writes. On macOS e
 runs under a write profile inherited by its child processes. It allows the assigned Space, the
 engineer's session and temporary directory, pi's two read locks, and `/dev/null`. An existing
 hard link shared outside the Space prevents launch. The preflight cannot prevent concurrent
-changes by another process. This does not restrict reads, network access or requests to other
+changes by another process. One writer runs per Space at a time. An assignment the lead marks
+read-only gets the same profile without the Space, so it may run beside that writer; if the
+profile cannot be applied, the engineer does not start. This does not restrict reads, network access or requests to other
 services, and is not an isolation boundary for untrusted code.
 
 Adding a space is the decision to run its configuration. A space's `.shepherd/` and `.pi/` settings,

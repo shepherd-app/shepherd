@@ -73,13 +73,19 @@ public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable 
     public var detail: String
     public var model: String?
     public var updatedAt: Date
+    /// Set only by the lead's explicit choice when assigning; every attempt keeps it. The host then blocks
+    /// every write to the Space (shell included), so the work may run beside the Space's writer. Absent
+    /// (older stores, older leads) means a writer.
+    public var readOnly: Bool?
+
+    public var isReadOnly: Bool { readOnly == true }
 
     public init(id: AssignmentID = .init(), engineerID: EngineerID, initiativeID: InitiativeID? = nil,
                 spaceID: SpaceID, title: String, attemptID: AttemptID = .init(), phase: Phase = .queued,
-                detail: String = "", model: String? = nil, updatedAt: Date = Date()) {
+                detail: String = "", model: String? = nil, updatedAt: Date = Date(), readOnly: Bool? = nil) {
         self.id = id; self.engineerID = engineerID; self.initiativeID = initiativeID; self.spaceID = spaceID
         self.title = title; self.attemptID = attemptID; self.phase = phase; self.detail = detail
-        self.model = model; self.updatedAt = updatedAt
+        self.model = model; self.updatedAt = updatedAt; self.readOnly = readOnly
     }
 }
 
