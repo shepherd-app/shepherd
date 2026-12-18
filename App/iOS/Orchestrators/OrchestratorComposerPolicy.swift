@@ -6,11 +6,9 @@ import ShepherdRemote
 /// What the lead's composer decides from the host's read and its model listing: pure values, no views, so the wording of its
 /// controls is checked without a simulator (`OrchestratorComposerCheck`).
 enum OrchestratorComposerPolicy {
-    /// A message that is only "stop" or "stop <initiative>": the host reads it as the Stop it is, so it is never held behind a
-    /// message still on its way (`OrchestratorClient.send(to:text:images:)` makes the same choice).
-    static func isStop(_ text: String) -> Bool {
-        let lowered = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return lowered == "stop" || lowered.hasPrefix("stop ")
+    /// Use the same whole-message rule as the shared send path before allowing a second send.
+    static func isStop(_ text: String, initiatives: [OrchestratorInitiative]) -> Bool {
+        OrchestratorControl(text, initiatives: initiatives)?.isStop == true
     }
 
     /// The thinking levels the listing offers `model` (nil: the host's default), as pi spells them. None until the listing is read,

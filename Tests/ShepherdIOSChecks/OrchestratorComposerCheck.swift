@@ -11,8 +11,15 @@ struct OrchestratorComposerCheck {
     @MainActor
     static func main() async {
         typealias Policy = OrchestratorComposerPolicy
-        precondition(Policy.isStop("stop") && Policy.isStop("  Stop the cleanup ") && !Policy.isStop("stopwatch") && !Policy.isStop("please stop"),
-                     "Only a message that starts with the word stop is a stop")
+        let replay = OrchestratorInitiative(title: "Replay")
+        for text in ["stop", "  Stop the team ", "STOP EVERYTHING", "Stop Replay"] {
+            precondition(Policy.isStop(text, initiatives: [replay]))
+        }
+        for text in ["stopwatch", "please stop", "Stop using tabs in the config", "Resume Replay", "Stop the cleanup"] {
+            precondition(!Policy.isStop(text, initiatives: [replay]))
+        }
+        precondition(!Policy.isStop("Stop Replay", initiatives: []))
+        precondition(!Policy.isStop("Stop Replay", initiatives: [replay, .init(title: "REPLAY")]))
         precondition(Policy.agent(OrchestratorID(rawValue: "a")) != Policy.agent(OrchestratorID(rawValue: "b")),
                      "Each lead has its own composer key")
         precondition(Policy.agent(OrchestratorID(rawValue: "a")).rawValue.hasPrefix("orchestrator:"), "No ordinary thread has the key")

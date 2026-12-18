@@ -52,7 +52,9 @@ extension MobileOrchestrators {
                 models: takesPicks ? models : nil,
                 stop: .init(running: OrchestratorComposerPolicy.running(summary),
                             perform: { [client] in _ = await client.send(to: lead, text: "stop", images: []) }),
-                bypassesSending: OrchestratorComposerPolicy.isStop))
+                bypassesSending: { [client] text in
+                    OrchestratorComposerPolicy.isStop(text, initiatives: client.thread?.initiatives ?? [])
+                }))
     }
 }
 

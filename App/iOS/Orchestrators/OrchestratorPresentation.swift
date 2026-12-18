@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 /// What the Orchestrator screens show, derived from the host's read: pure values, no views, so the grouping and wording
 /// are checked without a simulator (`OrchestratorPresentationCheck`).
@@ -52,19 +53,10 @@ struct OrchestratorLine: Identifiable, Equatable {
 }
 
 enum OrchestratorPresentation {
-    enum Section: String, CaseIterable, Identifiable {
-        case active = "In progress", waiting = "Waiting", completed = "Completed"
-        var id: Self { self }
-    }
+    typealias Section = OrchestratorWorkSection
 
     static func sections(_ groups: [OrchestratorWorkGroup]) -> [Section: [OrchestratorWorkRow]] {
-        Dictionary(grouping: groups.flatMap(\.rows)) { row in
-            switch row.phase {
-            case .reported, .running, .stopping: .active
-            case .queued, .waiting, .failed, .unknown: .waiting
-            case .verified, .stopped: .completed
-            }
-        }
+        Dictionary(grouping: groups.flatMap(\.rows)) { Section($0.phase) }
     }
 
     static func phaseLabel(_ phase: OrchestratorAssignment.Phase) -> String {

@@ -328,17 +328,13 @@ final class OrchestratorOwner: @unchecked Sendable {
                 request = .message(id, operationID: operation, expectedRevision: expected, text: text)
             }
             var team: OrchestratorTeam
-            var admission: Admission?
-            if let content = Self.content(of: request), expected == 0, try db.load(id) == nil {
+            let creating: Bool
+            if Self.content(of: request) != nil, expected == 0, try db.load(id) == nil {
                 team = .init(summary: .init(id: id, name: ""))
-                let admitted = try admit(content, in: team.summary)
-                let title = admitted.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                team.summary.name = title.isEmpty ? "Image" : String(title.prefix(48))
-                admission = admitted
-                try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: false,
-                                                       attributes: [.posixPermissions: 0o700])
+                creating = true
             } else {
                 team = try load(id, from: db)
+                creating = false
             }
             // Retries after a lost reply carry the viewer's latest revision, not necessarily
             // the one used to commit. The operation ID and payload still have to match.
@@ -354,12 +350,16 @@ final class OrchestratorOwner: @unchecked Sendable {
                 guard seen.digest == digest else { throw OrchestrationError("That operation already has different content.") }
                 return try snapshot(team, in: db)
             }
-            let direction = try resolve(request, in: team)
-            if case .compose(_, _, _, let text, _, _, _, _) = request,
-               let resolved = try? resolve(.message(id, operationID: operation, expectedRevision: expected, text: text), in: team) {
-                // Attachments and settings are never dropped to make a Stop or Resume: say so and change nothing.
-                if case .message = resolved {} else {
+            // Parse only the viewer's complete message, never a tool result or retrieved history.
+            var direction = request
+            if let content = Self.content(of: request), let control = OrchestratorControl(content.text, initiatives: team.initiatives) {
+                guard case .message = request else {
                     throw OrchestrationError("Stop and Resume can't carry images or settings. Send them on their own.")
+                }
+                guard !creating else { throw OrchestrationError("Send a message to start the team before using Stop or Resume.") }
+                switch control {
+                case .stop(let target): direction = .stop(id, operationID: operation, expectedRevision: expected, initiativeID: target)
+                case .resume(let target): direction = .resume(id, operationID: operation, expectedRevision: expected, initiativeID: target)
                 }
             }
             // A busy team may emit dozens of updates between reads. Only intervening viewer
@@ -368,18 +368,33 @@ final class OrchestratorOwner: @unchecked Sendable {
                 guard case .stop = direction else { throw OrchestrationError("The team changed. Refresh and try again.") }
             }
             let entries: [OrchestratorEntry]
-            if case .compose = direction, let content = Self.content(of: direction) {
-                let admitted = try admission ?? admit(content, in: team.summary)
-                admission = admitted
-                entries = try team.acceptMessage(admitted.text, imageCount: admitted.images.count, choice: admitted.choice,
-                                                 folder: folder(id).path)
+            var images: [NativeImage] = []
+            if let content = Self.content(of: direction) {
+                let admitted = try admit(content, in: team.summary)
+                images = admitted.images
+                entries = try team.acceptMessage(admitted.text, imageCount: images.count, choice: admitted.choice, folder: folder(id).path)
+                if creating {
+                    let title = admitted.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+                    team.summary.name = title.isEmpty ? "Image" : String(title.prefix(48))
+                }
             } else {
                 entries = try team.accept(direction, folder: folder(id).path)
             }
             team.directionRevision = team.summary.revision + 1
             team.receipts[operation] = .init(digest: digest, reply: "Accepted")
-            try persist(&team, entries: entries, in: db)
-            if let images = admission?.images, !images.isEmpty, let turn = team.turns.last, turn.assignment == nil, !turn.delivered {
+            // A rejected first message must leave the same ID available for a corrected draft.
+            // Never adopt or recursively remove an existing directory, even without a DB row.
+            if creating {
+                try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: false,
+                                                       attributes: [.posixPermissions: 0o700])
+            }
+            do {
+                try persist(&team, entries: entries, in: db)
+            } catch {
+                if creating { _ = rmdir(folder(id).path) } // Only succeeds while still empty.
+                throw error
+            }
+            if !images.isEmpty, let turn = team.turns.last, turn.assignment == nil, !turn.delivered {
                 pendingImages[turn.agent] = (id, images)
             }
             // A Stop drops the turns that had not started, with their pictures.
@@ -498,27 +513,6 @@ final class OrchestratorOwner: @unchecked Sendable {
             choice.serviceTier = .standard
         }
         return Admission(text: text, images: images, choice: choice)
-    }
-
-    /// Only a complete direction from the viewer enters this path. Quoted history, tools and
-    /// worker output are never re-parsed as a control, even after compaction.
-    private func resolve(_ request: OrchestratorRequest, in team: OrchestratorTeam) throws -> OrchestratorRequest {
-        guard case let .message(id, operation, revision, raw) = request else { return request }
-        let words = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: " ", maxSplits: 1)
-        guard let verb = words.first, verb == "stop" || verb == "resume" else { return request }
-        var initiative: InitiativeID?
-        if words.count == 2 {
-            // A real initiative wins over a reserved word, so "Stop Team" cannot stop the lead
-            // when someone named an initiative that. Plain "stop" still means the whole team.
-            let name = words[1].trimmingCharacters(in: .whitespaces)
-            if let match = team.initiatives.first(where: { $0.title.lowercased() == name }) {
-                initiative = match.id
-            } else if !["the team", "team", "everything"].contains(name) {
-                throw OrchestrationError("Name an existing initiative, or say \(verb) for the whole team.")
-            }
-        }
-        return verb == "stop" ? .stop(id, operationID: operation, expectedRevision: revision, initiativeID: initiative)
-            : .resume(id, operationID: operation, expectedRevision: revision, initiativeID: initiative)
     }
 
     func tool(_ command: OrchestratorTool, agent: AgentID, spaces: [Space]) throws -> String {

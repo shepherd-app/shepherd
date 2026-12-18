@@ -7,7 +7,7 @@ import ShepherdProtocol
 // The viewer's read model for Orchestrators, shared by Mac and iOS. It owns selection, the selected
 // lead's newest page of conversation, the optional assignment inspection, and earlier pages. It
 // creates no thread or process: the only way to direct work is `send()`, a message to the lead's inbox
-// (a standalone "stop" or "resume" is recognised by the host, never by this model).
+// (the host enforces controls; this model recognises them for routing and attachment checks).
 //
 // - Entries are ordered oldest first. `.read` returns the newest page and `before`, the cursor for
 //   `.history`; an older page goes in front, and a refresh keeps the pages already loaded.
@@ -36,8 +36,11 @@ public final class OrchestratorClient {
         didSet { if inspection != oldValue { native.invalidate(native.inspector?.store) } }
     }
     public private(set) var inspecting: AssignmentID?
-    public private(set) var error: String?
-    /// A request is in flight.
+    // A successful poll says nothing about whether a send succeeded. Keep its failure with the draft.
+    private var sendErrors: [OrchestratorID: String] = [:]
+    private var readError: String?
+    public var error: String? { selected.flatMap { sendErrors[$0] } ?? readError }
+    /// An initial read, explicit page request or send is in flight, not a background poll.
     public private(set) var loading = false
     /// The native editor and the lead's send path share one draft. These stores never subscribe
     /// to a regular agent: the lead's inbox remains the only transport.
@@ -69,7 +72,7 @@ public final class OrchestratorClient {
     public func loadCatalog() async {
         guard let host, supportsComposer else { return }
         do { catalog = try await host.listModels() }
-        catch { if !(error is CancellationError) { self.error = Self.words(error) } }
+        catch { if !(error is CancellationError) { readError = Self.words(error) } }
     }
 
     private var summary: OrchestratorSummary? {
@@ -138,6 +141,7 @@ public final class OrchestratorClient {
     @ObservationIgnored private var started = 0
     @ObservationIgnored private var applied = 0
     @ObservationIgnored private var requests = 0
+    @ObservationIgnored private var needsInitialRead = true
     @ObservationIgnored private var operations: [Message: UUID] = [:]
     @ObservationIgnored private var inFlight: Set<Message> = []
     @ObservationIgnored private var sending = false
@@ -192,6 +196,8 @@ public final class OrchestratorClient {
         }
         pending = previous.pending
         operations = previous.operations
+        sendErrors = previous.sendErrors
+        needsInitialRead = previous.needsInitialRead
     }
 
     // MARK: Selection (synchronous; call `refresh()` to load)
@@ -199,6 +205,7 @@ public final class OrchestratorClient {
     /// Opens a blank conversation under an ID chosen now. Nothing exists on the host until the first send.
     public func newLead() {
         switchTo(OrchestratorID())
+        needsInitialRead = false // An unsent lead has nothing to load.
     }
 
     public func select(_ id: OrchestratorID) {
@@ -213,7 +220,10 @@ public final class OrchestratorClient {
         native.select(lead: selected, assignment: id)
         inspecting = id
         inspection = nil
+        // Both kinds of page request from the previous epoch will discard their replies.
+        pagingThread = false
         pagingInspection = false
+        if id != nil { needsInitialRead = true }
     }
 
     private func switchTo(_ id: OrchestratorID) {
@@ -223,7 +233,8 @@ public final class OrchestratorClient {
         thread = nil
         inspection = nil
         inspecting = nil
-        error = nil
+        readError = nil
+        needsInitialRead = true
         pagingThread = false
         pagingInspection = false
     }
@@ -257,14 +268,21 @@ public final class OrchestratorClient {
         }
     }
 
-    private func refresh(isPush: Bool) async {
+    /// A deliberate Try Again can dismiss a send failure after a successful read. It never resends the draft.
+    public func retryRead() async {
+        await refresh(isPush: false, retrying: true)
+    }
+
+    private func refresh(isPush: Bool, retrying: Bool = false) async {
         started += 1
         let sequence = started
         let epoch = epoch
         let lead = selected
         let assignment = inspecting
-        if !isPush { begin() }
-        defer { if !isPush { end() } }
+        let retryError = retrying ? lead.flatMap { sendErrors[$0] } : nil
+        let foreground = (!isPush && needsInitialRead) || retrying
+        if foreground { begin() }
+        defer { if foreground { end() } }
         do {
             let list = try await transport(.list)
             var read: OrchestratorResult?
@@ -278,6 +296,8 @@ public final class OrchestratorClient {
             }
             guard epoch == self.epoch, sequence > applied else { return }
             applied = sequence
+            needsInitialRead = false
+            if let lead, let retryError, sendErrors[lead] == retryError { sendErrors[lead] = nil }
             if leads != list.leads { leads = list.leads }
             let next = read.map { Self.merged(thread, $0) }
             if thread != next { thread = next }
@@ -285,10 +305,11 @@ public final class OrchestratorClient {
                 let page = history.map { Self.merged(inspection, $0) }
                 if inspection != page { inspection = page }
             }
-            if !isPush { error = nil }
+            readError = nil
         } catch {
-            guard epoch == self.epoch, !(error is CancellationError) else { return }
-            self.error = Self.words(error)
+            guard epoch == self.epoch, sequence > applied, !(error is CancellationError) else { return }
+            needsInitialRead = false
+            readError = Self.words(error)
         }
     }
 
@@ -321,10 +342,10 @@ public final class OrchestratorClient {
             current.entries = page.entries.filter { !known.contains($0.id) } + current.entries
             current.before = page.before
             if isInspection { inspection = current } else { thread = current }
-            error = nil
+            readError = nil
         } catch {
             guard epoch == self.epoch, !(error is CancellationError) else { return }
-            self.error = Self.words(error)
+            readError = Self.words(error)
         }
     }
 
@@ -342,20 +363,20 @@ public final class OrchestratorClient {
         guard selected == lead else { return false }
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty || !images.isEmpty else { return false }
-        let stop = Self.isStop(text)
-        let control = stop || text.lowercased() == "resume" || text.lowercased().hasPrefix("resume ")
-        if control && !images.isEmpty {
-            error = "Remove the attachments before sending Stop or Resume."
+        let control = OrchestratorControl(text, initiatives: thread?.initiatives ?? [])
+        let stop = control?.isStop == true
+        if control != nil && !images.isEmpty {
+            sendErrors[lead] = "Remove the attachments before sending Stop or Resume."
             return false
         }
-        let pick = control ? nil : pending[lead]
+        let pick = control == nil ? pending[lead] : nil
         let rich = pick != nil || !images.isEmpty
         guard !rich || supportsComposer else {
-            error = "Update Shepherd on the host to send attachments or choose a lead model."
+            sendErrors[lead] = "Update Shepherd on the host to send attachments or choose a lead model."
             return false
         }
         guard images.isEmpty || acceptsImages else {
-            error = "Choose a model that accepts images or remove the attachments."
+            sendErrors[lead] = "Choose a model that accepts images or remove the attachments."
             return false
         }
         let key = Message(lead: lead, text: text, pick: pick, attachments: images.map {
@@ -373,7 +394,6 @@ public final class OrchestratorClient {
             inFlight.remove(key)
             if !stop { sending = false }
         }
-        var failure: String?
         var accepted = false
         do {
             let request: OrchestratorRequest = rich
@@ -394,14 +414,13 @@ public final class OrchestratorClient {
                     leads.insert(latest, at: 0)
                 }
             }
-            if selected == lead { error = nil }
+            sendErrors[lead] = nil
         } catch {
             // The draft and the operation ID stay, so a retry is the same message. The host may have
             // committed it before the reply was lost; a refresh shows what it holds.
-            if !(error is CancellationError) { failure = Self.words(error) }
+            if !(error is CancellationError) { sendErrors[lead] = Self.words(error) }
         }
         await refresh()
-        if let failure, selected == lead { error = failure }
         return accepted
     }
 
@@ -411,12 +430,6 @@ public final class OrchestratorClient {
         let listed = leads.first { $0.id == lead }?.revision
         let read = thread?.leads.first { $0.id == lead }?.revision
         return max(listed ?? 0, read ?? 0)
-    }
-
-    /// A message that is only "stop" or "stop <initiative>". The host decides what it means.
-    static func isStop(_ text: String) -> Bool {
-        let lowered = text.lowercased()
-        return lowered == "stop" || lowered.hasPrefix("stop ")
     }
 
     /// The newest page, with the older pages already loaded kept in front when it continues them.
@@ -441,5 +454,20 @@ public final class OrchestratorClient {
     private func end() {
         requests -= 1
         loading = requests > 0
+    }
+}
+
+/// Work needing attention is neither queued for dispatch nor confirmed complete.
+public enum OrchestratorWorkSection: String, CaseIterable, Identifiable, Sendable {
+    case active = "In progress", attention = "Needs attention", waiting = "Waiting", completed = "Completed"
+    public var id: Self { self }
+
+    public init(_ phase: OrchestratorAssignment.Phase) {
+        switch phase {
+        case .reported, .running, .stopping: self = .active
+        case .failed, .unknown: self = .attention
+        case .queued, .waiting: self = .waiting
+        case .verified, .stopped: self = .completed
+        }
     }
 }

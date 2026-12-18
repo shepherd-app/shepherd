@@ -52,6 +52,37 @@ public struct OrchestratorInitiative: Identifiable, Hashable, Codable, Sendable 
     }
 }
 
+/// Only a whole viewer message can be a control. The composer uses this for routing;
+/// the owner resolves it again against the current team before acting.
+public enum OrchestratorControl: Equatable, Sendable {
+    case stop(InitiativeID?)
+    case resume(InitiativeID?)
+
+    public init?(_ text: String, initiatives: [OrchestratorInitiative]) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(maxSplits: 1, whereSeparator: { $0 == " " || $0 == "\t" })
+        guard let verb = words.first?.lowercased(), verb == "stop" || verb == "resume" else { return nil }
+        var target: InitiativeID?
+        if words.count == 2 {
+            let name = words[1].trimmingCharacters(in: .whitespaces)
+            // A real initiative named Team or Everything takes precedence over the alias.
+            // Never turn an ambiguous name into a whole-team command.
+            let matches = initiatives.filter { $0.title.caseInsensitiveCompare(name) == .orderedSame }
+            if matches.count == 1 {
+                target = matches[0].id
+            } else if !matches.isEmpty || !["the team", "team", "everything"].contains(name.lowercased()) {
+                return nil
+            }
+        }
+        self = verb == "stop" ? .stop(target) : .resume(target)
+    }
+
+    public var isStop: Bool {
+        if case .stop = self { return true }
+        return false
+    }
+}
+
 public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable {
     public enum Check: String, Hashable, Codable, Sendable {
         case passed, failed, inconclusive

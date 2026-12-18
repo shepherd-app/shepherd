@@ -149,7 +149,7 @@ struct OrchestratorWork: Equatable {
     }
 
     struct Group: Identifiable, Equatable {
-        enum ID: Hashable { case initiative(InitiativeID), unassigned, inProgress, waiting, completed }
+        enum ID: Hashable { case initiative(InitiativeID), unassigned, status(OrchestratorWorkSection) }
         let id: ID
         let title: String
         let stopped: Bool
@@ -164,17 +164,10 @@ struct OrchestratorWork: Equatable {
 
     /// Conversation and team search keep initiative names; the inspector leads with what is happening now.
     var statusGroups: [Group] {
-        let sections: [(Group.ID, String)] = [(.inProgress, "In progress"), (.waiting, "Waiting"), (.completed, "Completed")]
-        let rows = Dictionary(grouping: groups.flatMap(\.rows)) { row -> Group.ID in
-            switch row.phase {
-            case .reported, .running, .stopping: .inProgress
-            case .queued, .waiting, .failed, .unknown: .waiting
-            case .verified, .stopped: .completed
-            }
-        }
-        return sections.compactMap { key, title in
-            guard let matches = rows[key] else { return nil }
-            return Group(id: key, title: title, stopped: false, rows: matches)
+        let rows = Dictionary(grouping: groups.flatMap(\.rows)) { OrchestratorWorkSection($0.phase) }
+        return OrchestratorWorkSection.allCases.compactMap { section in
+            guard let matches = rows[section] else { return nil }
+            return Group(id: .status(section), title: section.rawValue, stopped: false, rows: matches)
         }
     }
 

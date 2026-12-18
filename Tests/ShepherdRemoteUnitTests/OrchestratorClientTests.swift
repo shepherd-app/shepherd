@@ -141,6 +141,52 @@ struct OrchestratorClientTests {
         #expect(client.draft == "Afterwards" && client.composerThinking == "high")
     }
 
+    @Test func onlyExactControlsBypassOrOmitTheSelectedModel() async {
+        let client = OrchestratorClient(transport: host.transport, catalog: vision)
+        let replay = OrchestratorInitiative(title: "Replay")
+        let image = NativeImage(mimeType: "image/png", data: Data([3]))
+        let prose = "Stop using tabs in the config"
+        client.select(lead.id)
+        host.handler = { _ in OrchestratorResult(leads: [lead], initiatives: [replay]) }
+        await client.refresh()
+        #expect(client.chooseModel("demo/vision", thinking: "high"))
+        host.holdWhen = { if case .compose(_, _, _, "Pending", _, _, _, _) = $0 { return true }; return false }
+        let pending = Task { await client.send(to: lead.id, text: "Pending", images: []) }
+        await host.arrived(3)
+        #expect(await client.send(to: lead.id, text: prose, images: [image]) == false)
+        #expect(await client.send(to: lead.id, text: "Stop Replay now", images: []) == false)
+        #expect(await client.send(to: lead.id, text: "Resume Replay", images: []) == false)
+        #expect(host.requests.count == 3 && client.error == nil)
+        for text in ["stop", "Stop the team", "Stop everything", "STOP replay"] {
+            #expect(await client.send(to: lead.id, text: text, images: []))
+        }
+        #expect(host.messages.map(\.text) == ["stop", "Stop the team", "Stop everything", "STOP replay"])
+        host.release(2)
+        _ = await pending.value
+        #expect(await client.send(to: lead.id, text: "Resume Replay", images: []))
+        #expect(host.messages.last?.text == "Resume Replay")
+        #expect(await client.send(to: lead.id, text: "Stop Replay", images: [image]) == false)
+        #expect(client.error?.contains("Remove the attachments") == true)
+        for text in [prose, "Resume writing the docs", "Stop Missing"] {
+            let index = host.requests.count
+            #expect(await client.send(to: lead.id, text: text, images: [image]))
+            guard case let .compose(_, _, _, sent, images, model, thinking, _) = host.requests[index] else {
+                Issue.record("Ordinary prose lost its attachment or settings"); return
+            }
+            #expect(sent == text && images == [image] && model == "demo/vision" && thinking == "high")
+        }
+        #expect(client.error == nil)
+    }
+
+    @Test func ambiguousNamesAreNotControlsEvenForReservedAliases() {
+        let initiatives = [OrchestratorInitiative(title: "Replay"), .init(title: "REPLAY"), .init(title: "team"), .init(title: "TEAM")]
+        for text in ["Stop Replay", "resume replay", "Stop team", "Resume TEAM", "Stop\nReplay", "‘stop’"] {
+            #expect(OrchestratorControl(text, initiatives: initiatives) == nil)
+        }
+        #expect(OrchestratorControl("  Stop Replay  ", initiatives: [initiatives[0]]) == .stop(initiatives[0].id))
+        #expect(OrchestratorControl("Resume Team", initiatives: [initiatives[2]]) == .resume(initiatives[2].id))
+    }
+
     // MARK: Routing
 
     @Test func refreshWithoutSelectionOnlyListsAndANewLeadIsNotReadUntilItExists() async {
@@ -223,6 +269,54 @@ struct OrchestratorClientTests {
         }
         await client.refresh()
         #expect(client.error == nil)
+    }
+
+    @Test func backgroundPollsDoNotFlashLoadingForBlankLeadsOrEmptyInspections() async {
+        var loading: [Bool] = []
+        host.handler = { [client] _ in
+            loading.append(client.loading)
+            return OrchestratorResult(leads: [lead])
+        }
+        client.newLead()
+        await client.refresh()
+        await client.refresh()
+        #expect(loading == [false, false])
+        client.select(lead.id)
+        client.inspect(AssignmentID())
+        loading = []
+        await client.refresh()
+        #expect(loading == [true, true, true])
+        loading = []
+        await client.refresh()
+        #expect(loading == [false, false, false])
+        #expect(!client.loading)
+    }
+
+    @Test func sendFailureSurvivesSuccessfulPollsAndPagingUntilExplicitRetryOrSuccessfulSend() async {
+        let recent = entry("Newest")
+        host.handler = { request in
+            if case .message = request { throw Down() }
+            return OrchestratorResult(leads: [lead], entries: [recent], before: recent.id)
+        }
+        client.select(lead.id)
+        client.draft = "Keep this draft"
+        await client.send()
+        await client.refresh()
+        await client.earlier(inspection: false)
+        #expect(client.error == "Host unreachable")
+        client.select(other.id)
+        #expect(client.error == nil)
+        client.select(lead.id)
+        await client.refresh()
+        #expect(client.error == "Host unreachable")
+        await client.retryRead()
+        #expect(client.error == nil && client.draft == "Keep this draft" && host.messages.count == 1)
+        await client.send()
+        #expect(client.error == "Host unreachable")
+        host.handler = { _ in OrchestratorResult(leads: [lead]) }
+        await client.send()
+        #expect(client.error == nil && client.draft.isEmpty)
+        #expect(host.messages.count == 3 && Set(host.messages.map(\.operation)).count == 1)
     }
 
     // MARK: Selection
@@ -350,6 +444,31 @@ struct OrchestratorClientTests {
         host.release(2)
         await first.value
         #expect(client.thread?.entries.map(\.text) == ["old", "recent"])
+    }
+
+    @Test func changingInspectionWhilePagingNeverLeavesTheConversationLocked() async {
+        let recent = entry("Newest"), old = entry("Earlier"), stale = entry("Stale")
+        var page = 0
+        host.handler = { request in
+            if case .history = request {
+                page += 1
+                return OrchestratorResult(entries: [page == 1 ? stale : old])
+            }
+            return OrchestratorResult(leads: [lead], entries: [recent], before: recent.id)
+        }
+        client.select(lead.id)
+        await client.refresh()
+        host.holdWhen = { if case .history = $0 { return true }; return false }
+        let first = Task { await client.earlier(inspection: false) }
+        await host.arrived(3)
+        client.inspect(AssignmentID())
+        host.release(2)
+        await first.value
+        #expect(client.thread?.entries == [recent])
+        host.holdWhen = { _ in false }
+        await client.earlier(inspection: false)
+        #expect(client.thread?.entries == [old, recent])
+        #expect(client.thread?.before == nil && !client.loading)
     }
 
     @Test func inspectionHasItsOwnCursorAndAskedForThatAssignment() async {
