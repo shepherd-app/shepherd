@@ -8,6 +8,49 @@ import Testing
 
 @Suite("Orchestrator native thread transport", .integrationTimeLimit)
 struct OrchestratorThreadTests {
+    @MainActor @Test(arguments: [false, true])
+    func olderEvidenceKeepsItsAssignmentAfterRefresh(engineer: Bool) async throws {
+        let lead = OrchestratorSummary(name: "Release")
+        let job = OrchestratorAssignment(engineerID: .init(), spaceID: .init(), title: "Review", phase: .verified)
+        let scope = engineer ? job.id : nil
+        let first = OrchestratorEntry(kind: .evidence, text: "Checked", assignmentID: job.id, attemptID: job.attemptID)
+        let latest = OrchestratorEntry(kind: .evidence, text: first.text, assignmentID: engineer ? job.id : .init())
+        let update = OrchestratorEntry(kind: .progress, text: "Reviewed", assignmentID: job.id)
+        var newest = [latest]
+        var pages = 0
+        let client = OrchestratorClient { request in
+            switch request {
+            case .list: return .init(leads: [lead])
+            case .read(lead.id) where engineer: return .init(leads: [lead], assignments: [job])
+            case .read(lead.id), .history(lead.id, job.id, nil):
+                return .init(leads: [lead], assignments: [job], entries: newest, before: latest.id)
+            case .history(lead.id, scope, latest.id):
+                pages += 1
+                return .init(entries: [first])
+            default: Issue.record("Unexpected viewer request"); return .init()
+            }
+        }
+        client.select(lead.id)
+        client.inspect(scope)
+        await client.refresh()
+        let store = client.threadStore(for: lead.id, assignmentID: scope)
+        let request = client.threadRequest(for: lead.id, assignmentID: scope)
+        let viewing = Task { await store.run(request: request) }
+        defer { viewing.cancel() }
+        try await eventuallyOnMain("newest evidence") { store.messages.count == 1 }
+        await store.loadOlder()
+        newest.append(update)
+        await client.refresh()
+        try await eventuallyOnMain("older evidence remains after a new entry") { store.messages.count == 3 }
+        #expect(store.messages.map(\.entryID) == [first, latest, update].map { $0.id.uuidString })
+        #expect(client.threadEntry(first.id, for: lead.id, assignmentID: scope) == first)
+        #expect(client.threadEntry(latest.id, for: lead.id, assignmentID: scope) == latest)
+        #expect(client.threadEntry(first.id, for: lead.id, assignmentID: engineer ? nil : job.id) == nil)
+        #expect(pages == 1)
+        client.select(.init())
+        #expect(client.threadEntry(first.id, for: lead.id, assignmentID: scope) == nil)
+    }
+
     /// The viewing connection never sends or periodically reloads the list. A separate viewer
     /// starts work, then the stub blocks twice until the native store has drawn each replacement.
     @MainActor @Test(arguments: [false, true])

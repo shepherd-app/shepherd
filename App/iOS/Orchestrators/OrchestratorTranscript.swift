@@ -66,9 +66,7 @@ struct OrchestratorTranscriptContext {
     }
 
     @MainActor func card(_ entryID: UUID) -> OrchestratorLine? {
-        let page = assignment == nil ? client.thread : client.inspection
-        guard let entry = page?.entries.first(where: { $0.id == entryID })
-                ?? client.thread?.activity?.first(where: { $0.id == entryID }) else { return nil }
+        guard let entry = client.threadEntry(entryID, for: lead, assignmentID: assignment) else { return nil }
         let engineerID = client.thread?.assignments.first { $0.id == entry.assignmentID }?.engineerID
         let engineer = client.thread?.engineers.first { $0.id == engineerID }?.name
         return OrchestratorLine(id: entry.id, kind: entry.kind, text: entry.text, engineer: engineer, assignment: entry.assignmentID)

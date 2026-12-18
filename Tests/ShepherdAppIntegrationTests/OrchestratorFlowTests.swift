@@ -87,6 +87,29 @@ struct OrchestratorFlowTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func evidenceOnAnOlderPageStillOpensItsOwnRecord() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { @MainActor in
+                let host = OrchestratorFixtureHost.atlas()
+                host.earlierEvidence = .init(kind: .evidence, text: "Earlier replay result", assignmentID: host.replay.id,
+                                             attemptID: host.replay.attemptID)
+                let rig = try await Rig(host: host, selecting: host.leadID)
+                defer { rig.stop() }
+                let store = rig.client.threadStore(for: host.leadID)
+                try await eventuallyOnMain("native history is ready") { store.ready }
+                await store.loadOlder()
+                await rig.client.refresh()
+                try await eventuallyOnMain("the paged evidence card") { rig.labels().contains { $0.contains("Earlier replay result") } }
+                try rig.press(try #require(rig.labels().first { $0.contains("Earlier replay result") }))
+                try await eventuallyOnMain("the original assignment opens") {
+                    rig.client.inspecting == host.replay.id && rig.shows("Full log: eleven-second replay")
+                }
+                #expect(host.sent.isEmpty)
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
     @Test func partialMarkdownRendersBeforeSettlementAndBecomesOneNativeReply() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
             await completingScenario { @MainActor in
@@ -677,6 +700,7 @@ private final class OrchestratorFixtureHost {
     private(set) var leadSummaries: [OrchestratorSummary]
     private var transcripts: [OrchestratorID: [OrchestratorEntry]] = [:]
     var stream: OrchestratorStream?
+    var earlierEvidence: OrchestratorEntry?
 
     func settle(_ reply: OrchestratorEntry) {
         transcripts[leadID, default: []].append(reply)
@@ -789,10 +813,13 @@ private final class OrchestratorFixtureHost {
             var result = OrchestratorResult(leads: [summary], engineers: ours ? engineers : [], initiatives: ours ? initiatives : [],
                                             assignments: ours ? assignments : [], entries: transcripts[id] ?? [])
             if ours { result.stream = stream }
+            if ours, earlierEvidence != nil { result.before = result.entries.first?.id }
             if ours, scheduler {
                 result.schedule = [.init(review, position: 1, blockers: [review.detail])]
             }
             return result
+        case .history(leadID, nil, let cursor?) where cursor == transcripts[leadID]?.first?.id:
+            return OrchestratorResult(entries: [earlierEvidence].compactMap { $0 })
         case .history(_, let assignment, _):
             return OrchestratorResult(entries: assignment.flatMap { records[$0] } ?? [])
         case .message(let lead, let operation, _, let text):

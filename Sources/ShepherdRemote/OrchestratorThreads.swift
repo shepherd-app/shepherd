@@ -101,6 +101,13 @@ extension OrchestratorClient {
         return native.store(for: scope)
     }
 
+    /// Native pagination doesn't append to the viewer's newest page. Resolve the
+    /// original record from this conversation's store, never by matching note text.
+    public func threadEntry(_ id: UUID, for lead: OrchestratorID, assignmentID: AssignmentID? = nil) -> OrchestratorEntry? {
+        guard selected == lead, assignmentID == nil || inspecting == assignmentID else { return nil }
+        return threadStore(for: lead, assignmentID: assignmentID).orchestratorNotes[id.uuidString]
+    }
+
     /// `NativeThreadStore.run` pulls a cheap local revision. Only native pagination goes to
     /// the host here; the list and newest pages arrive via refresh and host invalidations.
     public func threadRequest(for lead: OrchestratorID, assignmentID: AssignmentID? = nil) -> NativeThreadStore.Request {
@@ -113,18 +120,28 @@ extension OrchestratorClient {
                   session == nil || session == scope.session else {
                 return .failure(code: "stale_session", message: "This conversation is no longer selected.")
             }
+            let page: OrchestratorResult?
             if let before {
                 guard let cursor = UUID(uuidString: before) else {
                     return .failure(code: "stale_cursor", message: "This history cursor is no longer available.")
                 }
-                let page = try await self.transport(.history(lead, assignmentID: assignmentID, before: cursor))
-                return .snapshot(value: self.native.snapshot(page, scope: scope, team: self.thread, older: true))
-            }
-            if session == scope.session, after == self.native.revision {
+                page = try await self.transport(.history(lead, assignmentID: assignmentID, before: cursor))
+                guard !Task.isCancelled, self.selected == lead, assignmentID == nil || self.inspecting == assignmentID else {
+                    return .failure(code: "stale_session", message: "This conversation is no longer selected.")
+                }
+            } else if session == scope.session, after == self.native.revision {
                 return .unchanged(piSessionID: scope.session, generation: scope.session, revision: self.native.revision)
+            } else {
+                page = assignmentID == nil ? self.thread : self.inspection
             }
-            let page = assignmentID == nil ? self.thread : self.inspection
-            return .snapshot(value: self.native.snapshot(page, scope: scope, team: self.thread, older: false))
+            let snapshot = self.native.snapshot(page, scope: scope, team: self.thread, older: before != nil)
+            if let page {
+                let store = self.threadStore(for: lead, assignmentID: assignmentID)
+                for (message, entry) in zip(snapshot.messages, page.entries) where message.role == "custom" {
+                    store.orchestratorNotes[message.entryID] = entry
+                }
+            }
+            return .snapshot(value: snapshot)
         }
     }
 }

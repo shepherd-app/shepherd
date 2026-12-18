@@ -180,8 +180,8 @@ struct OrchestratorThreadStyle {
     }
 
     @MainActor func entry(_ id: String) -> OrchestratorEntry? {
-        guard model.client.selected == conversation.lead else { return nil }
-        return model.client.thread?.entries.first { $0.id.uuidString == id }
+        guard let entryID = UUID(uuidString: id) else { return nil }
+        return model.client.threadEntry(entryID, for: conversation.lead, assignmentID: conversation.assignment)
     }
 }
 
