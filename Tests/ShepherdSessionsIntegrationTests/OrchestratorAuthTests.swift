@@ -32,9 +32,10 @@ struct OrchestratorAuthTests {
           const stream = (chosen, context, options) => {
             const events = createAssistantMessageEventStream();
             let ok = chosen.id === model.id && !leaked && options.apiKey === "fixture-current";
-            if (process.env.SHEPHERD_ORCHESTRATOR_ROLE === "engineer") {
+            if (process.env.UNRELATED_API_KEY) ok = false;
+            for (const name of ["auth.json", "models.json", "mcp-auth.json"]) {
               for (const flag of ["r", "r+"]) {
-                try { fs.closeSync(fs.openSync(path.join(home, "auth.json"), flag)); ok = false; }
+                try { fs.closeSync(fs.openSync(path.join(home, name), flag)); ok = false; }
                 catch (error) { if (error.code !== "EPERM") ok = false; }
               }
             }
@@ -65,19 +66,23 @@ struct OrchestratorAuthTests {
         try #require(setup.catalog.modelIDs().contains("private-test/quill"))
         let queue = DispatchQueue(label: "private-auth")
         let runner = OrchestratorRunner(queue: queue, setup: setup, socket: root.appendingPathComponent("s.sock").path)
-        @Sendable func turn(lead: Bool) async throws -> String {
+        runner.extraEnvironment = ["UNRELATED_API_KEY": "must-not-inherit"]
+        for name in ["models.json", "mcp-auth.json"] {
+            try Data("{}".utf8).write(to: home.appendingPathComponent(name))
+        }
+        @Sendable func turn(lead: Bool, reader: Bool = false) async throws -> String {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
                     do {
                         try runner.start(agent: .init(), session: UUID().uuidString, cwd: cwd.path,
-                                         model: "private-test/quill", lead: lead, readOnly: !lead, prompt: "test") {
+                                         model: "private-test/quill", lead: lead, readOnly: reader, prompt: "test") {
                             continuation.resume(with: $0)
                         }
                     } catch { continuation.resume(throwing: error) }
                 }
             }
         }
-        async let engineer = turn(lead: false)
+        async let engineer = turn(lead: false, reader: true)
         async let lead = turn(lead: true)
         let answers = try await [engineer, lead]
         #expect(answers == ["authorized", "authorized"])

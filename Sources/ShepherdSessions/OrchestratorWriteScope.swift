@@ -5,6 +5,12 @@ import ShepherdCore
 /// The kernel applies the same filesystem rules to pi, its coding tools and their descendants.
 /// This is write confinement, not a read or network sandbox. Do not retry without the profile.
 struct OrchestratorWriteScope {
+    private static let credentials = """
+        (deny file-read* file-write* (literal (param "AUTH")) (literal (param "BACKUP"))
+              (literal (param "ACCOUNTS")) (literal (param "MODELS"))
+              (literal (param "MCP")) (literal (param "MCP_AUTH")) (with no-log))
+        """
+
     private static let writerProfile = """
         (version 1)
         (allow default)
@@ -12,7 +18,7 @@ struct OrchestratorWriteScope {
         (allow file-write-data (literal "/dev/null"))
         (allow file-write* (subpath (param "SPACE")) (subpath (param "SESSION")) (subpath (param "TEMP")))
         (allow file-write* (literal (param "SETTINGS_LOCK")))
-        (deny file-read* (literal (param "AUTH")) (literal (param "BACKUP")) (literal (param "ACCOUNTS")) (with no-log))
+        \(credentials)
         """
 
     /// The kernel rules for an engineer: a writer may write its Space; a reader may not.
@@ -28,7 +34,7 @@ struct OrchestratorWriteScope {
         (allow file-write-data (literal "/dev/null"))
         (allow file-write* (subpath (param "SESSION")) (subpath (param "TEMP")))
         (allow file-write* (literal (param "SETTINGS_LOCK")))
-        (deny file-read* (literal (param "AUTH")) (literal (param "BACKUP")) (literal (param "ACCOUNTS")) (with no-log))
+        \(credentials)
         (deny file-write* (subpath (param "SPACE")) (with no-log))
         """
 
@@ -66,7 +72,7 @@ struct OrchestratorWriteScope {
 
     /// `readOnly` denies every write in the Space; it never falls back to the writer profile.
     init(home: PiHome, cwd: String, session: String, directoryFD: Int32?, readOnly: Bool = false,
-         temporaryDirectory: URL = FileManager.default.temporaryDirectory) throws {
+         lead: Bool = false, temporaryDirectory: URL = FileManager.default.temporaryDirectory) throws {
         self.readOnly = readOnly
         let space = PiHome.canonical(cwd)
         var pathInfo = stat(), pinned = stat()
@@ -76,9 +82,10 @@ struct OrchestratorWriteScope {
             throw OrchestrationError("Could not pin this engineer's Space for writing.")
         }
         let base = PiHome.canonical(home.directory.path)
-        let folder = home.orchestratorSession(session)
+        let folder = lead ? home.sessionDirectory(forCwd: cwd) : home.orchestratorSession(session)
+        let sessionPath = lead ? base + "/sessions/" + folder.lastPathComponent : base + "/orchestrator-sessions/" + session
         guard !session.isEmpty, !session.contains("/"), session != ".", session != "..",
-              PiHome.canonical(folder.path) == base + "/orchestrator-sessions/" + session,
+              PiHome.canonical(folder.path) == sessionPath,
               !PiHome.isInside(base, space), !PiHome.isInside(space, base) else {
             throw OrchestrationError("This assignment would expose Shepherd's private files for writing.")
         }
@@ -110,10 +117,12 @@ struct OrchestratorWriteScope {
             }
         }
         arguments = ["/usr/bin/sandbox-exec", "-D", "SPACE=" + space,
-                     "-D", "SESSION=" + base + "/orchestrator-sessions/" + session,
+                     "-D", "SESSION=" + sessionPath,
                      "-D", "TEMP=" + tempPath,
                      "-D", "AUTH=" + base + "/auth.json", "-D", "BACKUP=" + base + "/auth.json.bak",
                      "-D", "ACCOUNTS=" + base + "/shepherd-accounts.json",
+                     "-D", "MODELS=" + base + "/models.json", "-D", "MCP=" + base + "/mcp.json",
+                     "-D", "MCP_AUTH=" + base + "/mcp-auth.json",
                      "-D", "SETTINGS_LOCK=" + base + "/settings.json.lock", "-p", Self.profile(readOnly: readOnly)]
     }
 

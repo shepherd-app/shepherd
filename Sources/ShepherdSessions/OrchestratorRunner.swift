@@ -228,10 +228,15 @@ final class OrchestratorRunner: @unchecked Sendable {
             }
         }
         let marker = processMarker.uuidString
-        let fd = lead || directoryFD != nil ? nil : open(cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        // A standalone test engine has no SDK or shared credentials. For bundled pi only
+        // the broker starts a login shell: rc files could repopulate ambient provider keys.
+        let bundled = setup.files.engine.packageDirectory != nil
+        if bundled { command.argv[1] = "-f" }
+        let scopeRequired = !lead || bundled
+        let fd = !scopeRequired || directoryFD != nil ? nil : open(cwd, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         defer { if let fd, fd >= 0 { close(fd) } }
-        let scope = lead ? nil : try OrchestratorWriteScope(home: setup.files, cwd: cwd, session: session,
-                                                             directoryFD: directoryFD ?? fd, readOnly: readOnly)
+        let scope = !scopeRequired ? nil : try OrchestratorWriteScope(home: setup.files, cwd: cwd, session: session,
+                                                             directoryFD: directoryFD ?? fd, readOnly: readOnly || lead, lead: lead)
         let launch = scope?.wrap(command) ?? command
         var params = CreateSessionParams(cwd: cwd, command: launch.argv, env: launch.env, runtime: .rpc)
         let earliestBirth = UInt64(Date().timeIntervalSince1970) - 1
