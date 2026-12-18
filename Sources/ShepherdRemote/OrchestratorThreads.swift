@@ -12,8 +12,20 @@ struct OrchestratorThreads {
         var session: String { "orchestrator:\(lead.rawValue):\(assignment?.rawValue ?? "lead")" }
     }
 
-    // The lead stores live with their drafts. Only the open inspector needs a store of its own.
-    var inspector: (scope: Scope, store: NativeThreadStore)?
+    // Keep a short list of recently visited engineers so opening a sibling doesn't
+    // discard paged-in history. Never give an inactive inspector live updates.
+    private var recent: [(scope: Scope, store: NativeThreadStore)] = []
+    private(set) var inspector: (scope: Scope, store: NativeThreadStore)?
+
+    mutating func store(for scope: Scope) -> NativeThreadStore {
+        if let inspector, inspector.scope == scope { return inspector.store }
+        let store = recent.first { $0.scope == scope }?.store ?? NativeThreadStore()
+        recent.removeAll { $0.scope == scope }
+        recent.insert((scope, store), at: 0)
+        if recent.count > 4 { recent.removeLast() }
+        inspector = (scope, store)
+        return store
+    }
     private(set) var revision: UInt64 = 0
     private var latest: [Scope: OrchestratorStream] = [:]
     var refreshing = false
@@ -64,7 +76,13 @@ struct OrchestratorThreads {
         let role: String
         let text: String
         switch entry.kind {
-        case .person, .instruction: role = "user"; text = entry.text
+        case .person:
+            role = "user"
+            if let count = entry.imageCount, count > 0 {
+                let summary = count == 1 ? "1 image" : "\(count) images"
+                text = [entry.messageText, summary].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            } else { text = entry.text }
+        case .instruction: role = "user"; text = entry.text
         case .lead, .engineer: role = "assistant"; text = entry.text
         case .progress, .evidence, .failure, .usage, .file:
             role = "custom"; text = entry.kind.rawValue.capitalized + " · " + entry.text
@@ -80,8 +98,7 @@ extension OrchestratorClient {
     public func threadStore(for lead: OrchestratorID, assignmentID: AssignmentID? = nil) -> NativeThreadStore {
         guard let assignmentID else { return composerStore(for: lead) }
         let scope = OrchestratorThreads.Scope(lead: lead, assignment: assignmentID)
-        if native.inspector?.scope != scope { native.inspector = (scope, NativeThreadStore()) }
-        return native.inspector!.store
+        return native.store(for: scope)
     }
 
     /// `NativeThreadStore.run` pulls a cheap local revision. Only native pagination goes to

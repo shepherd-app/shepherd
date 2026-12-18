@@ -37,8 +37,14 @@ enum OrchestratorFixtures {
             case .list: return .orchestrators(id: id, result: .init(leads: [lead]))
             case .read(lead.id): return .orchestrators(id: id, result: transcript)
             case .history(lead.id, let work?, _):
-                let entry = work == replay.id ? evidence : progress
-                return .orchestrators(id: id, result: .init(entries: [entry]))
+                guard work == replay.id else { return .orchestrators(id: id, result: .init(entries: [progress])) }
+                return .orchestrators(id: id, result: .init(entries: [
+                    .init(kind: .instruction, text: "Check whether reconnecting can deliver an alert twice.",
+                          assignmentID: replay.id, attemptID: replay.attemptID),
+                    .init(kind: .engineer, text: "**Confirmed.** The phone handled the same delivery twice. I added a check for `deliveryID` and replayed both cases.",
+                          assignmentID: replay.id, attemptID: replay.attemptID),
+                    evidence
+                ]))
             default: return nil
             }
         }

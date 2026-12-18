@@ -6,6 +6,16 @@ import Testing
 
 @Suite("Orchestrator native adapter") @MainActor
 struct OrchestratorThreadAdapterTests {
+    @Test func imageOnlyMessagesAndLegacyNotesShowOneCount() {
+        let scope = OrchestratorThreads.Scope(lead: .init(), assignment: nil)
+        for raw in ["", "1 image attached", "Check this\n\n1 image attached"] {
+            var entry = OrchestratorEntry(kind: .person, text: raw)
+            entry.imageCount = 1
+            let snapshot = OrchestratorThreads().snapshot(.init(entries: [entry]), scope: scope, team: nil, older: false)
+            #expect(snapshot.messages.first?.blocks.first?.text == (raw.hasPrefix("Check") ? "Check this\n\n1 image" : "1 image"))
+        }
+    }
+
     @Test func snapshotsAreLocalOlderPagesAreScopedAndNativeMutationsAreRefused() async throws {
         let lead = OrchestratorSummary(name: "Replay")
         let job = OrchestratorAssignment(engineerID: .init(), spaceID: .init(), title: "Watch retries", phase: .running)
@@ -47,6 +57,12 @@ struct OrchestratorThreadAdapterTests {
         else { Issue.record("Missing earlier page"); return }
         #expect(older.messages.first?.role == "user" && older.provisional.isEmpty && older.olderCursor == nil)
         #expect(older.messages.first?.entryID == first.id.uuidString && reads == 4)
+        let inspector = client.threadStore(for: lead.id, assignmentID: job.id)
+        let other = AssignmentID()
+        client.inspect(other)
+        #expect(client.threadStore(for: lead.id, assignmentID: other) !== inspector)
+        client.inspect(job.id)
+        #expect(client.threadStore(for: lead.id, assignmentID: job.id) === inspector)
         client.inspect(nil)
         guard case .failure(let code, _) = try await request(.snapshot()) else { Issue.record("Stale scope"); return }
         #expect(code == "stale_session" && reads == 4)
