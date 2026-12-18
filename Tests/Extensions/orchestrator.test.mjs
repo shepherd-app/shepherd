@@ -99,6 +99,19 @@ test('an exact worker model and optional thinking reach both lead commands', asy
   }
 });
 
+test('isolated writers require an explicit opt-in', async t => {
+  const { tools, calls } = await launch(t, 'lead');
+  const assign = tools.get('orchestrator_assign');
+  assert.equal(assign.parameters.properties.isolated.type, 'boolean');
+  assert.ok(!assign.parameters.required.includes('isolated'));
+  const base = { engineer: 'Nova', expertise: 'Swift', spaceID: 'space-1', title: 'Write', prompt: 'Edit' };
+  await assign.execute('i1', { ...base, isolated: true });
+  await assign.execute('i2', { ...base, isolated: false });
+  const [isolated, writer] = calls.map(call => call.request.assign);
+  assert.equal(isolated.isolated, true);
+  assert.ok(!('isolated' in writer));
+});
+
 test('readOnly reaches the host only as an explicit true', async t => {
   const { calls, tools } = await launch(t, 'lead');
   const assign = tools.get('orchestrator_assign');

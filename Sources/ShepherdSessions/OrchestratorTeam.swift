@@ -69,6 +69,8 @@ struct OrchestratorTeam: Codable {
     var writerFolders: [String: [String]]?
     var writerMarkers: [String: UUID]?
     var writerBoots: [String: UUID]?
+    /// Private folder identities survive release of the writer reservation, for corrections.
+    var isolations: [String: OrchestratorIsolation]?
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
     var updates: [AssignmentID] = []
@@ -185,18 +187,20 @@ struct OrchestratorTeam: Codable {
         return model
     }
 
-    mutating func delegate(_ command: OrchestratorTool, spaces: [Space],
+    mutating func delegate(_ command: OrchestratorTool, spaces: [Space], directory: URL,
                            selectModel: (OrchestratorAssignment, OrchestratorLearning) throws -> String?) throws -> OrchestratorEntry {
         let assignment: OrchestratorAssignment
         let instruction: String
         let folder: String
         switch command {
-        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model, readOnly, thinking):
+        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model, readOnly, thinking, isolated):
+            guard isolated != true || readOnly != true else {
+                throw OrchestrationError("Choose either a read-only assignment or an isolated writer, not both.")
+            }
             let name = try Self.text(rawName, max: 128)
             guard let space = spaces.first(where: { !$0.hidden && $0.id == spaceID }) else {
                 throw OrchestrationError("Select a current Space on this Mac.")
             }
-            folder = space.path
             let engineer: OrchestratorEngineer
             if let current = engineers.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
                 engineer = current
@@ -214,9 +218,17 @@ struct OrchestratorTeam: Codable {
                     initiatives.append(item); initiative = item.id
                 }
             }
-            assignment = .init(engineerID: engineer.id, initiativeID: initiative, spaceID: spaceID,
-                               title: try Self.text(title, max: 256), model: try model.map(Self.pin),
-                               readOnly: readOnly == true ? true : nil, thinking: thinking)
+            var job = OrchestratorAssignment(engineerID: engineer.id, initiativeID: initiative, spaceID: spaceID,
+                                             title: try Self.text(title, max: 256), model: try model.map(Self.pin),
+                                             readOnly: readOnly == true ? true : nil, thinking: thinking)
+            if isolated == true {
+                let isolation = try OrchestratorIsolation(source: space.path, assignment: job.id, directory: directory)
+                job.isolated = true
+                if isolations == nil { isolations = [:] }
+                isolations?[job.id.rawValue] = isolation
+                folder = isolation.worktree.path
+            } else { folder = space.path }
+            assignment = job
             assignments.append(assignment)
             instruction = prompt
         case let .followUp(_, id, prompt, model, thinking):
@@ -225,7 +237,12 @@ struct OrchestratorTeam: Codable {
                   let space = spaces.first(where: { !$0.hidden && $0.id == assignments[i].spaceID }) else {
                 throw OrchestrationError("Follow up only after this attempt settles in its original Space.")
             }
-            folder = space.path
+            if assignments[i].isolated == true {
+                guard let isolation = isolations?[id.rawValue], isolation.source == space.path else {
+                    throw OrchestrationError("The original Space changed. Inspect the retained worktree before continuing.")
+                }
+                folder = isolation.worktree.path
+            } else { folder = space.path }
             if assignments[i].phase == .reported, let actual = observedModels[assignments[i].attemptID] {
                 learning.record(assignment: id, attempt: assignments[i].attemptID, task: assignments[i].title,
                                 model: actual, verified: false)

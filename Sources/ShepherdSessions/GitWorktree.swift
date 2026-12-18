@@ -28,9 +28,13 @@ public enum GitWorktree {
     /// `<support>/worktrees/<repo>-<hash>/<branch>`, so projects' parent folders
     /// stay clean. The hash of the repo path keeps same-named repos apart.
     public static func destination(repo: String, branch: String) -> String {
+        destination(repo: repo, branch: branch, under: ShepherdPaths.supportDirectory())
+    }
+
+    static func destination(repo: String, branch: String, under directory: URL) -> String {
         let repoPath = (repo as NSString).expandingTildeInPath
         let hash = SHA256.hash(data: Data(repoPath.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
-        return ShepherdPaths.supportDirectory()
+        return directory
             .appendingPathComponent("worktrees", isDirectory: true)
             .appendingPathComponent("\((repoPath as NSString).lastPathComponent)-\(hash)", isDirectory: true)
             // Branch names may contain '/'; the directory name must not.
@@ -163,10 +167,17 @@ public enum GitWorktree {
     /// `.git` file: a fleet dispatch fills it itself, from files it already holds.
     public static func add(repo: String, branch: String, from startPoint: String? = nil, checkout: Bool = true) throws -> String {
         let destination = destination(repo: repo, branch: branch)
+        let arguments = try addArguments(destination: destination, branch: branch, from: startPoint, checkout: checkout)
+        try run(["-C", (repo as NSString).expandingTildeInPath] + arguments)
+        return destination
+    }
+
+    /// Also used by the Orchestrator's more restricted Git process in its private managed directory.
+    static func addArguments(destination: String, branch: String, from startPoint: String?, checkout: Bool) throws -> [String] {
         guard !FileManager.default.fileExists(atPath: destination) else {
             throw Failure(message: "\(destination) already exists")
         }
-        var arguments = ["-C", (repo as NSString).expandingTildeInPath, "worktree", "add"]
+        var arguments = ["worktree", "add"]
         if !checkout { arguments.append("--no-checkout") }
         if let startPoint {
             // Worktree forwards the base to `git branch`, which needs an option-like local ref qualified too.
@@ -175,8 +186,7 @@ public enum GitWorktree {
         } else {
             arguments += ["-b", branch, "--", destination]
         }
-        try run(arguments)
-        return destination
+        return arguments
     }
 
     /// A new worktree on a branch that already exists (the new thread's Branch picker):

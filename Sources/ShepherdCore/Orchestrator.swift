@@ -80,6 +80,22 @@ public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable 
     /// Exact reasoning choice for this assignment, retained for follow-ups. Absent means pi chooses.
     public var thinking: String?
 
+    /// Opt-in for a writer's entire assignment. Absence is the original, shared checkout.
+    public var isolated: Bool?
+    /// Host-provided review location. A planned checkout has no base until Git preparation succeeds.
+    public var worktree: Worktree?
+
+    public struct Worktree: Hashable, Codable, Sendable {
+        public let path: String
+        public let branch: String
+        public var base: String?
+        public var review: String?
+
+        public init(path: String, branch: String) {
+            self.path = path; self.branch = branch
+        }
+    }
+
     public var isReadOnly: Bool { readOnly == true }
 
     public init(id: AssignmentID = .init(), engineerID: EngineerID, initiativeID: InitiativeID? = nil,

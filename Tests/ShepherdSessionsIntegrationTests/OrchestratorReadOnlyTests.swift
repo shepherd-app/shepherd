@@ -136,14 +136,15 @@ struct OrchestratorReadOnlyTests {
 
     @Test func olderAssignmentsAndToolCallsAreWriters() throws {
         let legacy = #"{"assign":{"operationID":"\#(UUID().uuidString)","engineer":"R","expertise":"x","spaceID":"\#(SpaceID().rawValue)","title":"t","prompt":"p"}}"#
-        guard case let .assign(_, _, _, _, _, _, _, _, readOnly, thinking) = try JSONDecoder().decode(OrchestratorTool.self, from: Data(legacy.utf8)) else {
+        guard case let .assign(_, _, _, _, _, _, _, _, readOnly, thinking, isolated) = try JSONDecoder().decode(OrchestratorTool.self, from: Data(legacy.utf8)) else {
             Issue.record("Expected an assignment"); return
         }
-        #expect(readOnly == nil && thinking == nil)
+        #expect(readOnly == nil && thinking == nil && isolated == nil)
         let job = OrchestratorAssignment(engineerID: EngineerID(), spaceID: SpaceID(), title: "t")
         let encoded = try JSONEncoder().encode(job)
         #expect(!String(decoding: encoded, as: UTF8.self).contains("readOnly"))
-        #expect(try !JSONDecoder().decode(OrchestratorAssignment.self, from: encoded).isReadOnly)
+        let decoded = try JSONDecoder().decode(OrchestratorAssignment.self, from: encoded)
+        #expect(!decoded.isReadOnly && decoded.isolated == nil && decoded.worktree == nil)
     }
 
     @Test func theReadOnlyProfileNeverGrantsTheSpace() {

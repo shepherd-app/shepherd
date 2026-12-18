@@ -2068,6 +2068,20 @@ for raw in sys.stdin.buffer:
                     return result
             if os.environ["SHEPHERD_ORCHESTRATOR_ROLE"] == "engineer":
                 assert team_tool("team")["type"] == "error"
+                if "fixture-delegate:writer:" in message:
+                    import subprocess
+                    name = message.split("fixture-delegate:writer:")[-1].splitlines()[0]
+                    if name != "Shared":
+                        with open(".git") as f:
+                            admin = f.read().strip().removeprefix("gitdir: ")
+                        original = os.path.dirname(os.path.dirname(os.path.dirname(admin)))
+                        for target in [original, admin]:
+                            assert subprocess.call(["/bin/sh", "-c", 'echo wrong > "$1/escaped"', "sh", target]) != 0
+                        with open("tracked") as f:
+                            assert f.read() == "base"
+                    with open("tracked", "w") as f:
+                        f.write(name)
+                    wait_for_file("release-writer")
                 assert team_tool("evidence", operationID=str(uuid.uuid4()), text="Replay check: one alert.", outcome="passed")["type"] == "orchestrator"
                 output = "Replay test passed."
             elif message.startswith("Team results for "):
@@ -2076,6 +2090,13 @@ for raw in sys.stdin.buffer:
                 result = team_tool("review", operationID=str(uuid.uuid4()), assignmentID=job["id"],
                                    attemptID=job["attemptID"], evidence="Confirmed a single alert on replay.", outcome="passed")
                 output = "Verified replay." if result["type"] == "orchestrator" else str(result)
+            elif message.startswith("fixture-delegate:parallel:"):
+                for name in ["Shared", "Nova", "Mira", "Queued"]:
+                    result = team_tool("assign", operationID=str(uuid.uuid4()), engineer=name, expertise="Editing",
+                                       title=name, spaceID=message.split(":")[-1], prompt="fixture-delegate:writer:" + name,
+                                       isolated=name in ["Nova", "Mira"])
+                    assert result["type"] == "orchestrator"
+                output = "Writers assigned"
             else:
                 result = team_tool("assign", operationID=str(uuid.uuid4()), engineer="Rowan", expertise="Delivery",
                                    title="Replay", spaceID=message.split("fixture-delegate:")[-1], prompt="fixture-delegate:replay")

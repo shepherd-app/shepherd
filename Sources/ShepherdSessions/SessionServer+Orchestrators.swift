@@ -64,6 +64,7 @@ final class OrchestratorRuntime: @unchecked Sendable {
     private var catalogWaiters: [() -> Void] = []
     private(set) var closed = false
     private var preparing = Set<AgentID>()
+    private var creating = [AgentID: Task<Void, Never>]()
     private var pressureTask: Task<Void, Never>?
     var busy: Bool { !agents.isEmpty || pending > 0 || !catalogWaiters.isEmpty }
 
@@ -154,7 +155,10 @@ final class OrchestratorRuntime: @unchecked Sendable {
         guard !closed, let server else { return }
         switch effect {
         case .stop(let agent):
-            if preparing.remove(agent) != nil {
+            if let creation = creating[agent] {
+                // BoundedCommand reaps the entire Git process group before releasing the reservation.
+                creation.cancel()
+            } else if preparing.remove(agent) != nil {
                 finished(agent, .failure(OrchestratorTurnFailure.stopped))
             } else { runner.stop(agent) }
         case .launch(let launch):
@@ -162,46 +166,89 @@ final class OrchestratorRuntime: @unchecked Sendable {
             agents.insert(turn.agent)
             preparing.insert(turn.agent)
             samplePressure()
-            // A stop can arrive while the home is being prepared. It invalidates the reservation
-            // immediately on this queue, before the process gets any prompt.
-            DispatchQueue.global(qos: .userInitiated).async {
-                let issue = server.pi.prepare()
-                let links = Result { if launch.space != nil { try OrchestratorWriteScope.checkLinks(in: turn.folder) } }
-                self.queue.async {
-                    guard !self.closed, self.preparing.remove(turn.agent) != nil else { return }
-                    do {
-                        if let issue { throw OrchestrationError(issue.description) }
-                        guard !server.drainingForUpdate else { throw OrchestrationError("Host is updating.") }
-                        if let space = launch.space {
-                            guard server.store.state.spaces.contains(where: { !$0.hidden && $0.id == space && $0.path == turn.folder }) else {
-                                throw OrchestrationError("Space moved or disappeared before launch.")
+            if let isolation = launch.isolation {
+                guard server.store.state.spaces.contains(where: { !$0.hidden && $0.id == launch.space && $0.path == isolation.source }) else {
+                    preparing.remove(turn.agent)
+                    finished(turn.agent, .failure(OrchestrationError("Space moved or disappeared before checkout.")))
+                    return
+                }
+                creating[turn.agent] = Task.detached(priority: .userInitiated) {
+                    let result = Result { try isolation.prepare() }
+                    self.queue.async {
+                        guard !self.closed, let creation = self.creating.removeValue(forKey: turn.agent) else { return }
+                        if creation.isCancelled {
+                            self.preparing.remove(turn.agent)
+                            self.finished(turn.agent, .failure(OrchestratorTurnFailure.stopped))
+                            return
+                        }
+                        self.perform({ try $0.pin(result.get(), for: launch) }) { pinned in
+                            guard !self.closed, self.preparing.contains(turn.agent) else { return }
+                            switch pinned {
+                            case .success(let ready): self.start(ready, server: server)
+                            case .failure(let error):
+                                self.preparing.remove(turn.agent)
+                                self.finished(turn.agent, .failure(error))
                             }
                         }
-                        try links.get()
-                        let directory = try launch.openDirectory()
-                        defer { if let directory { close(directory) } }
-                        let cwd = turn.folder
-                        try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model, thinking: turn.thinking,
-                                              serviceTier: turn.serviceTier, reassert: launch.reassert, images: launch.images,
-                                              lead: launch.space == nil, readOnly: launch.readOnly, prompt: launch.prompt, processMarker: launch.marker,
-                                              exitReceipt: launch.exitReceipt, directoryFD: directory) { [weak self] result in
-                            self?.finished(turn.agent, result)
-                        }
-                    } catch { self.finished(turn.agent, .failure(error)) }
+                    }
                 }
+            } else { start(launch, server: server) }
+        }
+    }
+
+    private func start(_ launch: OrchestratorOwner.Launch, server: SessionServer) {
+        let turn = launch.turn
+        // A stop can arrive while the home is being prepared. It invalidates the reservation
+        // immediately on this queue, before the process gets any prompt.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let issue = server.pi.prepare()
+            let links = Result { if launch.space != nil { try OrchestratorWriteScope.checkLinks(in: turn.folder) } }
+            self.queue.async {
+                guard !self.closed, self.preparing.remove(turn.agent) != nil else { return }
+                do {
+                    if let issue { throw OrchestrationError(issue.description) }
+                    guard !server.drainingForUpdate else { throw OrchestrationError("Host is updating.") }
+                    if let space = launch.space {
+                        let source = launch.isolation?.source ?? turn.folder
+                        guard server.store.state.spaces.contains(where: { !$0.hidden && $0.id == space && $0.path == source }) else {
+                            throw OrchestrationError("Space moved or disappeared before launch.")
+                        }
+                    }
+                    try links.get()
+                    let directory = try launch.openDirectory()
+                    defer { if let directory { close(directory) } }
+                    let cwd = turn.folder
+                    try self.runner.start(agent: turn.agent, session: turn.session, cwd: cwd, model: turn.model, thinking: turn.thinking,
+                                          serviceTier: turn.serviceTier, reassert: launch.reassert, images: launch.images,
+                                          lead: launch.space == nil, readOnly: launch.readOnly, prompt: launch.prompt, processMarker: launch.marker,
+                                          exitReceipt: launch.exitReceipt, directoryFD: directory) { [weak self] result in
+                        self?.completed(launch, result: result)
+                    }
+                } catch { self.finished(turn.agent, .failure(error)) }
             }
         }
     }
 
-    private func finished(_ agent: AgentID, _ result: Result<String, Error>) {
+    private func completed(_ launch: OrchestratorOwner.Launch, result: Result<String, Error>) {
+        let agent = launch.turn.agent
+        guard let isolation = launch.isolation else { finished(agent, result); return }
+        DispatchQueue.global(qos: .utility).async {
+            let review = isolation.review()
+            self.queue.async { self.finished(agent, result, isolationReview: review) }
+        }
+    }
+
+    private func finished(_ agent: AgentID, _ result: Result<String, Error>, isolationReview: OrchestratorIsolation.Review? = nil) {
         guard !closed, agents.remove(agent) != nil else { return }
-        perform({ $0.finish(agent, result: result) }, completion: { _ in })
+        perform({ $0.finish(agent, result: result, isolationReview: isolationReview) }, completion: { _ in })
     }
 
     func shutdown(reapDeadline: DispatchTime) {
         closed = true
         catalogLoaded()   // wake pending sends so they can report the shutdown
         pressureTask?.cancel()
+        for task in creating.values { task.cancel() }
+        creating.removeAll()
         preparing.removeAll()
         runner.shutdown(reapDeadline: reapDeadline)
     }
