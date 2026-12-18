@@ -19,7 +19,7 @@
     {
       "path": "dist/core/shepherd-orchestrator-auth.js",
       "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "after": "51f0343d4a6a66afd0bf70d7688424292074d9cf911f7cc2893d9a424160c93a",
+      "after": "676fbbe2cac0de540eeea65945c81a8f75be411b6373f4782392fd309d9b1c23",
       "source": "orchestrator-auth.js"
     },
     {

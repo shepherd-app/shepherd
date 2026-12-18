@@ -67,9 +67,9 @@ struct OrchestratorAuthTests {
         let queue = DispatchQueue(label: "private-auth")
         let runner = OrchestratorRunner(queue: queue, setup: setup, socket: root.appendingPathComponent("s.sock").path)
         runner.extraEnvironment = ["UNRELATED_API_KEY": "must-not-inherit"]
-        for name in ["models.json", "mcp-auth.json"] {
-            try Data("{}".utf8).write(to: home.appendingPathComponent(name))
-        }
+        try Data(#"{"providers":{"other":{"baseUrl":"https://other.invalid","api":"openai-completions","apiKey":"unrelated","models":[{"id":"other"}]}}}"#.utf8)
+            .write(to: home.appendingPathComponent("models.json"))
+        try Data("{}".utf8).write(to: home.appendingPathComponent("mcp-auth.json"))
         @Sendable func turn(lead: Bool, reader: Bool = false) async throws -> String {
             try await withCheckedThrowingContinuation { continuation in
                 queue.async {
