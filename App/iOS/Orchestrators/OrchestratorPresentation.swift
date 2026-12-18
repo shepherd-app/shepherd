@@ -144,6 +144,22 @@ enum OrchestratorPresentation {
         }
     }
 
+    /// Each custom Work message contributes one note, in message order. Associate it by identity, not
+    /// wording: two engineers can report identical progress in the same turn.
+    static func noteEntries(in row: NativeThreadRow) -> [String: UUID] {
+        guard let items = row.presentation?.items else { return [:] }
+        let notes = items.compactMap { item -> String? in
+            if case .note(let id, _) = item { return id }
+            return nil
+        }
+        guard !notes.isEmpty else { return [:] }
+        let entries = row.turn.messages.filter { $0.role == "custom" }.map(\.entryID)
+        guard notes.count == entries.count else { return [:] }
+        var ids: [String: UUID] = [:]
+        for (note, entry) in zip(notes, entries) { ids[note] = UUID(uuidString: entry) }
+        return ids
+    }
+
     /// The conversation oldest first, so the newest sits above the composer; ties keep the host's order.
     static func lines(_ result: OrchestratorResult?) -> [OrchestratorLine] {
         guard let result else { return [] }

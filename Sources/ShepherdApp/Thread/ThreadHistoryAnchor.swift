@@ -2,6 +2,16 @@ import AppKit
 import ShepherdUI
 import SwiftUI
 
+/// For a thread mounted only while open. Remember a measured row and its offset, not the document height
+/// or a retained view. Following readers always return to the current tail.
+@MainActor final class ThreadBookmark {
+    struct Place: Equatable {
+        let rowID: String
+        let top: CGFloat
+    }
+    var saved: Place?
+}
+
 /// Only the boundary row has a native marker. A prepend keeps its measured viewport offset,
 /// not a lazy stack's estimated content-height delta or an ID's forced top alignment.
 @MainActor @Observable
@@ -81,6 +91,18 @@ final class ThreadHistoryAnchor {
         prepend = nil
         #endif
         rowID = nil
+    }
+
+    /// A remounted thread uses the same persistent correction as a native history prepend. The row's
+    /// probe can appear after the scroll request, as the lazy stack materializes it.
+    func restore(_ place: ThreadBookmark.Place, session: String?) {
+        cancel()
+        self.session = session
+        rowID = place.rowID
+        savedTop = place.top
+        restoring = true
+        position.scrollTo(id: place.rowID, anchor: .top)
+        scheduleCorrection()
     }
 
     func finished(_ token: Int, firstID: String?) {

@@ -278,6 +278,8 @@ struct AgentTurn: View, Equatable {
     /// What a Project conversation's typed references resolve to now. Part of equality: a task that resolves, finishes or goes redraws
     /// its card, though the turn's own messages did not change. Empty in every ordinary thread.
     var cards: [ProjectActionResolver.Card?] = []
+    var noteIDs: [String: String] = [:]
+    @Environment(\.orchestratorThread) private var orchestrator
     @Environment(\.projectActionCards) private var projectCards
     @Environment(\.projectWorkerThread) private var workerStyle
     /// The dispatches this thread sent, drawn where their `fleet_dispatch` calls are (FleetDispatch).
@@ -293,7 +295,7 @@ struct AgentTurn: View, Equatable {
          subagentActions: SubagentActions? = nil, startedAt: Double? = nil, retry: (() -> Void)? = nil, review: ((String) -> Void)? = nil,
          recordedTurn: ChangesTurn? = nil, turnActions: TurnChangesActions? = nil,
          thinking: Bool = false, wait: NativeLiveWait = NativeLiveWait(), arriving: Bool = false, settled: Bool = true, footer: Bool = true,
-         cards: [ProjectActionResolver.Card?] = [], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false) {
+         cards: [ProjectActionResolver.Card?] = [], noteIDs: [String: String] = [:], hover: MessageHover? = nil, openThinking: Set<String> = [], workOpen: Bool = false) {
         self.presentation = presentation
         self.live = live
         self.subagents = subagents
@@ -309,6 +311,7 @@ struct AgentTurn: View, Equatable {
         self.settled = settled
         self.footer = footer
         self.cards = cards
+        self.noteIDs = noteIDs
         _hover = State(initialValue: hover ?? MessageHover())
         _openThinking = State(initialValue: openThinking)
         _workOpen = State(initialValue: workOpen)
@@ -324,7 +327,7 @@ struct AgentTurn: View, Equatable {
     static func == (lhs: AgentTurn, rhs: AgentTurn) -> Bool {
         lhs.presentation == rhs.presentation && lhs.live == rhs.live && lhs.subagents == rhs.subagents
             && lhs.startedAt == rhs.startedAt && lhs.thinking == rhs.thinking && lhs.wait == rhs.wait && lhs.recordedTurn == rhs.recordedTurn
-            && lhs.footer == rhs.footer && lhs.cards == rhs.cards
+            && lhs.footer == rhs.footer && lhs.cards == rhs.cards && lhs.noteIDs == rhs.noteIDs
             && (lhs.turnActions == nil) == (rhs.turnActions == nil)
             && (lhs.retry == nil) == (rhs.retry == nil) && (lhs.review == nil) == (rhs.review == nil)
             && (lhs.subagentActions == nil) == (rhs.subagentActions == nil)
@@ -395,7 +398,7 @@ struct AgentTurn: View, Equatable {
     /// The finished turn's work as it folds under "Worked for" (WorkedFor boards). A Project's threads and an answer inside a
     /// design comment's card draw their own boards, which show every step.
     private var workFold: NativeWorkFold? {
-        guard footer, projectCards == nil, workerStyle == nil else { return nil }
+        guard footer, projectCards == nil, workerStyle == nil, orchestrator == nil else { return nil }
         return presentation.workFold(live: live)
     }
 
@@ -458,12 +461,17 @@ struct AgentTurn: View, Equatable {
                 ReceivedImages(refs: images)
             }
             .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
-        case .note(_, let text):
-            Text(text).font(Font.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
-                .lineLimit(3).truncationMode(.tail).help(text).textSelection(.enabled)
-                .padding(.leading, AppLayout.noteIndent)
-                .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
-                .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
+        case .note(let id, let text):
+            if let orchestrator, !orchestrator.inspecting, let source = noteIDs[id], let entry = orchestrator.entry(source) {
+                OrchestratorEntryView(entry: entry, work: orchestrator.model.client.thread, open: orchestrator.model.inspect)
+            } else {
+                // The inspector is the full record, not the three-line preview of an ordinary thread note.
+                Text(text).font(Font.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
+                    .lineLimit(orchestrator == nil ? 3 : nil).truncationMode(.tail).help(text).textSelection(.enabled)
+                    .padding(.leading, AppLayout.noteIndent)
+                    .overlay(alignment: .leading) { Color.sh.lineStrong.frame(width: SHThreadMetrics.ruleWidth) }
+                    .frame(maxWidth: AppLayout.proseMaxWidth, alignment: .leading)
+            }
         case .error(_, let error, let final, let folded):
             // Every column's width, not the prose measure (ThreadError).
             TurnErrorItem(error: error, folded: folded, retry: final ? retry : nil)

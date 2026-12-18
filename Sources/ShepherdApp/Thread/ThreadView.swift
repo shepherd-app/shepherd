@@ -74,25 +74,28 @@ struct ThreadView: View {
     @Environment(\.projectComposerSend) private var projectSend
     @Environment(\.projectActionCards) private var projectActionCards
     @Environment(\.projectWorkerThread) private var workerStyle
+    @Environment(\.orchestratorThread) private var orchestrator
     /// A design's Git merge, in its chat (GitDesignMerge): the card after the last turn, and the
     /// intro in an empty chat of a design opened from Git.
     @Environment(\.designGitChat) private var designGitChat
     /// A Project conversation or one of its worker threads: the boards space the column at 16pt, not an ordinary thread's 28 and 14.
-    private var leadColumn: Bool { projectSend != nil || workerStyle != nil }
+    private var leadColumn: Bool { (projectSend != nil && orchestrator == nil) || workerStyle != nil }
     /// No composer at all, not a disabled one: a resolved Project thread, or a held-off thread
     /// (offline and offering no send).
     private var composerHidden: Bool {
-        workerStyle?.composerHidden == true || (projectSend == nil && store.offline && !store.supports("send"))
+        orchestrator?.inspecting == true || workerStyle?.composerHidden == true || (projectSend == nil && store.offline && !store.supports("send"))
     }
     private var userOrigins: ProjectUserOrigins {
         ProjectUserOrigins(assignment: workerStyle?.assignmentOperations ?? [], runtime: projectSend?.runtimeOperations ?? [],
-                           coordinator: projectSend != nil)
+                           coordinator: projectSend != nil && orchestrator == nil)
     }
     /// Only this Mac's agents may receive paths from this Mac.
     var allowsLocalFiles = false
     /// A remote thread's folder on its host, for the composer's hook glyph only.
     var hookDirectory: String? = nil
     var retainedInput: ThreadInput? = nil
+    /// A conversation that unmounts when switched away, unlike the ordinary mounted agent deck.
+    var bookmark: ThreadBookmark? = nil
     /// What watches the thread for a stranded scroll position; a test holds its own to read.
     var retainedTailGuard: ThreadTailGuard? = nil
     /// Whether the scroll view keeps the tail itself (`ThreadTailAnchor.isNative`); a test drives either.
@@ -240,9 +243,11 @@ struct ThreadView: View {
                         VStack(alignment: .leading, spacing: spacing) {
                             // Counts the column's content (the rows' wrappers and its environment) being built again.
                             let _ = SHRenderProbe.tick("thread.column")
-                            notices
-                            if rows.isEmpty {
-                                if let project = projectSend?.emptyState { project() }
+                            if orchestrator == nil { notices }
+                            if rows.isEmpty && !(orchestrator != nil && running) {
+                                if orchestrator?.inspecting == true {
+                                    if store.ready { quiet("Nothing recorded for this work yet.") }
+                                } else if let project = projectSend?.emptyState { project() }
                                 else if designGitChat?.opened == true { SHGitDesignIntro() }
                                 else { emptyState }
                             }
@@ -342,7 +347,10 @@ struct ThreadView: View {
                     .contentMargins(.top, threadTopMargin, for: .scrollContent)
                     // Target IDs are only candidates: `ThreadTailGuard` also checks native row placement
                     // before accepting cached visibility as proof that the transcript contains content.
-                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0) { tailGuard.targets($0) }
+                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0) {
+                        tailGuard.targets($0)
+                        if bookmark != nil, !follower.sticky { tailGuard.rememberPlace() }
+                    }
                     .onChange(of: rows.first?.id) { old, first in
                         if old != nil, historyAnchor.isEngaged {
                             SHRenderProbe.scrollEvent("thread.write.L6", "history.prepended", from: tailGuard, target: first, kind: "layout")
@@ -395,6 +403,7 @@ struct ThreadView: View {
                             proxy.scrollTo(Self.bottomID, anchor: .bottom)
                         }
                         tailGuard.distance = new.distance
+                        if bookmark != nil, !follower.sticky { tailGuard.rememberPlace() }
                         tailGuard.suspect()
                         // Every reading that can move the boundary row lands here, so the row itself is not measured per frame.
                         if historyAnchor.isEngaged { historyAnchor.moved() }
@@ -440,7 +449,15 @@ struct ThreadView: View {
                 // The composer draws "Jump to latest" over the fade it lays on the thread and under
                 // its card and menus, so the pill reads clearly and never covers an open menu.
                 // A resolved Project thread takes no message: no composer at all, not a disabled one.
-                if !composerHidden {
+                if orchestrator?.inspecting == true, follower.showsJump(running: running) {
+                    SHJumpToLatest {
+                        historyAnchor.cancel()
+                        follower.jumpToLatest()
+                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                        tailGuard.asked()
+                    }
+                    .padding(.bottom, SH.Space.m)
+                } else if !composerHidden {
                     Composer(store: store, input: input, allowsLocalFiles: allowsLocalFiles, active: active, isFocused: isFocused, agentName: agentName, hasTurns: !rows.isEmpty,
                              gutter: AppLayout.gutter, measuredInset: composerInset, listModels: listModels,
                              hookDirectory: allowsLocalFiles ? workingDirectory : hookDirectory,
@@ -502,7 +519,14 @@ struct ThreadView: View {
             eagerCover = gate.wasLive ? max(eagerCover, cover) : cover
         }
         .onHover { hovering = $0 }
+        .task(id: bookmark != nil && store.ready) {
+            if store.ready, let place = bookmark?.saved { await restoreBookmark(place) }
+        }
         .onDisappear {
+            if let bookmark, store.ready {
+                if follower.sticky { bookmark.saved = nil }
+                else if let place = tailGuard.readerPlace { bookmark.saved = place }
+            }
             historyAnchor.cancel()
             tailGuard.stop()
             store.stop(owner: storeOwner)
@@ -817,7 +841,8 @@ struct ThreadView: View {
                       subagentActions: subagentActions, startedAt: row.startedAt,
                       retry: retryAction(row, running: running), review: review, recordedTurn: row.recordedTurn,
                       turnActions: turnActions, thinking: thinking, wait: wait, arriving: arriving,
-                      settled: settled, footer: card == nil, cards: projectCardState(row))
+                      settled: settled, footer: card == nil, cards: projectCardState(row),
+                      noteIDs: orchestrator?.inspecting == false ? OrchestratorThreadStyle.noteIDs(row) : [:])
                 .equatable()
                 .modifier(CommentAnswer(inCard: card != nil))
         }
@@ -1121,6 +1146,22 @@ struct ThreadView: View {
             follower.beginJump()
             jump(to: userTurns[target], caller: "turnCommand.target", proxy: proxy)
         }
+    }
+
+    /// Inspectors only keep one native store. Fetch earlier pages again if needed, stopping as soon as
+    /// the recorded row materializes, the reader takes over, or a page makes no progress.
+    private func restoreBookmark(_ place: ThreadBookmark.Place) async {
+        var pages = 0
+        while !store.listRows.contains(where: { $0.id == place.rowID }), let cursor = store.olderCursor,
+              pages < AppLayout.findPageLimit, !Task.isCancelled, follower.sticky, !tailGuard.handsOn {
+            await store.loadOlder()
+            guard cursor != store.olderCursor else { return }
+            pages += 1
+        }
+        guard !Task.isCancelled, follower.sticky, !tailGuard.handsOn,
+              store.listRows.contains(where: { $0.id == place.rowID }) else { return }
+        follower.beginJump()
+        historyAnchor.restore(place, session: store.sessionKey)
     }
 
     /// Brings the turn holding `entryID` (a tool result, a compaction) to the top of the

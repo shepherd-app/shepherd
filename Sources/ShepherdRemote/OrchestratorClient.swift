@@ -353,6 +353,13 @@ public final class OrchestratorClient {
         }
     }
 
+    /// Keep the host's order across initiative groups, including while a search hides some rows.
+    public func orderedWork<Row: Identifiable>(_ rows: [Row]) -> [Row] where Row.ID == AssignmentID {
+        guard let schedule = thread?.schedule, rows.count > 1 else { return rows }
+        let positions = Dictionary(schedule.compactMap { item in item.position.map { (item.id, $0) } }, uniquingKeysWith: min)
+        return rows.sorted { (positions[$0.id] ?? .max) < (positions[$1.id] ?? .max) }
+    }
+
     // MARK: Directing
 
     /// Operate on the revision of the displayed queue, not a newer revision from a list poll.

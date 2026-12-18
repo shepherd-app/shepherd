@@ -36,5 +36,25 @@ enum OrchestratorComposerPolicy {
     }
 
     /// The conversation's own composer key: no ordinary thread has it, so nothing an ordinary thread offers reaches an agent.
-    static func agent(_ lead: OrchestratorID) -> AgentID { AgentID(rawValue: "orchestrator:\(lead.rawValue)") }
+    static func agent(_ lead: OrchestratorID, assignment: AssignmentID? = nil) -> AgentID {
+        if let assignment { return AgentID(rawValue: "orchestrator-work:\(lead.rawValue):\(assignment.rawValue)") }
+        return AgentID(rawValue: "orchestrator:\(lead.rawValue)")
+    }
+}
+
+struct OrchestratorDraftRow: Identifiable, Equatable {
+    let id: OrchestratorID
+    let preview: String
+
+    static func rows(_ newLeads: [OrchestratorID], listed: [OrchestratorSummary],
+                     content: (OrchestratorID) -> (text: String, images: Int)) -> [Self] {
+        let sent = Set(listed.map(\.id))
+        return newLeads.compactMap { id in
+            guard !sent.contains(id) else { return nil }
+            let draft = content(id)
+            let words = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let preview = words.isEmpty ? OrchestratorComposerPolicy.imageLabel(draft.images) : words
+            return preview.map { Self(id: id, preview: $0) }
+        }
+    }
 }
