@@ -118,7 +118,10 @@ final class SettingsStore {
     static let hostExperiments = [RemoteProtocol.goalExperimentCapability, RemoteProtocol.orchestratorsExperimentCapability,
                                   RemoteProtocol.projectsExperimentCapability,
                                   RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability,
-                                  RemoteProtocol.threadGroupsExperimentCapability, RemoteProtocol.agentEngineCapability]
+                                  RemoteProtocol.threadGroupsExperimentCapability]
+
+    /// The hosts whose harnesses a client switches (Settings ▸ Harnesses).
+    var harnessHosts: [SettingsHost] { hosts.filter { $0.serves(RemoteProtocol.harnessesCapability) } }
 
     /// The hosts with any experiment a client switches.
     var experimentHosts: [SettingsHost] {
@@ -133,7 +136,6 @@ final class SettingsStore {
             (RemoteProtocol.designToolExperimentCapability, \.designToolEnabled),
             (RemoteProtocol.computerUseExperimentCapability, \.computerUseEnabled),
             (RemoteProtocol.threadGroupsExperimentCapability, \.threadGroupsEnabled),
-            (RemoteProtocol.agentEngineCapability, { $0.newThreadEngine != .pi }),
         ]
         let hostCount = on.filter { capability, isOn in
             hosts.contains { $0.serves(capability) && hostSettings.settings(of: $0).map(isOn) == true }

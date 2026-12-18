@@ -20,7 +20,7 @@ struct KestrelLaunchTests {
 
     @Test func aProviderKestrelDoesNotServeOrNoModelIsRefusedWithWhatToDo() {
         #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, "
-                                                   + "or turn off Settings ▸ Experiments ▸ Kestrel engine.")) {
+                                                   + "or pick a Pi model.")) {
             _ = try KestrelLaunch.model("github-copilot/gpt-6")
         }
         for none in [nil, "", "sonnet", "/sonnet", "anthropic/"] {
@@ -84,6 +84,24 @@ struct KestrelLaunchTests {
             """)
         #expect(KestrelLaunch.instructions(cwd: root.appendingPathComponent("home").path, instructionsDirectory: root.appendingPathComponent("none"),
                                            userHome: root.appendingPathComponent("home").path).isEmpty)
+    }
+
+    @Test func aListedModelNamesItsHarnessAndABareOneIsPis() {
+        #expect(AgentEngine.kestrel.qualified("anthropic/claude-sonnet-5") == "kestrel:anthropic/claude-sonnet-5")
+        #expect(AgentEngine.pi.qualified("anthropic/claude-sonnet-5") == "anthropic/claude-sonnet-5")
+        func parsed(_ id: String) -> [String] { let p = AgentEngine.parse(id); return [p.engine.rawValue, p.model] }
+        #expect(parsed("kestrel:anthropic/claude-sonnet-5") == ["kestrel", "anthropic/claude-sonnet-5"])
+        #expect(parsed("anthropic/claude-sonnet-5") == ["pi", "anthropic/claude-sonnet-5"])
+        #expect(parsed("openrouter/vendor/model:free") == ["pi", "openrouter/vendor/model:free"], "a model id keeps its own colons")
+        #expect(parsed(":anthropic/x") == ["pi", ":anthropic/x"] && parsed("bare") == ["pi", "bare"])
+    }
+
+    @Test func harnessRowsArePiThenTheOthersEachAsSwitchedOrAsItShips() {
+        #expect(AgentHarnesses.rows(switched: [:]) == [
+            HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
+            HostSettings.Harness(id: "kestrel", name: "Kestrel", note: "Experimental", on: false),
+        ])
+        #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, true])
     }
 
     @Test func onlyAFreshOrdinaryThreadRunsOnKestrel() {

@@ -77,8 +77,9 @@ public struct StoredHostPreferences: Codable, Equatable, Sendable {
         public var designTool = false
         public var computerUse = false
         public var threadGroups = false
-        /// The harness new threads start on, by id (`AgentEngine`).
-        public var engine = AgentEngine.pi.rawValue
+        /// Settings ▸ Harnesses: each harness the person switched, by id (`AgentEngine`). One not here is as it ships: pi on,
+        /// the others off.
+        public var harnesses: [String: Bool] = [:]
 
         public init() {}
     }

@@ -25,6 +25,7 @@ enum SettingsSearch {
         .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json",
                  "Commands in the / menu", "Built in", "Use them",
                  "Extensions", "Add from Git"],
+        .harnesses: ["Pi", "Kestrel"],
         .hooks: ["Add hook", "Sources", "Files a Mac reads hooks from", "When", "Command",
                  "Time limit", "Matches", "Runs", "Output", "Shown in the thread",
                  "While it runs", "Show", "Status while it runs", "Delete hook",

@@ -34,6 +34,7 @@ struct SettingsDestination: View {
         case .skillsRepo(let repo): AddSkillsScreen(initialRepo: repo)
         case .hooks: HooksScreen()
         case .hookSources: HookSourcesScreen()
+        case .harnesses: HarnessesScreen()
         case .experiments: ExperimentsScreen()
         case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
@@ -44,16 +45,16 @@ struct SettingsDestination: View {
 }
 
 /// A page of Settings, named and grouped as the Mac's: pushed from the list on iPhone, shown
-/// beside it on iPad (iPadSettingsInstructions). General, Appearance | Agents: Models, Agents,
+/// beside it on iPad (iPadSettingsInstructions). General, Appearance | Agents: Harnesses, Models, Agents,
 /// Instructions, Skills, Tools, Hooks | Work: Spaces, Git, Apps, Fleet | Advanced, Experiments.
 /// The Mac's Keyboard has no phone page.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+    case general, appearance, harnesses, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
 
     /// The list's groups, in order: a nil title is a group with no label.
     static let groups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance]),
-        ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
+        ("Agents", [.harnesses, .models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.spaces, .git, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
     ]
@@ -62,6 +63,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch self {
         case .general: "General"
         case .appearance: "Appearance"
+        case .harnesses: "Harnesses"
         case .models: "Models"
         case .agents: "Agents"
         case .instructions: "Instructions"
@@ -82,6 +84,7 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch self {
         case .general: .notifications
         case .appearance: .appearance
+        case .harnesses: .harnesses
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions

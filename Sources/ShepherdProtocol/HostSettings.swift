@@ -20,6 +20,25 @@ public struct HostSettings: Codable, Hashable, Sendable {
 
     /// One of the pi extensions Shepherd bundles, as Settings ▸ Pi turns it on or off. Agents
     /// started afterwards follow a change.
+    /// One agent harness the host can run threads on (Settings ▸ Harnesses).
+    public struct Harness: Codable, Hashable, Sendable, Identifiable {
+        /// `AgentEngine`'s id: "pi", "kestrel".
+        public var id: String
+        /// As the person reads it: "Kestrel".
+        public var name: String
+        /// One or two words under the name: "Built in", "Experimental".
+        public var note: String
+        /// Off hides its models from pickers; threads already on it keep working.
+        public var on: Bool
+
+        public init(id: String, name: String, note: String, on: Bool) {
+            self.id = id
+            self.name = name
+            self.note = note
+            self.on = on
+        }
+    }
+
     public struct BundledExtension: Codable, Hashable, Sendable, Identifiable {
         /// "panes", "review", "nativeSubagents", "subagents".
         public var id: String
@@ -135,9 +154,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// Settings ▸ Experiments ▸ Thread groups (`threadGroupsExperimentCapability`). Older hosts omit
     /// it, which reads as false.
     public var threadGroupsEnabled: Bool
-    /// The harness new threads start on (`agentEngineCapability`): Settings ▸ Experiments ▸ Kestrel engine switches it between
-    /// pi and Kestrel. Older hosts omit it, which reads as pi.
-    public var newThreadEngine: AgentEngine
+    /// Settings ▸ Harnesses (`harnessesCapability`), in the order shown. Older hosts omit it: they run every thread on pi.
+    public var harnesses: [Harness]
     /// Legacy: Settings ▸ Experiments ▸ Loops, which is gone now that Loops are on everywhere. Kept so
     /// a client from the experiment's releases still shows Loops; hosts send true. Older hosts omit it,
     /// which reads as false (they serve Run loops only, as `loops.v1` says).
@@ -202,7 +220,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
                 generatePRDescriptions: Bool = true, deleteLocalBranch: Bool = true, mergePRAutomatically: Bool = false,
                 mergeMethod: MergeMethod = .squash, closeOnMerge: Bool = false, backgroundService: Bool? = nil,
                 designToolEnabled: Bool = false, threadsStartThreads: Bool = false, subThreadPlace: SpawnPlace = .checkout, computerUseEnabled: Bool = false,
-                threadGroupsEnabled: Bool = false, newThreadEngine: AgentEngine = .pi, loopsEnabled: Bool = false,
+                threadGroupsEnabled: Bool = false, harnesses: [Harness] = [], loopsEnabled: Bool = false,
                 subagentDefaults: SubagentDefaults = SubagentDefaults(), worktreeDeleteAction: WorktreeDeleteAction = .ask,
                 skillsInSlashMenu: Bool = true, mcpProjectConfig: Bool = false,
                 slashCommands: [NativeCommand] = [], hiddenSlashCommands: [String] = [],
@@ -239,7 +257,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         self.subThreadPlace = subThreadPlace
         self.computerUseEnabled = computerUseEnabled
         self.threadGroupsEnabled = threadGroupsEnabled
-        self.newThreadEngine = newThreadEngine
+        self.harnesses = harnesses
         self.loopsEnabled = loopsEnabled
         self.subagentDefaults = subagentDefaults
         self.worktreeDeleteAction = worktreeDeleteAction
@@ -269,7 +287,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case worktreeBase, fetchBeforeCreating, commitRemainingWork, generatePRDescriptions
         case deleteLocalBranch, mergePRAutomatically, mergeMethod, closeOnMerge, backgroundService, listenerPort, listenerProblem, listenerProblemDetail, bundledExtensions, installedExtensions
         case updatePiDaily, updateExtensionsDaily, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores
-        case designToolEnabled, threadsStartThreads, subThreadPlace, computerUseEnabled, threadGroupsEnabled, newThreadEngine, loopsEnabled, subagentDefaults, worktreeDeleteAction
+        case designToolEnabled, threadsStartThreads, subThreadPlace, computerUseEnabled, threadGroupsEnabled, harnesses, loopsEnabled, subagentDefaults, worktreeDeleteAction
         case skillsInSlashMenu, mcpProjectConfig, slashCommands, hiddenSlashCommands
     }
 
@@ -306,7 +324,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         subThreadPlace = (try? c.decodeIfPresent(SpawnPlace.self, forKey: .subThreadPlace)) ?? nil ?? .checkout
         computerUseEnabled = try c.decodeIfPresent(Bool.self, forKey: .computerUseEnabled) ?? false
         threadGroupsEnabled = try c.decodeIfPresent(Bool.self, forKey: .threadGroupsEnabled) ?? false
-        newThreadEngine = try c.decodeIfPresent(AgentEngine.self, forKey: .newThreadEngine) ?? .pi
+        harnesses = try c.decodeIfPresent([Harness].self, forKey: .harnesses) ?? []
         loopsEnabled = try c.decodeIfPresent(Bool.self, forKey: .loopsEnabled) ?? false
         subagentDefaults = (try? c.decodeIfPresent(SubagentDefaults.self, forKey: .subagentDefaults)) ?? nil ?? SubagentDefaults()
         worktreeDeleteAction = (try? c.decodeIfPresent(WorktreeDeleteAction.self, forKey: .worktreeDeleteAction)) ?? nil ?? .ask
@@ -373,7 +391,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case .subThreadPlace(let place): subThreadPlace = place
         case .computerUseEnabled(let on): computerUseEnabled = on
         case .threadGroupsEnabled(let on): threadGroupsEnabled = on
-        case .newThreadEngine(let engine): newThreadEngine = engine
+        case .harness(let id, let on):
+            if let index = harnesses.firstIndex(where: { $0.id == id }) { harnesses[index].on = on }
         case .loopsEnabled(let on): loopsEnabled = on
         case .subagentDefaults(var defaults):
             defaults.concurrency = min(SubagentDefaults.concurrencyRange.upperBound, max(SubagentDefaults.concurrencyRange.lowerBound, defaults.concurrency))
@@ -453,8 +472,8 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
     case computerUseEnabled(Bool)
     /// `RemoteProtocol.threadGroupsExperimentCapability`.
     case threadGroupsEnabled(Bool)
-    /// `RemoteProtocol.agentEngineCapability`. A host without that harness goes on starting threads on pi.
-    case newThreadEngine(AgentEngine)
+    /// `RemoteProtocol.harnessesCapability`: turn one of the host's harnesses on or off.
+    case harness(id: String, on: Bool)
     /// Legacy: the Loops experiment's switch, from a client of its releases. Hosts no longer offer
     /// `RemoteProtocol.loopsExperimentCapability`, and one that is sent changes nothing.
     case loopsEnabled(Bool)
@@ -484,7 +503,7 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
         case .threadsStartThreads, .subThreadPlace: RemoteProtocol.hostSettingsSubThreadsCapability
         case .computerUseEnabled: RemoteProtocol.computerUseExperimentCapability
         case .threadGroupsEnabled: RemoteProtocol.threadGroupsExperimentCapability
-        case .newThreadEngine: RemoteProtocol.agentEngineCapability
+        case .harness: RemoteProtocol.harnessesCapability
         case .loopsEnabled: RemoteProtocol.loopsExperimentCapability
         case .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand:
             RemoteProtocol.hostSettingsV2Capability

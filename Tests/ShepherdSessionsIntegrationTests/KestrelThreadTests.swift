@@ -6,14 +6,14 @@ import ShepherdRemote
 @testable import ShepherdSessions
 import ShepherdTestSupport
 
-/// A thread on Kestrel (Settings ▸ Experiments ▸ Kestrel engine), run for real: the real `SessionServer` starts
+/// A thread on Kestrel (Settings ▸ Harnesses), run for real: the real `SessionServer` starts
 /// Kestrel's RPC server (`shepherd-kestrel-engine`, the server the app serves from its own executable) against the
 /// scripted provider the pi engine's thread tests use (`Tests/Extensions/engine-provider.mjs`), so every record the
 /// thread reads is one Kestrel wrote. Needs the staged engine's node for that provider, as CI stages it.
 @Suite("A thread on Kestrel", .integrationTimeLimit,
        .enabled(if: StagedPiEngine.found != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
 struct KestrelThreadTests {
-    @Test func aThreadStartedWhileKestrelIsOnRunsItsTurnsOnKestrel() async throws {
+    @Test func aThreadStartedOnAKestrelModelRunsItsTurnsOnKestrel() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread()
@@ -115,11 +115,38 @@ struct KestrelThreadTests {
         #expect(next.messages.count == 4)
     }
 
-    @Test func aThreadStartedWhileKestrelIsOffStaysOnPi() async throws {
-        let kestrel = try await KestrelHost.launch(enabled: false)
+    @Test func aBareModelStartsOnPiAndTheListLeadsAHarnesssModelsWithItsIdOnlyWhileItIsOn() async throws {
+        let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
-        let id = try await kestrel.host.server.startNewAgent(kestrel.config(), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
-        #expect(kestrel.host.server.state.agents.first { $0.id == id }?.engine == nil)
+        let server = kestrel.host.server
+        let id = try await server.startNewAgent(kestrel.config(model: "fixture/fixture"), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+        #expect(server.state.agents.first { $0.id == id }?.engine == nil)
+
+        server.harnesses = [.kestrel: ListedHarness()]
+        server.setHarnesses([:])
+        #expect(server.modelListing().models == ["fixture/fixture"], "a harness is off until it is turned on")
+        server.setHarnesses(["kestrel": true])
+        let both = server.modelListing()
+        #expect(both.models == ["fixture/fixture", "kestrel:acme/large", "kestrel:acme/small"])
+        #expect(both.defaultModel == "fixture/fixture" && both.withoutThinking == ["kestrel:acme/small"])
+        #expect(both.thinkingLevels == ["kestrel:acme/large": ["off", "high"]] && both.contexts == ["kestrel:acme/large": "200K"])
+        server.setHarnesses(["kestrel": true, "pi": false])
+        let alone = server.modelListing()
+        #expect(alone.models == ["kestrel:acme/large", "kestrel:acme/small"] && alone.defaultModel == "kestrel:acme/large")
+    }
+
+    /// A design's agent needs tools only pi's extensions give it: picking another harness's model for one is refused.
+    @Test func aThreadOnlyPiCanRunIsRefusedOnAnotherHarnesssModel() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        var failure: AgentStartFailure?
+        do {
+            var config = kestrel.config()
+            config.isAutomation = true
+            _ = try await kestrel.host.server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard)
+        } catch let error as AgentStartFailure { failure = error }
+        #expect(failure?.message == "Kestrel can't run this kind of thread yet. Pick a Pi model.")
+        #expect(kestrel.host.server.state.agents.isEmpty)
     }
 
     /// Its conversation is in that harness's format: pi must not open the thread and start a new one in its place.
@@ -139,7 +166,7 @@ struct KestrelThreadTests {
     @Test func aModelKestrelCannotRunKeepsTheThreadWithTheReason() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
-        let thread = try await kestrel.startThread(model: "github-copilot/some-model")
+        let thread = try await kestrel.startThread(model: "kestrel:github-copilot/some-model")
         let problem = try await thread.snapshot("why it can't start") { $0.startProblem != nil }
         #expect(problem.startProblem?.lines.contains { $0.contains("Kestrel can't use github-copilot models yet") } == true)
     }
@@ -159,7 +186,7 @@ struct KestrelHost {
         return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
     }()
 
-    static func launch(enabled: Bool = true, pi: PiSetup = .app) async throws -> KestrelHost {
+    static func launch(pi: PiSetup = .app) async throws -> KestrelHost {
         let directory = try makeScratchDirectory("kestrel")
         let project = directory.appendingPathComponent("project", isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
@@ -182,7 +209,6 @@ struct KestrelHost {
                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         let host = try ScratchServer(dir: directory, modelCatalog: { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }, pi: pi)
         host.server.harnesses[.kestrel] = KestrelHarness(engine)
-        host.server.setNewThreadEngine(enabled ? .kestrel : .pi)
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))
         return KestrelHost(host: host, engine: engine, project: project, provider: provider, providerInput: input)
     }
@@ -193,11 +219,12 @@ struct KestrelHost {
         if provider?.isRunning == true { provider?.terminate() }
     }
 
-    func config(model: String = "fixture/fixture") -> NewAgentConfig {
+    /// A model as the picker lists Kestrel's: picking it picks the harness.
+    func config(model: String = "kestrel:fixture/fixture") -> NewAgentConfig {
         NewAgentConfig(spaceID: host.server.state.spaces[0].id, workingDirectory: project.path, model: model, thinking: .off)
     }
 
-    func startThread(model: String = "fixture/fixture") async throws -> KestrelThread {
+    func startThread(model: String = "kestrel:fixture/fixture") async throws -> KestrelThread {
         let id = try await host.server.startNewAgent(config(model: model), launch: AgentLaunchSettings(), defaultServiceTier: .standard)
         return try thread(id)
     }
@@ -214,7 +241,6 @@ struct KestrelHost {
         host.stop(keepFiles: true)
         let next = try ScratchServer(dir: host.dir)
         next.server.harnesses[.kestrel] = KestrelHarness(engine)
-        next.server.setNewThreadEngine(.kestrel)
         return KestrelHost(host: next, engine: engine, project: project, provider: provider, providerInput: providerInput)
     }
 
@@ -226,6 +252,19 @@ struct KestrelHost {
         _ = try #require(try await host.server.respawnAgent(AgentSpawn(agent: current, cwd: project.path, settings: AgentLaunchSettings())))
         return try thread(agent.id)
     }
+}
+
+/// A harness with a fixed list, for what the pickers are offered.
+private struct ListedHarness: AgentHarness {
+    var id: AgentEngine { .kestrel }
+    var name: String { "Kestrel" }
+    var note: String { "Experimental" }
+    func runs(_ config: NewAgentConfig) -> Bool { true }
+    func models() -> ModelListing {
+        ModelListing(models: ["acme/large", "acme/small"], defaultModel: "acme/large", withoutThinking: ["acme/small"],
+                     thinkingLevels: ["acme/large": ["off", "high"]], contexts: ["acme/large": "200K"], withoutImages: [])
+    }
+    func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand { SessionCommand(argv: ["/usr/bin/true"], env: [:]) }
 }
 
 /// Names this test bundle, whose folder holds the built engine.
@@ -285,10 +324,9 @@ struct KestrelTimingTests {
         for engine in [AgentEngine.pi, .kestrel, .pi, .kestrel] {
             var ready: [Double] = [], words: [Double] = []
             for _ in 0..<runs {
-                kestrel.host.server.setNewThreadEngine(engine)
                 let clock = ContinuousClock()
                 let started = clock.now
-                let thread = try await kestrel.startThread()
+                let thread = try await kestrel.startThread(model: engine.qualified("fixture/fixture"))
                 #expect((thread.agent.engine ?? .pi) == engine)
                 let snapshot = try await thread.ready()
                 ready.append(Self.milliseconds(clock.now - started))

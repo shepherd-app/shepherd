@@ -2,8 +2,8 @@ import Foundation
 import ShepherdCore
 import ShepherdProtocol
 
-/// How Shepherd starts Kestrel, the Swift harness linked into its own executable (Settings ▸ Experiments ▸
-/// Kestrel engine): the command that serves one thread over stdio, and the folder its threads keep their files in.
+/// How Shepherd starts Kestrel, the Swift harness linked into its own executable (Settings ▸ Harnesses):
+/// the command that serves one thread over stdio, and the folder its threads keep their files in.
 public struct KestrelEngine: Sendable, Equatable {
     /// The argument that makes Shepherd's executable serve a Kestrel thread instead of starting the app.
     public static let argument = "--kestrel-rpc"
@@ -72,7 +72,7 @@ public enum KestrelLaunch {
         let label = String(id[..<slash])
         guard let provider = providers[label] ?? (endpointProviders.contains(label) ? label : nil) else {
             throw Unsupported(description: "Kestrel can't use \(label) models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, "
-                                + "or turn off Settings ▸ Experiments ▸ Kestrel engine.")
+                                + "or pick a Pi model.")
         }
         return Model(provider: provider, label: label, id: String(id[id.index(after: slash)...]))
     }

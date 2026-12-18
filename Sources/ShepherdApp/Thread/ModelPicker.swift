@@ -190,6 +190,9 @@ final class ModelPickerState {
         loading = self.catalog.isEmpty
     }
 
+    /// Whether the host lists another harness's models beside pi's, so each section names its harness.
+    var mixesHarnesses: Bool { NativeModelChoices.mixesHarnesses(catalog.models.map(\.id)) }
+
     /// The catalog arrived (or changed) while the picker was open.
     func update(_ catalog: ModelCatalog) {
         self.catalog = catalog
@@ -218,7 +221,7 @@ struct ModelPicker: View, Equatable {
         SHModelPicker(query: $state.query, list: state.list, loading: state.loading, selection: $state.selection, maxHeight: maxHeight,
                       shortcut: KeybindingsStore.shared.display(.modelPicker), onChoose: { choose($0.id) }, onClose: close)
             // The board's headers are the providers' names: Anthropic, OpenAI.
-            .headerNames { $0 == "Recent" ? $0 : NativeTurnError.providerName($0) }
+            .headerNames { [mixed = state.mixesHarnesses] in $0 == "Recent" ? $0 : NativeModelChoices.sectionTitle($0, mixed: mixed) }
     }
 }
 

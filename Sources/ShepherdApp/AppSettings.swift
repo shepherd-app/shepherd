@@ -131,7 +131,7 @@ final class AppSettings {
         static let designToolEnabled = "shepherd.experiments.designTool"
         static let computerUseEnabled = "shepherd.experiments.computerUse"
         static let threadGroupsEnabled = "shepherd.experiments.threadGroups"
-        static let newThreadEngine = "shepherd.experiments.engine"
+        static let harnesses = "shepherd.agent.harnesses"
         static let screenCaptureEnabled = "shepherd.experiments.screenCapture"
         static let captureSendTo = "shepherd.capture.sendTo"
         static let captureKeepVideo = "shepherd.capture.keepVideo"
@@ -159,7 +159,7 @@ final class AppSettings {
             worktreeBaseMode, worktreeFetchBeforeCreate,
             worktreeGeneratePRDescription, worktreeDeleteAction, worktreeCloseOnMerge, skippedConfirmations, skillsInSlashMenu, hiddenSlashCommands,
             mcpProjectConfig,
-            goalsEnabled, projectsEnabled, orchestratorsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, newThreadEngine, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
+            goalsEnabled, projectsEnabled, orchestratorsEnabled, designToolEnabled, computerUseEnabled, threadGroupsEnabled, harnesses, screenCaptureEnabled, captureSendTo, captureKeepVideo, captureMicrophone, captureLanguage, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores, implementOpensThread,
             filesWordWrap, filesMarkdownPreview,
         ]
 
@@ -766,22 +766,19 @@ final class AppSettings {
     }
     @ObservationIgnored var onThreadGroupsChange: ((Bool) -> Void)?
 
-    /// The harness new threads start on. A thread keeps the engine it started on. pi by default.
-    var newThreadEngine: AgentEngine {
+    /// Settings ▸ Harnesses: each harness the person switched, by id. One not here is as it ships: pi on, the others
+    /// off. A harness that is off offers no models; a thread keeps the one it started on.
+    var harnesses: [String: Bool] {
         didSet {
-            store.set(newThreadEngine.rawValue, forKey: Key.newThreadEngine)
-            hostPreferences?.update { $0.experiments.engine = newThreadEngine.rawValue }
-            if newThreadEngine != oldValue { onNewThreadEngineChange?(newThreadEngine) }
+            store.set(harnesses, forKey: Key.harnesses)
+            hostPreferences?.update { $0.experiments.harnesses = harnesses }
+            if harnesses != oldValue { onHarnessesChange?(harnesses) }
         }
     }
-    @ObservationIgnored var onNewThreadEngineChange: ((AgentEngine) -> Void)?
+    @ObservationIgnored var onHarnessesChange: (([String: Bool]) -> Void)?
 
-    /// Settings ▸ Experiments ▸ Kestrel engine: new threads run on Kestrel, the Swift harness built into Shepherd,
-    /// instead of pi. Off by default.
-    var kestrelEnabled: Bool {
-        get { newThreadEngine == .kestrel }
-        set { newThreadEngine = newValue ? .kestrel : .pi }
-    }
+    /// The rows of Settings ▸ Harnesses.
+    var harnessRows: [HostSettings.Harness] { AgentHarnesses.rows(switched: harnesses) }
 
     /// Settings ▸ Experiments ▸ Screen capture: the shortcut starts a capture from any app. Off by
     /// default; off, nothing watches the keyboard (`CaptureController`). This Mac's alone: the app
@@ -876,7 +873,7 @@ final class AppSettings {
         experiments.designTool = designToolEnabled
         experiments.computerUse = computerUseEnabled
         experiments.threadGroups = threadGroupsEnabled
-        experiments.engine = newThreadEngine.rawValue
+        experiments.harnesses = harnesses
         return experiments
     }
 
@@ -1005,7 +1002,7 @@ final class AppSettings {
         designToolEnabled = store.bool(forKey: Key.designToolEnabled)
         computerUseEnabled = store.bool(forKey: Key.computerUseEnabled)
         threadGroupsEnabled = store.bool(forKey: Key.threadGroupsEnabled)
-        newThreadEngine = store.string(forKey: Key.newThreadEngine).map(AgentEngine.init(rawValue:)) ?? .pi
+        harnesses = store.dictionary(forKey: Key.harnesses) as? [String: Bool] ?? [:]
         screenCaptureEnabled = store.bool(forKey: Key.screenCaptureEnabled)
         captureSendTo = store.string(forKey: Key.captureSendTo).flatMap(CaptureSendTo.init(rawValue:)) ?? .current
         captureKeepVideo = store.string(forKey: Key.captureKeepVideo).flatMap(CaptureKeep.init(rawValue:)) ?? .week
@@ -1118,7 +1115,7 @@ final class AppSettings {
         designToolEnabled = false
         computerUseEnabled = false
         threadGroupsEnabled = false
-        newThreadEngine = .pi
+        harnesses = [:]
         screenCaptureEnabled = false
         captureSendTo = .current
         captureKeepVideo = .week
@@ -1255,7 +1252,7 @@ final class AppSettings {
         take(\.childConcurrency), take(\.childModel), take(\.childThinking), take(\.childContext), take(\.shellPath),
         take(\.editor), take(\.editorsByType), take(\.filesWordWrap), take(\.filesMarkdownPreview), take(\.worktreeBaseMode),
         take(\.worktreeFetchBeforeCreate), take(\.worktreeGeneratePRDescription), take(\.worktreeCloseOnMerge),
-        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.threadGroupsEnabled), take(\.newThreadEngine),
+        take(\.worktreeDeleteAction), take(\.skippedConfirmations), take(\.designToolEnabled), take(\.computerUseEnabled), take(\.threadGroupsEnabled), take(\.harnesses),
         take(\.screenCaptureEnabled), take(\.captureSendTo), take(\.captureKeepVideo), take(\.captureMicrophone), take(\.captureLanguage),
         take(\.implementOpensThread), take(\.remoteListenerEnabled),
         // Settings ▸ Fleet: the host's dispatch and thread starts read these, so a change in the app must reach it.

@@ -406,7 +406,9 @@ enum RemoteSamples {
         defaultServiceTier: .fast, textGenerationModel: "anthropic/claude-haiku", visionModel: "google/gemini-flash", compactAtPercent: 80,
         queueDelivery: .oneAtATime, goalCrossProviderEvaluation: true, goalsEnabled: true, projectsEnabled: true,
         worktreeBase: .head, fetchBeforeCreating: false, mergePRAutomatically: true, mergeMethod: .rebase, closeOnMerge: true,
-        backgroundService: true, designToolEnabled: true, computerUseEnabled: true, threadGroupsEnabled: true, newThreadEngine: .kestrel, loopsEnabled: true,
+        backgroundService: true, designToolEnabled: true, computerUseEnabled: true, threadGroupsEnabled: true,
+        harnesses: [HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
+                    HostSettings.Harness(id: "kestrel", name: "Kestrel", note: "Experimental", on: false)], loopsEnabled: true,
         subagentDefaults: HostSettings.SubagentDefaults(concurrency: 6, model: "openai/gpt-5-mini", thinking: .low, context: .fork),
         worktreeDeleteAction: .removeWorktree, skillsInSlashMenu: false, mcpProjectConfig: true,
         slashCommands: [NativeCommand(name: "review", description: "Review a diff", source: "extension")], hiddenSlashCommands: ["review"],
@@ -458,7 +460,7 @@ enum RemoteSamples {
         .designToolEnabled(true),
         .computerUseEnabled(true),
         .threadGroupsEnabled(true),
-        .newThreadEngine(.kestrel),
+        .harness(id: "kestrel", on: true),
         .loopsEnabled(true),
         .threadsStartThreads(true), .subThreadPlace(.worktree),
         .subagentDefaults(HostSettings.SubagentDefaults(concurrency: 2, model: nil, thinking: nil, context: .fresh)),
@@ -1339,7 +1341,7 @@ struct RemoteReplyTests {
     @Test func hostSettingsFromAnOlderHostDecodeWithDefaults() throws {
         var object = try Wire.object(RemoteReply.hostSettings(id: 1, settings: S.hostSettings))
         var settings = try #require(object["settings"] as? [String: Any])
-        for key in ["designToolEnabled", "computerUseEnabled", "threadGroupsEnabled", "newThreadEngine", "loopsEnabled", "subagentDefaults", "worktreeDeleteAction",
+        for key in ["designToolEnabled", "computerUseEnabled", "threadGroupsEnabled", "harnesses", "loopsEnabled", "subagentDefaults", "worktreeDeleteAction",
                     "skillsInSlashMenu", "mcpProjectConfig", "slashCommands", "hiddenSlashCommands", "closeOnMerge", "backgroundService"] {
             settings[key] = nil
         }
@@ -1351,7 +1353,7 @@ struct RemoteReplyTests {
         #expect(!decoded.designToolEnabled)
         #expect(!decoded.computerUseEnabled, "an older host has no Computer use")
         #expect(!decoded.threadGroupsEnabled, "an older host has no Thread groups")
-        #expect(decoded.newThreadEngine == .pi, "an older host runs every thread on pi")
+        #expect(decoded.harnesses.isEmpty, "an older host lists none: it runs every thread on pi")
         #expect(!decoded.loopsEnabled, "an older host has no Loops")
         #expect(decoded.subagentDefaults == HostSettings.SubagentDefaults())
         #expect(decoded.worktreeDeleteAction == .ask && decoded.skillsInSlashMenu && !decoded.mcpProjectConfig)
@@ -1700,7 +1702,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.designToolExperimentCapability,
             RemoteProtocol.computerUseExperimentCapability,
             RemoteProtocol.threadGroupsExperimentCapability,
-            RemoteProtocol.agentEngineCapability,
+            RemoteProtocol.harnessesCapability,
             RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,
@@ -1780,7 +1782,7 @@ struct RemoteProtocolConstantTests {
         #expect(RemoteProtocol.designToolExperimentCapability == "experiments.designTool.v1")
         #expect(RemoteProtocol.computerUseExperimentCapability == "experiments.computerUse.v1")
         #expect(RemoteProtocol.threadGroupsExperimentCapability == "experiments.threadGroups.v1")
-        #expect(RemoteProtocol.agentEngineCapability == "experiments.agentEngine.v1")
+        #expect(RemoteProtocol.harnessesCapability == "harnesses.v1")
         #expect(RemoteProtocol.threadGroupsCapability == "threadGroups.v1")
         #expect(RemoteProtocol.loopsCapability == "loops.v1")
         #expect(RemoteProtocol.loopsExperimentCapability == "experiments.loops.v1")

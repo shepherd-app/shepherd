@@ -115,7 +115,7 @@ struct HostSettingsMappingTests {
                  .queueDelivery, .goalsEnabled, .projectsEnabled, .orchestratorsEnabled, .worktreeBase, .fetchBeforeCreating, .generatePRDescriptions, .closeOnMerge,
                  .bundledExtension, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap, .fleetUncommitted, .fleetSnapshotExcludes,
                  .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf, .designToolEnabled, .threadsStartThreads, .subThreadPlace,
-                 .computerUseEnabled, .threadGroupsEnabled, .newThreadEngine, .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu,
+                 .computerUseEnabled, .threadGroupsEnabled, .harness, .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu,
                  .mcpProjectConfig, .slashCommand: false
             }
         }
@@ -130,7 +130,7 @@ struct HostSettingsMappingTests {
             .fleetThreadCap(5), .fleetUncommitted(.leaveBehind), .fleetSnapshotExcludes(spaceID: "acme-web", excludes: FleetSnapshotExcludes(excluded: ["dist"])),
             .fleetCheckIgnore(hostID: host, ids: ["check-a"]), .fleetAutoDispatch(true), .fleetBatteryCountsHalf(false),
             .designToolEnabled(true), .threadsStartThreads(true), .subThreadPlace(.worktree), .computerUseEnabled(true), .threadGroupsEnabled(true),
-            .newThreadEngine(.kestrel), .loopsEnabled(true),
+            .harness(id: "kestrel", on: true), .loopsEnabled(true),
             .subagentDefaults(.init(concurrency: 8, model: "acme/child", thinking: .high, context: .fork)),
             .worktreeDeleteAction(.keepWorktree), .skillsInSlashMenu(false), .mcpProjectConfig(true), .slashCommand(name: "fix-tests", on: false),
         ]

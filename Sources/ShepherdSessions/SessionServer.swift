@@ -913,8 +913,8 @@ public final class SessionServer: @unchecked Sendable {
     var projectsEnabled = false
     /// Settings ▸ Experiments ▸ Thread groups: `agent_group` is refused while it is off (`setThreadGroupsEnabled`).
     var threadGroupsEnabled = false
-    /// The harness a new thread starts on (`setNewThreadEngine`): pi unless Settings ▸ Experiments ▸ Kestrel engine is on.
-    var newThreadEngine = AgentEngine.pi
+    /// Settings ▸ Harnesses: which are on, and their models (`setHarnesses`, `offeredModels`).
+    let harnessOffer = HarnessOffer()
     /// The harnesses besides pi that can run a thread, by id (`AgentHarness`). Set before the server starts; tests name
     /// a built engine and a scratch folder.
     public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()]
@@ -1602,7 +1602,17 @@ public final class SessionServer: @unchecked Sendable {
 
     /// This Mac's models as a remote client's `listModels` gets them, for the local New Agent
     /// sheet. Blocking (asking pi shells out): call it off the main thread and the server queue.
-    public func modelListing() -> ModelListing { modelCatalog() }
+    public func modelListing() -> ModelListing { offeredModels() }
+
+    /// The models a picker offers: pi's, then each other harness's that is on, led by its id. A harness that is off
+    /// offers none. Blocking, as `modelListing` is.
+    func offeredModels() -> ModelListing {
+        var listing = harnessOffer.isOn(.pi) ? modelCatalog() : ModelListing(models: [], defaultModel: nil)
+        for harness in harnesses.values.sorted(by: { $0.name < $1.name }) where harnessOffer.isOn(harness.id) {
+            listing = listing.adding(harnessOffer.models(of: harness), of: harness.id)
+        }
+        return listing
+    }
 
     private func remoteListModels(_ input: RouteInput) {
         switch input.request {
@@ -1610,9 +1620,8 @@ public final class SessionServer: @unchecked Sendable {
             let send = input.send
             // Asking pi shells out (~0.5s cold); never block the server
             // queue. Reply from the queue once the catalog returns.
-            let catalog = modelCatalog
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let listing = catalog()
+                guard let listing = self?.offeredModels() else { return }
                 self?.queue.async {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
@@ -2410,8 +2419,8 @@ public final class SessionServer: @unchecked Sendable {
     /// switches; off, `agent_group` is refused. The threads keep their groups either way.
     /// The harness threads started from now on run on, from the app's settings. A thread keeps the engine it started on,
     /// so switching changes none that exist.
-    public func setNewThreadEngine(_ engine: AgentEngine) {
-        queue.async { self.newThreadEngine = engine }
+    public func setHarnesses(_ switched: [String: Bool]) {
+        harnessOffer.set(switched)
     }
 
     public func setThreadGroupsEnabled(_ enabled: Bool) {

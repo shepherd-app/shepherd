@@ -400,7 +400,7 @@ struct SettingsWritePathTests {
             flip(K.designToolEnabled, \.designToolEnabled),
             flip(K.computerUseEnabled, \.computerUseEnabled),
             flip(K.threadGroupsEnabled, \.threadGroupsEnabled),
-            flip(K.newThreadEngine, \.kestrelEnabled),
+            probe(K.harnesses, \.harnesses, to: ["kestrel": true]),
             flip(K.screenCaptureEnabled, \.screenCaptureEnabled),
             next(K.captureSendTo, \.captureSendTo),
             next(K.captureKeepVideo, \.captureKeepVideo),
@@ -433,7 +433,7 @@ struct SettingsWritePathTests {
                  .commitRemainingWork, .generatePRDescriptions, .deleteLocalBranch, .mergePRAutomatically, .mergeMethod, .closeOnMerge,
                  .bundledExtension, .updatePiDaily, .updateExtensionsDaily, .fleetWeight, .fleetThreadsCanSend, .fleetThreadCap,
                  .fleetUncommitted, .fleetSnapshotExcludes, .fleetCheckIgnore, .fleetAutoDispatch, .fleetBatteryCountsHalf,
-                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .threadGroupsEnabled, .newThreadEngine, .loopsEnabled, .subagentDefaults,
+                 .designToolEnabled, .threadsStartThreads, .subThreadPlace, .computerUseEnabled, .threadGroupsEnabled, .harness, .loopsEnabled, .subagentDefaults,
                  .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand: break
             }
         }
@@ -478,7 +478,8 @@ struct SettingsWritePathTests {
             ("subThreadPlace", .subThreadPlace(.worktree)),
             ("computerUseEnabled", .computerUseEnabled(true)),
             ("threadGroupsEnabled", .threadGroupsEnabled(true)),
-            ("newThreadEngine", .newThreadEngine(.kestrel)),
+            ("harness", .harness(id: "kestrel", on: true)),
+            ("harness.unknown", .harness(id: "osprey", on: true)),
             ("subagentDefaults", .subagentDefaults(.init(concurrency: 8, model: "acme/child", thinking: .high, context: .fork))),
             ("subagentDefaults.aboveRange", .subagentDefaults(.init(concurrency: 99))),
             ("worktreeDeleteAction", .worktreeDeleteAction(.keepWorktree)),

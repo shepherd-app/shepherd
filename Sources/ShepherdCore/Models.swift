@@ -160,8 +160,21 @@ public struct AgentEngine: RawRepresentable, Codable, Hashable, Sendable {
 
     /// The pi engine Shepherd ships.
     public static let pi = AgentEngine(rawValue: "pi")
-    /// Kestrel, linked into Shepherd (Settings ▸ Experiments ▸ Kestrel engine).
+    /// Kestrel, linked into Shepherd (Settings ▸ Harnesses).
     public static let kestrel = AgentEngine(rawValue: "kestrel")
+
+    /// `model` ("provider/id") as a picker lists it for this harness: pi's bare, as ever; another's led by its id
+    /// ("kestrel:anthropic/claude-sonnet"). Picking a model so picks its harness.
+    public func qualified(_ model: String) -> String { self == .pi ? model : rawValue + ":" + model }
+
+    /// The harness a listed model names and the model as that harness knows it. A bare id is pi's. Only a lead before
+    /// the provider counts: a model id keeps its own colons ("openrouter/vendor/model:free").
+    public static func parse(_ listed: String) -> (engine: AgentEngine, model: String) {
+        guard let colon = listed.firstIndex(of: ":"), colon != listed.startIndex,
+              !listed[..<colon].contains("/"),
+              listed[..<colon].allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }) else { return (.pi, listed) }
+        return (AgentEngine(rawValue: String(listed[..<colon])), String(listed[listed.index(after: colon)...]))
+    }
 }
 
 public struct Agent: Codable, Hashable, Sendable, Identifiable {

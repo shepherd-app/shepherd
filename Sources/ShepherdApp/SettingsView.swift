@@ -206,6 +206,7 @@ struct SettingsView: View {
         case .general: GeneralSettings(vm: vm)
         case .appearance: AppearanceSettings(vm: vm)
         case .keyboard: KeyboardSettings(vm: vm)
+        case .harnesses: HarnessSettings(settings: vm.settings)
         case .models: ModelsSettings(pi: vm.pi, yourPi: vm.yourPi, auth: vm.piAuth, settings: vm.settings,
                                      openExtensions: {
                                          vm.settingsSection = .tools
@@ -438,7 +439,7 @@ struct SettingsSearchHit: Identifiable, Hashable {
 enum SettingsSection: String, CaseIterable, Identifiable {
     // The nav's order, then the pages under another.
     case general, appearance, keyboard
-    case models, agents, instructions, skills, tools, hooks
+    case harnesses, models, agents, instructions, skills, tools, hooks
     case projects, worktrees, apps, fleet
     case advanced, experiments
     case subagents, piSlashCommands
@@ -448,7 +449,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// The nav's groups: a label for each run of pages, or none.
     static let groups: [(title: String?, sections: [SettingsSection])] = [
         (nil, [.general, .appearance, .keyboard]),
-        ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
+        ("Agents", [.harnesses, .models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.projects, .worktrees, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
     ]
@@ -470,6 +471,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .appearance: return "Appearance"
         case .keyboard: return "Keyboard"
+        case .harnesses: return "Harnesses"
         case .models: return "Models"
         case .agents: return "Agents"
         case .instructions: return "Instructions"
@@ -493,6 +495,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: ["Keep agents running", "Turn finished", "Open files in", "By file type", "Channel", "Check automatically", "Version"]
         case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads",
                            "Font", "Size", "Shell"]
+        case .harnesses: ["Pi", "Kestrel"]
         case .models: ["Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius",
                        "API keys", "Add an API key", "Add a provider", "Custom providers",
                        "Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for",
@@ -523,6 +526,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// Words people search for that aren't row titles ("dark" → Appearance).
     private var keywords: [String: [String]] {
         switch self {
+        case .harnesses: ["Pi": ["engine", "agent", "harness"], "Kestrel": ["engine", "agent", "harness", "swift", "experimental"]]
         case .general: ["Turn finished": ["banner", "notification", "alert", "notify", "finished"],
                         "Keep agents running": ["quit", "login items", "background"],
                         "Open files in": ["editor", "xcode", "zed", "vs code", "textedit", "links"],

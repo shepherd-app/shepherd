@@ -221,7 +221,7 @@ struct ModelPickerSheet<Settings: View>: View {
                         // While searching, only the models.
                         if query.isEmpty { settings }
                         ForEach(sections) { section in
-                            Section(section.title) {
+                            Section(NativeModelChoices.sectionTitle(section.title, mixed: NativeModelChoices.mixesHarnesses(models ?? []))) {
                                 ForEach(section.models) { model in
                                     Button {
                                         choose(model.id)

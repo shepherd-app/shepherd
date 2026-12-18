@@ -168,10 +168,6 @@ private struct HostExperiments: View {
     var body: some View {
         let post: (HostSettingChange) -> Void = { hostSettings.post($0, on: host) }
         SettingsCard {
-            if host.serves(RemoteProtocol.agentEngineCapability) {
-                ExperimentRow(title: "Kestrel engine", isOn: settings.newThreadEngine == .kestrel, label: "Kestrel engine on \(host.name)",
-                              text: "New threads run on Kestrel, a Swift agent built into Shepherd, instead of Pi. Threads you already have stay on the engine they started on.") { post(.newThreadEngine($0 ? .kestrel : .pi)) }
-            }
             if host.serves(RemoteProtocol.goalExperimentCapability) {
                 ExperimentRow(title: "Goals", isOn: settings.goalsEnabled, label: "Goals on \(host.name)",
                               text: "/goal turns it on for a thread: your next message runs until it's done, needs you, or 24 hours pass, resting while it waits on CI or a review. Turning this off pauses active goals without clearing them.") { post(.goalsEnabled($0)) }
@@ -226,7 +222,7 @@ private struct OrchestratorsExperimentRow: View {
 }
 
 /// An experiment's row: its name over what it does (up to four lines), and its switch beside the top.
-private struct ExperimentRow: View {
+struct ExperimentRow: View {
     let title: String
     let isOn: Bool
     let label: String

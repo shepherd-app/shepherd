@@ -90,9 +90,18 @@ extension SessionServer {
         let id = config.reservedAgentID ?? AgentID()
         creatingAgents.insert(id)
         defer { creatingAgents.remove(id) }
+        // The model picked names its harness (`AgentEngine.qualified`); a bare one, or none, is pi's.
+        var config = config
+        let picked = config.model.map(AgentEngine.parse)
+        config.model = picked?.model
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
-        // The harness new threads start on, where it can run this one; else pi.
-        if let engine = try? await enqueue({ self.newThreadEngine }), harnesses[engine]?.runs(config) == true { agent.engine = engine }
+        if let engine = picked?.engine, engine != .pi {
+            // What only pi can run (a design's agent, an automation's run) says so, rather than starting on the wrong engine.
+            guard harnesses[engine]?.runs(config) != false else {
+                throw AgentStartFailure(message: "\(harnesses[engine]?.name ?? engine.rawValue) can't run this kind of thread yet. Pick a Pi model.")
+            }
+            agent.engine = engine
+        }
         try await addAgent(agent, withTab: tab)
         StartTimeline.mark("thread.added", id.rawValue)
         if let prepare {
