@@ -87,6 +87,45 @@ struct OrchestratorFlowTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func partialMarkdownRendersBeforeSettlementAndBecomesOneNativeReply() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { @MainActor in
+                let host = OrchestratorFixtureHost.atlas()
+                let rig = try await Rig(host: host, selecting: host.leadID)
+                defer { rig.stop() }
+                let store = rig.client.threadStore(for: host.leadID)
+                let partial = OrchestratorEntry(kind: .lead, text: "Checking **delivery IDs**.")
+                host.stream = .init(lead: host.leadID, entry: partial, sequence: 1)
+                await rig.client.refresh()
+                try await eventuallyOnMain("visible Markdown before the host saves a reply") {
+                    rig.shows("delivery IDs") && store.snapshot?.provisional.first?.entryID == partial.id.uuidString
+                }
+                let reply = OrchestratorEntry(id: partial.id, kind: .lead,
+                    text: partial.text + "\n\n```swift\nlet deliveries = 1\n```\n\nOne alert fired.", date: partial.date)
+                host.stream = .init(lead: host.leadID, entry: reply, sequence: 2)
+                await rig.client.refresh()
+                // The Copy button is hover-only. Inspect the actual native field as ThreadCodeBlockTests does.
+                @MainActor func selectableCode(in view: NSView) -> Bool {
+                    if let field = view as? NSTextField, field.isSelectable, !field.isEditable,
+                       field.stringValue.trimmingCharacters(in: .newlines) == "let deliveries = 1" { return true }
+                    return view.subviews.contains { selectableCode(in: $0) }
+                }
+                try await eventuallyOnMain("the new words in the live reply") { rig.shows("One alert fired.") }
+                try await eventuallyOnMain("a live, selectable native code block") {
+                    selectableCode(in: rig.window.host)
+                }
+                host.settle(reply)
+                await rig.client.refresh()
+                try await eventuallyOnMain("the persisted reply and no provisional duplicate") {
+                    store.snapshot?.provisional.isEmpty == true &&
+                    store.snapshot?.messages.filter { $0.entryID == reply.id.uuidString }.count == 1 &&
+                    rig.shows("One alert fired.") && selectableCode(in: rig.window.host)
+                }
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
     /// The Work pane's folds, search, tabs and rows, and a row with nothing recorded says so.
     @Test func workPaneFoldsSearchesAndOpensRows() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
@@ -637,6 +676,13 @@ private final class OrchestratorFixtureHost {
     let leadID: OrchestratorID
     private(set) var leadSummaries: [OrchestratorSummary]
     private var transcripts: [OrchestratorID: [OrchestratorEntry]] = [:]
+    var stream: OrchestratorStream?
+
+    func settle(_ reply: OrchestratorEntry) {
+        transcripts[leadID, default: []].append(reply)
+        stream = nil
+        leadSummaries[0].revision += 1
+    }
     private var records: [AssignmentID: [OrchestratorEntry]] = [:]
     private var accepted: Set<UUID> = []
     private var assignments: [OrchestratorAssignment]
@@ -742,6 +788,7 @@ private final class OrchestratorFixtureHost {
             let ours = id == leadID
             var result = OrchestratorResult(leads: [summary], engineers: ours ? engineers : [], initiatives: ours ? initiatives : [],
                                             assignments: ours ? assignments : [], entries: transcripts[id] ?? [])
+            if ours { result.stream = stream }
             if ours, scheduler {
                 result.schedule = [.init(review, position: 1, blockers: [review.detail])]
             }
