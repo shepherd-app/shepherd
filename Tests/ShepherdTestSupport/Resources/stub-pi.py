@@ -1906,7 +1906,9 @@ for raw in sys.stdin.buffer:
     elif t == "set_model":
         apis = json.loads(os.environ.get("STUB_PI_MODEL_APIS") or "{}")
         key = f"{cmd.get('provider')}/{cmd.get('modelId')}"
-        if cmd.get("provider") != "anthropic" and key not in apis:
+        # The Orchestrator reasserts ScratchServer.standInModels before prompting engineers.
+        stand_in = os.environ.get("SHEPHERD_ORCHESTRATOR_ROLE") == "engineer" and key in ("stub/model-a", "stub/model-b")
+        if cmd.get("provider") != "anthropic" and key not in apis and not stand_in:
             respond(cmd, t, success=False, error=f"Model not found: {key}")
         else:
             STATE["model"] = dict(STATE["model"], id=cmd.get("modelId"), provider=cmd.get("provider"),

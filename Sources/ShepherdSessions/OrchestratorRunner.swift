@@ -119,6 +119,8 @@ final class OrchestratorRunner: @unchecked Sendable {
         let completion: @Sendable (Result<String, Error>) -> Void
         var result: Result<String, Error>?
         var lastAssistant: RPCMessage?
+        var expectedModel: String?
+        var expectedThinking: String?
         var writes: [String: String] = [:]
         var turnEnded = false
         var settled = false
@@ -171,9 +173,9 @@ final class OrchestratorRunner: @unchecked Sendable {
     /// is outside the pi home, the extension is not installed or pi cannot be spawned. Call after
     /// `PiSetup.prepare()` has succeeded. Server queue.
     ///
-    /// `images` go with the prompt. `reassert` (the lead's person-chosen model or level) sends `set_model` and
-    /// `set_thinking_level` before the prompt, so a resumed session follows the choice instead of its saved one; a
-    /// refusal ends the turn rather than letting it run on another model. `serviceTier` applies to a lead only.
+    /// `images` go with the prompt. `reassert` applies the selected model and level over RPC even on a resumed
+    /// session. Verify both before sending: pi can acknowledge a level but silently clamp it to another one.
+    /// `serviceTier` applies to a lead only.
     func start(agent: AgentID, session: String, cwd: String, model: String?, thinking: String? = nil, serviceTier: ServiceTier? = nil,
                reassert: Bool = false, images: [NativeImage] = [], lead: Bool, readOnly: Bool = false, prompt: String,
                processMarker: UUID = UUID(), exitReceipt: URL? = nil, directoryFD: Int32? = nil,
@@ -242,6 +244,9 @@ final class OrchestratorRunner: @unchecked Sendable {
                 return
             }
             if let thinking { settings.append((.setThinkingLevel(level: thinking), "set reasoning to \(thinking)")) }
+            run.expectedModel = model
+            run.expectedThinking = thinking
+            settings.append((.getState, "verify the selected model and reasoning level"))
         }
         send(settings[...], prompt: prompt, images: images, run: run)
     }
@@ -254,6 +259,20 @@ final class OrchestratorRunner: @unchecked Sendable {
                 guard let self, let run else { return }
                 switch result {
                 case .success(let response) where response.success:
+                    if case .getState = command {
+                        let actual = response.data?["model"]
+                        let model = actual?["provider"]?.stringValue.flatMap { provider in
+                            actual?["id"]?.stringValue.map { provider + "/" + $0 }
+                        }
+                        if let expected = run.expectedModel, model != expected {
+                            self.conclude(run, .failure(OrchestratorTurnFailure.rejected("pi did not confirm model \(expected).")), turnMayRun: false)
+                            return
+                        }
+                        if let expected = run.expectedThinking, response.data?["thinkingLevel"]?.stringValue != expected {
+                            self.conclude(run, .failure(OrchestratorTurnFailure.rejected("pi did not confirm reasoning level \(expected).")), turnMayRun: false)
+                            return
+                        }
+                    }
                     self.send(settings.dropFirst(), prompt: prompt, images: images, run: run)
                 case .success(let response):
                     self.conclude(run, .failure(OrchestratorTurnFailure.rejected("pi could not \(what): \(response.error ?? "no reason given")")), turnMayRun: false)

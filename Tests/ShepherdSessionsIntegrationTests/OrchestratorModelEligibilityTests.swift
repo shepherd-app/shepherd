@@ -23,9 +23,9 @@ struct OrchestratorModelEligibilityTests {
     }
 
     @discardableResult
-    private func assign(_ f: Fixture, _ name: String, in space: Space, model: String? = nil) throws -> String {
+    private func assign(_ f: Fixture, _ name: String, in space: Space, model: String? = nil, thinking: String? = nil) throws -> String {
         try f.owner.tool(.assign(operationID: UUID(), engineer: name, expertise: "Scheduling", initiative: nil,
-                                 spaceID: space.id, title: "Work for \(name)", prompt: "Do it", model: model),
+                                 spaceID: space.id, title: "Work for \(name)", prompt: "Do it", model: model, thinking: thinking),
                          agent: f.lead, spaces: [space])
     }
 
@@ -54,6 +54,61 @@ struct OrchestratorModelEligibilityTests {
         #expect(try launches(f, "Astra").map(\.turn.model) == ["openai-codex/gpt-quill"])
         #expect(try launches(f, "Fable").map(\.turn.model) == ["anthropic/claude-sprite"])
         #expect(try launches(f, "Unpinned").map(\.turn.model) == ["anthropic/claude-lumen"], "Unpinned work stays on the default")
+    }
+
+    @Test func reasoningIsValidatedBeforeCommittingAndInheritedUnlessExplicitlyChanged() throws {
+        let f = try Fixture()
+        var catalog = Self.anthropicDefault
+        catalog.withoutThinking = ["anthropic/claude-sprite"]
+        catalog.thinkingLevels = ["openai-codex/gpt-quill": ["low", "xhigh"]]
+        f.owner.setModels(catalog)
+        let guide = try f.owner.tool(.team, agent: f.lead, spaces: [f.space])
+        #expect(guide.contains("thinking (low, xhigh): openai-codex/gpt-quill"))
+        #expect(guide.contains("thinking (off): anthropic/claude-sprite"))
+        for (model, level) in [("anthropic/claude-sprite", "low"), ("openai-codex/gpt-quill", "high"),
+                               ("missing/model", "unknown"), ("quill", "low"), ("/quill", "low"), ("codex/", "low")] {
+            #expect(throws: OrchestrationError.self) { try assign(f, "Rae", in: f.space, model: model, thinking: level) }
+        }
+        #expect(try f.read().assignments.isEmpty && f.workers.isEmpty)
+        try assign(f, "Rae", in: f.space, model: "openai-codex/gpt-quill", thinking: "xhigh")
+        let first = try #require(f.workers.first)
+        #expect(first.reassert && first.turn.thinking == "xhigh")
+        f.owner.finish(first.turn.agent, result: .success("Done"))
+        let done = try job(f, "Rae")
+        func follow(_ model: String?, _ thinking: String?) throws {
+            _ = try f.owner.tool(.followUp(operationID: UUID(), assignmentID: done.id, prompt: "Again", model: model, thinking: thinking),
+                                 agent: f.lead, spaces: [f.space])
+        }
+        #expect(throws: OrchestrationError.self) { try follow(nil, "high") }
+        #expect(throws: OrchestrationError.self) { try follow("anthropic/claude-sprite", nil) }
+        #expect(try job(f, "Rae") == done)
+        try follow(nil, nil)
+        let next = try #require(f.workers.last)
+        #expect(next.reassert && next.turn.thinking == "xhigh" && next.turn.model == first.turn.model)
+        f.owner.finish(next.turn.agent, result: .success("Done"))
+        try follow("anthropic/claude-sprite", "off")
+        let changed = try #require(f.workers.last)
+        #expect(changed.reassert && changed.turn.thinking == "off" && changed.turn.model == "anthropic/claude-sprite")
+        #expect(try job(f, "Rae").thinking == "off")
+        #expect(f.workers.count == 3)
+    }
+
+    @Test func missingLevelOnRefreshDoesNotBlockAnotherWriterAndWakesOnlyWhenExactPairArrives() throws {
+        let f = try Fixture()
+        f.owner.setModels(Self.anthropicOnly)
+        try assign(f, "Rae", in: f.space, model: "openai-codex/gpt-quill", thinking: "xhigh")
+        var catalog = Self.anthropicDefault
+        f.owner.setModels(catalog)
+        #expect(try job(f, "Rae").detail.contains("xhigh"))
+        try assign(f, "Writer", in: f.space, thinking: "high")
+        let writer = try #require(f.workers.first)
+        #expect(writer.turn.model == "anthropic/claude-lumen" && writer.turn.thinking == "high")
+        f.owner.finish(writer.turn.agent, result: .success("Done"))
+        #expect(try job(f, "Rae").phase == .waiting)
+        catalog.thinkingLevels = ["openai-codex/gpt-quill": ["low", "xhigh"]]
+        f.owner.setModels(catalog)
+        f.owner.setModels(catalog)
+        #expect(try launches(f, "Rae").map(\.turn.thinking) == ["xhigh"])
     }
 
     @Test func anAbsentPinWaitsWithFeedbackThenWakesOnceOnRefresh() throws {

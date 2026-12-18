@@ -241,7 +241,8 @@ struct OrchestratorComposerTests {
                                      title: "Fix alerts", prompt: "Check replay", model: nil), agent: lead.turn.agent, spaces: [space])
         let worker = try #require(f.launches.last { $0.space != nil })
         #expect(worker.turn.model == "stub/model-a" && worker.turn.thinking == nil && worker.turn.serviceTier == nil)
-        #expect(worker.images.isEmpty && !worker.reassert)
+        #expect(worker.images.isEmpty && worker.reassert && worker.turn.model != lead.turn.model,
+                "The worker must confirm its own selected model, not inherit the lead's choice")
         f.finish(lead)
         f.owner.finish(worker.turn.agent, result: .success("Reported"))
         let review = try #require(f.launches.last)

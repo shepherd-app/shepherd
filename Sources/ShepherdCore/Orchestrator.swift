@@ -77,15 +77,17 @@ public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable 
     /// every write to the Space (shell included), so the work may run beside the Space's writer. Absent
     /// (older stores, older leads) means a writer.
     public var readOnly: Bool?
+    /// Exact reasoning choice for this assignment, retained for follow-ups. Absent means pi chooses.
+    public var thinking: String?
 
     public var isReadOnly: Bool { readOnly == true }
 
     public init(id: AssignmentID = .init(), engineerID: EngineerID, initiativeID: InitiativeID? = nil,
                 spaceID: SpaceID, title: String, attemptID: AttemptID = .init(), phase: Phase = .queued,
-                detail: String = "", model: String? = nil, updatedAt: Date = Date(), readOnly: Bool? = nil) {
+                detail: String = "", model: String? = nil, updatedAt: Date = Date(), readOnly: Bool? = nil, thinking: String? = nil) {
         self.id = id; self.engineerID = engineerID; self.initiativeID = initiativeID; self.spaceID = spaceID
         self.title = title; self.attemptID = attemptID; self.phase = phase; self.detail = detail
-        self.model = model; self.updatedAt = updatedAt; self.readOnly = readOnly
+        self.model = model; self.updatedAt = updatedAt; self.readOnly = readOnly; self.thinking = thinking
     }
 }
 

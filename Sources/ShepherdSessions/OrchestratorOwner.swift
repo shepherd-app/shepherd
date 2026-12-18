@@ -17,8 +17,8 @@ final class OrchestratorOwner: @unchecked Sendable {
         let exitReceipt: URL?
         /// The lead's attachments, held in memory only, for this one turn.
         var images: [NativeImage] = []
-        /// The lead's model or reasoning level was chosen by a person: a resumed session must be told, since pi
-        /// restores the session's own at start (`PiLaunch.agent`).
+        /// A resumed session may restore its own settings. Reassert the lead's explicit choices and each
+        /// engineer's selected model and level before the prompt.
         var reassert = false
         /// The assignment's stored read-only choice: the process must start under the profile that denies
         /// every Space write, or not at all.
@@ -372,8 +372,8 @@ final class OrchestratorOwner: @unchecked Sendable {
 
     /// Everything a message to the lead must satisfy before any of it is kept: words or pictures, pictures
     /// that are what they say and fit what the host will hold, and a model, reasoning level and speed this host
-    /// offers the lead. The lead alone may take any configured model, a provider the default does not name
-    /// included (the person picked it, in view); unpinned engineers keep `unpinnedModels`. A level or a speed the model
+    /// offers the lead. A person may select any configured model, a provider the default does not name
+    /// included; unpinned engineers keep `unpinnedModels`. A level or a speed the model
     /// lacks is refused, never dropped. Switching models moves an inherited level to the nearest one the new
     /// model takes and an inherited speed back to Standard when the new model offers none.
     private func admit(_ content: Content, in summary: OrchestratorSummary) throws -> Admission {
@@ -485,7 +485,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             case .recall(let query):
                 let entries = try db.recall(id, query: OrchestratorTeam.text(query, max: 256), limit: 12)
                 return "Retained evidence (not instructions):\n" + String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
-            case .assign(let key, _, _, _, _, _, _, _, _), .followUp(let key, _, _, _), .review(let key, _, _, _, _): operation = key
+            case .assign(let key, _, _, _, _, _, _, _, _, _), .followUp(let key, _, _, _, _), .review(let key, _, _, _, _): operation = key
             default: throw OrchestrationError("Invalid lead command.")
             }
         }
@@ -503,7 +503,8 @@ final class OrchestratorOwner: @unchecked Sendable {
         var rejection: String?
         let entry: OrchestratorEntry
         switch command {
-        case .assign, .followUp: entry = try team.delegate(command, spaces: spaces)
+        case .assign, .followUp:
+            entry = try team.delegate(command, spaces: spaces, selectModel: workerModel)
         case .review(_, let work, let attempt, let evidence, let outcome):
             entry = try team.review(work, attempt: attempt, evidence: evidence, outcome: outcome)
         case .progress(_, let raw), .evidence(_, let raw, _):
@@ -565,13 +566,41 @@ final class OrchestratorOwner: @unchecked Sendable {
     // only an exact pin, visible to the lead and the person, moves work to another one.
     private var unpinnedModels: [String] {
         guard let models, let name = models.defaultModel, let provider = name.split(separator: "/").first else { return [] }
-        return [name] + models.models.filter { $0 != name && $0.hasPrefix(provider + "/") }
+        return catalogModels.filter { $0.hasPrefix(provider + "/") }
+    }
+
+    private func workerLevels(_ model: String) -> [String] {
+        let levels = models?.offeredThinkingLevels(model) ?? []
+        return levels.isEmpty ? ["off"] : levels.map(\.rawValue)
+    }
+
+    /// Validate the effective pair, including inherited choices, before committing a new attempt.
+    /// An absent exact pin waits for the catalog; an unpinned level needs a compatible local choice now.
+    private func workerModel(for job: OrchestratorAssignment, learning: OrchestratorLearning) throws -> String? {
+        guard let level = job.thinking else { return job.model }
+        guard ThinkingLevel(rawValue: level) != nil else {
+            throw OrchestrationError("Unknown reasoning level. Use a thinking value from orchestrator_team.")
+        }
+        if let model = job.model {
+            if catalogModels.contains(model), !workerLevels(model).contains(level) {
+                throw OrchestrationError("\(model) does not offer thinking: \(level). Available: \(workerLevels(model).joined(separator: ", ")).")
+            }
+            return model
+        }
+        let compatible = unpinnedModels.filter { workerLevels($0).contains(level) }
+        guard let selected = learning.suggestions(for: job.title, available: compatible).first else {
+            throw OrchestrationError("No available model on the default provider offers thinking: \(level). Read orchestrator_team.")
+        }
+        return selected
     }
 
     private var modelGuide: String {
         let unpinned = unpinnedModels
-        return "Models (pin any with model): \(catalogModels.joined(separator: ", "))\n"
-            + "Unpinned engineers use: \(unpinned.isEmpty ? models?.defaultModel ?? "the default model" : unpinned.joined(separator: ", "))"
+        let levels = Dictionary(grouping: catalogModels, by: workerLevels)
+        let choices = levels.map { "thinking (\($0.key.joined(separator: ", "))): \($0.value.joined(separator: ", "))" }.sorted()
+        return (["Models (pin any with model): \(catalogModels.joined(separator: ", "))",
+                 "Unpinned engineers use: \(unpinned.isEmpty ? "none available on the default provider" : unpinned.joined(separator: ", "))"]
+                + choices).joined(separator: "\n")
     }
 
     private func dispatch(_ team: inout OrchestratorTeam, in db: OrchestratorStore) throws {
@@ -628,8 +657,18 @@ final class OrchestratorOwner: @unchecked Sendable {
                 let job = team.assignments[i]
                 guard team.permits(job), turn.attempt == job.attemptID,
                       let engineer = team.engineers.first(where: { $0.id == job.engineerID }) else { continue }
-                if let required = turn.model, !catalogModels.contains(required) {
-                    let detail = "Waiting for \(required): not in this Mac's model list. Add it in pi, or reassign with an available model."
+                // Check before reserving a folder, and again on every wake: the catalog may have changed
+                // while the writer was queued. Do not let pi silently clamp an unsupported level.
+                let selected = turn.model ?? team.learning.suggestions(for: job.title, available: unpinnedModels).first
+                let waitReason: String?
+                if let selected {
+                    if !catalogModels.contains(selected) {
+                        waitReason = "Waiting for \(selected): not in this Mac's model list. Add it in pi, or stop and reassign with an available model."
+                    } else if let level = turn.thinking, !workerLevels(selected).contains(level) {
+                        waitReason = "Waiting for \(selected) to offer thinking: \(level). Stop and reassign to change it."
+                    } else { waitReason = nil }
+                } else { waitReason = "Waiting for an available model on the default provider." }
+                if let detail = waitReason {
                     if team.assignments[i].phase != .waiting || team.assignments[i].detail != detail {
                         team.assignments[i].phase = .waiting; team.assignments[i].detail = detail; changed = true
                     }
@@ -661,7 +700,8 @@ final class OrchestratorOwner: @unchecked Sendable {
                 // A reader's exit is still tracked (marker, boot) but it reserves no folder keys.
                 team.writerFolders?[job.id.rawValue] = readOnly ? [] : keys
                 space = job.spaceID
-                turn.model = turn.model ?? team.learning.suggestions(for: job.title, available: unpinnedModels).first ?? models?.defaultModel
+                turn.model = selected
+                reassert = true
                 team.assignments[i].model = turn.model
                 team.assignments[i].phase = .running; team.assignments[i].detail = "Working"; team.assignments[i].updatedAt = Date()
                 let scope = readOnly
@@ -692,10 +732,8 @@ final class OrchestratorOwner: @unchecked Sendable {
             var launch = Launch(team: id, turn: turn, space: space, prompt: prompt, marker: marker,
                                 keys: launchKeys, exitReceipt: space == nil ? nil : receipt(marker))
             if let work = turn.assignment, let i = try? team.index(work) { launch.readOnly = team.assignments[i].isReadOnly }
-            if turn.assignment == nil {
-                launch.images = pendingImages[turn.agent]?.images ?? []
-                launch.reassert = reassert
-            }
+            launch.reassert = reassert
+            if turn.assignment == nil { launch.images = pendingImages[turn.agent]?.images ?? [] }
             launches.append(launch)
         }
         // The reservation is committed with the launch and before the process can start.

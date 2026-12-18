@@ -82,6 +82,23 @@ test('a lead has exactly its six tools, sends the typed requests, and is limited
   assert.equal(new Set(operations).size, 4);
 });
 
+test('an exact worker model and optional thinking reach both lead commands', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  const args = { model: 'pine/team/quill', thinking: 'xhigh', prompt: 'Check it' };
+  for (const [tool, key, fields] of [
+    ['orchestrator_assign', 'assign', { engineer: 'Rae', expertise: 'Review', spaceID: 's', title: 'Review', readOnly: true }],
+    ['orchestrator_follow_up', 'followUp', { assignmentID: 'a' }],
+  ]) {
+    const { parameters } = tools.get(tool);
+    assert.ok(!parameters.required.includes('thinking'));
+    assert.deepEqual(parameters.properties.thinking.anyOf.map(level => level.const), ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    await tools.get(tool).execute(tool, { ...fields, ...args });
+    const { operationID, ...sent } = calls.at(-1).request[key];
+    assert.match(operationID, UUID);
+    assert.deepEqual(sent, { ...fields, ...args });
+  }
+});
+
 test('readOnly reaches the host only as an explicit true', async t => {
   const { calls, tools } = await launch(t, 'lead');
   const assign = tools.get('orchestrator_assign');
