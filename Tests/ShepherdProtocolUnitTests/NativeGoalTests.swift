@@ -44,6 +44,11 @@ struct NativeGoalTests {
         #expect(resting.panelNote == "Waiting for CI on #482")
         #expect(resting.metaLabel == "waiting for CI on #482")
         #expect(resting.detailLabel(at: now) == "1h 6m worked · 412k tokens · 22h 31m left")
+        // A restart pauses unattended work without blaming the user.
+        var restarted = resting; restarted.state = .paused; restarted.reason = "paused when shepherd restarted · the clock stops"
+        #expect(restarted.panelNote == "Paused when Shepherd restarted. Resume, or send a message, to carry on.")
+        restarted.reason = "paused by you · the clock stops"
+        #expect(restarted.panelNote == "Paused by you. Resume, or send a message, to carry on.")
         #expect(try Wire.roundTrip(resting) == resting)
         // A goal from a host before the fields decodes without them.
         let json = #"{"id":"00000000-0000-0000-0000-000000000001","revision":1,"text":"Tests pass","state":"working","elapsedSeconds":0,"tokensUsed":0}"#

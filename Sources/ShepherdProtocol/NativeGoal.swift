@@ -101,7 +101,8 @@ public struct NativeGoal: Codable, Hashable, Sendable, Identifiable {
         case .working: Self.noteLabel(waitingFor).map { "Waiting for " + $0 } ?? ""
         case .needsYou: metaLabel.prefix(1).uppercased() + metaLabel.dropFirst()
         case .met: shortLabel(summary) ?? ""
-        case .paused: "Paused by you. Resume, or send a message, to carry on."
+        case .paused: (reason?.hasPrefix("paused when") == true ? "Paused when Shepherd restarted." : "Paused by you.")
+            + " Resume, or send a message, to carry on."
         case .ready, .checking: ""
         }
     }

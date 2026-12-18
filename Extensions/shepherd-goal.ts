@@ -25,6 +25,8 @@ const REST_TOOL = "goal_rest";
 const LIMIT_MS = 24 * 3600 * 1000;
 const LIMIT_REASON = "24h limit reached";
 const PAUSED_REASON = "paused by you · the clock stops";
+// A restart pauses unattended work; the panel says so rather than blaming the user.
+const RESTART_REASON = "paused when shepherd restarted · the clock stops";
 const SHORT_LENGTH = 40;
 // Turns that end without a tool call or goal_finish. A model that only talks is stuck, not working.
 const MAX_IDLE_RUNS = 3;
@@ -153,7 +155,8 @@ export default function shepherdGoal(pi: ExtensionAPI) {
     const deadline = state === "working" && goal.state !== "working" ? Date.now() + LIMIT_MS : goal.deadline;
     goal = { id: goal.id, revision: goal.revision + 1, text: goal.text, state, elapsedSeconds: goal.elapsedSeconds, tokensUsed: goal.tokensUsed,
       ...(goal.runningSince ? { runningSince: goal.runningSince } : {}), ...(deadline !== undefined ? { deadline } : {}),
-      reason: state === "paused" ? PAUSED_REASON : shortText(reason?.toLowerCase()), summary: shortText(summary) };
+      reason: state === "paused" ? (reason === RESTART_REASON ? RESTART_REASON : PAUSED_REASON) : shortText(reason?.toLowerCase()),
+      summary: shortText(summary) };
     save(ctx);
   }
   /** A new goal, Working from now with its own 24 hours. */
@@ -328,11 +331,12 @@ export default function shepherdGoal(pi: ExtensionAPI) {
         // Keep only current fields: legacy caps and checker metadata are never revived.
         const g = data.goal;
         goal = { id: g.id, revision: g.revision, text, state: g.state, elapsedSeconds: g.elapsedSeconds, tokensUsed: g.tokensUsed,
-          reason: g.state === "paused" ? PAUSED_REASON : shortText(g.reason?.toLowerCase()), summary: shortText(g.summary) };
+          reason: g.state === "paused" ? (g.reason === RESTART_REASON ? RESTART_REASON : PAUSED_REASON) : shortText(g.reason?.toLowerCase()),
+          summary: shortText(g.summary) };
       } else goal = null; // Cleared, or a malformed latest record that must never resurrect older work.
     }
     // A restart never resumes unattended work.
-    if (goal?.state === "working" || goal?.state === "checking") transition("paused", ctx);
+    if (goal?.state === "working" || goal?.state === "checking") transition("paused", ctx, RESTART_REASON);
     else publish(ctx); // Also the capability handshake when the session holds no goal.
   }
   pi.on("session_start", restore);

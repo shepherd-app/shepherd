@@ -10,6 +10,8 @@ struct ThreadGoalChip: View {
     let active: Bool
     var size: SHGoalSize = .touch
     @State private var open = false
+    /// The panel's measured height: the iPhone sheet fits it, as the context sheet does.
+    @State private var panelHeight: CGFloat = 0
     /// A thread iPad keeps mounted behind the selected one presents nothing (`threadDetailActive`).
     @Environment(\.threadDetailActive) private var detailActive
 
@@ -29,7 +31,9 @@ struct ThreadGoalChip: View {
                                     pause: { act(.pause, goal: goal) },
                                     resume: { act(.resume, goal: goal) },
                                     turnOff: { act(.clear, goal: goal); open = false })
-                            .presentationDetents([.medium, .large])
+                            .onGeometryChange(for: CGFloat.self) { $0.size.height.rounded(.up) } action: { panelHeight = $0 }
+                            .presentationDetents(panelHeight > 0 ? [.height(panelHeight)] : [.medium])
+                            .presentationDragIndicator(.visible)
                     }
                 }
                 .onChange(of: store.goalID) { _, id in if id == nil { open = false } }

@@ -45,6 +45,7 @@ test("restore pauses legacy Working/Checking goals and strips checker fields; Re
   for (const state of ["working", "checking"]) {
     const f = fixture({ entries: legacy({ state, checkCount: 4, checkedBy: "x/y", tokenLimit: 1 }) });
     assert.equal(f.goal.state, "paused"); assert.equal(f.prompts.length, 0);
+    assert.equal(f.goal.reason, "paused when shepherd restarted · the clock stops");
     for (const key of ["checkCount", "checkedBy", "tokenLimit", "confirmationRequired"]) assert(!Object.hasOwn(f.goal, key));
     assert(!f.active.includes("goal_finish"));
   }
