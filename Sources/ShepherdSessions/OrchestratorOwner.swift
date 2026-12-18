@@ -384,9 +384,11 @@ final class OrchestratorOwner: @unchecked Sendable {
             team.receipts[operation] = .init(digest: digest, reply: "Accepted")
             // A rejected first message must leave the same ID available for a corrected draft.
             // Never adopt or recursively remove an existing directory, even without a DB row.
-            if creating {
-                try FileManager.default.createDirectory(at: folder(id), withIntermediateDirectories: false,
-                                                       attributes: [.posixPermissions: 0o700])
+            if creating, mkdir(folder(id).path, 0o700) != 0 {
+                if errno == EEXIST {
+                    throw OrchestrationError("This lead's folder already exists. Start a new lead. Existing files were left alone.")
+                }
+                throw OrchestrationError("Could not create the lead on this Mac. Check storage and permissions, then retry.")
             }
             do {
                 try persist(&team, entries: entries, in: db)

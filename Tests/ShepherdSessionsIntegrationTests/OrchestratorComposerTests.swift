@@ -196,7 +196,13 @@ struct OrchestratorComposerTests {
         let sentinel = folder.appendingPathComponent("keep.txt")
         let data = Data("keep this".utf8)
         try data.write(to: sentinel)
-        #expect(throws: (any Error).self) { try f.message("Start") }
+        do {
+            try f.message("Start")
+            Issue.record("Accepted an existing lead folder.")
+        } catch let error as OrchestrationError {
+            #expect(error.description.contains("Start a new lead"))
+            #expect(!error.description.contains(folder.path))
+        }
         #expect(try Data(contentsOf: sentinel) == data)
         #expect(try f.owner.request(.list).leads.isEmpty)
         #expect(f.launches.isEmpty)
