@@ -45,6 +45,7 @@ test("restore pauses legacy Working/Checking goals and strips checker fields; Re
   for (const state of ["working", "checking"]) {
     const f = fixture({ entries: legacy({ state, checkCount: 4, checkedBy: "x/y", tokenLimit: 1 }) });
     assert.equal(f.goal.state, "paused"); assert.equal(f.prompts.length, 0);
+    assert.equal(f.goal.reason, "paused when shepherd restarted · the clock stops");
     for (const key of ["checkCount", "checkedBy", "tokenLimit", "confirmationRequired"]) assert(!Object.hasOwn(f.goal, key));
     assert(!f.active.includes("goal_finish"));
   }
@@ -140,4 +141,123 @@ test("restore survives a cleared goal and resumes the goal saved after it with i
   assert.equal(f.goal.state, "working"); assert.equal(f.goal.text, "Second goal"); assert.equal(f.prompts.length, 1);
   // A clear that is the latest record still leaves no goal.
   assert.equal(fixture({ entries: entries.slice(0, 3) }).goal, null);
+});
+
+test("/goal turns Goal on: the next message is the goal, and after Met the next message starts another", async () => {
+  const f = fixture();
+  await f.action({ action: "ready" });
+  assert.equal(f.goal.state, "ready"); assert.equal(f.goal.text, ""); assert(!f.active.includes("goal_finish"));
+  assert.equal(f.emit("context", { messages: [] }).messages.length, 0, "Ready adds no goal to the request");
+  await assert.rejects(f.action({ action: "pause" }), /Send a message/);
+  await f.emit("before_agent_start", { messageType: "custom" });
+  assert.equal(f.goal.state, "ready", "a hidden start is not the user's message");
+  const before = Date.now();
+  await f.emit("before_agent_start", { messageType: "user", prompt: "  Port the ledger to gRPC  " });
+  assert.equal(f.goal.state, "working"); assert.equal(f.goal.text, "Port the ledger to gRPC");
+  assert(f.goal.deadline >= before + 24 * 3600 * 1000 && f.goal.deadline <= Date.now() + 24 * 3600 * 1000);
+  assert(f.active.includes("goal_finish") && f.active.includes("goal_rest"));
+  const first = f.goal.id;
+  await f.finish("met", "PR opened");
+  await f.emit("before_agent_start", { messageType: "user", prompt: "Now add metrics" });
+  assert.equal(f.goal.state, "working"); assert.equal(f.goal.text, "Now add metrics"); assert.notEqual(f.goal.id, first);
+  // Turning it on again keeps the open goal; off clears it.
+  await f.action({ action: "ready" });
+  assert.equal(f.goal.text, "Now add metrics");
+  await f.action({ action: "clear" });
+  assert.equal(f.goal, null);
+});
+
+test("a message carries a paused or stopped goal on with a fresh 24 hours", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const f = fixture();
+  await f.action({ action: "set", text: "Acceptance passes" });
+  await f.action({ action: "pause" });
+  t.mock.timers.tick(3600 * 1000);
+  await f.emit("before_agent_start", { messageType: "user", prompt: "Also lint" });
+  assert.equal(f.goal.state, "working"); assert.equal(f.goal.text, "Acceptance passes");
+  assert.equal(f.goal.deadline, 1_000_000 + 3600 * 1000 + 24 * 3600 * 1000);
+});
+
+test("the run ends on the user at 24 hours, and the continuation tells the model the time left", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const f = fixture();
+  await f.action({ action: "set", text: "Acceptance passes" });
+  await f.emit("before_agent_start");
+  await f.emit("tool_execution_start", { toolName: "read", toolCallId: "1" });
+  const result = await f.emit("agent_before_settle", { entries: [], outcome: "completed" });
+  assert.match(result.entries[0].content, /Time left before the 24h limit: 24h 0m/);
+  t.mock.timers.tick(24 * 3600 * 1000);
+  await f.emit("before_agent_start");
+  await f.emit("tool_execution_start", { toolName: "read", toolCallId: "2" });
+  assert.equal(await f.emit("agent_before_settle", { entries: [], outcome: "completed" }), undefined);
+  assert.equal(f.goal.state, "needsYou"); assert.equal(f.goal.reason, "24h limit reached");
+  await f.action({ action: "resume" });
+  assert.equal(f.goal.state, "working"); assert(f.goal.deadline > Date.now());
+});
+
+test("goal_rest ends the run without continuing, then wakes itself; Wake now and a message wake it early", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const f = fixture();
+  await f.action({ action: "set", text: "CI is green on #482" });
+  const kicks = f.prompts.length;
+  await f.emit("before_agent_start");
+  const rest = (minutes) => f.tools.get("goal_rest").execute("r", { minutes, waitingFor: "CI on #482" }, undefined, undefined, f.ctx);
+  await f.emit("tool_execution_start", { toolName: "goal_rest", toolCallId: "r" });
+  await rest(10);
+  assert.equal(f.goal.state, "working"); assert.equal(f.goal.restingUntil, 1_000_000 + 600_000); assert.equal(f.goal.waitingFor, "CI on #482");
+  assert.equal(await f.emit("agent_before_settle", { entries: [], outcome: "completed" }), undefined, "resting never continues");
+  await f.emit("agent_settled");
+  assert.equal(f.goal.runningSince, undefined, "the clock stops while resting");
+  t.mock.timers.tick(599_000);
+  assert.equal(f.prompts.length, kicks);
+  t.mock.timers.tick(1_000);
+  assert.equal(f.prompts.length, kicks + 1); assert.match(f.prompts.at(-1).content, /waiting for: CI on #482/);
+  assert.equal(f.goal.restingUntil, undefined);
+
+  // Wake now: resume on a resting goal starts it at once and cancels the timer.
+  await f.emit("before_agent_start");
+  await rest(30); await f.emit("agent_before_settle", { entries: [], outcome: "completed" }); await f.emit("agent_settled");
+  await f.action({ action: "resume", expectedGoalState: "working" });
+  assert.equal(f.goal.restingUntil, undefined); assert.equal(f.prompts.length, kicks + 2);
+  t.mock.timers.tick(30 * 60_000);
+  assert.equal(f.prompts.length, kicks + 2, "the cancelled timer never fires");
+
+  // A message wakes it too, and pause drops the rest.
+  await f.emit("before_agent_start");
+  await rest(30); await f.emit("agent_before_settle", { entries: [], outcome: "completed" }); await f.emit("agent_settled");
+  await f.emit("before_agent_start", { messageType: "user", prompt: "How is it going?" });
+  assert.equal(f.goal.restingUntil, undefined); assert.equal(f.goal.text, "CI is green on #482");
+  await rest(30); await f.action({ action: "pause" });
+  assert.equal(f.goal.restingUntil, undefined);
+  t.mock.timers.tick(30 * 60_000);
+  assert.equal(f.prompts.length, kicks + 2);
+});
+
+test("a rest never runs past the 24h limit", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1_000_000 });
+  const f = fixture();
+  await f.action({ action: "set", text: "Acceptance passes" });
+  t.mock.timers.tick(24 * 3600 * 1000 - 5 * 60_000);
+  await f.emit("before_agent_start");
+  await f.tools.get("goal_rest").execute("r", { minutes: 60, waitingFor: "deploy" }, undefined, undefined, f.ctx);
+  assert.equal(f.goal.restingUntil, f.goal.deadline);
+  await f.emit("agent_before_settle", { entries: [], outcome: "completed" }); await f.emit("agent_settled");
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(f.goal.state, "needsYou"); assert.equal(f.goal.reason, "24h limit reached");
+});
+
+test("a message forwarded from another agent neither starts a goal nor carries a stopped one on", async () => {
+  const peer = "[from: Release notes on Build Mac, an agent, not the user. Reply with agent_send only if this asks for a reply.] Result from Release notes on Build Mac:\nDone.";
+  const f = fixture();
+  await f.action({ action: "ready" });
+  await f.emit("before_agent_start", { messageType: "user", prompt: peer });
+  assert.equal(f.goal.state, "ready", "Ready waits for the user's own message");
+  await f.emit("before_agent_start", { messageType: "user", prompt: "Port the ledger to gRPC" });
+  await f.action({ action: "pause" });
+  await f.emit("before_agent_start", { messageType: "user", prompt: peer });
+  assert.equal(f.goal.state, "paused", "only the user carries a paused goal on");
+  await f.action({ action: "resume" });
+  await f.finish("met", "done");
+  await f.emit("before_agent_start", { messageType: "user", prompt: peer });
+  assert.equal(f.goal.state, "met"); assert.equal(f.goal.text, "Port the ledger to gRPC");
 });

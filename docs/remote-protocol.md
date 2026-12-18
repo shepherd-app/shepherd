@@ -161,10 +161,14 @@
     session generation. Controller transitions increment that revision; accounting updates do
     not. Optional `checkedBy`, `confirmationRequired`, `confirmedByUser`, `checkCount` and
     `runningSince` decode absent on older hosts. The interval start is epoch milliseconds;
-    clients update only the pill clock locally. Set/Edit carry only condition text; goals have no
-    time/token caps and legacy budget fields are ignored. Confirm is user attestation, not independent verification. A host without
-    the capability hides these controls but keeps ordinary chat. Stop and Steer now pause the
-    goal before aborting pi, never resuming the goal for the replacement turn
+    clients update only the pill clock locally. Set/Edit carry only condition text; a run has a 24-hour
+    `deadline` (epoch milliseconds) and legacy budget fields are ignored. A resting goal is `working` with
+    `restingUntil` (epoch milliseconds) and `waitingFor`, so an older client reads it as Working; Resume on it
+    is Wake now. `ready` (Goal on, no task yet: the next user message becomes the goal) goes only to clients
+    listing `native.goal.ready.v1` in `clientCapabilities`; others get no goal while it is Ready. Confirm is
+    user attestation, not independent verification. A host without the capability hides these controls but
+    keeps ordinary chat. Stop and Steer now pause the goal before aborting pi; the steered message, like any
+    user message to a paused goal, then carries it on with a fresh 24 hours
   - `experiments.goals.v1` supports `HostSettings.goalsEnabled` and its change, default false.
     Settings > Experiments switches each host live; off pauses/cancels goal work and hides its
     controls without restarting agents, clearing saved goals or aborting in-flight tools.

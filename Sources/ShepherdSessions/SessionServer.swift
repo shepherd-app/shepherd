@@ -3164,9 +3164,16 @@ public final class SessionServer: @unchecked Sendable {
         startupDialogs: Bool = true,
         previews: Bool = false,
         stalls: Bool = false,
+        readsGoalReady: Bool = true,
         transportAuthorization: @escaping () -> Bool = { true },
-        completion answer: @escaping (NativeOutcome) -> Void
+        completion reply: @escaping (NativeOutcome) -> Void
     ) {
+        // A client that can't decode a Ready goal gets none in its snapshots.
+        let answer: (NativeOutcome) -> Void = readsGoalReady ? reply : { outcome in
+            guard case .result(.snapshot(var snapshot)) = outcome, snapshot.goal?.state == .ready else { return reply(outcome) }
+            snapshot.goal = nil
+            reply(.result(.snapshot(value: snapshot)))
+        }
         // A client that reads `native_stalled` hears it in place of `native_starting` for a pi that is stuck.
         let completion: (NativeOutcome) -> Void = stalls ? { [weak self] outcome in
             answer(self?.stallMarked(outcome, agentID: agentID) ?? outcome)
@@ -4138,6 +4145,7 @@ public final class SessionServer: @unchecked Sendable {
                                  startupDialogs: client.clientCapabilities.contains(RemoteProtocol.nativeStartupDialogsCapability),
                                  previews: client.clientCapabilities.contains(RemoteProtocol.nativeThreadPreviewCapability),
                                  stalls: client.clientCapabilities.contains(RemoteProtocol.nativeThreadStalledCapability),
+                                 readsGoalReady: client.clientCapabilities.contains(RemoteProtocol.nativeGoalReadyCapability),
                                  transportAuthorization: { [weak self, weak client] in
                                      guard let self, let client else { return false }
                                      guard client.authenticated && self.clients[client.fd] === client else { return false }

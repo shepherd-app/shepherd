@@ -35,11 +35,13 @@ test("the worker finishes the goal itself; goal_finish is offered only while the
     assert.equal(pi.goal().summary, "12 acceptance tests passed");
     assert(seen.slice(0, 2).every((tools) => tools.includes("goal_finish")));
     assert(!seen[2].includes("goal_finish"), "the closing reply after Met no longer sees the tool");
-    // After Met, an ordinary turn no longer sees the tool and the goal does not continue it.
+    // With Goal turned off, an ordinary turn no longer sees the tool and nothing continues it.
+    await pi.request({ type: "prompt", message: "/goal off" });
+    await until("off", () => pi.goal() === null);
     await pi.request({ type: "prompt", message: "Say hi" });
     await until("ordinary turn", () => pi.settled() === 2);
     assert(!seen.at(-1).includes("goal_finish"));
-    assert.equal(pi.goal().state, "met");
+    assert.equal(pi.goal(), null);
     assert(!widgetGoals(pi).some((g) => g.state === "checking"));
   });
 });
@@ -75,8 +77,9 @@ test("a worker that only talks stops after three turns instead of looping", { ti
   });
 });
 
-test("pause during work stops continuation and a later ordinary turn never resumes the goal", { timeout: 60000 }, async () => {
-  const script = (_body, { workerNumber }) => workerNumber === 1 ? read : workerNumber === 2 ? { gate: "turn", text: "Read it." } : { text: "Hi." };
+test("pause during work stops continuation, and a later message carries the goal on", { timeout: 60000 }, async () => {
+  const script = (_body, { workerNumber }) => workerNumber === 1 ? read : workerNumber === 2 ? { gate: "turn", text: "Read it." }
+    : workerNumber === 3 ? { call: finish() } : { text: "Done." };
   await withPi({ script }, async (pi) => {
     await pi.action({ action: "set", text: "Verify acceptance result" });
     await until("second request in flight", () => pi.requests.length === 2);
@@ -84,10 +87,38 @@ test("pause during work stops continuation and a later ordinary turn never resum
     pi.release("turn");
     await until("settled", () => pi.settled() === 1);
     assert.equal(pi.goal().state, "paused"); assert.equal(pi.goal().runningSince, undefined);
-    await pi.request({ type: "prompt", message: "Say hi" });
-    await until("ordinary turn", () => pi.settled() === 2);
-    assert.equal(pi.goal().state, "paused"); assert.equal(pi.requests.length, 3);
-    assert(!pi.requests[2].tools.some((t) => t.function?.name === "goal_finish"));
+    await pi.request({ type: "prompt", message: "Also check the lint output" });
+    await until("met", () => pi.goal()?.state === "met" && pi.settled() === 2);
+    assert.equal(pi.goal().text, "Verify acceptance result");
+    assert(pi.requests[2].tools.some((t) => t.function?.name === "goal_finish"));
+  });
+});
+
+test("with Goal on, the user's next message becomes the goal and runs until finished", { timeout: 60000 }, async () => {
+  const script = (_body, { workerNumber }) => [read, { text: "Read it." }, { call: finish() }][workerNumber - 1] ?? { text: "Done." };
+  await withPi({ script }, async (pi) => {
+    await pi.request({ type: "prompt", message: "/goal" });
+    await until("ready", () => pi.goal()?.state === "ready");
+    assert.equal(pi.requests.length, 0);
+    await pi.request({ type: "prompt", message: "Verify acceptance result" });
+    await until("met", () => pi.goal()?.state === "met" && pi.settled() === 1);
+    assert.equal(pi.goal().text, "Verify acceptance result");
+    assert.equal(pi.requests.length, 4, "it continued past the reply without tools");
+  });
+});
+
+test("a goal that rests stops spending requests until Wake now", { timeout: 60000 }, async () => {
+  const rest = { call: { name: "goal_rest", arguments: { minutes: 30, waitingFor: "CI on #482" } } };
+  const script = (_body, { workerNumber }) => [rest, { text: "Waiting for CI." }, { call: finish() }][workerNumber - 1] ?? { text: "Done." };
+  await withPi({ script }, async (pi) => {
+    await pi.action({ action: "set", text: "CI is green" });
+    await until("resting", () => pi.goal()?.restingUntil && pi.settled() === 1);
+    assert.equal(pi.goal().state, "working"); assert.equal(pi.goal().waitingFor, "CI on #482");
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(pi.requests.length, 2, "no requests while resting");
+    await pi.action({ action: "resume" });
+    await until("met", () => pi.goal()?.state === "met" && pi.settled() === 2);
+    assert.equal(pi.goal().restingUntil, undefined);
   });
 });
 

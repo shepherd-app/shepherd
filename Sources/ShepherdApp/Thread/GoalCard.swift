@@ -3,15 +3,30 @@ import ShepherdUI
 import ShepherdProtocol
 import ShepherdRemote
 
-/// The goal remains above the composer, including while a question takes the field's place.
-struct ThreadGoalCard: View {
+/// The goal's chip, centered above the composer (GoalChip board). It opens a popover with the goal and
+/// its controls, and stays while a question takes the field's place.
+struct ThreadGoalChip: View {
     let store: NativeThreadStore
     let active: Bool
-    var framed = true
-    @State private var editing = false
-    @State private var text = ""
-    @State private var editedGoal: NativeGoal?
-    @FocusState private var focused: Bool
+    @State private var open = false
+
+    var body: some View {
+        if let goal = store.goal {
+            SHGoalChip(state: goal.cardState, time: goal.timeLabel, note: goal.chipNote,
+                       clockStart: goal.clockStart, wakesAt: goal.restingUntilDate) { open = true }
+                .popover(isPresented: $open, arrowEdge: .top) {
+                    ThreadGoalPanel(store: store, active: active) { open = false }
+                }
+                .onChange(of: store.goalID) { _, id in if id == nil { open = false } }
+        }
+    }
+}
+
+/// What the chip opens: the store's goal, read again so the panel follows it while it is open.
+struct ThreadGoalPanel: View {
+    let store: NativeThreadStore
+    let active: Bool
+    var close: () -> Void = {}
 
     private var enabled: Bool {
         active && store.ready && store.supportedActions.contains("goal") && !store.busy && store.loadError == nil
@@ -19,57 +34,13 @@ struct ThreadGoalCard: View {
 
     var body: some View {
         if let goal = store.goal {
-            VStack(spacing: 0) {
-                SHGoalCard(state: goal.cardState, time: goal.timeLabel, meta: goal.metaLabel, text: goal.text, framed: framed,
-                           resumeEnabled: store.dialogs.isEmpty,
-                           confirmationRequired: goal.confirmationRequired == true, checkedBy: goal.checkedBy,
-                           confirmedByUser: goal.confirmedByUser == true, clockStart: goal.clockStart,
-                           pause: { act(.pause, goal: goal) }, resume: {
-                               act(goal.state == .needsYou && goal.confirmationRequired == true ? .confirm : .resume, goal: goal)
-                           }, edit: {
-                               text = goal.text
-                               editedGoal = goal
-                               editing = true
-                               focused = true
-                           }, clear: { act(.clear, goal: goal) })
-                    .disabled(!enabled)
-                if editing {
-                    VStack(alignment: .leading, spacing: SH.Space.s) {
-                        TextField("Goal condition", text: $text, axis: .vertical)
-                            .textFieldStyle(.plain)
-                            .font(.sh(.body))
-                            .foregroundStyle(Color.sh.textPrimary)
-                            .lineLimit(1...SHComposerMetrics.fieldMaxLines)
-                            .focused($focused)
-                            .accessibilityLabel("Goal condition")
-                        HStack(spacing: SH.Space.s) {
-                            Spacer()
-                            Button("Cancel") { editing = false }
-                                .buttonStyle(.sh(.ghost, size: .s))
-                            Button("Save") {
-                                guard let displayed = editedGoal else { return }
-                                let action = NativeGoalAction.edit(text: text)
-                                Task { if await store.goalAction(action, displayedGoal: displayed) { editing = false } }
-                            }
-                            .buttonStyle(.sh(.secondary, size: .s))
-                            .disabled(!canSave(goal))
-                        }
-                    }
-                    .padding(SH.Space.l)
-                    .background(Color.sh.bgRaised)
-                    .overlay(alignment: .top) { SHHairline() }
-                    .onKeyPress(.escape) { editing = false; return .handled }
-                }
-            }
-            .onChange(of: goal.id) { _, _ in editing = false }
+            SHGoalPanel(state: goal.cardState, status: goal.statusLine(), text: goal.text,
+                        note: goal.panelNote, detail: goal.detailLabel(), enabled: enabled,
+                        resumeEnabled: store.dialogs.isEmpty,
+                        pause: { act(.pause, goal: goal) },
+                        resume: { act(.resume, goal: goal) },
+                        turnOff: { act(.clear, goal: goal); close() })
         }
-    }
-
-    private func canSave(_ goal: NativeGoal) -> Bool {
-        guard enabled, goal.state != .met, let displayed = editedGoal,
-              displayed.id == goal.id, displayed.revision == goal.revision, displayed.state == goal.state,
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
-        return text != displayed.text
     }
 
     private func act(_ action: NativeGoalAction, goal: NativeGoal) {
@@ -81,12 +52,19 @@ struct ThreadGoalCard: View {
 extension NativeGoal {
     var cardState: SHGoalState {
         switch state {
-        case .working: .working
+        case .ready: .ready
+        case .working: isResting ? .resting : .working
         case .checking: .checking
         case .met: .met
         case .paused: .paused
         case .needsYou: .needsYou
         }
+    }
+
+    /// The panel's header line: "Working, 6m 40s", "Resting, wakes in 12m", "Needs you".
+    func statusLine(at date: Date = Date()) -> String {
+        if let wakes = restingUntilDate { return "Resting, " + SHGoalChip.wakesText(at: wakes, now: date) }
+        return cardState.spokenText(time: timeLabel(at: date))
     }
 }
 

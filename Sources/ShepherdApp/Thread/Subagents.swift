@@ -66,7 +66,6 @@ struct SubagentTrayView: View {
     let state: SubagentTrayState
     let runs: [ChildRun]
     let actions: SubagentActions
-    var goalPresent = false
 
     var body: some View {
         let summary = SubagentPresentation.summary(tray)
@@ -85,14 +84,6 @@ struct SubagentTrayView: View {
                     VStack(spacing: 0) { list(items[...]) }
                 }
             }
-            // A goal folds the busywork, but keeps a child's question to its parent visible.
-            if goalPresent && state.collapsed {
-                let waiting = tray.rows.filter { if case .asked = $0.line { true } else { false } }.map(SubagentTrayLayout.Item.run)
-                list(waiting[...])
-            }
-        }
-        .onChange(of: goalPresent, initial: true) { _, present in
-            if present { state.collapsed = true }
         }
     }
 
@@ -166,7 +157,8 @@ struct SubagentTrayRow: View, Equatable {
     }
 }
 
-/// The card above the composer: the goal, the tray, then Up next, in one card (SubagentsQueue).
+/// The card above the composer: the tray, then Up next, in one card (SubagentsQueue). The goal is
+/// a chip above it (`ThreadGoalChip`).
 /// It reads whether the tray shows, never the runs: the rows move with each child tool call
 /// (`DockedTray` reads them), and the dock and the composer around it stay as they were.
 struct ComposerDock<Queue: View>: View {
@@ -174,20 +166,12 @@ struct ComposerDock<Queue: View>: View {
     let trayState: SubagentTrayState
     let actions: SubagentActions?
     let showsQueue: Bool
-    var goalActive = true
     @ViewBuilder let queue: () -> Queue
 
     var body: some View {
-        if store.hasGoal || (store.hasTray && actions != nil) {
+        if store.hasTray, let actions {
             SHDockStack(showsTray: true, showsQueue: showsQueue) {
-                VStack(spacing: 0) {
-                    if store.hasGoal {
-                        ThreadGoalCard(store: store, active: goalActive, framed: false)
-                    }
-                    if store.hasTray, let actions {
-                        DockedTray(store: store, state: trayState, actions: actions)
-                    }
-                }
+                DockedTray(store: store, state: trayState, actions: actions)
             } queue: {
                 queue()
             }
@@ -207,10 +191,7 @@ private struct DockedTray: View {
 
     var body: some View {
         if let tray = store.tray {
-            SubagentTrayView(tray: tray, state: state, runs: store.subagents, actions: actions, goalPresent: store.hasGoal)
-                .overlay(alignment: .top) {
-                    if store.hasGoal { SHHairline(color: Color.sh.lineStrong) }
-                }
+            SubagentTrayView(tray: tray, state: state, runs: store.subagents, actions: actions)
         }
     }
 }

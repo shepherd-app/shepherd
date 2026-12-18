@@ -398,7 +398,8 @@
     },
     {
       "tools": [
-        "goal_finish"
+        "goal_finish",
+        "goal_rest"
       ],
       "group": "agent",
       "extension": "shepherd-goal.ts",
@@ -408,7 +409,7 @@
         "design": "defer",
         "child": "defer"
       },
-      "reason": "Registered inactive; the goal controller activates it only while a goal is Working, so no other request carries it."
+      "reason": "Registered inactive; the goal controller activates them only while a goal is Working, so no other request carries them."
     }
   ]
 }

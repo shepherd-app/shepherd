@@ -19,9 +19,6 @@ struct GoalPreviewTests {
             let details: JSONValue?
         }
         var goals: [NativeGoal]
-        let confirmationGoal: NativeGoal
-        let confirmedGoal: NativeGoal
-        let editorGoal: NativeGoal
         let records: [Record]
     }
 
@@ -37,82 +34,62 @@ struct GoalPreviewTests {
         return runtime
     }
 
-    @Test(arguments: [SHGoalSize.desktop, .touch])
-    func everyPublishedGoalStateRendersInBothAppearances(_ size: SHGoalSize) async throws {
-        let goals = try Self.runtime().goals
-        let touch = size == .touch
-        try await Preview.renderMatrix(touch ? "goal-states-touch" : "goal-states-desktop",
-                                       size: CGSize(width: touch ? 398 : 720, height: touch ? 1000 : 850)) {
-            VStack(alignment: .leading, spacing: SH.Space.l) {
-                ForEach(goals, id: \.state) { goal in
-                    SHGoalCard(state: goal.cardState, time: goal.timeLabel, meta: goal.metaLabel, text: goal.text,
-                               size: size, confirmationRequired: goal.confirmationRequired == true,
-                               checkedBy: goal.checkedBy, confirmedByUser: goal.confirmedByUser == true,
-                               pause: {}, resume: {}, edit: {}, clear: {})
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(SH.Space.l)
-            .frame(width: touch ? 398 : 720, height: touch ? 1000 : 850, alignment: .top)
-            .background(Color.sh.bgWindow)
-        }
+    /// The runtime's published goals, with Ready and a resting goal the fixture predates.
+    private static func chipGoals() throws -> [NativeGoal] {
+        let goals = try runtime().goals
+        var resting = try #require(goals.first { $0.state == .working })
+        resting.restingUntil = (Date().timeIntervalSince1970 + 12 * 60 + 30) * 1000
+        resting.waitingFor = "CI on #482"
+        resting.runningSince = nil
+        return [NativeGoal(id: resting.id, text: "", state: .ready)] + goals + [resting]
+    }
+
+    private static func panel(_ goal: NativeGoal, size: SHGoalSize) -> SHGoalPanel {
+        SHGoalPanel(state: goal.cardState, status: goal.statusLine(), text: goal.text, note: goal.panelNote,
+                    detail: goal.detailLabel(), size: size, pause: {}, resume: {}, turnOff: {})
     }
 
     @Test(arguments: [SHGoalSize.desktop, .touch])
-    func confirmationCheckerAndUserAttestationGrowTheCard(_ size: SHGoalSize) async throws {
-        let runtime = try Self.runtime()
+    func everyGoalStateRendersAsAChipInBothAppearances(_ size: SHGoalSize) async throws {
+        let goals = try Self.chipGoals()
         let touch = size == .touch
-        try await Preview.renderMatrix(touch ? "goal-confirmation-touch" : "goal-confirmation-desktop",
-                                       size: CGSize(width: touch ? 398 : 720, height: touch ? 650 : 550)) {
+        try await Preview.renderMatrix(touch ? "goal-chips-touch" : "goal-chips-desktop",
+                                       size: CGSize(width: touch ? 398 : 720, height: touch ? 520 : 420)) {
             VStack(spacing: SH.Space.l) {
-                ForEach([true, false], id: \.self) { enabled in
-                    let goal = runtime.confirmationGoal
-                    SHGoalCard(state: goal.cardState, time: goal.timeLabel, meta: goal.metaLabel,
-                               text: goal.text, size: size, resumeEnabled: enabled,
-                               confirmationRequired: goal.confirmationRequired == true, checkedBy: goal.checkedBy,
-                               pause: {}, resume: {}, edit: {}, clear: {})
+                ForEach(Array(goals.enumerated()), id: \.offset) { _, goal in
+                    SHGoalChip(state: goal.cardState, time: goal.timeLabel, note: goal.chipNote, size: size,
+                               clockStart: goal.clockStart, wakesAt: goal.restingUntilDate) {}
                 }
-                let met = runtime.confirmedGoal
-                SHGoalCard(state: met.cardState, time: met.timeLabel, meta: met.metaLabel, text: met.text,
-                           size: size, checkedBy: met.checkedBy, confirmedByUser: met.confirmedByUser == true,
-                           pause: {}, resume: {}, edit: {}, clear: {})
                 Spacer(minLength: 0)
             }
             .padding(SH.Space.l)
-            .frame(width: touch ? 398 : 720, height: touch ? 650 : 550, alignment: .top)
+            .frame(width: touch ? 398 : 720, height: touch ? 520 : 420, alignment: .top)
             .background(Color.sh.bgWindow)
         }
     }
 
-    func theObjectiveOnlyEditorShowsUnchangedAndChangedSaveStates() async throws {
-        let goal = try Self.runtime().editorGoal
-        try await Preview.renderMatrix("goal-edit", size: CGSize(width: 720, height: 440)) {
-            VStack(alignment: .leading, spacing: SH.Space.l) {
-                ForEach([false, true], id: \.self) { changed in
-                    VStack(alignment: .leading, spacing: SH.Space.s) {
-                        SHGoalCard(state: goal.cardState, time: goal.timeLabel, meta: goal.metaLabel, text: goal.text,
-                                   framed: false, checkedBy: goal.checkedBy, pause: {}, resume: {}, edit: {}, clear: {})
-                        VStack(alignment: .leading, spacing: SH.Space.s) {
-                            TextField("Goal condition", text: .constant(changed ? goal.text + " Run the race checks too." : goal.text), axis: .vertical)
-                                .textFieldStyle(.plain).font(.sh(.body))
-                                .foregroundStyle(Color.sh.textPrimary)
-                                .lineLimit(1...SHComposerMetrics.fieldMaxLines)
-                            HStack(spacing: SH.Space.s) {
-                                Spacer()
-                                Button("Cancel") {}.buttonStyle(.sh(.ghost, size: .s))
-                                Button("Save") {}.buttonStyle(.sh(.secondary, size: .s)).disabled(!changed)
-                            }
-                        }
-                        .padding(SH.Space.l)
-                        .overlay(alignment: .top) { SHHairline() }
+    @Test(arguments: [SHGoalSize.desktop, .touch])
+    func thePanelShowsTheGoalWhatItWaitsForItsNumbersAndItsControls(_ size: SHGoalSize) async throws {
+        let goals = try Self.chipGoals().filter { [.ready, .needsYou, .met].contains($0.state) || $0.isResting }
+        let touch = size == .touch
+        let canvas = CGSize(width: touch ? 398 : 760, height: touch ? 1100 : 560)
+        try await Preview.renderMatrix(touch ? "goal-panels-touch" : "goal-panels-desktop", size: canvas) {
+            Group {
+                if touch {
+                    VStack(spacing: SH.Space.l) {
+                        ForEach(Array(goals.enumerated()), id: \.offset) { Self.panel($1, size: size).background(Color.sh.bgRaised) }
                     }
-                    .background(Color.sh.bgRaised)
-                    .shBorder(Color.sh.lineStrong, radius: SHGoalSize.desktop.radius)
+                } else {
+                    LazyVGrid(columns: [GridItem(.fixed(SHGoalMetrics.panelWidth)), GridItem(.fixed(SHGoalMetrics.panelWidth))],
+                              alignment: .leading, spacing: SH.Space.l) {
+                        ForEach(Array(goals.enumerated()), id: \.offset) {
+                            Self.panel($1, size: size).background(Color.sh.bgRaised).shBorder(Color.sh.lineSubtle, radius: SH.Radius.m)
+                        }
+                    }
                 }
-                Spacer(minLength: 0)
             }
             .padding(SH.Space.l)
-            .frame(width: 720, height: 440, alignment: .top)
+            .frame(width: canvas.width, height: canvas.height, alignment: .top)
             .background(Color.sh.bgWindow)
         }
     }
@@ -166,22 +143,22 @@ struct GoalPreviewTests {
 
     @Test(.enabled(if: Preview.largerText, "the larger-text pass: set SHEPHERD_PREVIEW_LARGER_TEXT=1"),
           arguments: [SHGoalSize.desktop, .touch])
-    func aLongConditionHasPaddingAndGrowsAtTextScaleOnePointFive(_ size: SHGoalSize) async throws {
-        let goal = try #require(Self.runtime().goals.first)
+    func aLongGoalWrapsInThePanelAndTheChipGrowsAtTextScaleOnePointFive(_ size: SHGoalSize) async throws {
+        var goal = try #require(Self.chipGoals().last)
+        goal.text += " Preserve the public API, keep the fixtures intact, and check every consumer before changing the contract."
         let saved = ThemeStore.shared.textScale
         defer { ThemeStore.shared.textScale = saved }
         ThemeStore.shared.textScale = 1.5
         let touch = size == .touch
         try await Preview.render(touch ? "goal-long-scale15-touch" : "goal-long-scale15-desktop",
-                                 size: CGSize(width: touch ? 398 : 1000, height: touch ? 320 : 200)) {
-            SHDockStack(size: touch ? .phone : .pointer, showsTray: true, showsQueue: false) {
-                SHGoalCard(state: goal.cardState, time: goal.timeLabel, meta: goal.metaLabel,
-                           text: goal.text + " Preserve the public API, keep the fixtures intact, and check every consumer before changing the contract.",
-                           size: size, framed: false, pause: {}, resume: {}, edit: {}, clear: {})
-            } queue: { EmptyView() }
-                .padding(SH.Space.l)
-                .frame(maxHeight: .infinity, alignment: .top)
-                .background(Color.sh.bgWindow)
+                                 size: CGSize(width: touch ? 398 : 600, height: touch ? 640 : 520)) {
+            VStack(spacing: SH.Space.l) {
+                SHGoalChip(state: goal.cardState, time: goal.timeLabel, size: size, wakesAt: goal.restingUntilDate) {}
+                Self.panel(goal, size: size).background(Color.sh.bgRaised)
+            }
+            .padding(SH.Space.l)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .background(Color.sh.bgWindow)
         }
     }
 
@@ -245,19 +222,18 @@ struct GoalPreviewTests {
         }
     }
 
-    /// The Mac strip above the composer: the goal as the top row of the one card (iPadGoal), in every state, alone and with
-    /// Subagents and Up next below it.
-    @Test(arguments: [NativeGoalState.working, .met, .needsYou, .paused], [false, true])
-    func theGoalRowIsTheTopOfTheDockInEveryState(_ state: NativeGoalState, withDock: Bool) async throws {
-        var goal = try #require(Self.runtime().goals.first { $0.state == state })
-        goal.text = "Ledger tests pass and go vet is clean, without changing the consumer package."
-        goal.tokensUsed = state == .met ? 47_049_812 : 71_400
-        goal.elapsedSeconds = state == .met ? 2867 : 400
+    /// The chip centered above the composer (GoalChip), in every state, alone and over Subagents and Up next.
+    @Test(arguments: [NativeGoalState.ready, .working, .met, .needsYou, .paused], [false, true])
+    func theGoalChipSitsCenteredAboveTheComposerInEveryState(_ state: NativeGoalState, withDock: Bool) async throws {
+        var goal = try #require(Self.chipGoals().first { $0.state == state && !$0.isResting })
+        if state != .ready { goal.text = "Ledger tests pass and go vet is clean, without changing the consumer package." }
+        goal.tokensUsed = state == .met ? 47_049_812 : state == .ready ? 0 : 71_400
+        goal.elapsedSeconds = state == .met ? 2867 : state == .ready ? 0 : 400
         var snapshot = withDock ? Threads.subagents(Threads.liveRuns, running: true) : Threads.question
         if !withDock { snapshot.dialogs = [] }
         snapshot.goal = goal
         snapshot.supportedActions.append("goal")
-        let name = "goal-dock-\(state.rawValue)-\(withDock ? "stack" : "alone")"
+        let name = "goal-chip-\(state.rawValue)-\(withDock ? "stack" : "alone")"
         let ready = { (store: NativeThreadStore) in store.ready && store.goal?.state == state }
         if withDock {
             let fixture = QueueThreadFixture(snapshot, queue: QueueFixture.messages(["Also cover partial refunds in the tests.", "Then open a draft PR."]))
@@ -290,9 +266,10 @@ struct GoalPreviewTests {
         }
     }
 
-    @Test func slashMenuIncludesTheGoalConditionRow() async throws {
+    @Test func slashMenuIncludesTheGoalRow() async throws {
         var cache = SlashMatchCache()
-        cache.update(query: "goal", commands: [NativeCommand(name: "goal", description: "Work toward a condition", source: "extension", arguments: "<condition>")])
+        cache.update(query: "goal", commands: [NativeCommand(name: "goal", description: "Turn on Goal: your next message runs until it's done. /goal <task> starts one now; pause, resume, off",
+                                                             source: "extension", arguments: "[task]")])
         #expect(cache.rows.map(\.name) == ["goal"])
         try await Preview.render("goal-slash-menu", size: CGSize(width: 500, height: 140)) {
             SHSlashMenu(commands: cache.rows, total: 1, query: "goal", selection: .constant(0), maxHeight: nil) { _ in }

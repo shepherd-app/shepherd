@@ -158,7 +158,7 @@ struct ExperimentsSettings: View {
                 SettingsRow(title: "Design tool", subtitle: "Boards and design systems") {
                     SettingsSwitch(label: "Design tool", isOn: $bindable.designToolEnabled)
                 }
-                SettingsRow(title: "Goals", subtitle: "Keep an agent going until a check passes") {
+                SettingsRow(title: "Goals", subtitle: "Keep an agent going until the work is done") {
                     SettingsSwitch(label: "Goals", isOn: $bindable.goalsEnabled)
                 }
                 if showsProjects {
@@ -424,7 +424,7 @@ private struct GoalExperimentCard: View {
                 Text("Goals")
                     .font(.shSans(AppLayout.experimentNameSize, .semibold))
                     .foregroundStyle(sh.textPrimary)
-                Text("Keep a conversation working toward a condition you set with /goal. No time or token budgets. Turning this off pauses active goals without clearing them.")
+                Text("/goal turns it on for a thread: your next message runs until it's done, needs you, or 24 hours pass, resting while it waits on CI or a review. Turning this off pauses active goals without clearing them.")
                     .shText(size: AppLayout.experimentDescriptionSize, lineHeight: AppLayout.experimentDescriptionLineHeight)
                     .foregroundStyle(sh.textSecondary)
                     .frame(maxWidth: AppLayout.experimentDescriptionWidth, alignment: .leading)

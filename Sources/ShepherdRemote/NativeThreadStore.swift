@@ -3043,7 +3043,8 @@ public final class NativeThreadStore {
         if action == .pause || action == .resume || action == .confirm {
             guard let displayed, displayed.id == goal?.id, displayed.revision == goal?.revision, displayed.state == goal?.state else { return false }
             guard action != .pause || displayed.isActive,
-                  action != .resume || displayed.state == .paused || displayed.state == .needsYou,
+                  // Resume on a resting goal is Wake now.
+                  action != .resume || displayed.state == .paused || displayed.state == .needsYou || displayed.isResting,
                   action != .confirm || displayed.state == .needsYou && displayed.confirmationRequired == true else { return false }
         }
         let operation = UUID()

@@ -1,35 +1,22 @@
 import SwiftUI
 
-private let shPreviewGoalText = "Ledger tests pass and go vet is clean, without changing the consumer package."
+private let shPreviewGoalText = "Move the ledger service from REST to gRPC, keep every existing test passing, and open a draft PR."
 
-private struct SHPreviewGoal: View {
-    let state: SHGoalState
-    var size: SHGoalSize = .desktop
-    var framed = true
-
-    private var meta: String {
-        switch state {
-        case .working: "71k tokens"
-        case .checking: "running go test and go vet"
-        case .met: "104k tokens · 41 tests passed"
-        case .paused: "by you · 71k tokens"
-        case .needsYou: "the same test failed 3 times in a row"
-        }
-    }
-
-    var body: some View {
-        SHGoalCard(state: state, time: state == .met ? "9m 12s" : "6m 40s", meta: meta,
-                   text: shPreviewGoalText, size: size, framed: framed,
-                   pause: {}, resume: {}, edit: {}, clear: {})
+private func shPreviewChip(_ state: SHGoalState, size: SHGoalSize = .desktop) -> SHGoalChip {
+    switch state {
+    case .ready: SHGoalChip(state: .ready, time: "", size: size) {}
+    case .working, .checking: SHGoalChip(state: state, time: "6m 40s", size: size) {}
+    case .resting: SHGoalChip(state: .resting, time: "6m 40s", size: size, wakesAt: Date().addingTimeInterval(12 * 60)) {}
+    case .paused: SHGoalChip(state: .paused, time: "6m 40s", size: size) {}
+    case .needsYou: SHGoalChip(state: .needsYou, time: "", note: "24h limit reached", size: size) {}
+    case .met: SHGoalChip(state: .met, time: "2h 14m", size: size) {}
     }
 }
 
-#Preview("Goal · desktop states") {
+#Preview("Goal · chip states") {
     SHPreviewBoth {
         VStack(spacing: SH.Space.l) {
-            ForEach(SHGoalState.allCases, id: \.self) { state in
-                SHPreviewGoal(state: state)
-            }
+            ForEach(SHGoalState.allCases, id: \.self) { shPreviewChip($0) }
             SHGoalHeaderPill(time: "6m 40s")
         }
         .frame(width: 620)
@@ -37,29 +24,27 @@ private struct SHPreviewGoal: View {
     }
 }
 
-#Preview("Goal · touch states") {
+#Preview("Goal · panel") {
     SHPreviewBoth {
-        VStack(spacing: SH.Space.l) {
-            SHPreviewGoal(state: .working, size: .touch)
-            SHPreviewGoal(state: .needsYou, size: .touch)
+        HStack(alignment: .top, spacing: SH.Space.xl) {
+            SHGoalPanel(state: .resting, status: "Resting, wakes in 12m", text: shPreviewGoalText,
+                        note: "Waiting for CI on #482", detail: "1h 6m worked · 412k tokens · 22h 31m left",
+                        pause: {}, resume: {}, turnOff: {})
+            SHGoalPanel(state: .ready, status: "Ready", text: "", pause: {}, resume: {}, turnOff: {})
         }
-        .frame(width: 366)
         .environment(\.shMotionPaused, true)
     }
 }
 
-#Preview("Goal · shared dock") {
+#Preview("Goal · touch") {
     SHPreviewBoth {
-        VStack(spacing: 0) {
-            SHPreviewGoal(state: .working, framed: false)
-            SHHairline()
-            SHQueueStack(count: 1, collapsed: false, framed: false, onToggle: {}) {
-                SHQueueRow("Use table-driven tests, like ledger_test.go.", kind: .queued(number: 1))
-            } options: {}
+        VStack(spacing: SH.Space.l) {
+            shPreviewChip(.working, size: .touch)
+            shPreviewChip(.needsYou, size: .touch)
+            SHGoalPanel(state: .needsYou, status: "Needs you", text: shPreviewGoalText, note: "24h limit reached",
+                        detail: "24h 0m worked · 1.6M tokens", size: .touch, pause: {}, resume: {}, turnOff: {})
         }
-        .background(Color.sh.bgRaised, in: RoundedRectangle(cornerRadius: SHGoalMetrics.desktopRadius))
-        .shBorder(Color.sh.lineStrong, radius: SHGoalMetrics.desktopRadius)
-        .frame(width: 620)
+        .frame(width: 390)
         .environment(\.shMotionPaused, true)
     }
 }

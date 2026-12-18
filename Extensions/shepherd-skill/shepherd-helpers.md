@@ -48,9 +48,11 @@ thread), `agent_move` (to another space on this Mac), `agent_delete`.
 
 ## Goals
 
-With Settings ▸ Experiments ▸ Goals on, the user sets one with `/goal <condition>`; its card sits above the composer. Keep
-working toward it and finish with `goal_finish`: `met` only after you verified every requirement with tools, `blocked`
-when you need the user. Three turns without tool progress move it to Needs you. A restart pauses it.
+With Settings ▸ Experiments ▸ Goals on, `/goal` turns Goal on for a thread and the user's next message becomes the goal
+(`/goal <task>` starts one at once); a chip above the composer shows it. Keep working toward it and finish with
+`goal_finish`: `met` only after you verified every requirement with tools, `blocked` when you need the user. To wait on
+CI, a deploy or a review, start it in the background and call `goal_rest`; you wake on your own. A run has 24 hours. Three
+turns without tool progress move it to Needs you, and a message from the user carries a paused goal on. A restart pauses it.
 
 ## Hooks
 
