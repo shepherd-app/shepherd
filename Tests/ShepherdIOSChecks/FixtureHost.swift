@@ -298,7 +298,7 @@ final class FixtureHost: @unchecked Sendable {
             switch operation {
             case .read, .list, .history:
                 if offered.contains(RemoteProtocol.orchestratorsCapability) { return nil }
-            case .message, .compose, .stop, .resume: mutation("orchestrators")
+            case .message, .compose, .stop, .resume, .schedule: mutation("orchestrators")
             }
             return [.error(id: id, code: "unsupported", message: "This fixture does not serve Orchestrators.")]
         case .automation(let id, _, let command):
