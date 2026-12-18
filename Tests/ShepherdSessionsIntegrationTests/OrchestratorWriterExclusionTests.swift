@@ -121,6 +121,46 @@ struct OrchestratorWriterExclusionTests {
         #expect(g.workers.count == 2 && g.workers.last?.team == live)
     }
 
+    @Test func eachLegacyHoldEndsOnlyWithItsOwnExitAndKeepsKnownWritersExcluded() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        let spaces = try ["North", "South", "East"].map { name in
+            let folder = f.root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            return Space(name: name, path: folder.path)
+        }
+        for space in spaces {
+            _ = try f.owner.tool(.assign(operationID: UUID(), engineer: space.name, expertise: "Delivery", initiative: nil,
+                                         spaceID: space.id, title: "Write", prompt: "Write", model: nil),
+                                 agent: f.lead, spaces: [space])
+        }
+        try #require(f.workers.count == 3)
+        let jobs = try f.workers.map { try #require($0.turn.assignment) }
+        // An older host has already discarded the deliveries. Both missing and empty
+        // folder records are ambiguous for an assignment with no readOnly field.
+        let db = try OrchestratorStore(directory: f.root.appendingPathComponent("orchestrators"))
+        var team = try JSONDecoder().decode(OrchestratorTeam.self, from: #require(try db.load(f.id)))
+        let entries = team.interruptForRestart()
+        team.writerFolders?[jobs[0].rawValue] = nil
+        team.writerFolders?[jobs[1].rawValue] = []
+        let revision = team.summary.revision
+        team.summary.revision += 1
+        try db.save(summary: team.summary, expectedRevision: revision, state: JSONEncoder().encode(team), entries: entries)
+
+        let next = Restarted(f)
+        let free = try next.assign("Kai", in: f.space)
+        let alias = Space(name: "East again", path: spaces[2].path + "/.")
+        let held = try next.assign("Rue", in: alias)
+        #expect(next.workers.isEmpty)
+        next.owner.confirmedExit(jobs[0], marker: f.workers[1].marker)
+        next.owner.confirmedExit(jobs[1], marker: f.workers[1].marker)
+        #expect(next.workers.isEmpty, "The first writer still has no known folder")
+        next.owner.confirmedExit(jobs[0], marker: f.workers[0].marker)
+        #expect(next.workers.map(\.team) == [free], "No further restart is needed")
+        #expect(try next.owner.request(.read(held)).assignments.map(\.phase) == [.queued])
+        next.owner.confirmedExit(jobs[2], marker: f.workers[2].marker)
+        #expect(next.workers.map(\.team) == [free, held])
+    }
+
     @Test func storedTeamsWithoutReservationsStillDecode() throws {
         var team = OrchestratorTeam(summary: .init(id: OrchestratorID(), name: "Old"))
         #expect(team.writerFolders == nil)

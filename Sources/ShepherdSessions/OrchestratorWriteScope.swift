@@ -65,7 +65,8 @@ struct OrchestratorWriteScope {
     let readOnly: Bool
 
     /// `readOnly` denies every write in the Space; it never falls back to the writer profile.
-    init(home: PiHome, cwd: String, session: String, directoryFD: Int32?, readOnly: Bool = false) throws {
+    init(home: PiHome, cwd: String, session: String, directoryFD: Int32?, readOnly: Bool = false,
+         temporaryDirectory: URL = FileManager.default.temporaryDirectory) throws {
         self.readOnly = readOnly
         let space = PiHome.canonical(cwd)
         var pathInfo = stat(), pinned = stat()
@@ -81,18 +82,22 @@ struct OrchestratorWriteScope {
               !PiHome.isInside(base, space), !PiHome.isInside(space, base) else {
             throw OrchestrationError("This assignment would expose Shepherd's private files for writing.")
         }
+        // Refuse before even creating a temporary directory inside a read-only Space.
+        // Resolve again below in case the parent changed during preparation.
+        let unsafeTemp = OrchestrationError("Cannot keep this read-only engineer's temporary files outside its Space.")
+        if readOnly, PiHome.isInside(PiHome.canonical(temporaryDirectory.path), space) { throw unsafeTemp }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         // A follow-up reopens a persistent session; a hard link there would grant
         // the worker a second writable name for an otherwise protected file.
         try Self.checkLinks(in: folder.path)
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("shepherd-turn-" + UUID().uuidString)
+        let tmp = temporaryDirectory.appendingPathComponent("shepherd-turn-" + UUID().uuidString)
         guard mkdir(tmp.path, 0o700) == 0 else { throw OrchestrationError("Cannot prepare private temporary storage.") }
         temporary = tmp
-        // The private temporary folder must not be a second name inside a read-only Space.
-        if readOnly, PiHome.isInside(space, PiHome.canonical(tmp.path)) || PiHome.isInside(PiHome.canonical(tmp.path), space) {
+        let tempPath = PiHome.canonical(tmp.path)
+        if readOnly, PiHome.isInside(space, tempPath) || PiHome.isInside(tempPath, space) {
             try? FileManager.default.removeItem(at: tmp)
-            throw OrchestrationError("Cannot keep this read-only engineer's temporary files outside its Space.")
+            throw unsafeTemp
         }
         // Parameters are data, never interpolated into the sandbox language. pi's read locks
         // are directories beside the JSON files. The files themselves stay read-only.
@@ -106,7 +111,7 @@ struct OrchestratorWriteScope {
         }
         arguments = ["/usr/bin/sandbox-exec", "-D", "SPACE=" + space,
                      "-D", "SESSION=" + base + "/orchestrator-sessions/" + session,
-                     "-D", "TEMP=" + PiHome.canonical(tmp.path),
+                     "-D", "TEMP=" + tempPath,
                      "-D", "AUTH=" + base + "/auth.json", "-D", "BACKUP=" + base + "/auth.json.bak",
                      "-D", "ACCOUNTS=" + base + "/shepherd-accounts.json",
                      "-D", "SETTINGS_LOCK=" + base + "/settings.json.lock", "-p", Self.profile(readOnly: readOnly)]

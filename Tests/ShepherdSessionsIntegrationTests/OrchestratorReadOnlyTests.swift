@@ -111,6 +111,29 @@ struct OrchestratorReadOnlyTests {
         #expect(held.phase == .queued && held.detail == "Waiting for earlier writer to stop")
     }
 
+    @Test func aReaderReconcilesAfterRestartAndItsFollowUpStillRunsBesideAWriter() throws {
+        let f = try Fixture()
+        try assign(f, "Reva", readOnly: true)
+        let first = try #require(f.workers.first)
+        let work = try #require(first.turn.assignment)
+        let next = Restarted(f)
+        let writer = try next.assign("Kai", in: f.space)
+        let blocked = try next.assign("Mira", in: f.space)
+        #expect(next.workers.map(\.team) == [writer])
+        next.owner.confirmedExit(work, marker: first.marker)
+        let recovered = try next.owner.request(.read(f.id))
+        #expect(recovered.assignments.first?.phase == .stopped)
+        #expect(recovered.assignments.first?.detail == "Reader exited; result unknown")
+        let revision = try #require(recovered.leads.first?.revision)
+        _ = try next.owner.request(.message(f.id, operationID: UUID(), expectedRevision: revision, text: "Review again"))
+        let lead = try #require(next.launches.last { $0.team == f.id && $0.space == nil })
+        _ = try next.owner.tool(.followUp(operationID: UUID(), assignmentID: work, prompt: "Repeat", model: nil),
+                                agent: lead.turn.agent, spaces: [f.space])
+        let again = try #require(next.workers.last)
+        #expect(again.turn.assignment == work && again.turn.attempt != first.turn.attempt && again.readOnly)
+        #expect(try next.owner.request(.read(blocked)).assignments.map(\.phase) == [.queued])
+    }
+
     @Test func olderAssignmentsAndToolCallsAreWriters() throws {
         let legacy = #"{"assign":{"operationID":"\#(UUID().uuidString)","engineer":"R","expertise":"x","spaceID":"\#(SpaceID().rawValue)","title":"t","prompt":"p"}}"#
         guard case let .assign(_, _, _, _, _, _, _, _, readOnly, thinking) = try JSONDecoder().decode(OrchestratorTool.self, from: Data(legacy.utf8)) else {

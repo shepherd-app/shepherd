@@ -2047,7 +2047,8 @@ for raw in sys.stdin.buffer:
                 result = subprocess.run(["/bin/sh", "-c", command], capture_output=True, text=True)
                 assert result.returncode != 0 and "Operation not permitted" in result.stderr, (command, result.returncode, result.stderr)
                 refusals += 1
-            message = f"read-only-ok: read {seen} from python and shell; {refusals} writes refused"
+            # Keep the report separate: "refuse" in a prompt triggers the refusal fixture below.
+            boundary_report = f"read-only-ok: read {seen} from python and shell; {refusals} writes refused"
         if message.startswith("preflight-compact"):
             threading.Thread(target=compact_preflight, args=(cmd,), daemon=True).start()
             continue
@@ -2399,9 +2400,9 @@ for raw in sys.stdin.buffer:
             emit({"type": "extension_ui_request", "id": "uuid-9", "method": "set_editor_text",
                   "text": "x" * (1_100_000)})
             emit({"type": "agent_settled"})
-        elif message.startswith("read-only-ok:"):
+        elif message == "read-only-boundary-test":
             emit({"type": "agent_start"})
-            emit({"type": "agent_end", "messages": [{"role": "assistant", "content": [{"type": "text", "text": message}]}],
+            emit({"type": "agent_end", "messages": [{"role": "assistant", "content": [{"type": "text", "text": boundary_report}]}],
                   "willRetry": False})
             emit({"type": "agent_settled"})
         elif message == "stderr":

@@ -22,7 +22,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         var reassert = false
         /// The assignment's stored read-only choice: the process must start under the profile that denies
         /// every Space write, or not at all.
-        var readOnly = false
+        let readOnly: Bool
 
         /// Keep the validated inode pinned until posix_spawn has changed directory.
         func openDirectory() throws -> Int32? {
@@ -79,7 +79,9 @@ final class OrchestratorOwner: @unchecked Sendable {
     private var unconfirmed = Set<AssignmentID>()
     private var interrupted: [AssignmentID: (team: OrchestratorID, marker: UUID)] = [:]
     private var inspecting = Set<AssignmentID>()
-    private var missingFolder = false
+    /// Older records can lack both the delivery and its folder keys. Each such writer
+    /// excludes all other writers until its own exit is confirmed.
+    private var writersWithoutFolder = Set<AssignmentID>()
     private static let boot: UUID? = {
         var buffer = [CChar](repeating: 0, count: 64)
         var size = buffer.count
@@ -169,21 +171,17 @@ final class OrchestratorOwner: @unchecked Sendable {
             for url in consumed { try? FileManager.default.removeItem(at: url) }
             for job in team.assignments where [.running, .stopping, .unknown].contains(job.phase) {
                 unconfirmed.insert(job.id)
-                if job.isReadOnly {
-                    // Started under the read-only profile, which a live process cannot leave. Track its
-                    // exit; there is no folder to hold.
-                    if let marker = team.writerMarkers?[job.id.rawValue] { interrupted[job.id] = (team.summary.id, marker) }
-                    continue
-                }
+                // Even without a folder, a matching marker can prove this process has exited.
+                if let marker = team.writerMarkers?[job.id.rawValue] { interrupted[job.id] = (team.summary.id, marker) }
+                guard !job.isReadOnly else { continue }
                 reserved["space:\(job.spaceID.rawValue)", default: []].insert(job.id)
                 guard let keys = team.writerFolders?[job.id.rawValue], !keys.isEmpty else {
                     // An older host already discarded the delivery. A different
                     // Space ID is not proof of a different directory.
-                    missingFolder = true
+                    writersWithoutFolder.insert(job.id)
                     continue
                 }
                 for key in keys { reserved[key, default: []].insert(job.id) }
-                if let marker = team.writerMarkers?[job.id.rawValue] { interrupted[job.id] = (team.summary.id, marker) }
             }
         }
         database = opened
@@ -650,6 +648,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             var space: SpaceID?
             let marker = UUID()
             var launchKeys: [String] = []
+            let readOnly: Bool
             var prompt = turn.prompt
             var reassert = false
             if let work = turn.assignment {
@@ -680,10 +679,10 @@ final class OrchestratorOwner: @unchecked Sendable {
                 // Read-only work is confined by the kernel to writing nowhere in the Space (`OrchestratorWriteScope`),
                 // so it neither takes nor waits for the Space's writer reservation. Only the stored, explicit choice
                 // counts; a writer is always reserved exactly as before.
-                let readOnly = job.isReadOnly
-                let conflicts: [AssignmentID] = readOnly ? [] : keys.flatMap { occupied[$0] ?? [] }
-                if !readOnly, missingFolder || !conflicts.isEmpty {
-                    let detail = missingFolder || conflicts.contains(where: unconfirmed.contains)
+                readOnly = job.isReadOnly
+                let conflicts: [AssignmentID] = readOnly ? [] : keys.flatMap { occupied[$0] ?? [] } + writersWithoutFolder
+                if !conflicts.isEmpty {
+                    let detail = conflicts.contains(where: unconfirmed.contains)
                         ? "Waiting for earlier writer to stop"
                         : Self.queueReason(conflicts, in: team)
                     if team.assignments[i].phase != .queued || team.assignments[i].detail != detail {
@@ -719,6 +718,7 @@ final class OrchestratorOwner: @unchecked Sendable {
                 }
             } else {
                 guard !leadBusy else { continue }
+                readOnly = false
                 // Messages reach the lead in order, so a message whose chosen model has gone waits, and holds the
                 // ones behind it, instead of running on another model. A Stop clears it.
                 leadBusy = true
@@ -730,8 +730,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             team.turns[index] = turn
             changed = true
             var launch = Launch(team: id, turn: turn, space: space, prompt: prompt, marker: marker,
-                                keys: launchKeys, exitReceipt: space == nil ? nil : receipt(marker))
-            if let work = turn.assignment, let i = try? team.index(work) { launch.readOnly = team.assignments[i].isReadOnly }
+                                keys: launchKeys, exitReceipt: space == nil ? nil : receipt(marker), readOnly: readOnly)
             launch.reassert = reassert
             if turn.assignment == nil { launch.images = pendingImages[turn.agent]?.images ?? [] }
             launches.append(launch)
@@ -898,14 +897,16 @@ final class OrchestratorOwner: @unchecked Sendable {
         team.writerFolders?[work.rawValue] = nil
         team.writerBoots?[work.rawValue] = nil
         team.assignments[i].phase = .stopped
-        team.assignments[i].detail = "Writer exited; result unknown"
+        let role = team.assignments[i].isReadOnly ? "reader" : "writer"
+        team.assignments[i].detail = "\(role.capitalized) exited; result unknown"
         team.assignments[i].updatedAt = Date()
-        return .init(kind: .failure, text: "The interrupted writer exited. No result was assumed.",
+        return .init(kind: .failure, text: "The interrupted \(role) exited. No result was assumed.",
                      assignmentID: work, attemptID: team.assignments[i].attemptID)
     }
 
     private func release(_ work: AssignmentID) {
         unconfirmed.remove(work)
+        writersWithoutFolder.remove(work)
         interrupted[work] = nil
         for key in reserved.keys where reserved[key]?.contains(work) == true {
             reserved[key]?.remove(work)
