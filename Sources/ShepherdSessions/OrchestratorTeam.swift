@@ -34,7 +34,8 @@ struct OrchestratorDelivery: Codable, Sendable {
     let attempt: AttemptID?
     let prompt: String
     var session: String
-    let folder: String
+    /// Changes only when the owner places an automatic writer in its worktree, in the commit that delivers it.
+    var folder: String
     var model: String?
     /// The turn's reasoning level, pinned with `model` when queued. Absent on older stores.
     var thinking: String?
@@ -49,6 +50,11 @@ struct LeadChoice: Equatable, Sendable {
     var model: String?
     var thinking: String?
     var serviceTier: ServiceTier?
+}
+
+/// Where a writer assigned without an explicit checkout choice runs. `pending` until it is first eligible to start.
+enum AutomaticCheckout: String, Codable, Sendable {
+    case pending, shared, isolated
 }
 
 struct OrchestratorTeam: Codable {
@@ -71,6 +77,10 @@ struct OrchestratorTeam: Codable {
     var writerBoots: [String: UUID]?
     /// Private folder identities survive release of the writer reservation, for corrections.
     var isolations: [String: OrchestratorIsolation]?
+    /// Writers assigned without an explicit checkout choice. The owner settles each one, durably and before its launch,
+    /// and every later attempt keeps that checkout. Absent for readers, explicit choices and older records, which keep
+    /// the assignment's stored `isolated` (absent: the shared checkout).
+    var automaticCheckouts: [String: AutomaticCheckout]?
     /// The last accepted viewer instruction, excluding intervening worker events.
     var directionRevision: Int?
     /// Revision before a run of activity-only records. A lead's own token usage is logged between
@@ -225,6 +235,10 @@ struct OrchestratorTeam: Codable {
             var job = OrchestratorAssignment(engineerID: engineer.id, initiativeID: initiative, spaceID: spaceID,
                                              title: try Self.text(title, max: 256), model: try model.map(Self.pin),
                                              readOnly: readOnly == true ? true : nil, thinking: thinking)
+            if isolated == nil, readOnly != true {
+                if automaticCheckouts == nil { automaticCheckouts = [:] }
+                automaticCheckouts?[job.id.rawValue] = .pending
+            }
             if isolated == true {
                 let isolation = try OrchestratorIsolation(source: space.path, assignment: job.id, directory: directory)
                 job.isolated = true

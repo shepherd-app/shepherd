@@ -67,7 +67,7 @@ struct OrchestratorDirectTests {
         }
         let scope = try DirectSpace(id: space.id, spaces: [space], support: support, home: home)
         let otherFile = support.appendingPathComponent("private")
-        try "excluded".write(to: otherFile, atomically: true, encoding: .utf8)
+        try "excluded".write(to: otherFile, atomically: false, encoding: .utf8)
         try FileManager.default.createSymbolicLink(at: root.appendingPathComponent("alias"), withDestinationURL: support)
         try FileManager.default.linkItem(at: otherFile, to: root.appendingPathComponent("shared"))
         for path in ["../private", "alias/private", "shared", otherFile.path, ".git/config", "x\0y", "a//b"] {
@@ -85,6 +85,86 @@ struct OrchestratorDirectTests {
         try FileManager.default.moveItem(at: root, to: moved)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         #expect(throws: OrchestrationError.self) { try scope.run(.write(path: "main", content: "wrong Space")) }
+    }
+
+    /// The server passes every Space, including its reserved Designs, Projects and Automations placeholders at a
+    /// literal "~". They name no folder, so a project under home stays readable; everything else under or over
+    /// that project, including look-alike placeholders, still blocks it.
+    @Test func reservedHomePlaceholdersDoNotBlockAProjectUnderHome() throws {
+        let (user, support, home, folder, reserved, space) = try homeProject()
+        #expect(DirectSpace.placeholders(in: reserved + [space]) == Set(reserved.map(\.id)))
+
+        let scope = try DirectSpace(id: space.id, spaces: reserved + [space], support: support, home: home)
+        #expect(try scope.run(.read(path: "README.md")).contains("synthetic readme"))
+        for placeholder in reserved {
+            #expect(throws: OrchestrationError.self) { try DirectSpace(id: placeholder.id, spaces: reserved + [space], support: support, home: home) }
+        }
+
+        var mixed = Space.designs(); mixed.holdsProjects = true
+        let shown = Space(name: "Automations", path: "~")
+        let blockers: [(String, [Space])] = [
+            ("home itself", [Space(name: "Home", path: user.path)]),
+            ("a parent", [Space(name: "Developer", path: folder.deletingLastPathComponent().path)]),
+            ("a nested Space", [Space(name: "Docs", path: folder.appendingPathComponent("docs").path)]),
+            ("a home alias", [Space(name: "Alias", path: "~/Developer", hidden: true)]),
+            ("a visible ~ named Automations", [shown]),
+            ("a second hidden ~", [Space(name: "Automations", path: "~", hidden: true)]),
+            ("a mixed role", [mixed]),
+            ("a reserved role at a concrete home", [Space(name: "Projects", path: user.path, hidden: true, holdsProjects: true)]),
+            ("pi's home", []),
+        ]
+        for (label, extra) in blockers {
+            // Extras come first so the server would select them for their role.
+            let scoped = label == "pi's home"
+                ? PiHome(directory: folder.appendingPathComponent("pi"), engine: home.engine, userHome: user.path) : home
+            #expect(throws: OrchestrationError.self, "\(label)") {
+                try DirectSpace(id: space.id, spaces: extra + reserved + [space], support: support, home: scoped)
+            }
+        }
+        #expect(throws: OrchestrationError.self) { try DirectSpace(id: space.id, spaces: reserved + [space], support: folder, home: home) }
+    }
+
+    /// The same project as above: its read-only shell also runs with the reserved placeholders present.
+    @Test func reservedHomePlaceholdersAllowTheReadOnlyShellInAProjectUnderHome() throws {
+        let (_, support, home, _, reserved, space) = try homeProject()
+        let scope = try DirectSpace(id: space.id, spaces: reserved + [space], support: support, home: home)
+        #expect(try scope.run(.shell(command: "exec cat README.md")).contains("synthetic readme"))
+    }
+
+    /// A project with a README under a scratch home, and the server's reserved Spaces as it creates and stores
+    /// them (SessionServer, +Automations, +ProjectRuntime), then reloads them.
+    private func homeProject() throws -> (user: URL, support: URL, home: PiHome, folder: URL, reserved: [Space], space: Space) {
+        let user = try scratch.make("home"), support = try scratch.make("support")
+        let home = PiHome(directory: support.appendingPathComponent("pi"), engine: PiSetup.app.files.engine, userHome: user.path)
+        let folder = user.appendingPathComponent("Developer/Atlas")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "# Atlas\nsynthetic readme".write(to: folder.appendingPathComponent("README.md"), atomically: false, encoding: .utf8)
+        func stored(_ space: Space) throws -> Space { try JSONDecoder().decode(Space.self, from: JSONEncoder().encode(space)) }
+        let reserved = try [Space.designs(), Space(name: "Projects", path: "~", hidden: true, holdsProjects: true),
+                            Space(name: "Automations", path: "~", hidden: true)].map(stored)
+        return (user, support, home, folder, reserved, Space(name: "Atlas", path: folder.path))
+    }
+
+    @Test func reservedPlaceholdersKeepWriterReservations() throws {
+        let f = try OrchestratorOwnerTests.Fixture()
+        let user = try scratch.make("home")
+        let home = PiHome(directory: PiSetup.app.files.directory, engine: PiSetup.app.files.engine, userHome: user.path)
+        let folder = user.appendingPathComponent("Atlas")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let space = Space(name: "Atlas", path: folder.path)
+        let spaces = [Space.designs(), Space(name: "Projects", path: "~", hidden: true, holdsProjects: true),
+                      Space(name: "Automations", path: "~", hidden: true), space]
+        let call = OrchestratorDirect(agent: f.lead, operation: UUID(), spaceID: space.id, action: .write(path: "new", content: "x"))
+        _ = try f.owner.reserveDirect(call, spaces: spaces, home: home)
+        let work = OrchestratorTool.assign(operationID: UUID(), engineer: "Mira", expertise: "Replay", initiative: nil,
+                                           spaceID: space.id, title: "Replay", prompt: "Check", model: nil)
+        _ = try f.owner.tool(work, agent: f.lead, spaces: spaces)
+        #expect(f.workers.isEmpty)
+        #expect(throws: CancellationError.self) { try f.owner.completeDirect(call) { throw CancellationError() } }
+        let engineer = try #require(f.workers.first?.turn.agent)
+        let blocked = OrchestratorDirect(agent: f.lead, operation: UUID(), spaceID: space.id, action: .read(path: "new"))
+        #expect(throws: OrchestrationError.self) { try f.owner.reserveDirect(blocked, spaces: spaces, home: home) }
+        f.owner.finish(engineer, result: .success("Done"))
     }
 
     @Test func writersExcludeEachOtherAndNeitherEngineerNorReviewWakeupCanActDirectly() throws {

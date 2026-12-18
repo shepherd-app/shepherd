@@ -40,8 +40,9 @@ Orchestrator engineers are an exception for direct filesystem writes. On macOS e
 runs under a write profile inherited by its child processes. It allows the assigned Space, the
 engineer's session and temporary directory, pi's settings lock, and `/dev/null`. An existing
 hard link shared outside the Space prevents launch. The preflight cannot prevent concurrent
-changes by another process. One writer runs per shared checkout. Opt-in isolated writers use separate
-managed Git worktrees at the recorded commit. They don't import uncommitted changes or modify
+changes by another process. One writer runs per shared checkout, counting a Space inside another as the same checkout. Isolated writers use separate
+managed Git worktrees at the recorded commit: those the lead asks for, and, unless the lead chose
+the shared checkout, a writer that would otherwise wait for one at a Git checkout's root. They don't import uncommitted changes or modify
 the source checkout. Stop retains the worktree for review, manual integration and cleanup.
 An assignment the lead marks
 read-only gets the same profile without the Space, so it may run beside that writer; if the

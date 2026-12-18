@@ -101,7 +101,7 @@ test('an exact worker model and optional thinking reach both lead commands', asy
   }
 });
 
-test('isolated writers require an explicit opt-in', async t => {
+test('an explicit checkout choice is sent either way; unset lets the host choose', async t => {
   const { tools, calls } = await launch(t, 'lead');
   const assign = tools.get('orchestrator_assign');
   assert.equal(assign.parameters.properties.isolated.type, 'boolean');
@@ -109,9 +109,11 @@ test('isolated writers require an explicit opt-in', async t => {
   const base = { engineer: 'Nova', expertise: 'Swift', spaceID: 'space-1', title: 'Write', prompt: 'Edit' };
   await assign.execute('i1', { ...base, isolated: true });
   await assign.execute('i2', { ...base, isolated: false });
-  const [isolated, writer] = calls.map(call => call.request.assign);
+  await assign.execute('i3', base);
+  const [isolated, shared, automatic] = calls.map(call => call.request.assign);
   assert.equal(isolated.isolated, true);
-  assert.ok(!('isolated' in writer));
+  assert.equal(shared.isolated, false);
+  assert.ok(!('isolated' in automatic));
 });
 
 test('scheduler calls bind one revision and operation, with optional atomic assignment staging', async t => {
