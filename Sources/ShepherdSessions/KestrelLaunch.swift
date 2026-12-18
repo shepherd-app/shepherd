@@ -1,0 +1,163 @@
+import Foundation
+import ShepherdCore
+import ShepherdProtocol
+
+/// How Shepherd starts Kestrel, the Swift harness linked into its own executable (Settings ▸ Experiments ▸
+/// Kestrel engine): the command that serves one thread over stdio, and the folder its threads keep their files in.
+public struct KestrelEngine: Sendable, Equatable {
+    /// The argument that makes Shepherd's executable serve a Kestrel thread instead of starting the app.
+    public static let argument = "--kestrel-rpc"
+
+    /// What starts Kestrel's RPC server; the launch appends its flags.
+    public var command: [String]
+    /// `<support>/kestrel`: each thread's session and transcript (`sessions/`) and the instructions it was started with (`prompts/`).
+    public var home: URL
+
+    /// Catalog providers served by an OpenAI-compatible endpoint named in `environment` (`HARNESS_BASE_URL`,
+    /// `HARNESS_API_KEY`), which Kestrel is asked for by the same name. The tests' scripted provider is one.
+    public var endpointProviders: Set<String> = []
+    /// Added to each launch's environment.
+    public var environment: [String: String] = [:]
+
+    public init(command: [String], home: URL) {
+        self.command = command
+        self.home = home
+    }
+
+    /// This executable, asked to serve a thread, with its files in this edition's support folder.
+    public static var app: KestrelEngine {
+        KestrelEngine(command: [Bundle.main.executablePath ?? CommandLine.arguments[0], argument],
+                      home: ShepherdPaths.supportDirectory().appendingPathComponent("kestrel", isDirectory: true))
+    }
+
+    /// Where the threads of `cwd` keep their sessions, named as pi names a folder's (`--<path>--`).
+    public func sessionDirectory(forCwd cwd: String) -> URL {
+        let name = "--" + PiHome.canonical(cwd).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: ":", with: "-") + "--"
+        return home.appendingPathComponent("sessions", isDirectory: true).appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// The session file Kestrel keeps for `sessionID` in `cwd`'s folder.
+    public func sessionFile(sessionID: String, cwd: String) -> URL {
+        sessionDirectory(forCwd: cwd).appendingPathComponent(sessionID).appendingPathExtension("harness-session")
+    }
+}
+
+/// An agent's Kestrel launch: the provider and model its `provider/model` id names, the instructions Shepherd
+/// hands it, and its command line. `KestrelLaunchTests` pins each.
+public enum KestrelLaunch {
+    /// A thread Kestrel can't run, said as the reason its start fails (Thread › Can't start).
+    public struct Unsupported: Error, Equatable, CustomStringConvertible {
+        public let description: String
+    }
+
+    /// A model as Kestrel is asked for it. `label` is the provider as Shepherd's catalog names it, which Kestrel
+    /// reports back, so the thread's model reads the same on either engine.
+    public struct Model: Equatable, Sendable {
+        public var provider: String
+        public var label: String
+        public var id: String
+    }
+
+    /// Kestrel's provider for each of the catalog's that it serves.
+    static let providers = ["anthropic": "anthropic", "openai-codex": "openai", "openai": "openai-api",
+                            "deepseek": "deepseek", "kimi-coding": "kimi", "moonshot": "kimi"]
+
+    /// The Kestrel provider and model a catalog id (`provider/model`) names. A provider Kestrel does not serve, or no
+    /// model at all, is refused with what to do about it.
+    public static func model(_ id: String?, endpointProviders: Set<String> = []) throws -> Model {
+        guard let id, let slash = id.firstIndex(of: "/"), slash > id.startIndex, id.index(after: slash) < id.endIndex else {
+            throw Unsupported(description: "Kestrel needs a model. Pick one for this thread, or set a default in Settings ▸ Agents.")
+        }
+        let label = String(id[..<slash])
+        guard let provider = providers[label] ?? (endpointProviders.contains(label) ? label : nil) else {
+            throw Unsupported(description: "Kestrel can't use \(label) models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, "
+                                + "or turn off Settings ▸ Experiments ▸ Kestrel engine.")
+        }
+        return Model(provider: provider, label: label, id: String(id[id.index(after: slash)...]))
+    }
+
+    /// Whether a new agent can run on Kestrel: a thread a person or another thread starts fresh. A design's agent, a
+    /// Project's coordinator, a side chat and an automation's run need tools only pi's extensions give them, and one
+    /// that resumes or was moved here continues a pi conversation.
+    public static func runs(_ config: NewAgentConfig) -> Bool {
+        config.designID == nil && config.coordinatorFor == nil && config.sideChatOf == nil && !config.isAutomation
+            && config.automationOrigin == nil && config.piSessionID == nil && config.movedFrom == nil
+    }
+
+    /// What Shepherd adds to Kestrel's own system prompt, as pi reads the same files: Settings ▸ Instructions'
+    /// `AGENTS.md`, then the `AGENTS.md` (or `CLAUDE.md`) of each folder from the outermost down to `cwd`, then
+    /// Settings ▸ Instructions' `APPEND_SYSTEM.md`. Empty when there are none. The user's home folder is not a project.
+    public static func instructions(cwd: String, instructionsDirectory: URL, userHome: String) -> String {
+        func read(_ url: URL) -> String {
+            ((try? String(contentsOf: url, encoding: .utf8)) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        var sections: [String] = []
+        let root = read(instructionsDirectory.appendingPathComponent(InstructionFile.agents.fileName))
+        if !root.isEmpty { sections.append("## Your instructions\n\n" + root) }
+        var folders: [URL] = []
+        var folder = URL(fileURLWithPath: PiHome.canonical(cwd), isDirectory: true)
+        let home = PiHome.canonical(userHome)
+        while folder.path != "/", folder.path != home, folders.count < 64 {
+            folders.append(folder)
+            folder = folder.deletingLastPathComponent()
+        }
+        for folder in folders.reversed() {
+            for name in ["AGENTS.md", "CLAUDE.md"] {
+                let text = read(folder.appendingPathComponent(name))
+                guard !text.isEmpty, text != root else { continue }
+                sections.append("## \(folder.appendingPathComponent(name).path)\n\n" + text)
+                break
+            }
+        }
+        var prompt = sections.isEmpty ? "" : "# Project context\n\nInstructions for working here. More specific files come later and win.\n\n"
+            + sections.joined(separator: "\n\n")
+        let append = read(instructionsDirectory.appendingPathComponent(InstructionFile.appendSystem.fileName))
+        if !append.isEmpty { prompt += (prompt.isEmpty ? "" : "\n\n") + append }
+        return prompt
+    }
+
+    /// Kestrel serving `sessionID` in `cwd`, from a login shell so its tools get the person's PATH and it gets their
+    /// provider keys, as pi does. `instructionsFile` is added to its system prompt when given.
+    public static func line(engine: KestrelEngine, cwd: String, sessionID: String, model: Model, thinking: String?,
+                            instructionsFile: String?) -> PiLaunch.Line {
+        var script = "cd -- \(PiLaunch.quoted(cwd)) && exec" + engine.command.map { " " + PiLaunch.quoted($0) }.joined()
+            + " --provider \(PiLaunch.quoted(model.provider)) --provider-label \(PiLaunch.quoted(model.label))"
+            + " --model \(PiLaunch.quoted(model.id))"
+            + " --session-dir \(PiLaunch.quoted(engine.sessionDirectory(forCwd: cwd).path)) --session-id \(PiLaunch.quoted(sessionID))"
+            + " --cwd \(PiLaunch.quoted(cwd))"
+            // Kestrel's own default ends a run after 25 model requests; a thread's run ends when the work does.
+            + " --max-turns 100000"
+        if let thinking { script += " --thinking \(PiLaunch.quoted(thinking))" }
+        if let instructionsFile { script += " --append-system-prompt-file \(PiLaunch.quoted(instructionsFile))" }
+        return PiLaunch.Line(script: script)
+    }
+
+    /// A line that starts nothing and says why, so the thread keeps its place with the reason.
+    public static func refused(_ reason: String) -> PiLaunch.Line {
+        PiLaunch.Line(script: "print -r -u2 -- \(PiLaunch.quoted(reason)); exit \(PiLaunch.refusedExitCode)")
+    }
+
+    /// The command an agent's Kestrel starts with, after writing the instructions it starts with. Whether its session is
+    /// new is the caller's to read before (`KestrelEngine.sessionFile`).
+    public static func command(for agent: Agent, cwd: String, engine: KestrelEngine, model: String?, thinking: ThinkingLevel?,
+                               instructionsDirectory: URL = ShepherdPaths.instructionsDirectory(), userHome: String,
+                               socketPath: String) throws -> SessionCommand {
+        let model = try self.model(model, endpointProviders: engine.endpointProviders)
+        let sessionID = agent.effectivePiSessionID
+        let prompt = instructions(cwd: cwd, instructionsDirectory: instructionsDirectory, userHome: userHome)
+        var file: String?
+        if !prompt.isEmpty {
+            let prompts = engine.home.appendingPathComponent("prompts", isDirectory: true)
+            try FileManager.default.createDirectory(at: prompts, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let url = prompts.appendingPathComponent(sessionID + ".md")
+            try PiHome.write(Data(prompt.utf8), to: url, mode: 0o600)
+            file = url.path
+        }
+        // Off is Kestrel's own default.
+        let level = thinking.flatMap { $0 == .off ? nil : $0.rawValue }
+        return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
+                                         instructionsFile: file).argv,
+                              env: engine.environment.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]) { $1 })
+    }
+}

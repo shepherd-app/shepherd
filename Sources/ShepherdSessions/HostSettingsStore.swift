@@ -77,6 +77,7 @@ public struct StoredHostPreferences: Codable, Equatable, Sendable {
         public var designTool = false
         public var computerUse = false
         public var threadGroups = false
+        public var kestrel = false
 
         public init() {}
     }

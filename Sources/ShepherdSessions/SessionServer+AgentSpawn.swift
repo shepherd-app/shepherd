@@ -117,6 +117,7 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
+        if agent.engine == .kestrel { return try await spawnKestrelAgent(spawn) }
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
             await fleetCredentialFence()
@@ -171,6 +172,60 @@ extension SessionServer {
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: command.env.isEmpty ? nil : command.env, runtime: .rpc),
             resuming: resuming)
+    }
+
+    /// Spawns a Kestrel thread's engine (`KestrelLaunch`): no pi home, extensions or MCP. Its model is the thread's, else
+    /// the space's or the host's default, since Kestrel's session does not keep one; a model Kestrel can't run keeps the
+    /// thread's place with the reason.
+    @MainActor
+    private func spawnKestrelAgent(_ spawn: AgentSpawn) async throws -> SessionInfo? {
+        let agent = spawn.agent, cwd = spawn.cwd, engine = kestrel
+        var command = spawn.problem.map(AgentLaunch.refusedCommand)
+        if command == nil {
+            let inherited = await projects.launchDefaults(for: cwd)
+            // The catalog asks pi: only a thread with no model of its own, in a space with none, waits for it.
+            var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
+            if model == nil {
+                let catalog = modelCatalog
+                model = await Task.detached { catalog().defaultModel }.value
+            }
+            let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+            do {
+                command = try KestrelLaunch.command(for: agent, cwd: cwd, engine: engine, model: model, thinking: thinking,
+                                                    userHome: pi.userHome, socketPath: socketPath)
+            } catch {
+                // Said in the thread as the engine's own last words (`NativeStartProblem.Kind.exited`).
+                command = SessionCommand(argv: KestrelLaunch.refused(String(describing: error)).argv, env: [:])
+            }
+        }
+        StartTimeline.mark("spawn.command-built", agent.id.rawValue)
+        guard spawn.stillWanted() else { return nil }
+        let releaseCheckout = try spawn.reserveCheckout?(cwd)
+        defer { releaseCheckout?() }
+        guard let started = command else { return nil }
+        return try await createSession(
+            params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+    }
+
+    /// A Kestrel thread's model and thinking level live in its agent record, since its session keeps neither: an
+    /// accepted change is saved for its next start.
+    func rememberKestrelSetting(_ request: NativeThreadRequest, result: NativeThreadResult, agentID: AgentID) async {
+        guard case .accepted = result, state.agents.first(where: { $0.id == agentID })?.engine == .kestrel else { return }
+        switch request {
+        case .setModel(_, _, _, let model):
+            try? await mutateStateOffQueue { state in
+                guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+                state.agents[index].model = model
+            }
+        case .setThinking(_, _, _, let level):
+            try? await mutateStateOffQueue { state in
+                guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+                state.agents[index].thinkingLevel = ThinkingLevel(rawValue: level)
+            }
+        default:
+            break
+        }
     }
 
     public static func folderExists(_ path: String) -> Bool {

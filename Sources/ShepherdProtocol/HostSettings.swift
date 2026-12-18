@@ -135,6 +135,9 @@ public struct HostSettings: Codable, Hashable, Sendable {
     /// Settings ▸ Experiments ▸ Thread groups (`threadGroupsExperimentCapability`). Older hosts omit
     /// it, which reads as false.
     public var threadGroupsEnabled: Bool
+    /// Settings ▸ Experiments ▸ Kestrel engine (`kestrelExperimentCapability`): new threads run on Kestrel instead of pi.
+    /// Older hosts omit it, which reads as false.
+    public var kestrelEnabled: Bool
     /// Legacy: Settings ▸ Experiments ▸ Loops, which is gone now that Loops are on everywhere. Kept so
     /// a client from the experiment's releases still shows Loops; hosts send true. Older hosts omit it,
     /// which reads as false (they serve Run loops only, as `loops.v1` says).
@@ -199,7 +202,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
                 generatePRDescriptions: Bool = true, deleteLocalBranch: Bool = true, mergePRAutomatically: Bool = false,
                 mergeMethod: MergeMethod = .squash, closeOnMerge: Bool = false, backgroundService: Bool? = nil,
                 designToolEnabled: Bool = false, threadsStartThreads: Bool = false, subThreadPlace: SpawnPlace = .checkout, computerUseEnabled: Bool = false,
-                threadGroupsEnabled: Bool = false, loopsEnabled: Bool = false,
+                threadGroupsEnabled: Bool = false, kestrelEnabled: Bool = false, loopsEnabled: Bool = false,
                 subagentDefaults: SubagentDefaults = SubagentDefaults(), worktreeDeleteAction: WorktreeDeleteAction = .ask,
                 skillsInSlashMenu: Bool = true, mcpProjectConfig: Bool = false,
                 slashCommands: [NativeCommand] = [], hiddenSlashCommands: [String] = [],
@@ -236,6 +239,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         self.subThreadPlace = subThreadPlace
         self.computerUseEnabled = computerUseEnabled
         self.threadGroupsEnabled = threadGroupsEnabled
+        self.kestrelEnabled = kestrelEnabled
         self.loopsEnabled = loopsEnabled
         self.subagentDefaults = subagentDefaults
         self.worktreeDeleteAction = worktreeDeleteAction
@@ -265,7 +269,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case worktreeBase, fetchBeforeCreating, commitRemainingWork, generatePRDescriptions
         case deleteLocalBranch, mergePRAutomatically, mergeMethod, closeOnMerge, backgroundService, listenerPort, listenerProblem, listenerProblemDetail, bundledExtensions, installedExtensions
         case updatePiDaily, updateExtensionsDaily, fleetWeights, fleetThreadsCanSend, fleetThreadCap, fleetAutoDispatch, fleetBatteryCountsHalf, fleetUncommitted, fleetSnapshotExcludes, fleetCheckIgnores
-        case designToolEnabled, threadsStartThreads, subThreadPlace, computerUseEnabled, threadGroupsEnabled, loopsEnabled, subagentDefaults, worktreeDeleteAction
+        case designToolEnabled, threadsStartThreads, subThreadPlace, computerUseEnabled, threadGroupsEnabled, kestrelEnabled, loopsEnabled, subagentDefaults, worktreeDeleteAction
         case skillsInSlashMenu, mcpProjectConfig, slashCommands, hiddenSlashCommands
     }
 
@@ -302,6 +306,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         subThreadPlace = (try? c.decodeIfPresent(SpawnPlace.self, forKey: .subThreadPlace)) ?? nil ?? .checkout
         computerUseEnabled = try c.decodeIfPresent(Bool.self, forKey: .computerUseEnabled) ?? false
         threadGroupsEnabled = try c.decodeIfPresent(Bool.self, forKey: .threadGroupsEnabled) ?? false
+        kestrelEnabled = try c.decodeIfPresent(Bool.self, forKey: .kestrelEnabled) ?? false
         loopsEnabled = try c.decodeIfPresent(Bool.self, forKey: .loopsEnabled) ?? false
         subagentDefaults = (try? c.decodeIfPresent(SubagentDefaults.self, forKey: .subagentDefaults)) ?? nil ?? SubagentDefaults()
         worktreeDeleteAction = (try? c.decodeIfPresent(WorktreeDeleteAction.self, forKey: .worktreeDeleteAction)) ?? nil ?? .ask
@@ -368,6 +373,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
         case .subThreadPlace(let place): subThreadPlace = place
         case .computerUseEnabled(let on): computerUseEnabled = on
         case .threadGroupsEnabled(let on): threadGroupsEnabled = on
+        case .kestrelEnabled(let on): kestrelEnabled = on
         case .loopsEnabled(let on): loopsEnabled = on
         case .subagentDefaults(var defaults):
             defaults.concurrency = min(SubagentDefaults.concurrencyRange.upperBound, max(SubagentDefaults.concurrencyRange.lowerBound, defaults.concurrency))
@@ -447,6 +453,8 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
     case computerUseEnabled(Bool)
     /// `RemoteProtocol.threadGroupsExperimentCapability`.
     case threadGroupsEnabled(Bool)
+    /// `RemoteProtocol.kestrelExperimentCapability`.
+    case kestrelEnabled(Bool)
     /// Legacy: the Loops experiment's switch, from a client of its releases. Hosts no longer offer
     /// `RemoteProtocol.loopsExperimentCapability`, and one that is sent changes nothing.
     case loopsEnabled(Bool)
@@ -476,6 +484,7 @@ public enum HostSettingChange: Codable, Hashable, Sendable {
         case .threadsStartThreads, .subThreadPlace: RemoteProtocol.hostSettingsSubThreadsCapability
         case .computerUseEnabled: RemoteProtocol.computerUseExperimentCapability
         case .threadGroupsEnabled: RemoteProtocol.threadGroupsExperimentCapability
+        case .kestrelEnabled: RemoteProtocol.kestrelExperimentCapability
         case .loopsEnabled: RemoteProtocol.loopsExperimentCapability
         case .subagentDefaults, .worktreeDeleteAction, .skillsInSlashMenu, .mcpProjectConfig, .slashCommand:
             RemoteProtocol.hostSettingsV2Capability

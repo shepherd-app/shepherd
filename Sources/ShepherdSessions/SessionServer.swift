@@ -913,6 +913,10 @@ public final class SessionServer: @unchecked Sendable {
     var projectsEnabled = false
     /// Settings ▸ Experiments ▸ Thread groups: `agent_group` is refused while it is off (`setThreadGroupsEnabled`).
     var threadGroupsEnabled = false
+    /// Settings ▸ Experiments ▸ Kestrel engine: a new thread runs on Kestrel instead of pi (`setKestrelEnabled`).
+    var kestrelEnabled = false
+    /// What starts Kestrel and where its threads keep their files. Tests name a built engine and a scratch folder.
+    public var kestrel = KestrelEngine.app
     var projectsGeneration: UInt64 = 0
     var projectReadAuthority: [ProjectID: UUID] = [:]
     // Current visible executor routes only. Removal/replacement rotates that Space's grant, not its peers'.
@@ -1056,7 +1060,7 @@ public final class SessionServer: @unchecked Sendable {
     // can replace this if concurrent large transfers become necessary.
     var projectFolderOperation = false
     private var projectDirectoryRequests = 0
-    private let modelCatalog: ModelCatalog
+    let modelCatalog: ModelCatalog
     private let refreshesModelCatalog: Bool
     /// Which pi this server's agents run, and its home (`PiSetup`).
     public let pi: PiSetup
@@ -2403,6 +2407,12 @@ public final class SessionServer: @unchecked Sendable {
     /// Settings ▸ Experiments ▸ Goals applies to live controllers without restarting pi.
     /// Settings ▸ Experiments ▸ Thread groups, from the app: `threadGroups.v1` is offered while it is on, and connected clients are told as it
     /// switches; off, `agent_group` is refused. The threads keep their groups either way.
+    /// Settings ▸ Experiments ▸ Kestrel engine, from the app: threads started from now on run on Kestrel. A thread keeps
+    /// the engine it started on, so switching changes none that exist.
+    public func setKestrelEnabled(_ enabled: Bool) {
+        queue.async { self.kestrelEnabled = enabled }
+    }
+
     public func setThreadGroupsEnabled(_ enabled: Bool) {
         queue.async {
             guard self.threadGroupsEnabled != enabled else { return }
@@ -3039,7 +3049,11 @@ public final class SessionServer: @unchecked Sendable {
     /// Pi-level failures remain NativeThreadResult.failure. Cancellation does not undo
     /// dispatch; as with TCP, callers must ignore stale responses and never auto-retry.
     public func nativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
-        guard let sent = request.designReferences, !sent.isEmpty else { return try await dispatchNativeThread(agentID: agentID, request: request) }
+        guard let sent = request.designReferences, !sent.isEmpty else {
+            let result = try await dispatchNativeThread(agentID: agentID, request: request)
+            await rememberKestrelSetting(request, result: result, agentID: agentID)
+            return result
+        }
         // Design references: resolved at the version each pins and kept with the message, fenced
         // from what the host read, never from what was sent; the agent may read those copies once
         // they go.
