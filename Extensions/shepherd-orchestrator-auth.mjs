@@ -60,7 +60,8 @@ try {
   const { aborted, errors } = await runtime.refresh({ allowNetwork: false, providers: [provider] });
   if (aborted || errors.has(provider) || runtime.getError()) throw new Error();
   const model = runtime.getModel(provider, id);
-  if (!model || model.provider !== provider || !model.api || !model.baseUrl ||
+  // Azure has an empty catalog URL; its actual endpoint comes from AuthResult.env.
+  if (!model || model.provider !== provider || !model.api || typeof model.baseUrl !== "string" ||
       !runtime.getAvailableSnapshot().some(m => m.provider === provider && m.id === id)) throw new Error();
   peer.write(JSON.stringify({ provider, id, registrations, model: snapshot(model),
     oauth: runtime.isUsingOAuth(provider), subscription: runtime.isUsingSubscription(provider) }) + "\n");

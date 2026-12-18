@@ -153,6 +153,21 @@ for (const sdk of ["dist/index.js", "dist/bundle/index.js"]) {
     }), 1);
   });
 
+  test(sdk + ": Azure can resolve its empty catalog URL from request env", { timeout: 25000 }, async t => {
+    const home = fixture(t);
+    fs.writeFileSync(path.join(home, "auth.json"), JSON.stringify({
+      azure: { type: "api_key", key: "secret-key", env: { AZURE_OPENAI_BASE_URL: "https://secret-resource.invalid" } },
+    }));
+    const host = await start(t, sdk, home, "azure/gpt-4.1");
+    assert.equal(await worker(t, sdk, host, async (load, assert) => {
+      const runtime = await load();
+      const [model] = runtime.getAvailableSnapshot();
+      assert.equal(model.baseUrl, "");
+      const { options } = await runtime.prepareRequest(model);
+      assert.deepEqual(options.env, { AZURE_OPENAI_BASE_URL: "https://secret-resource.invalid" });
+    }), 1);
+  });
+
   test(sdk + ": models.json provider needs no worker stores", { timeout: 25000 }, async t => {
     const home = fixture(t);
     fs.writeFileSync(path.join(home, "models.json"), JSON.stringify({ providers: {

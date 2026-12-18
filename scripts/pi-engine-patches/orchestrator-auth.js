@@ -63,7 +63,7 @@ export async function orchestratorRuntime(agentDir) {
     try {
         const { provider, id, model, registrations, oauth, subscription } = await receive();
         if (!provider || !id || !Array.isArray(registrations) || model?.provider !== provider || model.id !== id ||
-            !model.api || !model.baseUrl || (model.type && model.type !== "chat")) throw new Error();
+            !model.api || typeof model.baseUrl !== "string" || (model.type && model.type !== "chat")) throw new Error();
         const { api, baseUrl } = model;
         const runtime = await ModelRuntime.create({
             credentials: AuthStorage.inMemory(), modelsPath: null, refreshOnCreate: false,
