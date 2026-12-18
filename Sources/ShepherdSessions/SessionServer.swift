@@ -120,6 +120,7 @@ public final class SessionServer: @unchecked Sendable {
 
     final class ExtensionConnection {
         let fd: Int32
+        var directCall: OrchestratorDirect?
         let projectMCPOwner = UUID()
         var projectMCPRequests: [Int: Task<Void, Never>] = [:]
         var directoryReads: [Int: (token: UUID, task: Task<Void, Never>)] = [:]
@@ -186,6 +187,9 @@ public final class SessionServer: @unchecked Sendable {
         /// `designChanged` for these.
         var watchedDesigns: Set<DesignID> = []
         var watchedExecutions: Set<ProjectExecutionKey> = []
+        // Only a successful newest-page read subscribes this connection to replacements.
+        var watchedLead: OrchestratorID?
+        var watchedAssignment: AssignmentID?
         var watchedThreads: Set<AgentID> = []
         var revisedThreads: Set<AgentID> = []
         var threadHintScheduled = false
@@ -1421,6 +1425,8 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.orchestratorsExperimentCapability || orchestratorRuntime?.enabled != nil)
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
                 && ($0 != RemoteProtocol.orchestratorComposerCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.orchestratorThreadsCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.orchestratorSchedulerCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -4487,13 +4493,28 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .orchestrators(let id, let request):
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`); the owner answers on this queue, now or later.
+            if case .schedule = request, !offeredCapabilities(to: client).contains(RemoteProtocol.orchestratorSchedulerCapability) {
+                send(.error(id: id, code: "update_required", message: "This host doesn't offer scheduling."), to: client)
+                return
+            }
             orchestratorRequest(request) { result in
-                self.queue.async {
-                    guard self.clients[client.fd] === client else { return }
-                    switch result {
-                    case .success(let value): self.send(.orchestrators(id: id, result: value), to: client)
-                    case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
-                    }
+                // Already on the server queue. Register in this same turn so a delta behind
+                // the snapshot on the owner queue cannot overtake the registration.
+                guard self.clients[client.fd] === client else { return }
+                switch result {
+                case .success(var value):
+                    if client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
+                        switch request {
+                        case .read(let lead):
+                            if client.watchedLead != lead { client.watchedAssignment = nil }
+                            client.watchedLead = lead
+                        case .history(let lead, let assignment, nil) where client.watchedLead == lead:
+                            client.watchedAssignment = assignment
+                        default: break
+                        }
+                    } else { value.stream = nil }
+                    self.send(.orchestrators(id: id, result: value), to: client)
+                case .failure(let error): self.send(.error(id: id, code: (error as? LogicalProjectsError)?.code ?? "orchestrator_failed", message: String(describing: error)), to: client)
                 }
             }
         case .projects(let id, let request):
@@ -5851,6 +5872,21 @@ public final class SessionServer: @unchecked Sendable {
         }
     }
 
+    /// Committed state invalidates every connected viewer's list. Only the reader of a lead
+    /// or its inspected assignment needs the transient assistant text. Server queue.
+    func orchestratorsChanged(_ stream: OrchestratorStream?) {
+        guard orchestratorsAvailable,
+              let payload = try? NDJSON.encode(RemoteReply.orchestratorsChanged(stream: stream)) else { return }
+        for client in clients.values where client.isRemote && client.authenticated && client.fleetPeerID == nil
+            && client.clientCapabilities.contains(RemoteProtocol.orchestratorThreadsCapability) {
+            if let stream {
+                guard client.watchedLead == stream.lead,
+                      stream.entry.assignmentID == nil || client.watchedAssignment == stream.entry.assignmentID else { continue }
+            }
+            enqueuePayload(payload, to: client)
+        }
+    }
+
     /// The design systems changed: the app lists them again, and so does each remote client
     /// that reads the push (`designSystemsCapability`). Any thread.
     func designSystemsDidChange() {
@@ -6342,6 +6378,7 @@ public final class SessionServer: @unchecked Sendable {
             ShepherdLog.connection("\(client.isLocal ? "local app" : "remote client") on fd \(client.fd) disconnected: \(reason) "
                 + "(\(client.queuedReplyBytes) B unwritten)")
         }
+        client.directCall?.cancel()
         hostUpdateRequests[.client(client.fd)] = nil
         let parked = parkedForUpdate.filter { $0.value.fd == client.fd }.keys
         if !parked.isEmpty {
@@ -6500,7 +6537,7 @@ public final class SessionServer: @unchecked Sendable {
         switch message {
         case .orchestrator(let id, let agent, let request):
             // The owner decides the caller's team and role from the live thread; the connection already speaks for `agent`.
-            orchestratorTool(request, agent: agent) { result in
+            orchestratorTool(request, agent: agent, client: client) { result in
                 self.queue.async {
                     guard self.clients[client.fd] === client else { return }
                     switch result {
@@ -8435,6 +8472,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Server queue, after a successfully persisted commit (including an off-queue staged one).
     func stateDidCommit(before: ShepherdState) {
         let state = store.state
+        if before.spaces != state.spaces { orchestratorRuntime?.cancelDirectCalls() }
         refreshExecutionSpaceAuthority(before: before.spaces)
         refreshNativeRecoveryAuthority(before: before)
         for old in before.projects {

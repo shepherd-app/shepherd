@@ -1,6 +1,7 @@
 import Foundation
 import ShepherdCore
 import ShepherdProtocol
+import ShepherdRemote
 
 /// What the Orchestrator screens show, derived from the host's read: pure values, no views, so the grouping and wording
 /// are checked without a simulator (`OrchestratorPresentationCheck`).
@@ -52,19 +53,10 @@ struct OrchestratorLine: Identifiable, Equatable {
 }
 
 enum OrchestratorPresentation {
-    enum Section: String, CaseIterable, Identifiable {
-        case active = "In progress", waiting = "Waiting", completed = "Completed"
-        var id: Self { self }
-    }
+    typealias Section = OrchestratorWorkSection
 
     static func sections(_ groups: [OrchestratorWorkGroup]) -> [Section: [OrchestratorWorkRow]] {
-        Dictionary(grouping: groups.flatMap(\.rows)) { row in
-            switch row.phase {
-            case .reported, .running, .stopping: .active
-            case .queued, .waiting, .failed, .unknown: .waiting
-            case .verified, .stopped: .completed
-            }
-        }
+        Dictionary(grouping: groups.flatMap(\.rows)) { Section($0.phase) }
     }
 
     static func phaseLabel(_ phase: OrchestratorAssignment.Phase) -> String {
@@ -150,6 +142,22 @@ enum OrchestratorPresentation {
             guard !matches.isEmpty else { return nil }
             return OrchestratorWorkGroup(initiative: group.initiative, title: group.title, stopped: group.stopped, rows: matches)
         }
+    }
+
+    /// Each custom Work message contributes one note, in message order. Associate it by identity, not
+    /// wording: two engineers can report identical progress in the same turn.
+    static func noteEntries(in row: NativeThreadRow) -> [String: UUID] {
+        guard let items = row.presentation?.items else { return [:] }
+        let notes = items.compactMap { item -> String? in
+            if case .note(let id, _) = item { return id }
+            return nil
+        }
+        guard !notes.isEmpty else { return [:] }
+        let entries = row.turn.messages.filter { $0.role == "custom" }.map(\.entryID)
+        guard notes.count == entries.count else { return [:] }
+        var ids: [String: UUID] = [:]
+        for (note, entry) in zip(notes, entries) { ids[note] = UUID(uuidString: entry) }
+        return ids
     }
 
     /// The conversation oldest first, so the newest sits above the composer; ties keep the host's order.

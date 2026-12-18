@@ -12,6 +12,7 @@ struct OrchestratorSidebarSection: View {
     var body: some View {
         if let model = vm.orchestrators {
             OrchestratorLeadList(vm: vm, model: model)
+                .id(ObjectIdentifier(model))
         }
     }
 }
@@ -21,8 +22,7 @@ private struct OrchestratorLeadList: View {
     var model: OrchestratorsModel
 
     var body: some View {
-        let rows = OrchestratorLeadRow.rows(leads: model.client.leads, selected: model.client.selected,
-                                            showing: vm.shownDestination == .project)
+        let rows = model.leadRows(showing: vm.shownDestination == .project)
         VStack(alignment: .leading, spacing: 0) {
             SHProjectsHeader("Orchestrators", addLabel: "New Orchestrator", add: { vm.newOrchestrator() })
             ForEach(rows) { row in

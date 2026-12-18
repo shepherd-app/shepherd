@@ -87,6 +87,68 @@ struct OrchestratorFlowTests {
         expectScenarioCompleted(result)
     }
 
+    @Test func evidenceOnAnOlderPageStillOpensItsOwnRecord() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { @MainActor in
+                let host = OrchestratorFixtureHost.atlas()
+                host.earlierEvidence = .init(kind: .evidence, text: "Earlier replay result", assignmentID: host.replay.id,
+                                             attemptID: host.replay.attemptID)
+                let rig = try await Rig(host: host, selecting: host.leadID)
+                defer { rig.stop() }
+                let store = rig.client.threadStore(for: host.leadID)
+                try await eventuallyOnMain("native history is ready") { store.ready }
+                await store.loadOlder()
+                await rig.client.refresh()
+                try await eventuallyOnMain("the paged evidence card") { rig.labels().contains { $0.contains("Earlier replay result") } }
+                try rig.press(try #require(rig.labels().first { $0.contains("Earlier replay result") }))
+                try await eventuallyOnMain("the original assignment opens") {
+                    rig.client.inspecting == host.replay.id && rig.shows("Full log: eleven-second replay")
+                }
+                #expect(host.sent.isEmpty)
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
+    @Test func partialMarkdownRendersBeforeSettlementAndBecomesOneNativeReply() async {
+        let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
+            await completingScenario { @MainActor in
+                let host = OrchestratorFixtureHost.atlas()
+                let rig = try await Rig(host: host, selecting: host.leadID)
+                defer { rig.stop() }
+                let store = rig.client.threadStore(for: host.leadID)
+                let partial = OrchestratorEntry(kind: .lead, text: "Checking **delivery IDs**.")
+                host.stream = .init(lead: host.leadID, entry: partial, sequence: 1)
+                await rig.client.refresh()
+                try await eventuallyOnMain("visible Markdown before the host saves a reply") {
+                    rig.shows("delivery IDs") && store.snapshot?.provisional.first?.entryID == partial.id.uuidString
+                }
+                let reply = OrchestratorEntry(id: partial.id, kind: .lead,
+                    text: partial.text + "\n\n```swift\nlet deliveries = 1\n```\n\nOne alert fired.", date: partial.date)
+                host.stream = .init(lead: host.leadID, entry: reply, sequence: 2)
+                await rig.client.refresh()
+                // The Copy button is hover-only. Inspect the actual native field as ThreadCodeBlockTests does.
+                @MainActor func selectableCode(in view: NSView) -> Bool {
+                    if let field = view as? NSTextField, field.isSelectable, !field.isEditable,
+                       field.stringValue.trimmingCharacters(in: .newlines) == "let deliveries = 1" { return true }
+                    return view.subviews.contains { selectableCode(in: $0) }
+                }
+                try await eventuallyOnMain("the new words in the live reply") { rig.shows("One alert fired.") }
+                try await eventuallyOnMain("a live, selectable native code block") {
+                    selectableCode(in: rig.window.host)
+                }
+                host.settle(reply)
+                await rig.client.refresh()
+                try await eventuallyOnMain("the persisted reply and no provisional duplicate") {
+                    store.snapshot?.provisional.isEmpty == true &&
+                    store.snapshot?.messages.filter { $0.entryID == reply.id.uuidString }.count == 1 &&
+                    rig.shows("One alert fired.") && selectableCode(in: rig.window.host)
+                }
+            }
+        }
+        expectScenarioCompleted(result)
+    }
+
     /// The Work pane's folds, search, tabs and rows, and a row with nothing recorded says so.
     @Test func workPaneFoldsSearchesAndOpensRows() async {
         let result = await #expect(processExitsWith: .success, observing: [\.standardOutputContent, \.standardErrorContent]) {
@@ -177,6 +239,9 @@ struct OrchestratorFlowTests {
         try rig.press("Send")
         try await eventuallyOnMain("the image-only message at the lead") { host.sent.count == 1 }
         #expect(host.sent[0].lead == lead && host.sent[0].text.isEmpty && host.sent[0].images == 1 && host.sent[0].model == nil)
+        try await eventuallyOnMain("the image-only message reaches the native thread") {
+            rig.client.composerStore(for: lead).snapshot?.messages.last(where: { $0.role == "user" })?.blocks.first?.text == "1 image"
+        }
         try await eventuallyOnMain("the image to leave the composer and show as sent") {
             rig.window.layout()
             return input.attachments.isEmpty && rig.shows("1 image")
@@ -300,7 +365,12 @@ struct OrchestratorFlowTests {
                                 "the evidence card is a control: \(rig.labels())")
         try rig.press(card)
         #expect(rig.client.inspecting == host.replay.id)
-        await rig.client.refresh()
+        let leadStore = rig.client.threadStore(for: host.leadID)
+        let engineerStore = rig.client.threadStore(for: host.leadID, assignmentID: host.replay.id)
+        try await eventuallyOnMain("two native thread views to load distinct histories without a manual refresh") {
+            leadStore.ready && engineerStore.ready && !leadStore.listRows.isEmpty && !engineerStore.listRows.isEmpty
+        }
+        #expect(leadStore !== engineerStore)
         #expect(host.requests.contains(.history(host.leadID, assignmentID: host.replay.id, before: nil)))
         try await rig.waitForControl("Back to work")
         do {
@@ -351,6 +421,7 @@ struct OrchestratorFlowTests {
     @MainActor
     private static func workPane() async throws {
         let host = OrchestratorFixtureHost.atlas()
+        host.scheduler = true
         let rig = try await Rig(host: host, selecting: host.leadID)
         defer { rig.stop() }
         let replayRow = "Ignore replayed notifications, Rowan, reported"
@@ -359,9 +430,32 @@ struct OrchestratorFlowTests {
         try await rig.waitForControl(reviewRow)
         #expect(rig.control(replayRow) != nil && rig.control(testRow) != nil)
 
+        try await rig.waitForControl("Dispatch eligible")
+        try rig.press("Dispatch eligible")
+        try await eventuallyOnMain("dispatch of the current lead's queue without changing the pin") {
+            host.requests.contains {
+                if case .schedule(host.leadID, _, 4, .dispatch) = $0 { return true }
+                return false
+            } && !rig.client.loading
+        }
+        #expect(rig.control(reviewRow) != nil)
+        if let path = ProcessInfo.processInfo.environment["SHEPHERD_PREVIEW_DIR"] {
+            for dark in [false, true] {
+                let shot = OffscreenWindow(size: CGSize(width: 1440, height: 900), dark: dark,
+                                           OrchestratorPage(model: rig.model, chrome: PageHeaderChrome()))
+                defer { shot.close() }
+                shot.layout()
+                let view = shot.host
+                let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+                view.cacheDisplay(in: view.bounds, to: bitmap)
+                let png = try #require(bitmap.representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: path).appendingPathComponent("schedule-\(dark ? "dark" : "light").png"))
+            }
+        }
+
         // Folding a group hides its rows and keeps the others; unfolding brings them back.
         try rig.press("Waiting, 1 assignments, open")
-        #expect(rig.model.folded == [.waiting])
+        #expect(rig.model.folded == [.status(.waiting)])
         try await eventuallyOnMain("the folded row to leave") { rig.control(reviewRow) == nil && rig.control(replayRow) != nil }
         try rig.press("Waiting, 1 assignments, folded")
         #expect(rig.model.folded.isEmpty)
@@ -388,8 +482,10 @@ struct OrchestratorFlowTests {
         // Work with nothing recorded says so, and Back is there.
         try rig.press(reviewRow)
         #expect(rig.client.inspecting == host.review.id)
-        await rig.client.refresh()
-        try await eventuallyOnMain("the empty record") { rig.shows("Nothing recorded for this work yet.") }
+        try await eventuallyOnMain("the scheduled row loads its record without a manual refresh") {
+            host.requests.contains(.history(host.leadID, assignmentID: host.review.id, before: nil))
+                && rig.shows("Nothing recorded for this work yet.")
+        }
         try rig.press("Back to work")
         try await rig.waitForControl(reviewRow)
         #expect(host.sent.isEmpty)
@@ -598,12 +694,21 @@ private final class OrchestratorFixtureHost {
     private(set) var sent: [Sent] = []
     /// Every request fails, as an unreachable host does.
     var down = false
+    var scheduler = false
     /// An ordinary message waits here before the host takes it.
     var hold: Gate?
 
     let leadID: OrchestratorID
     private(set) var leadSummaries: [OrchestratorSummary]
     private var transcripts: [OrchestratorID: [OrchestratorEntry]] = [:]
+    var stream: OrchestratorStream?
+    var earlierEvidence: OrchestratorEntry?
+
+    func settle(_ reply: OrchestratorEntry) {
+        transcripts[leadID, default: []].append(reply)
+        stream = nil
+        leadSummaries[0].revision += 1
+    }
     private var records: [AssignmentID: [OrchestratorEntry]] = [:]
     private var accepted: Set<UUID> = []
     private var assignments: [OrchestratorAssignment]
@@ -661,8 +766,7 @@ private final class OrchestratorFixtureHost {
     }
 
     private static func isStop(_ text: String) -> Bool {
-        let lowered = text.lowercased()
-        return lowered == "stop" || lowered.hasPrefix("stop ")
+        OrchestratorControl(text, initiatives: [])?.isStop == true
     }
 
     private func take(lead: OrchestratorID, operation: UUID, text: String, images: Int, model: String?, thinking: String?, tier: ServiceTier?) async -> OrchestratorResult {
@@ -708,15 +812,23 @@ private final class OrchestratorFixtureHost {
         case .read(let id):
             guard let summary = leadSummaries.first(where: { $0.id == id }) else { return OrchestratorResult() }
             let ours = id == leadID
-            return OrchestratorResult(leads: [summary], engineers: ours ? engineers : [], initiatives: ours ? initiatives : [],
-                                      assignments: ours ? assignments : [], entries: transcripts[id] ?? [])
+            var result = OrchestratorResult(leads: [summary], engineers: ours ? engineers : [], initiatives: ours ? initiatives : [],
+                                            assignments: ours ? assignments : [], entries: transcripts[id] ?? [])
+            if ours { result.stream = stream }
+            if ours, earlierEvidence != nil { result.before = result.entries.first?.id }
+            if ours, scheduler {
+                result.schedule = [.init(review, position: 1, blockers: [review.detail])]
+            }
+            return result
+        case .history(leadID, nil, let cursor?) where cursor == transcripts[leadID]?.first?.id:
+            return OrchestratorResult(entries: [earlierEvidence].compactMap { $0 })
         case .history(_, let assignment, _):
             return OrchestratorResult(entries: assignment.flatMap { records[$0] } ?? [])
         case .message(let lead, let operation, _, let text):
             return await take(lead: lead, operation: operation, text: text, images: 0, model: nil, thinking: nil, tier: nil)
         case .compose(let lead, let operation, _, let text, let images, let model, let thinking, let tier):
             return await take(lead: lead, operation: operation, text: text, images: images.count, model: model, thinking: thinking, tier: tier)
-        case .stop, .resume:
+        case .stop, .resume, .schedule:
             return OrchestratorResult()
         }
     }

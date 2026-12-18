@@ -44,15 +44,17 @@ async function launch(t, role, reply = request => ({ type: 'orchestrator', id: r
   return { calls, tools, hooks, active };
 }
 
-test('a lead has exactly its six tools, sends the typed requests, and is limited to them', async t => {
+test('a lead has only typed Orchestrator tools and never the unrestricted builtins', async t => {
   const { calls, tools, hooks, active } = await launch(t, 'lead', request => ({ type: 'orchestrator', id: request.id, text: `reply ${request.id}` }));
-  const names = ['orchestrator_team', 'orchestrator_recall', 'orchestrator_report', 'orchestrator_assign', 'orchestrator_follow_up', 'orchestrator_review'];
+  const names = ['orchestrator_team', 'orchestrator_recall', 'orchestrator_report', 'orchestrator_assign', 'orchestrator_follow_up', 'orchestrator_review',
+    'orchestrator_inspect_schedule', 'orchestrator_priority', 'orchestrator_reorder', 'orchestrator_pause', 'orchestrator_resume', 'orchestrator_dependencies', 'orchestrator_dispatch',
+    'orchestrator_read', 'orchestrator_search', 'orchestrator_edit', 'orchestrator_write', 'orchestrator_shell'];
   assert.deepEqual([...tools.keys()], names);
 
   hooks.get('session_start')();
   assert.deepEqual(active, [names]);
   assert.equal(hooks.get('tool_call')({ toolName: 'orchestrator_assign' }), undefined);
-  for (const toolName of ['bash', 'edit', 'agent_spawn', 'orchestrator_progress']) assert.equal(hooks.get('tool_call')({ toolName }).block, true, toolName);
+  for (const toolName of ['bash', 'read', 'grep', 'edit', 'write', 'ls', 'agent_spawn', 'orchestrator_progress']) assert.equal(hooks.get('tool_call')({ toolName }).block, true, toolName);
 
   const team = await tools.get('orchestrator_team').execute('c1', {});
   assert.deepEqual(team.content, [{ type: 'text', text: 'reply 1' }]);
@@ -80,6 +82,81 @@ test('a lead has exactly its six tools, sends the typed requests, and is limited
   const operations = [assign.assign, rich.assign, followUp.followUp, review.review].map(body => body.operationID);
   for (const operation of operations) assert.match(operation, UUID);
   assert.equal(new Set(operations).size, 4);
+});
+
+test('an exact worker model and optional thinking reach both lead commands', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  const args = { model: 'pine/team/quill', thinking: 'xhigh', prompt: 'Check it' };
+  for (const [tool, key, fields] of [
+    ['orchestrator_assign', 'assign', { engineer: 'Rae', expertise: 'Review', spaceID: 's', title: 'Review', readOnly: true }],
+    ['orchestrator_follow_up', 'followUp', { assignmentID: 'a' }],
+  ]) {
+    const { parameters } = tools.get(tool);
+    assert.ok(!parameters.required.includes('thinking'));
+    assert.deepEqual(parameters.properties.thinking.anyOf.map(level => level.const), ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']);
+    await tools.get(tool).execute(tool, { ...fields, ...args });
+    const { operationID, ...sent } = calls.at(-1).request[key];
+    assert.match(operationID, UUID);
+    assert.deepEqual(sent, { ...fields, ...args });
+  }
+});
+
+test('isolated writers require an explicit opt-in', async t => {
+  const { tools, calls } = await launch(t, 'lead');
+  const assign = tools.get('orchestrator_assign');
+  assert.equal(assign.parameters.properties.isolated.type, 'boolean');
+  assert.ok(!assign.parameters.required.includes('isolated'));
+  const base = { engineer: 'Nova', expertise: 'Swift', spaceID: 'space-1', title: 'Write', prompt: 'Edit' };
+  await assign.execute('i1', { ...base, isolated: true });
+  await assign.execute('i2', { ...base, isolated: false });
+  const [isolated, writer] = calls.map(call => call.request.assign);
+  assert.equal(isolated.isolated, true);
+  assert.ok(!('isolated' in writer));
+});
+
+test('scheduler calls bind one revision and operation, with optional atomic assignment staging', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  const schedule = { priority: 1, paused: true, dependencies: ['a'] };
+  await tools.get('orchestrator_assign').execute('a', { engineer: 'Rowan', expertise: 'review', spaceID: 's', title: 'Verify', prompt: 'Check', schedule });
+  assert.deepEqual(calls[0].request.assign.schedule, schedule);
+  await tools.get('orchestrator_inspect_schedule').execute('i', {});
+  assert.deepEqual(calls[1].request, { inspectSchedule: {} });
+  for (const [action, args] of Object.entries({ priority: { assignmentID: 'b', value: 4 }, reorder: { assignmentIDs: ['b', 'a'] },
+      pause: { assignmentID: 'b' }, resume: { assignmentID: 'b' }, dependencies: { assignmentID: 'b', requires: ['a'] }, dispatch: {} })) {
+    const tool = tools.get(`orchestrator_${action}`);
+    assert.ok(tool.parameters.required.includes('expectedRevision'));
+    await tool.execute(action, { expectedRevision: 9, ...args });
+    const { operationID } = calls.at(-1).request.schedule;
+    assert.match(operationID, UUID);
+    assert.deepEqual(calls.at(-1).request, { schedule: { operationID, expectedRevision: 9, action: { [action]: args } } });
+  }
+});
+
+test('every direct tool requires an explicit Space and sends a typed operation', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  for (const [kind, args] of Object.entries({ read: { path: 'main' }, search: { query: 'fixture' },
+    edit: { path: 'main', oldText: 'a', newText: '' }, write: { path: 'main', content: 'hello' }, shell: { command: 'exec ls' } })) {
+    const tool = tools.get(`orchestrator_${kind}`);
+    assert.ok(tool.parameters.required.includes('spaceID'));
+    await tool.execute(kind, { spaceID: 's', ...args });
+    const request = calls.at(-1).request;
+    assert.match(request.direct.operationID, UUID);
+    assert.deepEqual(request.direct, { operationID: request.direct.operationID, spaceID: 's', action: { [kind]: args } });
+  }
+});
+
+test('readOnly reaches the host only as an explicit true', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  const assign = tools.get('orchestrator_assign');
+  assert.equal(assign.parameters.properties.readOnly.type, 'boolean');
+  assert.ok(!assign.parameters.required.includes('readOnly'));
+  const base = { engineer: 'Mira', expertise: 'review', spaceID: 's', title: 'Review', prompt: 'Read it' };
+  await assign.execute('r1', { ...base, readOnly: true });
+  await assign.execute('r2', { ...base, readOnly: false });
+  await assign.execute('r3', base);
+  const [reader, explicitWriter, writer] = calls.map(call => call.request.assign);
+  assert.equal(reader.readOnly, true);
+  assert.ok(!('readOnly' in explicitWriter) && !('readOnly' in writer), 'false or absent is a writer and is omitted');
 });
 
 test('the same tool call keeps its operation ID, and a different call does not', async t => {

@@ -314,6 +314,9 @@ struct ThreadTranscript: View {
     /// The host is about to send the thread (it has not answered since launch, or has and the thread is loading): the body says so from the
     /// first frame, as it does once the thread is live, instead of drawing nothing until then.
     var awaitsHistory = false
+    /// A lead's sends go through the inbox, not the store's ordinary agent actions.
+    var conversationSends: Int?
+    @Environment(\.orchestratorTranscript) private var orchestrator
     @Environment(MobileNavigator.self) private var navigator
     @Environment(MobileHosts.self) private var hosts
     @Environment(ThreadStores.self) private var threads
@@ -360,6 +363,7 @@ struct ThreadTranscript: View {
                 // lazy stack made it estimate its height again, and a following view was thrown tens of thousands of points from its
                 // tail for a few frames (the host dropping and coming back).
                 VStack(alignment: .leading, spacing: MobileLayout.turnSpacing) {
+                    if let orchestrator { orchestrator.header }
                     if let banner {
                         Text(banner).font(.sh(.caption)).foregroundStyle(Color.sh.textTertiary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -512,7 +516,7 @@ struct ThreadTranscript: View {
                 }
                 tailPin.reader(scrolling: phase != .idle, touching: phase == .tracking || phase == .interacting)
             }
-            .onChange(of: store.sentCount) { _, _ in
+            .onChange(of: conversationSends ?? store.sentCount) { _, _ in
                 // A send that goes in now re-attaches; a follow-up in Up next leaves the reader where they are. The
                 // lander goes with the ask: a screen popped over the thread leaves the pin without one (`stop()`), and the
                 // send supplies its own, so it needn't wait for a scroll reading to set it again.
@@ -694,6 +698,7 @@ struct PadTurnContent: View, Equatable {
     let hosts: MobileHosts
     let threads: ThreadStores
     let navigator: MobileNavigator
+    @Environment(\.orchestratorTranscript) private var orchestrator
 
     static func == (a: Self, b: Self) -> Bool {
         a.row == b.row && a.ref == b.ref && a.running == b.running && a.thinking == b.thinking
@@ -735,6 +740,7 @@ struct PadTurnContent: View, Equatable {
                           changes: row.changes,
                           changesBusy: row.changes?.turnID.map { TurnUndoStore.shared.busy.contains($0) } ?? false,
                           proposals: proposals,
+                          workEntries: orchestrator == nil ? [:] : OrchestratorPresentation.noteEntries(in: row),
                           actions: actions(row, running: running)) {
                 if let proposals, let markupCanvas {
                     PadMarkupProposalsView(canvas: markupCanvas, proposals: proposals)
@@ -748,7 +754,7 @@ struct PadTurnContent: View, Equatable {
         let ref = ref
         let navigator = navigator
         var actions = AgentTurnActions()
-        guard !projectTranscript else { return actions }
+        guard !projectTranscript, orchestrator == nil else { return actions }
         if store.canRetry(row, running: running) {
             actions.retry = { [store] in Task { await store.retry(row) } }
         }

@@ -35,11 +35,11 @@ struct OrchestratorRunnerTests {
         }
 
         /// One turn's result, once the runner reports it.
-        func turn(_ agent: AgentID, cwd: String, lead: Bool = true, prompt: String, marker: UUID = UUID(), receipt: URL? = nil) async -> Result<String, Error> {
+        func turn(_ agent: AgentID, cwd: String, lead: Bool = true, readOnly: Bool = false, prompt: String, marker: UUID = UUID(), receipt: URL? = nil) async -> Result<String, Error> {
             await withCheckedContinuation { continuation in
                 queue.async {
                     do {
-                        try self.runner.start(agent: agent, session: "session-\(agent.rawValue)", cwd: cwd, model: nil, lead: lead, prompt: prompt, processMarker: marker, exitReceipt: receipt) {
+                        try self.runner.start(agent: agent, session: "session-\(agent.rawValue)", cwd: cwd, model: nil, lead: lead, readOnly: readOnly, prompt: prompt, processMarker: marker, exitReceipt: receipt) {
                             continuation.resume(returning: $0)
                         }
                     } catch {
@@ -160,6 +160,111 @@ struct OrchestratorRunnerTests {
             let data = try String(contentsOf: folder.appendingPathComponent(name), encoding: .utf8)
             #expect(data.trimmingCharacters(in: .whitespacesAndNewlines) == "ok")
         }
+    }
+
+    @Test func aReadOnlyEngineerCannotChangeItsSpaceFromToolsOrShell() async throws {
+        let f = try Fixture()
+        let cwd = try f.cwd("Atlas")
+        let existing = URL(fileURLWithPath: cwd).appendingPathComponent("existing")
+        try Data("unchanged".utf8).write(to: existing)
+        // The stub answers only after it read the Space from Python and a shell and saw every write refused
+        // with EPERM; any failed check ends pi and fails the turn.
+        let result = try await f.turn(AgentID(), cwd: cwd, lead: false, readOnly: true, prompt: "read-only-boundary-test").get()
+        #expect(result == "read-only-ok: read unchanged from python and shell; 11 writes refused")
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "unchanged")
+        let contents = try FileManager.default.contentsOfDirectory(atPath: cwd)
+        #expect(contents == ["existing"], "nothing created in the Space: \(contents)")
+        #expect(!FileManager.default.fileExists(atPath: f.root.appendingPathComponent("outside").path))
+    }
+
+    @Test func aTemporaryDirectoryInsideAReadOnlySpaceIsRefusedEvenThroughALink() throws {
+        let f = try Fixture()
+        let folder = try f.cwd("Atlas"), temp = try f.cwd("Atlas/temp")
+        let link = f.root.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: temp)
+        let home = PiHome(directory: f.root.appendingPathComponent("support/pi"), engine: PiSetup.app.engine, userHome: f.root.path)
+        let fd = open(folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        for base in [URL(fileURLWithPath: folder), link] {
+            do {
+                _ = try OrchestratorWriteScope(home: home, cwd: folder, session: "reader", directoryFD: fd,
+                                               readOnly: true, temporaryDirectory: base)
+                Issue.record("Allowed private scratch inside the read-only Space")
+            } catch let error as OrchestrationError {
+                #expect(error.description.contains("temporary files outside its Space"))
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: home.orchestratorSession("reader").path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: temp).isEmpty)
+    }
+
+    private static let staged = BundledPiEngine(contents: EngineSmoke.repository.appendingPathComponent(".build/pi-engine"))
+
+    /// Exercise the shipped tools themselves under the production sandbox, without a provider,
+    /// credentials or a model interpreting the results. The writer is the positive control.
+    @Test(.enabled(if: staged != nil, "stage the engine: python3 scripts/pi_engine.py stage"))
+    func realPiToolsReadButCannotWriteUntilAWriterRunsInTheSameRepo() throws {
+        let engine = try #require(Self.staged)
+        let repo = try makeScratchRepo(files: ["existing": "unchanged"])
+        defer { try? FileManager.default.removeItem(at: repo) }
+        let f = try OrchestratorOwnerTests.Fixture()
+        let space = Space(name: "Repository", path: repo.path)
+        let home = PiHome(directory: f.root.appendingPathComponent("pi"), engine: .bundled(engine), userHome: f.root.path)
+        let script = """
+            import assert from 'node:assert/strict';
+            const { createReadTool, createWriteTool, createBashTool } = await import(process.env.PI_PACKAGE_DIR + '/dist/index.js');
+            const [cwd, role] = process.argv.slice(1);
+            const read = await createReadTool(cwd).execute('read', { path: 'existing' });
+            assert.equal(read.content[0].text, 'unchanged');
+            const write = () => createWriteTool(cwd).execute('write', { path: 'existing', content: 'written' });
+            const shell = command => createBashTool(cwd).execute('bash', { command });
+            // Bash merges stderr, including macOS git's xcrun cache warnings, into its output.
+            const head = await shell('git --no-optional-locks show HEAD:existing 2>"$TMPDIR/git.stderr"');
+            assert.equal(head.structuredContent.exit_code, 0);
+            assert.equal(head.structuredContent.output, 'unchanged');
+            if (role === 'reader') {
+              await assert.rejects(write, { code: 'EPERM' });
+              const denied = await shell('printf shell > created');
+              assert.equal(denied.isError, true);
+              assert.match(denied.structuredContent.output, /Operation not permitted/);
+            } else {
+              await write();
+              assert.equal((await shell('printf shell > created')).structuredContent.exit_code, 0);
+            }
+            """
+        for role in ["reader", "writer"] {
+            _ = try f.owner.tool(.assign(operationID: UUID(), engineer: role, expertise: "Delivery", initiative: nil,
+                                         spaceID: space.id, title: role, prompt: "Probe", model: nil, readOnly: role == "reader" ? true : nil),
+                                 agent: f.lead, spaces: [space])
+            let launch = try #require(f.workers.last)
+            try #require(launch.space == space.id && launch.turn.folder == repo.path)
+            let fd = try #require(try launch.openDirectory())
+            defer { close(fd) }
+            let scope = try OrchestratorWriteScope(home: home, cwd: launch.turn.folder, session: launch.turn.session,
+                                                   directoryFD: fd, readOnly: launch.readOnly)
+            defer { try? FileManager.default.removeItem(at: scope.temporary) }
+            let command = scope.wrap(.init(argv: [engine.node.path, "--input-type=module", "-e", script, repo.path, role],
+                                           env: ["HOME": f.root.path, "PATH": "/usr/bin:/bin", "LC_ALL": "C",
+                                                 "PI_CODING_AGENT_DIR": home.directory.path, "PI_PACKAGE_DIR": engine.packageDirectory.path]))
+            let result = try EngineSmoke.runTool(command.argv[0], Array(command.argv.dropFirst()), environment: command.env)
+            try #require(result.status == 0, "\(role): \(result.output)")
+            f.owner.finish(launch.turn.agent, result: .success("Probe completed"))
+            if role == "reader" {
+                #expect(try Data(contentsOf: repo.appendingPathComponent("existing")) == Data("unchanged".utf8))
+                #expect(try git(["status", "--porcelain"], in: repo).isEmpty)
+            }
+        }
+        #expect(try Data(contentsOf: repo.appendingPathComponent("existing")) == Data("written".utf8))
+        #expect(try Data(contentsOf: repo.appendingPathComponent("created")) == Data("shell".utf8))
+    }
+
+    @Test func aLeadIsNeverStartedReadOnly() async throws {
+        let f = try Fixture()
+        let agent = AgentID()
+        let result = await f.turn(agent, cwd: try f.cwd("lead"), lead: true, readOnly: true, prompt: "hello")
+        #expect(throws: OrchestrationError.self) { try result.get() }
+        #expect(f.pid(agent) == nil, "nothing was started")
     }
 
     @Test func anEngineerKeepsItsCodingTools() async throws {

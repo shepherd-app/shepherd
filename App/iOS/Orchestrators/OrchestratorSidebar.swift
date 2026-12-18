@@ -14,17 +14,24 @@ struct OrchestratorSidebarSection: View {
 
     private struct Row: Identifiable, Equatable {
         let host: UUID
-        let lead: OrchestratorSummary
+        let lead: OrchestratorID
+        let name: String
+        let summary: String?
         let selected: Bool
-        var id: String { "\(host.uuidString)/\(lead.id.rawValue)" }
+        var id: String { "\(host.uuidString)/\(lead.rawValue)" }
     }
 
     var body: some View {
         let rows: [Row] = store.listed.flatMap { owner -> [Row] in
-            guard let client = store.session(owner.id)?.client else { return [] }
+            guard let session = store.session(owner.id) else { return [] }
+            let client = session.client
             let shown = navigator.padSelection == nil && navigator.padOrchestratorHost == owner.id
-            return client.leads.sorted { $0.updatedAt > $1.updatedAt }.map {
-                Row(host: owner.id, lead: $0, selected: shown && client.selected == $0.id)
+            let drafts = session.drafts.map {
+                Row(host: owner.id, lead: $0.id, name: $0.preview, summary: "Draft", selected: shown && client.selected == $0.id)
+            }
+            return drafts + client.leads.sorted { $0.updatedAt > $1.updatedAt }.map {
+                Row(host: owner.id, lead: $0.id, name: OrchestratorPresentation.name($0),
+                    summary: OrchestratorPresentation.summary($0), selected: shown && client.selected == $0.id)
             }
         }
         VStack(alignment: .leading, spacing: 0) {
@@ -34,15 +41,14 @@ struct OrchestratorSidebarSection: View {
             if !collapsed {
                 ForEach(rows) { row in
                     Button {
-                        store.select(row.lead.id, host: row.host)
+                        store.select(row.lead, host: row.host)
                         navigator.openOrchestrator(host: row.host)
                     } label: {
-                        SHLeadProjectRow(OrchestratorPresentation.name(row.lead), selected: row.selected,
-                                         summary: OrchestratorPresentation.summary(row.lead))
+                        SHLeadProjectRow(row.name, selected: row.selected, summary: row.summary)
                             .equatable()
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel([OrchestratorPresentation.name(row.lead), "Orchestrator", OrchestratorPresentation.summary(row.lead)]
+                    .accessibilityLabel([row.name, "Orchestrator", row.summary]
                         .compactMap { $0 }.joined(separator: ", "))
                     .accessibilityAddTraits(row.selected ? .isSelected : [])
                 }

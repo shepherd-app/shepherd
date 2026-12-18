@@ -42,7 +42,9 @@ extension MobileOrchestrators {
                           await client.send(to: lead, text: text, images: images) else { return false }
                     // A replacement connection inherited the attachments and a copy of the draft.
                     // Leave both for its idempotent retry, even if this old connection now answers.
-                    return self?.session(host)?.client === client
+                    guard let session = self?.session(host), session.client === client else { return false }
+                    session.accepted(lead)
+                    return true
                 },
                 carriesImages: client.acceptsImages,
                 model: model,
@@ -52,7 +54,9 @@ extension MobileOrchestrators {
                 models: takesPicks ? models : nil,
                 stop: .init(running: OrchestratorComposerPolicy.running(summary),
                             perform: { [client] in _ = await client.send(to: lead, text: "stop", images: []) }),
-                bypassesSending: OrchestratorComposerPolicy.isStop))
+                bypassesSending: { [client] text in
+                    OrchestratorComposerPolicy.isStop(text, initiatives: client.thread?.initiatives ?? [])
+                }))
     }
 }
 

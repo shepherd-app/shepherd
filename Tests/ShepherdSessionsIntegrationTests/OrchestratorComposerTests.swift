@@ -169,6 +169,67 @@ struct OrchestratorComposerTests {
         #expect(f.launches.count == launches + 1)
     }
 
+    @Test func rejectedFirstDirectionsLeaveNoLeadOrFolderAndTheSameIDCanRetry() throws {
+        let f = try Fixture()
+        let folder = f.root.appendingPathComponent("orchestrators/\(f.id.rawValue)")
+        let operation = UUID()
+        #expect(throws: OrchestrationError.self) { try f.message("Stop the team") }
+        #expect(throws: OrchestrationError.self) { try f.message("resume") }
+        #expect(throws: OrchestrationError.self) { try f.compose("Stop everything", images: [Self.image()]) }
+        #expect(throws: OrchestrationError.self) { try f.compose("Resume", model: "stub/model-b", operation: operation) }
+        #expect(throws: OrchestrationError.self) { try f.compose("Start", model: "missing") }
+        #expect(!FileManager.default.fileExists(atPath: folder.path))
+        #expect(try f.owner.request(.list).leads.isEmpty)
+        #expect(f.launches.isEmpty && f.stops.isEmpty)
+        try f.compose("Start", model: "stub/model-b", operation: operation)
+        #expect(f.lead?.id == f.id && f.launches.count == 1)
+        #expect(FileManager.default.fileExists(atPath: folder.path))
+        try f.compose("Start", model: "stub/model-b", operation: operation)
+        #expect(f.launches.count == 1)
+    }
+
+    @Test func aFirstSendNeverAdoptsOrRemovesAnExistingLeadFolder() throws {
+        let f = try Fixture()
+        let folder = f.root.appendingPathComponent("orchestrators/\(f.id.rawValue)")
+        _ = try f.owner.request(.list)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let sentinel = folder.appendingPathComponent("keep.txt")
+        let data = Data("keep this".utf8)
+        try data.write(to: sentinel)
+        do {
+            try f.message("Start")
+            Issue.record("Accepted an existing lead folder.")
+        } catch let error as OrchestrationError {
+            #expect(error.description.contains("Start a new lead"))
+            #expect(!error.description.contains(folder.path))
+        }
+        #expect(try Data(contentsOf: sentinel) == data)
+        #expect(try f.owner.request(.list).leads.isEmpty)
+        #expect(f.launches.isEmpty)
+    }
+
+    @Test func ordinaryStopAndResumeProseQueuesWithOrWithoutSettingsAndImages() throws {
+        let f = try Fixture()
+        let text = "Stop using tabs in the config"
+        let image = Self.image()
+        try f.message(text)
+        try f.compose(text, images: [image], model: "stub/model-b")
+        try f.message("Resume writing the docs")
+        #expect(f.lead?.stopped == false && f.launches.count == 1 && f.stops.isEmpty)
+        let first = try #require(f.launches.first)
+        #expect(first.prompt == text)
+        f.finish(first)
+        let second = try #require(f.launches.last)
+        #expect(second.prompt == text && second.images == [image] && second.turn.model == "stub/model-b")
+        f.finish(second)
+        #expect(f.launches.last?.prompt == "Resume writing the docs")
+        try f.message(" STOP everything ")
+        #expect(f.lead?.stopped == true && f.stops.count == 1)
+        f.finish(try #require(f.launches.last))
+        try f.message("Resume the team")
+        #expect(f.lead?.stopped == false && f.launches.count == 3)
+    }
+
     @Test func aTextOnlyComposeIsTheMessageItsRetriesAndItsStopWords() throws {
         let f = try Fixture()
         let operation = UUID()
@@ -241,7 +302,8 @@ struct OrchestratorComposerTests {
                                      title: "Fix alerts", prompt: "Check replay", model: nil), agent: lead.turn.agent, spaces: [space])
         let worker = try #require(f.launches.last { $0.space != nil })
         #expect(worker.turn.model == "stub/model-a" && worker.turn.thinking == nil && worker.turn.serviceTier == nil)
-        #expect(worker.images.isEmpty && !worker.reassert)
+        #expect(worker.images.isEmpty && worker.reassert && worker.turn.model != lead.turn.model,
+                "The worker must confirm its own selected model, not inherit the lead's choice")
         f.finish(lead)
         f.owner.finish(worker.turn.agent, result: .success("Reported"))
         let review = try #require(f.launches.last)

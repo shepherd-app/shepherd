@@ -442,11 +442,17 @@
   - `projects.parent.v1`: adds `organize`, which sets a registered space's parent space on the
     same host and its name (`editProject`), and answers the listing's first page. Add space and the
     space's Settings use it; with an older host the parent picker is disabled and says why.
-  - `orchestrators` (`orchestrators.v1`): `RemoteRequest.orchestrators(id:request:)` takes an `OrchestratorRequest` (list, read, history, and message, stop and resume that carry an operation ID and the scope revision the viewer saw) and is answered `RemoteReply.orchestrators(id:result:)` with an `OrchestratorResult`, or `.error`. Offered only while the host serves Orchestrators; `RemoteHostClient.orchestrators(_:)` refuses (`update_required`) before sending to a host without it. The bundled extension's tools reach the same owner through `ExtensionMessage.orchestrator` (`{type, id, agentID, request}`, `request` an `OrchestratorTool`), served only on the calling thread's own pi connection and answered `ExtensionReply.orchestrator` (`{type, id, text}`). A viewer directs a lead only through its inbox.
+  - `orchestrators` (`orchestrators.v1`): `RemoteRequest.orchestrators(id:request:)` takes an `OrchestratorRequest` (list, read, history, and message, stop and resume that carry an operation ID and the scope revision the viewer saw) and is answered `RemoteReply.orchestrators(id:result:)` with an `OrchestratorResult`, or `.error`. Offered only while the host serves Orchestrators; `RemoteHostClient.orchestrators(_:)` refuses (`update_required`) before sending to a host without it. The bundled extension's tools reach the same owner through `ExtensionMessage.orchestrator` (`{type, id, agentID, request}`, `request` an `OrchestratorTool`), served only on the calling thread's own pi connection and answered `ExtensionReply.orchestrator` (`{type, id, text}`). A viewer sends work instructions only through the lead's inbox.
     Hosts offering `orchestrators.composer.v1` also accept `.compose`: the same revision and retry rules plus
     `NativeImage` attachments and optional model, thinking level and service tier for the lead, not its engineers. Images use
     the normal remote thread frame budget. Older hosts keep text-only messages; clients never discard a
     selection or attachments to fall back to text. Stop and Resume still use the ordinary message path.
+    `orchestrators.scheduler.v1` adds a `schedule` projection to team reads, including dispatch order and all current
+    blockers. `.schedule` carries the operation ID and observed team revision (only intervening activity logs are ignored).
+    The viewer and lead share the same pending
+    assignment controls (priority, tie order, pause, resume, verified prerequisites and dispatch of eligible work).
+    A scheduling resume releases only a scheduling pause. No control undoes Stop or a host hold. Clients never send
+    these requests to older hosts or substitute a chat message.
   - `logicalProjects` (`logicalProjects.v1`, older hosts only): logical `Project` records on the owner,
     separate from `projects` below. `LogicalProjectsRequest`/`LogicalProjectsResult` serve list,
     get, idempotent create with atomic initial owner-local Space links, revision-checked edit,

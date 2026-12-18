@@ -179,11 +179,12 @@ struct Composer: View, Equatable {
     // leaves the composer alone.
     private var errored: Bool { store.loadError != nil }
     @Environment(\.presentImages) private var presentImages
-    private var running: Bool { store.running }
+    private var running: Bool { projectSend?.inboxOnly != true && store.running }
+    private var acceptsSend: Bool { projectSend?.inboxOnly == true || store.acceptsSend }
     private var dialogs: [NativeThreadDialog] { errored ? [] : store.dialogs }
     /// While pi starts, a send waits for it ("Starting…", then "Sending…", stands in for Send).
     private var canSend: Bool {
-        active && store.acceptsSend && projectSend?.sendDisabled != true && (store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && input.attachments.oversize == nil
+        active && acceptsSend && projectSend?.sendDisabled != true && (store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && input.attachments.oversize == nil
             && input.preparingImages == 0
     }
     private var fadeHeight: CGFloat { projectSend != nil || workerStyle != nil ? SHLeadMetrics.turnGap : AppLayout.composerFade }
@@ -549,9 +550,9 @@ struct Composer: View, Equatable {
         .onChange(of: composing || focusedRow != nil, initial: true) { _, focused in
             // Only a press it can use: a focused message, or a draft ready to send. Anything
             // else is left to the window (the review pane's ⌘⏎).
-            keyMonitor.accepts = { [store, input, focusedRow = $focusedRow] in
+            keyMonitor.accepts = { [store, input, focusedRow = $focusedRow, inbox = projectSend?.inboxOnly == true] in
                 focusedRow.wrappedValue != nil
-                    || ((store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && store.acceptsSend && !store.busy
+                    || ((store.hasDraft || !input.attachments.isEmpty || input.capture != nil) && (inbox || store.acceptsSend) && !store.busy
                         && store.dialogs.isEmpty)
             }
             keyMonitor.watch(focused)
@@ -682,7 +683,7 @@ struct Composer: View, Equatable {
         dictation.window = { window.window }
         dictation.threadNames = DictationTarget.threadNames(store)
         let send = { sendDraft(.primary) }
-        dictation.send = { if store.acceptsSend, !store.busy { send() } }
+        dictation.send = { if acceptsSend, !store.busy { send() } }
     }
 
     /// The command center's menu commands; the thread handles the rest.

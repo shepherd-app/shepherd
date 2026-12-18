@@ -16,16 +16,48 @@ final class MobileOrchestrators {
         let supported: Bool
         /// The host has the Orchestrators switch (`Capability.orchestratorsExperiment`): it never serves legacy Projects.
         var updated = false
+        /// Changes even when the same transport reconnects.
+        var connection: UUID?
     }
 
     /// One host's conversation state.
-    @MainActor
+    @MainActor @Observable
     final class Session {
         let client: OrchestratorClient
         let transport: ObjectIdentifier
         /// Each lead's own composer state (its images waiting beside the draft), kept while another lead is open and across
         /// reconnects, as the draft is.
-        private var composers: [OrchestratorID: ComposerState] = [:]
+        @ObservationIgnored private var composers: [OrchestratorID: ComposerState] = [:]
+        @ObservationIgnored private var viewers: [ObjectIdentifier: NativeThreadViewers] = [:]
+        private var newLeads: [OrchestratorID] = []
+        private(set) var sent: [OrchestratorID: Int] = [:]
+
+        func startNew() {
+            client.newLead()
+            if let lead = client.selected { newLeads.insert(lead, at: 0) }
+        }
+
+        /// A first message has no host row until it lands. Keep every unsent conversation reachable,
+        /// including a draft that consists solely of attachments.
+        var drafts: [OrchestratorDraftRow] {
+            OrchestratorDraftRow.rows(newLeads, listed: client.leads) { id in
+                (client.composerStore(for: id).draft, self.composer(for: id).attachments.count)
+            }
+        }
+
+        func accepted(_ lead: OrchestratorID) {
+            newLeads.removeAll { $0 == lead }
+            sent[lead, default: 0] += 1
+        }
+
+        /// Several windows can share the same native store; only the last offscreen viewer ends its local loop.
+        func run(_ store: NativeThreadStore, connection: UUID, request: @escaping NativeThreadStore.Request) async {
+            let id = ObjectIdentifier(store)
+            let group = viewers[id] ?? NativeThreadViewers(store: store)
+            viewers[id] = group
+            await group.run(connection: connection, request: request)
+            if group.count == 0 { viewers[id] = nil }
+        }
 
         init(client: OrchestratorClient, transport: ObjectIdentifier) {
             self.client = client
@@ -40,7 +72,11 @@ final class MobileOrchestrators {
         }
 
         /// A replacement connection to the same host keeps what each lead's composer held.
-        func adopt(_ previous: Session) { composers = previous.composers }
+        func adopt(_ previous: Session) {
+            composers = previous.composers
+            newLeads = previous.newLeads
+            sent = previous.sent
+        }
     }
 
     private(set) var owners: [Owner] = []
@@ -52,8 +88,13 @@ final class MobileOrchestrators {
     // Keep those private to that pairing without offering the conversation while off.
     @ObservationIgnored private var hidden: [UUID: Session] = [:]
     @ObservationIgnored private var knownOwners: [Owner] = []
-    /// Hosts being read now: a sidebar, a list and a conversation all keep fresh, but one read at a time goes out.
-    @ObservationIgnored private var reading: Set<UUID> = []
+    /// An in-flight sidebar read can't satisfy a newly opened lead or assignment.
+    struct Read: Hashable {
+        let connection: UUID
+        let lead: OrchestratorID?
+        let assignment: AssignmentID?
+    }
+    @ObservationIgnored private var reading: Set<Read> = []
     @ObservationIgnored let hosts: MobileHosts
     @ObservationIgnored private let projects: MobileProjects
 
@@ -99,16 +140,22 @@ final class MobileOrchestrators {
 
     /// A blank conversation: no name, folder or team. Nothing starts until the first send.
     func startNew(host: UUID) {
-        sessions[host]?.client.newLead()
+        sessions[host]?.startNew()
     }
 
-    /// Reads the host's leads and the open conversation again while a screen shows them; ends with the task.
+    func read(_ host: UUID) -> Read? {
+        guard let connection = owner(host)?.connection, let client = sessions[host]?.client else { return nil }
+        return Read(connection: connection, lead: client.selected, assignment: client.inspecting)
+    }
+
+    /// A live host pushes every change after the initial read. Only older hosts need periodic reads.
     func keepFresh(host: UUID) async {
-        while !Task.isCancelled {
-            if let session = sessions[host], owner(host)?.connected == true, reading.insert(host).inserted {
-                await session.client.refresh()
-                reading.remove(host)
+        while !Task.isCancelled, let key = read(host), let client = sessions[host]?.client {
+            if reading.insert(key).inserted {
+                await client.refresh()
+                reading.remove(key)
             }
+            guard !client.supportsLiveThreads else { return }
             try? await Task.sleep(for: MobileLayout.orchestratorRefresh)
         }
     }
@@ -139,7 +186,7 @@ final class MobileOrchestrators {
                 let client = host.connectedClient
                 let supported = host.supports(Capability.orchestrators.rawValue)
                 owners.append(.init(id: host.id, name: host.name, connected: client != nil, supported: supported,
-                                    updated: host.supports(RemoteProtocol.orchestratorsExperimentCapability)))
+                                    updated: host.supports(RemoteProtocol.orchestratorsExperimentCapability), connection: host.session))
                 // A host that dropped keeps what it showed, offline; one that no longer serves Orchestrators shows none.
                 guard supported else {
                     if let current = live[host.id] { hidden[host.id] = current }

@@ -28,12 +28,34 @@ normally read and write whatever you can. The workflow runner in the native suba
 is restricted JavaScript execution, not an OS sandbox. Run untrusted work in an OS-contained
 environment.
 
+Orchestrator leads get no unrestricted pi coding tools. During a person's turn, direct coding
+requests name one registered, visible local Space, not a working directory. The host reserves
+it against other writers, opens relative text paths without following links, and limits changes
+to new files or exact edits. Search and short shell commands run read-only under a separate
+macOS sandbox with no network or forks. A stop or hold cancels running commands; it cannot
+undo an edit that already landed. As with engineers, concurrent filesystem changes by another
+process can race preflight checks.
+
 Orchestrator engineers are an exception for direct filesystem writes. On macOS each assignment
 runs under a write profile inherited by its child processes. It allows the assigned Space, the
-engineer's session and temporary directory, pi's two read locks, and `/dev/null`. An existing
+engineer's session and temporary directory, pi's settings lock, and `/dev/null`. An existing
 hard link shared outside the Space prevents launch. The preflight cannot prevent concurrent
-changes by another process. This does not restrict reads, network access or requests to other
+changes by another process. One writer runs per shared checkout. Opt-in isolated writers use separate
+managed Git worktrees at the recorded commit. They don't import uncommitted changes or modify
+the source checkout. Stop retains the worktree for review, manual integration and cleanup.
+An assignment the lead marks
+read-only gets the same profile without the Space, so it may run beside that writer; if the
+profile cannot be applied, the engineer does not start. The profile denies access to pi's active
+and saved sign-in files, models and MCP configuration. The bundled lead uses the same
+restrictions with no writable Space. Private turns don't inherit ambient provider keys.
+The profile does not generally restrict reads, network access or requests to other
 services, and is not an isolation boundary for untrusted code.
+
+For each private turn a host-side pi runtime loads enabled home providers, not project code.
+It resolves request credentials for the selected model over an inherited socket. Only that runtime
+uses the normal credential store and its refresh lock. Rotation can finish even when the worker
+stops. The worker loads the selected provider's registration, not its session hooks or tools;
+installed provider code must still be trusted, as it handles the outgoing request.
 
 Adding a space is the decision to run its configuration. A space's `.shepherd/` and `.pi/` settings,
 skills, prompts, extensions, MCP servers and subagent profiles load with no separate approval, so

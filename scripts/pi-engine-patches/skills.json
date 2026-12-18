@@ -2,6 +2,27 @@
   "version": "1.10.0",
   "files": [
     {
+      "path": "dist/core/agent-session-services.js",
+      "before": "da0600af052473518c210f548e6aa3cbb5d193f6f9f7ca5660970b498039dc3b",
+      "after": "bdfb36f4701556bdd747a04c4a085b81540caee37e95c8cc370424358121b611",
+      "edits": [
+        {
+          "old": "import { join } from \"node:path\";",
+          "new": "import { join } from \"node:path\";\nimport { orchestratorRuntime } from \"./shepherd-orchestrator-auth.js\";"
+        },
+        {
+          "old": "(await ModelRuntime.create({\n            authPath:",
+          "new": "(process.env.SHEPHERD_ORCHESTRATOR_AUTH === \"1\" ? await orchestratorRuntime(agentDir) : await ModelRuntime.create({\n            authPath:"
+        }
+      ]
+    },
+    {
+      "path": "dist/core/shepherd-orchestrator-auth.js",
+      "before": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "after": "b1f10c0f7da80886e20e79549002cbe869f6f67005c00e61d9e637dddf0b4b8c",
+      "source": "orchestrator-auth.js"
+    },
+    {
       "path": "dist/utils/shell.js",
       "before": "f5f6faae864413571da1afdae91325b0307decc53d08c9cc6fa2e3941a28a660",
       "after": "7fe889074ab113fcf9d5c30cf262e11bd570d0119ce2d57fba44f06b62f9135c",
