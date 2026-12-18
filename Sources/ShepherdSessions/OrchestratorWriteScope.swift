@@ -11,7 +11,8 @@ struct OrchestratorWriteScope {
         (deny file-write* (with no-log))
         (allow file-write-data (literal "/dev/null"))
         (allow file-write* (subpath (param "SPACE")) (subpath (param "SESSION")) (subpath (param "TEMP")))
-        (allow file-write* (literal (param "AUTH_LOCK")) (literal (param "SETTINGS_LOCK")))
+        (allow file-write* (literal (param "SETTINGS_LOCK")))
+        (deny file-read* (literal (param "AUTH")) (literal (param "BACKUP")) (literal (param "ACCOUNTS")) (with no-log))
         """
 
     /// The kernel rules for an engineer: a writer may write its Space; a reader may not.
@@ -26,7 +27,8 @@ struct OrchestratorWriteScope {
         (deny file-write* (with no-log))
         (allow file-write-data (literal "/dev/null"))
         (allow file-write* (subpath (param "SESSION")) (subpath (param "TEMP")))
-        (allow file-write* (literal (param "AUTH_LOCK")) (literal (param "SETTINGS_LOCK")))
+        (allow file-write* (literal (param "SETTINGS_LOCK")))
+        (deny file-read* (literal (param "AUTH")) (literal (param "BACKUP")) (literal (param "ACCOUNTS")) (with no-log))
         (deny file-write* (subpath (param "SPACE")) (with no-log))
         """
 
@@ -94,7 +96,7 @@ struct OrchestratorWriteScope {
         }
         // Parameters are data, never interpolated into the sandbox language. pi's read locks
         // are directories beside the JSON files. The files themselves stay read-only.
-        for name in ["auth.json.lock", "settings.json.lock"] {
+        for name in ["settings.json.lock"] {
             var lock = stat()
             let result = lstat(base + "/" + name, &lock)
             guard (result == -1 && errno == ENOENT) || (result == 0 && lock.st_mode & S_IFMT == S_IFDIR) else {
@@ -105,7 +107,8 @@ struct OrchestratorWriteScope {
         arguments = ["/usr/bin/sandbox-exec", "-D", "SPACE=" + space,
                      "-D", "SESSION=" + base + "/orchestrator-sessions/" + session,
                      "-D", "TEMP=" + PiHome.canonical(tmp.path),
-                     "-D", "AUTH_LOCK=" + base + "/auth.json.lock",
+                     "-D", "AUTH=" + base + "/auth.json", "-D", "BACKUP=" + base + "/auth.json.bak",
+                     "-D", "ACCOUNTS=" + base + "/shepherd-accounts.json",
                      "-D", "SETTINGS_LOCK=" + base + "/settings.json.lock", "-p", Self.profile(readOnly: readOnly)]
     }
 

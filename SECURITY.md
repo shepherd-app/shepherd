@@ -30,12 +30,19 @@ environment.
 
 Orchestrator engineers are an exception for direct filesystem writes. On macOS each assignment
 runs under a write profile inherited by its child processes. It allows the assigned Space, the
-engineer's session and temporary directory, pi's two read locks, and `/dev/null`. An existing
+engineer's session and temporary directory, pi's settings lock, and `/dev/null`. An existing
 hard link shared outside the Space prevents launch. The preflight cannot prevent concurrent
 changes by another process. One writer runs per Space at a time. An assignment the lead marks
 read-only gets the same profile without the Space, so it may run beside that writer; if the
-profile cannot be applied, the engineer does not start. This does not restrict reads, network access or requests to other
+profile cannot be applied, the engineer does not start. The profile denies access to pi's active
+and saved sign-in files. It does not generally restrict reads, network access or requests to other
 services, and is not an isolation boundary for untrusted code.
+
+For each private turn a host-side pi runtime loads enabled home providers, not project code.
+It resolves request credentials for the selected model over an inherited socket. Only that runtime
+uses the normal credential store and its refresh lock. Rotation can finish even when the worker
+stops. The worker loads the selected provider's registration, not its session hooks or tools;
+installed provider code must still be trusted, as it handles the outgoing request.
 
 Adding a space is the decision to run its configuration. A space's `.shepherd/` and `.pi/` settings,
 skills, prompts, extensions, MCP servers and subagent profiles load with no separate approval, so

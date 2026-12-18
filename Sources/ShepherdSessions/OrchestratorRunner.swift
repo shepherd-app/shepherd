@@ -199,11 +199,15 @@ final class OrchestratorRunner: @unchecked Sendable {
         let scope = lead ? nil : try OrchestratorWriteScope(home: setup.files, cwd: cwd, session: session,
                                                              directoryFD: directoryFD ?? fd, readOnly: readOnly)
         let launch = scope?.wrap(command) ?? command
-        let params = CreateSessionParams(cwd: cwd, command: launch.argv, env: launch.env, runtime: .rpc)
+        var params = CreateSessionParams(cwd: cwd, command: launch.argv, env: launch.env, runtime: .rpc)
         let earliestBirth = UInt64(Date().timeIntervalSince1970) - 1
         let rpc: RPCSession
         do {
-            rpc = try RPCSession(params: params, queue: queue, workBudget: .shared, processMarker: marker, directoryFD: directoryFD ?? fd)
+            let auth = try OrchestratorAuth.open(home: setup.files, model: model)
+            defer { try? auth?.close() }
+            if auth != nil { params.env?["SHEPHERD_ORCHESTRATOR_AUTH"] = "1" }
+            rpc = try RPCSession(params: params, queue: queue, workBudget: .shared, processMarker: marker,
+                                 directoryFD: directoryFD ?? fd, providerFD: auth?.fileDescriptor)
         } catch {
             if let scope { try? FileManager.default.removeItem(at: scope.temporary) }
             if raised { ServiceTierFile.remove(for: agent, in: setup.files) }
