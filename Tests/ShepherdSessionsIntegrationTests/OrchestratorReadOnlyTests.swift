@@ -136,7 +136,7 @@ struct OrchestratorReadOnlyTests {
 
     @Test func olderAssignmentsAndToolCallsAreWriters() throws {
         let legacy = #"{"assign":{"operationID":"\#(UUID().uuidString)","engineer":"R","expertise":"x","spaceID":"\#(SpaceID().rawValue)","title":"t","prompt":"p"}}"#
-        guard case let .assign(_, _, _, _, _, _, _, _, readOnly, thinking, isolated) = try JSONDecoder().decode(OrchestratorTool.self, from: Data(legacy.utf8)) else {
+        guard case let .assign(_, _, _, _, _, _, _, _, readOnly, thinking, isolated, _) = try JSONDecoder().decode(OrchestratorTool.self, from: Data(legacy.utf8)) else {
             Issue.record("Expected an assignment"); return
         }
         #expect(readOnly == nil && thinking == nil && isolated == nil)

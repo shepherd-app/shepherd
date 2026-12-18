@@ -44,9 +44,10 @@ async function launch(t, role, reply = request => ({ type: 'orchestrator', id: r
   return { calls, tools, hooks, active };
 }
 
-test('a lead has exactly its six tools, sends the typed requests, and is limited to them', async t => {
+test('a lead has exactly its team and scheduler tools, sends the typed requests, and is limited to them', async t => {
   const { calls, tools, hooks, active } = await launch(t, 'lead', request => ({ type: 'orchestrator', id: request.id, text: `reply ${request.id}` }));
-  const names = ['orchestrator_team', 'orchestrator_recall', 'orchestrator_report', 'orchestrator_assign', 'orchestrator_follow_up', 'orchestrator_review'];
+  const names = ['orchestrator_team', 'orchestrator_recall', 'orchestrator_report', 'orchestrator_assign', 'orchestrator_follow_up', 'orchestrator_review',
+    'orchestrator_inspect_schedule', 'orchestrator_priority', 'orchestrator_reorder', 'orchestrator_pause', 'orchestrator_resume', 'orchestrator_dependencies', 'orchestrator_dispatch'];
   assert.deepEqual([...tools.keys()], names);
 
   hooks.get('session_start')();
@@ -110,6 +111,24 @@ test('isolated writers require an explicit opt-in', async t => {
   const [isolated, writer] = calls.map(call => call.request.assign);
   assert.equal(isolated.isolated, true);
   assert.ok(!('isolated' in writer));
+});
+
+test('scheduler calls bind one revision and operation, with optional atomic assignment staging', async t => {
+  const { calls, tools } = await launch(t, 'lead');
+  const schedule = { priority: 1, paused: true, dependencies: ['a'] };
+  await tools.get('orchestrator_assign').execute('a', { engineer: 'Rowan', expertise: 'review', spaceID: 's', title: 'Verify', prompt: 'Check', schedule });
+  assert.deepEqual(calls[0].request.assign.schedule, schedule);
+  await tools.get('orchestrator_inspect_schedule').execute('i', {});
+  assert.deepEqual(calls[1].request, { inspectSchedule: {} });
+  for (const [action, args] of Object.entries({ priority: { assignmentID: 'b', value: 4 }, reorder: { assignmentIDs: ['b', 'a'] },
+      pause: { assignmentID: 'b' }, resume: { assignmentID: 'b' }, dependencies: { assignmentID: 'b', requires: ['a'] }, dispatch: {} })) {
+    const tool = tools.get(`orchestrator_${action}`);
+    assert.ok(tool.parameters.required.includes('expectedRevision'));
+    await tool.execute(action, { expectedRevision: 9, ...args });
+    const { operationID } = calls.at(-1).request.schedule;
+    assert.match(operationID, UUID);
+    assert.deepEqual(calls.at(-1).request, { schedule: { operationID, expectedRevision: 9, action: { [action]: args } } });
+  }
 });
 
 test('readOnly reaches the host only as an explicit true', async t => {

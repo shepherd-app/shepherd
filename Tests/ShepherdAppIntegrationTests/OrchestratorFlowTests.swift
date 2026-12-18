@@ -716,7 +716,7 @@ private final class OrchestratorFixtureHost {
             return await take(lead: lead, operation: operation, text: text, images: 0, model: nil, thinking: nil, tier: nil)
         case .compose(let lead, let operation, _, let text, let images, let model, let thinking, let tier):
             return await take(lead: lead, operation: operation, text: text, images: images.count, model: model, thinking: thinking, tier: tier)
-        case .stop, .resume:
+        case .stop, .resume, .schedule:
             return OrchestratorResult()
         }
     }

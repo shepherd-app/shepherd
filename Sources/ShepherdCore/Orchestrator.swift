@@ -80,6 +80,14 @@ public enum OrchestratorControl: Equatable, Sendable {
     public var isStop: Bool {
         if case .stop = self { return true }
         return false
+/// Optional on older assignments: FIFO at priority zero, unpaused, no prerequisites.
+public struct OrchestratorScheduleOptions: Codable, Hashable, Sendable {
+    public var priority: Int?
+    public var paused: Bool?
+    public var dependencies: [AssignmentID]?
+
+    public init(priority: Int? = nil, paused: Bool? = nil, dependencies: [AssignmentID]? = nil) {
+        self.priority = priority; self.paused = paused; self.dependencies = dependencies
     }
 }
 
@@ -126,6 +134,8 @@ public struct OrchestratorAssignment: Identifiable, Hashable, Codable, Sendable 
             self.path = path; self.branch = branch
         }
     }
+
+    public var schedule: OrchestratorScheduleOptions?
 
     public var isReadOnly: Bool { readOnly == true }
 

@@ -6,8 +6,8 @@ import ShepherdProtocol
 
 // The viewer's read model for Orchestrators, shared by Mac and iOS. It owns selection, the selected
 // lead's newest page of conversation, the optional assignment inspection, and earlier pages. It
-// creates no thread or process: the only way to direct work is `send()`, a message to the lead's inbox
-// (the host enforces controls; this model recognises them for routing and attachment checks).
+// creates no thread or process: instructions go to the lead's inbox. `schedule` edits only pending
+// assignments, separately from a person's standalone Stop and Resume messages.
 //
 // - Entries are ordered oldest first. `.read` returns the newest page and `before`, the cursor for
 //   `.history`; an older page goes in front, and a refresh keeps the pages already loaded.
@@ -68,6 +68,7 @@ public final class OrchestratorClient {
     public private(set) var catalog: ModelListing?
     @ObservationIgnored private let host: RemoteHostClient?
     public var supportsComposer: Bool { host?.supports(.orchestratorComposer) ?? (catalog != nil) }
+    public var supportsScheduler: Bool { host?.supports(.orchestratorScheduler) ?? (thread?.schedule != nil) }
 
     public func loadCatalog() async {
         guard let host, supportsComposer else { return }
@@ -145,6 +146,8 @@ public final class OrchestratorClient {
     @ObservationIgnored private var operations: [Message: UUID] = [:]
     @ObservationIgnored private var inFlight: Set<Message> = []
     @ObservationIgnored private var sending = false
+    @ObservationIgnored private var scheduling = Set<OrchestratorID>()
+    @ObservationIgnored private var scheduleRetries: [OrchestratorID: OrchestratorRequest] = [:]
     @ObservationIgnored private var pagingThread = false
     @ObservationIgnored private var pagingInspection = false
 
@@ -198,6 +201,7 @@ public final class OrchestratorClient {
         operations = previous.operations
         sendErrors = previous.sendErrors
         needsInitialRead = previous.needsInitialRead
+        scheduleRetries = previous.scheduleRetries
     }
 
     // MARK: Selection (synchronous; call `refresh()` to load)
@@ -350,6 +354,47 @@ public final class OrchestratorClient {
     }
 
     // MARK: Directing
+
+    /// Operate on the revision of the displayed queue, not a newer revision from a list poll.
+    /// Never turn these controls into chat, or retry a stale decision on a newer queue.
+    @discardableResult
+    public func schedule(_ action: OrchestratorScheduleAction) async -> Bool {
+        guard let lead = selected, let revision = thread?.leads.first(where: { $0.id == lead })?.revision else { return false }
+        guard supportsScheduler else {
+            readError = "Update Shepherd on the host to schedule assignments."
+            return false
+        }
+        guard scheduling.insert(lead).inserted else { return false }
+        let request: OrchestratorRequest
+        if let retry = scheduleRetries[lead], case .schedule(_, _, revision, action) = retry {
+            request = retry
+        } else {
+            request = .schedule(lead, operationID: UUID(), expectedRevision: revision, action: action)
+            scheduleRetries[lead] = request
+        }
+        begin()
+        defer { end(); scheduling.remove(lead) }
+        do {
+            let response = try await transport(request)
+            scheduleRetries[lead] = nil
+            if selected == lead, let latest = response.leads.first(where: { $0.id == lead }), latest.revision >= revision {
+                // Ignore any older refresh still in flight. This response is a complete team snapshot.
+                if latest.revision >= self.revision(of: lead) {
+                    applied = started
+                    thread = Self.merged(thread, response)
+                    if let index = leads.firstIndex(where: { $0.id == lead }) { leads[index] = latest }
+                }
+                readError = nil
+            }
+            return true
+        } catch {
+            if selected == lead, !(error is CancellationError) {
+                await refresh()
+                if selected == lead { self.readError = Self.words(error) }
+            }
+            return false
+        }
+    }
 
     /// Sends the draft to the selected lead's inbox. While the lead is busy an ordinary message waits
     /// for the previous one to be accepted, but a standalone stop is never held behind it.

@@ -140,6 +140,7 @@ struct OrchestratorTeam: Codable {
             }
             let target = try setStop(false, initiative: initiative)
             return [.init(kind: .person, text: "Resume \(target)"), .init(kind: .progress, text: "Ready for new instructions. Earlier work was not replayed.")]
+        case let .schedule(_, _, expected, action): return [try schedule(action, expectedRevision: expected)]
         case .read, .history, .list: throw OrchestrationError("Expected a direction, not a read.")
         }
     }
@@ -193,7 +194,7 @@ struct OrchestratorTeam: Codable {
         let instruction: String
         let folder: String
         switch command {
-        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model, readOnly, thinking, isolated):
+        case let .assign(_, rawName, expertise, group, spaceID, title, prompt, model, readOnly, thinking, isolated, schedule):
             guard isolated != true || readOnly != true else {
                 throw OrchestrationError("Choose either a read-only assignment or an isolated writer, not both.")
             }
@@ -230,6 +231,7 @@ struct OrchestratorTeam: Codable {
             } else { folder = space.path }
             assignment = job
             assignments.append(assignment)
+            if let schedule { try setSchedule(schedule, for: assignment.id) }
             instruction = prompt
         case let .followUp(_, id, prompt, model, thinking):
             let i = try index(id)

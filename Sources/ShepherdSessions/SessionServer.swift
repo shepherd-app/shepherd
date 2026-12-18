@@ -1425,6 +1425,7 @@ public final class SessionServer: @unchecked Sendable {
                 && ($0 != RemoteProtocol.orchestratorsCapability || orchestratorsAvailable)
                 && ($0 != RemoteProtocol.orchestratorComposerCapability || orchestratorsAvailable)
                 && ($0 != RemoteProtocol.orchestratorThreadsCapability || orchestratorsAvailable)
+                && ($0 != RemoteProtocol.orchestratorSchedulerCapability || orchestratorsAvailable)
         }
         // A retired host offers no logical Project capability at all (a separate step, not another term of the filter above).
         return retiresLogicalProjects ? offered.filter { !Self.logicalProjectCapabilities.contains($0) } : offered
@@ -4491,6 +4492,10 @@ public final class SessionServer: @unchecked Sendable {
             }
         case .orchestrators(let id, let request):
             // Authorized by `MessageSpec` (offered only while `orchestratorsAvailable`); the owner answers on this queue, now or later.
+            if case .schedule = request, !offeredCapabilities(to: client).contains(RemoteProtocol.orchestratorSchedulerCapability) {
+                send(.error(id: id, code: "update_required", message: "This host doesn't offer scheduling."), to: client)
+                return
+            }
             orchestratorRequest(request) { result in
                 // Already on the server queue. Register in this same turn so a delta behind
                 // the snapshot on the owner queue cannot overtake the registration.

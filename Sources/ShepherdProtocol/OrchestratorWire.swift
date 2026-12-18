@@ -1,11 +1,12 @@
 import Foundation
 import ShepherdCore
 
-/// The viewer can inspect work, but directs it only through the lead's inbox.
+/// Work instructions go through the lead's inbox. Scheduler controls only affect existing, pending work.
 public enum OrchestratorRequest: Codable, Hashable, Sendable {
     case list
     case read(OrchestratorID)
     case history(OrchestratorID, assignmentID: AssignmentID?, before: UUID?)
+    case schedule(OrchestratorID, operationID: UUID, expectedRevision: Int, action: OrchestratorScheduleAction)
     case message(OrchestratorID, operationID: UUID, expectedRevision: Int, text: String)
     /// Explicit lead settings and images travel atomically with the message. Never downgrade to text on older hosts.
     case compose(OrchestratorID, operationID: UUID, expectedRevision: Int, text: String, images: [NativeImage], model: String?, thinking: String?,
@@ -37,6 +38,8 @@ public struct OrchestratorResult: Codable, Hashable, Sendable {
     public var before: UUID?
     /// Recent observed writes and provider calls, separate from the lead's conversation.
     public var activity: [OrchestratorEntry]?
+    /// Pending work in dispatch order, then active and settled assignments. Absent from older hosts.
+    public var schedule: [OrchestratorScheduleItem]?
 
     public init(leads: [OrchestratorSummary] = [], engineers: [OrchestratorEngineer] = [],
                 initiatives: [OrchestratorInitiative] = [], assignments: [OrchestratorAssignment] = [],
@@ -49,10 +52,12 @@ public struct OrchestratorResult: Codable, Hashable, Sendable {
 /// Authenticated by the extension socket, never by a team ID chosen by a model.
 public enum OrchestratorTool: Codable, Hashable, Sendable {
     case team
+    case inspectSchedule
+    case schedule(operationID: UUID, expectedRevision: Int, action: OrchestratorScheduleAction)
     case recall(query: String)
     case report(assignmentID: AssignmentID, attemptID: AttemptID, before: UUID?)
     case assign(operationID: UUID, engineer: String, expertise: String, initiative: String?, spaceID: SpaceID,
-                title: String, prompt: String, model: String?, readOnly: Bool? = nil, thinking: String? = nil, isolated: Bool? = nil)
+                title: String, prompt: String, model: String?, readOnly: Bool? = nil, thinking: String? = nil, isolated: Bool? = nil, schedule: OrchestratorScheduleOptions? = nil)
     case followUp(operationID: UUID, assignmentID: AssignmentID, prompt: String, model: String?, thinking: String? = nil)
     case review(operationID: UUID, assignmentID: AssignmentID, attemptID: AttemptID, evidence: String,
                 outcome: OrchestratorAssignment.Check? = nil)

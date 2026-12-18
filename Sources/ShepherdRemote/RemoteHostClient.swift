@@ -1526,6 +1526,9 @@ public final class RemoteHostClient: @unchecked Sendable {
         guard supports(.orchestrators) else {
             throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to use Orchestrators.")
         }
+        if case .schedule = request, !supports(.orchestratorScheduler) {
+            throw RemoteHostClientError.rejected(code: "update_required", message: "Update Shepherd on the host to schedule assignments.")
+        }
         let outbound: OrchestratorRequest
         if case let .compose(lead, operation, revision, text, images, model, thinking, tier) = request {
             guard supports(.orchestratorComposer) else {

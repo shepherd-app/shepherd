@@ -19,7 +19,7 @@ extension SessionServer {
             completion(.failure(OrchestrationError("Orchestrators are unavailable on this host."))); return
         }
         switch request {
-        case .message, .compose, .resume:
+        case .message, .compose, .resume, .schedule:
             guard !drainingForUpdate else { completion(.failure(OrchestrationError("The host is updating."))); return }
             runtime.refreshCatalog()
         default: break

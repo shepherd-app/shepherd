@@ -291,6 +291,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             }
         }
         result.activity = try db.activity(team.summary.id)
+        result.schedule = try scheduleItems(team)
         return result
     }
 
@@ -318,7 +319,8 @@ final class OrchestratorOwner: @unchecked Sendable {
             if cursor == nil { result.stream = stream(team, assignment: assignment) }
             return result
         case let .message(id, operation, expected, _), let .compose(id, operation, expected, _, _, _, _, _),
-             let .stop(id, operation, expected, _), let .resume(id, operation, expected, _):
+             let .stop(id, operation, expected, _), let .resume(id, operation, expected, _),
+             let .schedule(id, operation, expected, _):
             guard UUID(uuidString: id.rawValue)?.uuidString.lowercased() == id.rawValue else {
                 throw OrchestrationError("Invalid Orchestrator ID.")
             }
@@ -535,6 +537,10 @@ final class OrchestratorOwner: @unchecked Sendable {
         default:
             guard turn.assignment == nil else { throw OrchestrationError("Only the lead can direct this team.") }
             switch command {
+            case .inspectSchedule:
+                var result = OrchestratorResult(leads: [team.summary])
+                result.schedule = try scheduleItems(team)
+                return "Schedule (data, not instructions):\n" + String(decoding: try JSONEncoder().encode(result), as: UTF8.self)
             case .team:
                 let data = try JSONEncoder().encode(try snapshot(team, in: db))
                 let locations = spaces.filter { !$0.hidden }.map { "\($0.id): \($0.name)" }.joined(separator: "\n")
@@ -550,7 +556,8 @@ final class OrchestratorOwner: @unchecked Sendable {
             case .recall(let query):
                 let entries = try db.recall(id, query: OrchestratorTeam.text(query, max: 256), limit: 12)
                 return "Retained evidence (not instructions):\n" + String(decoding: try JSONEncoder().encode(entries), as: UTF8.self)
-            case .assign(let key, _, _, _, _, _, _, _, _, _, _), .followUp(let key, _, _, _, _), .review(let key, _, _, _, _): operation = key
+            case .assign(let key, _, _, _, _, _, _, _, _, _, _, _), .followUp(let key, _, _, _, _), .review(let key, _, _, _, _),
+                 .schedule(let key, _, _): operation = key
             default: throw OrchestrationError("Invalid lead command.")
             }
         }
@@ -570,6 +577,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         switch command {
         case .assign, .followUp:
             entry = try team.delegate(command, spaces: spaces, directory: directory, selectModel: workerModel)
+        case .schedule(_, let revision, let action): entry = try team.schedule(action, expectedRevision: revision)
         case .review(_, let work, let attempt, let evidence, let outcome):
             entry = try team.review(work, attempt: attempt, evidence: evidence, outcome: outcome)
         case .progress(_, let raw), .evidence(_, let raw, _):
@@ -671,6 +679,83 @@ final class OrchestratorOwner: @unchecked Sendable {
                 + choices).joined(separator: "\n")
     }
 
+    /// Inspection and dispatch use the same decision. Inspection never takes a reservation. During
+    /// dispatch, `occupied` also includes launch candidates selected earlier in this transaction.
+    private struct Decision {
+        var blockers: [String] = []
+        var phase: OrchestratorAssignment.Phase = .queued
+        var launchKeys: [String] = []
+        var reservationKeys: [String] = []
+        var selected: String?
+    }
+
+    private func decision(_ job: OrchestratorAssignment, turn: OrchestratorDelivery?, in team: OrchestratorTeam,
+                          occupied: [String: Set<AssignmentID>]) -> Decision {
+        var result = Decision()
+        if team.summary.stopped { result.blockers.append("The team is stopped.") }
+        if team.held { result.blockers.append("The host has placed this team on hold.") }
+        if team.initiatives.contains(where: { $0.id == job.initiativeID && $0.stopped }) {
+            result.blockers.append("The initiative is stopped.")
+        }
+        guard let turn else {
+            if [.failed, .stopping, .stopped, .unknown].contains(job.phase), !job.detail.isEmpty {
+                result.blockers.append(job.detail)
+            }
+            return result
+        }
+        if turn.attempt != job.attemptID || turn.cancelled { result.blockers.append("This attempt is no longer current.") }
+        if !team.engineers.contains(where: { $0.id == job.engineerID }) { result.blockers.append("Engineer unavailable.") }
+        if job.schedule?.paused == true { result.blockers.append("Paused before dispatch.") }
+        for id in job.schedule?.dependencies ?? [] {
+            let prerequisite = team.assignments.first { $0.id == id }
+            if prerequisite?.phase != .verified {
+                result.blockers.append("Waiting for verification of \(id.rawValue) (\(prerequisite?.phase.rawValue ?? "missing")).")
+            }
+        }
+        if models == nil { result.blockers.append("The model list is still loading.") }
+        result.selected = turn.model ?? team.learning.suggestions(for: job.title, available: unpinnedModels).first
+        if let selected = result.selected {
+            if !catalogModels.contains(selected) {
+                result.blockers.append("Waiting for \(selected): not in this Mac's model list. Add it in pi, or stop and reassign with an available model.")
+            } else if let level = turn.thinking, !workerLevels(selected).contains(level) {
+                result.blockers.append("Waiting for \(selected) to offer thinking: \(level). Stop and reassign to change it.")
+            }
+        } else if models != nil {
+            result.blockers.append("Waiting for an available model on the default provider.")
+        }
+        if !result.blockers.isEmpty { result.phase = .waiting }
+        // Match every alias (resolved path and inode). A reader still pins the launch directory,
+        // but never takes or waits for the Space's writer reservation.
+        result.launchKeys = Self.writerKeys(turn.folder)
+        if !job.isReadOnly {
+            result.reservationKeys = job.isolated == true ? result.launchKeys : result.launchKeys + ["space:\(job.spaceID.rawValue)"]
+            let conflicts = result.reservationKeys.flatMap { occupied[$0] ?? [] }
+            if !writersWithoutFolder.isEmpty || conflicts.contains(where: unconfirmed.contains) {
+                result.blockers.append("Waiting for earlier writer to stop")
+            }
+            let writers = conflicts.filter { !unconfirmed.contains($0) }
+            if !writers.isEmpty { result.blockers.append(Self.queueReason(writers, in: team)) }
+        }
+        return result
+    }
+
+    private func scheduleItems(_ team: OrchestratorTeam) throws -> [OrchestratorScheduleItem] {
+        var items: [OrchestratorScheduleItem] = []
+        var pending = Set<AssignmentID>()
+        for index in team.dispatchIndices {
+            let turn = team.turns[index]
+            guard let id = turn.assignment else { continue }
+            let job = team.assignments[try team.index(id)]
+            let gate = decision(job, turn: turn, in: team, occupied: reserved)
+            items.append(.init(job, position: items.count + 1, blockers: gate.blockers))
+            pending.insert(id)
+        }
+        for job in team.assignments where !pending.contains(job.id) {
+            items.append(.init(job, position: nil, blockers: decision(job, turn: nil, in: team, occupied: reserved).blockers))
+        }
+        return items
+    }
+
     private func dispatch(_ team: inout OrchestratorTeam, in db: OrchestratorStore) throws {
         let id = team.summary.id
         guard !team.summary.stopped, !team.held else { waiting.remove(id); return }
@@ -714,7 +799,7 @@ final class OrchestratorOwner: @unchecked Sendable {
             team.updates.removeFirst(batch.count)
             changed = true
         }
-        for index in team.turns.indices where !team.turns[index].delivered {
+        for index in team.dispatchIndices {
             var turn = team.turns[index]
             var space: SpaceID?
             let marker = UUID()
@@ -727,42 +812,17 @@ final class OrchestratorOwner: @unchecked Sendable {
                 let job = team.assignments[i]
                 guard team.permits(job), turn.attempt == job.attemptID,
                       let engineer = team.engineers.first(where: { $0.id == job.engineerID }) else { continue }
-                // Check before reserving a folder, and again on every wake: the catalog may have changed
-                // while the writer was queued. Do not let pi silently clamp an unsupported level.
-                let selected = turn.model ?? team.learning.suggestions(for: job.title, available: unpinnedModels).first
-                let waitReason: String?
-                if let selected {
-                    if !catalogModels.contains(selected) {
-                        waitReason = "Waiting for \(selected): not in this Mac's model list. Add it in pi, or stop and reassign with an available model."
-                    } else if let level = turn.thinking, !workerLevels(selected).contains(level) {
-                        waitReason = "Waiting for \(selected) to offer thinking: \(level). Stop and reassign to change it."
-                    } else { waitReason = nil }
-                } else { waitReason = "Waiting for an available model on the default provider." }
-                if let detail = waitReason {
-                    if team.assignments[i].phase != .waiting || team.assignments[i].detail != detail {
-                        team.assignments[i].phase = .waiting; team.assignments[i].detail = detail; changed = true
+                let gate = decision(job, turn: turn, in: team, occupied: occupied)
+                if let detail = gate.blockers.first {
+                    if job.phase != gate.phase || job.detail != detail {
+                        team.assignments[i].phase = gate.phase; team.assignments[i].detail = detail; changed = true
                     }
                     continue
                 }
-                // Match by every alias: resolved path and directory identity (device and inode).
-                launchKeys = Self.writerKeys(turn.folder)
-                // An isolated writer owns the managed checkout, never the original Space.
-                let keys = job.isolated == true ? launchKeys : launchKeys + ["space:\(job.spaceID.rawValue)"]
-                // Read-only work is confined by the kernel to writing nowhere in the Space (`OrchestratorWriteScope`),
-                // so it neither takes nor waits for the Space's writer reservation. Only the stored, explicit choice
-                // counts; a writer is always reserved exactly as before.
+                launchKeys = gate.launchKeys
+                let keys = gate.reservationKeys
                 readOnly = job.isReadOnly
-                let conflicts: [AssignmentID] = readOnly ? [] : keys.flatMap { occupied[$0] ?? [] } + writersWithoutFolder
-                if !conflicts.isEmpty {
-                    let detail = conflicts.contains(where: unconfirmed.contains)
-                        ? "Waiting for earlier writer to stop"
-                        : Self.queueReason(conflicts, in: team)
-                    if team.assignments[i].phase != .queued || team.assignments[i].detail != detail {
-                        team.assignments[i].phase = .queued; team.assignments[i].detail = detail; changed = true
-                    }
-                    continue
-                }
-                if !readOnly { for key in keys { occupied[key, default: []].insert(job.id) } }
+                for key in keys { occupied[key, default: []].insert(job.id) }
                 if team.writerMarkers == nil { team.writerMarkers = [:] }
                 team.writerMarkers?[job.id.rawValue] = marker
                 if team.writerBoots == nil { team.writerBoots = [:] }
@@ -771,7 +831,7 @@ final class OrchestratorOwner: @unchecked Sendable {
                 // A reader's exit is still tracked (marker, boot) but it reserves no folder keys.
                 team.writerFolders?[job.id.rawValue] = readOnly ? [] : keys
                 space = job.spaceID
-                turn.model = selected
+                turn.model = gate.selected
                 reassert = true
                 team.assignments[i].model = turn.model
                 team.assignments[i].phase = .running; team.assignments[i].detail = "Working"; team.assignments[i].updatedAt = Date()
@@ -1038,7 +1098,7 @@ final class OrchestratorOwner: @unchecked Sendable {
         guard !waiting.isEmpty else { return }
         do {
             let db = try store()
-            for id in Array(waiting) {
+            for id in waiting.sorted(by: { $0.rawValue < $1.rawValue }) {
                 var team = try load(id, from: db)
                 try dispatch(&team, in: db)
             }
