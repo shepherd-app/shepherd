@@ -637,6 +637,9 @@ final class RPCThreadState {
     /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
     /// an engine with no extensions (Kestrel) has only this.
     var onRunState: ((Bool) -> Void)?
+    /// The engine took a new model or thinking level, and `model` and `thinking` are what it now runs with. Not for a
+    /// replayed operation, which changes nothing.
+    var onSettingChanged: (() -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
     private var turnSequence = 0
@@ -1426,7 +1429,10 @@ final class RPCThreadState {
         // effective settings first, including a thinking level clamped to what the model supports.
         func settleSetting(_ result: Result<RPCResponse, RPCError>) {
             guard Self.dispatchFailure(result) == nil else { settle(result); return }
-            refreshState { _ in settle(result) }
+            refreshState { [weak self] _ in
+                self?.onSettingChanged?()
+                settle(result)
+            }
         }
         switch request {
         case .send(_, _, _, let text, let delivery, let images, let designContext, let designReferences, let browserElements):

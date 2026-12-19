@@ -90,7 +90,7 @@ public struct KestrelHarness: AgentHarness {
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return ModelListing(models: [], defaultModel: nil) }
         // It may ask a provider for its list: one that never answers is stopped, and offers nothing this time.
-        DispatchQueue.global().asyncAfter(deadline: .now() + 15) { if process.isRunning { process.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
         // Read to the end before waiting: a list longer than the pipe's buffer would otherwise never finish.
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()

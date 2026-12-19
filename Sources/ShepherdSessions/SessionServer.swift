@@ -3194,11 +3194,6 @@ public final class SessionServer: @unchecked Sendable {
         transportAuthorization: @escaping () -> Bool = { true },
         completion reply: @escaping (NativeOutcome) -> Void
     ) {
-        // Every client's change of model or thinking level passes here: a thread not on pi keeps it in its agent record.
-        let reply: (NativeOutcome) -> Void = { [weak self] outcome in
-            if case .result(let result) = outcome { self?.rememberHarnessSetting(request, result: result, agentID: agentID) }
-            reply(outcome)
-        }
         // A client that can't decode a Ready goal gets none in its snapshots.
         let answer: (NativeOutcome) -> Void = readsGoalReady ? reply : { outcome in
             guard case .result(.snapshot(var snapshot)) = outcome, snapshot.goal?.state == .ready else { return reply(outcome) }
@@ -11350,6 +11345,10 @@ public final class SessionServer: @unchecked Sendable {
             }
             // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs, and
             // one started empty wears its first message until it is renamed (`AgentHarness`).
+            thread.onSettingChanged = { [weak serverWeak, weak thread] in
+                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
+                server.rememberHarnessSetting(agentID: agentID, model: thread.model, thinking: thread.thinking)
+            }
             thread.onRunState = { [weak serverWeak] running in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
                       server.store.state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }

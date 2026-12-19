@@ -106,7 +106,27 @@ struct KestrelThreadTests {
         #expect(result.failureCode == nil)
         let server = kestrel.host.server
         try await eventually("the model to be saved with the thread") { server.state.agents.first { $0.id == thread.agent.id }?.model == "fixture/other" }
+        // A replayed operation changes nothing in the engine, and so nothing in what is saved.
+        let first = UUID()
+        var now = try await thread.snapshot("a snapshot") { $0.model == "fixture/other" }
+        _ = try await thread.request(.setModel(expectedSessionID: now.piSessionID, generation: now.generation, operationID: first, model: "fixture/first"))
+        try await eventually("the first model saved") { server.state.agents.first { $0.id == thread.agent.id }?.model == "fixture/first" }
+        now = try await thread.snapshot("a snapshot") { $0.model == "fixture/first" }
+        _ = try await thread.request(.setModel(expectedSessionID: now.piSessionID, generation: now.generation, operationID: UUID(), model: "fixture/second"))
+        try await eventually("the second model saved") { server.state.agents.first { $0.id == thread.agent.id }?.model == "fixture/second" }
+        _ = try await thread.request(.setModel(expectedSessionID: now.piSessionID, generation: now.generation, operationID: first, model: "fixture/first"))
+        _ = try await thread.snapshot("a later snapshot") { $0.model == "fixture/second" }
+        #expect(server.state.agents.first { $0.id == thread.agent.id }?.model == "fixture/second")
+
         let agent = try #require(server.state.agents.first { $0.id == thread.agent.id })
+        var refusal: String?
+        do {
+            let hosting = ThreadHosting(defaults: {
+                ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
+            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
+            _ = try await server.startSideChat(of: agent.id, question: "why?", hosting: hosting)
+        } catch { refusal = "\(error)" }
+        #expect(refusal?.contains("Side chats work in Pi threads only for now.") == true)
         #expect(FleetDispatch.moveProblem(for: agent, in: server.state, unattended: []) == "Only a Pi thread can move to another Mac for now.")
     }
 

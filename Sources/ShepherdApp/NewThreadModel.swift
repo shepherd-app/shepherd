@@ -514,7 +514,9 @@ final class NewThreadState {
         // What New thread offers: where the Mac has another harness on, its models too.
         // A Mac picked for Fleet to send to takes pi's models only.
         if let picked, let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) { return (remote, picked.supportsAllThinkingLevels) }
-        return (await vm.modelListing().forNewThreads, true)
+        // A Mac picked whose list can't be read: this Mac's pi models stand in, never another harness's.
+        let own = await vm.modelListing()
+        return (picked == nil ? own.forNewThreads : own, true)
     }
 
     /// Why Send is unavailable; nil when it can send.
@@ -529,6 +531,14 @@ final class NewThreadState {
         } else if let space = place.space, vm.missingSpaces.contains(space) {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
         } else if loadingDefaults { return "Loading models…" }
+        // Another harness's model runs on the Mac the page is on: Fleet sends pi's only.
+        if AgentEngine.parse(model).engine != .pi, place.host == nil, pickedMac(vm) != nil || fleetPicker(vm).dispatches || limitHolds(vm) {
+            return "Fleet sends Pi threads only for now. Choose a Pi model, or This Mac."
+        }
+        // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
+        if let listing, listing.newThreadModels != nil, !listing.models.contains(model) {
+            return listing.models.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses, or sign in." : "Choose a model."
+        }
         // A default model this pi has no provider for (one an extension registers, switched off) fails at start: say so here.
         if let listing, !listing.models.isEmpty, !model.isEmpty, !listing.models.contains(model) {
             // The Mac whose catalog this is, by name, when it isn't This Mac.
@@ -599,8 +609,7 @@ final class NewThreadState {
         Task {
             defer { if !released { starting = false } }
             do {
-                // Another Mac's readiness and limits are pi's: a thread on another harness starts here.
-                if picker.dispatches || held, AgentEngine.parse(chosenModel).engine == .pi, let spaceID = place.space {
+                if picker.dispatches || held, let spaceID = place.space {
                     let named: String? = if case .mac(let id)? = wherePick { id.uuidString } else { nil }
                     // Where the form would have started it here: a new worktree from a base, a new worktree on a branch, or the checkout.
                     let start = await fleetStart(vm, spaceID: spaceID, worktree: useWorktree, base: submittedBase, branch: submittedBranch)

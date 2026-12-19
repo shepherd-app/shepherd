@@ -306,7 +306,14 @@ final class NewThreadModel {
     var followsHostDefault: Bool { defaults.model.isEmpty || (!defaults.modelEdited && defaults.model == (hostDefaultModel ?? "")) }
 
     /// Whether the host's default model is among what New thread offers (not while pi is off on the host).
-    var offersHostDefault: Bool { models?.newThreadModels == nil || hostDefaultModel.map(modelOptions.contains) != false }
+    var offersHostDefault: Bool { models?.newThreadModels == nil || hostDefaultModel.map(modelOptions.contains) == true }
+
+    /// Why the chosen model can't start, where the host says what New thread offers (a harness beside pi, or pi off):
+    /// only that starts, never pi's default behind it.
+    var modelBlocker: String? {
+        guard models?.newThreadModels != nil, !modelOptions.contains(defaults.model) else { return nil }
+        return modelOptions.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses." : "Choose a model."
+    }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
     /// still loading, or one that does not know the model, keeps it.
@@ -426,6 +433,7 @@ final class NewThreadModel {
     @discardableResult
     func start() -> Task<Void, Never>? {
         guard let creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
+        if let modelBlocker { errorText = modelBlocker; return nil }
         starting = true
         errorText = nil
         if let model = creation.model { LastNewThreadModel.record(model, host: hostID) }

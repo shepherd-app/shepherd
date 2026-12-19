@@ -238,7 +238,8 @@ enum RecentModels {
 
     static func load(_ defaults: UserDefaults = .standard) -> [Item] {
         guard let data = defaults.data(forKey: key), let items = try? JSONDecoder().decode([Item].self, from: data) else { return [] }
-        return items
+        // Only pi's: every picker shows these, and all but New thread's offer pi's models alone.
+        return items.filter { AgentEngine.parse($0.id).engine == .pi }
     }
 
     static func record(_ id: String, thread: String?, at date: Date = Date(), defaults: UserDefaults = .standard) {

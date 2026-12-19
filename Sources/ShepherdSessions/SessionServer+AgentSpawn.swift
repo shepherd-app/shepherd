@@ -209,22 +209,16 @@ extension SessionServer {
                                         env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
     }
 
-    /// A thread on a harness other than pi keeps its model and thinking level in its agent record, since only pi's
-    /// session keeps them: an accepted change is saved for its next start. From any queue.
-    func rememberHarnessSetting(_ request: NativeThreadRequest, result: NativeThreadResult, agentID: AgentID) {
-        guard case .accepted = result else { return }
-        let change: (inout Agent) -> Void
-        switch request {
-        case .setModel(_, _, _, let model): change = { $0.model = model }
-        case .setThinking(_, _, _, let level): change = { $0.thinkingLevel = ThinkingLevel(rawValue: level) }
-        default: return
-        }
-        queue.async { [self] in
-            guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
-            try? mutateState { state in
-                guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
-                change(&state.agents[index])
-            }
+    /// Server queue. A thread on a harness other than pi keeps its model and thinking level in its agent record, since
+    /// only pi's session keeps them: what its engine now runs with is saved for its next start.
+    func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: String?) {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
+        let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
+        guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
+        try? mutateState { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+            if let model { state.agents[index].model = model }
+            if let level { state.agents[index].thinkingLevel = level }
         }
     }
 
