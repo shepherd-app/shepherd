@@ -6,14 +6,15 @@ import ShepherdRemote
 // The pages of Settings that gather what the phone kept apart (iPhone and iPad boards): each names
 // and groups its sections as the Mac's page of the same name does.
 
-/// Settings ▸ Models: sign-in, then what new threads and small jobs use.
+/// Settings ▸ Models: what new threads and small jobs use. The providers are Pi's page now (Settings ▸ Pi); a host that predates
+/// `harnesses.v1` has no Harnesses group, so its sign-in stays here first.
 struct ModelsScreen: View {
     @Environment(MobileHosts.self) private var hosts
 
     var body: some View {
         let store = SettingsStore.of(hosts)
         SettingsPageScaffold("Models", store: store) {
-            ProviderSections(store: store)
+            if !store.showsHarnesses { ProviderSections(store: store) }
             ModelDefaultsSections(store: store)
         }
     }

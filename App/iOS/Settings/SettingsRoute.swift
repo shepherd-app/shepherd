@@ -34,7 +34,9 @@ struct SettingsDestination: View {
         case .skillsRepo(let repo): AddSkillsScreen(initialRepo: repo)
         case .hooks: HooksScreen()
         case .hookSources: HookSourcesScreen()
-        case .harnesses: HarnessesScreen()
+        // An older saved route to Harnesses opens Pi, where the providers moved.
+        case .harnesses, .pi: PiScreen()
+        case .kestrel: KestrelScreen()
         case .experiments: ExperimentsScreen()
         case .dictation: DictationScreen()
         case .notifications: NotificationsScreen()
@@ -49,12 +51,13 @@ struct SettingsDestination: View {
 /// Instructions, Skills, Tools, Hooks | Work: Spaces, Git, Apps, Fleet | Advanced, Experiments.
 /// The Mac's Keyboard has no phone page.
 enum SettingsPage: String, CaseIterable, Hashable, Codable {
-    case general, appearance, harnesses, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
+    case general, appearance, pi, kestrel, models, agents, instructions, skills, tools, hooks, spaces, git, apps, fleet, advanced, experiments
 
     /// The list's groups, in order: a nil title is a group with no label.
     static let groups: [(title: String?, pages: [SettingsPage])] = [
         (nil, [.general, .appearance]),
-        ("Agents", [.harnesses, .models, .agents, .instructions, .skills, .tools, .hooks]),
+        ("Harnesses", [.pi, .kestrel]),
+        ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.spaces, .git, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
     ]
@@ -63,7 +66,8 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch self {
         case .general: "General"
         case .appearance: "Appearance"
-        case .harnesses: "Harnesses"
+        case .pi: "Pi"
+        case .kestrel: "Kestrel"
         case .models: "Models"
         case .agents: "Agents"
         case .instructions: "Instructions"
@@ -84,7 +88,8 @@ enum SettingsPage: String, CaseIterable, Hashable, Codable {
         switch self {
         case .general: .notifications
         case .appearance: .appearance
-        case .harnesses: .harnesses
+        case .pi: .pi
+        case .kestrel: .kestrel
         case .models: .models
         case .agents: .agents
         case .instructions: .instructions

@@ -11,9 +11,7 @@ enum SettingsSearch {
                    "Only when I’m away from my Mac", "Live Activities",
                    "Muted threads", "Send from"],
         .appearance: ["System", "Light", "Dark"],
-        .models: ["Sign in", "Subscriptions", "Switch accounts at a limit", "Use",
-                  "API keys", "Add an API key", "Custom providers",
-                  "Model", "Thinking", "Speed",
+        .models: ["Model", "Thinking", "Speed",
                   "Text generation model", "Image reading model"],
         .agents: ["When a turn ends, send the queue", "Threads can start threads", "Where they work",
                   "Compact at", "Concurrency", "Subagent context", "Subagent thinking",
@@ -25,7 +23,10 @@ enum SettingsSearch {
         .tools: ["MCP servers", "Add server", "Also use a repo’s .mcp.json",
                  "Commands in the / menu", "Built in", "Use them",
                  "Extensions", "Add from Git"],
-        .harnesses: ["Pi", "Kestrel"],
+        .pi: ["Pi", "Subscriptions", "Sign in", "Sign out", "Switch accounts at a limit", "Use",
+              "API keys", "Add an API key", "Custom providers"],
+        .kestrel: ["Kestrel", "Subscriptions", "Sign in with ChatGPT", "Sign in", "Sign out",
+                   "API keys", "Add an API key", "Remove"],
         .hooks: ["Add hook", "Sources", "Files a Mac reads hooks from", "When", "Command",
                  "Time limit", "Matches", "Runs", "Output", "Shown in the thread",
                  "While it runs", "Show", "Status while it runs", "Delete hook",
@@ -43,13 +44,20 @@ enum SettingsSearch {
                        "Open Instructions"],
     ]
 
-    /// The pages with a hit, each with its matching rows (empty when only the page's title did).
-    static func hits(for query: String, showsHooks: Bool) -> [(page: SettingsPage, rows: [String])] {
+    /// What Models draws on a host that predates `harnesses.v1`, where the providers haven't moved to Pi.
+    static let legacyModelRows = ["Sign in", "Subscriptions", "Switch accounts at a limit", "Use",
+                                  "API keys", "Add an API key", "Custom providers"]
+
+    /// The pages with a hit, each with its matching rows (empty when only the page's title did). Pi and Kestrel only where a host
+    /// offers harnesses; without one, Models keeps the providers.
+    static func hits(for query: String, showsHooks: Bool, showsHarnesses: Bool = true) -> [(page: SettingsPage, rows: [String])] {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
         return SettingsPage.allCases.compactMap { page in
             guard page != .hooks || showsHooks else { return nil }
-            let rows = rows[page, default: []].filter { $0.localizedCaseInsensitiveContains(query) }
+            guard showsHarnesses || (page != .pi && page != .kestrel) else { return nil }
+            let pageRows = rows[page, default: []] + (page == .models && !showsHarnesses ? legacyModelRows : [])
+            let rows = pageRows.filter { $0.localizedCaseInsensitiveContains(query) }
             guard page.title.localizedCaseInsensitiveContains(query) || !rows.isEmpty else { return nil }
             return (page, rows)
         }

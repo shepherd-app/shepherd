@@ -1,0 +1,268 @@
+import SwiftUI
+import ShepherdUI
+import ShepherdProtocol
+import ShepherdRemote
+
+// Settings ▸ Harnesses on iPhone, iPad and iPhone Duo (HarnessRailPhone, HarnessRailPhoneKestrel and the Mac's Pi and Kestrel
+// pages): one page per harness, each with its switch (`harnesses.v1`), then the accounts that harness runs on. Pi's are the host's
+// providers (`hostInventory.v1`); Kestrel's are its own store (`harnessAccounts.v1`), so signing in to one never signs in to the other.
+// A host that predates `harnesses.v1` has no Harnesses group: its providers stay on Models, as they were.
+
+extension SettingsStore {
+    /// Some host offers harnesses (`harnesses.v1`), connected or not: the list shows Harnesses, and Models leaves the providers to Pi.
+    var showsHarnesses: Bool { hosts.contains { $0.supports(.harnesses) } }
+
+    /// The settings host's own entry for a harness, once its settings are read.
+    func harness(_ id: String) -> HostSettings.Harness? { settings?.harnesses.first { $0.id == id } }
+
+    /// A harness's value on the list: "On" or "Off", once a host says.
+    func harnessValue(_ id: String) -> String? { harness(id).map { $0.on ? "On" : "Off" } }
+}
+
+/// Settings ▸ Pi: its switch, then the host's providers, keys and custom providers.
+struct PiScreen: View {
+    @Environment(MobileHosts.self) private var hosts
+
+    var body: some View {
+        let store = SettingsStore.of(hosts)
+        SettingsPageScaffold("Pi", store: store) {
+            HarnessSwitchSection(store: store, harness: "pi", name: "Pi")
+            ProviderSections(store: store)
+        }
+    }
+}
+
+/// Settings ▸ Kestrel: its switch, then its subscriptions and API keys.
+struct KestrelScreen: View {
+    @Environment(MobileHosts.self) private var hosts
+
+    var body: some View {
+        let store = SettingsStore.of(hosts)
+        SettingsPageScaffold("Kestrel", store: store) {
+            HarnessSwitchSection(store: store, harness: "kestrel", name: "Kestrel")
+            KestrelAccountSections(store: store)
+        }
+    }
+}
+
+/// A harness's switch: its name over its note (and the host, when there are several), and what turning it off does.
+/// Nothing while no host offers harnesses; its switch is off the table while the host is away.
+private struct HarnessSwitchSection: View {
+    let store: SettingsStore
+    let harness: String
+    let name: String
+
+    var body: some View {
+        if let host = store.settingsHost, host.supports(.harnesses) {
+            VStack(alignment: .leading, spacing: MobileLayout.headerSpacing) {
+                if let entry = store.harness(harness) {
+                    SettingsCard {
+                        SettingsSwitchRow(entry.name, note: Self.note(entry, host: host, several: store.hosts.count > 1), isOn: entry.on) { on in
+                            store.hostSettings.post(.harness(id: harness, on: on), on: host)
+                        }
+                        .disabled(!host.serves(RemoteProtocol.harnessesCapability))
+                    }
+                    SettingsFootnote("Turning it off hides its models. Threads already on it keep working.")
+                } else if harness != "pi", store.settings != nil {
+                    // Settings read, and this host doesn't run it.
+                    SettingsFootnote("\(name) isn't available on \(host.name).")
+                } else if host.isConnected {
+                    SettingsFootnote("Reading \(name) on \(host.name)…")
+                }
+                if let problem = store.hostSettings.problem {
+                    SHBanner(.failed, title: problem) {
+                        Button("OK") { store.hostSettings.dismissProblem() }.buttonStyle(.settingsPill)
+                    }
+                }
+            }
+        }
+    }
+
+    /// "Experimental · Studio": the harness's own note, then the host it changes.
+    static func note(_ entry: HostSettings.Harness, host: SettingsHost, several: Bool) -> String? {
+        let parts = [entry.note, several ? host.name : ""].filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
+// MARK: Kestrel's accounts
+
+/// What Kestrel's rows say, as the host reports them (`HostProviderStatus`, a harness's own store).
+enum KestrelAccounts {
+    static let harness = "kestrel"
+
+    /// The subscriptions to show: every one the host signed in, and those it offers a sign-in for. A provider whose sign-in the host
+    /// doesn't advertise stays off the page.
+    static func subscriptions(_ providers: [HostProviderStatus]) -> [HostProviderStatus] {
+        (HostInventoryPresentation.providerPage(providers).groups["Subscription"] ?? []).filter { provider in
+            provider.isSignedIn || provider.auth == .expired || provider.auth == .signingIn || provider.signIn.map { $0.oauth != nil } ?? true
+        }
+    }
+
+    /// The keys that are set, whether saved in Kestrel or read from the environment.
+    static func keys(_ providers: [HostProviderStatus]) -> [HostProviderStatus] {
+        HostInventoryPresentation.providerPage(providers).groups["API key"] ?? []
+    }
+
+    /// The providers Add an API key offers: those with no key yet that take one.
+    static func addableKeys(_ providers: [HostProviderStatus]) -> [HostProviderStatus] {
+        HostInventoryPresentation.providerPage(providers).addableKeys.filter { $0.signIn.map { $0.apiKey != nil } ?? true }
+    }
+
+    /// A subscription's line: the plan and account when signed in ("ChatGPT Plus · sam.rivera@example.com").
+    static func subscriptionLine(_ provider: HostProviderStatus) -> String {
+        switch provider.auth {
+        case .signedIn: provider.detail.flatMap { $0.isEmpty ? nil : $0 } ?? "Signed in"
+        case .expired: "Expired · sign in again"
+        case .signingIn: "Signing in…"
+        default: "Not signed in"
+        }
+    }
+
+    /// A key's line: "Key saved in Kestrel", or the variable the host reads it from ("From DEEPSEEK_API_KEY").
+    static func keyLine(_ provider: HostProviderStatus) -> String {
+        switch provider.auth {
+        case .environment:
+            let name = provider.detail?.trimmingCharacters(in: CharacterSet(charactersIn: "$ "))
+            return name.flatMap { $0.isEmpty ? nil : "From \($0)" } ?? "From the host’s environment"
+        default: return "Key saved in Kestrel"
+        }
+    }
+
+    /// A subscription's action: "Sign out" while signed in, else the sign-in, which for OpenAI is ChatGPT's.
+    static func subscriptionAction(_ provider: HostProviderStatus) -> String {
+        if provider.auth == .signedIn { return "Sign out" }
+        if provider.auth == .expired { return "Sign in again" }
+        return provider.id == "openai" ? "Sign in with ChatGPT" : "Sign in"
+    }
+}
+
+/// Kestrel's subscriptions and API keys: each subscription signs in or out on the host (its page opens here, then its code or
+/// address goes back); keys show only once set, with Add an API key for the rest.
+private struct KestrelAccountSections: View {
+    let store: SettingsStore
+    @State private var keyFor: String?
+    @State private var key = ""
+
+    var body: some View {
+        let config = store.hostConfig
+        HostConfigBody(store: store, configPage: .kestrel, explanation: nil) { host in
+            if !host.serves(RemoteProtocol.harnessAccountsCapability) {
+                SettingsFootnote("Signing in to Kestrel from here needs a newer Shepherd on \(host.name). Update it to sign in here.")
+            } else if let providers = config.kestrel[host.id] {
+                accounts(providers, config: config, host: host)
+            } else {
+                SettingsFootnote("Reading Kestrel’s sign-ins on \(host.name)…")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func accounts(_ providers: [HostProviderStatus], config: ClientHostConfig, host: SettingsHost) -> some View {
+        let editable = config.canEdit(host)
+        let busy = config.busy.contains(host.id)
+        let subscriptions = KestrelAccounts.subscriptions(providers)
+        let keys = KestrelAccounts.keys(providers)
+        let addable = KestrelAccounts.addableKeys(providers)
+        HostSignInPanel(config: config, host: host, page: .kestrel,
+                        codePrompt: "After signing in, paste the code (or the whole address) the page shows.")
+        if !subscriptions.isEmpty {
+            SettingsSection("Subscriptions") {
+                SettingsCard {
+                    ForEach(subscriptions) { provider in
+                        let signedIn = provider.auth == .signedIn
+                        HStack(spacing: SH.Space.s) {
+                            SettingsRow(provider.name, subtitle: provider.problem ?? KestrelAccounts.subscriptionLine(provider), subtitleMono: false,
+                                        subtitleTone: provider.problem != nil ? .failed : provider.auth == .expired ? .attention : nil,
+                                        chevron: false)
+                            if editable {
+                                Button(KestrelAccounts.subscriptionAction(provider)) {
+                                    let action: HarnessAccountAction = signedIn ? .signOut : .signIn
+                                    Task { await config.perform(.harnessAccount(harness: KestrelAccounts.harness, provider: provider.id, action: action), on: host) }
+                                }
+                                .buttonStyle(.settingsLink)
+                                .fixedSize()
+                                .disabled(busy)
+                                .accessibilityLabel(signedIn ? "Sign out of \(provider.name)" : "\(KestrelAccounts.subscriptionAction(provider)) with \(provider.name)")
+                                .padding(.trailing, SH.Space.l)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !keys.isEmpty || (editable && !addable.isEmpty) {
+            SettingsSection("API keys") {
+                SettingsCard {
+                    ForEach(keys) { provider in
+                        HStack(spacing: SH.Space.s) {
+                            SettingsRow(provider.name, subtitle: provider.problem ?? KestrelAccounts.keyLine(provider), subtitleMono: false,
+                                        subtitleTone: provider.problem != nil ? .failed : nil,
+                                        trailing: provider.auth == .environment ? .value("Environment") : .none, chevron: false)
+                            if editable, provider.auth == .apiKey {
+                                Button("Remove") {
+                                    Task { await config.perform(.harnessAccount(harness: KestrelAccounts.harness, provider: provider.id, action: .signOut), on: host) }
+                                }
+                                .buttonStyle(.settingsLink)
+                                .fixedSize()
+                                .disabled(busy)
+                                .accessibilityLabel("Remove \(provider.name) key")
+                                .padding(.trailing, SH.Space.l)
+                            }
+                        }
+                    }
+                    if editable, !addable.isEmpty {
+                        Menu {
+                            ForEach(addable) { provider in
+                                Button(provider.name) { key = ""; keyFor = provider.id }
+                            }
+                        } label: {
+                            SettingsRow("Add an API key")
+                        }
+                        .buttonStyle(.shRow(radius: 0))
+                        .disabled(busy)
+                    }
+                }
+            }
+        }
+        if let provider = keyFor, let name = (addable + keys).first(where: { $0.id == provider })?.name {
+            keyForm(provider: provider, name: name, config: config, host: host)
+        }
+        if subscriptions.isEmpty, keys.isEmpty, addable.isEmpty {
+            SettingsFootnote("\(host.name) has no Kestrel sign-ins to show yet.")
+        }
+    }
+
+    /// One key, in a secure field. It goes to the host in one request and is not kept here.
+    private func keyForm(provider: String, name: String, config: ClientHostConfig, host: SettingsHost) -> some View {
+        VStack(alignment: .leading, spacing: SH.Space.m) {
+            Text("API key for \(name)")
+                .font(.sh(.ui, weight: .semibold))
+                .foregroundStyle(Color.sh.textPrimary)
+            SecureField("Key, or $VARIABLE set on the host", text: $key)
+                .privacySensitive()
+                .textFieldStyle(SHTextFieldStyle(mono: true))
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+                .accessibilityLabel("API key for \(name)")
+            HStack(spacing: SH.Space.l) {
+                Button("Save") {
+                    let value = key
+                    key = ""
+                    Task {
+                        if await config.perform(.harnessAccount(harness: KestrelAccounts.harness, provider: provider, action: .saveKey(value)), on: host) != nil {
+                            keyFor = nil
+                        }
+                    }
+                }
+                .buttonStyle(.settingsPill(.dark))
+                .disabled(key.isEmpty || config.busy.contains(host.id))
+                Button("Cancel") { key = ""; keyFor = nil }.buttonStyle(.settingsPill)
+            }
+            SettingsFootnote("The host saves it for Kestrel only. Pi’s keys are separate.")
+        }
+        .padding(SH.Space.l)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .shCard(radius: SHListMetrics.cardRadius)
+    }
+}
