@@ -20,6 +20,11 @@ public final class ClientHostConfig {
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
+    private var loginPage: [UUID: Page] = [:]
+
+    public func progress(on host: SettingsHost, page: Page) -> HostSignInProgress? {
+        loginPage[host.id] == page ? signIns[host.id] : nil
+    }
     /// What failed last, per host and page, in words.
     public private(set) var problems: [UUID: String] = [:]
     public private(set) var busy: Set<UUID> = []
@@ -39,6 +44,7 @@ public final class ClientHostConfig {
         kestrel[host] = nil
         extensions[host] = nil
         signIns[host] = nil
+        loginPage[host] = nil
         problems[host] = nil
     }
 
@@ -108,6 +114,16 @@ public final class ClientHostConfig {
         } else {
             isKestrel = false
         }
+        let page: Page? = switch request {
+        case .providerSignIn, .providerAccount(_, .add): .providers
+        case .harnessAccount(_, _, .signIn): .kestrel
+        case .mcpSignIn: .mcp
+        default: nil
+        }
+        if let page, page != loginPage[host.id], let current = signIns[host.id], current.phase == .starting || current.phase == .waiting {
+            problems[host.id] = "Finish or cancel the sign-in to \(current.name) first."
+            return nil
+        }
         busy.insert(host.id)
         problems[host.id] = nil
         defer { busy.remove(host.id) }
@@ -125,7 +141,9 @@ public final class ClientHostConfig {
             case .subagents(let value): profiles[host.id] = value
             case .providers(let value): providers[host.id] = value
             case .extensions(let value): extensions[host.id] = value
-            case .signIn(let value): signIns[host.id] = value
+            case .signIn(let value):
+                if let page { loginPage[host.id] = page }
+                signIns[host.id] = value
             case .mcpEntry, .subagent: break
             }
             if case .extensions = result {
@@ -154,7 +172,7 @@ public final class ClientHostConfig {
     /// changes again. Cancelled with the task that runs it.
     public func follow(signInOn host: SettingsHost, page: Page) async {
         for _ in 0..<Self.pollLimit {
-            guard let progress = signIns[host.id], progress.phase == .starting || progress.phase == .waiting else { break }
+            guard let progress = progress(on: host, page: page), progress.phase == .starting || progress.phase == .waiting else { break }
             try? await Task.sleep(for: pollInterval)
             guard !Task.isCancelled, signIns[host.id]?.id == progress.id else { return }
             guard await perform(.signIn(id: progress.id, action: .poll), on: host) != nil else {
@@ -162,7 +180,7 @@ public final class ClientHostConfig {
                 return
             }
         }
-        if signIns[host.id]?.phase == .done { await refresh(page, on: host) }
+        if progress(on: host, page: page)?.phase == .done { await refresh(page, on: host) }
     }
 
     /// Sends the code or address the person pasted for the sign-in under way.

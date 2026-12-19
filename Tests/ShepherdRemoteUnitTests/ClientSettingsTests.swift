@@ -288,6 +288,12 @@ struct ClientSettingsTests {
         #expect(client.configRequests == [request])
         #expect(config.kestrel[host.id] == [])
         #expect(config.providers[host.id]?.first?.id == "anthropic")
+        await config.perform(.providerSignIn(provider: "anthropic"), on: host)
+        let requests = client.configRequests
+        await config.perform(.harnessAccount(harness: "kestrel", provider: "openai", action: .signIn), on: host)
+        #expect(client.configRequests == requests)
+        #expect(config.progress(on: host, page: .kestrel) == nil)
+        #expect(config.progress(on: host, page: .providers)?.name == "Anthropic")
         config.forget(host: host.id)
         #expect(config.kestrel[host.id] == nil)
     }
@@ -313,6 +319,8 @@ struct ClientSettingsTests {
         client.refuses = false
         await model.perform(.providerSignIn(provider: "anthropic"), on: live)
         #expect(model.signIns[live.id]?.phase == .waiting)
+        #expect(model.progress(on: live, page: .providers)?.phase == .waiting)
+        #expect(model.progress(on: live, page: .kestrel) == nil)
         await model.follow(signInOn: live, page: .providers)
         #expect(model.signIns[live.id]?.phase == .done)
         #expect(model.providers[live.id]?.first?.auth == .signedIn, "a finished sign-in reads the page again")

@@ -563,7 +563,7 @@ struct HostSignInPanel: View {
     @State private var code = ""
 
     var body: some View {
-        if let progress = config.signIns[host.id] {
+        if let progress = config.progress(on: host, page: page) {
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 Text("Sign in to \(progress.name)")
                     .font(.sh(.ui, weight: .semibold))
