@@ -114,6 +114,8 @@ public final class ClientHostConfig {
         do {
             let result = try await client.hostConfig(request)
             guard !forgotten.contains(host.id) else { return nil }
+            // An answer already on the wire must not reopen a cancelled or replaced login.
+            if case .signIn(let id, _) = request, signIns[host.id]?.id != id { return nil }
             if isKestrel, case .providers(let rows) = result {
                 kestrel[host.id] = rows
                 return result
@@ -156,7 +158,7 @@ public final class ClientHostConfig {
             try? await Task.sleep(for: pollInterval)
             guard !Task.isCancelled, signIns[host.id]?.id == progress.id else { return }
             guard await perform(.signIn(id: progress.id, action: .poll), on: host) != nil else {
-                signIns[host.id] = nil
+                if signIns[host.id]?.id == progress.id { signIns[host.id] = nil }
                 return
             }
         }

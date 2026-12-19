@@ -17,7 +17,10 @@ public enum ShepherdKestrel {
 
     public static func main() -> Never {
         let arguments = arguments.first == KestrelEngine.argument ? Array(arguments.dropFirst()) : arguments
-        Task.detached { await KestrelServer.main(arguments: arguments) }
+        Task.detached {
+            let keys = KestrelAccountStore.engineKeys(arguments: arguments, store: KestrelAccountStore.keychain())
+            await KestrelServer.main(arguments: arguments, apiKeys: keys)
+        }
         dispatchMain()
     }
 }

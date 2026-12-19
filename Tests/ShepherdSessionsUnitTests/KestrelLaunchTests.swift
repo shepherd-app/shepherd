@@ -117,7 +117,7 @@ struct KestrelLaunchTests {
     @Test func harnessRowsArePiThenTheOthersEachAsSwitchedOrAsItShips() {
         #expect(AgentHarnesses.rows(switched: [:]) == [
             HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
-            HostSettings.Harness(id: "kestrel", name: "Kestrel", note: "Experimental", on: false),
+            HostSettings.Harness(id: "kestrel", name: "Kestrel", note: KestrelEngine.version, on: false),
         ])
         #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, true])
     }

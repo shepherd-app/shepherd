@@ -78,8 +78,9 @@ private struct HarnessSwitchSection: View {
         }
     }
 
-    /// "Experimental · Studio": the harness's own note, then the host it changes.
+    /// The installed version belongs to the Mac, not to this client.
     static func note(_ entry: HostSettings.Harness, host: SettingsHost, several: Bool) -> String? {
+        if entry.id == "kestrel", entry.note.first?.isNumber == true { return "\(entry.note) on \(host.name)" }
         let parts = [entry.note, several ? host.name : ""].filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }

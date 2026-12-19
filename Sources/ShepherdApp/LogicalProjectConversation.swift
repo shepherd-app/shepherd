@@ -167,7 +167,7 @@ struct ConversationThreadContent: View, Equatable {
             // A login that no longer works: the error card's Sign in again, as an ordinary thread's. This Mac signs in its own
             // coordinator only; a remote owner's sign-in is on that host.
             .environment(\.turnErrorSignIn, ref.home == .local ? { [vm, agent, model = project.settings.conversationModel] in
-                vm.openSignIn(model.flatMap(ShepherdViewModel.provider(ofModel:)) ?? agent.flatMap { vm.provider(of: $0) }, origin: .agentCard)
+                vm.openSignIn(model.flatMap(ShepherdViewModel.provider(ofModel:)) ?? agent.flatMap { vm.provider(of: $0) }, origin: .agentCard, agentID: agent)
             } : nil)
             .environment(\.openURL, OpenURLAction { [vm, projectID = ref.id] url in
                 ProjectTaskLinks.open(url, in: vm, project: projectID, presentation: presentation) ? .handled : .systemAction

@@ -384,13 +384,16 @@
     adds Threads can start threads and Where they work (`threadsStartThreads`, `subThreadPlace`;
     missing from an older host: off and the same checkout).
   - `hostInventory` (`hostInventory.v1`): read-only, what the host's Settings ▸ Tools (MCP), Agents ▸ Subagents and
-    Models (sign-in) show (`RemoteHostInventoryRequest`: `mcp`, `subagents`, `subagent(file:)`,
+    Harnesses (sign-in) show (`RemoteHostInventoryRequest`: `mcp`, `subagents`, `subagent(file:)`,
     `providers`, `extensions`), answered by the host through `HostStores`. A sign-in column in words that name no machine ("Not
     signed in", "Expired"; an older host's "Sign in on the Mac" reads as the state alone),
     a key's variable name but never its mask, account counts (with `hostConfig.v1`, each saved
     account's opaque id and name), never a credential; nothing here changes the host. With
     `hostConfig.v1` it adds each server's exposure, tool names, allowed tools and OAuth state, and
-    each profile's fingerprint.
+    each profile's fingerprint. With `harnessAccounts.v1`, `harnessAccounts(harness:)` reads
+    the selected harness's providers and `hostConfig.harnessAccount` changes only its own sign-in or
+    API key. A browser flow uses the existing sign-in progress and cancellation requests.
+    The original `providers` and `provider…` operations still refer only to Pi.
   - `hostConfig` (`hostConfig.v1`, `RemoteHostConfigRequest`): changes what `hostInventory`
     reads, answered by the host through the stores Settings uses (`HostStores`). MCP: read one entry's
     JSON (references such as `${keychain:…}` and `${VAR}` stay as written; any other env or header

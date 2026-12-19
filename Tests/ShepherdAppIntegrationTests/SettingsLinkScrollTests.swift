@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import ShepherdSessions
+import ShepherdRemote
+import ShepherdProtocol
 import ShepherdTestSupport
 import SwiftUI
 import Testing
@@ -9,6 +11,63 @@ import Testing
 /// Sign-in's Add a provider opens Settings ▸ Tools scrolled to Extensions, not at the top of the page.
 @Suite("Settings links into another page", .integrationTimeLimit)
 struct SettingsLinkScrollTests {
+    @Test func settingsSwitchesFromModelsToKestrelAndOpensOnlyTheFixtureBrowser() async {
+        await #expect(processExitsWith: .success) {
+            await recordingErrors { try await Self.kestrelLogin() }
+        }
+    }
+
+    @MainActor private static func kestrelLogin() async throws {
+        AccessibilityNode.enable()
+        let app = try AppHarness()
+        defer { app.stop() }
+        let vm = try await app.start()
+        let pi = app.server.pi
+        let memory = InMemorySecretStore()
+        let login = KestrelAccountStore.Login(id: "openai", name: "OpenAI", status: { nil }, start: { answers, open in
+            guard await open(URL(string: "https://example.invalid/authorize")!) else { throw CancellationError() }
+            for await _ in answers { break }
+            try Task.checkCancellation()
+        }, logout: {})
+        let runs = RemoteSignIns()
+        let store = KestrelAccountStore(secrets: memory, logins: [login], environment: [:]) { _, _ in }
+        HostStores(mcp: vm.mcp, subagents: { SubagentDefinitionsModel(pi: pi) }, piAuth: vm.piAuth,
+                   yourPi: vm.yourPi, remoteSignIns: runs, kestrel: store).serve(on: app.server)
+        let window = OffscreenWindow(size: CGSize(width: 980, height: 680), dark: false)
+        defer { window.close() }
+        vm.settingsSection = .models
+        window.show(SettingsView(vm: vm))
+        ListPerf.settle(window)
+        try window.press("Kestrel")
+        try await eventuallyOnMain("Kestrel accounts") {
+            ListPerf.settle(window)
+            return vm.settingsSection == .kestrel && window.element("Sign in with ChatGPT") != nil
+        }
+
+        // Mount the sheet contents directly, never order a modal window onto the user's desktop.
+        let host = try #require(vm.localHost)
+        let target = SettingsHost(id: host.id, name: "Studio", client: host.settingsClient, capabilities: host.capabilities)
+        let config = ClientHostConfig()
+        config.pollInterval = .milliseconds(20)
+        await config.refresh(.kestrel, on: target)
+        let provider = try #require(config.kestrel[host.id]?.first)
+        window.show(KestrelLoginSheet(host: target, config: config, provider: provider)
+            .environment(\.openURL, OpenURLAction { url in
+                try? memory.set(url.absoluteString, for: "browser")
+                return .handled
+            }))
+        try await eventuallyOnMain("OpenAI opened in the fixture browser") {
+            ListPerf.settle(window)
+            return memory.value(for: "browser") == "https://example.invalid/authorize"
+        }
+        #expect(vm.piAuth.session == nil)
+        window.show(EmptyView())
+        try await eventuallyOnMain("dismissing the sheet cancels the host login") {
+            ListPerf.settle(window)
+            return runs.liveCount == 0 && store.pending.isEmpty
+        }
+    }
+
     @Test func addAProviderScrollsToolsToExtensions() async {
         await #expect(processExitsWith: .success) {
             await recordingErrors { try await Self.addAProvider() }
@@ -20,7 +79,7 @@ struct SettingsLinkScrollTests {
         let app = try AppHarness()
         defer { app.stop() }
         let vm = try await app.start()
-        vm.settingsSection = .models
+        vm.settingsSection = .pi
         // Short enough that Extensions starts below the fold of Tools.
         let window = OffscreenWindow(size: CGSize(width: 1000, height: 500), dark: false)
         defer { window.close() }
@@ -58,7 +117,7 @@ struct SettingsLinkScrollTests {
         let app = try AppHarness(pi: pi)
         defer { app.stop() }
         let vm = try await app.start()
-        vm.settingsSection = .models
+        vm.settingsSection = .pi
         let window = OffscreenWindow(size: CGSize(width: 1000, height: 500), dark: false)
         defer { window.close() }
         window.show(SettingsView(vm: vm))

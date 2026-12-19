@@ -294,7 +294,7 @@ struct OnboardingView: View {
                 OnboardingRow(title: "Use an API key", detail: "Anthropic, OpenAI, Google, OpenRouter and \(max(0, PiSignInCatalog.keyPages.count - 4)) more") {
                     OnboardingIcon(symbol: "person.badge.key", on: false)
                 } trailing: {
-                    Button("Add") { vm.settingsSection = .models; vm.showSettings = true }.buttonStyle(SpaceLinkStyle(tone: .strong))
+                    Button("Add") { vm.settingsSection = .pi; vm.showSettings = true }.buttonStyle(SpaceLinkStyle(tone: .strong))
                         .accessibilityLabel("Add an API key")
                 }
             }.padding(.top, SH.Space.xxl).frame(maxWidth: AppLayout.onboardingListWidth)

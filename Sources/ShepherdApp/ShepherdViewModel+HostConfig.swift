@@ -84,6 +84,9 @@ extension HostStores {
             try await Task.detached(priority: .userInitiated) { try store.restore(expected: expected) }.value
             return try await subagentProfiles()
 
+        case .harnessAccount(let harness, let provider, let action):
+            guard harness == "kestrel" else { throw RemoteCreateAgentError("Unknown harness.") }
+            return try await kestrel.perform(action, provider: provider, runs: remoteSignIns)
         case .providerKey(let provider, let key):
             try await saveProviderKey(provider, key: HostConfigMapping.keyInput(key))
             return .providers(await hostProviders())
@@ -360,7 +363,7 @@ final class RemoteSignIns {
 
     var liveCount: Int { runs.values.filter(\.isLive).count }
 
-    private func begin(key: String, name: String) throws -> Run {
+    func begin(key: String, name: String) throws -> Run {
         guard liveCount < Self.limit else { throw RemoteCreateAgentError("Too many sign-ins are running. Finish one and try again.") }
         if let running = runs.values.first(where: { $0.key == key && $0.isLive }) {
             running.cancel()

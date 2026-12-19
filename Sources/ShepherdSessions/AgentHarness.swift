@@ -98,7 +98,7 @@ public struct KestrelHarness: AgentHarness {
 
     public var id: AgentEngine { .kestrel }
     public var name: String { "Kestrel" }
-    public var note: String { "Experimental" }
+    public var note: String { KestrelEngine.version }
 
     /// What Kestrel's own `--list-models` prints: the models of each provider signed in or keyed on this Mac.
     public func models() -> ModelListing {
@@ -128,7 +128,7 @@ public struct KestrelHarness: AgentHarness {
         process.waitUntilExit()
         guard let listed = try? JSONDecoder().decode(Listed.self, from: data) else { return ModelListing(models: [], defaultModel: nil) }
         // Kestrel's provider, as the catalog names it.
-        let names = ["openai": "openai-codex", "openai-api": "openai", "kimi": "kimi-coding"]
+        let names = ["openai": "openai-codex", "openai-api": "openai", "kimi": "kimi-coding", "gemini": "google"]
         var ids: [String] = [], plain: [String] = [], blind: [String] = [], levels: [String: [String]] = [:], contexts: [String: String] = [:]
         for model in listed.models {
             let id = (names[model.provider] ?? model.provider) + "/" + model.id
@@ -155,6 +155,7 @@ public struct KestrelHarness: AgentHarness {
 final class HarnessOffer: @unchecked Sendable {
     private let lock = NSLock()
     private var switched: [String: Bool] = [:]
+    private var generation = 0
     private var cache: [AgentEngine: (at: Date, listing: ModelListing)] = [:]
 
     /// As a harness ships: pi on, every other off.
@@ -162,11 +163,19 @@ final class HarnessOffer: @unchecked Sendable {
 
     func set(_ switched: [String: Bool]) { lock.withLock { self.switched = switched } }
 
+    func invalidate(_ id: AgentEngine) {
+        lock.withLock {
+            generation += 1
+            cache[id] = nil
+        }
+    }
+
     /// A harness's models, asked for at most once a minute: the ask starts a process and may reach a provider.
     func models(of harness: any AgentHarness, now: Date = Date()) -> ModelListing {
-        if let cached = lock.withLock({ cache[harness.id] }), now.timeIntervalSince(cached.at) < 60 { return cached.listing }
+        let (cached, request) = lock.withLock { (cache[harness.id], generation) }
+        if let cached, now.timeIntervalSince(cached.at) < 60 { return cached.listing }
         let listing = harness.models()
-        lock.withLock { cache[harness.id] = (now, listing) }
+        lock.withLock { if generation == request { cache[harness.id] = (now, listing) } }
         return listing
     }
 }

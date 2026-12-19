@@ -1604,6 +1604,8 @@ public final class SessionServer: @unchecked Sendable {
     /// sheet. Blocking (asking pi shells out): call it off the main thread and the server queue.
     public func modelListing() -> ModelListing { modelCatalog() }
 
+    public func invalidateHarnessModels(_ id: AgentEngine) { harnessOffer.invalidate(id) }
+
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
     /// `modelListing` is.

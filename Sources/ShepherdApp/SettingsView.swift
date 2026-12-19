@@ -11,6 +11,7 @@ import ShepherdProtocol
 /// Everything here is wired: a row exists only if changing it changes the app.
 struct SettingsView: View {
     var vm: ShepherdViewModel
+    var kestrelPreview: [HostProviderStatus]? = nil
     private var themes: ThemeManager { .shared }
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
@@ -91,7 +92,7 @@ struct SettingsView: View {
                             }
                             ForEach(group.sections) { section in
                                 SHSettingsNavRow(section.title, selected: vm.settingsSection.navSelection == section,
-                                                 attention: section == .models && vm.piSignInNeedsAttention) {
+                                                 attention: section == .pi && vm.piSignInNeedsAttention) {
                                     navigate(to: section)
                                 }
                                 if !query.isEmpty {
@@ -206,8 +207,9 @@ struct SettingsView: View {
         case .general: GeneralSettings(vm: vm)
         case .appearance: AppearanceSettings(vm: vm)
         case .keyboard: KeyboardSettings(vm: vm)
-        case .harnesses: HarnessSettings(settings: vm.settings)
-        case .models: ModelsSettings(pi: vm.pi, yourPi: vm.yourPi, auth: vm.piAuth, settings: vm.settings,
+        case .kestrel: KestrelSettings(vm: vm, preview: kestrelPreview)
+        case .models: SettingsPage(title: "Models") { AgentModelGroups(pi: vm.pi, settings: vm.settings) }
+        case .pi: PiSettings(pi: vm.pi, yourPi: vm.yourPi, auth: vm.piAuth, settings: vm.settings,
                                      openExtensions: {
                                          vm.settingsSection = .tools
                                          vm.settingsScrollTarget = ExtensionsSettingsGroup.scrollID
@@ -439,7 +441,7 @@ struct SettingsSearchHit: Identifiable, Hashable {
 enum SettingsSection: String, CaseIterable, Identifiable {
     // The nav's order, then the pages under another.
     case general, appearance, keyboard
-    case harnesses, models, agents, instructions, skills, tools, hooks
+    case pi, kestrel, models, agents, instructions, skills, tools, hooks
     case projects, worktrees, apps, fleet
     case advanced, experiments
     case subagents, piSlashCommands
@@ -449,7 +451,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// The nav's groups: a label for each run of pages, or none.
     static let groups: [(title: String?, sections: [SettingsSection])] = [
         (nil, [.general, .appearance, .keyboard]),
-        ("Agents", [.harnesses, .models, .agents, .instructions, .skills, .tools, .hooks]),
+        ("Harnesses", [.pi, .kestrel]),
+        ("Agents", [.models, .agents, .instructions, .skills, .tools, .hooks]),
         ("Work", [.projects, .worktrees, .apps, .fleet]),
         (nil, [.advanced, .experiments]),
     ]
@@ -471,7 +474,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: return "General"
         case .appearance: return "Appearance"
         case .keyboard: return "Keyboard"
-        case .harnesses: return "Harnesses"
+        case .pi: return "Pi"
+        case .kestrel: return "Kestrel"
         case .models: return "Models"
         case .agents: return "Agents"
         case .instructions: return "Instructions"
@@ -495,11 +499,11 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .general: ["Keep agents running", "Turn finished", "Open files in", "By file type", "Channel", "Check automatically", "Version"]
         case .appearance: ["Mode", "Sidebar rows", "Density", "Text size", "Sidebar width", "Organize by", "Keep idle threads",
                            "Font", "Size", "Shell"]
-        case .harnesses: ["Pi", "Kestrel"]
-        case .models: ["Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius",
+        case .kestrel: ["Kestrel", "Subscriptions", "OpenAI", "Google Cloud", "API keys", "Add an API key"]
+        case .pi: ["Pi", "Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius",
                        "API keys", "Add an API key", "Add a provider", "Custom providers",
-                       "Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for",
                        "Shepherd's pi", "Models"]
+        case .models: ["Model", "Thinking", "Speed", "Titles and commit messages", "Describe images for"]
         case .agents: ["Send queued messages", "Threads can start threads", "Where they work", "Compact at",
                        "Trim old tool output", "Load rarely used tools on demand", "Codemode",
                        "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context", "Profiles"]
@@ -526,7 +530,8 @@ enum SettingsSection: String, CaseIterable, Identifiable {
     /// Words people search for that aren't row titles ("dark" → Appearance).
     private var keywords: [String: [String]] {
         switch self {
-        case .harnesses: ["Pi": ["engine", "agent", "harness"], "Kestrel": ["engine", "agent", "harness", "swift", "experimental"]]
+        case .kestrel: ["Kestrel": ["engine", "agent", "harness", "swift"], "OpenAI": ["ChatGPT", "login", "sign in", "sign out"],
+                        "Google Cloud": ["Gemini", "login", "sign in"], "API keys": ["Anthropic", "Kimi", "DeepSeek"]]
         case .general: ["Turn finished": ["banner", "notification", "alert", "notify", "finished"],
                         "Keep agents running": ["quit", "login items", "background"],
                         "Open files in": ["editor", "xcode", "zed", "vs code", "textedit", "links"],
@@ -537,10 +542,10 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                            "Keep idle threads": ["archive", "idle"],
                            "Font": ["ghostty", "monospace", "terminal", "font family"], "Size": ["terminal", "font size"],
                            "Shell": ["zsh", "bash", "fish", "terminal"]]
-        case .models: ["Add a provider": ["sign-in extension", "provider extension", "custom sign-in"],
-                       "Model": ["claude", "gpt", "provider", "default model"], "Titles and commit messages": ["name", "title", "rename", "haiku", "naming", "session naming", "generate", "text generation"],
+        case .models: ["Model": ["claude", "gpt", "provider", "default model"], "Titles and commit messages": ["name", "title", "rename", "haiku", "naming", "session naming", "generate", "text generation"],
                        "Describe images for": ["vision", "images", "screenshots", "pictures", "describe", "multimodal", "image reading"], "Thinking": ["reasoning", "effort", "default thinking level"],
-                       "Speed": ["fast", "fast mode", "priority", "service tier", "codex", "openai", "standard", "speed for new threads"],
+                       "Speed": ["fast", "fast mode", "priority", "service tier", "codex", "openai", "standard", "speed for new threads"]]
+        case .pi: ["Pi": ["engine", "agent", "harness"], "Add a provider": ["sign-in extension", "provider extension", "custom sign-in"],
                        "Subscriptions": ["login", "log in", "sign in", "oauth", "subscription", "auth.json", "claude", "chatgpt", "copilot",
                                          "sign out", "expired"],
                        "API keys": ["api key", "key", "environment", "variable", "auth.json", "sign out"],

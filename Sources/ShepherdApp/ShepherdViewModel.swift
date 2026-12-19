@@ -1207,7 +1207,7 @@ final class ShepherdViewModel {
         // A deleted agent waits on no sign-in.
         if notSignedIn.keys.contains(where: { id in !state.agents.contains { $0.id == id } }) {
             notSignedIn = notSignedIn.filter { entry in state.agents.contains { $0.id == entry.key } }
-            let needed = Set(notSignedIn.values.compactMap(\.provider))
+            let needed = Set(state.agents.filter(\.runsOnPi).compactMap { notSignedIn[$0.id]?.provider })
             if piAuth.needed != needed { piAuth.needed = needed }
         }
         didAdopt = true
@@ -1323,7 +1323,7 @@ final class ShepherdViewModel {
         // A session (re)start reports idle; the server still remembers the failure until a turn starts, so the row keeps reading failed.
         let failed = status == .done ? failure != nil : status == .idle && Self.persistedTurnFailed(agent)
         // pi said a subscription's refresh failed: Sign-in says it expired.
-        if let message = failure?.message { piAuth.noteTurnError(message, provider: provider(of: id)) }
+        if agent.runsOnPi, let message = failure?.message { piAuth.noteTurnError(message, provider: provider(of: id)) }
         if failed != failedTurns.contains(id) {
             if failed { failedTurns.insert(id) } else { failedTurns.remove(id) }
         }

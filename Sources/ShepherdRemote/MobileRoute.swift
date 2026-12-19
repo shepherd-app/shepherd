@@ -341,8 +341,9 @@ public enum SettingsRoute: Hashable, Codable, Sendable {
     case hooks
     /// The files that host reads hooks from, and the Claude Code and Codex readers.
     case hookSources
-    /// The agents each host can run threads on, one switch each.
+    /// Retain the old switch list's destination when restoring an existing scene.
     case harnesses
+    case pi, kestrel
     case experiments
     /// Experiments ▸ Dictation on this device: the switch, the speech model (Parakeet's download) and the vocabulary.
     /// Pressing the mic before Parakeet is here opens it.

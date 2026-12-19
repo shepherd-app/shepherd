@@ -1705,6 +1705,7 @@ struct RemoteProtocolConstantTests {
             RemoteProtocol.computerUseExperimentCapability,
             RemoteProtocol.threadGroupsExperimentCapability,
             RemoteProtocol.harnessesCapability,
+            RemoteProtocol.harnessAccountsCapability,
             RemoteProtocol.loopsCapability,
             RemoteProtocol.hostSettingsV2Capability, RemoteProtocol.hostSettingsCloseOnMergeCapability, RemoteProtocol.hostSettingsBackgroundServiceCapability,
             RemoteProtocol.hostConfigCapability, RemoteProtocol.hostExtensionsCapability, RemoteProtocol.hooksCapability, RemoteProtocol.appsCapability, RemoteProtocol.appsV2Capability, RemoteProtocol.agentRestartCapability, RemoteProtocol.completionSeenCapability,

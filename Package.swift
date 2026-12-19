@@ -40,7 +40,7 @@ let package = Package(
         // text-normalization engine (`traits: []`), so none of those are compiled or linked.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: []),
         // Kestrel, the Swift agent harness a thread can run on instead of pi (Settings ▸ Experiments ▸ Kestrel engine).
-        .package(url: "https://github.com/bailycase/kestrel", exact: "0.1.8"),
+        .package(url: "https://github.com/bailycase/kestrel", exact: "0.1.9"),
     ],
     targets: [
         .target(name: "ShepherdCore"),

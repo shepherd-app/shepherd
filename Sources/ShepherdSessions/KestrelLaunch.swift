@@ -6,6 +6,7 @@ import ShepherdProtocol
 /// the command that serves one thread over stdio, and the folder its threads keep their files in.
 public struct KestrelEngine: Sendable, Equatable {
     /// The argument that makes Shepherd's executable serve a Kestrel thread instead of starting the app.
+    public static let version = "0.1.9"
     public static let argument = "--kestrel-rpc"
 
     /// What starts Kestrel's RPC server; the launch appends its flags.
@@ -65,7 +66,7 @@ public enum KestrelLaunch {
 
     /// Kestrel's provider for each of the catalog's that it serves.
     static let providers = ["anthropic": "anthropic", "openai-codex": "openai", "openai": "openai-api",
-                            "deepseek": "deepseek", "kimi-coding": "kimi", "moonshot": "kimi"]
+                            "google": "gemini", "deepseek": "deepseek", "kimi-coding": "kimi", "moonshot": "kimi"]
 
     /// The Kestrel provider and model a catalog id (`provider/model`) names. A provider Kestrel does not serve, or no
     /// model at all, is refused with what to do about it.
