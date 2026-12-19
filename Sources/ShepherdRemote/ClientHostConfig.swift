@@ -10,12 +10,13 @@ import ShepherdProtocol
 @Observable
 public final class ClientHostConfig {
     public enum Page: Hashable, Sendable {
-        case mcp, subagents, providers, extensions
+        case mcp, subagents, providers, extensions, kestrel
     }
 
     public private(set) var mcp: [UUID: HostMCPInventory] = [:]
     public private(set) var profiles: [UUID: [HostSubagentProfile]] = [:]
     public private(set) var providers: [UUID: [HostProviderStatus]] = [:]
+    public private(set) var kestrel: [UUID: [HostProviderStatus]] = [:]
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
@@ -35,6 +36,7 @@ public final class ClientHostConfig {
         mcp[host] = nil
         profiles[host] = nil
         providers[host] = nil
+        kestrel[host] = nil
         extensions[host] = nil
         signIns[host] = nil
         problems[host] = nil
@@ -55,7 +57,9 @@ public final class ClientHostConfig {
     /// Reads a page of the host afresh.
     public func refresh(_ page: Page, on host: SettingsHost) async {
         guard canRead(host), let client = host.client, !forgotten.contains(host.id) else { return }
+        if page == .kestrel && !host.serves(RemoteProtocol.harnessAccountsCapability) { return }
         let request: RemoteHostInventoryRequest = switch page {
+        case .kestrel: .harnessAccounts(harness: "kestrel")
         case .mcp: .mcp
         case .subagents: .subagents
         case .providers: .providers
@@ -64,6 +68,10 @@ public final class ClientHostConfig {
         do {
             let result = try await client.hostInventory(request)
             guard !forgotten.contains(host.id) else { return }
+            if page == .kestrel, case .providers(let rows) = result {
+                kestrel[host.id] = rows
+                return
+            }
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
@@ -93,12 +101,23 @@ public final class ClientHostConfig {
     @discardableResult
     public func perform(_ request: RemoteHostConfigRequest, on host: SettingsHost) async -> RemoteHostConfigResult? {
         guard canEdit(host), let client = host.client, !forgotten.contains(host.id) else { return nil }
+        let isKestrel: Bool
+        if case .harnessAccount(let harness, _, _) = request {
+            guard harness == "kestrel", host.serves(RemoteProtocol.harnessAccountsCapability) else { return nil }
+            isKestrel = true
+        } else {
+            isKestrel = false
+        }
         busy.insert(host.id)
         problems[host.id] = nil
         defer { busy.remove(host.id) }
         do {
             let result = try await client.hostConfig(request)
             guard !forgotten.contains(host.id) else { return nil }
+            if isKestrel, case .providers(let rows) = result {
+                kestrel[host.id] = rows
+                return result
+            }
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
