@@ -79,15 +79,15 @@ extension FixtureData {
     static let kestrelSignedOut: [HostProviderStatus] = [
         HostProviderStatus(id: "openai", name: "OpenAI", badge: "Subscription", auth: .notSignedIn,
                            signIn: HostProviderSignIn(id: "openai", name: "OpenAI", oauth: "ChatGPT")),
-        HostProviderStatus(id: "google", name: "Google Cloud", badge: "Subscription", auth: .notSignedIn,
-                           signIn: HostProviderSignIn(id: "google", name: "Google Cloud", oauth: "Google")),
+        HostProviderStatus(id: "gemini", name: "Google Cloud", badge: "Subscription", auth: .notSignedIn,
+                           signIn: HostProviderSignIn(id: "gemini", name: "Google Cloud", oauth: "Google")),
         HostProviderStatus(id: "openai-api", name: "OpenAI API", badge: "API key", auth: .notSignedIn,
                            signIn: HostProviderSignIn(id: "openai-api", name: "OpenAI API", apiKey: "key")),
         HostProviderStatus(id: "anthropic", name: "Anthropic", badge: "API key", auth: .apiKey,
                            signIn: HostProviderSignIn(id: "anthropic", name: "Anthropic", apiKey: "key")),
         HostProviderStatus(id: "kimi", name: "Kimi", badge: "API key", auth: .notSignedIn,
                            signIn: HostProviderSignIn(id: "kimi", name: "Kimi", apiKey: "key")),
-        HostProviderStatus(id: "deepseek", name: "DeepSeek", badge: "API key", auth: .environment, detail: "$DEEPSEEK_API_KEY",
+        HostProviderStatus(id: "deepseek", name: "DeepSeek", badge: "API key", auth: .environment, detail: "DEEPSEEK_API_KEY",
                            signIn: HostProviderSignIn(id: "deepseek", name: "DeepSeek", apiKey: "key")),
     ]
 
