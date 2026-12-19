@@ -8996,6 +8996,13 @@ public final class SessionServer: @unchecked Sendable {
                   let to = Self.relocated(pane.cwd, from: old, to: target) else { return nil }
             return (agent.effectivePiSessionID, pane.cwd, to, pane.sessionID)
         }
+        // Another harness keeps a conversation by its folder, and nothing moves it yet: refuse before anything changes,
+        // rather than leave the thread to start empty.
+        let elsewhere = state.agents.filter { agent in !agent.runsOnPi && moving.contains { $0.session == agent.effectivePiSessionID } }
+        if let first = elsewhere.first {
+            let name = harnesses[first.engine ?? .pi]?.name ?? first.engine?.rawValue ?? "another harness"
+            throw ProjectFileError("unsupported", "\(elsewhere.count == 1 ? "A thread" : "\(elsewhere.count) threads") here run on \(name), whose conversations can't follow a moved folder yet. Nothing was moved. Delete \(elsewhere.count == 1 ? "it" : "them") first, or put the folder back.")
+        }
         // A pi still running would write to the conversation being moved.
         let deadline = ContinuousClock.now + .seconds(10)
         for thread in moving {
@@ -11345,9 +11352,9 @@ public final class SessionServer: @unchecked Sendable {
             }
             // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs, and
             // one started empty wears its first message until it is renamed (`AgentHarness`).
-            thread.onSettingChanged = { [weak serverWeak, weak thread] in
-                guard let server = serverWeak, let thread, let agentID = server.agentID(forSession: sid) else { return }
-                server.rememberHarnessSetting(agentID: agentID, model: thread.model, thinking: thread.thinking)
+            thread.onSettingChanged = { [weak serverWeak] model, thinking in
+                guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                server.rememberHarnessSetting(agentID: agentID, model: model, thinking: thinking)
             }
             thread.onRunState = { [weak serverWeak] running in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid),

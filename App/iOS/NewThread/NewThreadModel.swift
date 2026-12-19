@@ -118,7 +118,7 @@ final class NewThreadModel {
     var blocker: NewThreadBlocker? { NewThreadRules.blocker(draft) }
 
     /// The phone's Send (DuoClosedNewThread): nothing blocks it and there's a prompt to send.
-    var canSend: Bool { blocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { blocker == nil && modelBlocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     // MARK: Lifetime
 
@@ -311,7 +311,9 @@ final class NewThreadModel {
     /// Why the chosen model can't start, where the host says what New thread offers (a harness beside pi, or pi off):
     /// only that starts, never pi's default behind it.
     var modelBlocker: String? {
-        guard models?.newThreadModels != nil, !modelOptions.contains(defaults.model) else { return nil }
+        // "Host default" is no model named: the host's own.
+        let chosen = defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model
+        guard models?.newThreadModels != nil, !modelOptions.contains(chosen) else { return nil }
         return modelOptions.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses." : "Choose a model."
     }
 

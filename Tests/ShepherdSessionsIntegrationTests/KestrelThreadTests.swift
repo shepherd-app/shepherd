@@ -127,6 +127,15 @@ struct KestrelThreadTests {
             _ = try await server.startSideChat(of: agent.id, question: "why?", hosting: hosting)
         } catch { refusal = "\(error)" }
         #expect(refusal?.contains("Side chats work in Pi threads only for now.") == true)
+        // Its conversation is kept by its folder: Locate Folder refuses before it stops or moves anything.
+        var moved: String?
+        do {
+            try await server.relocateSpaceStoppingThreads(agent.spaceID, to: kestrel.project.deletingLastPathComponent().appendingPathComponent("elsewhere").path)
+        } catch { moved = "\(error)" }
+        #expect(moved?.contains("run on Kestrel, whose conversations can't follow a moved folder yet. Nothing was moved.") == true)
+        #expect(server.state.spaces.first?.path == kestrel.project.path)
+        _ = try await thread.snapshot("the thread still served") { $0.model == "fixture/second" }
+
         #expect(FleetDispatch.moveProblem(for: agent, in: server.state, unattended: []) == "Only a Pi thread can move to another Mac for now.")
     }
 

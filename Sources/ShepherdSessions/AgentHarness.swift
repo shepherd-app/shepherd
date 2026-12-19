@@ -160,7 +160,7 @@ extension ModelListing {
 public enum AgentHarnesses {
     /// Under the rows of Settings ▸ Harnesses: what switching does, and what a harness other than pi lacks for now.
     public static let footnote = "Turning one off hides its models. Threads already on it keep working. "
-        + "Kestrel threads don't have Shepherd's tools, skills or slash commands yet."
+        + "Kestrel threads don't have Shepherd's tools, skills or slash commands yet, and can't be searched, forked or moved."
 
     /// pi's own row in Settings ▸ Harnesses.
     public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)
