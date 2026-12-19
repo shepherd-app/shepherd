@@ -41,6 +41,48 @@ struct KestrelThreadTests {
         #expect(settled.messages.suffix(2).first?.toolCallID == "call_1")
     }
 
+    /// Shepherd's own tools reach a Kestrel thread through the tool server, and the host answers them as it answers pi's.
+    @Test func shepherdsToolsAnswerFromTheHost() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let notified = Notified()
+        kestrel.host.server.onNotify = { _, title, body in notified.add("\(title): \(body)") }
+        let thread = try await kestrel.startThread()
+        _ = try await thread.send(#"call terminal_list {}"#, from: try await thread.ready())
+        var settled = try await thread.settled("the list") { $0.messages.last?.role == "assistant" && $0.messages.last?.blocks.last?.text.isEmpty == false && $0.messages.count >= 4 }
+        // This host has no terminals to control, and says so: the question reached it.
+        #expect(settled.messages.last?.blocks.last?.text.contains("terminal control unavailable") == true)
+
+        _ = try await thread.send(#"call notify {"title":"Build finished","body":"All green"}"#, from: settled)
+        settled = try await thread.settled("the notification's answer") { $0.messages.last?.blocks.last?.text == "notified: Build finished" }
+        try await eventually("the host notified") { notified.all == ["Build finished: All green"] }
+    }
+
+    /// The space's prompt templates and skills are a Kestrel thread's slash commands, and a ported tool answers from the host.
+    @Test func theSpacesCommandsAndTheOtherThreadToolsWork() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let prompts = kestrel.project.appendingPathComponent(".shepherd/prompts", isDirectory: true)
+        let skill = kestrel.project.appendingPathComponent(".shepherd/skills/release", isDirectory: true)
+        try FileManager.default.createDirectory(at: prompts, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: skill, withIntermediateDirectories: true)
+        try "---\ndescription: Say a word\nargument-hint: <word>\n---\ncall agent_list {\"details\":$1}\n".write(to: prompts.appendingPathComponent("peers.md"), atomically: true, encoding: .utf8)
+        try "---\nname: release\ndescription: Ship it\n---\nRun the checks.\n".write(to: skill.appendingPathComponent("SKILL.md"), atomically: true, encoding: .utf8)
+
+        let thread = try await kestrel.startThread()
+        let ready = try await thread.snapshot("its commands") { $0.commands?.contains { $0.name == "peers" } == true }
+        let commands = ready.commands ?? []
+        #expect(commands.first { $0.name == "peers" }?.arguments == "<word>")
+        #expect(commands.contains { $0.name == "skill:release" })
+        #expect(commands.contains { $0.name == "skill:shepherd" }, "the skill on working in Shepherd comes with its tools")
+
+        // The template becomes the message the model reads, which here asks for a tool by name.
+        _ = try await thread.send("/peers false", from: ready)
+        let settled = try await thread.settled("the list") { $0.messages.last?.role == "assistant" && $0.messages.count >= 4 && $0.messages.last?.blocks.last?.text.isEmpty == false }
+        // This test host serves no other threads, and says so: the ported tool's question reached it.
+        #expect(settled.messages.last?.blocks.last?.text.contains("agent peers unavailable") == true, "\(settled.messages.map { $0.blocks.map(\.text) })")
+    }
+
     @Test func stopKeepsWhatHadArrivedAndTheThreadTakesTheNextMessage() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -254,6 +296,7 @@ struct KestrelHost {
         var engine = KestrelEngine(command: [try #require(binary, "shepherd-kestrel-engine was not built beside the tests").path],
                                    home: directory.appendingPathComponent("kestrel", isDirectory: true))
         engine.endpointProviders = ["fixture"]
+        engine.toolServer = [engine.command[0], ShepherdToolServer.argument]
         engine.environment = ["HARNESS_BASE_URL": "http://127.0.0.1:\(port)/v1", "HARNESS_API_KEY": "fixture-key",
                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                               // Kestrel keeps tool output and looks for accounts under the home folder: a scratch one.
@@ -403,4 +446,11 @@ struct KestrelTimingTests {
     private static func milliseconds(_ duration: Duration) -> Double {
         Double(duration.components.seconds) * 1000 + Double(duration.components.attoseconds) / 1e15
     }
+}
+
+private final class Notified: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [String] = []
+    var all: [String] { lock.withLock { values } }
+    func add(_ value: String) { lock.withLock { values.append(value) } }
 }

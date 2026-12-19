@@ -31,4 +31,14 @@ public enum PanesExtension {
         }
         return directory.path
     }
+
+    /// A folder whose one skill is that one (`<support>/builtin-skills/shepherd/SKILL.md`), for a harness that reads
+    /// folders of skills.
+    public static func installedSkillFolder() throws -> URL {
+        let folder = ShepherdPaths.supportDirectory().appendingPathComponent("builtin-skills", isDirectory: true)
+        for file in skillFiles {
+            try EmbeddedExtensions.install("shepherd-skill/\(file.source)", at: folder.appendingPathComponent("shepherd").appendingPathComponent(file.installed))
+        }
+        return folder
+    }
 }

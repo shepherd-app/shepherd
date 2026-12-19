@@ -40,7 +40,7 @@ let package = Package(
         // text-normalization engine (`traits: []`), so none of those are compiled or linked.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: []),
         // Kestrel, the Swift agent harness a thread can run on instead of pi (Settings ▸ Experiments ▸ Kestrel engine).
-        .package(url: "https://github.com/bailycase/kestrel", exact: "0.1.1"),
+        .package(url: "https://github.com/bailycase/kestrel", exact: "0.1.4"),
     ],
     targets: [
         .target(name: "ShepherdCore"),
@@ -126,7 +126,7 @@ let package = Package(
         // (`Shepherd --kestrel-rpc`), which a test process has none of.
         .executableTarget(
             name: "shepherd-kestrel-engine",
-            dependencies: [.product(name: "KestrelRPC", package: "kestrel")],
+            dependencies: ["ShepherdSessions", .product(name: "KestrelRPC", package: "kestrel")],
             path: "Tests/ShepherdKestrelEngine"
         ),
         .executableTarget(

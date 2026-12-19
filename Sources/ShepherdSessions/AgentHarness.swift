@@ -14,6 +14,12 @@ public struct AgentHarnessLaunch: Sendable {
     public var socketPath: String
     /// Settings ▸ Instructions' files.
     public var instructionsDirectory: URL
+    /// Folders of skills (`<name>/SKILL.md`) and of prompt templates (`<name>.md`) the thread is offered, the earlier
+    /// overriding the later: the space's own, then Settings ▸ Skills'.
+    public var skillDirectories: [URL] = []
+    public var promptDirectories: [URL] = []
+    /// Settings ▸ Agents ▸ Threads can start threads.
+    public var threadsStartThreads = false
 
     public init(model: String?, thinking: ThinkingLevel?, userHome: String, socketPath: String,
                 instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()) {
@@ -113,7 +119,8 @@ public struct KestrelHarness: AgentHarness {
     public func command(for agent: Agent, cwd: String, launch: AgentHarnessLaunch) throws -> SessionCommand {
         try KestrelLaunch.command(for: agent, cwd: cwd, engine: engine, model: launch.model, thinking: launch.thinking,
                                   instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome,
-                                  socketPath: launch.socketPath)
+                                  socketPath: launch.socketPath, skillDirectories: launch.skillDirectories,
+                                  promptDirectories: launch.promptDirectories, threadsStartThreads: launch.threadsStartThreads)
     }
 }
 

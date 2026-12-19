@@ -194,8 +194,15 @@ extension SessionServer {
                     model = await Task.detached { catalog().defaultModel }.value
                 }
                 let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
-                command = try harness.command(for: agent, cwd: cwd, launch: AgentHarnessLaunch(
-                    model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath))
+                var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath)
+                // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
+                let space = URL(fileURLWithPath: cwd, isDirectory: true)
+                launch.skillDirectories = [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"),
+                                           pi.home.appendingPathComponent("skills")]
+                    + ((try? PanesExtension.installedSkillFolder()).map { [$0] } ?? [])
+                launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
+                launch.threadsStartThreads = spawn.settings.threadsStartThreads
+                command = try harness.command(for: agent, cwd: cwd, launch: launch)
             } catch {
                 command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])
             }
