@@ -6,13 +6,22 @@ public enum ShepherdTools {
     /// The tools this process's thread is offered, as its environment says (`available(environment:)`).
     public static var all: [ShepherdTool] { available(environment: ProcessInfo.processInfo.environment) }
 
-    /// The tools a thread with this environment gets, as the extension registers them: the terminal tools and notify always,
-    /// the rest unless the thread is a watch agent (`SHEPHERD_AUTOMATION=1`), and a loop step's own tools for its step.
+    /// The tools a thread with this environment gets, as the extensions register them: the terminal tools and notify always,
+    /// the rest unless the thread is a watch agent (`SHEPHERD_AUTOMATION=1`), and a loop step's own tools for its step. After
+    /// those come the tools of the extensions that an environment variable switches on: review, the thread's instruction
+    /// suggestions, designs, design references, the browser, computer use, a Project's and an Orchestrator's. Where pi loads an
+    /// extension for the path in a variable (`SHEPHERD_EXT_BROWSER`), any value is on.
     /// The extension's namespace entries (`shepherd_agents` and the like) only group tools for pi's deferred loading and
     /// are no tools, so none is offered here.
-    public static func available(environment: [String: String]) -> [ShepherdTool] {
+    ///
+    /// `computerUseTools` is the driver's own list of its tools; left out, it is read from the driver when computer use is on.
+    public static func available(environment: [String: String], computerUseTools: [[String: Any]]? = nil) -> [ShepherdTool] {
         let context = Context(environment: environment)
-        return terminals + [notify] + apps(context) + projects(context) + agents(context) + fleet(context) + automations(context) + loops(context)
+        let panes = environment["SHEPHERD_PANES"] == "0" ? [] :
+            terminals + [notify] + apps(context) + projects(context) + agents(context) + fleet(context) + automations(context) + loops(context)
+        let reviews = environment["SHEPHERD_REVIEW"] == "0" ? [] : review(context)
+        return panes + reviews + suggestions(context) + design(context) + designReferences(context) + browser(context)
+            + computerUse(context, driverTools: computerUseTools) + projectContext(context) + orchestrator(context)
     }
 
     private static let terminalID = #""terminalID":{"type":"string","description":"Terminal id from terminal_open or terminal_list"}"#

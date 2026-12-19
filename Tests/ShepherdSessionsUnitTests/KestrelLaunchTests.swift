@@ -10,6 +10,24 @@ struct KestrelLaunchTests {
     private let engine = KestrelEngine(command: ["/Applications/Shepherd.app/Contents/MacOS/Shepherd", "--kestrel-rpc"],
                                        home: URL(fileURLWithPath: "/support/kestrel"))
 
+    @Test func nativeToolsFollowHostSettingsAndExcludeUnattendedComputerUse() {
+        let agent = Agent(name: "test", spaceID: SpaceID(), tabID: TabID())
+        var settings = AgentLaunchSettings()
+        settings.panes = false
+        settings.review = false
+        settings.browser = false
+        func tools(automation: Bool = false) -> Set<String> {
+            let env = AgentHarnessLaunch.tools(for: agent, settings: settings, isAutomation: automation, driver: "/fixture")
+            return Set(ShepherdTools.available(environment: env, computerUseTools: [["name": "list_apps", "description": "List apps."]]).map(\.name))
+        }
+        #expect(tools().isEmpty)
+        settings.browser = true
+        settings.designTool = true
+        settings.computerUse = true
+        #expect(tools().isSuperset(of: ["browser_tabs", "design_list", "list_apps"]))
+        #expect(tools(automation: true).isDisjoint(with: ["list_apps", "design_list"]))
+    }
+
     @Test func aCatalogModelNamesKestrelsProviderAndKeepsTheCatalogsNameForIt() throws {
         #expect(try KestrelLaunch.model("anthropic/claude-sonnet-5") == .init(provider: "anthropic", label: "anthropic", id: "claude-sonnet-5"))
         #expect(try KestrelLaunch.model("openai-codex/gpt-6") == .init(provider: "openai", label: "openai-codex", id: "gpt-6"))

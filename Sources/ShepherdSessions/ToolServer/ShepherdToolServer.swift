@@ -45,16 +45,22 @@ public enum ShepherdToolServer {
                 // One call never holds up another: a tool may wait on the host for minutes.
                 calls.async {
                     do {
-                        output.result(id, ["content": [["type": "text", "text": try tool.run(arguments, host)]], "isError": false])
+                        output.result(id, callResult(try tool.call(arguments, host)))
                     } catch {
-                        output.result(id, ["content": [["type": "text", "text": "\(error)"]], "isError": true])
+                        output.result(id, callResult([.text("\(error)")], isError: true))
                     }
                 }
             default:
                 output.error(id, code: -32601, message: "Method not found: \(method)")
             }
         }
+        ShepherdTools.shutdown()
         exit(0)
+    }
+
+    /// A `tools/call` result: the tool's blocks as they are, so a picture reaches the harness as a picture.
+    static func callResult(_ content: [ToolContent], isError: Bool = false) -> [String: Any] {
+        ["content": content.map(\.json), "isError": isError]
     }
 
     /// Stdout, one JSON-RPC message per line, whole.
@@ -68,7 +74,8 @@ public enum ShepherdToolServer {
         }
 
         private func write(_ object: [String: Any]) {
-            guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
+            // An object that is no JSON would end this process, not throw.
+            guard JSONSerialization.isValidJSONObject(object), var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
             data.append(10)
             lock.withLock { FileHandle.standardOutput.write(data) }
         }
@@ -82,10 +89,44 @@ public struct ShepherdTool: Sendable {
     /// Its parameters, as JSON Schema's source.
     var parameters: String
     /// Asks the host and answers what the model reads. What it throws the model reads as the tool's failure.
-    var run: @Sendable (_ arguments: [String: Any], _ host: HostSocket) throws -> String
+    var call: @Sendable (_ arguments: [String: Any], _ host: HostSocket) throws -> [ToolContent]
+
+    /// A tool that answers in words.
+    init(name: String, description: String, parameters: String,
+         run: @escaping @Sendable (_ arguments: [String: Any], _ host: HostSocket) throws -> String) {
+        self.init(name: name, description: description, parameters: parameters, call: { arguments, host in [.text(try run(arguments, host))] })
+    }
+
+    private init(name: String, description: String, parameters: String,
+                 call: @escaping @Sendable (_ arguments: [String: Any], _ host: HostSocket) throws -> [ToolContent]) {
+        self.name = name
+        self.description = description
+        self.parameters = parameters
+        self.call = call
+    }
+
+    /// A tool that answers in blocks: words and pictures, as a screenshot or a board's render is.
+    static func blocks(name: String, description: String, parameters: String,
+                       call: @escaping @Sendable (_ arguments: [String: Any], _ host: HostSocket) throws -> [ToolContent]) -> ShepherdTool {
+        ShepherdTool(name: name, description: description, parameters: parameters, call: call)
+    }
 
     var schema: Any {
         (try? JSONSerialization.jsonObject(with: Data(parameters.utf8))) ?? ["type": "object", "properties": [String: Any]()]
+    }
+}
+
+/// One block of what a tool answers, as MCP carries it: `{"type":"text","text":...}` or
+/// `{"type":"image","data":<base64>,"mimeType":...}`.
+public enum ToolContent: Sendable, Equatable {
+    case text(String)
+    case image(data: String, mimeType: String)
+
+    var json: [String: Any] {
+        switch self {
+        case .text(let text): ["type": "text", "text": text]
+        case .image(let data, let mimeType): ["type": "image", "data": data, "mimeType": mimeType]
+        }
     }
 }
 
@@ -111,9 +152,14 @@ final class HostSocket: @unchecked Sendable {
     static let peerTimeout: TimeInterval = 130
 
     let agentID: String
+    /// The channel the browser tools use. The host serves a browser request only on a connection that registered as the
+    /// agent's browser (`helloBrowser`), and a connection that registered as the agent does not, so it has its own.
+    let browser: HostSocket?
     /// How many times the host's connection has closed, so a call that waits can tell it lost the host meanwhile.
     var connectionLosses: Int { lock.withLock { losses } }
     private let path: String
+    /// What a new connection registers as first.
+    private let hello: String
     private let lock = NSLock()
     private var fd: Int32 = -1
     private var nextID = 1
@@ -123,11 +169,24 @@ final class HostSocket: @unchecked Sendable {
     init(path: String, agentID: String) {
         self.path = path
         self.agentID = agentID
+        hello = "helloAgent"
+        browser = HostSocket(path: path, agentID: agentID, hello: "helloBrowser")
+    }
+
+    private init(path: String, agentID: String, hello: String) {
+        self.path = path
+        self.agentID = agentID
+        self.hello = hello
+        browser = nil
     }
 
     /// Sends `payload` with this agent's id and waits for its reply. A reply that is an error, or whose result names a
     /// code, throws what the host said.
-    func request(_ payload: [String: Any], timeout: TimeInterval = HostSocket.requestTimeout) throws -> [String: Any] {
+    ///
+    /// `timeoutMessage` is what a request that got no answer says; `codedResultsFail` is false for a reply whose `result` is
+    /// the answer itself (a field of it called `code` is not a failure then).
+    func request(_ payload: [String: Any], timeout: TimeInterval = HostSocket.requestTimeout, timeoutMessage: String = "Shepherd request timeout",
+                 codedResultsFail: Bool = true) throws -> [String: Any] {
         let semaphore = DispatchSemaphore(value: 0)
         let id: Int = try lock.withLock {
             try connectLocked()
@@ -146,11 +205,12 @@ final class HostSocket: @unchecked Sendable {
         let arrived = semaphore.wait(timeout: .now() + timeout) == .success
         let reply = lock.withLock { waiting.removeValue(forKey: id)?.reply }
         guard arrived, let reply else {
-            if !arrived { post(["type": "cancelAgentRequest", "id": id]) }
-            throw ToolFailure(arrived ? "Shepherd is not reachable." : "Shepherd request timeout (timeout)", code: arrived ? "disconnected" : "timeout")
+            // Only an agent's own channel can cancel what it asked.
+            if !arrived && hello == "helloAgent" { post(["type": "cancelAgentRequest", "id": id]) }
+            throw ToolFailure(arrived ? "Shepherd is not reachable." : "\(timeoutMessage) (timeout)", code: arrived ? "disconnected" : "timeout")
         }
         let result = reply["result"] as? [String: Any]
-        if reply["type"] as? String == "error" || result?["code"] is String {
+        if reply["type"] as? String == "error" || (codedResultsFail && result?["code"] is String) {
             let message = result?["text"] as? String ?? reply["message"] as? String ?? "request failed"
             let code = result?["code"] as? String ?? reply["code"] as? String
             // The extension's failure reads "<message> (<code>)".
@@ -192,12 +252,12 @@ final class HostSocket: @unchecked Sendable {
         var on: Int32 = 1
         setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         fd = descriptor
-        _ = writeLocked(["type": "helloAgent", "agentID": agentID])
+        _ = writeLocked(["type": hello, "agentID": agentID])
         Thread.detachNewThread { [weak self] in self?.read(descriptor) }
     }
 
     private func writeLocked(_ object: [String: Any]) -> Bool {
-        guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return false }
+        guard JSONSerialization.isValidJSONObject(object), var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return false }
         data.append(10)
         var sent = 0
         while sent < data.count {

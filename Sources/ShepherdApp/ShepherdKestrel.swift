@@ -2,6 +2,9 @@ import Foundation
 import KestrelRPC
 import ShepherdSessions
 
+/// Expose the shared MCP entry point to the launcher, which links ShepherdApp.
+public typealias ShepherdToolServer = ShepherdSessions.ShepherdToolServer
+
 /// Kestrel served from Shepherd's own executable, for the launcher shim: `Shepherd --kestrel-rpc <flags>` is one
 /// thread's engine on stdin and stdout (`KestrelEngine.app`), and Kestrel's Codemode starts its worker by running
 /// this executable again with its own argument. Neither starts anything of the app.

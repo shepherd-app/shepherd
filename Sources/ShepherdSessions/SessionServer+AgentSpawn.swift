@@ -199,7 +199,15 @@ extension SessionServer {
                 let space = URL(fileURLWithPath: cwd, isDirectory: true)
                 launch.skillDirectories = [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"),
                                            pi.home.appendingPathComponent("skills")]
-                    + ((try? PanesExtension.installedSkillFolder()).map { [$0] } ?? [])
+                launch.toolEnvironment = AgentHarnessLaunch.tools(for: agent, settings: spawn.settings, isAutomation: spawn.isAutomation)
+                if launch.toolEnvironment["SHEPHERD_PANES"] == "1", let skill = try? PanesExtension.installedSkillFolder() {
+                    launch.skillDirectories.append(skill)
+                }
+                if launch.toolEnvironment["SHEPHERD_DESIGN_TOOLS"] == "1" {
+                    launch.skillDirectories.append(URL(fileURLWithPath: try DesignExtension.installedSkillDirectory()))
+                }
+                let files = (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? []
+                launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = files.map(\.fileName).joined(separator: ",")
                 launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
                 launch.threadsStartThreads = spawn.settings.threadsStartThreads
                 command = try harness.command(for: agent, cwd: cwd, launch: launch)

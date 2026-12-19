@@ -20,6 +20,32 @@ public struct AgentHarnessLaunch: Sendable {
     public var promptDirectories: [URL] = []
     /// Settings ▸ Agents ▸ Threads can start threads.
     public var threadsStartThreads = false
+    public var toolEnvironment: [String: String] = [:]
+
+    /// Resolve access in the host. Native tools need the same policy as Pi, but no extension scripts.
+    static func tools(for agent: Agent, settings: AgentLaunchSettings, isAutomation: Bool,
+                      driver: String? = ComputerUseExtension.driver()) -> [String: String] {
+        var env = [
+            "SHEPHERD_PANES": AgentLaunch.wantsPanes(for: agent, enabled: settings.panes) ? "1" : "0",
+            "SHEPHERD_REVIEW": AgentLaunch.wantsReview(for: agent, enabled: settings.review) ? "1" : "0",
+        ]
+        if AgentLaunch.wantsBrowser(for: agent, enabled: settings.browser) { env["SHEPHERD_EXT_BROWSER"] = "1" }
+        if AgentLaunch.wantsComputerUse(for: agent, enabled: settings.computerUse, isAutomation: isAutomation), let driver {
+            env["SHEPHERD_COMPUTER_USE"] = driver
+            env["SHEPHERD_COMPUTER_USE_HOME"] = ComputerUseExtension.home()
+        }
+        if settings.designTool && agent.designID == nil && agent.coordinatorFor == nil
+            && (!isAutomation || agent.automationOrigin?.loopStep?.step == .solutions) {
+            env["SHEPHERD_DESIGN_TOOLS"] = "1"
+        }
+        if AgentLaunch.wantsDesignReferences(for: agent, enabled: settings.designReferences, designTool: settings.designTool),
+           !agent.designGrants.isEmpty { env["SHEPHERD_DESIGN_REFS"] = "granted" }
+        if isAutomation { env["SHEPHERD_AUTOMATION"] = "1" }
+        if let origin = agent.automationOrigin, let step = origin.loopStep {
+            env["SHEPHERD_LOOP_STEP"] = "\(origin.automationID.rawValue):\(step.cycleID.uuidString):\(step.step.rawValue)"
+        }
+        return env
+    }
 
     public init(model: String?, thinking: ThinkingLevel?, userHome: String, socketPath: String,
                 instructionsDirectory: URL = ShepherdPaths.instructionsDirectory()) {
@@ -120,7 +146,8 @@ public struct KestrelHarness: AgentHarness {
         try KestrelLaunch.command(for: agent, cwd: cwd, engine: engine, model: launch.model, thinking: launch.thinking,
                                   instructionsDirectory: launch.instructionsDirectory, userHome: launch.userHome,
                                   socketPath: launch.socketPath, skillDirectories: launch.skillDirectories,
-                                  promptDirectories: launch.promptDirectories, threadsStartThreads: launch.threadsStartThreads)
+                                  promptDirectories: launch.promptDirectories, threadsStartThreads: launch.threadsStartThreads,
+                                  toolEnvironment: launch.toolEnvironment)
     }
 }
 
@@ -167,7 +194,7 @@ extension ModelListing {
 public enum AgentHarnesses {
     /// Under the rows of Settings ▸ Harnesses: what switching does, and what a harness other than pi lacks for now.
     public static let footnote = "Turning one off hides its models. Threads already on it keep working. "
-        + "Kestrel threads don't have Shepherd's tools, skills or slash commands yet, and can't be searched, forked or moved."
+        + "Kestrel threads don't support subagents, goals or hooks yet, and can't be searched, forked or moved."
 
     /// pi's own row in Settings ▸ Harnesses.
     public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)

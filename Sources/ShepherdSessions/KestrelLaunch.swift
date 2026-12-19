@@ -159,11 +159,13 @@ public enum KestrelLaunch {
     public static func command(for agent: Agent, cwd: String, engine: KestrelEngine, model: String?, thinking: ThinkingLevel?,
                                instructionsDirectory: URL = ShepherdPaths.instructionsDirectory(), userHome: String,
                                socketPath: String, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
-                               threadsStartThreads: Bool = false) throws -> SessionCommand {
+                               threadsStartThreads: Bool = false, toolEnvironment: [String: String] = [:]) throws -> SessionCommand {
         let model = try self.model(model, endpointProviders: engine.endpointProviders)
         let sessionID = agent.effectivePiSessionID
         let prompt = [instructions(cwd: cwd, instructionsDirectory: instructionsDirectory, userHome: userHome),
-                      engine.toolServer == nil ? "" : threadRules].filter { !$0.isEmpty }.joined(separator: "\n\n")
+                      engine.toolServer == nil || toolEnvironment["SHEPHERD_PANES"] == "0" ? "" : threadRules,
+                      engine.toolServer != nil && toolEnvironment["SHEPHERD_COMPUTER_USE"] != nil
+                        ? "Use the computer use tools to operate Mac apps, not shell commands, AppleScript or scripts." : ""].filter { !$0.isEmpty }.joined(separator: "\n\n")
         var file: String?
         if !prompt.isEmpty {
             let prompts = engine.home.appendingPathComponent("prompts", isDirectory: true)
@@ -177,7 +179,7 @@ public enum KestrelLaunch {
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
                                          instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories).argv,
                               // The tool server Kestrel starts reads these, as pi's extensions do.
-                              env: engine.environment.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]
+                              env: engine.environment.merging(toolEnvironment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]
                                   .merging(threadsStartThreads ? ["SHEPHERD_THREADS_START_THREADS": "1"] : [:]) { $1 }) { $1 })
     }
 }

@@ -56,6 +56,11 @@ struct KestrelThreadTests {
         _ = try await thread.send(#"call notify {"title":"Build finished","body":"All green"}"#, from: settled)
         settled = try await thread.settled("the notification's answer") { $0.messages.last?.blocks.last?.text == "notified: Build finished" }
         try await eventually("the host notified") { notified.all == ["Build finished: All green"] }
+
+        // The browser has its own authenticated channel. This isolated host has no window.
+        _ = try await thread.send("call browser_tabs {}", from: settled)
+        let browser = try await thread.settled("the browser response") { $0.messages.count >= 12 && $0.messages.last?.role == "assistant" }
+        #expect(browser.messages.last?.blocks.last?.text.contains("browser needs Shepherd's window") == true)
     }
 
     /// The space's prompt templates and skills are a Kestrel thread's slash commands, and a ported tool answers from the host.

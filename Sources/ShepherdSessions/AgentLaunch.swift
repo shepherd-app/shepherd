@@ -151,9 +151,13 @@ public enum AgentLaunch {
     /// Nil also when this build ships no driver.
     public static func computerUse(for agent: Agent, enabled: Bool, isAutomation: Bool,
                                    driver: String? = ComputerUseExtension.driver()) throws -> (extensionPath: String, driver: String, home: String)? {
-        guard enabled, !isAutomation, agent.designID == nil, agent.coordinatorFor == nil, agent.projectWorkerFor == nil,
-              agent.automationOrigin == nil, agent.dispatchedFrom == nil, let driver else { return nil }
+        guard wantsComputerUse(for: agent, enabled: enabled, isAutomation: isAutomation), let driver else { return nil }
         return (try ComputerUseExtension.installedPath(), driver, ComputerUseExtension.home())
+    }
+
+    static func wantsComputerUse(for agent: Agent, enabled: Bool, isAutomation: Bool) -> Bool {
+        enabled && !isAutomation && agent.designID == nil && agent.coordinatorFor == nil && agent.projectWorkerFor == nil
+            && agent.automationOrigin == nil && agent.dispatchedFrom == nil
     }
 
     /// design_get and design_note are for threads: a design's agent never gets them (it reads its

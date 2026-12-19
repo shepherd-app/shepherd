@@ -13,6 +13,7 @@ struct ShepherdToolsTests {
                                  "agent_move", "agent_group", "agent_rename", "agent_spawn"]
     private static let fleet = ["fleet_hosts", "fleet_dispatch", "fleet_read", "fleet_wait", "fleet_send", "fleet_cancel", "fleet_close"]
     private static let automations = ["automation_create", "automation_list", "automation_update", "automation_delete", "automation_start", "automation_stop"]
+    private static let review = ["review_diff"]
     private static let loops = ["loop_signal", "loop_list", "loop_create", "loop_update", "loop_delete", "loop_start", "loop_stop",
                                 "loop_pause", "loop_resume", "loop_pick", "loop_read"]
 
@@ -32,9 +33,9 @@ struct ShepherdToolsTests {
     // MARK: Which tools
 
     @Test func aThreadGetsEveryTool() {
-        let expected = Self.terminals + ["notify"] + Self.apps + Self.projects + Self.agents + Self.fleet + Self.automations + Self.loops
+        let expected = Self.terminals + ["notify"] + Self.apps + Self.projects + Self.agents + Self.fleet + Self.automations + Self.loops + Self.review
         #expect(names([:]) == expected)
-        #expect(expected.count == 53, "every tool of the extension but a loop step's own")
+        #expect(expected.count == 54, "every tool of the extension but a loop step's own, and the review tool")
     }
 
     @Test func toolNamesAreUnique() {
@@ -47,16 +48,17 @@ struct ShepherdToolsTests {
 
     @Test func aWatchAgentGetsNoToolThatReachesOtherThreadsAutomationsOrLoops() {
         // It reports to its creator with agent_send, and drops signals into a loop's inbox.
-        #expect(names(["SHEPHERD_AUTOMATION": "1"]) == Self.terminals + ["notify", "agent_send", "loop_signal"])
+        #expect(names(["SHEPHERD_AUTOMATION": "1"]) == Self.terminals + ["notify", "agent_send", "loop_signal"] + Self.review)
         #expect(names(["SHEPHERD_AUTOMATION": "0"]) == names([:]), "only 1 makes a thread a watch agent")
     }
 
     @Test func aLoopStepGetsItsOwnStepsTools() {
         let step = Self.terminals + ["notify", "agent_send", "loop_read", "loop_note"]
-        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:suggest"]) == step + ["loop_suggest"])
-        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:solutions"]) == step + ["loop_options"])
-        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:reflect"]) == step + ["loop_reflect", "loop_metric"])
-        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:build"]) == step, "a step with no report tool gets none")
+        let tail = Self.review
+        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:suggest"]) == step + ["loop_suggest"] + tail)
+        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:solutions"]) == step + ["loop_options"] + tail)
+        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:reflect"]) == step + ["loop_reflect", "loop_metric"] + tail)
+        #expect(names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:build"]) == step + tail, "a step with no report tool gets none")
         #expect(!names(["SHEPHERD_AUTOMATION": "1", "SHEPHERD_LOOP_STEP": "l1:c1:suggest"]).contains("loop_signal"), "never a step's")
     }
 

@@ -14,13 +14,50 @@ extension ShepherdTools {
         /// for any other thread.
         var loopID: String
         var loopStep: String
+        /// A native subagent (`SHEPHERD_CHILD=1`): the browser and computer use tools are not for it.
+        var child: Bool
+        /// A design's own agent (`SHEPHERD_DESIGN_ID`), which has the design tools, and an ordinary thread that may target
+        /// designs (`SHEPHERD_DESIGN_TOOLS=1`), which has them with a designID argument.
+        var designID: String
+        var designTools: Bool
+        /// The design references a thread holds (`SHEPHERD_DESIGN_REFS`: `granted` or `on`), empty for none.
+        var designRefs: String
+        /// Settings ▸ Pi ▸ Browser tools: pi's extension is loaded by the path in `SHEPHERD_EXT_BROWSER`, so any value is on.
+        var browser: Bool
+        /// Settings ▸ Experiments ▸ Computer use: the driver and the folder it keeps its state in.
+        var computerUse: (binary: String, home: String)?
+        /// The root instruction files the thread may suggest a line for (`SHEPHERD_SUGGEST_FILES`), in the order given.
+        var suggestFiles: [String]
+        /// A Project's thread: its Project (`SHEPHERD_PROJECT_CONTEXT`, a JSON object with a `projectID`) and whether it is
+        /// the coordinator (`SHEPHERD_PROJECT_COORDINATOR=1`). The ID is empty for a thread of no Project.
+        var projectID: String
+        var projectCoordinator: Bool
+        /// An Orchestrator thread's role (`SHEPHERD_ORCHESTRATOR_ROLE`): `lead`, `engineer`, or empty.
+        var orchestratorRole: String
+        /// The whole environment, for what has to start a process as the extension does.
+        var environment: [String: String]
 
         init(environment: [String: String]) {
+            self.environment = environment
             automation = environment["SHEPHERD_AUTOMATION"] == "1"
             threadsStartThreads = environment["SHEPHERD_THREADS_START_THREADS"] == "1"
             let parts = (environment["SHEPHERD_LOOP_STEP"] ?? "").split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             loopID = parts.first ?? ""
             loopStep = parts.count > 2 ? parts[2] : ""
+            child = environment["SHEPHERD_CHILD"] == "1"
+            designID = environment["SHEPHERD_DESIGN_ID"] ?? ""
+            designTools = environment["SHEPHERD_DESIGN_TOOLS"] == "1"
+            designRefs = environment["SHEPHERD_DESIGN_REFS"] ?? ""
+            browser = !(environment["SHEPHERD_EXT_BROWSER"] ?? "").isEmpty
+            let binary = environment["SHEPHERD_COMPUTER_USE"] ?? "", home = environment["SHEPHERD_COMPUTER_USE_HOME"] ?? ""
+            computerUse = binary.isEmpty || home.isEmpty ? nil : (binary, home)
+            let roots = ["AGENTS.md", "APPEND_SYSTEM.md"]
+            suggestFiles = (environment["SHEPHERD_SUGGEST_FILES"] ?? "").split(separator: ",", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { roots.contains($0) }
+            let project = (try? JSONSerialization.jsonObject(with: Data((environment["SHEPHERD_PROJECT_CONTEXT"] ?? "null").utf8), options: [.fragmentsAllowed])) as? [String: Any]
+            projectID = project?["projectID"] as? String ?? ""
+            projectCoordinator = environment["SHEPHERD_PROJECT_COORDINATOR"] == "1"
+            orchestratorRole = ["lead", "engineer"].contains(environment["SHEPHERD_ORCHESTRATOR_ROLE"] ?? "") ? environment["SHEPHERD_ORCHESTRATOR_ROLE"] ?? "" : ""
         }
     }
 
@@ -157,7 +194,6 @@ extension ShepherdTools {
             make("integer", description, (minimum.map { [#""minimum":\#($0)"#] } ?? []) + (maximum.map { [#""maximum":\#($0)"#] } ?? []))
         }
 
-        static func number(_ description: String? = nil) -> String { make("number", description) }
         static func boolean(_ description: String? = nil) -> String { make("boolean", description) }
 
         /// One of these words.
@@ -167,6 +203,21 @@ extension ShepherdTools {
 
         static func array(of items: String, _ description: String? = nil, minItems: Int? = nil, maxItems: Int? = nil) -> String {
             make("array", description, [#""items":\#(items)"#] + (minItems.map { [#""minItems":\#($0)"#] } ?? []) + (maxItems.map { [#""maxItems":\#($0)"#] } ?? []))
+        }
+
+        /// `schema` with more members, written as JSON (`"pattern":"\\S"`): what the builders above have no argument for.
+        static func with(_ schema: String, _ members: String...) -> String {
+            String(schema.dropLast()) + "," + members.joined(separator: ",") + "}"
+        }
+
+        /// A number within bounds.
+        static func number(_ description: String? = nil, minimum: Double? = nil, maximum: Double? = nil) -> String {
+            make("number", description, (minimum.map { [#""minimum":\#(ShepherdTools.numberText($0))"#] } ?? []) + (maximum.map { [#""maximum":\#(ShepherdTools.numberText($0))"#] } ?? []))
+        }
+
+        /// Any one of these schemas, as a union is.
+        static func anyOf(_ schemas: [String], _ description: String? = nil) -> String {
+            "{" + ([#""anyOf":[\#(schemas.joined(separator: ","))]"#] + (description.map { [#""description":\#(quote($0))"#] } ?? [])).joined(separator: ",") + "}"
         }
 
         /// An object whose properties are in the order given; `required` names the ones the extension does not wrap in `Type.Optional`.
