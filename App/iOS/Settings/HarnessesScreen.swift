@@ -26,7 +26,7 @@ struct HarnessesScreen: View {
                                 }
                             }
                         }
-                        SettingsFootnote("Turning one off hides its models. Threads already on it keep working. Kestrel threads don't have Shepherd's tools, skills or slash commands yet.")
+                        SettingsFootnote("Turning one off hides its models. Threads already on it keep working. Kestrel threads don't have Shepherd's tools, skills or slash commands yet, and can't be searched, forked or moved.")
                     } else {
                         SettingsFootnote("Reading harnesses on \(host.name)…")
                     }
