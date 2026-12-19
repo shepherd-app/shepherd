@@ -31,6 +31,250 @@ struct OrchestratorIsolation: Codable, Sendable {
         worktree = .init(path: path, branch: branch)
     }
 
+    /// Why an automatic writer can't have a managed worktree now. Each reason is something the person can act on.
+    enum Unavailable: Error, Equatable, Sendable {
+        /// Not a Git checkout's own root folder, or inside (or around) team storage.
+        case notACheckoutRoot
+        /// HEAD names a branch with no commit yet.
+        case noCommit
+        /// The worktree's folder, branch, registration or reflog is already there.
+        case occupied
+        /// Packed refs larger than the owner reads on its queue.
+        case tooLarge
+        /// A link, special file or layout that can't be checked without running Git.
+        case unusual(String)
+        /// Packed refs changed while being read; the next check reads them again.
+        case changing
+
+        var reason: String {
+            let after = " It runs in this Space when the writer ahead of it finishes."
+            switch self {
+            case .notACheckoutRoot: return OrchestratorOwner.unsupportedIsolation
+            case .noCommit: return "automatic isolation starts from a committed HEAD, and this Space's HEAD names no commit yet." + after
+            case .occupied:
+                return "this assignment's worktree folder, branch or Git registration already exists, and is never adopted." + after
+                    + " Inspect and remove the leftover to let it isolate."
+            case .tooLarge:
+                return "this repository's packed refs are larger than the \(packedRefsLimit >> 20) MiB the scheduler checks without running Git, so it can't confirm the worktree's branch is free." + after
+                    + " Assign with isolated: true to have Git check instead."
+            case .changing:
+                return "this repository's packed refs changed while they were being checked; the next check reads them again." + after
+            case .unusual(let what):
+                return "this repository's \(what) can't be checked safely without running Git." + after
+                    + " Assign with isolated: true to have Git check instead."
+            }
+        }
+    }
+
+    /// A writer assigned without an explicit checkout choice, when its shared checkout is taken: the managed worktree it
+    /// would get, or why it can't have one. Never broadens a Space: its folder must be the checkout's own root (a `.git`
+    /// there), outside team storage, with a branch or detached HEAD that names a commit, and nothing may already be at the
+    /// worktree's folder, branch (loose or packed), registration or reflog. Runs on the owner's queue, so it reads only
+    /// small regular files and at most `packedRefsLimit` bytes of packed refs, matched as bytes; it never follows a final
+    /// symlink, never waits on a FIFO or device and runs no Git. `prepare()` still verifies everything with Git.
+    static func placement(source: String, assignment: AssignmentID, directory: URL) -> Result<Self, Unavailable> {
+        guard let plan = try? Self(source: source, assignment: assignment, directory: directory) else { return .failure(.notACheckoutRoot) }
+        var info = stat()
+        guard lstat(plan.worktree.path, &info) != 0, errno == ENOENT else { return .failure(.occupied) }
+        return metadata(source, branch: plan.worktree.branch).map { _ in plan }
+    }
+
+    static func automatic(source: String, assignment: AssignmentID, directory: URL) -> Self? {
+        try? placement(source: source, assignment: assignment, directory: directory).get()
+    }
+
+    static func committedHead(_ repo: String) -> Bool { (try? metadata(repo, branch: nil).get()) != nil }
+
+    static let packedRefsLimit = 32 << 20
+
+    /// The repository's common Git directory when `source` is a checkout's root whose HEAD names a commit and, given a
+    /// `branch`, nothing named `refs/heads/<branch>` (or below it) exists yet. A loose ref is read only inside the common
+    /// directory, and a HEAD ref name that could leave `refs/heads` is refused.
+    static func metadata(_ source: String, branch: String?) -> Result<String, Unavailable> {
+        let repo = PiHome.canonical(source)
+        func text(_ path: String, limit: Int = 4096) -> String? {
+            smallFile(path, limit: limit).flatMap { String(data: $0, encoding: .utf8) }?.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func resolve(_ path: String, from base: String) -> String {
+            PiHome.canonical(path.hasPrefix("/") ? path : (base as NSString).appendingPathComponent(path))
+        }
+        func directory(_ path: String) -> Bool {
+            var info = stat()
+            return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR
+        }
+        func absent(_ path: String) -> Bool {
+            var info = stat()
+            return lstat(path, &info) != 0 && errno == ENOENT
+        }
+        func commit(_ value: Substring) -> Bool { [40, 64].contains(value.count) && value.allSatisfy(\.isHexDigit) }
+        let dot = (repo as NSString).appendingPathComponent(".git")
+        var info = stat()
+        guard lstat(dot, &info) == 0 else { return .failure(.notACheckoutRoot) }
+        let admin: String
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR: admin = dot
+        case S_IFREG:
+            guard let line = text(dot), line.hasPrefix("gitdir: "), !line.contains("\n") else { return .failure(.unusual(".git file")) }
+            admin = resolve(String(line.dropFirst(8)), from: repo)
+        default: return .failure(.unusual(".git link or special file"))
+        }
+        let common = text(admin + "/commondir").map { resolve($0, from: admin) } ?? admin
+        // `prepare()` requires an ordinary repository's own .git as the common directory (not a submodule's).
+        guard directory(admin), directory(common), common.hasSuffix("/.git") else { return .failure(.unusual("Git directory layout")) }
+        guard let head = text(admin + "/HEAD") else { return .failure(.unusual("HEAD file")) }
+        var ref: String?
+        if !commit(Substring(head)) {
+            guard head.hasPrefix("ref: refs/heads/"), !head.contains("\n") else { return .failure(.unusual("HEAD")) }
+            let name = String(head.dropFirst(5))
+            let parts = name.split(separator: "/", omittingEmptySubsequences: false)
+            guard name.utf8.count <= 1024, parts.allSatisfy({ !$0.isEmpty && !$0.hasPrefix(".") && !$0.hasSuffix(".lock") }),
+                  !name.contains(where: { $0.isWhitespace || "~^:?*[\\".contains($0) || $0.asciiValue.map { $0 < 0x20 || $0 == 0x7f } == true })
+            else { return .failure(.unusual("HEAD")) }
+            ref = name
+        }
+        if directory(common + "/reftable") { return .failure(.unusual("reftable ref storage")) }
+        if let branch {
+            for leftover in ["/worktrees/", "/refs/heads/", "/logs/refs/heads/"] where !absent(common + leftover + branch) {
+                return .failure(.occupied)
+            }
+        }
+        if let name = ref {
+            let loose = common + "/" + name
+            if PiHome.isInside(PiHome.canonical(loose), common), let value = text(loose, limit: 256) {
+                guard commit(Substring(value)) else { return .failure(.unusual("HEAD branch file")) }
+                ref = nil   // resolved
+            }
+        }
+        guard ref != nil || branch != nil else { return .success(common) }
+        let packed = ownedFile(common + "/packed-refs", limit: packedRefsLimit) { bytes in
+            let found = packedRefs(bytes, head: ref, branch: branch)
+            return (head: ref == nil || found.head, taken: found.taken)
+        }
+        switch packed {
+        case .missing: return ref == nil ? .success(common) : .failure(.noCommit)
+        case .tooLarge: return .failure(.tooLarge)
+        case .unusable: return .failure(.unusual("packed-refs file"))
+        case .changed: return .failure(.changing)
+        case .read(let found):
+            if found.taken { return .failure(.occupied) }
+            return found.head ? .success(common) : .failure(.noCommit)
+        }
+    }
+
+    /// One pass over packed refs (`<hash> <ref>` lines; `^<hash>` peel and `#` comment lines never match): whether
+    /// `head` is there exactly, and whether `refs/heads/<branch>` or any ref below it (which would block creating it)
+    /// is. Lines are found with `memchr` and names compared with `memcmp`, so 200,000 refs cost about a millisecond and
+    /// no strings. A name that merely starts with another ("refs/heads/a" and "refs/heads/ab") doesn't match.
+    static func packedRefs(_ bytes: UnsafeRawBufferPointer, head: String?, branch: String?) -> (head: Bool, taken: Bool) {
+        guard let start = bytes.baseAddress, !bytes.isEmpty else { return (false, false) }
+        let end = start + bytes.count
+        let headName = Array((head ?? "").utf8), branchName = Array(("refs/heads/" + (branch ?? "")).utf8)
+        func hex(_ line: UnsafeRawPointer, _ count: Int) -> Bool {
+            (0..<count).allSatisfy { i in
+                let byte = line.load(fromByteOffset: i, as: UInt8.self)
+                return (48...57).contains(byte) || (97...102).contains(byte) || (65...70).contains(byte)
+            }
+        }
+        return headName.withUnsafeBytes { headBytes in
+            branchName.withUnsafeBytes { branchBytes in
+                var found = (head: false, taken: false)
+                var line = start
+                while line < end {
+                    let newline = memchr(line, 0x0A, line.distance(to: end)).map { UnsafeRawPointer($0) } ?? end
+                    var length = line.distance(to: newline)
+                    if length > 0 && line.load(fromByteOffset: length - 1, as: UInt8.self) == 0x0D { length -= 1 }
+                    let hash = length > 40 && line.load(fromByteOffset: 40, as: UInt8.self) == 0x20 ? 40
+                        : length > 64 && line.load(fromByteOffset: 64, as: UInt8.self) == 0x20 ? 64 : 0
+                    if hash > 0 {
+                        let ref = line + hash + 1, count = length - hash - 1
+                        if head != nil, count == headBytes.count, memcmp(ref, headBytes.baseAddress!, count) == 0, hex(line, hash) {
+                            found.head = true
+                        }
+                        if branch != nil, count >= branchBytes.count, memcmp(ref, branchBytes.baseAddress!, branchBytes.count) == 0,
+                           count == branchBytes.count || ref.load(fromByteOffset: branchBytes.count, as: UInt8.self) == 0x2F, hex(line, hash) {
+                            found.taken = true
+                            break
+                        }
+                        if found.head && branch == nil { break }
+                    }
+                    line = newline + 1
+                }
+                return found
+            }
+        }
+    }
+
+    enum Owned<T> {
+        case missing, tooLarge, unusable
+        /// The file was shorter or longer than it was when opened, or changed while read: nothing was concluded.
+        case changed
+        case read(T)
+    }
+
+    /// `body` over a private copy of a regular file of at most `limit` bytes: no final symlink, FIFO or device, opening
+    /// never waits for a writer, and nothing is mapped, so a file truncated meanwhile can't fault the host. The copy must
+    /// be exactly the size the file had when opened and the file unchanged after reading, or the result is `.changed`.
+    static func ownedFile<T>(_ path: String, limit: Int, _ body: (UnsafeRawBufferPointer) -> T) -> Owned<T> {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return errno == ENOENT ? .missing : .unusable }
+        defer { close(fd) }
+        var before = stat()
+        guard fstat(fd, &before) == 0, before.st_mode & S_IFMT == S_IFREG else { return .unusable }
+        guard before.st_size <= limit else { return .tooLarge }
+        let size = Int(before.st_size)
+        let buffer = UnsafeMutableRawBufferPointer.allocate(byteCount: size + 1, alignment: 16)
+        defer { buffer.deallocate() }
+        switch readExactly(size, into: buffer, { pointer, count, offset in pread(fd, pointer, count, off_t(offset)) }) {
+        case .unusable: return .unusable
+        case .changed, .missing, .tooLarge: return .changed
+        case .read: break
+        }
+        var after = stat()
+        guard fstat(fd, &after) == 0, after.st_size == before.st_size, after.st_ino == before.st_ino, after.st_dev == before.st_dev,
+              after.st_mtimespec.tv_sec == before.st_mtimespec.tv_sec, after.st_mtimespec.tv_nsec == before.st_mtimespec.tv_nsec
+        else { return .changed }
+        return .read(body(UnsafeRawBufferPointer(rebasing: buffer[0..<size])))
+    }
+
+    /// Exactly `size` bytes into `buffer` (which holds `size + 1`) through `read(pointer, count, offset)`, a `pread`:
+    /// EINTR is retried; any other error, or a count it can't have read, is `.unusable`; ending early, or finding a byte
+    /// past `size` (the file grew), is `.changed`. Never more than `size + 1` bytes are requested in all.
+    static func readExactly(_ size: Int, into buffer: UnsafeMutableRawBufferPointer,
+                            _ read: (UnsafeMutableRawPointer, Int, Int) -> Int) -> Owned<Void> {
+        guard size >= 0, buffer.count == size + 1, let base = buffer.baseAddress else { return .unusable }
+        var total = 0
+        while total <= size {
+            errno = 0
+            let count = read(base + total, size + 1 - total, total)
+            if count < 0 && errno == EINTR { continue }
+            guard count >= 0, count <= size + 1 - total else { return .unusable }
+            if count == 0 { break }
+            total += count
+        }
+        return total == size ? .read(()) : .changed
+    }
+
+    /// The contents of a regular file of at most `limit` bytes. A final symlink, a FIFO, a device or a larger file is nil,
+    /// and opening never waits for a writer.
+    static func smallFile(_ path: String, limit: Int) -> Data? {
+        let fd = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit else { return nil }
+        var data = Data(count: limit + 1)
+        var total = 0
+        while total <= limit {
+            let count = data.withUnsafeMutableBytes { read(fd, $0.baseAddress! + total, limit + 1 - total) }
+            if count < 0 && errno == EINTR { continue }
+            guard count >= 0 else { return nil }
+            if count == 0 { break }
+            total += count
+        }
+        guard total <= limit else { return nil }
+        return data.prefix(total)
+    }
+
     private static let changed = OrchestrationError("Isolated checkout, branch or original Space changed. Inspect the retained worktree; no edits were integrated or discarded.")
 
     /// Never adopt an existing directory on first use, or recreate a missing checkout on retry.
@@ -38,7 +282,7 @@ struct OrchestratorIsolation: Codable, Sendable {
         var result = self
         let repo = PiHome.canonical(source)
         let path = worktree.path
-        guard OrchestratorOwner.writerKeys(source) == sourceKeys, PiHome.canonical(path) == path,
+        guard OrchestratorOwner.sameFolder(sourceKeys, OrchestratorOwner.writerKeys(source)), PiHome.canonical(path) == path,
               try git(repo, ["rev-parse", "--show-toplevel"]) == repo + "\n" else { throw Self.changed }
         let common = try git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).dropLast()
         let admin = String(common)
@@ -46,7 +290,10 @@ struct OrchestratorIsolation: Codable, Sendable {
         let listing = ["worktree", "list", "--porcelain", "-z"]
         guard try git(repo, listing).components(separatedBy: "\0").contains("worktree " + repo) else { throw Self.changed }
         if let keys {
-            guard OrchestratorOwner.writerKeys(path) == keys else { throw Self.changed }
+            // Keys an older host stored may spell the same folder differently; store today's spelling.
+            let current = OrchestratorOwner.writerKeys(path)
+            guard OrchestratorOwner.sameFolder(keys, current) else { throw Self.changed }
+            result.keys = current
         } else {
             let base = String(try git(repo, ["rev-parse", "--verify", "HEAD^{commit}"]).dropLast())
             guard [40, 64].contains(base.count), base.allSatisfy(\.isHexDigit) else { throw Self.changed }
@@ -54,7 +301,7 @@ struct OrchestratorIsolation: Codable, Sendable {
             try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             let arguments = try GitWorktree.addArguments(destination: path, branch: worktree.branch, from: base, checkout: true)
-            guard PiHome.canonical(path) == path, OrchestratorOwner.writerKeys(source) == sourceKeys else { throw Self.changed }
+            guard PiHome.canonical(path) == path, OrchestratorOwner.sameFolder(sourceKeys, OrchestratorOwner.writerKeys(source)) else { throw Self.changed }
             _ = try git(repo, arguments, createIn: admin)
             result.worktree.base = base
             result.keys = OrchestratorOwner.writerKeys(path)
@@ -75,8 +322,8 @@ struct OrchestratorIsolation: Codable, Sendable {
     /// original's HEAD, index and working tree; never refresh either index or run repository code.
     func review() -> Review {
         let unknown = Review(summary: "Could not check conflicts. Inspect both checkouts manually.")
-        guard let base = worktree.base, keys == OrchestratorOwner.writerKeys(worktree.path),
-              sourceKeys == OrchestratorOwner.writerKeys(source) else { return unknown }
+        guard let base = worktree.base, OrchestratorOwner.sameFolder(keys, OrchestratorOwner.writerKeys(worktree.path)),
+              OrchestratorOwner.sameFolder(sourceKeys, OrchestratorOwner.writerKeys(source)) else { return unknown }
         func files(_ path: String) throws -> Set<String> {
             let diff = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z"]
             let tracked = try git(path, diff + [base, "--"])
