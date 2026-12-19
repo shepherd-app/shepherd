@@ -1,5 +1,6 @@
 import SwiftUI
 import ShepherdProtocol
+import ShepherdSessions
 import ShepherdUI
 
 /// Settings ▸ Harnesses: the agents that can run a thread, one switch each. A model picker lists the models of the ones
@@ -9,7 +10,7 @@ struct HarnessSettings: View {
 
     var body: some View {
         SettingsPage(title: "Harnesses") {
-            SettingsGroup(title: "", footnote: "Turning one off hides its models. Threads already on it keep working.") {
+            SettingsGroup(title: "", footnote: AgentHarnesses.footnote) {
                 ForEach(settings.harnessRows) { harness in
                     SettingsRow(title: harness.name, subtitle: harness.note) {
                         SettingsSwitch(label: harness.name, isOn: Binding(get: { harness.on }, set: { settings.harnesses[harness.id] = $0 }))

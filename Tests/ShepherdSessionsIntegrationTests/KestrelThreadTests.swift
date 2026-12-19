@@ -96,6 +96,20 @@ struct KestrelThreadTests {
         #expect(next.messages.filter { $0.role == "user" }.count == 4)
     }
 
+    /// Only pi's session keeps a model: Kestrel's is in the agent record, for its next start, and it stays on this Mac.
+    @Test func aModelChangeIsKeptForItsNextStartAndItCannotMoveToAnotherMac() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let thread = try await kestrel.startThread()
+        let ready = try await thread.ready()
+        let result = try await thread.request(.setModel(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: UUID(), model: "fixture/other"))
+        #expect(result.failureCode == nil)
+        let server = kestrel.host.server
+        try await eventually("the model to be saved with the thread") { server.state.agents.first { $0.id == thread.agent.id }?.model == "fixture/other" }
+        let agent = try #require(server.state.agents.first { $0.id == thread.agent.id })
+        #expect(FleetDispatch.moveProblem(for: agent, in: server.state, unattended: []) == "Only a Pi thread can move to another Mac for now.")
+    }
+
     @Test func itsConversationIsThereAfterTheHostRestarts() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
@@ -124,19 +138,19 @@ struct KestrelThreadTests {
 
         server.harnesses = [.kestrel: ListedHarness()]
         server.setHarnesses([:])
-        let plain = server.modelListing()
+        let plain = server.offeredModels()
         #expect(plain.models == ["fixture/fixture"] && plain.newThreadModels == nil, "a harness is off until it is turned on")
         #expect(plain.forNewThreads == plain)
 
         server.setHarnesses(["kestrel": true])
-        let both = server.modelListing()
+        let both = server.offeredModels()
         #expect(both.models == ["fixture/fixture"], "every other picker still offers pi's models only")
         #expect(both.forNewThreads.models == ["fixture/fixture", "kestrel:acme/large", "kestrel:acme/small"])
         #expect(both.forNewThreads.defaultModel == "fixture/fixture" && both.withoutThinking == ["kestrel:acme/small"])
         #expect(both.thinkingLevels == ["kestrel:acme/large": ["off", "high"]] && both.contexts == ["kestrel:acme/large": "200K"])
 
         server.setHarnesses(["kestrel": true, "pi": false])
-        let alone = server.modelListing()
+        let alone = server.offeredModels()
         #expect(alone.models == ["fixture/fixture"], "pi still runs what only it can: automations, titles")
         #expect(alone.forNewThreads.models == ["kestrel:acme/large", "kestrel:acme/small"] && alone.forNewThreads.defaultModel == "kestrel:acme/large")
     }
@@ -212,7 +226,10 @@ struct KestrelHost {
                                    home: directory.appendingPathComponent("kestrel", isDirectory: true))
         engine.endpointProviders = ["fixture"]
         engine.environment = ["HARNESS_BASE_URL": "http://127.0.0.1:\(port)/v1", "HARNESS_API_KEY": "fixture-key",
-                              "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+                              "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                              // Kestrel keeps tool output and looks for accounts under the home folder: a scratch one.
+                              "CFFIXED_USER_HOME": directory.appendingPathComponent("home", isDirectory: true).path,
+                              "HOME": directory.appendingPathComponent("home", isDirectory: true).path]
         let host = try ScratchServer(dir: directory, modelCatalog: { ModelListing(models: ["fixture/fixture"], defaultModel: "fixture/fixture") }, pi: pi)
         host.server.harnesses[.kestrel] = KestrelHarness(engine)
         try await host.server.addSpace(Space(name: "kestrel", path: project.path))

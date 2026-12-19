@@ -960,7 +960,7 @@ struct SettingsPreviewTests {
         defer { workspace.stop() }
         workspace.vm.settings.harnesses = ["kestrel": true]
         workspace.vm.settingsSection = .harnesses
-        try await Preview.render("settings-harnesses", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) {
+        try await Preview.render("settings-harnesses-kestrel-on", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) {
             SettingsView(vm: workspace.vm)
         }
     }

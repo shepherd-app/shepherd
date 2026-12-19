@@ -33,6 +33,8 @@ extension FleetDispatch {
     /// Why `agent` can't move, or nil: a project's coordinator or worker, a design's agent and an automation run belong to this Mac.
     static func moveProblem(for agent: Agent, in state: ShepherdState, unattended: Set<AgentID>) -> String? {
         if agent.movedTo != nil { return "This thread already moved to another Mac." }
+        // Its conversation is in its harness's own files, which a move does not carry yet.
+        if !agent.runsOnPi { return "Only a Pi thread can move to another Mac for now." }
         if state.isProjectWorker(agent.id) || state.isProjectCoordinator(agent) { return "A project's threads stay on the Mac that runs the project." }
         if state.isDesignAgent(agent) { return "A design's agent stays on this Mac." }
         if unattended.contains(agent.id) { return "An automation run stays on this Mac." }

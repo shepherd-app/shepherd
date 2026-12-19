@@ -89,6 +89,8 @@ public struct KestrelHarness: AgentHarness {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return ModelListing(models: [], defaultModel: nil) }
+        // It may ask a provider for its list: one that never answers is stopped, and offers nothing this time.
+        DispatchQueue.global().asyncAfter(deadline: .now() + 15) { if process.isRunning { process.terminate() } }
         // Read to the end before waiting: a list longer than the pipe's buffer would otherwise never finish.
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
@@ -156,6 +158,10 @@ extension ModelListing {
 }
 
 public enum AgentHarnesses {
+    /// Under the rows of Settings ▸ Harnesses: what switching does, and what a harness other than pi lacks for now.
+    public static let footnote = "Turning one off hides its models. Threads already on it keep working. "
+        + "Kestrel threads don't have Shepherd's tools, skills or slash commands yet."
+
     /// pi's own row in Settings ▸ Harnesses.
     public static let pi = HostSettings.Harness(id: AgentEngine.pi.rawValue, name: "Pi", note: "Built in", on: true)
 

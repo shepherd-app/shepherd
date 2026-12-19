@@ -1602,7 +1602,7 @@ public final class SessionServer: @unchecked Sendable {
 
     /// This Mac's models as a remote client's `listModels` gets them, for the local New Agent
     /// sheet. Blocking (asking pi shells out): call it off the main thread and the server queue.
-    public func modelListing() -> ModelListing { offeredModels() }
+    public func modelListing() -> ModelListing { modelCatalog() }
 
     /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
@@ -3064,9 +3064,7 @@ public final class SessionServer: @unchecked Sendable {
     /// dispatch; as with TCP, callers must ignore stale responses and never auto-retry.
     public func nativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
         guard let sent = request.designReferences, !sent.isEmpty else {
-            let result = try await dispatchNativeThread(agentID: agentID, request: request)
-            await rememberHarnessSetting(request, result: result, agentID: agentID)
-            return result
+            return try await dispatchNativeThread(agentID: agentID, request: request)
         }
         // Design references: resolved at the version each pins and kept with the message, fenced
         // from what the host read, never from what was sent; the agent may read those copies once
@@ -3196,6 +3194,11 @@ public final class SessionServer: @unchecked Sendable {
         transportAuthorization: @escaping () -> Bool = { true },
         completion reply: @escaping (NativeOutcome) -> Void
     ) {
+        // Every client's change of model or thinking level passes here: a thread not on pi keeps it in its agent record.
+        let reply: (NativeOutcome) -> Void = { [weak self] outcome in
+            if case .result(let result) = outcome { self?.rememberHarnessSetting(request, result: result, agentID: agentID) }
+            reply(outcome)
+        }
         // A client that can't decode a Ready goal gets none in its snapshots.
         let answer: (NativeOutcome) -> Void = readsGoalReady ? reply : { outcome in
             guard case .result(.snapshot(var snapshot)) = outcome, snapshot.goal?.state == .ready else { return reply(outcome) }

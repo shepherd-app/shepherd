@@ -80,6 +80,8 @@ extension FixtureCatalog {
                           prepare: { app in
                               await NewThreadFixtures.form { $0.panel = .model }
                               if app.navigator.layout == .pad { await NewThreadPopoverCheck.run("Model") }
+                              // Kestrel's sections are below pi's.
+                              await TriggerFlowCheck.scrollDown(holding: nil)
                           }),
             FixtureScreen(name: "newthread-folders", hosts: NewThreadFixtures.hosts(),
                           routes: NewThreadFixtures.behind, presented: NewThreadFixtures.compose,

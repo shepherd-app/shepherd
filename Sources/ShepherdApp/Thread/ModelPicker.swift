@@ -242,6 +242,8 @@ enum RecentModels {
     }
 
     static func record(_ id: String, thread: String?, at date: Date = Date(), defaults: UserDefaults = .standard) {
+        // Recent is shared by every picker, and only New thread's offers another harness's models: those are never recent.
+        guard AgentEngine.parse(id).engine == .pi else { return }
         var items = load(defaults).filter { $0.id != id }
         items.insert(Item(id: id, at: date, thread: thread), at: 0)
         if let data = try? JSONEncoder().encode(Array(items.prefix(limit))) { defaults.set(data, forKey: key) }

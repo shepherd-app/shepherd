@@ -477,7 +477,8 @@ struct NewThreadModelPicker: View {
                     }
                 }
                 SHTouchSearchField("Search models", text: Binding(get: { model.modelQuery }, set: { model.setModelQuery($0) }), focus: $searching)
-                if model.modelQuery.isEmpty {
+                // The host's default is one of pi's: with pi off there, it is not on offer.
+                if model.modelQuery.isEmpty, model.offersHostDefault {
                     SHGroupCard { hostDefaultRow }
                 }
                 ForEach(model.modelGroups) { group in

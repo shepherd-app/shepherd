@@ -303,7 +303,10 @@ final class NewThreadModel {
     }
 
     /// The thread takes whatever the host starts with: nothing chosen, or "Host default" chosen.
-    var followsHostDefault: Bool { !defaults.modelEdited || defaults.model.isEmpty }
+    var followsHostDefault: Bool { defaults.model.isEmpty || (!defaults.modelEdited && defaults.model == (hostDefaultModel ?? "")) }
+
+    /// Whether the host's default model is among what New thread offers (not while pi is off on the host).
+    var offersHostDefault: Bool { models?.newThreadModels == nil || hostDefaultModel.map(modelOptions.contains) != false }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
     /// still loading, or one that does not know the model, keeps it.

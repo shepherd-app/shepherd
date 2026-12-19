@@ -456,7 +456,7 @@ final class NewThreadState {
                 // This Mac's default that the picked Mac's pi doesn't have: that Mac's own.
                 if picked != nil, !edited.model, !listing.models.isEmpty, !listing.models.contains(model), let own = listing.defaultModel { model = own }
                 // Where another harness is on: the model, and so the harness, the last new thread used.
-                if !edited.model, let last = LastNewThreadModel.opening(listing, host: picked?.id, current: model) { model = last }
+                if picked == nil, !edited.model, let last = LastNewThreadModel.opening(listing, host: nil, current: model) { model = last }
                 loadingDefaults = false
             }
             return
@@ -512,7 +512,8 @@ final class NewThreadState {
     /// and whether it takes every thinking level.
     private static func listing(on picked: RemoteHostStore.Connection?, _ vm: ShepherdViewModel) async -> (ModelListing, Bool) {
         // What New thread offers: where the Mac has another harness on, its models too.
-        if let picked, let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) { return (remote.forNewThreads, picked.supportsAllThinkingLevels) }
+        // A Mac picked for Fleet to send to takes pi's models only.
+        if let picked, let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) { return (remote, picked.supportsAllThinkingLevels) }
         return (await vm.modelListing().forNewThreads, true)
     }
 
@@ -559,7 +560,7 @@ final class NewThreadState {
         // pi runs only a leading command: a skill chip mid-prompt moves to the front, as a thread's composer sends it.
         let text = ComposerSkillToken.message(submittedPrompt.trimmingCharacters(in: .whitespacesAndNewlines))
         let chosenModel = model.trimmingCharacters(in: .whitespaces)
-        LastNewThreadModel.record(chosenModel, host: place.host ?? pickedMac(vm)?.id)
+        if pickedMac(vm) == nil { LastNewThreadModel.record(chosenModel, host: place.host) }
         let level = thinkingLevel(vm)
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil
@@ -598,7 +599,8 @@ final class NewThreadState {
         Task {
             defer { if !released { starting = false } }
             do {
-                if picker.dispatches || held, let spaceID = place.space {
+                // Another Mac's readiness and limits are pi's: a thread on another harness starts here.
+                if picker.dispatches || held, AgentEngine.parse(chosenModel).engine == .pi, let spaceID = place.space {
                     let named: String? = if case .mac(let id)? = wherePick { id.uuidString } else { nil }
                     // Where the form would have started it here: a new worktree from a base, a new worktree on a branch, or the checkout.
                     let start = await fleetStart(vm, spaceID: spaceID, worktree: useWorktree, base: submittedBase, branch: submittedBranch)

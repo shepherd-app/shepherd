@@ -210,22 +210,21 @@ extension SessionServer {
     }
 
     /// A thread on a harness other than pi keeps its model and thinking level in its agent record, since only pi's
-    /// session keeps them: an accepted change is saved for its next start.
-    func rememberHarnessSetting(_ request: NativeThreadRequest, result: NativeThreadResult, agentID: AgentID) async {
-        guard case .accepted = result, state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }
+    /// session keeps them: an accepted change is saved for its next start. From any queue.
+    func rememberHarnessSetting(_ request: NativeThreadRequest, result: NativeThreadResult, agentID: AgentID) {
+        guard case .accepted = result else { return }
+        let change: (inout Agent) -> Void
         switch request {
-        case .setModel(_, _, _, let model):
-            try? await mutateStateOffQueue { state in
+        case .setModel(_, _, _, let model): change = { $0.model = model }
+        case .setThinking(_, _, _, let level): change = { $0.thinkingLevel = ThinkingLevel(rawValue: level) }
+        default: return
+        }
+        queue.async { [self] in
+            guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
+            try? mutateState { state in
                 guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
-                state.agents[index].model = model
+                change(&state.agents[index])
             }
-        case .setThinking(_, _, _, let level):
-            try? await mutateStateOffQueue { state in
-                guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
-                state.agents[index].thinkingLevel = ThinkingLevel(rawValue: level)
-            }
-        default:
-            break
         }
     }
 
