@@ -1,5 +1,5 @@
 {
-  "originHash" : "3a6bfa3eedaba140992861652a1ade7b10e39025d49a7fa2ae075139b74677b3",
+  "originHash" : "e805fa596332f0c61e9e28b4db631811a849e70b18f8eb34bc5f912a1bd50f0e",
   "pins" : [
     {
       "identity" : "fluidaudio",
@@ -8,6 +8,15 @@
       "state" : {
         "revision" : "84f3724aa6fd7b53cb90360270acdf0276665fb4",
         "version" : "0.18.5"
+      }
+    },
+    {
+      "identity" : "kestrel",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/bailycase/kestrel",
+      "state" : {
+        "revision" : "dba66d4510ac337a0e234e026e27c1b6b1eece69",
+        "version" : "0.1.9"
       }
     },
     {
@@ -51,8 +60,7 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/tree-sitter/swift-tree-sitter",
       "state" : {
-        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f",
-        "version" : "0.25.0"
+        "revision" : "08ef81eb8620617b55b08868126707ad72bf754f"
       }
     },
     {

@@ -378,6 +378,8 @@ extension SessionServer {
         guard let thread = state.agents.first(where: { $0.id == threadID }), thread.sideChatOf == nil, state.isOrdinaryThread(thread) else {
             throw RemoteCreateAgentError("Only a thread of its own starts a side chat.")
         }
+        // A side chat forks pi's session file, which another harness's thread does not have.
+        guard thread.runsOnPi else { throw RemoteCreateAgentError("Side chats work in Pi threads only for now.") }
         let (_, pane) = try threadPane(of: threadID)
         let (sessionID, cwd, root) = (thread.effectivePiSessionID, AgentLaunch.resolvedCwd(pane.cwd), pi.sessionsRoot)
         // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own.

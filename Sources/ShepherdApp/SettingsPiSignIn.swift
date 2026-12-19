@@ -4,7 +4,7 @@ import ShepherdSessions
 import ShepherdRemote
 import ShepherdProtocol
 
-/// Settings ▸ Models ▸ Accounts (SettingsPiSignIn, SettingsPiSignInKeys):
+/// Settings ▸ Pi ▸ Accounts (SettingsPiSignIn, SettingsPiSignInKeys):
 /// Subscriptions, API keys and Custom providers, each provider with its state and what to do
 /// about it. Everything here is Shepherd's pi's alone.
 struct PiSignInSettings: View {
@@ -32,6 +32,7 @@ struct PiSignInSettings: View {
             VStack(alignment: .leading, spacing: AppLayout.settingsGroupSpacing) {
                 if let problem = auth.providersProblem { SHInlineProblem(problem) }
                 SettingsGroup(title: "Subscriptions", footnote: PiSignInWords.sharedLoginNote(page.subscriptions.filter(\.sharedLoginNote).map(\.name)),
+                              trailing: (yourPi.pi.home.path as NSString).abbreviatingWithTildeInPath,
                               links: openExtensions.map { open in
                                   [SettingsLink("Add a provider", help: "Providers come from extensions, added in Settings ▸ Tools.", action: open)]
                               } ?? []) {
@@ -232,7 +233,7 @@ struct PiSignInSettings: View {
 }
 
 /// Add an API key: a row whose menu lists the providers with no key yet.
-private struct AddKeyRow: View {
+struct AddKeyRow: View {
     let providers: [String]
     var names: [String: String] = [:]
     let add: (String) -> Void

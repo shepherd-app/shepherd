@@ -23,7 +23,8 @@ let package = Package(
         .package(url: "https://github.com/migueldeicaza/SwiftTerm", from: "1.18.0"),
         .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.6.0"),
         .package(url: "https://github.com/getsentry/sentry-cocoa", exact: "9.30.1"),
-        .package(url: "https://github.com/tree-sitter/swift-tree-sitter", exact: "0.25.0"),
+        // Pinned by commit: upstream no longer has the 0.25.0 tag this was resolved from.
+        .package(url: "https://github.com/tree-sitter/swift-tree-sitter", revision: "08ef81eb8620617b55b08868126707ad72bf754f"),
         .package(url: "https://github.com/alex-pinkus/tree-sitter-swift", exact: "0.7.3-with-generated-files"),
         .package(url: "https://github.com/tree-sitter/tree-sitter-python", exact: "0.23.6"),
         .package(url: "https://github.com/tree-sitter/tree-sitter-go", exact: "0.25.0"),
@@ -38,6 +39,8 @@ let package = Package(
         // Dictation's on-device Parakeet speech to text (Apache-2.0). Speech recognition only: no TTS, diarizer or
         // text-normalization engine (`traits: []`), so none of those are compiled or linked.
         .package(url: "https://github.com/FluidInference/FluidAudio", exact: "0.18.5", traits: []),
+        // Kestrel, the Swift agent harness a thread can run on instead of pi (Settings ▸ Experiments ▸ Kestrel engine).
+        .package(url: "https://github.com/bailycase/kestrel", exact: "0.1.9"),
     ],
     targets: [
         .target(name: "ShepherdCore"),
@@ -115,8 +118,16 @@ let package = Package(
                 .product(name: "TreeSitterBash", package: "tree-sitter-bash"),
                 .product(name: "TreeSitterRuby", package: "tree-sitter-ruby"),
                 .product(name: "TreeSitterJSON", package: "tree-sitter-json"),
+                .product(name: "KestrelRPC", package: "kestrel"),
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        // Kestrel's RPC server on its own, for the integration tests: the app serves it from its own executable
+        // (`Shepherd --kestrel-rpc`), which a test process has none of.
+        .executableTarget(
+            name: "shepherd-kestrel-engine",
+            dependencies: ["ShepherdSessions", .product(name: "KestrelRPC", package: "kestrel")],
+            path: "Tests/ShepherdKestrelEngine"
         ),
         .executableTarget(
             name: "shepherd-cli",
@@ -159,7 +170,7 @@ let package = Package(
             linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@loader_path/../../.."],
                                           .when(platforms: [.macOS]))]
         ),
-        .testTarget(name: "ShepherdSessionsIntegrationTests", dependencies: ["ShepherdSessions", "ShepherdSidebar", "ShepherdTestSupport"]),
+        .testTarget(name: "ShepherdSessionsIntegrationTests", dependencies: ["ShepherdSessions", "ShepherdSidebar", "ShepherdTestSupport", "shepherd-kestrel-engine"]),
         .testTarget(
             name: "DesignSurfaceKitIntegrationTests",
             dependencies: ["DesignSurfaceKit", "ShepherdCore", "ShepherdProtocol", "ShepherdTestSupport"],

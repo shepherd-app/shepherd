@@ -10,15 +10,21 @@ import ShepherdProtocol
 @Observable
 public final class ClientHostConfig {
     public enum Page: Hashable, Sendable {
-        case mcp, subagents, providers, extensions
+        case mcp, subagents, providers, extensions, kestrel
     }
 
     public private(set) var mcp: [UUID: HostMCPInventory] = [:]
     public private(set) var profiles: [UUID: [HostSubagentProfile]] = [:]
     public private(set) var providers: [UUID: [HostProviderStatus]] = [:]
+    public private(set) var kestrel: [UUID: [HostProviderStatus]] = [:]
     public private(set) var extensions: [UUID: [HostExtension]] = [:]
     /// The sign-in a host runs for this client, while it shows.
     public private(set) var signIns: [UUID: HostSignInProgress] = [:]
+    private var loginPage: [UUID: Page] = [:]
+
+    public func progress(on host: SettingsHost, page: Page) -> HostSignInProgress? {
+        loginPage[host.id] == page ? signIns[host.id] : nil
+    }
     /// What failed last, per host and page, in words.
     public private(set) var problems: [UUID: String] = [:]
     public private(set) var busy: Set<UUID> = []
@@ -35,8 +41,10 @@ public final class ClientHostConfig {
         mcp[host] = nil
         profiles[host] = nil
         providers[host] = nil
+        kestrel[host] = nil
         extensions[host] = nil
         signIns[host] = nil
+        loginPage[host] = nil
         problems[host] = nil
     }
 
@@ -55,7 +63,9 @@ public final class ClientHostConfig {
     /// Reads a page of the host afresh.
     public func refresh(_ page: Page, on host: SettingsHost) async {
         guard canRead(host), let client = host.client, !forgotten.contains(host.id) else { return }
+        if page == .kestrel && !host.serves(RemoteProtocol.harnessAccountsCapability) { return }
         let request: RemoteHostInventoryRequest = switch page {
+        case .kestrel: .harnessAccounts(harness: "kestrel")
         case .mcp: .mcp
         case .subagents: .subagents
         case .providers: .providers
@@ -64,6 +74,10 @@ public final class ClientHostConfig {
         do {
             let result = try await client.hostInventory(request)
             guard !forgotten.contains(host.id) else { return }
+            if page == .kestrel, case .providers(let rows) = result {
+                kestrel[host.id] = rows
+                return
+            }
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
@@ -93,18 +107,43 @@ public final class ClientHostConfig {
     @discardableResult
     public func perform(_ request: RemoteHostConfigRequest, on host: SettingsHost) async -> RemoteHostConfigResult? {
         guard canEdit(host), let client = host.client, !forgotten.contains(host.id) else { return nil }
+        let isKestrel: Bool
+        if case .harnessAccount(let harness, _, _) = request {
+            guard harness == "kestrel", host.serves(RemoteProtocol.harnessAccountsCapability) else { return nil }
+            isKestrel = true
+        } else {
+            isKestrel = false
+        }
+        let page: Page? = switch request {
+        case .providerSignIn, .providerAccount(_, .add): .providers
+        case .harnessAccount(_, _, .signIn): .kestrel
+        case .mcpSignIn: .mcp
+        default: nil
+        }
+        if let page, page != loginPage[host.id], let current = signIns[host.id], current.phase == .starting || current.phase == .waiting {
+            problems[host.id] = "Finish or cancel the sign-in to \(current.name) first."
+            return nil
+        }
         busy.insert(host.id)
         problems[host.id] = nil
         defer { busy.remove(host.id) }
         do {
             let result = try await client.hostConfig(request)
             guard !forgotten.contains(host.id) else { return nil }
+            // An answer already on the wire must not reopen a cancelled or replaced login.
+            if case .signIn(let id, _) = request, signIns[host.id]?.id != id { return nil }
+            if isKestrel, case .providers(let rows) = result {
+                kestrel[host.id] = rows
+                return result
+            }
             switch result {
             case .mcp(let value): mcp[host.id] = value
             case .subagents(let value): profiles[host.id] = value
             case .providers(let value): providers[host.id] = value
             case .extensions(let value): extensions[host.id] = value
-            case .signIn(let value): signIns[host.id] = value
+            case .signIn(let value):
+                if let page { loginPage[host.id] = page }
+                signIns[host.id] = value
             case .mcpEntry, .subagent: break
             }
             if case .extensions = result {
@@ -133,15 +172,15 @@ public final class ClientHostConfig {
     /// changes again. Cancelled with the task that runs it.
     public func follow(signInOn host: SettingsHost, page: Page) async {
         for _ in 0..<Self.pollLimit {
-            guard let progress = signIns[host.id], progress.phase == .starting || progress.phase == .waiting else { break }
+            guard let progress = progress(on: host, page: page), progress.phase == .starting || progress.phase == .waiting else { break }
             try? await Task.sleep(for: pollInterval)
             guard !Task.isCancelled, signIns[host.id]?.id == progress.id else { return }
             guard await perform(.signIn(id: progress.id, action: .poll), on: host) != nil else {
-                signIns[host.id] = nil
+                if signIns[host.id]?.id == progress.id { signIns[host.id] = nil }
                 return
             }
         }
-        if signIns[host.id]?.phase == .done { await refresh(page, on: host) }
+        if progress(on: host, page: page)?.phase == .done { await refresh(page, on: host) }
     }
 
     /// Sends the code or address the person pasted for the sign-in under way.

@@ -91,6 +91,7 @@ enum HostSettingsMapping {
             subThreadPlace: agents.subThreadPlace,
             computerUseEnabled: experiments.computerUse,
             threadGroupsEnabled: experiments.threadGroups,
+            harnesses: AgentHarnesses.rows(switched: experiments.harnesses),
             // Loops are on everywhere: a client from the experiment's releases reads this to show them.
             loopsEnabled: true,
             subagentDefaults: HostSettings.SubagentDefaults(
@@ -169,6 +170,9 @@ enum HostSettingsMapping {
         case .subThreadPlace(let place): app.subThreadPlace = place
         case .computerUseEnabled(let on): app.computerUseEnabled = on
         case .threadGroupsEnabled(let on): app.threadGroupsEnabled = on
+        case .harness(let id, let on):
+            guard app.harnessRows.contains(where: { $0.id == id }) else { return nil }
+            app.harnesses[id] = on
         case .loopsEnabled:
             // The Loops experiment's switch, from a client of its releases: Loops are always on now.
             break

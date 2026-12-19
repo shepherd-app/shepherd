@@ -355,6 +355,17 @@ public enum NativeModelChoices {
         return String(model[..<slash])
     }
 
+    /// A picker section's heading for `provider` (`provider(_:)`): its name ("Anthropic"), led by its harness when the
+    /// host lists more than pi's models ("Pi · Anthropic", "Kestrel · Anthropic"), since the same provider is then in two.
+    public static func sectionTitle(_ provider: String, mixed: Bool) -> String {
+        let (engine, name) = AgentEngine.parse(provider)
+        guard mixed || engine != .pi else { return NativeTurnError.providerName(provider) }
+        return engine.rawValue.prefix(1).uppercased() + engine.rawValue.dropFirst() + " · " + NativeTurnError.providerName(name)
+    }
+
+    /// Whether `models` hold another harness's beside pi's (`AgentEngine.qualified`).
+    public static func mixesHarnesses(_ models: [String]) -> Bool { models.contains { AgentEngine.parse($0).engine != .pi } }
+
     /// One section per provider in the host's order, the models matching `query` (each word
     /// typed appears in the id, ignoring case), each with its line from `thinking` (`thinkingLines`).
     /// The current model is marked, and listed even when the host's catalog lacks it.

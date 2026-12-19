@@ -455,6 +455,8 @@ final class NewThreadState {
                 if !edited.model, model.isEmpty, let own = listing.defaultModel { model = own }
                 // This Mac's default that the picked Mac's pi doesn't have: that Mac's own.
                 if picked != nil, !edited.model, !listing.models.isEmpty, !listing.models.contains(model), let own = listing.defaultModel { model = own }
+                // Where another harness is on: the model, and so the harness, the last new thread used.
+                if picked == nil, !edited.model, let last = LastNewThreadModel.opening(listing, host: nil, current: model) { model = last }
                 loadingDefaults = false
             }
             return
@@ -468,9 +470,10 @@ final class NewThreadState {
                 if !edited.model { model = options.model ?? "" }
                 if !edited.thinking { thinking = options.thinking }
                 if !edited.speed { serviceTier = options.serviceTier ?? .standard }
-                if let listing = try? await vm.remoteHosts.listModels(hostID: host), defaultsRequest == request {
+                if let listing = try? await vm.remoteHosts.listModels(hostID: host).forNewThreads, defaultsRequest == request {
                     let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
                     self.listing = listing
+                    if !edited.model, let last = LastNewThreadModel.opening(listing, host: host, current: model) { model = last }
                     let catalog = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
                     guard defaultsRequest == request else { return }
                     self.catalog = catalog
@@ -492,7 +495,7 @@ final class NewThreadState {
         let listing: ModelListing
         if let host = place?.host {
             guard let remote = try? await vm.remoteHosts.listModels(hostID: host) else { return }
-            listing = remote
+            listing = remote.forNewThreads
             let all = vm.remoteHosts.allConnections.first { $0.id == host }?.supportsAllThinkingLevels ?? false
             loaded = await ModelCatalog.derive(listing, hostTakesAllLevels: all)
         } else {
@@ -508,8 +511,12 @@ final class NewThreadState {
     /// The catalog of the Mac picked in Where, else This Mac's (also when that Mac doesn't answer: the host still checks the model at send),
     /// and whether it takes every thinking level.
     private static func listing(on picked: RemoteHostStore.Connection?, _ vm: ShepherdViewModel) async -> (ModelListing, Bool) {
+        // What New thread offers: where the Mac has another harness on, its models too.
+        // A Mac picked for Fleet to send to takes pi's models only.
         if let picked, let remote = try? await vm.remoteHosts.listModels(hostID: picked.id) { return (remote, picked.supportsAllThinkingLevels) }
-        return (await vm.modelListing(), true)
+        // A Mac picked whose list can't be read: this Mac's pi models stand in, never another harness's.
+        let own = await vm.modelListing()
+        return (picked == nil ? own.forNewThreads : own, true)
     }
 
     /// Why Send is unavailable; nil when it can send.
@@ -524,6 +531,14 @@ final class NewThreadState {
         } else if let space = place.space, vm.missingSpaces.contains(space) {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
         } else if loadingDefaults { return "Loading models…" }
+        // Another harness's model runs on the Mac the page is on: Fleet sends pi's only.
+        if AgentEngine.parse(model).engine != .pi, place.host == nil, pickedMac(vm) != nil || fleetPicker(vm).dispatches || limitHolds(vm) {
+            return "Fleet sends Pi threads only for now. Choose a Pi model, or This Mac."
+        }
+        // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
+        if let listing, listing.newThreadModels != nil, !listing.models.contains(model) {
+            return listing.models.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses, or sign in." : "Choose a model."
+        }
         // A default model this pi has no provider for (one an extension registers, switched off) fails at start: say so here.
         if let listing, !listing.models.isEmpty, !model.isEmpty, !listing.models.contains(model) {
             // The Mac whose catalog this is, by name, when it isn't This Mac.
@@ -555,6 +570,7 @@ final class NewThreadState {
         // pi runs only a leading command: a skill chip mid-prompt moves to the front, as a thread's composer sends it.
         let text = ComposerSkillToken.message(submittedPrompt.trimmingCharacters(in: .whitespacesAndNewlines))
         let chosenModel = model.trimmingCharacters(in: .whitespaces)
+        if pickedMac(vm) == nil { LastNewThreadModel.record(chosenModel, host: place.host) }
         let level = thinkingLevel(vm)
         let tier = place.host == nil || vm.remoteHosts.allConnections.first(where: { $0.id == place.host })?.supportsCreateAgentServiceTier == true
             ? serviceTier : nil

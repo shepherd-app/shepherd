@@ -48,6 +48,16 @@ const server = http.createServer(async (req, res) => {
     res.write(chunk({ content: `received ${images.length} images on ${body.model}` }));
     return finish("stop");
   }
+  // "call <tool> <json>" calls that tool once and says what it answered, or the tools offered when it is not among them.
+  const named = /^call ([a-z_]+) (\{.*\})$/s.exec(text);
+  if (named) {
+    const offered = (body.tools ?? []).map(t => t.function.name);
+    const answer = content => { res.write(chunk({ content })); return finish("stop"); };
+    if (last.role === "tool") return answer(textOf(last));
+    if (!offered.includes(named[1])) return answer(`Not offered: ${offered.join(",")}`);
+    res.write(chunk({ tool_calls: [{ index: 0, id: `call_${named[1]}`, type: "function", function: { name: named[1], arguments: named[2] } }] }));
+    return finish("tool_calls");
+  }
   // Run the real extension and wire, without relying on a model to decide which tool to call.
   const delegate = /^delegate replay ([\da-f-]+)$/.exec(text);
   const worker = text.includes("Assignment from your lead: run the replay check");

@@ -120,6 +120,9 @@ final class SettingsStore {
                                   RemoteProtocol.designToolExperimentCapability, RemoteProtocol.computerUseExperimentCapability,
                                   RemoteProtocol.threadGroupsExperimentCapability]
 
+    /// The hosts whose harnesses a client switches (Settings ▸ Harnesses).
+    var harnessHosts: [SettingsHost] { hosts.filter { $0.serves(RemoteProtocol.harnessesCapability) } }
+
     /// The hosts with any experiment a client switches.
     var experimentHosts: [SettingsHost] {
         hosts.filter { host in Self.hostExperiments.contains { host.serves($0) } }
@@ -184,9 +187,9 @@ final class SettingsStore {
     /// About's agent: "agent 0.87.1", from the settings host.
     var agentVersion: String? { HostSettingsPresentation.agentVersion(settings) }
 
-    /// The iPad list's foot names the program beside Models ("pi 0.87.1"), where the Mac keeps Shepherd's pi.
+    /// The iPad list's foot names the program beside Pi and Models ("pi 0.87.1"), where the Mac keeps Shepherd's pi.
     func listFootVersion(page: SettingsPage) -> String? {
-        HostSettingsPresentation.agentVersion(settings, namingPi: page == .models)
+        HostSettingsPresentation.agentVersion(settings, namingPi: page == .models || page == .pi)
     }
 
     /// The app's host (its thread lists, its models), for a Settings host.

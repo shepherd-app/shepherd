@@ -634,6 +634,12 @@ final class RPCThreadState {
     var captureSettledTurn: ((@escaping () -> Void) -> Void)?
     var onUserMessageConsumed: ((UUID?, String) -> Void)?
     var onActualTurnSettled: (() -> Void)?
+    /// The engine started a run (true) or settled (false). pi's status extension reports the same over the socket;
+    /// an engine with no extensions (Kestrel) has only this.
+    var onRunState: ((Bool) -> Void)?
+    /// The engine took a new model or a new thinking level: the one it now runs with. Not for a replayed operation,
+    /// which changes nothing.
+    var onSettingChanged: ((_ model: String?, _ thinking: String?) -> Void)?
     /// Unlike startup idle or agent_end, pi has actually settled this turn.
     private(set) var actualTurnSettled = false
     private var turnSequence = 0
@@ -899,6 +905,7 @@ final class RPCThreadState {
             watchForStall()
             // A buffered start can arrive after Stop. Only newly authorized input clears it.
             settleAwaitingSteers = false
+            onRunState?(true)
             if !items.isEmpty {
                 yieldGoalToQueue()
                 onUserInputWhileRunning?()
@@ -968,6 +975,7 @@ final class RPCThreadState {
             settled()
             requestFold()
             refreshSkillsIfIdle()
+            onRunState?(false)
         case .messageStart(let message) where message.role == "user":
             onTurnEvent?(.message(timestamp: message.timestamp, text: DesignViewRecord.strippingFence(from: message.content.compactMap { block -> String? in
                 if case .text(let text) = block { return text }
@@ -1421,7 +1429,13 @@ final class RPCThreadState {
         // effective settings first, including a thinking level clamped to what the model supports.
         func settleSetting(_ result: Result<RPCResponse, RPCError>) {
             guard Self.dispatchFailure(result) == nil else { settle(result); return }
-            refreshState { _ in settle(result) }
+            refreshState { [weak self] read in
+                // What the engine says it now runs with; when it can't be read back, what it accepted.
+                let read = (try? read.get())?.success == true
+                if case .setModel(_, _, _, let model) = request { self?.onSettingChanged?(read ? self?.model : model, nil) }
+                if case .setThinking(_, _, _, let level) = request { self?.onSettingChanged?(nil, read ? self?.thinking : level) }
+                settle(result)
+            }
         }
         switch request {
         case .send(_, _, _, let text, let delivery, let images, let designContext, let designReferences, let browserElements):

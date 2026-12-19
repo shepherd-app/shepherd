@@ -5,12 +5,15 @@ import ShepherdApp
 // App instance (required for @NSApplicationDelegateAdaptor / @State to
 // be lifecycle-managed; forwarding `body` from a hand-made instance is not).
 // `--host` runs the headless session host instead, with no UI; `capture …` is the command an
-// agent runs on a screen capture's recording, before anything of the app starts.
+// agent runs on a screen capture's recording, before anything of the app starts; `--kestrel-rpc` serves one
+// Kestrel thread on stdio (`ShepherdKestrel`).
 @main
 struct ShepherdLauncher {
     @MainActor
     static func main() {
         if ShepherdCaptureCommand.requested { ShepherdCaptureCommand.main() }
+        if ShepherdKestrel.requested { ShepherdKestrel.main() }
+        if ShepherdToolServer.requested { ShepherdToolServer.main() }
         #if DEBUG
         if CommandLine.arguments.dropFirst() == ["--validate-scroll-stability"] { ThreadScrollValidation.main() }
         #endif

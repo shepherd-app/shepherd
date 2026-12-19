@@ -190,6 +190,9 @@ final class ModelPickerState {
         loading = self.catalog.isEmpty
     }
 
+    /// Whether the host lists another harness's models beside pi's, so each section names its harness.
+    var mixesHarnesses: Bool { NativeModelChoices.mixesHarnesses(catalog.models.map(\.id)) }
+
     /// The catalog arrived (or changed) while the picker was open.
     func update(_ catalog: ModelCatalog) {
         self.catalog = catalog
@@ -218,7 +221,7 @@ struct ModelPicker: View, Equatable {
         SHModelPicker(query: $state.query, list: state.list, loading: state.loading, selection: $state.selection, maxHeight: maxHeight,
                       shortcut: KeybindingsStore.shared.display(.modelPicker), onChoose: { choose($0.id) }, onClose: close)
             // The board's headers are the providers' names: Anthropic, OpenAI.
-            .headerNames { $0 == "Recent" ? $0 : NativeTurnError.providerName($0) }
+            .headerNames { [mixed = state.mixesHarnesses] in $0 == "Recent" ? $0 : NativeModelChoices.sectionTitle($0, mixed: mixed) }
     }
 }
 
@@ -235,10 +238,13 @@ enum RecentModels {
 
     static func load(_ defaults: UserDefaults = .standard) -> [Item] {
         guard let data = defaults.data(forKey: key), let items = try? JSONDecoder().decode([Item].self, from: data) else { return [] }
-        return items
+        // Only pi's: every picker shows these, and all but New thread's offer pi's models alone.
+        return items.filter { AgentEngine.parse($0.id).engine == .pi }
     }
 
     static func record(_ id: String, thread: String?, at date: Date = Date(), defaults: UserDefaults = .standard) {
+        // Recent is shared by every picker, and only New thread's offers another harness's models: those are never recent.
+        guard AgentEngine.parse(id).engine == .pi else { return }
         var items = load(defaults).filter { $0.id != id }
         items.insert(Item(id: id, at: date, thread: thread), at: 0)
         if let data = try? JSONEncoder().encode(Array(items.prefix(limit))) { defaults.set(data, forKey: key) }

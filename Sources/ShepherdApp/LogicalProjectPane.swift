@@ -319,7 +319,7 @@ private struct WorkerThread: View {
             .environment(\.shProseHalfLeading, true)
             // A worker's login that no longer works offers Sign in again, as an ordinary thread does (this Mac's own workers only).
             .environment(\.turnErrorSignIn, home == .local ? { [vm, agent = task.workerAgentID] in
-                vm.openSignIn(vm.provider(of: agent), origin: .agentCard)
+                vm.openSignIn(vm.provider(of: agent), origin: .agentCard, agentID: agent)
             } : nil)
             .id(task.workerAgentID.rawValue)
     }

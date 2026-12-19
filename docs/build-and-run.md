@@ -64,7 +64,7 @@ The background host also keeps its timestamped diagnostics in `host.log` in its 
 with one rotated copy (`host.log.1`) and a 256 KiB cap per file.
 
 **The pi engine** (Node plus pi's bundle, pinned in `scripts/pi-engine-pin.json`) ships inside the
-Mac app, and every agent runs it, in Shepherd's own pi home ([docs/pi-engine.md](pi-engine.md)). Stage it
+Mac app, and every agent runs it (but a thread started on another harness in Settings ▸ Harnesses), in Shepherd's own pi home ([docs/pi-engine.md](pi-engine.md)). Stage it
 once, and again whenever the pin changes, before any Mac build: every configuration's "Embed pi
 engine" phase copies it from `.build/pi-engine` and fails, saying so, when it is missing or stale.
 

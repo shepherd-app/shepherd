@@ -913,6 +913,11 @@ public final class SessionServer: @unchecked Sendable {
     var projectsEnabled = false
     /// Settings ▸ Experiments ▸ Thread groups: `agent_group` is refused while it is off (`setThreadGroupsEnabled`).
     var threadGroupsEnabled = false
+    /// Settings ▸ Harnesses: which are on, and their models (`setHarnesses`, `offeredModels`).
+    let harnessOffer = HarnessOffer()
+    /// The harnesses besides pi that can run a thread, by id (`AgentHarness`). Set before the server starts; tests name
+    /// a built engine and a scratch folder.
+    public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()]
     var projectsGeneration: UInt64 = 0
     var projectReadAuthority: [ProjectID: UUID] = [:]
     // Current visible executor routes only. Removal/replacement rotates that Space's grant, not its peers'.
@@ -1056,7 +1061,7 @@ public final class SessionServer: @unchecked Sendable {
     // can replace this if concurrent large transfers become necessary.
     var projectFolderOperation = false
     private var projectDirectoryRequests = 0
-    private let modelCatalog: ModelCatalog
+    let modelCatalog: ModelCatalog
     private let refreshesModelCatalog: Bool
     /// Which pi this server's agents run, and its home (`PiSetup`).
     public let pi: PiSetup
@@ -1599,19 +1604,34 @@ public final class SessionServer: @unchecked Sendable {
     /// sheet. Blocking (asking pi shells out): call it off the main thread and the server queue.
     public func modelListing() -> ModelListing { modelCatalog() }
 
+    public func invalidateHarnessModels(_ id: AgentEngine) { harnessOffer.invalidate(id) }
+
+    /// pi's models, as every picker but New thread's offers them, with what New thread's offers where a harness beside
+    /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
+    /// `modelListing` is.
+    func offeredModels() -> ModelListing {
+        var listing = modelCatalog()
+        let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
+        let piOn = harnessOffer.isOn(.pi)
+        guard !others.isEmpty || !piOn else { return listing }
+        listing.newThreadModels = piOn ? listing.models : []
+        for harness in others { listing.add(harnessOffer.models(of: harness), of: harness.id) }
+        return listing
+    }
+
     private func remoteListModels(_ input: RouteInput) {
         switch input.request {
         case .listModels(let id):
             let send = input.send
             // Asking pi shells out (~0.5s cold); never block the server
             // queue. Reply from the queue once the catalog returns.
-            let catalog = modelCatalog
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-                let listing = catalog()
+                guard let listing = self?.offeredModels() else { return }
                 self?.queue.async {
                     send(.models(id: id, models: listing.models, defaultModel: listing.defaultModel,
                                  withoutThinking: listing.withoutThinking, thinkingLevels: listing.thinkingLevels,
-                                 serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages))
+                                 serviceTiers: listing.serviceTiers, contexts: listing.contexts, withoutImages: listing.withoutImages,
+                                 newThreadModels: listing.newThreadModels))
                 }
             }
         default:
@@ -2403,6 +2423,12 @@ public final class SessionServer: @unchecked Sendable {
     /// Settings ▸ Experiments ▸ Goals applies to live controllers without restarting pi.
     /// Settings ▸ Experiments ▸ Thread groups, from the app: `threadGroups.v1` is offered while it is on, and connected clients are told as it
     /// switches; off, `agent_group` is refused. The threads keep their groups either way.
+    /// The harness threads started from now on run on, from the app's settings. A thread keeps the engine it started on,
+    /// so switching changes none that exist.
+    public func setHarnesses(_ switched: [String: Bool]) {
+        harnessOffer.set(switched)
+    }
+
     public func setThreadGroupsEnabled(_ enabled: Bool) {
         queue.async {
             guard self.threadGroupsEnabled != enabled else { return }
@@ -3039,7 +3065,9 @@ public final class SessionServer: @unchecked Sendable {
     /// Pi-level failures remain NativeThreadResult.failure. Cancellation does not undo
     /// dispatch; as with TCP, callers must ignore stale responses and never auto-retry.
     public func nativeThread(agentID: AgentID, request: NativeThreadRequest) async throws -> NativeThreadResult {
-        guard let sent = request.designReferences, !sent.isEmpty else { return try await dispatchNativeThread(agentID: agentID, request: request) }
+        guard let sent = request.designReferences, !sent.isEmpty else {
+            return try await dispatchNativeThread(agentID: agentID, request: request)
+        }
         // Design references: resolved at the version each pins and kept with the message, fenced
         // from what the host read, never from what was sent; the agent may read those copies once
         // they go.
@@ -8970,6 +8998,13 @@ public final class SessionServer: @unchecked Sendable {
                   let to = Self.relocated(pane.cwd, from: old, to: target) else { return nil }
             return (agent.effectivePiSessionID, pane.cwd, to, pane.sessionID)
         }
+        // Another harness keeps a conversation by its folder, and nothing moves it yet: refuse before anything changes,
+        // rather than leave the thread to start empty.
+        let elsewhere = state.agents.filter { agent in !agent.runsOnPi && moving.contains { $0.session == agent.effectivePiSessionID } }
+        if let first = elsewhere.first {
+            let name = harnesses[first.engine ?? .pi]?.name ?? first.engine?.rawValue ?? "another harness"
+            throw ProjectFileError("unsupported", "\(elsewhere.count == 1 ? "A thread" : "\(elsewhere.count) threads") here run on \(name), whose conversations can't follow a moved folder yet. Nothing was moved. Delete \(elsewhere.count == 1 ? "it" : "them") first, or put the folder back.")
+        }
         // A pi still running would write to the conversation being moved.
         let deadline = ContinuousClock.now + .seconds(10)
         for thread in moving {
@@ -11317,8 +11352,24 @@ public final class SessionServer: @unchecked Sendable {
                 server.pushIfSettled(agentID: agentID, thread: thread)
                 if server.continueOnSwitchedAccount.remove(agentID) != nil { server.continueSwitchedTurn(agentID, thread: thread) }
             }
+            // A thread on a harness other than pi has no status or namer extension: its status is its engine's runs, and
+            // one started empty wears its first message until it is renamed (`AgentHarness`).
+            thread.onSettingChanged = { [weak serverWeak] model, thinking in
+                guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                server.rememberHarnessSetting(agentID: agentID, model: model, thinking: thinking)
+            }
+            thread.onRunState = { [weak serverWeak] running in
+                guard let server = serverWeak, let agentID = server.agentID(forSession: sid),
+                      server.store.state.agents.first(where: { $0.id == agentID })?.runsOnPi == false else { return }
+                server.applyAgentStatus(agentID: agentID, status: running ? .working : .done)
+            }
             thread.onTurnEvent = { [weak serverWeak] event in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { return }
+                if case .message(_, let text) = event,
+                   let agent = server.store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi,
+                   !agent.nameIsFinal, agent.name == NewAgentConfig.provisionalName(for: nil) {
+                    server.applyAgentName(agentID: agentID, name: NewAgentConfig.provisionalName(for: text), sessionID: nil, provisional: true)
+                }
                 switch event {
                 case .started:
                     server.rpcThread(forAgent: agentID)?.pushAwaitingStart = false

@@ -130,6 +130,8 @@ final class FakeConfigClient: SettingsClient, @unchecked Sendable {
         lock.withLock {
             log.append("inventory.\(request)")
             switch request {
+            case .harnessAccounts("kestrel"):
+                return .providers([.init(id: "openai", name: "OpenAI", badge: "Subscription", auth: .notSignedIn)])
             case .providers:
                 var rows = [HostProviderStatus(id: "anthropic", name: "Anthropic", badge: "Subscription", auth: signedIn ? .signedIn : .notSignedIn)]
                 if extensionRows.contains(where: { $0.name == "acme-login" }) {
@@ -269,6 +271,33 @@ struct ClientSettingsTests {
         #expect(model.settings(of: live)?.closeOnMerge == true)
     }
 
+    @Test func harnessAccountsRequireSupportAndNeverReplacePiAccounts() async {
+        let client = FakeConfigClient()
+        let config = ClientHostConfig()
+        let base = [RemoteProtocol.hostInventoryCapability, RemoteProtocol.hostConfigCapability]
+        let old = SettingsHost(id: UUID(), name: "Studio", client: client, capabilities: Set(base))
+        let request = RemoteHostConfigRequest.harnessAccount(harness: "kestrel", provider: "openai-api", action: .saveKey("fixture"))
+        await config.refresh(.kestrel, on: old)
+        _ = await config.perform(request, on: old)
+        #expect(client.requests.isEmpty)
+        let host = SettingsHost(id: old.id, name: old.name, client: client, capabilities: Set(base + [RemoteProtocol.harnessAccountsCapability]))
+        await config.refresh(.providers, on: host)
+        await config.refresh(.kestrel, on: host)
+        #expect(config.kestrel[host.id]?.first?.id == "openai")
+        _ = await config.perform(request, on: host)
+        #expect(client.configRequests == [request])
+        #expect(config.kestrel[host.id] == [])
+        #expect(config.providers[host.id]?.first?.id == "anthropic")
+        await config.perform(.providerSignIn(provider: "anthropic"), on: host)
+        let requests = client.configRequests
+        await config.perform(.harnessAccount(harness: "kestrel", provider: "openai", action: .signIn), on: host)
+        #expect(client.configRequests == requests)
+        #expect(config.progress(on: host, page: .kestrel) == nil)
+        #expect(config.progress(on: host, page: .providers)?.name == "Anthropic")
+        config.forget(host: host.id)
+        #expect(config.kestrel[host.id] == nil)
+    }
+
     @Test func aHostsConfigurationIsReadOnlyUntilItAdvertisesHostConfig() async {
         let client = FakeConfigClient()
         let model = ClientHostConfig()
@@ -290,6 +319,8 @@ struct ClientSettingsTests {
         client.refuses = false
         await model.perform(.providerSignIn(provider: "anthropic"), on: live)
         #expect(model.signIns[live.id]?.phase == .waiting)
+        #expect(model.progress(on: live, page: .providers)?.phase == .waiting)
+        #expect(model.progress(on: live, page: .kestrel) == nil)
         await model.follow(signInOn: live, page: .providers)
         #expect(model.signIns[live.id]?.phase == .done)
         #expect(model.providers[live.id]?.first?.auth == .signedIn, "a finished sign-in reads the page again")

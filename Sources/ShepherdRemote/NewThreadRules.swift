@@ -544,3 +544,24 @@ public enum NewThreadFolders {
         path.hasSuffix("/") ? path + name : path + "/" + name
     }
 }
+
+/// The model New thread last started a thread with on a host, kept on this device. Only where the host offers another
+/// harness's models (`ModelListing.newThreadModels`): there a new thread opens on the model, and so the harness, the
+/// last one used, since the host's default names one of pi's. A host with pi alone opens on its default, as ever.
+public enum LastNewThreadModel {
+    static func key(_ host: UUID?) -> String { "shepherd.newThread.lastModel." + (host?.uuidString ?? "local") }
+
+    public static func record(_ model: String, host: UUID?, defaults: UserDefaults = .standard) {
+        guard !model.isEmpty else { return }
+        defaults.set(model, forKey: key(host))
+    }
+
+    /// The model the page opens on in place of `current` (the host's default), or nil to keep it: the last one a thread
+    /// there started with while the host still offers it, else the offer's own default when it lacks `current`.
+    public static func opening(_ listing: ModelListing, host: UUID?, current: String, defaults: UserDefaults = .standard) -> String? {
+        guard listing.newThreadModels != nil else { return nil }
+        let offered = listing.forNewThreads
+        if let last = defaults.string(forKey: key(host)), offered.models.contains(last) { return last == current ? nil : last }
+        return offered.models.contains(current) ? nil : offered.defaultModel
+    }
+}

@@ -3,24 +3,24 @@ import ShepherdCore
 import ShepherdUI
 import ShepherdSessions
 
-/// Settings ▸ Models: sign-in, the model defaults and Shepherd's own pi. Shepherd is isolated
+/// Settings ▸ Pi: sign-in and Shepherd's own pi. Shepherd is isolated
 /// from standalone pi: there is no Your-pi page and nothing is imported from the terminal pi.
 /// The bundled extensions are on Settings ▸ Tools, native subagents on Settings ▸ Agents.
-struct ModelsSettings: View {
+struct PiSettings: View {
     /// Shepherd's pi on this Mac: its version and home.
     let pi: PiSetup
     let yourPi: YourPiModel
     let auth: PiAuthStore
-    var settings: AppSettings? = nil
+    let settings: AppSettings
     /// Opens Settings ▸ Tools' extensions (Sign-in's Add a provider).
     var openExtensions: (() -> Void)? = nil
     /// Opens Settings ▸ Tools at one extension (a provider's Show the extension).
     var openExtension: ((String) -> Void)? = nil
 
     var body: some View {
-        SettingsPage(title: "Models") {
+        SettingsPage(title: "Pi") {
+            HarnessSwitchGroup(settings: settings, id: "pi", version: pi.engine.version)
             PiSignInSettings(yourPi: yourPi, auth: auth, openExtensions: openExtensions, openExtension: openExtension)
-            AgentModelGroups(pi: pi, settings: settings)
             SettingsGroup(title: "Shepherd’s pi") {
                 PathRow(title: pi.engine.version.map { "pi \($0)" } ?? "pi",
                         subtitle: "Included with Shepherd, updated with it", url: pi.home)

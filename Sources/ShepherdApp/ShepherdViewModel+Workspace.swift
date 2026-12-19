@@ -424,8 +424,14 @@ extension ShepherdViewModel {
     /// Opens Settings ▸ Pi ▸ Sign-in, scrolled to `provider` when there is one, and starts its
     /// sign-in (`/login anthropic`, an agent's Sign in to Anthropic). A provider Shepherd doesn't
     /// know opens the page as it is.
-    func openSignIn(_ provider: String? = nil, start: Bool = true, origin: PiSignInSession.Origin = .settings) {
-        settingsSection = .models
+    func openSignIn(_ provider: String? = nil, start: Bool = true, origin: PiSignInSession.Origin = .settings, agentID: AgentID? = nil) {
+        let agent = agentID.flatMap { id in latestState.agents.first { $0.id == id } } ?? selectedAgent
+        if (origin == .slash || origin == .agentCard), agent?.engine == .kestrel {
+            settingsSection = .kestrel
+            showSettings = true
+            return
+        }
+        settingsSection = .pi
         showSettings = true
         guard let provider else { return }
         piAuth.focus = provider
@@ -481,14 +487,16 @@ extension ShepherdViewModel {
             notSignedIn[agentID] = nil
         }
         // Keep the waiting IDs; the sign-in page joins them with the effective provider catalog.
-        let needed = Set(notSignedIn.values.compactMap(\.provider))
+        let other = Set(latestState.agents.filter { !$0.runsOnPi }.map(\.id))
+        let needed = Set(notSignedIn.filter { !other.contains($0.key) }.values.compactMap(\.provider))
         if piAuth.needed != needed { piAuth.needed = needed }
     }
 
     /// A sign-in landed for `provider`: every agent waiting on it (or on no provider pi named)
     /// starts again. Returns how many.
     func retrySignedOutAgents(_ provider: String?) -> Int {
-        let ids = notSignedIn.filter { provider == nil || $0.value.provider == nil || $0.value.provider == provider }.map(\.key)
+        let other = Set(latestState.agents.filter { !$0.runsOnPi }.map(\.id))
+        let ids = notSignedIn.filter { !other.contains($0.key) && (provider == nil || $0.value.provider == nil || $0.value.provider == provider) }.map(\.key)
         for id in ids { retryAgentStart(id) }
         return ids.count
     }

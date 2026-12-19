@@ -18,6 +18,8 @@ public enum RemoteHostInventoryRequest: Codable, Hashable, Sendable {
     case subagent(file: String)
     /// The host's providers and whether each is signed in (Settings ▸ Sign-in).
     case providers
+    /// Only the named harness's providers. Never falls back to Pi.
+    case harnessAccounts(harness: String)
     /// The pi extensions in the host's pi home (Settings ▸ Tools ▸ Extensions), with their switches
     /// (`RemoteProtocol.hostExtensionsCapability`).
     case extensions

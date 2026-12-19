@@ -600,7 +600,7 @@ struct PaneLeafView: View, Equatable {
                     restartPi: { [vm] in vm.retryAgentStart(agentID, newConversation: $0) },
                     authNotice: model.authNotice,
                     authActions: ThreadAuthActions(
-                        signIn: { [vm] provider in vm.openSignIn(provider, origin: .agentCard) },
+                        signIn: { [vm] provider in vm.openSignIn(provider, origin: .agentCard, agentID: agentID) },
                         useModel: { [vm] model in vm.useAnotherModel(agentID, model: model) },
                         models: { [vm] in
                             await vm.piAuth.refreshProviders()
@@ -618,7 +618,7 @@ struct PaneLeafView: View, Equatable {
                 // Dispatches: what this thread sent, or where it came from (nil outside Fleet).
                 .environment(\.fleetThread, model.fleet)
                 // A login that no longer works: the error card's Sign in again opens the provider's sign-in.
-                .environment(\.turnErrorSignIn, { [vm] in vm.openSignIn(vm.provider(of: agentID), origin: .agentCard) })
+                .environment(\.turnErrorSignIn, { [vm] in vm.openSignIn(vm.provider(of: agentID), origin: .agentCard, agentID: agentID) })
                 // The branch card's column at the thread's right; the transcript keeps its identity.
                 .modifier(BranchCardDock(store: model.branch.map { _ in vm.branchCardStore(for: agentID) }, branch: model.branch,
                                          active: model.isVisible))

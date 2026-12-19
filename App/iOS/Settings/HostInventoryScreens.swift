@@ -351,7 +351,7 @@ struct SubagentProfileScreen: View {
     }
 }
 
-/// Settings ▸ Models, first: each provider of the host's pi and whether it is signed in; never a value.
+/// Settings ▸ Pi, after its switch (Models on a host that predates `harnesses.v1`): each provider of the host's pi and whether it is signed in; never a value.
 struct ProviderSections: View {
     let store: SettingsStore
     @Environment(MobileNavigator.self) private var navigator
@@ -554,7 +554,7 @@ private struct ProviderAction: View {
 
 /// A sign-in the host runs for this device: the page to open (or the device code to enter), the
 /// code or address to send back, then how it ended. Followed while it shows.
-private struct HostSignInPanel: View {
+struct HostSignInPanel: View {
     let config: ClientHostConfig
     let host: SettingsHost
     let page: ClientHostConfig.Page
@@ -563,7 +563,7 @@ private struct HostSignInPanel: View {
     @State private var code = ""
 
     var body: some View {
-        if let progress = config.signIns[host.id] {
+        if let progress = config.progress(on: host, page: page) {
             VStack(alignment: .leading, spacing: SH.Space.m) {
                 Text("Sign in to \(progress.name)")
                     .font(.sh(.ui, weight: .semibold))

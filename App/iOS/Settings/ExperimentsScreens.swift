@@ -222,7 +222,7 @@ private struct OrchestratorsExperimentRow: View {
 }
 
 /// An experiment's row: its name over what it does (up to four lines), and its switch beside the top.
-private struct ExperimentRow: View {
+struct ExperimentRow: View {
     let title: String
     let isOn: Bool
     let label: String

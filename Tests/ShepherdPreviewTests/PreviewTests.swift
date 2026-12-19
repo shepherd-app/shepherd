@@ -110,6 +110,22 @@ struct PreviewTests {
         }
     }
 
+    /// New thread's picker where Kestrel is on (HarnessModelPicker): each section names its harness.
+    @Test func modelPickerWithTwoHarnesses() async throws {
+        let entries = [("anthropic/claude-opus-4-5", "200K"), ("anthropic/claude-sonnet-4-5", "1M"), ("openai/gpt-5", "400K"),
+                       ("kestrel:anthropic/claude-opus-4-5", "200K"), ("kestrel:anthropic/claude-sonnet-4-5", "1M")]
+            .map { PiModelCatalog.Entry(id: $0.0, context: $0.1, reasoning: true) }
+        let picker = ModelPickerState(catalog: ModelCatalog(entries), recent: [], current: "anthropic/claude-opus-4-5", currentLevel: "medium")
+        try await Preview.renderMatrix("model-picker-harnesses", size: CGSize(width: 440, height: 520)) {
+            VStack(alignment: .leading) {
+                ModelPicker(state: picker, choose: { _ in }, close: {})
+                Spacer(minLength: 0)
+            }
+            .padding(SH.Space.l)
+            .background(Color.sh.bgWindow)
+        }
+    }
+
     @Test(arguments: ["loading", "no-results", "long"])
     func modelPickerSearchStates(_ name: String) async throws {
         let id = "provider/" + String(repeating: "long-model-name-", count: 12) + "latest"

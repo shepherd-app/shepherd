@@ -117,6 +117,7 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
+        if let engine = agent.engine, !agent.runsOnPi { return try await spawnHarnessAgent(spawn, engine: engine) }
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
             await fleetCredentialFence()
@@ -171,6 +172,69 @@ extension SessionServer {
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: command.env.isEmpty ? nil : command.env, runtime: .rpc),
             resuming: resuming)
+    }
+
+    /// Spawns the harness of a thread that is not pi's (`AgentHarness`): no pi home, extensions or MCP. Its model is the
+    /// thread's, else the space's or the host's default, since only pi's session keeps one. A harness this host does not
+    /// have, or one that can't run the thread as it is, keeps the thread's place with the reason.
+    @MainActor
+    private func spawnHarnessAgent(_ spawn: AgentSpawn, engine: AgentEngine) async throws -> SessionInfo? {
+        let agent = spawn.agent, cwd = spawn.cwd
+        var command = spawn.problem.map(AgentLaunch.refusedCommand)
+        if command == nil {
+            do {
+                guard let harness = harnesses[engine] else {
+                    throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
+                }
+                let inherited = await projects.launchDefaults(for: cwd)
+                // The catalog asks pi: only a thread with no model of its own, in a space with none, waits for it.
+                var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
+                if model == nil {
+                    let catalog = modelCatalog
+                    model = await Task.detached { catalog().defaultModel }.value
+                }
+                let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
+                var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath)
+                // What pi reads for a thread here: the space's own, then Settings ▸ Skills', then how to work in Shepherd.
+                let space = URL(fileURLWithPath: cwd, isDirectory: true)
+                launch.skillDirectories = [space.appendingPathComponent(".shepherd/skills"), space.appendingPathComponent(".agents/skills"),
+                                           pi.home.appendingPathComponent("skills")]
+                launch.toolEnvironment = AgentHarnessLaunch.tools(for: agent, settings: spawn.settings, isAutomation: spawn.isAutomation)
+                if launch.toolEnvironment["SHEPHERD_PANES"] == "1", let skill = try? PanesExtension.installedSkillFolder() {
+                    launch.skillDirectories.append(skill)
+                }
+                if launch.toolEnvironment["SHEPHERD_DESIGN_TOOLS"] == "1" {
+                    launch.skillDirectories.append(URL(fileURLWithPath: try DesignExtension.installedSkillDirectory()))
+                }
+                let files = (try? suggestions.snapshot())?.settings.files(for: spawn.isAutomation ? .automation : .thread) ?? []
+                launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = files.map(\.fileName).joined(separator: ",")
+                launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
+                launch.threadsStartThreads = spawn.settings.threadsStartThreads
+                command = try harness.command(for: agent, cwd: cwd, launch: launch)
+            } catch {
+                command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])
+            }
+        }
+        StartTimeline.mark("spawn.command-built", agent.id.rawValue)
+        guard spawn.stillWanted(), let started = command else { return nil }
+        let releaseCheckout = try spawn.reserveCheckout?(cwd)
+        defer { releaseCheckout?() }
+        return try await createSession(
+            params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
+                                        env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+    }
+
+    /// Server queue. A thread on a harness other than pi keeps its model and thinking level in its agent record, since
+    /// only pi's session keeps them: what its engine now runs with is saved for its next start.
+    func rememberHarnessSetting(agentID: AgentID, model: String?, thinking: String?) {
+        guard let agent = store.state.agents.first(where: { $0.id == agentID }), !agent.runsOnPi else { return }
+        let level = thinking.flatMap(ThinkingLevel.init(rawValue:))
+        guard (model != nil && model != agent.model) || (level != nil && level != agent.thinkingLevel) else { return }
+        try? mutateState { state in
+            guard let index = state.agents.firstIndex(where: { $0.id == agentID }) else { return }
+            if let model { state.agents[index].model = model }
+            if let level { state.agents[index].thinkingLevel = level }
+        }
     }
 
     public static func folderExists(_ path: String) -> Bool {

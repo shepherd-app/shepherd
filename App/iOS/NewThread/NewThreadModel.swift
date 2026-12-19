@@ -118,7 +118,7 @@ final class NewThreadModel {
     var blocker: NewThreadBlocker? { NewThreadRules.blocker(draft) }
 
     /// The phone's Send (DuoClosedNewThread): nothing blocks it and there's a prompt to send.
-    var canSend: Bool { blocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSend: Bool { blocker == nil && modelBlocker == nil && !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     // MARK: Lifetime
 
@@ -303,7 +303,19 @@ final class NewThreadModel {
     }
 
     /// The thread takes whatever the host starts with: nothing chosen, or "Host default" chosen.
-    var followsHostDefault: Bool { !defaults.modelEdited || defaults.model.isEmpty }
+    var followsHostDefault: Bool { defaults.model.isEmpty || (!defaults.modelEdited && defaults.model == (hostDefaultModel ?? "")) }
+
+    /// Whether the host's default model is among what New thread offers (not while pi is off on the host).
+    var offersHostDefault: Bool { models?.newThreadModels == nil || hostDefaultModel.map(modelOptions.contains) == true }
+
+    /// Why the chosen model can't start, where the host says what New thread offers (a harness beside pi, or pi off):
+    /// only that starts, never pi's default behind it.
+    var modelBlocker: String? {
+        // "Host default" is no model named: the host's own.
+        let chosen = defaults.model.isEmpty ? hostDefaultModel ?? "" : defaults.model
+        guard models?.newThreadModels != nil, !modelOptions.contains(chosen) else { return nil }
+        return modelOptions.isEmpty ? "No harness that is on has a model. Turn one on in Settings ▸ Harnesses." : "Choose a model."
+    }
 
     /// Thinking is offered only for a model that takes a level (DESIGN › Composer); a catalog
     /// still loading, or one that does not know the model, keeps it.
@@ -361,9 +373,11 @@ final class NewThreadModel {
                 defaults.apply(requestID: requestID, model: options.model, thinking: options.thinking)
                 hostDefaultModel = options.model
                 // A catalog failure leaves the editable defaults usable.
-                if let listing = try? await client.listModels(), defaults.requestID == requestID {
+                if let listing = try? await client.listModels().forNewThreads, defaults.requestID == requestID {
                     modelOptions = listing.models
                     models = listing
+                    // Where another harness is on: the model, and so the harness, the last new thread used.
+                    if !defaults.modelEdited, let last = LastNewThreadModel.opening(listing, host: hostID, current: defaults.model) { defaults.model = last }
                     rankModels()
                 }
             } catch {
@@ -421,8 +435,10 @@ final class NewThreadModel {
     @discardableResult
     func start() -> Task<Void, Never>? {
         guard let creation = NewThreadRules.creation(draft), let hostID, let client = hosts.host(hostID)?.connectedClient else { return nil }
+        if let modelBlocker { errorText = modelBlocker; return nil }
         starting = true
         errorText = nil
+        if let model = creation.model { LastNewThreadModel.record(model, host: hostID) }
         let images = attachments.map(\.image)
         let presentationID = navigator.presented?.id
         // A host that takes the phone's id for it adds the thread, and pushes it, before its checkout and pi are ready: it opens

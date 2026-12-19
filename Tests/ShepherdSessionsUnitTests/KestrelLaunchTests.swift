@@ -1,0 +1,134 @@
+import Foundation
+import Testing
+import ShepherdCore
+import ShepherdProtocol
+@testable import ShepherdSessions
+import ShepherdTestKit
+
+@Suite("Kestrel's launch")
+struct KestrelLaunchTests {
+    private let engine = KestrelEngine(command: ["/Applications/Shepherd.app/Contents/MacOS/Shepherd", "--kestrel-rpc"],
+                                       home: URL(fileURLWithPath: "/support/kestrel"))
+
+    @Test func nativeToolsFollowHostSettingsAndExcludeUnattendedComputerUse() {
+        let agent = Agent(name: "test", spaceID: SpaceID(), tabID: TabID())
+        var settings = AgentLaunchSettings()
+        settings.panes = false
+        settings.review = false
+        settings.browser = false
+        func tools(automation: Bool = false) -> Set<String> {
+            let env = AgentHarnessLaunch.tools(for: agent, settings: settings, isAutomation: automation, driver: "/fixture")
+            return Set(ShepherdTools.available(environment: env, computerUseTools: [["name": "list_apps", "description": "List apps."]]).map(\.name))
+        }
+        #expect(tools().isEmpty)
+        settings.browser = true
+        settings.designTool = true
+        settings.computerUse = true
+        #expect(tools().isSuperset(of: ["browser_tabs", "design_list", "list_apps"]))
+        #expect(tools(automation: true).isDisjoint(with: ["list_apps", "design_list"]))
+    }
+
+    @Test func aCatalogModelNamesKestrelsProviderAndKeepsTheCatalogsNameForIt() throws {
+        #expect(try KestrelLaunch.model("anthropic/claude-sonnet-5") == .init(provider: "anthropic", label: "anthropic", id: "claude-sonnet-5"))
+        #expect(try KestrelLaunch.model("openai-codex/gpt-6") == .init(provider: "openai", label: "openai-codex", id: "gpt-6"))
+        #expect(try KestrelLaunch.model("openai/gpt-6") == .init(provider: "openai-api", label: "openai", id: "gpt-6"))
+        #expect(try KestrelLaunch.model("kimi-coding/org/model") == .init(provider: "kimi", label: "kimi-coding", id: "org/model"),
+                "a model id keeps its own slashes")
+    }
+
+    @Test func aProviderKestrelDoesNotServeOrNoModelIsRefusedWithWhatToDo() {
+        #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel can't use github-copilot models yet. Pick an Anthropic, OpenAI, DeepSeek or Kimi model, "
+                                                   + "or pick a Pi model.")) {
+            _ = try KestrelLaunch.model("github-copilot/gpt-6")
+        }
+        for none in [nil, "", "sonnet", "/sonnet", "anthropic/"] {
+            #expect(throws: KestrelLaunch.Unsupported(description: "Kestrel needs a model. Pick one for this thread, or set a default in Settings ▸ Agents.")) {
+                _ = try KestrelLaunch.model(none)
+            }
+        }
+    }
+
+    @Test func theLineServesTheThreadsSessionFromShepherdsOwnExecutable() throws {
+        let line = KestrelLaunch.line(engine: engine, cwd: "/work/it's here", sessionID: "session-1",
+                                      model: try KestrelLaunch.model("openai-codex/gpt-6"), thinking: "high",
+                                      instructionsFile: "/support/kestrel/prompts/session-1.md")
+        #expect(line.argv.prefix(3) == ["/bin/zsh", "-l", "-c"])
+        #expect(line.script == "cd -- '/work/it'\"'\"'s here' && exec '/Applications/Shepherd.app/Contents/MacOS/Shepherd' '--kestrel-rpc'"
+            + " --provider 'openai' --provider-label 'openai-codex' --model 'gpt-6'"
+            + " --session-dir '/support/kestrel/sessions/--work-it'\"'\"'s here--' --session-id 'session-1'"
+            + " --cwd '/work/it'\"'\"'s here' --max-turns 100000 --thinking 'high'"
+            + " --append-system-prompt-file '/support/kestrel/prompts/session-1.md'")
+        let bare = KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s", model: try KestrelLaunch.model("deepseek/flash"),
+                                      thinking: nil, instructionsFile: nil)
+        #expect(!bare.script.contains("--thinking") && !bare.script.contains("--append-system-prompt-file"))
+    }
+
+    @Test func instructionsAreYoursThenEachFoldersDownToTheThreadsThenTheOverride() throws {
+        let root = try makeScratchDirectory("kestrel-instructions")
+        defer { try? FileManager.default.removeItem(at: root) }
+        func write(_ text: String, _ path: String) throws {
+            let url = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        }
+        try write("Prefer pnpm.\n", "instructions/AGENTS.md")
+        try write("Never force-push.\n", "instructions/APPEND_SYSTEM.md")
+        try write("Home rules, not a project's.", "home/AGENTS.md")
+        try write("Repo rules.", "home/repo/AGENTS.md")
+        try write("Ignored: AGENTS.md is beside it.", "home/repo/CLAUDE.md")
+        try write("App rules.", "home/repo/app/CLAUDE.md")
+        let cwd = root.appendingPathComponent("home/repo/app").path
+        let repo = PiHome.canonical(root.appendingPathComponent("home/repo").path)
+        let prompt = KestrelLaunch.instructions(cwd: cwd, instructionsDirectory: root.appendingPathComponent("instructions"),
+                                                userHome: root.appendingPathComponent("home").path)
+        #expect(prompt == """
+            # Project context
+
+            Instructions for working here. More specific files come later and win.
+
+            ## Your instructions
+
+            Prefer pnpm.
+
+            ## \(repo)/AGENTS.md
+
+            Repo rules.
+
+            ## \(repo)/app/CLAUDE.md
+
+            App rules.
+
+            Never force-push.
+            """)
+        #expect(KestrelLaunch.instructions(cwd: root.appendingPathComponent("home").path, instructionsDirectory: root.appendingPathComponent("none"),
+                                           userHome: root.appendingPathComponent("home").path).isEmpty)
+    }
+
+    @Test func aListedModelNamesItsHarnessAndABareOneIsPis() {
+        #expect(AgentEngine.kestrel.qualified("anthropic/claude-sonnet-5") == "kestrel:anthropic/claude-sonnet-5")
+        #expect(AgentEngine.pi.qualified("anthropic/claude-sonnet-5") == "anthropic/claude-sonnet-5")
+        func parsed(_ id: String) -> [String] { let p = AgentEngine.parse(id); return [p.engine.rawValue, p.model] }
+        #expect(parsed("kestrel:anthropic/claude-sonnet-5") == ["kestrel", "anthropic/claude-sonnet-5"])
+        #expect(parsed("anthropic/claude-sonnet-5") == ["pi", "anthropic/claude-sonnet-5"])
+        #expect(parsed("openrouter/vendor/model:free") == ["pi", "openrouter/vendor/model:free"], "a model id keeps its own colons")
+        #expect(parsed(":anthropic/x") == ["pi", ":anthropic/x"] && parsed("bare") == ["pi", "bare"])
+    }
+
+    @Test func harnessRowsArePiThenTheOthersEachAsSwitchedOrAsItShips() {
+        #expect(AgentHarnesses.rows(switched: [:]) == [
+            HostSettings.Harness(id: "pi", name: "Pi", note: "Built in", on: true),
+            HostSettings.Harness(id: "kestrel", name: "Kestrel", note: KestrelEngine.version, on: false),
+        ])
+        #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, true])
+    }
+
+    @Test func onlyAFreshOrdinaryThreadRunsOnKestrel() {
+        let plain = NewAgentConfig(spaceID: SpaceID(), workingDirectory: "/work", thinking: .off)
+        #expect(KestrelLaunch.runs(plain))
+        var design = plain; design.designID = DesignID()
+        var automation = plain; automation.isAutomation = true
+        var resumed = plain; resumed.piSessionID = "saved"
+        var sideChat = plain; sideChat.sideChatOf = AgentID()
+        for other in [design, automation, resumed, sideChat] { #expect(!KestrelLaunch.runs(other)) }
+    }
+}
