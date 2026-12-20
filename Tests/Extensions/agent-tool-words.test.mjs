@@ -213,6 +213,30 @@ test("with Threads can start threads on, agent_spawn is no longer behind an ask 
   finally { delete process.env.SHEPHERD_THREADS_START_THREADS; }
 });
 
+test("agent_spawn offers the harnesses that were on and names another harness's model as New thread does", async () => {
+  const spawned = (frame, write) => {
+    if (frame.type === "spawnAgent") write({ type: "agents", id: frame.id, agents: [{ id: "new", name: "new", status: "working", cwd: "/work", isSelf: false }] });
+  };
+  let h = await harness({ onFrame: spawned });
+  try { assert.equal(h.tools.get("agent_spawn").parameters.properties.harness, undefined, "Pi alone: nothing to choose"); }
+  finally { await h.close(); }
+  process.env.SHEPHERD_HARNESSES = "pi,kestrel";
+  h = await harness({ onFrame: spawned });
+  try {
+    const tool = h.tools.get("agent_spawn");
+    assert.deepEqual(tool.parameters.properties.harness.anyOf.map((option) => option.const), ["pi", "kestrel"]);
+    for (const [args, model] of [[{ harness: "kestrel", model: "openai-codex/gpt-6" }, "kestrel:openai-codex/gpt-6"],
+                                 [{ harness: "kestrel" }, "kestrel:"], [{ harness: "pi", model: "claude-fable-5-1" }, "claude-fable-5-1"],
+                                 [{}, undefined]]) {
+      await tool.execute("spawn", { prompt: "Check the build", cwd: "/work", ...args });
+      assert.equal(h.frames.filter((f) => f.type === "spawnAgent").at(-1).model, model, JSON.stringify(args));
+    }
+  } finally {
+    delete process.env.SHEPHERD_HARNESSES;
+    await h.close();
+  }
+});
+
 test("agent_list details adds space, activity, asking and checkout status, newest first and capped; default rows are unchanged", async () => {
   const now = Date.now();
   const rows = [

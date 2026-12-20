@@ -236,15 +236,23 @@ extension ShepherdTools {
                 ("place", Schema.words(["checkout", "worktree"], "Where it works; omit for the user's setting")),
                 ("branch", Schema.string("worktree only: an existing branch to check out, or the new branch's name")),
                 ("prompt", Schema.string("Opening prompt: the task and the context it needs. Don't tell it to message you back unless the user asked for that.")),
+            ] + (context.harnesses.count > 1 ? [
+                ("harness", Schema.words(context.harnesses, "Which harness runs the new thread: \(context.harnesses.joined(separator: ", ")). Omit for the default model's (pi's).")),
+                ("model", Schema.string("Pin the new thread's model as its harness lists it (provider/id, e.g. anthropic/claude-fable-5-1); omit for the harness's default")),
+            ] : [
                 ("model", Schema.string("Pin the new thread's model (a pi model id such as claude-fable-5-1); omit for Shepherd's default")),
+            ]) + [
                 ("thinking", Schema.string("Pin its reasoning level: off, minimal, low, medium, high, xhigh or max; omit for the default")),
             ], required: ["prompt"])
         ) { arguments, host in
             // A thread's tools run in its folder, as the extension's do.
             let cwd = truthy(try optionalString(arguments, "cwd")) ?? FileManager.default.currentDirectoryPath
+            // Another harness's model is led by its id, as New thread names it ("kestrel:openai-codex/gpt-6"); the host checks it is on.
+            let model = truthy(try optionalString(arguments, "model"))
+            let harness = context.harnesses.count > 1 ? try optionalWord(arguments, "harness", in: context.harnesses) : nil
             let reply = try host.request(payload("spawnAgent", [
                 "cwd": cwd, "prompt": try text(arguments, "prompt"),
-                "model": truthy(try optionalString(arguments, "model")), "thinking": truthy(try optionalString(arguments, "thinking")),
+                "model": harness.flatMap { $0 == "pi" ? nil : $0 + ":" + (model ?? "") } ?? model, "thinking": truthy(try optionalString(arguments, "thinking")),
                 "place": truthy(try optionalWord(arguments, "place", in: ["checkout", "worktree"])),
                 "branch": truthy(try optionalString(arguments, "branch")),
             ]), timeout: HostSocket.peerTimeout)

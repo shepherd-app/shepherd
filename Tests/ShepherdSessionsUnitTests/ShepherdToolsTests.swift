@@ -83,6 +83,18 @@ struct ShepherdToolsTests {
         #expect(try description("agent_send", on).contains("agent_read only when the user explicitly"))
     }
 
+    /// agent_spawn offers a harness only where more than one was on when the thread started, as the extension does.
+    @Test func agentSpawnOffersTheHarnessesThatWereOn() throws {
+        func harness(_ environment: [String: String]) throws -> [String]? {
+            let tool = try #require(ShepherdTools.available(environment: environment).first { $0.name == "agent_spawn" })
+            let properties = try #require((tool.schema as? [String: Any])?["properties"] as? [String: Any])
+            return (properties["harness"] as? [String: Any])?["enum"] as? [String]
+        }
+        #expect(try harness([:]) == nil)
+        #expect(try harness(["SHEPHERD_HARNESSES": "pi"]) == nil)
+        #expect(try harness(["SHEPHERD_HARNESSES": "pi,kestrel,Bad Id"]) == ["pi", "kestrel"])
+    }
+
     @Test func promptGuidelinesAreFoldedIntoTheDescriptions() throws {
         let tools = ShepherdTools.available(environment: [:])
         for name in ["agent_list", "agent_send", "agent_read", "agent_steer", "agent_interrupt", "agent_spawn"] {

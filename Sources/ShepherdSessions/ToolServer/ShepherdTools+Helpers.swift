@@ -10,6 +10,8 @@ extension ShepherdTools {
         var automation: Bool
         /// Settings ▸ Agents ▸ Threads can start threads (`SHEPHERD_THREADS_START_THREADS=1`).
         var threadsStartThreads: Bool
+        /// Settings ▸ Harnesses: the harnesses switched on when the thread started (`SHEPHERD_HARNESSES`), for agent_spawn.
+        var harnesses: [String]
         /// A loop's step thread (`SHEPHERD_LOOP_STEP=<loop>:<cycle>:<step>`): its loop, and the step's name, which is empty
         /// for any other thread.
         var loopID: String
@@ -41,6 +43,9 @@ extension ShepherdTools {
             self.environment = environment
             automation = environment["SHEPHERD_AUTOMATION"] == "1"
             threadsStartThreads = environment["SHEPHERD_THREADS_START_THREADS"] == "1"
+            harnesses = (environment["SHEPHERD_HARNESSES"] ?? "").split(separator: ",").map(String.init).filter { id in
+                !id.isEmpty && id.allSatisfy { $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-" || $0 == "_") }
+            }
             let parts = (environment["SHEPHERD_LOOP_STEP"] ?? "").split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             loopID = parts.first ?? ""
             loopStep = parts.count > 2 ? parts[2] : ""

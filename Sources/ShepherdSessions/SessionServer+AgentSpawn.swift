@@ -170,7 +170,7 @@ extension SessionServer {
         defer { releaseCheckout?() }
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: command.argv, cols: spawn.cols, rows: spawn.rows,
-                                        env: command.env.isEmpty ? nil : command.env, runtime: .rpc),
+                                        env: command.env.merging(harnessEnvironment) { $1 }, runtime: .rpc),
             resuming: resuming)
     }
 
@@ -210,6 +210,7 @@ extension SessionServer {
                 launch.toolEnvironment["SHEPHERD_SUGGEST_FILES"] = files.map(\.fileName).joined(separator: ",")
                 launch.promptDirectories = [space.appendingPathComponent(".shepherd/prompts"), pi.home.appendingPathComponent("prompts")]
                 launch.threadsStartThreads = spawn.settings.threadsStartThreads
+                launch.toolEnvironment.merge(harnessEnvironment) { $1 }
                 command = try harness.command(for: agent, cwd: cwd, launch: launch)
             } catch {
                 command = SessionCommand(argv: AgentHarnessLaunchLine.refused(String(describing: error)).argv, env: [:])
@@ -222,6 +223,47 @@ extension SessionServer {
         return try await createSession(
             params: CreateSessionParams(cwd: cwd, command: started.argv, cols: spawn.cols, rows: spawn.rows,
                                         env: started.env.isEmpty ? nil : started.env, runtime: .rpc))
+    }
+
+    /// Settings ▸ Harnesses as a thread starts: agent_spawn offers these, and the host checks again when one is asked for.
+    var enabledHarnesses: [AgentEngine] {
+        ([AgentEngine.pi] + harnesses.keys.sorted { $0.rawValue < $1.rawValue }).filter(harnessOffer.isOn)
+    }
+
+    var harnessEnvironment: [String: String] {
+        ["SHEPHERD_HARNESSES": enabledHarnesses.map(\.rawValue).joined(separator: ",")]
+    }
+
+    /// The model agent_spawn asked for, as New thread names it: pi's bare, another harness's led by its id. A harness that is
+    /// off or missing, or a model it doesn't offer, is refused with what is offered; "kestrel:" alone takes its first model.
+    nonisolated func spawnModel(_ asked: String?) async -> Result<String?, AgentStartFailure> {
+        guard let asked else { return .success(nil) }
+        let (engine, model) = AgentEngine.parse(asked)
+        let on = enabledHarnesses
+        let names = on.map { harnesses[$0]?.name ?? ($0 == .pi ? "Pi" : $0.rawValue) }.joined(separator: ", ")
+        guard engine != .pi else {
+            if asked.hasPrefix("pi:") { return model.isEmpty ? .success(nil) : .success(model) }
+            return .success(asked)
+        }
+        guard let harness = harnesses[engine] else {
+            return .failure(AgentStartFailure(message: "There's no harness called \(engine.rawValue). Harnesses on: \(names)."))
+        }
+        guard on.contains(engine) else {
+            return .failure(AgentStartFailure(message: "\(harness.name) is off in Settings ▸ Harnesses. Harnesses on: \(names)."))
+        }
+        let offer = harnessOffer
+        let offered = await Task.detached { offer.models(of: harness).models }.value
+        if model.isEmpty {
+            guard let first = offered.first else {
+                return .failure(AgentStartFailure(message: "\(harness.name) has no models signed in. Sign in under Settings ▸ \(harness.name)."))
+            }
+            return .success(engine.qualified(first))
+        }
+        guard offered.isEmpty || offered.contains(model) else {
+            let some = offered.prefix(8).joined(separator: ", ")
+            return .failure(AgentStartFailure(message: "\(harness.name) doesn't offer \(model). It offers: \(some)\(offered.count > 8 ? ", …" : "")."))
+        }
+        return .success(engine.qualified(model))
     }
 
     /// Server queue. A thread on a harness other than pi keeps its model and thinking level in its agent record, since
