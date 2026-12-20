@@ -52,6 +52,7 @@ struct RPCWireTests {
          #"{"type":"set_model","provider":"anthropic","modelId":"claude-sonnet-4"}"#),
         (.setThinkingLevel(level: "high"), nil, #"{"type":"set_thinking_level","level":"high"}"#),
         (.setThinkingLevel(level: "xhigh"), nil, #"{"type":"set_thinking_level","level":"xhigh"}"#),
+        (.setServiceTier(tier: "fast"), nil, #"{"type":"set_service_tier","tier":"fast"}"#),
         (.getAvailableThinkingLevels, nil, #"{"type":"get_available_thinking_levels"}"#),
         (.newSession, "n", #"{"id":"n","type":"new_session"}"#),
         (.setSessionName("Release notes"), "rename", #"{"id":"rename","type":"set_session_name","name":"Release notes"}"#),

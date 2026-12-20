@@ -6,7 +6,7 @@ import ShepherdProtocol
 /// the command that serves one thread over stdio, and the folder its threads keep their files in.
 public struct KestrelEngine: Sendable, Equatable {
     /// The argument that makes Shepherd's executable serve a Kestrel thread instead of starting the app.
-    public static let version = "0.1.9"
+    public static let version = "0.1.10"
     public static let argument = "--kestrel-rpc"
 
     /// What starts Kestrel's RPC server; the launch appends its flags.
@@ -125,7 +125,8 @@ public enum KestrelLaunch {
     /// Kestrel serving `sessionID` in `cwd`, from a login shell so its tools get the person's PATH and it gets their
     /// provider keys, as pi does. `instructionsFile` is added to its system prompt when given.
     public static func line(engine: KestrelEngine, cwd: String, sessionID: String, model: Model, thinking: String?,
-                            instructionsFile: String?, skillDirectories: [URL] = [], promptDirectories: [URL] = []) -> PiLaunch.Line {
+                            instructionsFile: String?, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
+                            serviceTier: ServiceTier = .standard) -> PiLaunch.Line {
         var script = "cd -- \(PiLaunch.quoted(cwd)) && exec" + engine.command.map { " " + PiLaunch.quoted($0) }.joined()
             + " --provider \(PiLaunch.quoted(model.provider)) --provider-label \(PiLaunch.quoted(model.label))"
             + " --model \(PiLaunch.quoted(model.id))"
@@ -134,6 +135,8 @@ public enum KestrelLaunch {
             // Kestrel's own default ends a run after 25 model requests; a thread's run ends when the work does.
             + " --max-turns 100000"
         if let thinking { script += " --thinking \(PiLaunch.quoted(thinking))" }
+        // Only ChatGPT and OpenAI's API take a speed; Kestrel refuses the flag for anything else, so Standard sends none.
+        if serviceTier != .standard, speedProviders.contains(model.provider) { script += " --speed \(PiLaunch.quoted(serviceTier.rawValue))" }
         if let instructionsFile { script += " --append-system-prompt-file \(PiLaunch.quoted(instructionsFile))" }
         for folder in skillDirectories { script += " --skills \(PiLaunch.quoted(folder.path))" }
         for folder in promptDirectories { script += " --prompts \(PiLaunch.quoted(folder.path))" }
@@ -157,6 +160,9 @@ public enum KestrelLaunch {
 
     /// The command an agent's Kestrel starts with, after writing the instructions it starts with. Whether its session is
     /// new is the caller's to read before (`KestrelEngine.sessionFile`).
+    /// Kestrel's providers that take `--speed`.
+    static let speedProviders: Set<String> = ["openai", "openai-api"]
+
     public static func command(for agent: Agent, cwd: String, engine: KestrelEngine, model: String?, thinking: ThinkingLevel?,
                                instructionsDirectory: URL = ShepherdPaths.instructionsDirectory(), userHome: String,
                                socketPath: String, skillDirectories: [URL] = [], promptDirectories: [URL] = [],
@@ -178,7 +184,8 @@ public enum KestrelLaunch {
         // Off is Kestrel's own default.
         let level = thinking.flatMap { $0 == .off ? nil : $0.rawValue }
         return SessionCommand(argv: line(engine: engine, cwd: cwd, sessionID: sessionID, model: model, thinking: level,
-                                         instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories).argv,
+                                         instructionsFile: file, skillDirectories: skillDirectories, promptDirectories: promptDirectories,
+                                         serviceTier: agent.serviceTier).argv,
                               // The tool server Kestrel starts reads these, as pi's extensions do.
                               env: engine.environment.merging(toolEnvironment) { $1 }.merging(["SHEPHERD_AGENT_ID": agent.id.rawValue, "SHEPHERD_SOCKET": socketPath]
                                   .merging(threadsStartThreads ? ["SHEPHERD_THREADS_START_THREADS": "1"] : [:]) { $1 }) { $1 })

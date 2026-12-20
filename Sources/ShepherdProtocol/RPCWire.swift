@@ -153,6 +153,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     case refreshSkills
     case setModel(provider: String, modelId: String)
     case setThinkingLevel(level: String)
+    /// A harness that keeps the speed itself (Kestrel): `standard` or `fast`, from its next model call. pi reads a file instead.
+    case setServiceTier(tier: String)
     /// The levels the session's current model takes (`{"levels": [...]}`).
     case getAvailableThinkingLevels
     case newSession
@@ -182,6 +184,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
         case .refreshSkills: return "refresh_skills"
         case .setModel: return "set_model"
         case .setThinkingLevel: return "set_thinking_level"
+        case .setServiceTier: return "set_service_tier"
         case .getAvailableThinkingLevels: return "get_available_thinking_levels"
         case .newSession: return "new_session"
         case .extensionUIResponse: return "extension_ui_response"
@@ -190,7 +193,7 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case type, message, images, streamingBehavior, provider, modelId, level, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes
+        case type, message, images, streamingBehavior, provider, modelId, level, tier, id, value, confirmed, cancelled, customInstructions, history, token, operationID, sha256, name, after, maxBytes
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -208,6 +211,8 @@ public enum RPCCommand: Encodable, Hashable, Sendable {
             try c.encode(modelId, forKey: .modelId)
         case .setThinkingLevel(let level):
             try c.encode(level, forKey: .level)
+        case .setServiceTier(let tier):
+            try c.encode(tier, forKey: .tier)
         case .extensionUIResponse(let id, let value, let confirmed, let cancelled):
             try c.encode(id, forKey: .id)
             try c.encodeIfPresent(value, forKey: .value)

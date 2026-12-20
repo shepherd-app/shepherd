@@ -186,6 +186,33 @@ struct KestrelThreadTests {
         #expect(FleetDispatch.moveProblem(for: agent, in: server.state, unattended: []) == "Only a Pi thread can move to another Mac for now.")
     }
 
+    /// A ChatGPT model's speed is Kestrel's own: the thread offers it, a change reaches the engine and the record, and the
+    /// next start keeps it. Pi's speed file is never written. Nothing is sent to a model, so no account is used.
+    @Test func aChatGPTModelsSpeedIsKestrelsOwnAndAFixtureModelHasNone() async throws {
+        let kestrel = try await KestrelHost.launch()
+        defer { kestrel.stop() }
+        let server = kestrel.host.server
+        let plain = try await kestrel.startThread()
+        let none = try await plain.ready()
+        #expect(none.serviceTiers?.isEmpty ?? true)
+        let refused = try await plain.request(.setServiceTier(expectedSessionID: none.piSessionID, generation: none.generation, operationID: UUID(), tier: "fast"))
+        #expect(refused.failureCode == "unsupported")
+
+        let thread = try await kestrel.startThread(model: "kestrel:openai-codex/fixture")
+        let ready = try await thread.snapshot("the speeds Kestrel reports") { $0.serviceTiers == ["standard", "fast"] }
+        let result = try await thread.request(.setServiceTier(expectedSessionID: ready.piSessionID, generation: ready.generation, operationID: UUID(), tier: "fast"))
+        #expect(result.failureCode == nil, "Kestrel took the speed")
+        try await eventually("the speed kept with the thread") { server.state.agents.first { $0.id == thread.agent.id }?.serviceTier == .fast }
+        _ = try await thread.snapshot("Fast shown") { $0.serviceTier == "fast" }
+        let file = try #require(ServiceTierFile.url(for: thread.agent.id, in: server.pi.files))
+        #expect(!FileManager.default.fileExists(atPath: file.path), "pi's file is for pi")
+
+        let restarted = try await kestrel.restart()
+        defer { restarted.stop() }
+        let again = try await restarted.respawn(thread.agent)
+        _ = try await again.snapshot("Fast after a new start") { $0.serviceTier == "fast" && $0.serviceTiers == ["standard", "fast"] }
+    }
+
     @Test func itsConversationIsThereAfterTheHostRestarts() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }

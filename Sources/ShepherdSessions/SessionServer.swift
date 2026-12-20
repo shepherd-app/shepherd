@@ -8629,15 +8629,19 @@ public final class SessionServer: @unchecked Sendable {
         guard let index = store.state.agents.firstIndex(where: { $0.id == agentID }) else { throw SessionServerError.noSuchAgent(agentID) }
         let previous = store.state.agents[index].serviceTier
         guard previous != tier else { return }
-        do {
-            try ServiceTierFile.write(tier, for: agentID, in: pi.files)
-        } catch {
-            throw SessionServerError.persistFailed("the speed file: \(error)")
+        // Another harness was already told by its thread (`RPCThreadState.enginesKeepServiceTier`); pi reads a file.
+        let piReads = store.state.agents[index].runsOnPi
+        if piReads {
+            do {
+                try ServiceTierFile.write(tier, for: agentID, in: pi.files)
+            } catch {
+                throw SessionServerError.persistFailed("the speed file: \(error)")
+            }
         }
         do {
             try mutateState { $0.agents[index].serviceTier = tier }
         } catch {
-            try? ServiceTierFile.write(previous, for: agentID, in: pi.files)
+            if piReads { try? ServiceTierFile.write(previous, for: agentID, in: pi.files) }
             throw error
         }
         ShepherdLog.info("agent \(agentID) speed \(tier.rawValue)")
@@ -11122,6 +11126,9 @@ public final class SessionServer: @unchecked Sendable {
             thread.hiddenCommands = hiddenSlashCommands
             thread.setGoalsEnabled(goalsEnabled, notifyController: false)
             thread.onCommandsListed = { [weak serverWeak] listed in serverWeak?.mergeSlashCommands(listed) }
+            if let id = session.launchAgentID, store.state.agents.first(where: { $0.id == id })?.runsOnPi == false {
+                thread.enginesKeepServiceTier = true
+            }
             thread.applyServiceTier = { [weak serverWeak] tier, done in
                 guard let server = serverWeak, let agentID = server.agentID(forSession: sid) else { done("The agent is gone."); return }
                 do {

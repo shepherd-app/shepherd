@@ -237,6 +237,8 @@ final class RPCThreadState {
     /// Installed by SessionServer: changes the agent's tier (persisted, its file written, every
     /// client told), answering nil or why it couldn't.
     var applyServiceTier: ((ServiceTier, @escaping (String?) -> Void) -> Void)?
+    /// The engine keeps the speed itself (Kestrel), so a change goes to it first, then to the agent record.
+    var enginesKeepServiceTier = false
     private(set) var stats: NativeThreadStats?
     /// pi's `autoCompactionEnabled` (get_state).
     private(set) var autoCompaction: Bool?
@@ -1539,8 +1541,21 @@ final class RPCThreadState {
                 completion(.failure(code: "dispatch_failed", message: "The host can't change this agent's speed."))
                 return
             }
-            applyServiceTier(tier) { error in
-                completion(error.map { .failure(code: "dispatch_failed", message: $0) } ?? accepted)
+            guard enginesKeepServiceTier else {
+                applyServiceTier(tier) { error in
+                    completion(error.map { .failure(code: "dispatch_failed", message: $0) } ?? accepted)
+                }
+                return
+            }
+            let previous = serviceTier
+            session.request(.setServiceTier(tier: tier.rawValue)) { [weak self] result in
+                if let failure = Self.dispatchFailure(result) { completion(failure); return }
+                applyServiceTier(tier) { error in
+                    guard let error else { completion(accepted); return }
+                    // The record kept the old speed: so does the engine.
+                    self?.session.request(.setServiceTier(tier: previous.rawValue)) { _ in }
+                    completion(.failure(code: "dispatch_failed", message: error))
+                }
             }
         case .answer(_, _, _, let dialogID, let answer):
             guard let index = dialogs.firstIndex(where: { $0.id == dialogID }), dialogs[index].unavailable == nil else {
@@ -1883,7 +1898,13 @@ final class RPCThreadState {
             }
             if let m = data["model"], let provider = m["provider"]?.stringValue, let id = m["id"]?.stringValue {
                 self.model = "\(provider)/\(id)"
-                self.serviceTiers = ServiceTierSupport.tiers(for: ServiceTierModel(provider: provider, id: id, api: m["api"]?.stringValue))
+                // A harness that says what its model takes is believed; pi's are read from the shared table.
+                if case .array(let offered)? = m["serviceTiers"] {
+                    let tiers = offered.compactMap { $0.stringValue.flatMap(ServiceTier.init(rawValue:)) }
+                    self.serviceTiers = tiers.count > 1 ? tiers : []
+                } else {
+                    self.serviceTiers = ServiceTierSupport.tiers(for: ServiceTierModel(provider: provider, id: id, api: m["api"]?.stringValue))
+                }
             } else {
                 self.model = nil
                 self.serviceTiers = []

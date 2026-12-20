@@ -110,6 +110,7 @@ public struct KestrelHarness: AgentHarness {
                 var thinkingLevels: [String]?
                 var images: Bool?
                 var contextWindow: Int?
+                var serviceTiers: [String]?
             }
             var models: [Model]
         }
@@ -130,15 +131,17 @@ public struct KestrelHarness: AgentHarness {
         // Kestrel's provider, as the catalog names it.
         let names = ["openai": "openai-codex", "openai-api": "openai", "kimi": "kimi-coding", "gemini": "google"]
         var ids: [String] = [], plain: [String] = [], blind: [String] = [], levels: [String: [String]] = [:], contexts: [String: String] = [:]
+        var tiers: [String: [String]] = [:]
         for model in listed.models {
             let id = (names[model.provider] ?? model.provider) + "/" + model.id
             ids.append(id)
             if model.reasoning == false { plain.append(id) } else if let offered = model.thinkingLevels, !offered.isEmpty { levels[id] = ["off"] + offered }
             if model.images == false { blind.append(id) }
+            if let offered = model.serviceTiers?.filter({ ServiceTier(rawValue: $0) != nil }), offered.count > 1 { tiers[id] = offered }
             if let window = model.contextWindow { contexts[id] = window >= 1_000_000 ? "\(window / 1_000_000)M" : "\(window / 1000)K" }
         }
         return ModelListing(models: ids, defaultModel: ids.first, withoutThinking: plain, thinkingLevels: levels.isEmpty ? nil : levels,
-                            contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind)
+                            serviceTiers: tiers.isEmpty ? nil : tiers, contexts: contexts.isEmpty ? nil : contexts, withoutImages: blind)
     }
     public func runs(_ config: NewAgentConfig) -> Bool { KestrelLaunch.runs(config) }
 

@@ -63,6 +63,26 @@ struct KestrelLaunchTests {
         #expect(!bare.script.contains("--thinking") && !bare.script.contains("--append-system-prompt-file"))
     }
 
+    /// New thread offers Speed for another harness's model under its qualified id, and only where the harness said so.
+    @Test func newThreadOffersAHarnesssSpeedsUnderItsOwnId() {
+        var listing = ModelListing(models: ["openai-codex/gpt-6"], defaultModel: nil, serviceTiers: ["openai-codex/gpt-6": ["standard", "fast"]])
+        listing.add(ModelListing(models: ["openai-codex/gpt-6", "anthropic/claude-sonnet-5"], defaultModel: nil,
+                                 serviceTiers: ["openai-codex/gpt-6": ["standard", "fast"]]), of: .kestrel)
+        #expect(listing.offeredServiceTiers("kestrel:openai-codex/gpt-6") == [.standard, .fast])
+        #expect(listing.offeredServiceTiers("kestrel:anthropic/claude-sonnet-5").isEmpty)
+        #expect(listing.offeredServiceTiers("openai-codex/gpt-6") == [.standard, .fast], "pi's own stay as they were")
+    }
+
+    /// Fast goes to ChatGPT and OpenAI's API, which take it; Kestrel refuses the flag for any other provider, and
+    /// Standard is its default, so neither sends one.
+    @Test(arguments: [("openai-codex/gpt-6", ServiceTier.fast, true), ("openai/gpt-6", .fast, true),
+                      ("openai-codex/gpt-6", .standard, false), ("anthropic/claude-sonnet-5", .fast, false)])
+    func fastReachesOnlyTheProvidersThatTakeIt(model: String, tier: ServiceTier, sent: Bool) throws {
+        let line = KestrelLaunch.line(engine: engine, cwd: "/work", sessionID: "s", model: try KestrelLaunch.model(model),
+                                      thinking: nil, instructionsFile: nil, serviceTier: tier)
+        #expect(line.script.contains(" --speed 'fast'") == sent)
+    }
+
     @Test func instructionsAreYoursThenEachFoldersDownToTheThreadsThenTheOverride() throws {
         let root = try makeScratchDirectory("kestrel-instructions")
         defer { try? FileManager.default.removeItem(at: root) }
