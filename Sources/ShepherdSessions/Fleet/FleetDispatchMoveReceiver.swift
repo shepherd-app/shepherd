@@ -71,7 +71,8 @@ extension FleetDispatch {
             return movedStarted(id, .failure(RemoteCreateAgentError("This Mac no longer holds what the move built.")))
         }
         var request = RemoteCreateAgentRequest(
-            spaceID: space.id, cwd: space.path, model: handoff.model, thinking: handoff.thinking.flatMap(ThinkingLevel.init(rawValue:)), initialPrompt: nil,
+            // A thread of another harness names it as New thread does (`AgentEngine.qualified`), so it runs on it here too.
+            spaceID: space.id, cwd: space.path, model: handoff.engine.map { $0.qualified(handoff.model ?? "") } ?? handoff.model, thinking: handoff.thinking.flatMap(ThinkingLevel.init(rawValue:)), initialPrompt: nil,
             worktreeBranch: entry.record.branch, worktreeBase: handoff.worktreeBase)
         request.serviceTier = handoff.serviceTier.flatMap(ServiceTier.init(rawValue:))
         request.agentID = handoff.agentID

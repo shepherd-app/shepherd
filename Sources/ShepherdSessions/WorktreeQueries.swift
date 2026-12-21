@@ -328,7 +328,8 @@ extension SessionServer {
             let cwd = tab.layout.leaves.first { $0.agentID == agentID }?.cwd ?? tab.layout.firstLeaf.cwd
             if case .search(let text) = query {
                 let matches = await PaletteContentSearch.search(query: text, agents: [(agentID, agent.effectivePiSessionID, cwd)],
-                                                                sessionsRoot: pi.sessionsRoot)
+                                                                sessionsRoot: pi.sessionsRoot,
+                                                                kestrel: kestrelEngine.map { ($0.home, agent.engine == .kestrel ? [agentID] : []) })
                 return .search(snippet: matches.first?.snippet)
             }
             let pullRequest = if case .review(pullRequest: true) = query { true } else { false }

@@ -378,18 +378,14 @@ extension SessionServer {
         guard let thread = state.agents.first(where: { $0.id == threadID }), thread.sideChatOf == nil, state.isOrdinaryThread(thread) else {
             throw RemoteCreateAgentError("Only a thread of its own starts a side chat.")
         }
-        // A side chat forks pi's session file, which another harness's thread does not have.
-        guard thread.runsOnPi else { throw RemoteCreateAgentError("Side chats work in Pi threads only for now.") }
         let (_, pane) = try threadPane(of: threadID)
-        let (sessionID, cwd, root) = (thread.effectivePiSessionID, AgentLaunch.resolvedCwd(pane.cwd), pi.sessionsRoot)
-        // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own.
-        let forked = try await Task.detached(priority: .userInitiated) {
-            try PiSessionFile.file(sessionID: sessionID, cwd: cwd, sessionsRoot: root)
-                .map { try PiSessionFile.fork(sessionFile: $0.path, cwd: cwd, sessionsRoot: root) }
-        }.value
+        let cwd = AgentLaunch.resolvedCwd(pane.cwd)
+        // A thread that has written nothing yet has nothing to hand on: its side chat starts a conversation of its own. It runs on
+        // the thread's harness, from a copy of the conversation in that harness's own files.
+        let forked = try await forkConversation(of: thread, cwd: cwd)
         let earlier = state.agents.filter { $0.sideChatOf == threadID }.map(\.id)
         let defaults = hosting.defaults()
-        var config = NewAgentConfig(spaceID: thread.spaceID, workingDirectory: cwd, model: thread.model ?? defaults.model,
+        var config = NewAgentConfig(spaceID: thread.spaceID, workingDirectory: cwd, model: thread.modelContinuing(fallback: defaults.model),
                                     thinking: thread.thinkingLevel ?? defaults.thinking, initialPrompt: question)
         config.initialName = "Side chat"
         config.nameIsFinal = true

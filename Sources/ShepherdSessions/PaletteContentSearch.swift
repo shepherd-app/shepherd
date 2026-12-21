@@ -31,16 +31,30 @@ public enum PaletteContentSearch {
     }
 
     /// Case-insensitive substring search across the given agents' sessions, under pi's
-    /// `sessionsRoot`. Owns the off-main scan so cancellation reaches it from either caller.
+    /// `sessionsRoot`, and for the agents `kestrel` names, their Kestrel transcripts in its home. Owns the off-main scan so cancellation reaches it from either caller.
     public static func search(
         query: String,
         agents: [(id: AgentID, piSessionID: String, cwd: String)],
         sessionsRoot: URL,
+        kestrel: (home: URL, agents: Set<AgentID>)? = nil,
         enumerate: @escaping @Sendable (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
         readSnippet: @escaping @Sendable (String, URL) -> String? = { snippet(for: $0, inSessionAt: $1) }
     ) async -> [Match] {
         guard query.count >= minQueryLength, !Task.isCancelled else { return [] }
+        let everyone = agents
         let work = Task.detached(executorPreference: BlockingTaskExecutor.shared, priority: .userInitiated) { () -> [Match] in
+            // A Kestrel thread's conversation is its transcript (`KestrelSessionFile`).
+            let onKestrel = kestrel?.agents ?? []
+            let agents = everyone.filter { !onKestrel.contains($0.id) }
+            var matches: [Match] = []
+            if let kestrel {
+                for agent in everyone where onKestrel.contains(agent.id) {
+                    guard !Task.isCancelled else { return [] }
+                    if let snippet = KestrelSessionFile.snippet(for: query, sessionID: agent.piSessionID, cwd: agent.cwd, home: kestrel.home) {
+                        matches.append(Match(agentID: agent.id, snippet: snippet))
+                    }
+                }
+            }
             var directories: [URL] = []
             var wanted: [URL: Set<String>] = [:]
             for agent in agents {
@@ -66,7 +80,6 @@ public enum PaletteContentSearch {
                 }
                 files[directory] = found // Missing IDs are remembered only for this search.
             }
-            var matches: [Match] = []
             for (agent, directory) in zip(agents, directories) {
                 guard !Task.isCancelled else { return [] }
                 guard let url = files[directory]?[agent.piSessionID + ".jsonl"],

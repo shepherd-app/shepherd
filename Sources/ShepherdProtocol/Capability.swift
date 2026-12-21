@@ -62,6 +62,7 @@ public struct Capability: RawRepresentable, Hashable, Sendable {
     public static let fleetFollow = Capability("fleet.follow.v1")
     public static let fleetLink = Capability("fleet.link.v1")
     public static let fleetMove = Capability("fleet.move.v1")
+    public static let fleetMoveHarness = Capability("fleet.move.harness.v1")
     public static let fleetMoveView = Capability("fleet.move.view.v1")
     public static let fleetPairLink = Capability("fleet.pairlink.v1")
     public static let fleetPressure = Capability("fleet.pressure.v1")

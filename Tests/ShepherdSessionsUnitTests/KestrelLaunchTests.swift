@@ -164,13 +164,48 @@ struct KestrelLaunchTests {
         #expect(AgentHarnesses.rows(switched: ["pi": false, "kestrel": true]).map(\.on) == [false, true])
     }
 
-    @Test func onlyAFreshOrdinaryThreadRunsOnKestrel() {
+    /// A fork, a side chat, a thread moved here and an automation's run continue or start on Kestrel like any thread.
+    @Test func everyThreadButADesignsAgentRunsOnKestrel() {
         let plain = NewAgentConfig(spaceID: SpaceID(), workingDirectory: "/work", thinking: .off)
-        #expect(KestrelLaunch.runs(plain))
-        var design = plain; design.designID = DesignID()
         var automation = plain; automation.isAutomation = true
         var resumed = plain; resumed.piSessionID = "saved"
         var sideChat = plain; sideChat.sideChatOf = AgentID()
-        for other in [design, automation, resumed, sideChat] { #expect(!KestrelLaunch.runs(other)) }
+        var moved = plain; moved.movedFrom = MovedFrom(hostID: UUID(), hostName: "Studio", at: 0, moveID: UUID())
+        for runs in [plain, automation, resumed, sideChat, moved] { #expect(KestrelLaunch.runs(runs)) }
+        var design = plain; design.designID = DesignID()
+        #expect(!KestrelLaunch.runs(design))
+    }
+
+    /// A side chat (`/btw`) reads and searches: Kestrel's `--read-only`, with no Shepherd tools, MCP servers or thread rules.
+    @Test func aSideChatIsReadOnly() throws {
+        var engine = engine
+        engine.shepherdTools = true
+        let home = try makeScratchDirectory("kestrel-side-chat")
+        defer { try? FileManager.default.removeItem(at: home) }
+        engine.home = home
+        var agent = Agent(name: "Side chat", spaceID: SpaceID(), tabID: TabID())
+        agent.sideChatOf = AgentID()
+        let command = try KestrelLaunch.command(for: agent, cwd: "/work", engine: engine, model: "anthropic/claude", thinking: nil,
+                                                instructionsDirectory: home, userHome: "/Users/fixture", socketPath: "/s",
+                                                toolEnvironment: ["SHEPHERD_PANES": "1"],
+                                                mcp: { var servers = KestrelMCP.Servers(); servers.arguments = ["server"]; return servers }())
+        let script = command.argv.joined(separator: " ")
+        #expect(script.contains(" --read-only") && !script.contains("--host-tool-timeout") && !script.contains("--mcp"))
+        #expect(command.env[KestrelLaunch.hostToolsKey] == nil)
+        let prompt = try? String(contentsOf: home.appendingPathComponent("prompts/\(agent.effectivePiSessionID).md"), encoding: .utf8)
+        #expect(prompt?.contains("# Working in Shepherd") != true)
+    }
+
+    /// What continues a thread's conversation names its harness, so it runs where the conversation is.
+    @Test func aContinuationKeepsTheHarnessAndTheModel() {
+        var agent = Agent(name: "t", spaceID: SpaceID(), tabID: TabID())
+        agent.model = "anthropic/claude"
+        #expect(agent.modelContinuing(fallback: "openai/gpt") == "anthropic/claude")
+        agent.engine = .kestrel
+        #expect(agent.modelContinuing(fallback: nil) == "kestrel:anthropic/claude")
+        agent.model = nil
+        #expect(agent.modelContinuing(fallback: "openai/gpt") == "kestrel:openai/gpt")
+        #expect(agent.modelContinuing(fallback: nil) == "kestrel:")
+        #expect(KestrelLaunch.kestrelProvider("openai-codex") == "openai" && KestrelLaunch.kestrelProvider("anthropic") == "anthropic")
     }
 }

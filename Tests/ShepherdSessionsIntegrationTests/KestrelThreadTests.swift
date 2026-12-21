@@ -254,8 +254,8 @@ struct KestrelThreadTests {
         #expect(next.messages.filter { $0.role == "user" }.count == 4)
     }
 
-    /// Only pi's session keeps a model: Kestrel's is in the agent record, for its next start, and it stays on this Mac.
-    @Test func aModelChangeIsKeptForItsNextStartAndItCannotMoveToAnotherMac() async throws {
+    /// Only pi's session keeps a model: Kestrel's is in the agent record, for its next start.
+    @Test func aModelChangeIsKeptForItsNextStart() async throws {
         let kestrel = try await KestrelHost.launch()
         defer { kestrel.stop() }
         let thread = try await kestrel.startThread()
@@ -277,24 +277,7 @@ struct KestrelThreadTests {
         #expect(server.state.agents.first { $0.id == thread.agent.id }?.model == "fixture/second")
 
         let agent = try #require(server.state.agents.first { $0.id == thread.agent.id })
-        var refusal: String?
-        do {
-            let hosting = ThreadHosting(defaults: {
-                ThreadHosting.Defaults(model: nil, thinking: .medium, serviceTier: .standard, worktreeBaseMode: .head, worktreeFetchBeforeCreate: false)
-            }, launch: { AgentLaunchSettings() }, shell: { SessionCommand(argv: ["/bin/sh"], env: [:]) })
-            _ = try await server.startSideChat(of: agent.id, question: "why?", hosting: hosting)
-        } catch { refusal = "\(error)" }
-        #expect(refusal?.contains("Side chats work in Pi threads only for now.") == true)
-        // Its conversation is kept by its folder: Locate Folder refuses before it stops or moves anything.
-        var moved: String?
-        do {
-            try await server.relocateSpaceStoppingThreads(agent.spaceID, to: kestrel.project.deletingLastPathComponent().appendingPathComponent("elsewhere").path)
-        } catch { moved = "\(error)" }
-        #expect(moved?.contains("run on Kestrel, whose conversations can't follow a moved folder yet. Nothing was moved.") == true)
-        #expect(server.state.spaces.first?.path == kestrel.project.path)
-        _ = try await thread.snapshot("the thread still served") { $0.model == "fixture/second" }
-
-        #expect(FleetDispatch.moveProblem(for: agent, in: server.state, unattended: []) == "Only a Pi thread can move to another Mac for now.")
+        #expect(FleetDispatch.moveProblem(for: agent, in: server.state, unattended: []) == nil, "it moves to another Mac like any thread")
     }
 
     /// A ChatGPT model's speed is Kestrel's own: the thread offers it, a change reaches the engine and the record, and the
@@ -376,7 +359,7 @@ struct KestrelThreadTests {
         var failure: AgentStartFailure?
         do {
             var config = kestrel.config()
-            config.isAutomation = true
+            config.designID = DesignID()
             _ = try await kestrel.host.server.startNewAgent(config, launch: AgentLaunchSettings(), defaultServiceTier: .standard)
         } catch let error as AgentStartFailure { failure = error }
         #expect(failure?.message == "Kestrel can't run this kind of thread yet. Pick a Pi model.")

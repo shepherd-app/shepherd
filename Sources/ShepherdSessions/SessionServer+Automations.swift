@@ -93,7 +93,8 @@ extension SessionServer {
         // The model picked names its harness (`AgentEngine.qualified`); a bare one, or none, is pi's.
         var config = config
         let picked = config.model.map(AgentEngine.parse)
-        config.model = picked?.model
+        // "kestrel:" alone names the harness and leaves the model to its defaults.
+        config.model = picked?.model.isEmpty == false ? picked?.model : nil
         var (agent, tab, pane) = config.thread(id: id, in: state, defaultServiceTier: defaultServiceTier)
         if let engine = picked?.engine, engine != .pi {
             // What only pi can run (a design's agent, an automation's run) says so, rather than starting on the wrong engine.

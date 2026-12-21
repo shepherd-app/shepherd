@@ -82,15 +82,31 @@ public enum PiSessionPreview {
                let level = newestThinkingLevel(in: handle, before: oldest) {
                 settings.thinking = level
             }
-            let originSnapshot = originStore?.loadSession(sessionID: sessionID)
-            let sent = originSnapshot?.entries ?? []
-            let references = Dictionary(sent.compactMap { entry in entry.record.references.map { (entry.id, $0) } }, uniquingKeysWith: { $1 })
-            let metadata = Dictionary(sent.map { ($0.id, $0.record) }, uniquingKeysWith: { $1 })
-            var preview = snapshot(walk, settings: settings, sessionID: sessionID, moreBefore: !walk.reachedStart, sentReferences: references,
-                                   metadata: metadata)
-            preview.originsProblem = originSnapshot?.problem
-            return preview
+            return page(messages(walk.path), model: settings.model, thinking: settings.thinking, sessionID: sessionID,
+                        moreBefore: !walk.reachedStart, originStore: originStore)
         }
+    }
+
+    /// The newest page of `messages` (the thread's history as its engine keeps it, oldest first) as a preview, with what
+    /// `originStore` says the user sent: design references as chips, a typed command, a Fleet result. Any harness's preview
+    /// is this page of its own messages (`KestrelSessionFile`).
+    static func page(_ messages: [RPCMessage], model: String?, thinking: String?, sessionID: String, moreBefore: Bool,
+                     originStore: ThreadOriginStore?) -> NativeThreadSnapshot {
+        let originSnapshot = originStore?.loadSession(sessionID: sessionID)
+        let sent = originSnapshot?.entries ?? []
+        let references = Dictionary(sent.compactMap { entry in entry.record.references.map { (entry.id, $0) } }, uniquingKeysWith: { $1 })
+        let metadata = Dictionary(sent.map { ($0.id, $0.record) }, uniquingKeysWith: { $1 })
+        var value = base(sessionID: sessionID, model: model, thinking: thinking)
+        let history = RPCThreadState.projectHistory(messages, sentReferences: references) { row, message in
+            if message.role == "user" {
+                row.typedCommand = metadata[row.entryID]?.command
+                row.fleetResultID = metadata[row.entryID]?.fleetResultID
+                row.operationID = metadata[row.entryID]?.operationID
+            }
+        }
+        RPCThreadState.fillPage(&value, from: history, end: history.count, moreBefore: moreBefore)
+        value.originsProblem = originSnapshot?.problem
+        return value
     }
 
     /// pi's file for `sessionID` in the session folder of `cwd` under `sessionsRoot`; nil when pi
@@ -361,20 +377,6 @@ public enum PiSessionPreview {
             upper = lower == 0 ? 0 : lower + searchOverlap
         }
         return nil
-    }
-
-    private static func snapshot(_ walk: Walk, settings: (model: String?, thinking: String?), sessionID: String, moreBefore: Bool,
-                                 sentReferences: [String: [String]], metadata: [String: ThreadOriginStore.Record]) -> NativeThreadSnapshot {
-        var value = base(sessionID: sessionID, model: settings.model, thinking: settings.thinking)
-        let history = RPCThreadState.projectHistory(messages(walk.path), sentReferences: sentReferences) { row, message in
-            if message.role == "user" {
-                row.typedCommand = metadata[row.entryID]?.command
-                row.fleetResultID = metadata[row.entryID]?.fleetResultID
-                row.operationID = metadata[row.entryID]?.operationID
-            }
-        }
-        RPCThreadState.fillPage(&value, from: history, end: history.count, moreBefore: moreBefore)
-        return value
     }
 
     private static func base(sessionID: String, model: String?, thinking: String?) -> NativeThreadSnapshot {

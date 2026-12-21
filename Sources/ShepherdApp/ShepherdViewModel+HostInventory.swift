@@ -51,13 +51,19 @@ struct HostStores {
             MainActor.assumeIsolated { rotation.providerError(agentID, provider: provider, message: message) }
         }
         let status = server.onAgentStatus
+        let kestrel = kestrel
         server.onAgentStatus = { [weak server] id, agentStatus, failure in
             status?(id, agentStatus, failure)
             guard let message = failure?.message else { return }
             let agent = server?.state.agents.first { $0.id == id }
-            guard agent?.runsOnPi != false else { return }
             let model = agent?.model
             let provider = model.flatMap { m in m.firstIndex(of: "/").flatMap { $0 == m.startIndex ? nil : String(m[..<$0]) } }
+            // Each harness's sign-in page hears of its own threads' refused sign-ins: Settings ▸ Kestrel of a Kestrel thread's.
+            if agent?.engine == .kestrel {
+                MainActor.assumeIsolated { kestrel.noteTurnError(message, provider: provider.map(KestrelLaunch.kestrelProvider)) }
+                return
+            }
+            guard agent?.runsOnPi != false else { return }
             MainActor.assumeIsolated { piAuth.noteTurnError(message, provider: provider) }
         }
     }

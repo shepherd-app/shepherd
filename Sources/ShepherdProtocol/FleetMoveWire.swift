@@ -38,11 +38,15 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
     public var messages: Int
     public var uncommittedFiles: Int
     public var unpushedCommits: Int
+    /// The harness the thread runs on (`Agent.engine`), when it isn't pi: it runs on it there too, from its conversation in that
+    /// harness's files (`RemoteProtocol.fleetMoveHarnessCapability`). Nil is pi, as every older Mac sends.
+    public var engine: AgentEngine? = nil
 
     public init(agentID: AgentID, sessionID: String, name: String, nameIsFinal: Bool, model: String? = nil, thinking: String? = nil,
                 serviceTier: String? = nil, pushMuted: Bool = false, dispatchedFrom: DispatchedFrom? = nil, startedBy: StartedBy? = nil, dispatch: FleetDispatchRecord? = nil,
                 branch: String? = nil, worktreeBase: String? = nil, lastActiveAt: Double? = nil, movedAt: Double, messages: Int = 0,
-                uncommittedFiles: Int = 0, unpushedCommits: Int = 0) {
+                uncommittedFiles: Int = 0, unpushedCommits: Int = 0, engine: AgentEngine? = nil) {
+        self.engine = engine
         self.agentID = agentID
         self.sessionID = sessionID
         self.name = name
@@ -65,7 +69,7 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case agentID, sessionID, name, nameIsFinal, model, thinking, serviceTier, pushMuted, dispatchedFrom, startedBy, dispatch, branch, worktreeBase
-        case lastActiveAt, movedAt, messages, uncommittedFiles, unpushedCommits
+        case lastActiveAt, movedAt, messages, uncommittedFiles, unpushedCommits, engine
     }
 
     public init(from decoder: Decoder) throws {
@@ -88,6 +92,7 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
         messages = try c.decodeIfPresent(Int.self, forKey: .messages) ?? 0
         uncommittedFiles = try c.decodeIfPresent(Int.self, forKey: .uncommittedFiles) ?? 0
         unpushedCommits = try c.decodeIfPresent(Int.self, forKey: .unpushedCommits) ?? 0
+        engine = try? c.decodeIfPresent(AgentEngine.self, forKey: .engine)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -110,6 +115,7 @@ public struct FleetMoveHandoff: Codable, Hashable, Sendable {
         try c.encode(messages, forKey: .messages)
         if uncommittedFiles != 0 { try c.encode(uncommittedFiles, forKey: .uncommittedFiles) }
         if unpushedCommits != 0 { try c.encode(unpushedCommits, forKey: .unpushedCommits) }
+        if let engine, engine != .pi { try c.encode(engine, forKey: .engine) }
     }
 
     /// Whether the numbers are ones a receiver will work with.
