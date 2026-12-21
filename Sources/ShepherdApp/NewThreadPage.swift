@@ -168,6 +168,10 @@ struct NewThreadPage: View {
             Text("The new worktree starts this branch from the base.")
         }
         .onChange(of: draft.focusRequest, initial: true) { composing = true }
+        .onChange(of: vm.harnessAccountsRevision) { _, _ in
+            guard draft.place?.host == nil, !draft.loadingDefaults, !draft.starting else { return }
+            draft.prepare(for: vm)
+        }
         // Choose Space… (⌥⌘P) and Choose Model… (⇧⌘M): each opens its menu, whose search takes the
         // keyboard, or closes it when it is already open.
         .onChange(of: draft.pickerRequest) { _, request in

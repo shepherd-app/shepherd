@@ -917,7 +917,7 @@ public final class SessionServer: @unchecked Sendable {
     /// Settings ▸ Experiments ▸ Thread groups: `agent_group` is refused while it is off (`setThreadGroupsEnabled`).
     var threadGroupsEnabled = false
     /// Settings ▸ Harnesses: which are on, and their models (`setHarnesses`, `offeredModels`).
-    let harnessOffer = HarnessOffer()
+    let harnessOffer: HarnessOffer
     /// The harnesses besides pi that can run a thread, by id (`AgentHarness`). Set before the server starts; tests name
     /// a built engine and a scratch folder.
     public var harnesses: [AgentEngine: any AgentHarness] = [.kestrel: KestrelHarness()]
@@ -1639,18 +1639,19 @@ public final class SessionServer: @unchecked Sendable {
     /// pi is on or pi is off (`ModelListing.newThreadModels`): the models of each harness that is on. Blocking, as
     /// `modelListing` is.
     func offeredModels() -> ModelListing {
-        #if SHEPHERD_MANAGED_ENGINES
-        var listing = pi.engine.managedRoot != nil && pi.engine.version == nil
-            ? ModelListing(models: [], defaultModel: nil) : modelCatalog()
-        #else
         var listing = modelCatalog()
-        #endif
         let others = harnesses.values.sorted(by: { $0.name < $1.name }).filter { harnessOffer.isOn($0.id) }
         let piOn = harnessOffer.isOn(.pi)
         guard !others.isEmpty || !piOn else { return listing }
         listing.enabledHarnesses = (piOn ? [AgentEngine.pi.rawValue] : []) + others.map { $0.id.rawValue }
         listing.newThreadModels = piOn ? listing.models : []
-        for harness in others { listing.add(harnessOffer.models(of: harness), of: harness.id) }
+        for harness in others {
+            let offered = harnessOffer.models(of: harness)
+            listing.add(offered, of: harness.id)
+            if harnessOffer.runtimes != nil, listing.defaultModel == nil {
+                listing.defaultModel = (offered.defaultModel ?? offered.models.first).map(harness.id.qualified)
+            }
+        }
         return listing
     }
 
@@ -1699,7 +1700,19 @@ public final class SessionServer: @unchecked Sendable {
                                              home: URL(fileURLWithPath: pi.userHome, isDirectory: true), sessions: pi.sessionsRoot,
                                              systems: stateURL.deletingLastPathComponent().appendingPathComponent("design-systems"),
                                              globalDirectories: { [pi.home] }, pi: pi)
-        self.modelCatalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
+        let offer = HarnessOffer(pi: pi)
+        self.harnessOffer = offer
+        #if SHEPHERD_MANAGED_ENGINES
+        if let root = pi.engine.managedRoot {
+            let home = root.deletingLastPathComponent().appendingPathComponent("kestrel", isDirectory: true)
+            harnesses[.kestrel] = KestrelHarness(.managed(home: home))
+        }
+        #endif
+        let catalog = modelCatalog ?? SessionServer.piModelCatalog(pi)
+        self.modelCatalog = {
+            if offer.runtimes != nil, !offer.isOn(.pi) { return ModelListing(models: [], defaultModel: nil, withoutImages: []) }
+            return catalog()
+        }
         self.refreshesModelCatalog = refreshesModelCatalog
         self.originStore = ThreadOriginStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("thread-origins", isDirectory: true))
         self.agentRecovery = AgentRecoveryStore(directory: stateURL.deletingLastPathComponent().appendingPathComponent("agent-recovery", isDirectory: true))

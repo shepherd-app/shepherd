@@ -30,6 +30,17 @@ struct HarnessInstallState: Equatable {
     private let store: HarnessRuntimeStore
     private let installer: HarnessInstaller
     private let defaults: UserDefaults
+    private let orderKey: String
+    private(set) var installOrder: [String] = []
+
+    func preferred(in enabled: [String]) -> String? {
+        installOrder.first { enabled.contains($0) && state($0).version != nil }
+    }
+
+    func remember(_ id: String) {
+        if !installOrder.contains(id) { installOrder.append(id) }
+        defaults.set(installOrder, forKey: orderKey)
+    }
     private var states: [String: HarnessInstallState] = [:]
     private var releases: [String: HarnessRelease] = [:]
     private var checking = false
@@ -43,11 +54,15 @@ struct HarnessInstallState: Equatable {
                  object: ShepherdPaths.supportDirectory().path, userInfo: nil, deliverImmediately: true)
          }) {
         self.defaults = defaults
+        orderKey = "shepherd.harness.installOrder." + root.standardizedFileURL.path
         self.changed = changed
         configured = catalog != nil && key?.count == 32
         store = HarnessRuntimeStore(root: root)
         installer = HarnessInstaller(root: root, catalog: catalog ?? root, key: key ?? Data())
         for id in ["pi", "kestrel"] { readInstallation(id) }
+        let installed = ["pi", "kestrel"].filter { state($0).version != nil }
+        installOrder = (defaults.stringArray(forKey: orderKey) ?? []).filter(installed.contains)
+        for id in installed where !installOrder.contains(id) { installOrder.append(id) }
     }
 
     func state(_ id: String) -> HarnessInstallState { states[id] ?? .init() }
@@ -113,6 +128,8 @@ struct HarnessInstallState: Equatable {
             states[id]?.error = "The catalog only offers an older version. Use Roll back instead."
             return
         }
+        // Requests can finish in a different order from the clicks.
+        if state(id).version == nil, !installOrder.contains(id) { installOrder.append(id) }
         perform(id) { try await self.installer.install(release) }
     }
 
@@ -135,8 +152,16 @@ struct HarnessInstallState: Equatable {
                 try await operation()
                 readInstallation(id)
                 let installed = state(id).version != nil
+                if installed { remember(id) }
+                else {
+                    installOrder.removeAll { $0 == id }
+                    defaults.set(installOrder, forKey: orderKey)
+                }
                 changed(id, installed == (before.version != nil) ? nil : installed)
-            } catch { states[id]?.error = error.localizedDescription }
+            } catch {
+                if before.version == nil { installOrder.removeAll { $0 == id } }
+                states[id]?.error = error.localizedDescription
+            }
         }
     }
 }

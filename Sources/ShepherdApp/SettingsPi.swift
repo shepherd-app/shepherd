@@ -36,7 +36,6 @@ struct PiSettings: View {
                 HarnessInstallationCard(manager: manager, settings: settings, id: "pi")
                 if let version = manager.state("pi").version {
                     preferences(managedVersion: version)
-                    HarnessInstallationActions(manager: manager, id: "pi", name: "Pi")
                 }
             } else {
                 HarnessSwitchGroup(settings: settings, id: "pi", version: pi.engine.version)

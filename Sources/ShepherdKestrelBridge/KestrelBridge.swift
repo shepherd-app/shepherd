@@ -20,7 +20,11 @@ package enum KestrelBridge {
 
     /// Keep separate Dev support roots (including disposable fixtures) separate in the login Keychain too.
     package static func service(home: URL) -> String {
-        let identity = home.standardizedFileURL.resolvingSymlinksInPath().path
+        // The host opens the store before the helper creates kestrel/. Foundation won't
+        // resolve a symlinked support root through a missing leaf on that first launch.
+        let directory = home.standardizedFileURL
+        let identity = directory.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(directory.lastPathComponent, isDirectory: true).path
         let digest = Data(SHA256.hash(data: Data(identity.utf8))).base64EncodedString()
         return "com.bailycase.shepherd.dev.\(digest).kestrel"
     }

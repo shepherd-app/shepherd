@@ -40,15 +40,23 @@ public struct KestrelEngine: Sendable, Equatable {
         self.home = home
     }
 
-    public static var app: KestrelEngine {
-        #if SHEPHERD_MANAGED_ENGINES
-        var engine = KestrelEngine(command: [], home: appHome)
-        engine.environment["SHEPHERD_KESTREL_HOME"] = appHome.path
-        #else
-        var engine = KestrelEngine(command: [Bundle.main.executablePath ?? CommandLine.arguments[0], argument], home: appHome)
-        #endif
+    #if SHEPHERD_MANAGED_ENGINES
+    static func managed(home: URL) -> KestrelEngine {
+        var engine = KestrelEngine(command: [], home: home)
+        engine.environment["SHEPHERD_KESTREL_HOME"] = home.path
         engine.shepherdTools = true
         return engine
+    }
+    #endif
+
+    public static var app: KestrelEngine {
+        #if SHEPHERD_MANAGED_ENGINES
+        return managed(home: appHome)
+        #else
+        var engine = KestrelEngine(command: [Bundle.main.executablePath ?? CommandLine.arguments[0], argument], home: appHome)
+        engine.shepherdTools = true
+        return engine
+        #endif
     }
 
     /// Where the threads of `cwd` keep their sessions, named as pi names a folder's (`--<path>--`).

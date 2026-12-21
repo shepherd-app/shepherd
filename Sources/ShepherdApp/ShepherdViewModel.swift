@@ -577,6 +577,7 @@ final class ShepherdViewModel {
     var settingsScrollTarget: String?
     /// Counts the host's word that a harness's accounts changed (`RemoteSettingsPage.harnessAccounts`: a sign-in, sign-out or key
     /// from any client): Settings ▸ Kestrel reads its accounts again on each.
+    let harnessAccountConfig = ClientHostConfig()
     var harnessAccountsRevision = 0
     @ObservationIgnored var madeProjects: ProjectsModel?
     @ObservationIgnored var madeLogicalProjects: LogicalProjectsModel?

@@ -143,7 +143,9 @@ final class KestrelAccountStore {
                                   detail: login.id == "openai" ? account.map { $0 == "ChatGPT" ? $0 : "ChatGPT · \($0)" } : account,
                                   problem: refused ? "A Kestrel thread’s sign-in expired or was revoked. Sign in again." : nil))
             } catch {
-                rows.append(.init(id: login.id, name: login.name, badge: "Subscription", auth: .expired, problem: "Couldn’t read this account. Sign in again."))
+                // A helper launch or read failure isn't a successful check that found no sign-in.
+                rows.append(.init(id: login.id, name: login.name, badge: "Subscription", auth: .expired,
+                                  detail: "Account unavailable", problem: "Couldn’t read this account."))
             }
         }
         let saved = await Task.detached { [secrets] in Set(secrets.accounts(withPrefix: "")) }.value

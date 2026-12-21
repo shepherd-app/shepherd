@@ -18,6 +18,7 @@ struct HarnessInstallationCard: View {
     let settings: AppSettings
     let id: String
     @State private var showingNotes = false
+    @State private var confirming = false
 
     var body: some View {
         let state = manager.state(id)
@@ -37,23 +38,40 @@ struct HarnessInstallationCard: View {
                     }
                 }
                 if let installed = state.version {
-                    if let offered = state.available, offered != installed {
-                        SettingsRow(title: "Version \(offered) available") {
-                            HStack(spacing: SH.Space.s) {
-                                releaseNotes(state.notes)
-                                Button("Update") { manager.install(id) }.buttonStyle(.sh(.bold, size: .s))
+                    let update = state.available.flatMap { installed.compare($0, options: .numeric) == .orderedAscending ? $0 : nil }
+                    let status = update.map { "Version \($0) available" }
+                        ?? (state.available == installed && state.error == nil ? "Up to date" : "Updates")
+                    SettingsRow(title: status) {
+                        Menu("Manage installation") {
+                            if let update {
+                                Button("Update to \(update)") { manager.install(id) }
                             }
-                        }
-                    } else {
-                        SettingsRow(title: state.available == installed && state.error == nil ? "Up to date" : "Updates") {
-                            HStack(spacing: SH.Space.s) {
-                                releaseNotes(state.notes)
-                                Button("Check for updates") { manager.refresh() }.buttonStyle(.sh(.secondary, size: .s))
-                                if state.available == installed {
-                                    Button("Reinstall") { manager.install(id) }.buttonStyle(.sh(.secondary, size: .s))
-                                }
+                            Button("Check for updates") { manager.refresh() }
+                            if let notes = state.notes, !notes.isEmpty {
+                                Button("Release notes") { showingNotes = true }
                             }
+                            Divider()
+                            if state.available == installed {
+                                Button("Reinstall") { manager.install(id) }
+                            }
+                            if let previous = state.previous {
+                                Button("Roll back to \(previous)") { manager.rollback(id) }
+                            }
+                            Button("Uninstall…", role: .destructive) { confirming = true }
                         }
+                        .menuStyle(.button).buttonStyle(.sh(.secondary, size: .s)).fixedSize()
+                        .popover(isPresented: $showingNotes) {
+                            ScrollView {
+                                Text(verbatim: state.notes ?? "").textSelection(.enabled).font(.sh(.ui))
+                                    .foregroundStyle(Color.sh.textPrimary).padding(SH.Space.l)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .frame(width: AppLayout.instructionsHistoryPopoverWidth, height: AppLayout.instructionsHistoryPopoverMaxHeight)
+                        }
+                        .alert("Uninstall \(row.name) from this Mac?", isPresented: $confirming) {
+                            Button("Uninstall", role: .destructive) { manager.uninstall(id) }
+                            Button("Cancel", role: .cancel) {}
+                        } message: { Text("Uninstalling keeps your accounts and threads.") }
                     }
                     let automatic = "Install compatible updates automatically"
                     SettingsRow(title: automatic) {
@@ -64,45 +82,5 @@ struct HarnessInstallationCard: View {
             .disabled(state.busy)
             .task { manager.refresh() }
         }
-    }
-
-    @ViewBuilder private func releaseNotes(_ notes: String?) -> some View {
-        if let notes, !notes.isEmpty {
-            Button("Release notes") { showingNotes = true }
-                .buttonStyle(.sh(.ghost, size: .s))
-                .popover(isPresented: $showingNotes) {
-                    ScrollView {
-                        Text(verbatim: notes).textSelection(.enabled).font(.sh(.ui))
-                            .foregroundStyle(Color.sh.textPrimary).padding(SH.Space.l)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(width: AppLayout.instructionsHistoryPopoverWidth, height: AppLayout.instructionsHistoryPopoverMaxHeight)
-                }
-        }
-    }
-}
-
-struct HarnessInstallationActions: View {
-    let manager: HarnessManager
-    let id: String
-    let name: String
-    @State private var confirming = false
-
-    var body: some View {
-        let state = manager.state(id)
-        let retention = "Uninstalling keeps your accounts and threads."
-        SettingsGroup(title: "Manage installation", footnote: retention) {
-            SettingsActionRow {
-                if let previous = state.previous {
-                    Button("Roll back to \(previous)") { manager.rollback(id) }.buttonStyle(.sh(.secondary, size: .s))
-                }
-                Button("Uninstall…") { confirming = true }.buttonStyle(.sh(.danger, size: .s))
-            }
-        }
-        .disabled(state.busy)
-        .alert("Uninstall \(name) from this Mac?", isPresented: $confirming) {
-            Button("Uninstall", role: .destructive) { manager.uninstall(id) }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text(retention) }
     }
 }

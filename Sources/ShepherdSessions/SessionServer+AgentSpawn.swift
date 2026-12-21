@@ -119,15 +119,13 @@ extension SessionServer {
         defer { spawningAgents -= 1 }
         StartTimeline.mark("spawn.begin", agent.id.rawValue)
         var (fresh, problem) = (false, spawn.problem)
-        #if SHEPHERD_MANAGED_ENGINES
-        if let root = pi.engine.managedRoot {
+        if let runtimes = harnessOffer.runtimes {
             let id = agent.engine ?? .pi
-            guard HarnessRuntimeStore(root: root).active(id.rawValue) != nil else {
-                let name = id == .pi ? "Pi" : "Kestrel"
+            guard runtimes.active(id.rawValue) != nil else {
+                let name = harnessName(id)
                 throw AgentStartFailure(message: "Install \(name) in Settings → \(name) to resume this thread.")
             }
         }
-        #endif
         if let engine = agent.engine, !agent.runsOnPi { return try await spawnHarnessAgent(spawn, engine: engine) }
         if problem == nil {
             // In a fleet, the newest sign-ins of the other Macs come first: a refresh token another Mac rotated is no use here.
@@ -241,11 +239,14 @@ extension SessionServer {
                     throw AgentStartFailure(message: "This thread runs on \(engine.rawValue), which this Shepherd doesn't have.")
                 }
                 let inherited = await projects.launchDefaults(for: cwd)
-                // The catalog asks pi: only a thread with no model of its own, in a space with none, waits for it.
                 var model = spawn.takeModelOverride() ?? agent.model ?? inherited?.model
                 if model == nil {
-                    let catalog = modelCatalog
-                    model = await Task.detached { catalog().defaultModel }.value
+                    let catalog = modelCatalog, offer = harnessOffer
+                    model = await Task.detached {
+                        guard offer.runtimes != nil else { return catalog().defaultModel }
+                        let listing = offer.models(of: harness)
+                        return listing.defaultModel ?? listing.models.first
+                    }.value
                 }
                 let thinking = agent.thinkingLevel ?? inherited?.thinking.flatMap(ThinkingLevel.init(rawValue:))
                 var launch = AgentHarnessLaunch(model: model, thinking: thinking, userHome: pi.userHome, socketPath: socketPath,
@@ -339,10 +340,19 @@ extension SessionServer {
 
     /// The model agent_spawn asked for, as New thread names it: pi's bare, another harness's led by its id. A harness that is
     /// off or missing, or a model it doesn't offer, is refused with what is offered; "kestrel:" alone takes its first model.
-    nonisolated func spawnModel(_ asked: String?) async -> Result<String?, AgentStartFailure> {
-        guard let asked else { return .success(nil) }
-        let (engine, model) = AgentEngine.parse(asked)
+    nonisolated func spawnModel(_ asked: String?, validateModel: Bool = true) async -> Result<String?, AgentStartFailure> {
         let on = enabledHarnesses
+        let managed = harnessOffer.runtimes != nil
+        if managed, on.isEmpty {
+            return .failure(AgentStartFailure(message: "Install or enable a harness in Settings before starting a thread."))
+        }
+        let fallback = managed ? on.first.flatMap { $0 == .pi ? nil : $0.qualified("") } : nil
+        guard let asked = asked ?? fallback else { return .success(nil) }
+        let (engine, model) = AgentEngine.parse(asked)
+        if managed, !on.contains(engine) {
+            let name = harnessName(engine)
+            return .failure(AgentStartFailure(message: "Install or enable \(name) in Settings → \(name) to start this thread."))
+        }
         let names = on.map { harnesses[$0]?.name ?? ($0 == .pi ? "Pi" : $0.rawValue) }.joined(separator: ", ")
         guard engine != .pi else {
             if asked.hasPrefix("pi:") { return model.isEmpty ? .success(nil) : .success(model) }
@@ -354,10 +364,13 @@ extension SessionServer {
         guard on.contains(engine) else {
             return .failure(AgentStartFailure(message: "\(harness.name) is off in Settings ▸ \(harness.name). Harnesses on: \(names)."))
         }
+        // A client can name a custom model not in the provider's list. Only agent_spawn validates that list.
+        if !validateModel, !model.isEmpty { return .success(asked) }
         let offer = harnessOffer
-        let offered = await Task.detached { offer.models(of: harness).models }.value
+        let listing = await Task.detached { offer.models(of: harness) }.value
+        let offered = listing.models
         if model.isEmpty {
-            guard let first = offered.first else {
+            guard let first = listing.defaultModel ?? offered.first else {
                 return .failure(AgentStartFailure(message: "\(harness.name) has no models signed in. Sign in under Settings ▸ \(harness.name)."))
             }
             return .success(engine.qualified(first))

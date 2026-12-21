@@ -90,8 +90,13 @@ extension SessionServer {
         let id = config.reservedAgentID ?? AgentID()
         creatingAgents.insert(id)
         defer { creatingAgents.remove(id) }
-        // The model picked names its harness (`AgentEngine.qualified`); a bare one, or none, is pi's.
+        // A bare model or an unqualified Pi transcript belongs to Pi. Only an unpinned new thread
+        // may take another installed harness by default. Refuse a missing engine before adding its tab.
         var config = config
+        if harnessOffer.runtimes != nil {
+            let requested = config.model ?? (config.piSessionID == nil ? nil : "pi:")
+            config.model = try await spawnModel(requested, validateModel: false).get()
+        }
         let picked = config.model.map(AgentEngine.parse)
         // "kestrel:" alone names the harness and leaves the model to its defaults.
         config.model = picked?.model.isEmpty == false ? picked?.model : nil

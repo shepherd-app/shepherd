@@ -28,7 +28,7 @@ struct HarnessAccountSettings: View {
     private var name: String { engine == .pi ? "Pi" : "Kestrel" }
     private var inventory: ClientHostConfig.Page { engine == .pi ? .providers : .kestrel }
     var preview: [HostProviderStatus]? = nil
-    @State private var config = ClientHostConfig()
+    private var config: ClientHostConfig { vm.harnessAccountConfig }
     @State private var selected: HostProviderStatus?
 
     private var host: SettingsHost? {
@@ -44,7 +44,8 @@ struct HarnessAccountSettings: View {
         let target = host
         let remote = vm.harnessSettingsHostID != nil
         let manager = remote ? nil : HarnessManager.shared
-        let showAccounts = manager.map { $0.state("kestrel").version != nil } ?? true
+        let version = manager?.state("kestrel").version
+        let showAccounts = manager == nil || version != nil
         let supported = target.map { config.canRead($0) && config.canEdit($0) && (engine == .pi || $0.supports(.harnessAccounts)) }
         SettingsPage(title: remote ? "\(name) on \(target?.name ?? "another Mac")" : name) {
             if let manager {
@@ -54,13 +55,11 @@ struct HarnessAccountSettings: View {
             }
             if showAccounts {
                 accountGroups(target: target, remote: remote, supported: supported)
-                if let manager {
-                    HarnessInstallationActions(manager: manager, id: "kestrel", name: name)
-                }
             }
         }
         // Load after installation, and whenever the host reports an account change.
-        .task(id: Load(serves: showAccounts && target?.isConnected == true ? supported : nil, revision: vm.harnessAccountsRevision)) {
+        .task(id: Load(serves: showAccounts && target?.isConnected == true ? supported : nil,
+                       version: version, revision: vm.harnessAccountsRevision)) {
             guard showAccounts, preview == nil, let target, target.isConnected, supported == true else { return }
             await config.refresh(inventory, on: target)
         }
@@ -101,6 +100,7 @@ struct HarnessAccountSettings: View {
 
     private struct Load: Equatable {
         var serves: Bool?
+        var version: String?
         var revision: Int
     }
 

@@ -11,6 +11,20 @@ struct ManagedKestrelTests {
         Bundle(for: Marker.self).bundleURL.deletingLastPathComponent().appendingPathComponent("ShepherdKestrelRuntime")
     }
 
+    @Test func firstLaunchAndRelaunchUseTheSameServiceThroughASupportAlias() throws {
+        let scratch = try makeScratchDirectory("managed-account-alias")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let support = scratch.appendingPathComponent("support", isDirectory: true)
+        let alias = scratch.appendingPathComponent("alias", isDirectory: true)
+        try FileManager.default.createDirectory(at: support, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: support)
+        let home = alias.appendingPathComponent("kestrel", isDirectory: true)
+        let firstLaunch = KestrelBridge.service(home: home)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        #expect(firstLaunch == KestrelBridge.service(home: home))
+        #expect(firstLaunch == KestrelBridge.service(home: support.appendingPathComponent("kestrel")))
+    }
+
     @Test func credentialsBelongOnlyToThisSupportRoot() async throws {
         let home = try makeScratchDirectory("managed-kestrel")
         defer { try? FileManager.default.removeItem(at: home) }

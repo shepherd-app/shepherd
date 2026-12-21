@@ -405,7 +405,7 @@ final class NewThreadState {
 
     /// The harness the chip names before the model ("Kestrel gpt-6"), where the picker offers more than one; nil where pi is all.
     var harnessName: String? {
-        guard let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
+        guard !model.isEmpty, let harnessPicker, harnessPicker.harnesses.count > 1 else { return nil }
         return harnessPicker.name(of: AgentEngine.parse(model).engine)
     }
 
@@ -444,7 +444,15 @@ final class NewThreadState {
 
     /// Model, thinking and speed from the target: This Mac's settings, or the host's `creationOptions`,
     /// and the target's catalog. A user's pick survives a reload for the same target.
-    private func loadDefaults(_ vm: ShepherdViewModel) {
+    /// Opening the destination and choosing a space can both request defaults. Only
+    /// the last request may submit, and only while the original draft is still visible.
+    func startFromSetup(_ text: String, harness: String?, vm: ShepherdViewModel) {
+        prompt = text
+        edited.model = false
+        loadDefaults(vm, setupPrompt: text, setupHarness: harness)
+    }
+
+    private func loadDefaults(_ vm: ShepherdViewModel, setupPrompt: String? = nil, setupHarness: String? = nil) {
         let host = place?.host
         if defaultsHost != .some(host) { edited = (false, false, false) }
         defaultsHost = .some(host)
@@ -455,7 +463,10 @@ final class NewThreadState {
         catalog = nil
         loadingDefaults = true
         guard let host else {
-            if !edited.model { model = vm.settings.defaultModel(piHome: vm.pi.home) ?? "" }
+            if !edited.model {
+                model = vm.settings.defaultModel(piHome: vm.pi.home) ?? ""
+                if let on = harnessesOn, !on.contains(where: { $0.id == AgentEngine.parse(model).engine }) { model = "" }
+            }
             if !edited.thinking { thinking = vm.settings.defaultThinking }
             if !edited.speed { serviceTier = vm.settings.defaultServiceTier }
             let picked = pickedMac(vm)
@@ -478,9 +489,29 @@ final class NewThreadState {
                 // Where another harness is on: the model, and so the harness, the last new thread used.
                 if picked == nil, !edited.model {
                     let available = spaceModel.flatMap { listing.models.contains($0) ? $0 : nil }
-                    if let choice = available ?? LastNewThreadModel.opening(listing, host: nil, current: model) { model = choice }
+                    if let setupHarness {
+                        model = listing.models.first { AgentEngine.parse($0).engine.rawValue == setupHarness } ?? ""
+                    } else if let choice = available ?? LastNewThreadModel.opening(listing, host: nil, current: model) {
+                        model = choice
+                    }
+                    if let manager = HarnessManager.shared, available == nil, setupHarness == nil {
+                        let enabled = vm.harnessesOn.map { $0.id.rawValue }
+                        let preferred = manager.preferred(in: enabled)
+                        let remembered = LastNewThreadModel.recent(host: nil).first
+                        if let preferred, vm.settings.agentDefaults.model == nil,
+                           remembered.map(listing.models.contains) != true,
+                           let first = listing.models.first(where: { AgentEngine.parse($0).engine.rawValue == preferred }) {
+                            model = first
+                        }
+                        if !listing.models.contains(model) { model = listing.models.first ?? "" }
+                    }
                 }
                 loadingDefaults = false
+                if let setupPrompt, vm.destination == .newThread, prompt == setupPrompt, !edited.model {
+                    if let setupHarness, model.isEmpty {
+                        vm.openHarnessSettings(AgentEngine(rawValue: setupHarness))
+                    } else if blocker(vm) == nil { send(vm) }
+                }
             }
             return
         }
@@ -559,6 +590,10 @@ final class NewThreadState {
             return "This space's folder is missing. Locate it or remove the space from the sidebar."
         } else if loadingDefaults { return "Loading models…" }
         // Where the Mac says what New thread offers (a harness beside pi, or pi off), only that starts: never pi's default behind it.
+        if place.host == nil, pickedMac(vm) == nil, HarnessManager.shared != nil,
+           model.isEmpty || !vm.harnessesOn.contains(where: { $0.id == AgentEngine.parse(model).engine }) {
+            return "Choose an installed harness and sign in to start a thread."
+        }
         if let listing, listing.newThreadModels != nil, !listing.models.contains(model) {
             return listing.models.isEmpty ? "No models available. In Settings, choose Pi or Kestrel to enable it or sign in." : "Choose a model."
         }

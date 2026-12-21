@@ -50,21 +50,27 @@ final class OnboardingModel {
 
     var finishedBefore: Bool { marker.map { FileManager.default.fileExists(atPath: $0.path) } ?? false }
 
-    /// Bundled builds (nil) always have Pi. The existing sign-in step manages only Pi accounts.
+    /// Bundled builds (nil) keep Pi’s existing sign-in flow.
+    private(set) var signInHarness: String?
     private var managedPiInstalled: Bool?
     var steps: [Step] {
         Step.allCases.filter { step in
             switch step {
             case .harnesses: managedPiInstalled != nil
-            case .signIn: managedPiInstalled != false
+            case .signIn: managedPiInstalled == nil || signInHarness != nil
             default: true
             }
         }
     }
 
     func piInstallationChanged(installed: Bool) {
-        managedPiInstalled = installed
-        if !installed, step == .signIn { step = .harnesses }
+        selectHarness(installed ? "pi" : nil)
+    }
+
+    func selectHarness(_ id: String?) {
+        signInHarness = id
+        managedPiInstalled = id == "pi"
+        if id == nil, step == .signIn { step = .harnesses }
     }
 
     var position: Int { steps.firstIndex(of: step) ?? 0 }
@@ -73,6 +79,7 @@ final class OnboardingModel {
     func begin(managedPiInstalled: Bool? = nil) {
         guard !isActive else { return }
         self.managedPiInstalled = managedPiInstalled
+        signInHarness = managedPiInstalled == true ? "pi" : nil
         step = .welcome
         isActive = true
     }
