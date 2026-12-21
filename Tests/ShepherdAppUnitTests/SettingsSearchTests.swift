@@ -112,6 +112,17 @@ struct SettingsSearchTests {
         #expect(!SettingsSection.general.matches(for: "agent").contains("Version"), "Version names no harness's version")
     }
 
+    @Test func appendSystemIsOnlyOfferedOnPiAndScrollsToItsRow() throws {
+        let hits = SettingsSection.hits(for: "append_system.md")
+        let row = try #require(hits.first { $0.item == "APPEND_SYSTEM.md" })
+        #expect(row.section == .pi)
+        #expect(row.scrollTarget == PiSettings.instructionsID)
+        #expect(!hits.contains { $0.section == .instructions })
+        #expect(SettingsSection.instructions.items == ["AGENTS.md", "History"])
+        #expect(SettingsSection.pi.matches(for: "system prompt").contains(row.item))
+        #expect(SettingsSection.pi.matches(for: "history").contains(row.item))
+    }
+
     /// "subagent" lists Pi's switches, Agents' Profiles and a space's profiles (SplitSearch), and a Pi hit lands at its group.
     @Test func subagentSearchListsEachPagesOwnRows() {
         let hits = SettingsSection.hits(for: "subagent").map { "\($0.section.navSelection.title) / \($0.item)" }

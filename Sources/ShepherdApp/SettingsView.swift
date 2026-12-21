@@ -147,7 +147,10 @@ struct SettingsView: View {
     /// title and how to close it. Esc and the "‹" button both go through it.
     private var drill: (parent: String, close: () -> Void)? {
         switch vm.settingsSection {
-        case .instructions where vm.instructions.editing: ("Instructions", { vm.instructions.editing = false })
+        case _ where vm.editingInstructions: (vm.settingsSection.title, {
+            vm.instructions.editing = false
+            if vm.settingsSection == .pi { vm.settingsScrollTarget = PiSettings.instructionsID }
+        })
         case .subagents where vm.subagentDefinitions.editing: ("Profiles", { vm.subagentDefinitions.back() })
         case .skills where vm.skillsOpenSkill != nil: ("Skills", { vm.skillsOpenSkill = nil })
         case .experiments where vm.experimentsPage != nil: ("Experiments", { vm.experimentsPage = nil })
@@ -221,7 +224,8 @@ struct SettingsView: View {
         case .pi where vm.harnessSettingsHostID != nil:
             HarnessAccountSettings(vm: vm, engine: .pi).id(vm.harnessSettingsHostID)
         case .models: SettingsPage(title: "Models") { AgentModelGroups(pi: vm.pi, settings: vm.settings) }
-        case .pi: PiSettings(pi: vm.pi, yourPi: vm.yourPi, auth: vm.piAuth, settings: vm.settings,
+        case .pi where vm.editingInstructions: InstructionsSettings(model: vm.instructions)
+        case .pi: PiSettings(pi: vm.pi, yourPi: vm.yourPi, auth: vm.piAuth, instructions: vm.instructions, settings: vm.settings,
                              slashSummary: vm.slashCommands.presentation.summary,
                              openExtensions: { vm.settingsScrollTarget = ExtensionsSettingsGroup.scrollID },
                              openExtension: { vm.settingsScrollTarget = ExtensionsSettingsGroup.rowScrollID($0) },
@@ -452,6 +456,7 @@ struct SettingsSearchHit: Identifiable, Hashable {
         switch item {
         case "Extensions": return ExtensionsSettingsGroup.scrollID
         case "Commands in the / menu": return PiSettings.slashCommandsID
+        case "APPEND_SYSTEM.md": return PiSettings.instructionsID
         case "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand":
             return PiSettings.contextID
         case "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context": return PiSettings.subagentsID
@@ -524,7 +529,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                            "Font", "Size", "Shell"]
         case .kestrel: ["Kestrel", "Subscriptions", "OpenAI", "Google Cloud", "API keys", "Add an API key"]
         case .pi: ["Pi", "Subscriptions", "Anthropic", "OpenAI Codex", "GitHub Copilot", "xAI", "Kimi", "Radius", "Subscription usage",
-                       "API keys", "Add an API key", "Add a provider", "Custom providers", "Extensions", "Commands in the / menu",
+                       "API keys", "Add an API key", "Add a provider", "Custom providers", "Extensions", "Commands in the / menu", "APPEND_SYSTEM.md",
                        "Compact at", "Trim old tool output", "Load rarely used tools on demand", "Codemode", "Load MCP tools on demand",
                        "Native subagents", "Show subagent runs", "Run at most", "Model", "Thinking", "Context",
                        "Shepherd's pi", "Models"]
@@ -539,7 +544,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .piSlashCommands: ["Off", "Extensions", "Prompt templates", "Skills"]
         case .apps: ["Add app", "On this Mac", "Run", "Quick action"]
         case .hooks: ["Add hook", "Yours", "Claude Code", "Codex"]
-        case .instructions: ["AGENTS.md", "APPEND_SYSTEM.md", "History"]
+        case .instructions: ["AGENTS.md", "History"]
         case .skills: ["Installed", "Browse skills.sh", "Add from repo", "Show in the / menu", "Update automatically"]
         case .fleet: ["Auto", "Threads can send work to other Macs", "At most per thread", "On battery", "Uncommitted changes",
                       "Ignored files", "Macs", "Add a Mac", "Join a fleet", "Phones and tablets", "Add a device", "Revoke", "Listener"]
@@ -577,6 +582,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
                        "Subscription usage": ["limits", "anthropic", "codex"],
                        "Extensions": ["sign-in extension", "provider extension", "oauth", "git", "add extension", "full access", "switch on", "didn't load"],
                        "Commands in the / menu": ["slash", "/ menu", "command", "composer"],
+                       "APPEND_SYSTEM.md": ["instructions", "system prompt", "override", "history", "restore", "undo"],
                        "Compact at": ["compaction", "compacting", "context window", "percent", "full", "tokens", "auto-compact"],
                        "Trim old tool output": ["tool results", "clear", "clipping", "context", "tokens", "compaction",
                                                 "screenshots", "cache"],
@@ -611,7 +617,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
         case .hooks: ["Add hook": ["PreToolUse", "PostToolUse", "Stop", "SessionStart", "UserPromptSubmit", "matcher", "command", "hooks.json"],
                       "Claude Code": ["claude", "settings.json", ".claude", "read hooks"], "Codex": ["codex", "config.toml", ".codex", "read hooks"]]
         case .instructions: ["AGENTS.md": ["system prompt", "how you work", "context"],
-                             "APPEND_SYSTEM.md": ["system prompt", "override"], "History": ["restore", "undo"]]
+                             "History": ["restore", "undo"]]
         case .skills: ["Installed": ["SKILL.md", ".agents", "agent skills", "from your pi", "copied", ".pi", ".shepherd"],
                        "Browse skills.sh": ["directory", "search", "install"],
                        "Add from repo": ["github", "git", "folder"], "Show in the / menu": ["slash", "command", "composer"],

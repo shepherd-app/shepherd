@@ -12,6 +12,7 @@ struct PiSettings: View {
     let pi: PiSetup
     let yourPi: YourPiModel
     let auth: PiAuthStore
+    let instructions: InstructionsModel
     @Bindable var settings: AppSettings
     /// The commands summary for Slash commands' row ("41 on, 3 off").
     var slashSummary: String? = nil
@@ -24,6 +25,7 @@ struct PiSettings: View {
 
     /// Where links and search hits scroll on this page (`settingsScrollTarget`).
     static let slashCommandsID = "settings.pi.slashCommands"
+    static let instructionsID = "settings.pi.instructions"
     static let contextID = "settings.pi.context"
     static let subagentsID = "settings.pi.subagents"
     static let shepherdPiID = "settings.pi.shepherdPi"
@@ -41,6 +43,11 @@ struct PiSettings: View {
                 SettingsDrillRow(title: "Commands in the / menu", subtitle: slashSummary, value: "Manage", action: manageSlashCommands)
             }
             .settingsScrollTarget(Self.slashCommandsID)
+            SettingsGroup(title: "Instructions", footnote: "Only Pi reads this file. Synced to every Mac in your fleet.") {
+                InstructionFileRow(model: instructions, file: .appendSystem)
+            }
+            .settingsScrollTarget(Self.instructionsID)
+            .task { await instructions.refresh() }
             PiContextSettings(settings: settings)
                 .settingsScrollTarget(Self.contextID)
             NativeSubagentSettings(pi: pi, settings: settings)

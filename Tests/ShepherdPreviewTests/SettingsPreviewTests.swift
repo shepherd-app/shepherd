@@ -1024,14 +1024,21 @@ extension SettingsSection: CustomTestStringConvertible {
 // MARK: Drill-ins and sub-pages
 
 extension SettingsPreviewTests {
-    /// The Instructions list, then its editor drill-in with the "‹ Instructions" button above the title.
-    @Test(arguments: [false, true])
-    func settingsInstructionsDrill(editing: Bool) async throws {
+    /// Each file's row and editor drill-in, with a back link to its own page.
+    @Test(arguments: [InstructionFile.agents, .appendSystem], [false, true])
+    func settingsInstructionsDrill(file: InstructionFile, editing: Bool) async throws {
         let workspace = try PreviewWorkspace()
         defer { workspace.stop() }
-        workspace.vm.settingsSection = .instructions
+        try workspace.server.instructions.save(file, content: Self.instructionsSample)
+        try await workspace.seed(workspace.server.state)
+        await workspace.vm.instructions.refresh()
+        let pi = file == .appendSystem
+        workspace.vm.settingsSection = pi ? .pi : .instructions
+        workspace.vm.instructions.file = file
         workspace.vm.instructions.editing = editing
-        try await Preview.renderMatrix(editing ? "settings-instructions-file" : "settings-instructions-list", size: CGSize(width: AppLayout.settingsModalWidth, height: AppLayout.settingsModalHeight)) {
+        let name = pi ? "settings-pi-instructions" : "settings-instructions"
+        let height = pi && !editing ? 4600 : AppLayout.settingsModalHeight
+        try await Preview.renderMatrix(name + (editing ? "-file" : "-list"), size: CGSize(width: AppLayout.settingsModalWidth, height: height)) {
             SettingsView(vm: workspace.vm)
         }
     }

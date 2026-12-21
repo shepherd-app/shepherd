@@ -200,12 +200,21 @@ extension ShepherdViewModel {
         return tab.layout.leaf(withID: focus)?.agentID == nil
     }
 
+    /// The shared editor can only own Back and Save on the page that opened its file.
+    var editingInstructions: Bool {
+        guard instructions.editing else { return false }
+        switch instructions.file {
+        case .agents: return settingsSection == .instructions
+        case .appendSystem: return settingsSection == .pi && harnessSettingsHostID == nil
+        }
+    }
+
     /// File ▸ Save: the Settings page that has a file to save, or nil for no item at all.
     var saveMenuItem: (title: String, enabled: Bool)? {
         guard showSettings else { return nil }
         switch settingsSection {
         case .subagents: return ("Save Subagent File", subagentDefinitions.canSave)
-        case .instructions where instructions.editing: return ("Save \(instructions.file.fileName)", instructions.canSave)
+        case _ where editingInstructions: return ("Save \(instructions.file.fileName)", instructions.canSave)
         case .projects:
             return ("Save Space File", !projects.showingBrowser && !projects.showingHooks && projects.fileLoaded && !projects.saving && projects.selected?.unavailable == nil)
         default: return nil
@@ -214,7 +223,9 @@ extension ShepherdViewModel {
 
     func saveSettingsFile() async {
         guard showSettings else { return }
-        if settingsSection == .subagents { await subagentDefinitions.save() } else if settingsSection == .instructions, instructions.editing { await instructions.save() } else if settingsSection == .projects { await projects.save() }
+        if settingsSection == .subagents { await subagentDefinitions.save() }
+        else if editingInstructions { await instructions.save() }
+        else if settingsSection == .projects { await projects.save() }
     }
 
     /// ⌘W: closes the terminal that has the keyboard. The thread is never closed (⌘⇧W deletes
